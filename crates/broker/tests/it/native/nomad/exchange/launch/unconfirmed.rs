@@ -87,16 +87,15 @@ async fn told(change: Change) -> TestResponse {
 
 #[tokio::test]
 async fn the_owner_is_told_that_a_change_to_an_operation_may_have_been_made() {
-    let changes = [
+    // One after the other: the time that passes for one would pass for all.
+    for change in [
         Change::Approve,
         Change::SaveRule,
         Change::Deny,
         Change::Revoke,
         Change::RemoveRule,
-    ];
-    let all = changes.map(|change| (change, tokio::spawn(told(change))));
-    for (change, answer) in all {
-        let answer = answer.await.unwrap();
+    ] {
+        let answer = Box::pin(told(change)).await;
         assert!(
             answer.body.contains("Reload this page"),
             "{change:?}: {}",

@@ -21,6 +21,7 @@ use sqlx::{PgConnection, PgPool};
 use super::RequestError;
 use crate::audit::{AuditError, AuditEvent, AuditLog, Checkout, GRACE, STATEMENT_WAIT};
 use crate::background::Background;
+use crate::limit::Limit;
 
 /// Run `work`, a state transition or a read whose answer is kept, to completion on
 /// its own task among those of `background`, so neither dropping the caller (for example
@@ -238,15 +239,22 @@ pub(crate) const LOCK_WAIT: Duration = Duration::from_secs(5);
 /// the audit log have a shorter limit of their own.
 pub(crate) const HOLD_WAIT: Duration = Duration::from_secs(10);
 
+/// [`LOCK_WAIT`] as the database is told it for a lock, in milliseconds. A test in which
+/// another writer keeps the lock lowers this, and not how long a connection is waited for.
+pub(crate) static LOCK_TIMEOUT_MS: Limit = Limit::new(LOCK_WAIT.as_secs() * 1000);
+
 /// Take the write lock in the transaction on `conn`, as [`begin`] does. The database ends
 /// the wait for this lock, and for any later one, after [`LOCK_WAIT`].
 pub(crate) async fn lock_writes(conn: &mut PgConnection) -> Result<(), sqlx::Error> {
-    sqlx::raw_sql(
-        "SET LOCAL lock_timeout = '5s'; \
-         SELECT pg_advisory_xact_lock(hashtextextended(current_schema(), 0))",
-    )
-    .execute(conn)
-    .await?;
+    let wait = LOCK_TIMEOUT_MS.get();
+    let lock = format!(
+        "SET LOCAL lock_timeout = {wait}; \
+         SELECT pg_advisory_xact_lock(hashtextextended(current_schema(), 0))"
+    );
+    // A number is all that is put in it.
+    sqlx::raw_sql(sqlx::AssertSqlSafe(lock))
+        .execute(conn)
+        .await?;
     Ok(())
 }
 

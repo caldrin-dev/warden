@@ -47,11 +47,11 @@ pub use self::revocation::write_entries_within;
 pub use self::revocation::{
     AuditOutcome, EntriesWritten, StoredEntries, unwritten_entries, write_entries,
 };
-#[cfg(feature = "testkit")]
-pub(crate) use self::transition::lock_writes;
 pub(crate) use self::transition::{
     CommitError, HOLD_WAIT, LOCK_WAIT, WriteTx, begin, begin_recorded, commit_recorded, detached,
 };
+#[cfg(feature = "testkit")]
+pub(crate) use self::transition::{LOCK_TIMEOUT_MS, lock_writes};
 
 mod audit_notices;
 pub(crate) mod automatic;

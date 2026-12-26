@@ -105,8 +105,10 @@ async fn proxy_refused_when_audit_unwritable() {
     // Another writer holds the write lock for longer than an append waits: the
     // pre-flight entry cannot be written, so nothing may be sent.
     let holder = warden_broker::testkit::hold_write_lock(&s.broker.state().pool).await;
+    let soon = warden_broker::testkit::give_up_on_the_lock_soon();
     let resp = get(&s, "/v1/hello").await;
     holder.rollback().await.unwrap();
+    drop(soon);
     assert_eq!(
         resp.status,
         StatusCode::INTERNAL_SERVER_ERROR,
@@ -130,14 +132,15 @@ async fn proxy_refused_when_audit_unwritable() {
 #[tokio::test]
 async fn an_answer_withheld_for_the_log_says_the_call_may_have_taken_effect() {
     let s = setup().await;
-    let (resp, holder) = tokio::join!(get(&s, "/held"), async {
+    let (resp, (holder, _soon)) = tokio::join!(get(&s, "/held"), async {
         wait::until("the upstream receiving the call", || {
             !s.upstream.received().is_empty()
         })
         .await;
         let holder = warden_broker::testkit::hold_write_lock(&s.broker.state().pool).await;
+        let soon = warden_broker::testkit::give_up_on_the_lock_soon();
         s.upstream.release_held();
-        holder
+        (holder, soon)
     });
     holder.rollback().await.unwrap();
     assert_eq!(

@@ -236,6 +236,7 @@ async fn a_revocation_fails_while_another_writer_holds_the_database_and_then_wor
     };
 
     let writing = hold_write_lock(&broker.state().pool).await;
+    let soon = warden_broker::testkit::give_up_on_the_lock_soon();
     let asked = Instant::now();
     let failed = requests.revoke_grant(&grant.grant_id, "owner").await;
     assert!(failed.is_err(), "{failed:?}");
@@ -244,6 +245,7 @@ async fn a_revocation_fails_while_another_writer_holds_the_database_and_then_wor
     assert!(matches!(status().await, RequestStatus::Approved(_)));
 
     writing.rollback().await.unwrap();
+    drop(soon);
     let revoked = requests.revoke_grant(&grant.grant_id, "owner").await;
     assert_eq!(revoked.unwrap(), AuditOutcome::Recorded);
     assert_eq!(status().await, RequestStatus::Revoked);

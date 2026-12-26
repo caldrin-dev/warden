@@ -678,6 +678,7 @@ async fn set_key_is_not_made_when_the_audit_fails() {
     // Nor beside a writer that holds the database.
     warden_broker::testkit::repair_audit_log(&pool).await;
     let writing = warden_broker::testkit::hold_write_lock(&pool).await;
+    let soon = warden_broker::testkit::give_up_on_the_lock_soon();
     for late in [
         agents::set_key_audited(&pool, &audit, &name("bot"), &key)
             .await
@@ -690,6 +691,7 @@ async fn set_key_is_not_made_when_the_audit_fails() {
         );
     }
     writing.rollback().await.unwrap();
+    drop(soon);
 
     // The bearer key still works and no agent was created.
     assert_eq!(

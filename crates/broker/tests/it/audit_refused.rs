@@ -419,7 +419,11 @@ async fn start(
         }
         let wait = i64::try_from(wait.duration().as_secs()).unwrap();
         assert!((1..=15).contains(&wait), "{wait}");
-        clock.advance(wait);
+        // Nothing is due for most of a day, which is thousands of waits: each takes 20 minutes
+        // then, as on a machine that slept. What is told meanwhile is still counted.
+        let quiet = PATIENCE + 60..DAY - 1200;
+        let is_quiet = quiet.contains(&(clock.now() - began));
+        clock.advance(if is_quiet { 1200 } else { wait });
         meanwhile(clock.now() - began).await;
     };
     let elapsed = || Duration::from_secs(u64::try_from(clock.now() - began).unwrap());

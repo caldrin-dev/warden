@@ -253,8 +253,6 @@ async fn a_controller_is_told_that_its_decision_was_not_confirmed() {
     let revoked = request(&b, &key, &commit(&b, 1)).await;
     let approved = request(&b, &key, &commit(&b, 2)).await;
     crate::unconfirmed::confirm_no_commit(&b).await;
-    // The approval last: it has two entries, so its commit holds the write lock for longer
-    // than another change waits for that.
     for (entry, choice) in [(revoked, "revoke"), (approved, "approve")] {
         let answer = decision(&b, &key, &entry, choice).await;
         assert_eq!(crate::unconfirmed::error(&answer), "unconfirmed");

@@ -5,28 +5,22 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use serde_json::json;
-use warden_broker::testkit::{TEST_ORIGIN, TestBroker, TestResponse, wait_for_audit_kind};
+use warden_broker::testkit::{
+    HungCommits, TEST_ORIGIN, TestBroker, TestResponse, wait_for_audit_kind,
+};
 use warden_broker_proto::Window;
 use webauthn_authenticator_rs::{WebauthnAuthenticator as _, softpasskey::SoftPasskey};
 
 use crate::common::logs::Logs;
 
-/// Make each commit of an entry take longer than the broker waits for it, which is 3 s here.
-/// Its statements before that have 1 s each, enough on a machine that is busy.
+/// Make each commit of an entry take longer than the broker waits for it, which is 4 s here:
+/// the 2 s that it gives a statement of an append anyway, and 2 s more. They pass at once
+/// when a commit hangs, so nothing else of this test may be under way then.
 pub(crate) async fn confirm_no_commit(broker: &TestBroker) {
-    sqlx::raw_sql(
-        "CREATE FUNCTION hang() RETURNS trigger LANGUAGE plpgsql AS $$
-             BEGIN PERFORM pg_sleep(6); RETURN NULL; END $$;
-         CREATE CONSTRAINT TRIGGER hang AFTER INSERT ON audit_entries
-             DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION hang()",
-    )
-    .execute(&broker.state().pool)
-    .await
-    .unwrap();
-    broker
-        .state()
-        .audit
-        .set_statement_wait(Duration::from_secs(1));
+    let state = broker.state();
+    state.audit.set_statement_wait(Duration::from_secs(2));
+    let hung = HungCommits::new(&state.pool, "audit_entries").await;
+    hung.outlast(Duration::from_secs(4));
 }
 
 pub(crate) fn assert_unknown(said: &str) {

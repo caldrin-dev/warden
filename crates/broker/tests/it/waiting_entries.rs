@@ -10,7 +10,8 @@ use warden_broker::requests::RequestLimits;
 use warden_broker::requests::revocation::unwritten_entries;
 use warden_broker::testkit::wait::within_hang;
 use warden_broker::testkit::{
-    TestBroker, break_audit_log, hold_write_lock, repair_audit_log, wait_for_audit_kind,
+    TestBroker, break_audit_log, give_up_on_the_lock_soon, hold_write_lock, let_fewer_entries_wait,
+    repair_audit_log, wait_for_audit_kind,
 };
 use warden_broker_proto::{AgentName, Window};
 
@@ -108,10 +109,12 @@ async fn types_waiting(pool: &PgPool) -> Vec<String> {
 /// revocations.
 #[tokio::test]
 async fn refusals_past_the_limit_are_counted_and_ends_of_access_are_all_kept() {
+    const MOST: usize = 20;
+    let _fewer = let_fewer_entries_wait(MOST.try_into().unwrap());
     let (broker, token) = asked().await;
     let state = broker.state();
     break_audit_log(&state.pool).await;
-    for n in 0..1003 {
+    for n in 0..MOST + 3 {
         assert!(state.audit.append_late(refusal(n)).await);
     }
     state.requests.deny(&token).await.unwrap();
@@ -121,19 +124,19 @@ async fn refusals_past_the_limit_are_counted_and_ends_of_access_are_all_kept() {
         .execute(&state.pool)
         .await
         .unwrap();
-    for n in 1003..1007 {
+    for n in MOST + 3..MOST + 7 {
         assert!(state.audit.append_late(refusal(n)).await);
     }
 
     let waiting = unwritten_entries(&state.pool).await.unwrap();
-    assert_eq!(waiting.len(), 1003);
-    assert_eq!(waiting[999], refusal(999));
-    let AuditEvent::Error { message, .. } = &waiting[1000] else {
-        panic!("{:?}", waiting[1000]);
+    assert_eq!(waiting.len(), MOST + 3);
+    assert_eq!(waiting[MOST - 1], refusal(MOST - 1));
+    let AuditEvent::Error { message, .. } = &waiting[MOST] else {
+        panic!("{:?}", waiting[MOST]);
     };
     assert!(message.starts_with("7 entries since "), "{message}");
-    assert_eq!(types_waiting(&state.pool).await[1001], "denied");
-    assert_eq!(waiting[1002], refusal(5000));
+    assert_eq!(types_waiting(&state.pool).await[MOST + 1], "denied");
+    assert_eq!(waiting[MOST + 2], refusal(5000));
 
     repair_audit_log(&state.pool).await;
     within_hang("the entries being written", async {
@@ -150,6 +153,31 @@ async fn refusals_past_the_limit_are_counted_and_ends_of_access_are_all_kept() {
         unwritten_entries(&state.pool).await.unwrap(),
         [refusal(1007)]
     );
+}
+
+#[tokio::test]
+async fn a_thousand_refusals_wait_before_any_is_only_counted() {
+    let (broker, _token) = asked().await;
+    let state = broker.state();
+    break_audit_log(&state.pool).await;
+    sqlx::query(
+        "INSERT INTO unwritten_audit (event, took_effect_at, counted) \
+         SELECT $1, 5, 0 FROM generate_series(1, 999)",
+    )
+    .bind(serde_json::to_string(&refusal(0)).unwrap())
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    for n in 1..4 {
+        assert!(state.audit.append_late(refusal(n)).await);
+    }
+    let waiting = unwritten_entries(&state.pool).await.unwrap();
+    assert_eq!(waiting.len(), 1001);
+    assert_eq!(waiting[999], refusal(1));
+    let AuditEvent::Error { message, .. } = &waiting[1000] else {
+        panic!("{:?}", waiting[1000]);
+    };
+    assert!(message.starts_with("2 entries since "), "{message}");
 }
 
 /// Rows that this version cannot read, as after a downgrade, are more than one pass reads.
@@ -248,7 +276,9 @@ async fn held_counts_are_in_the_servers_log_when_a_stop_finds_a_database_that_ha
     }
     let before = logs.count("RequestLimited");
     let held = hold_write_lock(&broker.state().pool).await;
+    let soon = give_up_on_the_lock_soon();
     assert!(!broker.state().audit.append_late(refusal(0)).await);
+    drop(soon);
     requests.flush_held_at_shutdown().await;
     assert_eq!(logs.count("RequestLimited"), before + 1);
     held.rollback().await.unwrap();

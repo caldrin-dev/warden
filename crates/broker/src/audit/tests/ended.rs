@@ -1,9 +1,12 @@
 //! Changes that end access, and entries that wait, on a connection that dies.
 
-use super::dead_connection::{DiesAt, through_relay};
+use tokio::sync::Barrier;
+
+use super::dead_connection::{DiesAt, outlast, through_relay};
 use super::*;
 use crate::requests::revocation::{commit_ending, end_access};
 use crate::requests::{RequestError, unwritten_entries};
+use crate::testkit::HungCommits;
 
 async fn count(pool: &PgPool, sql: &'static str) -> i64 {
     sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
@@ -27,7 +30,6 @@ async fn a_move_that_is_cut_leaves_the_entry_once() {
         let dies_at = DiesAt::default();
         let relayed = through_relay(&pool, sockets.path(), &dies_at).await;
         let log = AuditLog::open(&relayed).await.unwrap();
-        log.set_statement_wait(SHORT_STATEMENT);
         let event = denied();
         let id: i64 = sqlx::query_scalar(
             "INSERT INTO unwritten_audit (event, took_effect_at) VALUES ($1, 5) RETURNING id",
@@ -38,7 +40,8 @@ async fn a_move_that_is_cut_leaves_the_entry_once() {
         .unwrap();
 
         *dies_at.lock().unwrap() = Some(statement);
-        let cut = in_time(log.move_waiting(id, event.clone(), 5, Arc::new(At(5)))).await;
+        let moving = log.move_waiting(id, event.clone(), 5, Arc::new(At(5)));
+        let cut = outlast(&dies_at, &Barrier::new(1), moving).await;
         assert!(cut.is_err(), "{statement}");
         assert!(dies_at.lock().unwrap().is_none(), "{statement} was sent");
         assert_eq!(count(&pool, WAITING).await, 1, "{statement}");
@@ -67,9 +70,8 @@ async fn end_on_a_dying_connection(
     let dies_at = DiesAt::default();
     let relayed = through_relay(&pool, sockets.path(), &dies_at).await;
     let log = AuditLog::open(&relayed).await.unwrap();
-    log.set_statement_wait(SHORT_STATEMENT);
     *dies_at.lock().unwrap() = Some(statement);
-    let ended = in_time(end_access(&log, |to| {
+    let ending = end_access(&log, |to| {
         let pool = relayed.clone();
         async move {
             let mut tx = begin(&pool).await?;
@@ -78,8 +80,8 @@ async fn end_on_a_dying_connection(
                 .await?;
             commit_ending(&to, tx, vec![denied()], 5).await.map(drop)
         }
-    }))
-    .await;
+    });
+    let ended = outlast(&dies_at, &Barrier::new(1), ending).await;
     assert!(dies_at.lock().unwrap().is_none(), "{statement} was sent");
     assert_eq!(verify(&pool).await.unwrap().seq, 0, "{statement}");
     let made = count(&pool, "SELECT count(*) FROM ended").await;
@@ -94,7 +96,7 @@ async fn a_change_cut_while_it_writes_the_log_is_made_again_without_it() {
         "INSERT INTO audit_head",
         "RELEASE SAVEPOINT",
     ] {
-        let (ended, made, waiting) = end_on_a_dying_connection(statement).await;
+        let (ended, made, waiting) = Box::pin(end_on_a_dying_connection(statement)).await;
         ended.unwrap();
         assert_eq!((made, waiting), (1, 1), "{statement}");
     }
@@ -148,30 +150,22 @@ async fn entries_after_a_refused_one_wait_unless_it_was_only_too_long() {
     }
 }
 
-/// Have each commit that adds a row to `table` hang until the result is rolled back.
-async fn hang_commits(pool: &PgPool, table: &str) -> sqlx::Transaction<'static, sqlx::Postgres> {
-    let sql = format!(
-        "CREATE FUNCTION hang() RETURNS trigger LANGUAGE plpgsql AS $$
-             BEGIN
-                 WHILE NOT pg_try_advisory_xact_lock_shared(
-                     hashtextextended(current_schema(), 7)) LOOP
-                     PERFORM pg_sleep(0.01);
-                 END LOOP;
-                 RETURN NULL;
-             END $$;
-         CREATE CONSTRAINT TRIGGER hang AFTER INSERT ON {table}
-             DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION hang()"
-    );
-    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
-        .execute(pool)
-        .await
-        .unwrap();
-    let mut hanging = pool.begin().await.unwrap();
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(current_schema(), 7))")
-        .execute(&mut *hanging)
-        .await
-        .unwrap();
-    hanging
+/// The result of `work`, whose commit is the one that hangs as number `count`: once it does,
+/// the longest time that warden waits for a commit passes at once.
+fn given_up<T>(
+    hung: &HungCommits,
+    count: i64,
+    work: impl Future<Output = T>,
+) -> impl Future<Output = T> {
+    // Boxed before the `async` block, as in `outlast`.
+    let work = Box::pin(work);
+    async move {
+        let passing = async {
+            hung.until_hung(count).await;
+            crate::test_wait::pass(STATEMENT_WAIT + GRACE).await;
+        };
+        in_time(async { tokio::join!(work, passing).0 }).await
+    }
 }
 
 /// The commit reaches the database, which makes it after warden has given up on it: the
@@ -183,9 +177,8 @@ async fn a_commit_that_is_made_after_all_leaves_one_change_and_one_entry() {
         .execute(&pool)
         .await
         .unwrap();
-    log.set_statement_wait(Duration::from_secs(1));
-    let hanging = hang_commits(&pool, "ended").await;
-    let ended = in_time(end_access(&log, |to| {
+    let hung = HungCommits::new(&pool, "audit_entries").await;
+    let ending = end_access(&log, |to| {
         let pool = pool.clone();
         async move {
             let mut tx = begin(&pool).await?;
@@ -194,11 +187,11 @@ async fn a_commit_that_is_made_after_all_leaves_one_change_and_one_entry() {
                 .await?;
             commit_ending(&to, tx, vec![denied()], 5).await.map(drop)
         }
-    }))
-    .await;
+    });
+    let ended = given_up(&hung, 1, ending).await;
     let is_unknown = matches!(ended, Err(RequestError::Audit(AuditError::CommitUnknown)));
     assert!(is_unknown, "{ended:?}");
-    hanging.rollback().await.unwrap();
+    hung.let_go(1).await;
     crate::test_wait::within_hang("the change being made", async {
         while count(&pool, "SELECT count(*) FROM ended").await == 0 {
             tokio::task::yield_now().await;
@@ -209,10 +202,6 @@ async fn a_commit_that_is_made_after_all_leaves_one_change_and_one_entry() {
     assert_eq!(count(&pool, WAITING).await, 0);
     assert_eq!(verify(&pool).await.unwrap().seq, 1);
 
-    sqlx::raw_sql("DROP TRIGGER hang ON ended; DROP FUNCTION hang")
-        .execute(&pool)
-        .await
-        .unwrap();
     let event = denied();
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO unwritten_audit (event, took_effect_at) VALUES ($1, 5) RETURNING id",
@@ -221,10 +210,10 @@ async fn a_commit_that_is_made_after_all_leaves_one_change_and_one_entry() {
     .fetch_one(&pool)
     .await
     .unwrap();
-    let hanging = hang_commits(&pool, "audit_entries").await;
-    let moved = in_time(log.move_waiting(id, event.clone(), 5, Arc::new(At(5)))).await;
+    let moving = log.move_waiting(id, event.clone(), 5, Arc::new(At(5)));
+    let moved = given_up(&hung, 2, moving).await;
     assert!(matches!(moved, Err(AuditError::CommitUnknown)), "{moved:?}");
-    hanging.rollback().await.unwrap();
+    hung.end().await;
     crate::test_wait::within_hang("the entry being moved", async {
         while count(&pool, WAITING).await > 0 {
             tokio::task::yield_now().await;
@@ -241,7 +230,7 @@ async fn a_commit_that_is_made_after_all_leaves_one_change_and_one_entry() {
 /// It may have been made, so it is not made again, and the caller is told that.
 #[tokio::test]
 async fn a_change_whose_commit_is_not_confirmed_is_not_repeated() {
-    let (ended, made, waiting) = end_on_a_dying_connection("COMMIT").await;
+    let (ended, made, waiting) = Box::pin(end_on_a_dying_connection("COMMIT")).await;
     assert!(
         matches!(ended, Err(RequestError::Audit(AuditError::CommitUnknown))),
         "{ended:?}"

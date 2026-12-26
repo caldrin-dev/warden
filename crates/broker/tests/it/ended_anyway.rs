@@ -68,7 +68,14 @@ async fn begin_fault(broker: &TestBroker, fault: Fault) -> Option<HungLog> {
             .await;
         }
         Fault::Clock => broker.clock.set(FAR_FUTURE),
-        Fault::Hang => return Some(HungLog::new(pool).await),
+        Fault::Hang => {
+            // Shorter than the real 2 s each, and given up in the same way.
+            let state = broker.state();
+            state.audit.set_statement_wait(Duration::from_millis(500));
+            let write_wait = Duration::from_millis(50);
+            state.requests.set_audit_write_wait(write_wait).await;
+            return Some(HungLog::new(pool).await);
+        }
     }
     None
 }
@@ -79,7 +86,11 @@ async fn end_fault(broker: &TestBroker, fault: Fault, now: i64, hung: Option<Hun
         Fault::Refused => repair_audit_log(&broker.state().pool).await,
         Fault::Insert => sql(broker, "DROP TRIGGER refuse_it ON audit_entries").await,
         Fault::Clock => broker.clock.set(now),
-        Fault::Hang => hung.unwrap().let_go().await,
+        Fault::Hang => {
+            hung.unwrap().let_go().await;
+            let usual = Duration::from_secs(30);
+            broker.state().audit.set_statement_wait(usual);
+        }
     }
 }
 

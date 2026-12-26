@@ -95,8 +95,12 @@ async fn api_grant() -> (TestBroker, String, Id) {
 /// Have the log hang, and start a change that gives access. Its append hangs with the write
 /// lock held when this returns: the writer that whatever ends access must get past.
 async fn other_writer_hangs(broker: &TestBroker) -> HungLog {
-    let hung = HungLog::new(&broker.state().pool).await;
-    let passkeys = broker.state().passkeys.clone();
+    let state = broker.state();
+    // Shorter than the real 2 s each, and given up in the same way.
+    state.audit.set_statement_wait(Duration::from_millis(500));
+    state.requests.set_audit_write_wait(SHORT_WRITE_WAIT).await;
+    let hung = HungLog::new(&state.pool).await;
+    let passkeys = state.passkeys.clone();
     drop(tokio::spawn(async move {
         passkeys.create_enrollment_code().await
     }));
@@ -108,6 +112,8 @@ async fn other_writer_hangs(broker: &TestBroker) -> HungLog {
 async fn follows_once_it_answers(broker: &TestBroker, hung: HungLog, kind: &str) {
     assert!(!has_entry(broker, kind).await, "the log hangs");
     hung.let_go().await;
+    let usual = Duration::from_secs(30);
+    broker.state().audit.set_statement_wait(usual);
     within_hang("writing what waits", async {
         while !has_entry(broker, kind).await {
             // As the sweep does.
