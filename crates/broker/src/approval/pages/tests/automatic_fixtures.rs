@@ -6,7 +6,7 @@ use warden_broker_proto::Window;
 use super::super::{access, automatic, history};
 use super::{NOW, active_grants, github_fixtures, history_entries, id, pending, ssh_destination};
 use crate::policy::SshMode;
-use crate::requests::automatic::{BoundKey, Rule, RulePlan};
+use crate::requests::automatic::{BoundKey, Rule, RulePlan, RuleVersion};
 use crate::requests::{HistoryEntry, LinkHosts};
 
 pub(super) fn remembered_ssh_pages() -> Vec<(&'static str, Html)> {
@@ -265,10 +265,7 @@ pub(super) fn plain_token_pages() -> Vec<(&'static str, Html)> {
             "automatic-token-combined",
             automatic::review(&plan, "reviewed", "{}", approval),
         ),
-        (
-            "automatic-token-version",
-            automatic::version(&rule.id, rule.revision, &rule.scope, rule.key),
-        ),
+        ("automatic-token-version", version(&rule)),
         (
             "automatic-token-saved",
             automatic::page(std::slice::from_ref(&rule), &[], None, NOW, None),
@@ -279,6 +276,16 @@ pub(super) fn plain_token_pages() -> Vec<(&'static str, Html)> {
             automatic::page(&[revoked], &[], None, NOW, None)
         }),
     ]
+}
+
+/// The page of the version that `rule` has now.
+fn version(rule: &Rule) -> Html {
+    let version = RuleVersion {
+        scope: rule.scope.clone(),
+        key: rule.key,
+        enabled: rule.state == "enabled",
+    };
+    automatic::version(&rule.id, rule.revision, &version, NOW)
 }
 
 pub(super) fn automatic_pages() -> Vec<(&'static str, Html)> {
@@ -308,7 +315,7 @@ pub(super) fn automatic_pages() -> Vec<(&'static str, Html)> {
         target.permissions = profile.permissions().unwrap();
         target.extras = None;
     }
-    let version = automatic::version(&rule.id, rule.revision, &rule.scope, rule.key);
+    let version = version(&rule);
     let saved = automatic::saved(std::slice::from_ref(&rule), NOW);
     let crate::requests::automatic::RuleTarget::Github(github) = &rule.scope.target else {
         unreachable!()

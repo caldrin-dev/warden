@@ -124,8 +124,8 @@ WCAG AA contrast in both modes.
   cap and rule lifetime before the passkey confirmation. The cap has the presets of
   Grant duration, and a `.warning` when it is above one hour. For an agent with a bearer key,
   a `.danger-note` with the look of the sensitive note says that whoever copies the token gets
-  what the rule allows: directly under the review's title, on the rule's card and on each
-  version. A new version of a saved
+  what the rule allows: directly under the review's title, and on the card and the version of
+  a rule while it gives access. A new version of a saved
   rule lists each old and new value that differs in a card of its own. Where the old
   value was not kept, the card says so and shows the current one under "… now".
 - **Server clock warning** (`.warning`). While the server's clock is wrong, the first

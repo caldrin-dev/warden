@@ -6,7 +6,7 @@ use warden_broker_proto::{Access, Id, Window};
 use super::{Nav, icon, layout, rule_changes, utc_parts, warning_icon, window_words};
 use crate::agents::AgentInfo;
 use crate::requests::automatic::{
-    BoundKey, ExactDetails, NEW_REQUEST_NEEDED, Rule, RulePlan, RuleScope, RuleTarget,
+    BoundKey, ExactDetails, NEW_REQUEST_NEEDED, Rule, RulePlan, RuleScope, RuleTarget, RuleVersion,
     UnreadableRule,
 };
 use crate::requests::{Destination, PendingView, is_unusable, over_by};
@@ -126,11 +126,18 @@ fn token_warning(scope: &RuleScope) -> Html {
     }
 }
 
+/// Whether an `enabled` rule still gives access at `now`: its own end may have passed.
+fn in_force(enabled: bool, scope: &RuleScope, now: i64) -> bool {
+    enabled && scope.expires_at.is_none_or(|end| end > over_by(now))
+}
+
 /// What a saved rule, or a version of one, means for the key that its agent has now: the
-/// warning of a plain token while that is its key, and else that it gives nothing.
-fn key_note(scope: &RuleScope, key: BoundKey) -> Html {
+/// warning of a plain token while that key gets the access, and else that it gives nothing.
+/// Of a rule that is not `in_force`, whoever shows it says why.
+fn key_note(scope: &RuleScope, key: BoundKey, in_force: bool) -> Html {
     match key {
-        BoundKey::Live => token_warning(scope),
+        BoundKey::Live if in_force => token_warning(scope),
+        BoundKey::Live => html! {},
         BoundKey::Replaced => html! {
             p.detail { "The agent's key changed, so this gives nothing to the new key." }
         },
@@ -266,13 +273,14 @@ pub(in crate::approval) fn with_device_reads(
 
 /// The rules, each with a way to end it and, if `changeable`, to change or enable it.
 fn cards(rules: &[Rule], changeable: bool, now: i64) -> Html {
-    // A rule is over only by a usable clock: until then it can still be paused.
-    let now = over_by(now);
     html! {
         @for rule in rules {
-            @let enabled = rule.state == "enabled" && rule.scope.expires_at.is_none_or(|end| end > now);
+            // Over only by a usable clock: until then the rule can still be paused.
+            @let enabled = in_force(rule.state == "enabled", &rule.scope, now);
             section.card.rule-card {
-                @if !enabled {
+                @if rule.key == BoundKey::Revoked {
+                    span.chip { "Agent revoked" }
+                } @else if !enabled {
                     span.chip {
                         @match rule.state.as_str() {
                             "paused" => "Paused",
@@ -283,7 +291,7 @@ fn cards(rules: &[Rule], changeable: bool, now: i64) -> Html {
                 }
                 (permission(&rule.scope))
                 (duration(&rule.scope))
-                (key_note(&rule.scope, rule.key))
+                (key_note(&rule.scope, rule.key, enabled))
                 @if enabled && matches!(rule.scope.target, RuleTarget::Installation { .. }) {
                     button.btn.deny type="button" data-stop-rule=(format!("/automatic/{}/pause", rule.id)) { "Turn off and revoke" }
                 }
@@ -549,14 +557,23 @@ fn permission(scope: &RuleScope) -> Html {
 pub(in crate::approval) fn version(
     id: &Id,
     revision: i64,
-    scope: &RuleScope,
-    key: BoundKey,
+    version: &RuleVersion,
+    now: i64,
 ) -> Html {
+    let RuleVersion {
+        scope,
+        key,
+        enabled,
+    } = version;
+    let in_force = in_force(*enabled, scope, now);
     let content = html! {
         main.wide {
             h1 { "Automatic approval rule version " (revision) }
             section.card.rule-review {
-                (key_note(scope, key))
+                @if !in_force && *key == BoundKey::Live {
+                    p.detail { "This version gives nothing now." }
+                }
+                (key_note(scope, *key, in_force))
                 (permission(scope))
                 (duration(scope))
                 (identity(scope))

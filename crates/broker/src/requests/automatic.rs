@@ -237,10 +237,18 @@ pub(crate) struct Rule {
     generation: i64,
 }
 
+/// What one saved version of a rule covered, for the page that shows it.
+pub(crate) struct RuleVersion {
+    pub scope: RuleScope,
+    pub key: BoundKey,
+    /// It is the rule's current version, and the rule is enabled.
+    pub enabled: bool,
+}
+
 /// What became of the identity that a rule, or a version of one, is bound to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BoundKey {
-    /// The agent has it still. Only then does the rule give anything.
+    /// The agent has it still. Only then can the rule give anything.
     Live,
     /// The agent has another key now.
     Replaced,
@@ -352,24 +360,31 @@ impl Requests {
         Rule::from_row(&row)
     }
 
-    /// What version `revision` of the rule `id` covered, and what became of its key.
+    /// Version `revision` of the rule `id`, which a later one may have replaced.
     pub(crate) async fn automatic_version(
         &self,
         id: &Id,
         revision: i64,
-    ) -> Result<(RuleScope, BoundKey), RequestError> {
-        let scope: String = sqlx::query_scalar(
-            "SELECT scope FROM automatic_rule_versions WHERE rule_id = $1 AND revision = $2",
+    ) -> Result<RuleVersion, RequestError> {
+        let row = sqlx::query(
+            "SELECT v.scope, EXISTS(SELECT 1 FROM automatic_rules r
+                                    WHERE r.id = v.rule_id AND r.revision = v.revision
+                                      AND r.state = 'enabled') AS enabled
+             FROM automatic_rule_versions v WHERE v.rule_id = $1 AND v.revision = $2",
         )
         .bind(id.as_str())
         .bind(revision)
         .fetch_optional(&self.pool)
         .await?
         .ok_or(RequestError::NotFound)?;
+        let scope: String = row.try_get("scope")?;
         let scope = RuleScope::decode(&scope)?;
         let enrolled = enrolled_key(&mut *self.pool.acquire().await?, &scope.agent).await?;
-        let key = BoundKey::of(&scope.key_fingerprint, enrolled.as_deref());
-        Ok((scope, key))
+        Ok(RuleVersion {
+            key: BoundKey::of(&scope.key_fingerprint, enrolled.as_deref()),
+            scope,
+            enabled: row.try_get("enabled")?,
+        })
     }
 
     pub(crate) async fn enable_automatic_rules(

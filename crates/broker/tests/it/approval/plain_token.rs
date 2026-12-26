@@ -271,9 +271,36 @@ async fn after_a_revoke_the_saved_rule_says_that_it_gives_nothing() {
         for page in saved_pages(&broker, &rule).await {
             assert!(!page.contains(WARNING), "{bearer}: {page}");
             assert!(page.contains(REVOKED), "{bearer}: {page}");
+            assert!(!page.contains("This version gives nothing now."));
             assert!(!page.contains(&edit), "{bearer}: {page}");
         }
     }
+}
+
+/// The warning is of access that a copy of the token gets now, so it goes with the access.
+#[tokio::test]
+async fn a_rule_that_is_paused_or_removed_no_longer_warns_of_a_copy() {
+    let (broker, rule) = rule_of(true).await;
+    let stop = async |how: &str| {
+        let path = format!("/automatic/{rule}/{how}");
+        let stopped = broker.post_json(&path, &json!({})).await;
+        assert_eq!(stopped.status, StatusCode::OK, "{}", stopped.body);
+    };
+    stop("pause").await;
+    for page in saved_pages(&broker, &rule).await {
+        assert!(!page.contains(WARNING), "{page}");
+        assert!(!page.contains(KEY_CHANGED) && !page.contains(REVOKED));
+    }
+    stop("delete").await;
+    let version = broker
+        .get(&format!("/automatic/{rule}/versions/1"))
+        .await
+        .body;
+    assert!(!version.contains(WARNING), "{version}");
+    assert!(
+        version.contains("This version gives nothing now."),
+        "{version}"
+    );
 }
 
 async fn grant_of(broker: &TestBroker, request: &Id) -> String {
