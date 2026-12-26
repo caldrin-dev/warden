@@ -51,6 +51,10 @@ use crate::requests::{
 /// GitHub alone. Fixed: nothing GitHub said is passed on.
 const NOT_CHECKED: &str = "the checks before the step did not finish: GitHub could not be read, or \
                            the time ran out; nothing was used, try again later";
+/// Like [`NOT_CHECKED`], for an answer that stays too large however often it is asked for.
+const ANSWER_TOO_LARGE: &str = "one of GitHub's answers for the checks before the step is larger \
+                                than the broker reads; nothing was used, and calling again gives \
+                                the same answer: tell the owner";
 /// Another step of the same grant is running. It may be the step asked for, whose
 /// caller stopped waiting.
 const STEP_RUNNING: &str = "another call for this release is still running, and this one used \
@@ -286,7 +290,10 @@ async fn end_grant_if_done(state: &AppState, release: &ActiveRelease) {
 fn github_failed(agent: &AgentName, step: ReleaseStep, e: &GithubError) -> Failure {
     // The error's text is fixed and carries nothing GitHub said.
     tracing::warn!(agent = %agent, step = step.name(), error = %e, "a release call to GitHub failed, or had no time left");
-    refused(StatusCode::SERVICE_UNAVAILABLE, NOT_CHECKED)
+    match e {
+        GithubError::TooLarge => refused(StatusCode::CONFLICT, ANSWER_TOO_LARGE),
+        _ => refused(StatusCode::SERVICE_UNAVAILABLE, NOT_CHECKED),
+    }
 }
 
 /// Like [`github_failed`], once the step is claimed: calling again cannot help.
@@ -296,7 +303,8 @@ fn github_failed_after_claim(agent: &AgentName, step: ReleaseStep, e: &GithubErr
 }
 
 /// Whether `e` is GitHub's refusal to do what was asked, so that nothing was done and the
-/// same call can be refused again. A failure of GitHub's own and a limit on calls are not.
+/// same call can be refused again. A failure of GitHub's own, a limit on calls and a token
+/// it does not take are not: they pass, or end with a new token.
 fn is_final(e: &GithubError) -> bool {
     match e {
         GithubError::NotFound => true,
@@ -304,21 +312,56 @@ fn is_final(e: &GithubError) -> bool {
             status.is_client_error()
                 && !matches!(
                     *status,
-                    StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
+                    StatusCode::UNAUTHORIZED | StatusCode::REQUEST_TIMEOUT
                 )
         }
-        GithubError::Unreachable | GithubError::Unreadable => false,
+        GithubError::Unreachable
+        | GithubError::RateLimited
+        | GithubError::TooLarge
+        | GithubError::Unreadable => false,
+    }
+}
+
+/// How the tag step of `release` ended when GitHub answered the call for the ref at
+/// `object` with `e`. GitHub gives a tag that exists the status of other refusals, so the
+/// tag is read again to tell them apart.
+async fn ref_not_created(
+    state: &AppState,
+    agent: &AgentName,
+    github: &ReleaseClient<'_>,
+    release: &ActiveRelease,
+    object: String,
+    e: &GithubError,
+) -> StepFailure {
+    let step = ReleaseStep::Tag;
+    let failure = github_failed_after_claim(agent, step, e);
+    if !is_final(e) {
+        return failure;
+    }
+    match github.tag_target(&release.grant().tag).await {
+        Ok(None) => {
+            state.requests.tag_refused(release, object.clone());
+            StepFailure::RefRefused { object }
+        }
+        Ok(Some(_)) => StepFailure::TagAppeared,
+        Err(e) => github_failed_after_claim(agent, step, &e),
     }
 }
 
 /// Why `step` of `release`, which is claimed, is refused. Only the manifest step
 /// leaves something in the database that says it finished; a finished publish ends the
-/// grant.
+/// grant. A tag that GitHub refused gets the message of the first call again, as the owner
+/// can still put it in place.
 async fn used(
     state: &AppState,
     release: &ActiveRelease,
     step: ReleaseStep,
 ) -> Result<Failure, RequestError> {
+    if step == ReleaseStep::Tag
+        && let Some(object) = state.requests.refused_tag(release)
+    {
+        return Ok(StepFailure::RefRefused { object }.refusal());
+    }
     let is_done =
         step == ReleaseStep::Manifest && state.requests.recorded_manifest(release).await?.is_some();
     Ok(refused(
@@ -418,17 +461,9 @@ async fn create_claimed(
     if created != expected {
         return Err(StepFailure::TagDiffers);
     }
-    github.create_ref(&grant.tag, &created).await.map_err(|e| {
-        let failure = github_failed_after_claim(agent, step, &e);
-        if is_final(&e) {
-            StepFailure::RefRefused {
-                tag: grant.tag.clone(),
-                object: created.clone(),
-            }
-        } else {
-            failure
-        }
-    })?;
+    if let Err(e) = github.create_ref(&grant.tag, &created).await {
+        return Err(ref_not_created(state, agent, github, release, created, &e).await);
+    }
 
     let is_recorded = state
         .requests

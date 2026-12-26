@@ -4,7 +4,7 @@
 //! A step is claimed before it is done and a claim is never given back, so a step
 //! that fails after its claim stays used: the agent asks the owner again.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -339,16 +339,42 @@ impl Requests {
         let is_first = running.grants().insert(release.grant_id.clone());
         is_first.then(|| RunningRelease { release, running })
     }
+
+    /// Keep that GitHub refused to put the tag of `release` in place at the tag object
+    /// `object`, for [`Self::refused_tag`].
+    pub(crate) fn tag_refused(&self, release: &ActiveRelease, object: String) {
+        let grant = release.grant_id.clone();
+        self.running_steps.refused_tags().insert(grant, object);
+    }
+
+    /// The signed tag object that GitHub refused to put a tag on for `release`, if this
+    /// broker process saw that. It only words the refusal of a repeated call: the claim in
+    /// the database is what stops the call.
+    pub(crate) fn refused_tag(&self, release: &ActiveRelease) -> Option<String> {
+        let refused = self.running_steps.refused_tags();
+        refused.get(&release.grant_id).cloned()
+    }
 }
 
-/// The release grants with a step running. Kept in memory only: after a restart, no
-/// step runs.
+/// What is known of the steps of release grants in memory only.
 #[derive(Debug, Clone, Default)]
-pub(super) struct RunningSteps(Arc<Mutex<HashSet<Id>>>);
+pub(super) struct RunningSteps {
+    /// The grants with a step running: after a restart, no step runs.
+    running: Arc<Mutex<HashSet<Id>>>,
+    /// The signed tag object of each grant whose tag GitHub refused. One short entry for an
+    /// approval at most, so none is removed.
+    refused_tags: Arc<Mutex<HashMap<Id, String>>>,
+}
 
 impl RunningSteps {
     fn grants(&self) -> MutexGuard<'_, HashSet<Id>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.running.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn refused_tags(&self) -> MutexGuard<'_, HashMap<Id, String>> {
+        self.refused_tags
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 

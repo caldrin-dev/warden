@@ -5,7 +5,6 @@ use std::borrow::Cow;
 
 use axum::http::StatusCode;
 use warden_broker_proto::AgentName;
-use warden_broker_proto::release::ReleaseTag;
 
 use super::refused;
 use super::supervised::{Progress, Recorded};
@@ -26,13 +25,13 @@ pub(super) enum StepFailure {
     NotSigned,
     /// GitHub made a tag object other than the one the broker signed.
     TagDiffers,
-    /// GitHub made the signed tag object, and refused to put `tag` in place at it.
+    /// GitHub made the signed tag object, and refused to put the tag in place at it.
     RefRefused {
-        /// The tag of the release.
-        tag: ReleaseTag,
         /// The id of the tag object, which the broker computed.
         object: String,
     },
+    /// Another tag of the same name was made before the signed one was in place.
+    TagAppeared,
     /// GitHub failed, or did not answer in time. It may have done part of the step.
     Github,
     /// The tag was created, and its audit entry could not be written.
@@ -60,13 +59,21 @@ impl StepFailure {
     /// made of values the broker validated or computed.
     pub(super) fn message(&self) -> Cow<'static, str> {
         Cow::Borrowed(match self {
-            Self::RefRefused { tag, object } => {
+            // Without the tag, whose name the agent chose, so that nobody copies it from here
+            // into a command.
+            Self::RefRefused { object } => {
                 return Cow::Owned(format!(
                     "GitHub refused to put the signed tag in place, and the step is used; do not \
                      call again or ask for a new grant, which can end the same way. The signed tag \
-                     is on GitHub as object {object}: ask the owner to create refs/tags/{tag} at \
-                     it, then go on with the steps left under this grant"
+                     is on GitHub as object {object}: ask the owner to put it in place as \"When \
+                     GitHub refuses the tag\" in docs/github-app.md says, then go on with the \
+                     steps left under this grant"
                 ));
+            }
+            Self::TagAppeared => {
+                "a tag of this name appeared on GitHub before the signed one was in place, and \
+                 the step is used; do not call again, and do not delete or move that tag: ask the \
+                 owner to find out who made it"
             }
             Self::NotStarted => {
                 "the broker could not write the start of the step to its audit log, so GitHub was \

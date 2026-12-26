@@ -6,9 +6,11 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::json;
 use warden_broker::requests::RequestError;
-use warden_broker::testkit::upstream::Scripted;
+use warden_broker::testkit::upstream::{Gate, Scripted};
+use warden_broker::testkit::wait::within_hang;
 use warden_broker::testkit::{TestBroker, TestResponse};
 use warden_broker_proto::Window;
+use warden_broker_proto::release::STEP_USED;
 
 use super::{HEAD, Harness, PARENT, REPO, SIDE, Shape, TAG, approved_at, harness, repo};
 
@@ -97,13 +99,23 @@ async fn a_ref_github_refuses_is_recovered_with_the_signed_tag() {
             format!(
                 "GitHub refused to put the signed tag in place, and the step is used; do not call \
                  again or ask for a new grant, which can end the same way. The signed tag is on \
-                 GitHub as object {object}: ask the owner to create refs/tags/{TAG} at it, then go \
-                 on with the steps left under this grant"
+                 GitHub as object {object}: ask the owner to put it in place as \"When GitHub \
+                 refuses the tag\" in docs/github-app.md says, then go on with the steps left \
+                 under this grant"
             )
         );
         let failed = h.broker.audit_events("release_step_failed").await;
         assert_eq!(failed[0]["reason"], error(&refused));
         assert!(tag_step_used(&h, &release).await);
+
+        // The same call again: the same way out, and nothing asked of GitHub.
+        let asked = github.record().len();
+        let again = call(&h, "tag", TAG).await;
+        assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.body);
+        assert_eq!(error(&again), error(&refused));
+        assert_eq!(github.record().len(), asked);
+        let started = h.broker.audit_events("release_step_started").await;
+        assert_eq!(started.len(), 1);
 
         // The owner does as the message says, and the grant's other steps work.
         github.answer_normally();
@@ -128,23 +140,119 @@ async fn a_ref_github_refuses_is_recovered_with_the_signed_tag() {
     }
 }
 
-/// A failure that may pass, or after which the ref may be there, does not say that GitHub
-/// refused.
+/// A failure that may pass, such as a limit on calls or a token GitHub does not take, or
+/// after which the ref may be there, does not say that GitHub refused.
 #[tokio::test]
 async fn a_ref_github_may_have_made_is_not_called_refused() {
-    for (status, body) in [(500, "{}"), (429, "{}"), (201, "{}")] {
+    let answer = |status| Scripted::with_body(status, "{}".to_owned());
+    for (case, scripted) in [
+        ("500", answer(500)),
+        ("429", answer(429)),
+        ("unreadable", answer(201)),
+        ("401", answer(401)),
+        ("retry later", answer(403).header("retry-after", "60")),
+        (
+            "no call left",
+            answer(403).header("x-ratelimit-remaining", "0"),
+        ),
+    ] {
         let h = harness(Shape::Everything).await;
         approved_at(&h, TAG, HEAD).await;
         h.upstream
             .github_release()
-            .answer_path_with("/git/refs", Scripted::with_body(status, body.to_owned()));
+            .answer_path_with("/git/refs", scripted);
         let failed = call(&h, "tag", TAG).await;
         assert_eq!(failed.status, StatusCode::CONFLICT, "{}", failed.body);
         assert!(
             error(&failed).starts_with("GitHub could not complete the step"),
-            "{status}: {}",
+            "{case}: {}",
             failed.body
         );
+        assert_eq!(error(&call(&h, "tag", TAG).await), STEP_USED, "{case}");
+    }
+}
+
+/// Someone else makes a tag of the same name between the checks and the ref: GitHub's
+/// answer has the status of other refusals, and nobody is told to put a tag there.
+#[tokio::test]
+async fn a_tag_that_appeared_before_the_ref_is_not_called_refused() {
+    let h = harness(Shape::Everything).await;
+    let release = approved_at(&h, TAG, HEAD).await;
+    let github = h.upstream.github_release();
+    let gate = Gate::new();
+    github.answer_path_with(
+        "/git/refs",
+        Scripted::with_body(422, "{}".to_owned()).held_by(&gate),
+    );
+    let other_tag = async {
+        while !github
+            .record()
+            .iter()
+            .any(|call| call.path_and_query.ends_with("/git/refs"))
+        {
+            tokio::task::yield_now().await;
+        }
+        github.add_lightweight_tag(&repo(REPO), TAG, PARENT);
+        gate.open();
+    };
+    let both = async { tokio::join!(call(&h, "tag", TAG), other_tag).0 };
+    let failed = within_hang("the tag step", both).await;
+    assert_eq!(failed.status, StatusCode::CONFLICT, "{}", failed.body);
+    assert_eq!(
+        error(&failed),
+        "a tag of this name appeared on GitHub before the signed one was in place, and the step \
+         is used; do not call again, and do not delete or move that tag: ask the owner to find \
+         out who made it"
+    );
+    assert!(tag_step_used(&h, &release).await);
+}
+
+/// So many tags below the name that the broker does not read their list still clash.
+#[tokio::test]
+async fn more_tags_below_a_name_than_the_broker_reads_clash_with_it() {
+    let h = harness(Shape::Everything).await;
+    let release = approved_at(&h, TAG, HEAD).await;
+    h.upstream.github_release().answer_path_with(
+        &format!("/git/matching-refs/tags/{TAG}/"),
+        Scripted::with_body(200, vec![b' '; 1024 * 1024 + 1]),
+    );
+    let refused = call(&h, "tag", TAG).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert!(
+        error(&refused).starts_with("git cannot hold this tag"),
+        "{}",
+        refused.body
+    );
+    assert!(!tag_step_used(&h, &release).await);
+}
+
+/// An answer that is too large stays so: neither the request nor the step invites a repeat.
+#[tokio::test]
+async fn an_answer_too_large_to_read_is_not_worth_another_try() {
+    let h = harness(Shape::Everything).await;
+    let release = approved_at(&h, TAG, HEAD).await;
+    let too_large = || Scripted::with_body(200, vec![b' '; 1024 * 1024 + 1]);
+    let github = h.upstream.github_release();
+    github.answer_path_with(&format!("/git/ref/tags/{TAG}"), too_large());
+    let refused = call(&h, "tag", TAG).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(
+        error(&refused),
+        "one of GitHub's answers for the checks before the step is larger than the broker reads; \
+         nothing was used, and calling again gives the same answer: tell the owner"
+    );
+    assert!(!tag_step_used(&h, &release).await);
+
+    github.answer_path_with(&format!("/git/commits/{SIDE}"), too_large());
+    let request = TestBroker::release_request("Release", REPO, "v1.2.4", SIDE, Window::D1);
+    let agent = "build-agent".parse().unwrap();
+    match h.broker.state().requests.create(&agent, request).await {
+        Err(RequestError::Rejected(message)) => assert_eq!(
+            message,
+            "one of GitHub's answers about this release, such as the commit or CHANGELOG.md, is \
+             larger than the broker reads (1 MiB); asking again gives the same answer"
+        ),
+        other => panic!("expected a rejection, got {other:?}"),
     }
 }
 

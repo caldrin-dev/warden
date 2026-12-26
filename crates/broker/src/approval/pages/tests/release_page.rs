@@ -261,15 +261,22 @@ fn an_unmerged_commit_is_warned_of_and_bound() {
     }
 }
 
-/// The warning is the first thing after the line that names the release, so that a phone
-/// shows it without scrolling.
+/// The agent chooses the tag and how long it is, so nothing it names comes before the
+/// warning: neither on the request nor on the grant's card.
 #[test]
-fn the_unmerged_warning_comes_before_the_note_about_the_key() {
-    let html = approve(&unmerged_view("v1.2.3"), &LinkHosts::default(), NOW).into_string();
-    let at = |text: &str| html.find(text).unwrap_or_else(|| panic!("{text}: {html}"));
-    assert!(at(COMMIT) < at(UNMERGED), "{html}");
-    assert!(at(UNMERGED) < at("Signs with your release key"), "{html}");
-    assert_eq!(html.matches(UNMERGED).count(), 1, "{html}");
+fn the_unmerged_warning_comes_before_the_tag() {
+    let tag = "hotfix/v1.2.4";
+    let page = approve(&unmerged_view(tag), &LinkHosts::default(), NOW).into_string();
+    let list = unmerged_grants(tag);
+    let card = grants(&list, &idle(&list), &LinkHosts::default(), NOW, 0).into_string();
+    for html in [&page, &card] {
+        let at = |text: &str| html.find(text).unwrap_or_else(|| panic!("{text}: {html}"));
+        assert!(at(UNMERGED) < at(tag), "{html}");
+        assert!(at(UNMERGED) < at(COMMIT), "{html}");
+        assert_eq!(html.matches(UNMERGED).count(), 1, "{html}");
+    }
+    let key = page.find("Signs with your release key").unwrap();
+    assert!(page.find(UNMERGED).unwrap() < key, "{page}");
 }
 
 /// A tag is text in the page and one part of the link's path, whatever it holds.

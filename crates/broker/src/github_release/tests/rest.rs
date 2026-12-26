@@ -478,7 +478,7 @@ async fn a_section_that_ends_in_the_cut_marker_was_not_cut() {
 }
 
 #[tokio::test]
-async fn changelog_of_more_than_a_mebibyte_is_unreadable() {
+async fn changelog_of_more_than_a_mebibyte_is_too_large() {
     let (upstream, api, repo) = fixture().await;
     let big = format!("## [1.2.3]\n{}\n", "x".repeat(1024 * 1024));
     upstream
@@ -490,7 +490,7 @@ async fn changelog_of_more_than_a_mebibyte_is_unreadable() {
             .changelog_section(&id('1'), "1.2.3")
             .await
             .unwrap_err(),
-        GithubError::Unreadable
+        GithubError::TooLarge
     );
 }
 
@@ -518,7 +518,7 @@ async fn answers_that_repeat_a_large_commit_message_are_read_up_to_1_mib() {
     fake.answer_path_with(&compare, with_message(1024 * 1024));
     assert_eq!(
         client.on_default_branch(&id('1')).await.unwrap_err(),
-        GithubError::Unreadable
+        GithubError::TooLarge
     );
 }
 

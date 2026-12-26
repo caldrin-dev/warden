@@ -62,6 +62,8 @@ async fn release_rule_covers_a_commit_off_the_default_branch_as_long_as_it_is() 
     ] {
         assert!(page.body.contains(note), "{note}: {}", page.body);
     }
+    let at = |text: &str| page.body.find(text).unwrap();
+    assert!(at("This code was not merged") < at(name), "{}", page.body);
     let repo_name = repo(REPO);
     let agent = AGENT.parse().unwrap();
     let tag = name.to_owned().try_into().unwrap();

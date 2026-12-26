@@ -456,7 +456,11 @@ impl ReleaseClient<'_> {
         let mut path = vec!["git", "matching-refs", "tags"];
         path.extend(parts);
         path.push("");
-        let below: Vec<RefAnswer> = self.get(&path, &[]).await?;
+        let below: Vec<RefAnswer> = match self.get(&path, &[]).await {
+            // Without a tag below the name, the list is empty.
+            Err(GithubError::TooLarge) => return Ok(true),
+            other => other?,
+        };
         let folder = format!("refs/tags/{tag}/");
         Ok(below.iter().any(|found| found.name.starts_with(&folder)))
     }
@@ -505,7 +509,7 @@ impl ReleaseClient<'_> {
     ///
     /// # Errors
     /// A [`GithubError`] when the file cannot be read (a file over 1 MiB is
-    /// [`GithubError::Unreadable`]).
+    /// [`GithubError::TooLarge`]).
     pub async fn changelog_section(
         &self,
         id: &CommitId,

@@ -9,13 +9,14 @@
 //! redirects, no retries, no encoded answers, a bounded body.
 //!
 //! No text GitHub sent reaches an error, a log line or an audit entry: a
-//! [`GithubError`] is one of four fixed cases, and the status of a refusal is a
+//! [`GithubError`] is one of a few fixed cases, and the status of a refusal is a
 //! number. A key or token appears only in a request's `Authorization` header.
 
 mod rest;
 pub(crate) mod tag_object;
 
-use http::{Method, StatusCode};
+use http::header::RETRY_AFTER;
+use http::{HeaderMap, Method, StatusCode};
 use secrecy::ExposeSecret as _;
 use serde::Deserialize;
 use serde_json::json;
@@ -38,12 +39,18 @@ pub enum GithubError {
     /// GitHub answered with a status the call does not expect.
     #[error("GitHub refused the request")]
     Refused(StatusCode),
+    /// GitHub takes no more calls for now. See [`is_rate_limited`].
+    #[error("GitHub limits the calls for now")]
+    RateLimited,
     /// GitHub answered `404`: the repository does not exist, or the release App
     /// is not installed on it.
     #[error("GitHub does not have what was asked for")]
     NotFound,
-    /// The answer was not the expected JSON, was larger than the limit or was
-    /// encoded, or the token it carried is wider or longer-lived than asked.
+    /// The answer is larger than the limit. Asking again gives the same one.
+    #[error("GitHub's answer was too large")]
+    TooLarge,
+    /// The answer was not the expected JSON or was encoded, or the token it carried is
+    /// wider or longer-lived than asked.
     #[error("GitHub's answer was not understood")]
     Unreadable,
 }
@@ -52,9 +59,23 @@ impl From<Failure> for GithubError {
     fn from(failure: Failure) -> Self {
         match failure {
             Failure::Key | Failure::Unreachable => Self::Unreachable,
-            Failure::TooLarge | Failure::Encoded => Self::Unreadable,
+            Failure::TooLarge => Self::TooLarge,
+            Failure::Encoded => Self::Unreadable,
         }
     }
+}
+
+/// Whether an answer with `status` and `headers` is GitHub's limit on calls: `429`, or a
+/// `403` that says when to come back or that no call is left. GitHub can also limit calls
+/// with a `403` that says so in its text alone, which is not read: that one passes for a
+/// refusal.
+fn is_rate_limited(status: StatusCode, headers: &HeaderMap) -> bool {
+    status == StatusCode::TOO_MANY_REQUESTS
+        || (status == StatusCode::FORBIDDEN
+            && (headers.contains_key(RETRY_AFTER)
+                || headers
+                    .get("x-ratelimit-remaining")
+                    .is_some_and(|left| left == "0")))
 }
 
 /// The permissions of a release token: all of them, nothing else.
@@ -172,6 +193,7 @@ pub(crate) async fn call(
         status if status == call.success => Ok(github_http::read_body(response, call.limit).await?),
         // The body is never read: nothing GitHub says is passed on.
         StatusCode::NOT_FOUND => Err(GithubError::NotFound),
+        status if is_rate_limited(status, response.headers()) => Err(GithubError::RateLimited),
         status => Err(GithubError::Refused(status)),
     }
 }

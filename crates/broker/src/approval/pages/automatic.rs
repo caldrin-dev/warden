@@ -470,8 +470,8 @@ fn permission(scope: &RuleScope) -> Html {
                 (Access::CommitSigning {}, ExactDetails::CommitSigning(key)) =>
                     (super::commit_signing::access(&key.key_fingerprint)),
                 (Access::Release { repository, tag, commit }, ExactDetails::Release { manifest, publish, tag_in_place, off_default_branch, .. }) => {
-                    p { "Release " (repository) " " bdi { (tag) } " at " code { (commit) } }
                     @if *off_default_branch { (super::release::unmerged_note()) }
+                    p { "Release " (repository) " " bdi { (tag) } " at " code { (commit) } }
                     (super::release::look_alike_note(tag))
                     @if !tag_in_place { p { "Sign and create the tag." } }
                     @if let Some(name) = manifest { p { "Sign " (name) "." } }

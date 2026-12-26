@@ -114,8 +114,8 @@ fn step_words(
 }
 
 /// What approving a release gives, for the approval and pending pages. The warning about
-/// the commit comes right after the line that names it, so that a phone shows it without
-/// scrolling. `facts` is `None` in the list of requests, which does not read them.
+/// the commit comes before the line with the tag, whose length the agent chooses, so that no
+/// tag can push it off a phone's screen. `facts` is `None` in the list of requests, which does not read them.
 pub(super) fn access(
     request: &CreateRequest,
     policy: &ReleasePolicy,
@@ -125,11 +125,11 @@ pub(super) fn access(
         return html! {};
     };
     html! {
+        @if facts.is_some_and(|facts| !facts.on_default_branch) { (unmerged_note()) }
         span {
             "Release " code { bdi { (tag) } } " of " code { bdi { (repository) } }
             " at " code { (commit) }
         }
-        @if facts.is_some_and(|facts| !facts.on_default_branch) { (unmerged_note()) }
         strong.badge.modify {
             (icon(14, "2.4", &warning_icon())) " Signs with your release key, and publishes"
         }
@@ -207,11 +207,11 @@ pub(super) fn facts(request: &CreateRequest, policy: &ReleasePolicy, facts: &Rel
 pub(super) fn grant_access(grant: &ReleaseGrant, progress: Option<ReleaseProgress>) -> Html {
     let progress = progress.unwrap_or(NOTHING_DONE);
     html! {
+        @if grant.off_default_branch { (unmerged_note()) }
         span {
             "Release " code { bdi { (grant.tag) } } " of " code { bdi { (grant.repository) } }
             " at " code { (grant.commit) }
         }
-        @if grant.off_default_branch { (unmerged_note()) }
         (look_alike_note(&grant.tag))
         span.detail { "Key " code { (grant.key_fingerprint) } }
         ul.steps role="list" {

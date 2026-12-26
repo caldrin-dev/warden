@@ -30,8 +30,12 @@ const NOTHING_LEFT: &str = "nothing left to do: the tag exists and this reposito
 /// What the broker says when GitHub has no such repository installation or commit.
 const NOT_ON_GITHUB: &str =
     "GitHub has no such commit, or the release App is not installed on this repository";
-/// What the broker says when GitHub cannot be asked, whatever the reason.
+/// What the broker says when GitHub cannot be asked, for a reason that may pass.
 const GITHUB_UNAVAILABLE: &str = "GitHub could not be asked about this release; try again";
+/// What the broker says when it does not read an answer of GitHub to its end.
+const ANSWER_TOO_LARGE: &str = "one of GitHub's answers about this release, such as the commit or \
+                                CHANGELOG.md, is larger than the broker reads (1 MiB); asking \
+                                again gives the same answer";
 
 /// What the broker read from GitHub for a release request, stored with it as JSON.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -138,6 +142,7 @@ fn github_failed(e: &GithubError) -> RequestError {
     tracing::warn!(error = %e, "release request: GitHub could not be asked");
     match e {
         GithubError::NotFound => RequestError::Rejected(NOT_ON_GITHUB.to_owned()),
+        GithubError::TooLarge => RequestError::Rejected(ANSWER_TOO_LARGE.to_owned()),
         _ => RequestError::Rejected(GITHUB_UNAVAILABLE.to_owned()),
     }
 }
