@@ -91,7 +91,7 @@ fn part_of_many(repositories: usize, permissions: &str) -> PendingView {
     view
 }
 
-fn part() -> PendingView {
+pub(super) fn part() -> PendingView {
     part_of_many(3, "contents:write,issues:write,pull_requests:write")
 }
 
@@ -136,7 +136,7 @@ fn api() -> PendingView {
 }
 
 /// What is left of [`api`] with `methods`.
-fn part_of_api(methods: &[&str]) -> PendingView {
+pub(super) fn part_of_api(methods: &[&str]) -> PendingView {
     let mut view = api();
     let Destination::Api(policy) = &view.destination else {
         panic!("an API destination");
@@ -382,6 +382,7 @@ fn the_page_of_a_part_says_what_is_left_out_and_sends_what_it_keeps() {
     )));
     // A rule matches a whole request.
     assert!(!html.contains(r#"id="set-up-rule""#), "{html}");
+    assert!(html.contains(r#"id="no-rule""#), "{html}");
     assert!(html.contains(r#"id="approve""#), "{html}");
 }
 

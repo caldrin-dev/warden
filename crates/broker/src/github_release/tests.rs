@@ -220,23 +220,14 @@ async fn release_token_scope_ignores_ascii_case() {
 async fn release_token_refuses_an_expiry_that_is_not_credible() {
     let (upstream, api) = github().await;
     let exact = json!({"contents": "write", "metadata": "read"});
-    for expires_at in ["2026-11-08T12:00:00Z", "2026-11-08T14:00:01Z", "soon"] {
-        upstream
-            .github_release()
-            .answer_everything_with(token_answer(&exact, expires_at));
-        let err = release_token(&api, &app(), INSTALLATION_ID, &repo(), NOW)
-            .await
-            .unwrap_err();
-        assert_eq!(err, GithubError::Unreadable, "{expires_at}");
-    }
+    // The shared token validation tests own the full expiry table.
     upstream
         .github_release()
-        .answer_everything_with(token_answer(&exact, "2026-11-08T14:00:00Z"));
-    assert!(
-        release_token(&api, &app(), INSTALLATION_ID, &repo(), NOW)
-            .await
-            .is_ok()
-    );
+        .answer_everything_with(token_answer(&exact, "2026-11-08T14:00:01Z"));
+    let err = release_token(&api, &app(), INSTALLATION_ID, &repo(), NOW)
+        .await
+        .unwrap_err();
+    assert_eq!(err, GithubError::Unreadable);
 }
 
 #[tokio::test]
@@ -264,7 +255,35 @@ async fn refuses_oversized_answers() {
         let err = installation_for(&api, &app(), &repo(), NOW)
             .await
             .unwrap_err();
-        assert_eq!(err, GithubError::Unreadable);
+        assert_eq!(err, GithubError::TooLarge);
+    }
+}
+
+#[tokio::test]
+async fn a_limit_on_calls_is_told_from_a_refusal() {
+    let (upstream, api) = github().await;
+    let refused = GithubError::Refused(StatusCode::FORBIDDEN);
+    for (scripted, expected) in [
+        (Scripted::status(429), GithubError::RateLimited),
+        (
+            Scripted::status(403).header("retry-after", "60"),
+            GithubError::RateLimited,
+        ),
+        (
+            Scripted::status(403).header("x-ratelimit-remaining", "0"),
+            GithubError::RateLimited,
+        ),
+        (
+            Scripted::status(403).header("x-ratelimit-remaining", "4999"),
+            refused.clone(),
+        ),
+        (Scripted::status(403), refused),
+    ] {
+        upstream.github_release().answer_everything_with(scripted);
+        let err = installation_for(&api, &app(), &repo(), NOW)
+            .await
+            .unwrap_err();
+        assert_eq!(err, expected);
     }
 }
 
@@ -372,6 +391,8 @@ fn error_messages_are_fixed() {
             GithubError::Refused(StatusCode::FORBIDDEN),
             "GitHub refused the request",
         ),
+        (GithubError::RateLimited, "GitHub limits the calls for now"),
+        (GithubError::TooLarge, "GitHub's answer was too large"),
         (
             GithubError::NotFound,
             "GitHub does not have what was asked for",

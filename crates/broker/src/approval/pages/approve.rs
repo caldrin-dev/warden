@@ -7,7 +7,15 @@ use super::{
     choose, destination_access, github_token, icon, layout, operation_details, release,
     stated_fields, window_words,
 };
+use crate::requests::automatic::{ENROLL_COMMAND, Eligibility};
 use crate::requests::{Destination, LinkHosts, PendingView};
+
+/// Whether this is a release of a commit that is not on the default branch.
+fn is_unmerged(view: &PendingView) -> bool {
+    view.release
+        .as_ref()
+        .is_some_and(|facts| !facts.on_default_branch)
+}
 
 fn question(view: &PendingView) -> Html {
     html! {
@@ -20,6 +28,7 @@ fn question(view: &PendingView) -> Html {
                 Access::Api { .. } => " to make API calls",
                 Access::GithubToken(_) => " to get GitHub tokens",
                 Access::CommitSigning {} => " to sign commits",
+                Access::Release { .. } if is_unmerged(view) => " to release unmerged code",
                 Access::Release { .. } => " to publish a release",
                 Access::Operation(call) => {
                     @if call.deployment { " to make one deployment on " } @else { " to send one call to " }
@@ -35,10 +44,10 @@ fn question(view: &PendingView) -> Html {
 #[cfg(test)]
 pub(super) const TOKEN: &str = "example-approval-token";
 
-/// [`for_identity`] of an agent that rules can be made for, for page fixtures.
+/// [`for_identity`] on a broker with a passkey, for page fixtures.
 #[cfg(test)]
 pub(super) fn approve(view: &PendingView, hosts: &LinkHosts, now: i64) -> Html {
-    for_identity(view, TOKEN, hosts, now, true)
+    for_identity(view, TOKEN, hosts, now, Eligibility::of(view, true))
 }
 
 /// The page of `view`, which `token` leads to: a whole request or what the owner kept of
@@ -48,16 +57,10 @@ pub(in crate::approval) fn for_identity(
     token: &str,
     hosts: &LinkHosts,
     now: i64,
-    can_remember: bool,
+    eligibility: Eligibility,
 ) -> Html {
     let remaining = (view.expires_at - now).max(0);
     let not_approvable = github_token::not_approvable(view);
-    // A rule matches a whole request with all of the default, so none can be made from a
-    // part of one, nor from a renewal that goes without some of the default.
-    let can_remember = can_remember
-        && view.operation.is_none()
-        && !choose::is_part(view)
-        && !choose::lacks_default(view);
     let call = match (&view.request.access, &view.operation) {
         (Access::Operation(access), Some(review)) => Some((access, review)),
         _ => None,
@@ -92,6 +95,8 @@ pub(in crate::approval) fn for_identity(
                     div.field.tight {
                         @if let (Destination::Api(policy), Some(part)) = (&view.destination, &view.api) {
                             (super::scope_access(policy, &part.kept))
+                        } @else if let Destination::Release(policy) = &view.destination {
+                            (release::access(&view.request, policy, view.release.as_ref()))
                         } @else {
                             (destination_access(&view.agent, &view.request, &view.destination, view.github.as_ref()))
                         }
@@ -138,8 +143,17 @@ pub(in crate::approval) fn for_identity(
                             }
                         }
                     }
-                    @if can_remember && not_approvable.is_none() {
-                        button.btn.ghost #set-up-rule type="button" { "Always approve…" }
+                    // What cannot be approved at all has said so already.
+                    @if not_approvable.is_none() {
+                        @if let Some(reason) = eligibility.reason() {
+                            p.detail #no-rule {
+                                @if let Some((before, after)) = reason.split_once(ENROLL_COMMAND) {
+                                    (before) code { (ENROLL_COMMAND) } (after)
+                                } @else { (reason) }
+                            }
+                        } @else {
+                            button.btn.ghost #set-up-rule type="button" { "Always approve…" }
+                        }
                     }
                     p.result #result role="status" {}
                 }

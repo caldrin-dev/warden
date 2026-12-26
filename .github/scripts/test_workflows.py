@@ -124,13 +124,60 @@ class ConcurrencyTest(unittest.TestCase):
         """critical-path needs its jobs to succeed, and report-red-main needs main."""
         text = (WORKFLOWS / "ci.yml").read_text()
         critical = text.split("\n  critical-path:\n")[1].split("\n    steps:\n")[0]
-        self.assertIn("\n    if: github.event_name == 'pull_request'\n", critical)
+        # A skipped tag lookup must not count as a failed or cancelled PR.
+        self.assertRegex(
+            critical,
+            r"(?m)^    if: (?:>-\s+)?github\.event_name == 'pull_request'"
+            r" && !cancelled\(\) && !failure\(\)$",
+        )
         report = text.split("\n  report-red-main:\n")[1].split("\n    steps:\n")[0]
         self.assertIn(
             "always() && (github.event_name == 'push' || github.event_name == 'schedule')\n"
             "      && github.ref == 'refs/heads/main'\n",
             report,
         )
+
+
+class ArchiveCheckTest(unittest.TestCase):
+    """A tag can reuse only the result of a successful push at that commit."""
+
+    def test_only_the_exact_success_skips_duplicate_compilation(self) -> None:
+        """Run the decision with a stand-in for the GitHub CLI."""
+        _, steps = jobs((WORKFLOWS / "ci.yml").read_text())["archive-check"]
+        command = steps[0].split("run: |\n", 1)[1]
+        fake = """
+        gh() {
+            case " $* " in
+                *" --workflow ci.yml --branch main --event push --commit abc "*) ;;
+                *) return 2 ;;
+            esac
+            echo "$RESPONSE"
+            return "$STATUS"
+        }
+        """
+        for response, status, reuse in [
+            ("abc success", "0", True),
+            ("abc failure", "0", False),
+            ("abc cancelled", "0", False),
+            ("def success", "0", False),
+            ("", "0", False),
+            ("abc success", "1", False),
+        ]:
+            with self.subTest(response=response, status=status), tempfile.TemporaryDirectory() as d:
+                output = Path(d) / "output"
+                output.touch()
+                subprocess.run(
+                    ["bash", "-eu", "-c", fake + command],
+                    env={
+                        "GITHUB_SHA": "abc",
+                        "GITHUB_OUTPUT": str(output),
+                        "RESPONSE": response,
+                        "STATUS": status,
+                    },
+                    check=True,
+                    capture_output=True,
+                )
+                self.assertEqual(output.read_text(), "checked=true\n" if reuse else "")
 
 
 class ReleaseImageTest(unittest.TestCase):

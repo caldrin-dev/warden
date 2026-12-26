@@ -32,8 +32,6 @@ async fn approve_page_shows_fingerprint_goal_target() {
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert!(page.header("content-type").starts_with("text/html"));
     let html = &page.body;
-    // Bearer agents can receive a one-time grant but cannot hold a rule.
-    assert!(!html.contains("set-up-rule"));
     assert!(html.contains(created.fingerprint.as_str()), "{html}");
     assert!(html.contains("<bdi>bot</bdi>"), "{html}");
     assert!(

@@ -257,7 +257,7 @@ impl Requests {
                 Some(reduced) => ("Reducing", self.reduce_rule(&rule, &reduced).await),
                 None => {
                     let stopped = self
-                        .stop_rule(&rule.id, "needs_review", Some(rule.generation))
+                        .stop_rule(&rule.id, super::NEEDS_REVIEW, Some(rule.generation))
                         .await;
                     let stopped = match stopped {
                         Err(RequestError::NotFound) => Ok(None),

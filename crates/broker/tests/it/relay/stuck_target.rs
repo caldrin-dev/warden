@@ -147,7 +147,11 @@ async fn revoking_while_the_target_starts_the_session_cuts_its_connection() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_target_that_does_not_start_the_session_in_time_is_cut_off() {
-    let s = key_target().await;
+    let s = super::key_target_with(&warden_broker::relay::RelayLimits {
+        onward_timeout: Duration::from_millis(750),
+        ..Default::default()
+    })
+    .await;
     let (in_exchange, closed) = stuck_target(&s).await;
     let agent = approved_agent(&s.broker, "bot").await;
     let c = login(&s.broker, s.relay, TARGET, &agent.key).await;
@@ -157,5 +161,6 @@ async fn a_target_that_does_not_start_the_session_in_time_is_cut_off() {
         .await
         .unwrap();
     assert_cut(closed).await;
-    await_events(&s.broker, "relay_session_ended", 1).await;
+    let ended = await_events(&s.broker, "relay_session_ended", 1).await;
+    assert_eq!(ended[0]["reason"], "target refused the session");
 }

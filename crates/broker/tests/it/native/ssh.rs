@@ -13,7 +13,7 @@ use warden_broker::{
         sshd::{Sshd, SshdLogin, current_user},
     },
 };
-use warden_broker_proto::{TargetName, UnixUser, Window};
+use warden_broker_proto::{TargetName, UnixUser};
 
 async fn cancel_handshake(
     stalled: tokio::net::TcpListener,
@@ -66,7 +66,6 @@ async fn broker_logs_in_to_pinned_relay_and_certificate_hosts_without_exporting_
             port: sshd.port(),
             mode,
             users: vec![user.clone()],
-            max_window: Window::H1,
             host_keys: vec![sshd.host_key().clone()],
             listing: Listing::Full,
         };

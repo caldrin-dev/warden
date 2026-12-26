@@ -64,7 +64,6 @@ fn nas_pinned(sshd: &Sshd, host_key: PublicKey) -> SshTarget {
         port: sshd.port(),
         mode: SshMode::Relay,
         users: vec![UnixUser::try_from(current_user()).unwrap()],
-        max_window: Window::H1,
         host_keys: vec![host_key],
         listing: Listing::Full,
     }

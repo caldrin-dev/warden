@@ -3,6 +3,7 @@
 use super::super::{approve, grants};
 use super::release_fixtures::{
     CHANGELOG, COMMIT, HALFWAY, KEY, release_facts, release_grants, release_pages, release_view,
+    unmerged_grants, unmerged_view,
 };
 use super::{NOW, idle};
 use crate::requests::{LinkHosts, ReleaseProgress};
@@ -231,6 +232,82 @@ fn pending_and_history_name_the_release() {
     for (name, html) in release_pages() {
         if name == "pending-release" || name == "history-release" {
             assert!(html.into_string().contains("v1.2.3"), "{name}");
+        }
+    }
+}
+
+const UNMERGED: &str = "This code was not merged into the default branch";
+
+/// The warning is on the page and the grant's card, and what the passkey signs tells
+/// the two cases apart.
+#[test]
+fn an_unmerged_commit_is_warned_of_and_bound() {
+    let merged = release_view(release_facts(Some(CHANGELOG)));
+    let html = page(release_facts(Some(CHANGELOG)));
+    assert!(!html.contains(UNMERGED), "{html}");
+    let unmerged = unmerged_view("v1.2.3");
+    let html = approve(&unmerged, &LinkHosts::default(), NOW).into_string();
+    assert!(html.contains(UNMERGED), "{html}");
+    assert!(html.contains("not on the default branch"), "{html}");
+    assert!(html.contains(" to release unmerged code"), "{html}");
+    assert_ne!(merged.destination_digest(), unmerged.destination_digest());
+
+    for (list, warns) in [
+        (release_grants(HALFWAY), false),
+        (unmerged_grants("v1.2.3"), true),
+    ] {
+        let html = grants(&list, &idle(&list), &LinkHosts::default(), NOW, 0).into_string();
+        assert_eq!(html.contains(UNMERGED), warns, "{html}");
+    }
+}
+
+/// The agent chooses the tag and how long it is, so nothing it names comes before the
+/// warning: neither on the request nor on the grant's card.
+#[test]
+fn the_unmerged_warning_comes_before_the_tag() {
+    let tag = "hotfix/v1.2.4";
+    let page = approve(&unmerged_view(tag), &LinkHosts::default(), NOW).into_string();
+    let list = unmerged_grants(tag);
+    let card = grants(&list, &idle(&list), &LinkHosts::default(), NOW, 0).into_string();
+    for html in [&page, &card] {
+        let at = |text: &str| html.find(text).unwrap_or_else(|| panic!("{text}: {html}"));
+        assert!(at(UNMERGED) < at(tag), "{html}");
+        assert!(at(UNMERGED) < at(COMMIT), "{html}");
+        assert_eq!(html.matches(UNMERGED).count(), 1, "{html}");
+    }
+    let key = page.find("Signs with your release key").unwrap();
+    assert!(page.find(UNMERGED).unwrap() < key, "{page}");
+}
+
+/// A tag is text in the page and one part of the link's path, whatever it holds.
+#[test]
+fn a_tag_with_odd_characters_stays_text() {
+    let hostile = r#"x"><b>&'#%2F"#;
+    let mut view = unmerged_view(hostile);
+    if let Some(facts) = &mut view.release {
+        facts.previous_tag = Some("@example/cli#1%2F&\"1.0".parse().unwrap());
+    }
+    let html = approve(&view, &LinkHosts::default(), NOW).into_string();
+    assert!(!html.contains("<b>"), "{html}");
+    assert!(
+        html.contains(&format!(
+            "/compare/%40example/cli%231%252F%26%221.0...{COMMIT}\""
+        )),
+        "{html}"
+    );
+    assert!(!html.contains("Some look"), "{html}");
+}
+
+/// Every page where the owner reads the tag to decide something says that its letters may
+/// not be what they look like. The rule's page is checked with a real rule.
+#[test]
+fn a_tag_that_can_look_like_another_is_noted() {
+    for (tag, noted) in [("\u{455}table", true), ("stable", false)] {
+        let page = approve(&unmerged_view(tag), &LinkHosts::default(), NOW).into_string();
+        let list = unmerged_grants(tag);
+        let card = grants(&list, &idle(&list), &LinkHosts::default(), NOW, 0).into_string();
+        for html in [page, card] {
+            assert_eq!(html.contains("Some look like others"), noted, "{html}");
         }
     }
 }

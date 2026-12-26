@@ -48,7 +48,7 @@ impl Decision {
 #[derive(PartialEq, Eq)]
 enum Live {
     Vacant,
-    Equivalent(GrantView),
+    Equivalent(Box<GrantView>),
     NeedsReview,
 }
 
@@ -174,7 +174,7 @@ impl Requests {
                 (grant, Some(resolution))
             }
             (RuleTarget::Exact(scope), _, None) => {
-                let destination = self.destination(request).await?;
+                let destination = self.destination(&request.access).await?;
                 if ExactScope::new(&request.access, &destination, checked.release.as_ref())?
                     != *scope
                 {
@@ -341,7 +341,7 @@ impl Requests {
             .await?;
         let snapshot = &candidate.rule.scope;
         let grant = match &live {
-            Live::Equivalent(grant) => grant.clone(),
+            Live::Equivalent(grant) => GrantView::clone(grant),
             Live::NeedsReview => return Ok(None),
             Live::Vacant => candidate.grant.clone(),
         };
@@ -645,7 +645,7 @@ impl Candidate {
             if answer != Live::Vacant {
                 return Ok(Live::NeedsReview);
             }
-            answer = Live::Equivalent(view);
+            answer = Live::Equivalent(Box::new(view));
         }
         Ok(answer)
     }

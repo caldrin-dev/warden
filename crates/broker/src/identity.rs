@@ -130,7 +130,8 @@ impl FromRequestParts<AppState> for Owner {
     }
 }
 
-/// Identity bound to review and token minting. Bearers have none.
+/// The identity that the caller proved, which [`AuthedAgent`] leaves for every agent.
+/// Automatic approval rules and token minting are bound to it.
 #[derive(Clone)]
 pub(crate) struct RuleIdentity(pub(crate) String);
 
@@ -239,7 +240,10 @@ impl FromRequestParts<AppState> for AuthedAgent {
             return Err(AuthRejection::Unauthorized);
         }
         match agents::authenticate(&state.pool, key).await {
-            Ok(name) => Ok(Self(name)),
+            Ok((name, identity)) => {
+                parts.extensions.insert(RuleIdentity(identity));
+                Ok(Self(name))
+            }
             Err(AgentError::Unknown | AgentError::Revoked) => Err(AuthRejection::Unauthorized),
             Err(e) => {
                 // The error comes from the database, never from the presented key.

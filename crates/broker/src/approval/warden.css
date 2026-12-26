@@ -172,9 +172,11 @@ code.perm{word-break:normal;overflow-wrap:anywhere;text-wrap:nowrap}
 code.extra-read{text-decoration:underline dotted;text-underline-offset:3px}
 code.extra-write{font-weight:700;text-decoration:underline;text-underline-offset:3px}
 code.sensitive{color:var(--deny);font-weight:700;text-decoration:underline double;text-underline-offset:3px}
-.sensitive-note{margin:0;border:1.5px solid var(--deny);border-radius:10px;padding:8px 10px;font-size:14px}
-.sensitive-note strong{display:inline-flex;align-items:flex-start;gap:6px;color:var(--deny)}
-.sensitive-note strong svg{flex:none;margin-top:4px}
+.sensitive-note,.danger-note{margin:0;border:1.5px solid var(--deny);border-radius:10px;padding:8px 10px;font-size:14px}
+.sensitive-note strong,.danger-note strong{display:inline-flex;align-items:flex-start;gap:6px;color:var(--deny)}
+.sensitive-note strong svg,.danger-note strong svg{flex:none;margin-top:4px}
+.danger-note strong{display:flex}
+#no-rule code{white-space:nowrap}
 .sensitive-note ul{margin:4px 0 0;padding-left:1.2em;display:flex;flex-direction:column;gap:4px}
 .cannot code{word-break:normal}
 .live-list code{color:var(--ink);word-break:normal;overflow-wrap:anywhere;min-width:0}
@@ -323,6 +325,7 @@ body:has(#approval) header,body:has(.review) header{border:none}
 .split .btn,.review .btn{font-size:16px;min-height:44px;height:auto;padding:12px 5px}
 #set-up-rule{border:none;background:var(--soft);color:var(--soft-ink)}
 .review .rule-review{background:var(--ground);border:none;gap:6px;padding:14px}
+.review>.warning{margin:0;width:auto;max-width:none}
 .review{gap:10px}
 .review h1{font-size:clamp(23px,6.2vw,29px)}
 .review .actions{margin-top:auto}

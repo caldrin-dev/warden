@@ -6,6 +6,10 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+**A release can be of code that was never merged.** You decide which commit and tag name are
+released. The broker no longer refuses a commit off the default branch: the page warns you in red,
+and nothing else stops you. In a public repository, such a commit can come from anyone's fork.
+
 ### Added
 
 - `WARDEN_REQUEST_PENDING_SECS` sets [how long a request
@@ -21,9 +25,10 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
-- **Breaking:** apply migration 0010, which changes the tables of requests and operations.
-  Without it the broker does not start, and the commands that give access or change it refuse.
-  See [the upgrade steps](docs/upgrading.md#how-long-a-request-waits).
+- **Breaking:** apply migration 0010, which changes the tables of requests and operations and how
+  a rule is tied to an agent's key. Without it the broker does not start, and the commands that
+  give access or change it refuse. See [the upgrade
+  steps](docs/upgrading.md#how-long-a-request-waits).
 - **Breaking:** an operation of `warden launch` is [an ordinary
   request](docs/proxy-operation.md#a-call-is-a-request). It is listed in Pending and History,
   is approved on the same page as the others, and counts against the same limits. `warden
@@ -44,10 +49,74 @@ All notable changes to this project are recorded here. The format follows
   log and an open approval page say that the agent stopped waiting. Time in which the broker or
   its database could not answer does not count. A request that no client ever waited for this way
   stays until it expires.
+- Build the [local demo](docs/demo.md) from source. Releases no longer include demo archives.
 - `warden request`, and the `git` and `gh` helpers that ask for a token, wait until the
   request's expiry instead of giving up after 11 minutes, and never give up sooner than that.
   With a broker that sends no expiry they still wait 11 minutes. What they say when they stop,
   and about a request already pending, gives the broker's expiry.
+- An [automatic approval rule](docs/github-app.md#automatic-approvals) can give grants of more
+  than one hour. The review page warns. The default stays 15 minutes, and the operator's limit
+  on a secret still applies.
+- An agent with a bearer key can have [automatic approval
+  rules](docs/github-app.md#automatic-approvals), GitHub rules from the file and scheduled reads
+  included. The rule is bound to that key. The review and the rule warn in red: whoever copies
+  the key gets what the rule allows, without asking you; to end that, remove the rule or revoke
+  the agent. [What outlives that](docs/github-app.md#if-a-plain-token-was-copied).
+- A saved rule of any agent says that it gives nothing once the agent has another key, or is
+  revoked. A revoked agent's rule no longer offers to be edited.
+- **Always approve…** on a new request replaces the rule that needs review for the same access.
+- The approval page says why when it does not offer **Always approve…**: you are approving part
+  of the request, it is an operation of `warden launch`, or no passkey is enrolled.
+- With `WARDEN_GITHUB_REQUEST_ALL=1`, a native controller's GitHub or Git
+  operation asks GitHub once what the App may do, instead of six to nine
+  times. The answer is used for up to a minute. A permission removed at GitHub
+  can pass the broker's own check for that long, but GitHub still refuses the
+  token. See the [threat model](docs/threat-model.md#github-tokens).
+- Calls to GitHub reuse open connections.
+- **Check your API secrets:** one whose item sets no `methods` now lets an agent ask for any
+  HTTP method except `CONNECT` and `TRACE`, and the owner decides. It allowed only `GET`.
+  Set `methods` to keep a secret read-only. Grants and rules made before keep their methods,
+  and a request that names none still gets only `GET`. See [the upgrade
+  note](docs/upgrading.md#api-secrets-without-methods-take-any-method).
+  A [native controller](docs/native-controller.md) prompts no one: check ceiling entries
+  that name a method other than `GET` on such a secret before you upgrade.
+- `warden list` shows such a secret as `any method except CONNECT and TRACE`; an earlier
+  CLI shows `*`.
+- A method name may hold `-`, as in `M-SEARCH`. The pages and the notification list the
+  methods warden knows first, and call any other one unknown.
+- `max_window` on SSH targets and API secrets, which had no effect, is ignored: another value
+  no longer makes the item unusable.
+- A release of a commit that is not on the default branch can be requested, by an agent or under a
+  saved rule, also when the two share no history. The approval page, the rule and the grant say so in
+  red, and your passkey approves that fact too. If you approved a commit on the default branch and it
+  is no longer there, the tag step still refuses. If GitHub does not answer, the request is refused.
+- A release tag can have [any name](docs/agent-usage.md#releases) that git and GitHub accept, such as
+  `2026.12.1`, `cli/v1.2.0` or `nightly`. The link to compare with the release before uses only tags
+  of the same form. A tag ruleset for `v*` does not cover other names: [add
+  yours](docs/github-app.md#the-release-app). [Upgrade every CLI
+  first](docs/upgrading.md#releases-of-any-commit-and-tag-name): an older one cannot list a grant for
+  such a tag.
+- A release is refused before you are asked when git cannot hold its tag beside one that exists, such
+  as `cli/v1` beside `cli`, or when its manifest's name would be too long for GitHub.
+- When GitHub refuses to put a signed tag in place, the message leads to [the
+  steps](docs/github-app.md#when-github-refuses-the-tag) that use the signed tag already on GitHub, with
+  no new approval. A tag that someone else made meanwhile gets a message of its own.
+- A tag can hold text that a shell runs. If a workflow of yours starts on release tags, [read the name
+  from `$GITHUB_REF_NAME`](docs/github-app.md#the-release-app).
+- When an answer of GitHub's about a release is larger than the broker reads, the message no longer says
+  to try again.
+
+### Fixed
+
+- **Review and enable** on a rule whose destination changed reads the current destination, lists
+  what changed and saves it with your passkey. Before, the rule kept the old destination and
+  stopped again at the next request. Where the old value was not kept, the page shows the current
+  one: SSH host key fingerprints, or an API's header format, allowed methods and path and pinned
+  CA; for a release, the signing key, tagger, manifest settings and release App ID; for GitHub
+  access, the App and installation IDs. A release rule needs a new request instead, unless only
+  the agent's key changed.
+- The review of an automatic approval rule for an API shows its access as one sentence, not one
+  word per line.
 
 ### Removed
 

@@ -12,13 +12,13 @@ use http::{HeaderName, Method};
 use serde::Deserialize;
 use ssh_key::{Algorithm, LineEnding, PrivateKey, PublicKey};
 use url::{Origin, Url};
-use warden_broker_proto::{SecretName, TargetName, UnixUser, Window};
+use warden_broker_proto::{SecretName, TargetName, UnixUser};
 use zeroize::Zeroizing;
 
 use super::MIN_CREDENTIAL_CHARS;
 use crate::policy::{
-    ApiSecretPolicy, Listing, PolicyError, RelayCredential, SecretValue, SshMode, SshTarget,
-    ValueFormat, check_path_prefix, is_header_text, is_reserved_header, parse_method,
+    AllowedMethods, ApiSecretPolicy, Listing, PolicyError, RelayCredential, SecretValue, SshMode,
+    SshTarget, ValueFormat, check_path_prefix, is_header_text, is_reserved_header, parse_method,
 };
 
 /// An SSH target item, decoded so that a relay target's credential never
@@ -135,7 +135,8 @@ pub(in crate::policy) fn parse_target(
         let (Some(label), Some(value)) = (field.label.as_deref(), field.value.as_deref()) else {
             continue;
         };
-        if by_label.insert(label, value.as_str()).is_some() {
+        // `max_window`, which older items may hold, has no effect and is never read.
+        if label != "max_window" && by_label.insert(label, value.as_str()).is_some() {
             return Err(invalid(title, label, "the field appears more than once"));
         }
     }
@@ -161,9 +162,6 @@ pub(in crate::policy) fn parse_target(
         .map(|u| UnixUser::try_from(u.trim().to_owned()))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| invalid(title, "users", &e.to_string()))?;
-
-    let max_window = legacy_max_window(by_label.get("max_window").map(|v| v.trim()))
-        .map_err(|reason| invalid(title, "max_window", reason))?;
 
     let host_keys = required("host_keys")?
         .lines()
@@ -192,7 +190,6 @@ pub(in crate::policy) fn parse_target(
         port,
         mode,
         users,
-        max_window,
         host_keys,
         listing,
     };
@@ -315,18 +312,6 @@ fn pkcs8_algorithm(text: &str) -> Option<ed25519_dalek::pkcs8::ObjectIdentifier>
     Some(info.algorithm.oid)
 }
 
-// Offers retain the old per-destination field for clients that only read these
-// four values. It has no effect on a request or approval.
-fn legacy_max_window(value: Option<&str>) -> Result<Window, &'static str> {
-    match value {
-        None | Some("4h") => Ok(Window::H4),
-        Some("15m") => Ok(Window::M15),
-        Some("30m") => Ok(Window::M30),
-        Some("1h") => Ok(Window::H1),
-        Some(_) => Err("legacy field must be 15m, 30m, 1h or 4h, or can be removed"),
-    }
-}
-
 /// Validate an API secret item. Optional fields that are absent or blank
 /// take their default; the credential and the website never do.
 /// Reasons never quote a field value.
@@ -334,9 +319,8 @@ pub(in crate::policy) fn parse_api_secret(
     name: &SecretName,
     item: &ApiItem,
 ) -> Result<(ApiSecretPolicy, SecretValue), PolicyError> {
-    const LABELS: [&str; 8] = [
+    const LABELS: [&str; 7] = [
         "credential",
-        "max_window",
         "header",
         "format",
         "methods",
@@ -376,9 +360,6 @@ pub(in crate::policy) fn parse_api_secret(
     }
     let value = SecretValue::new(Zeroizing::new(credential.to_owned()));
 
-    let max_window = legacy_max_window(by_label.get("max_window").map(|v| v.trim()))
-        .map_err(|reason| fail("max_window", reason))?;
-
     let origin = parse_website(item).map_err(|reason| fail("website", reason))?;
 
     let header = match get("header") {
@@ -399,8 +380,10 @@ pub(in crate::policy) fn parse_api_secret(
     };
 
     let methods = match get("methods") {
-        None => vec![Method::GET],
-        Some(m) => parse_methods(m).map_err(|reason| fail("methods", reason))?,
+        None => AllowedMethods::Any,
+        Some(m) => {
+            AllowedMethods::Listed(parse_methods(m).map_err(|reason| fail("methods", reason))?)
+        }
     };
 
     let path_prefix = match get("path_prefix") {
@@ -429,7 +412,7 @@ pub(in crate::policy) fn parse_api_secret(
         methods,
         path_prefix,
         ca_pem,
-        max_window,
+        provider_max: None,
         listing,
     };
     Ok((policy, value))

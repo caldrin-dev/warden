@@ -381,7 +381,7 @@ fn says(query: Option<&str>, name: &str, value: &str) -> bool {
 async fn create_request(
     State(state): State<AppState>,
     AuthedAgent(agent): AuthedAgent,
-    identity: Option<Extension<crate::identity::RuleIdentity>>,
+    Extension(identity): Extension<crate::identity::RuleIdentity>,
     RawQuery(query): RawQuery,
     ApiJson(req): ApiJson<CreateRequest>,
 ) -> Result<(StatusCode, Json<CreatedResponse>), Failure> {
@@ -389,7 +389,7 @@ async fn create_request(
     // meets the stricter ones too.
     req.check_new()
         .map_err(|e| Failure::Client(StatusCode::BAD_REQUEST, e.to_string()))?;
-    let key = identity.as_ref().map(|Extension(id)| id.0.as_str());
+    let key = Some(identity.0.as_str());
     // The client can use a grant with fewer repositories than it asked for. The owner cannot
     // leave one out otherwise.
     let accepts_partial = says(query.as_deref(), "partial", "1");

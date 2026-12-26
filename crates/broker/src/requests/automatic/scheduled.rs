@@ -6,6 +6,9 @@ use crate::requests::{GithubLookup, RequestError, Requests};
 use warden_broker_proto::github_token::GithubReadRequest;
 use warden_broker_proto::{Access, AgentName, CreateRequest, GithubTokenAccess, Goal, Id, Window};
 
+/// What every scheduled read asks for, so its grant is never longer.
+pub(super) const LONGEST_READ: Window = Window::H1;
+
 impl Requests {
     pub(crate) async fn scheduled_read(
         &self,
@@ -57,7 +60,7 @@ impl Requests {
             access: Access::GithubToken(access),
             session: None,
             link: None,
-            window: Window::H1,
+            window: LONGEST_READ,
         };
         Ok(self
             .issue_for_rule(agent, key, &request, &checked, rule)

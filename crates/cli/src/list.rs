@@ -6,6 +6,7 @@ use warden_broker_proto::output::{eprintln, print, println};
 
 use anyhow::Result;
 use serde_json::json;
+use warden_broker_proto::ANY_METHOD;
 use warden_broker_proto::github_permissions::{GrantedPermissions, Permission};
 use warden_broker_proto::offers::{
     ApiSecretOffer, GithubTokenStatus, OfferPart, Offers, ReleaseStatus, RepositoryOffer,
@@ -294,7 +295,11 @@ fn api_line(secret: &ApiSecretOffer, legacy: bool) -> String {
     let mut line = format!(
         "{}: {} under {}",
         secret.name,
-        sanitize(&secret.methods.join(", ")),
+        if secret.methods == [ANY_METHOD] {
+            "any method except CONNECT and TRACE".to_owned()
+        } else {
+            sanitize(&secret.methods.join(", "))
+        },
         sanitize(&secret.path_prefix)
     );
     if legacy {

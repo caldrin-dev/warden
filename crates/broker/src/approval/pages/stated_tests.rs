@@ -59,7 +59,6 @@ fn destination() -> Destination {
         port: 22,
         mode: SshMode::Cert,
         users: vec![user()],
-        max_window: Window::H4,
         host_keys: Vec::new(),
         listing: Listing::Full,
     })

@@ -17,12 +17,34 @@ use super::transition::detached;
 use super::{
     AuditOutcome, RequestError, Requests, begin, commit_recorded, over_by, parse, sha256_hex,
 };
+use crate::agents::BEARER_IDENTITY_PREFIX;
 use crate::approval::passkeys::{Assertion, Enrolled};
 use crate::audit::AuditEvent;
 use crate::audit::Log;
 
+/// The query for the rules that match a condition, with every column that
+/// [`Rule::from_row`] and [`UnreadableRule`] read. `enrolled_key` is the identity that
+/// the rule's agent has now, as [`enrolled_key`] gives it.
+macro_rules! rules_where {
+    ($condition:literal) => {
+        concat!(
+            "SELECT c.*,
+                    EXISTS(SELECT 1 FROM agents a
+                           WHERE a.name = c.agent AND a.revoked_at IS NOT NULL) AS agent_revoked,
+                    (SELECT i.rule_identity FROM agent_identities i
+                     WHERE i.name = c.agent AND i.revoked_at IS NULL) AS enrolled_key
+             FROM current_automatic_rules c WHERE ",
+            $condition
+        )
+    };
+}
+
+mod current;
+mod eligible;
 mod file;
 mod issue;
+pub(crate) use current::CurrentSettings;
+pub(crate) use eligible::{ENROLL_COMMAND, Eligibility};
 pub(crate) use file::FileEntry;
 mod listed;
 mod prepare;
@@ -39,6 +61,14 @@ pub(crate) use scope::{
 pub(crate) const REVIEWED_RULE_CHANGED: &str = "the rule or its access changed after you \
                                                 reviewed it, so nothing was saved; reload and \
                                                 review it again";
+
+/// What the owner is told of a rule that [`Rule::needs_new_request`].
+pub(crate) const NEW_REQUEST_NEEDED: &str = "This rule is for one exact release, so there is \
+                                             nothing to read again. Ask the agent for a new \
+                                             request, then choose Always approve… on it.";
+
+const ENABLED: &str = "enabled";
+const NEEDS_REVIEW: &str = "needs_review";
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -59,6 +89,7 @@ pub(crate) struct RuleInput {
 #[serde(deny_unknown_fields)]
 pub(crate) struct RuleScope {
     pub agent: AgentName,
+    /// The one identity of the agent that the rule works for, as [`enrolled_key`] gives it.
     pub key_fingerprint: String,
     pub target: RuleTarget,
     pub cap: Window,
@@ -66,6 +97,22 @@ pub(crate) struct RuleScope {
 }
 
 impl RuleScope {
+    /// Whether the agent proves who it is with a bearer key, which works for whoever
+    /// copies it.
+    pub(crate) fn uses_plain_token(&self) -> bool {
+        self.key_fingerprint.starts_with(BEARER_IDENTITY_PREFIX)
+    }
+
+    /// The longest grant that the rule can give: a scheduled read has a limit of its own.
+    pub(crate) fn longest_grant(&self) -> Window {
+        match &self.target {
+            RuleTarget::Github(github) if github.scheduled.is_some() => {
+                self.cap.min(scheduled::LONGEST_READ)
+            }
+            _ => self.cap,
+        }
+    }
+
     fn window_at(&self, asked: Window, now: i64) -> Option<Window> {
         let requested = i64::try_from(asked.min(self.cap).secs()).ok()?;
         let remaining = self
@@ -80,10 +127,8 @@ impl RuleScope {
         {
             return Err(refused("grant cap exceeds the provider limit"));
         }
-        if self.cap > Window::H1 || self.window_at(self.cap, now).is_none() {
-            return Err(refused(
-                "choose a cap up to one hour and an end date in the future",
-            ));
+        if self.window_at(self.cap, now).is_none() {
+            return Err(refused("choose an end date in the future"));
         }
         Ok(())
     }
@@ -93,6 +138,8 @@ impl RuleScope {
 pub(crate) struct RulePlan {
     pub scopes: Vec<RuleScope>,
     replacement: Option<Replacement>,
+    /// What a replaced rule that needed review leads to now.
+    current: Option<CurrentSettings>,
 }
 
 #[cfg(test)]
@@ -117,25 +164,63 @@ pub(crate) fn page_fixture() -> (Rule, RulePlan) {
     let plan = RulePlan {
         scopes: vec![scope.clone()],
         replacement: None,
+        current: None,
     };
     let rule = Rule {
         id: "3".repeat(32).parse().unwrap(),
         revision: 1,
         scope,
         state: "enabled".to_owned(),
+        key: BoundKey::Live,
         generation: 1,
     };
     (rule, plan)
 }
 
+/// The saved rule that a plan writes a new version of.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct Replacement {
     id: Id,
     generation: i64,
     revision: i64,
+    /// What it covered, which the review compares with the new version. Part of the
+    /// digest, as everything the owner is shown.
+    scope: RuleScope,
+}
+
+impl From<Rule> for Replacement {
+    fn from(rule: Rule) -> Self {
+        Self {
+            id: rule.id,
+            generation: rule.generation,
+            revision: rule.revision,
+            scope: rule.scope,
+        }
+    }
 }
 
 impl RulePlan {
+    /// This plan as a new version of `rule`, which leads to `current` now, for page
+    /// fixtures.
+    #[cfg(test)]
+    pub(crate) fn replacing(self, rule: Rule, current: impl Into<Option<CurrentSettings>>) -> Self {
+        Self {
+            replacement: Some(rule.into()),
+            current: current.into(),
+            ..self
+        }
+    }
+
+    /// What the replaced rule leads to now, if it needed review and that can be shown.
+    pub(crate) fn current(&self) -> Option<&CurrentSettings> {
+        self.current.as_ref()
+    }
+
+    /// What the rule that this plan replaces covered.
+    pub(crate) fn replaced(&self) -> Option<&RuleScope> {
+        self.replacement.as_ref().map(|rule| &rule.scope)
+    }
+
     pub(crate) fn digest(&self) -> Result<String, RequestError> {
         Ok(sha256_hex(&serde_json::to_string(self)?))
     }
@@ -147,7 +232,39 @@ pub(crate) struct Rule {
     pub revision: i64,
     pub scope: RuleScope,
     pub state: String,
+    /// What became of the key that the owner approved.
+    pub key: BoundKey,
     generation: i64,
+}
+
+/// What one saved version of a rule covered, for the page that shows it.
+pub(crate) struct RuleVersion {
+    pub scope: RuleScope,
+    pub key: BoundKey,
+    /// It is the rule's current version, and the rule is enabled.
+    pub enabled: bool,
+}
+
+/// What became of the identity that a rule, or a version of one, is bound to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BoundKey {
+    /// The agent has it still. Only then can the rule give anything.
+    Live,
+    /// The agent has another key now.
+    Replaced,
+    /// The agent is revoked.
+    Revoked,
+}
+
+impl BoundKey {
+    /// `bound` beside the identity that its agent has now, as [`enrolled_key`] gives it.
+    fn of(bound: &str, enrolled: Option<&str>) -> Self {
+        match enrolled {
+            Some(key) if key == bound => Self::Live,
+            Some(_) => Self::Replaced,
+            None => Self::Revoked,
+        }
+    }
 }
 
 impl Rule {
@@ -155,7 +272,9 @@ impl Rule {
         let scope: String = row.try_get("scope")?;
         let mut scope = RuleScope::decode(&scope)?;
         file::apply_limit(&mut scope, row.try_get("file_limit")?)?;
+        let enrolled: Option<String> = row.try_get("enrolled_key")?;
         Ok(Self {
+            key: BoundKey::of(&scope.key_fingerprint, enrolled.as_deref()),
             id: parse(row, "id")?,
             revision: row.try_get("revision")?,
             scope,
@@ -163,19 +282,41 @@ impl Rule {
             generation: row.try_get("generation")?,
         })
     }
+
+    /// Whether warden stopped the rule because what the owner reviewed changed.
+    pub(crate) fn needs_review(&self) -> bool {
+        self.state == NEEDS_REVIEW
+    }
+
+    /// Whether only a new request can enable the rule again: a release rule is for the
+    /// facts of one request. After a change of the agent's key, which alone stops a rule
+    /// too, the owner can accept the new key for the same facts.
+    pub(crate) fn needs_new_request(&self) -> bool {
+        self.needs_review()
+            && self.key == BoundKey::Live
+            && matches!(
+                &self.scope.target,
+                RuleTarget::Exact(ExactScope {
+                    details: ExactDetails::Release { .. },
+                    ..
+                })
+            )
+    }
 }
 
 fn refused(message: &str) -> RequestError {
     RequestError::Rejected(message.to_owned())
 }
 
+/// The identity that a rule of `agent` is bound to now: the fingerprint of its signing
+/// key, the name of its trusted device, or a one-way fingerprint of its bearer key.
+/// `None` once the agent is revoked.
 async fn enrolled_key(
     conn: &mut PgConnection,
     agent: &AgentName,
 ) -> Result<Option<String>, RequestError> {
     Ok(sqlx::query_scalar(
-        "SELECT key_fingerprint FROM agent_identities
-                 WHERE name = $1 AND auth_kind IN ('ssh-key','device') AND revoked_at IS NULL",
+        "SELECT rule_identity FROM agent_identities WHERE name = $1 AND revoked_at IS NULL",
     )
     .bind(agent.as_str())
     .fetch_optional(conn)
@@ -183,21 +324,14 @@ async fn enrolled_key(
 }
 
 impl Requests {
-    /// Only an identity bound to a signing key or trusted device can own a rule.
-    pub(crate) async fn can_remember(&self, agent: &AgentName) -> Result<bool, RequestError> {
-        Ok(enrolled_key(&mut *self.pool.acquire().await?, agent)
-            .await?
-            .is_some())
-    }
-
     pub(crate) async fn automatic_grant_key_matches(
         &self,
         grant: &Id,
         agent: &AgentName,
-        presented: Option<&str>,
+        presented: &str,
     ) -> Result<bool, RequestError> {
         let row = sqlx::query(
-            "SELECT v.scope, a.key_fingerprint AS enrolled, g.revoked_at
+            "SELECT v.scope, a.rule_identity AS enrolled, g.revoked_at
                          FROM automatic_decisions d JOIN grants g ON g.id = d.grant_id
                          JOIN agent_identities a ON a.name = g.agent
                          LEFT JOIN automatic_rule_versions v ON v.rule_id = d.rule_id AND v.revision = d.revision
@@ -213,35 +347,44 @@ impl Requests {
         let revoked_at: Option<i64> = row.try_get("revoked_at")?;
         Ok(revoked_at.is_none()
             && scope.agent == *agent
-            && presented == Some(scope.key_fingerprint.as_str())
+            && presented == scope.key_fingerprint
             && enrolled.as_ref() == Some(&scope.key_fingerprint))
     }
 
     pub(crate) async fn automatic_rule(&self, id: &Id) -> Result<Rule, RequestError> {
-        let row = sqlx::query(
-            "SELECT * FROM current_automatic_rules WHERE id = $1 AND state != 'deleted'",
-        )
-        .bind(id.as_str())
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or(RequestError::NotFound)?;
+        let row = sqlx::query(rules_where!("id = $1 AND state != 'deleted'"))
+            .bind(id.as_str())
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(RequestError::NotFound)?;
         Rule::from_row(&row)
     }
 
+    /// Version `revision` of the rule `id`, which a later one may have replaced.
     pub(crate) async fn automatic_version(
         &self,
         id: &Id,
         revision: i64,
-    ) -> Result<RuleScope, RequestError> {
-        let scope: String = sqlx::query_scalar(
-            "SELECT scope FROM automatic_rule_versions WHERE rule_id = $1 AND revision = $2",
+    ) -> Result<RuleVersion, RequestError> {
+        let row = sqlx::query(
+            "SELECT v.scope, EXISTS(SELECT 1 FROM automatic_rules r
+                                    WHERE r.id = v.rule_id AND r.revision = v.revision
+                                      AND r.state = 'enabled') AS enabled
+             FROM automatic_rule_versions v WHERE v.rule_id = $1 AND v.revision = $2",
         )
         .bind(id.as_str())
         .bind(revision)
         .fetch_optional(&self.pool)
         .await?
         .ok_or(RequestError::NotFound)?;
-        RuleScope::decode(&scope)
+        let scope: String = row.try_get("scope")?;
+        let scope = RuleScope::decode(&scope)?;
+        let enrolled = enrolled_key(&mut *self.pool.acquire().await?, &scope.agent).await?;
+        Ok(RuleVersion {
+            key: BoundKey::of(&scope.key_fingerprint, enrolled.as_deref()),
+            scope,
+            enabled: row.try_get("enabled")?,
+        })
     }
 
     pub(crate) async fn enable_automatic_rules(
@@ -349,7 +492,7 @@ impl Requests {
             rule_id: id.clone(),
             revision,
             deleted: state == "deleted",
-            needs_review: state == "needs_review",
+            needs_review: state == NEEDS_REVIEW,
         }];
         let affected = end_rule_grants(&mut tx, id, now, &mut events).await?;
         let entries = commit_ending(&log, tx, events, now).await?;
@@ -371,7 +514,7 @@ impl Requests {
     async fn mark_rule_for_review(&self, rule: Rule) -> Result<(), RequestError> {
         let this = self.clone();
         let applied = detached(&self.background, async move {
-            this.stop_rule_now(&rule.id, "needs_review", Some(rule.generation))
+            this.stop_rule_now(&rule.id, NEEDS_REVIEW, Some(rule.generation))
                 .await
         })
         .await;

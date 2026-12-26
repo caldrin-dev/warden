@@ -354,8 +354,9 @@ pub(crate) enum RequestKind {
     Api {
         /// Secret name.
         secret: SecretName,
-        /// Methods to allow, comma separated (default: read-only, GET and
-        /// HEAD); the broker refuses any the secret does not allow.
+        /// Methods to allow, comma separated; the broker refuses any the secret does
+        /// not allow (default: the read-only ones of those it lists, or GET for a
+        /// secret that lists none).
         #[arg(long, value_delimiter = ',')]
         methods: Option<Vec<String>>,
         /// Limit the grant to this path prefix (default: the secret's).
@@ -412,10 +413,10 @@ pub(crate) enum RequestKind {
     Release {
         /// The repository, `owner/name`.
         repository: RepoName,
-        /// The tag to release, such as v1.2.3.
+        /// The tag to release, such as v1.2.3, 2026.12.1 or cli/v1.2.0.
         tag: ReleaseTag,
-        /// The commit the tag points at: 40 lowercase hex characters, on the
-        /// repository's default branch.
+        /// The commit the tag points at: 40 lowercase hex characters. The owner is
+        /// warned when it is not on the repository's default branch.
         #[arg(long)]
         commit: CommitId,
         /// Requested duration, 1m to 365d (for example 2h30m).

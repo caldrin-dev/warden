@@ -15,13 +15,37 @@ use crate::audit_cutover::UNDO_CUTOVER;
 
 const CUTOVER: &str = include_str!("../../postgres/0009_audit_cutover.sql");
 const ONE_PATH: &str = include_str!("../../postgres/0010_one_approval_path.sql");
-/// What 0010 undoes of the earlier migrations, but for the table of 0007.
+/// Back to what the earlier migrations made, but for what 0007 adds, which is applied again
+/// after this.
 const UNDO_ONE_PATH: &str = "ALTER TABLE requests DROP COLUMN listened; \
      ALTER TABLE automatic_checks ADD COLUMN proxy_operation TEXT, ADD COLUMN proxy_deadline BIGINT; \
+     CREATE INDEX automatic_checks_proxy_pending ON automatic_checks(agent, proxy_deadline) \
+         WHERE proxy_deadline IS NOT NULL; \
      ALTER TABLE proxy_operations DROP COLUMN request_id, DROP COLUMN live_until, \
          DROP COLUMN answered, DROP COLUMN ended_by, \
          ALTER COLUMN passkey_id DROP NOT NULL, \
-         ADD CONSTRAINT proxy_operations_check CHECK (phase = 'pending' OR passkey_id IS NOT NULL)";
+         DROP CONSTRAINT proxy_operations_phase_check, \
+         ADD CONSTRAINT proxy_operations_phase_check CHECK (phase IN ('pending','approving', \
+             'approved','consumed','completed','cancelled','denied','revoked')), \
+         ADD CONSTRAINT proxy_operations_check CHECK (phase NOT IN \
+             ('approving','approved','consumed','completed') OR passkey_id IS NOT NULL); \
+     CREATE OR REPLACE VIEW request_repository_names AS \
+         SELECT id AS request_id, \
+             jsonb_array_elements_text(body::jsonb #> '{access,repositories}') AS repository \
+         FROM requests WHERE body::jsonb #>> '{access,kind}' = 'github_token' \
+         UNION ALL \
+         SELECT id, body::jsonb #>> '{access,repository}' FROM requests \
+         WHERE body::jsonb #>> '{access,kind}' = 'release'; \
+     DROP VIEW agent_identities; \
+     CREATE VIEW agent_identities AS SELECT name, created_at, revoked_at, \
+         CASE WHEN key_hash = 'device:' || name THEN 'device' ELSE auth_kind END AS auth_kind, \
+         CASE WHEN key_hash = 'device:' || name THEN key_hash ELSE key_fingerprint END \
+             AS key_fingerprint \
+         FROM agents; \
+     DROP TRIGGER automatic_agent_key_changed ON agents; \
+     CREATE TRIGGER automatic_agent_key_changed AFTER UPDATE OF key_fingerprint ON agents \
+         FOR EACH ROW WHEN (OLD.key_fingerprint IS DISTINCT FROM NEW.key_fingerprint) \
+         EXECUTE FUNCTION invalidate_agent_rules()";
 const PROXY_RULES: &str = include_str!("../../postgres/0007_proxy_rules.sql");
 const OLD_LOG: &str = include_str!("../fixtures/audit-0.34.0.jsonl");
 

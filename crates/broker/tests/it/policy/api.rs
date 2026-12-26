@@ -1,8 +1,10 @@
 //! API secret items: parsing, validation and fresh reads.
 
 use serde_json::{Value, json};
-use warden_broker::policy::{ApiSecretPolicy, Listing, PolicyError, SecretBackend, ValueFormat};
-use warden_broker_proto::{SecretName, Window};
+use warden_broker::policy::{
+    AllowedMethods, ApiSecretPolicy, Listing, PolicyError, SecretBackend, ValueFormat,
+};
+use warden_broker_proto::SecretName;
 use wiremock::MockServer;
 
 use crate::policy::{
@@ -18,11 +20,10 @@ const CREDENTIAL: &str = "test-credential-0123456789abcdef";
 
 /// The grant for the whole policy, with no narrowing.
 fn full_grant(policy: &ApiSecretPolicy) -> warden_broker_proto::ApiGrant {
-    let methods: Vec<String> = policy
-        .methods
-        .iter()
-        .map(|m| m.as_str().to_owned())
-        .collect();
+    let methods = match &policy.methods {
+        AllowedMethods::Listed(methods) => methods.iter().map(ToString::to_string).collect(),
+        AllowedMethods::Any => vec!["GET".to_owned()],
+    };
     let scope = policy.scope(Some(&methods), None).unwrap();
     policy.grant_for(&scope)
 }
@@ -81,10 +82,9 @@ async fn parses_api_secret_with_defaults() {
     assert_eq!(p.format, ValueFormat::default());
     assert_eq!(p.format.prefix(), "Bearer ");
     assert_eq!(p.format.suffix(), "");
-    assert_eq!(p.methods, vec![http::Method::GET]);
+    assert_eq!(p.methods, AllowedMethods::Any);
     assert_eq!(p.path_prefix, "/");
     assert_eq!(p.ca_pem, None);
-    assert_eq!(p.max_window, Window::M30);
 
     let g = full_grant(&p);
     assert_eq!(g.secret, secret("github"));
@@ -111,7 +111,11 @@ async fn parses_api_secret_with_defaults() {
     assert_eq!(p.format.render("abc").as_str(), "token=abc;");
     assert_eq!(
         p.methods,
-        vec![http::Method::GET, http::Method::POST, http::Method::DELETE]
+        AllowedMethods::Listed(vec![
+            http::Method::GET,
+            http::Method::POST,
+            http::Method::DELETE
+        ])
     );
     assert_eq!(p.path_prefix, "/v1/repos/");
     assert_eq!(p.ca_pem.as_deref(), Some(THROWAWAY_CA_PEM.trim()));
@@ -237,7 +241,10 @@ async fn methods_parsed_and_uppercase_only() {
     let mut item = api_item();
     set_field(&mut item, "methods", Some(" POST ,GET,POST "));
     let p = api_with(&item).await.unwrap();
-    assert_eq!(p.methods, vec![http::Method::POST, http::Method::GET]);
+    assert_eq!(
+        p.methods,
+        AllowedMethods::Listed(vec![http::Method::POST, http::Method::GET])
+    );
     // The grant lists them sorted, the order the destination digest uses.
     assert_eq!(full_grant(&p).methods, vec!["GET", "POST"]);
 
@@ -285,16 +292,12 @@ async fn path_prefix_must_start_with_slash() {
 }
 
 #[tokio::test]
-async fn credential_is_required_and_a_legacy_max_window_is_optional() {
+async fn credential_is_required_and_max_window_is_ignored() {
     for missing in [None, Some("   ")] {
         let mut item = api_item();
         set_field(&mut item, "credential", missing);
         assert_invalid(api_with(&item).await, "credential");
     }
-    let mut item = api_item();
-    set_field(&mut item, "max_window", Some("2h"));
-    assert_invalid(api_with(&item).await, "max_window");
-
     // A required label given twice is ambiguous.
     let mut item = api_item();
     item["fields"].as_array_mut().unwrap().push(
@@ -302,15 +305,18 @@ async fn credential_is_required_and_a_legacy_max_window_is_optional() {
     );
     assert_invalid(api_with(&item).await, "credential");
 
-    // The value fetch fails the same way.
+    // `max_window` has no effect, whatever it holds and however often it is there.
     let mut item = api_item();
-    set_field(&mut item, "max_window", None);
+    set_field(&mut item, "max_window", Some("2h"));
+    item["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "dup", "type": "STRING", "label": "max_window", "value": "whenever"}));
     let server = api_server(&item).await;
-    let (policy, _) = backend(&server)
+    backend(&server)
         .api_secret_with_value(&secret("github"))
         .await
         .unwrap();
-    assert_eq!(policy.max_window, Window::H4);
 }
 
 #[tokio::test]

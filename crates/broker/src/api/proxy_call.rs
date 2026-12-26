@@ -33,13 +33,13 @@ const MAX_AUDIT_URL: usize = 512;
 pub(super) async fn proxy_call(
     State(state): State<AppState>,
     AuthedAgent(agent): AuthedAgent,
-    identity: Option<axum::Extension<crate::identity::RuleIdentity>>,
+    axum::Extension(identity): axum::Extension<crate::identity::RuleIdentity>,
     Path(id): Path<String>,
     ApiJson(req): ApiJson<ProxyRequest>,
 ) -> Result<Json<ProxyResponse>, Failure> {
     let id = parse_id(&id)?;
     let grant = usable_api_grant(&state, &agent, &id).await?;
-    let key = identity.as_ref().map(|axum::Extension(id)| id.0.as_str());
+    let key = identity.0.as_str();
     if !state
         .requests
         .automatic_grant_key_matches(&id, &agent, key)
@@ -392,7 +392,16 @@ async fn prepare_call(
         .api_transport(&grant.secret)
         .await
         .map_err(|e| policy_failure(e, exact))?;
-    if policy.destination_digest() != grant.digest {
+    // The grant's scope comes from the broker's own record; every rule of
+    // the item then applies to the narrowed policy.
+    let scope = ApiScope::try_from(grant).map_err(|e| {
+        tracing::error!(grant = %grant_id, error = %e, "stored API grant is unusable");
+        Failure::Request(RequestError::Internal("stored grant is unusable"))
+    })?;
+    // The digest does not tell an item without `methods` from one that lists only `GET`.
+    if policy.destination_digest() != grant.digest
+        || !scope.methods().iter().all(|m| policy.methods.allows(m))
+    {
         return Err(policy_changed(exact));
     }
     // With the policy it was approved for, so that a method the owner left out stays out
@@ -401,12 +410,6 @@ async fn prepare_call(
         .requests
         .check_methods(grant_id, grant, &policy)
         .await?;
-    // The grant's scope comes from the broker's own record; every rule of
-    // the item then applies to the narrowed policy.
-    let scope = ApiScope::try_from(grant).map_err(|e| {
-        tracing::error!(grant = %grant_id, error = %e, "stored API grant is unusable");
-        Failure::Request(RequestError::Internal("stored grant is unusable"))
-    })?;
     let policy = policy.narrowed(&scope);
     let limits = state.config.proxy;
     let mut prepared = proxy::check(&policy, req, limits.max_request_bytes)

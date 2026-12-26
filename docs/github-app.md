@@ -97,8 +97,30 @@ request the access. Use **Approve once** when the reason matters each time.
 | GitHub | The complete repository selection, names and IDs, App installation and exact permissions. Policy still limits extras, including sensitive permissions. |
 | Release | Repository, tag, commit, release policy and facts, including the remaining steps. A different version or commit requires a separate approval. |
 
-Bearer agents require a one-time approval. For trusted devices, every
-process shares the device identity. Operator-approved GETs remain separate
+An agent with a [bearer key](agent-usage.md#with-a-bearer-key) can have rules too. Its key is a
+plain token: whoever copies it gets what the rule allows, without asking you. The review and
+the rule say so in red, and [what to do after a copy](#if-a-plain-token-was-copied) is below.
+warden ties the rule to a fingerprint
+of that key, which cannot be used as a key. When an agent of either kind gets another key, its
+rules stop for review and their grants end. Revoking the agent ends its grants, and its rules
+can give nothing more. [`warden launch`](agent-usage.md#standalone-launcher) still needs a signing key or a trusted
+device.
+
+### If a plain token was copied
+
+The broker accepts a bearer key only with the owner's Tailscale login, so the copy also has to
+come from a device of that login, or from a process on the broker's own host that
+[forges it](deployment.md#who-can-reach-the-listeners).
+
+- **Remove rule** or **Pause rule and revoke** ends the grants that the rule gave, and it gives no
+  more. The copy still authenticates: it can use the agent's other live grants and ask for access.
+- To end the token itself, run `warden-server agent revoke <name>`, or move the agent to a signing
+  key with `warden-server agent set-key <name> '<public key>'`. No command replaces a bearer key
+  with another. A revoked name stays taken.
+- Neither step recalls what was already issued. An SSH certificate stays valid on its hosts until
+  it expires. A GitHub token works until an hour after it was minted.
+
+For trusted devices, every process shares the device identity. Operator-approved GETs remain separate
 from passkey rules and keep their exact URL and request restrictions.
 
 **Access** shows active grants and saved rules, including rules with no
@@ -107,10 +129,38 @@ rules ahead of time, one per selected repository. Saving a multi-repository
 request instead remembers that exact group together.
 
 A rule can stay on until paused or removed, or have an end date. Each
-fresh automatic grant is limited by the request, the rule's cap (15 minutes
-by default, up to one hour) and the rule's remaining time. Reusing a live
+fresh automatic grant is limited by the request, the rule's cap and the rule's
+remaining time. The cap is 15 minutes by default and can be any duration that an
+ordinary approval offers. Above one hour, the review page warns. A limit that the
+operator set on a secret still applies. Reusing a live
 GitHub, commit signing or release grant does not extend it. The first grant uses the duration shown for
 the current request.
+
+A rule stops and shows **Needs review** when a matching request finds that its
+destination changed, or when the agent's key changed. **Review and enable** reads the
+current destination and lists what differs from the saved rule. Your passkey then saves
+a new version for that destination. A rule keeps only a digest of some settings. When that
+digest changed, the page says that the old values were not kept and shows the current ones
+to compare:
+
+- SSH: the SHA-256 fingerprints of the host keys.
+- API: the header format with `{{secret}}` in place of the secret, the methods and path that
+  the secret allows, and the SHA-256 fingerprint of each pinned CA certificate, or that none
+  is pinned.
+- Release, on a new request: the signing key's fingerprint, the tagger name and email, the
+  manifest file pattern and namespace, and the release App's ID.
+- GitHub access: the App ID and the installation ID.
+- Nomad: only which settings it can be about. Check the item before you enable the rule.
+
+You can also choose **Always approve…** on a new request: it replaces the rule that needs
+review for the same access. A release rule needs such a new request, because it is for the
+facts of one release. The exception is a new agent key: you can then enable the rule again,
+and the page shows both keys and says that the release was not read again. The page says the
+same of the App of an [installation rule](#installation-rules). If the App was replaced, that
+rule approves nothing: remove it and add it again. Editing the limits of a rule that does not
+need review keeps its destination.
+
+A scheduled read lasts at most an hour, also under a longer cap.
 
 **Revoke grant** leaves the rule enabled. An agent that revokes its own
 grant can ask again immediately. **Remove rule** revokes its active grants
@@ -126,8 +176,8 @@ repository, or outcome, or open History for a rule directly from settings.
 
 ## Installation rules
 
-In **Access → Manage automatic approvals → GitHub approvals**, choose a
-key-signed agent or enrolled device and enter the GitHub account that
+In **Access → Manage automatic approvals → GitHub approvals**, choose an
+agent or enrolled device and enter the GitHub account that
 selects the App. Verify the installation ID in the review before signing
 with your passkey. The rule covers every repository the installation can
 reach now or later. The account is a lookup hint. A single App configured
@@ -164,14 +214,15 @@ By default the App item's limits still apply. With 1Password Connect,
 write levels held by both the App and the installation, including new
 permissions. An admin level still requires an explicit `extra_permissions`
 entry. This setting leaves defaults, installations, automatic rules and
-the release App alone.
+the release App alone. A native controller's operations use what GitHub said for
+up to [a minute](threat-model.md#github-tokens). A permission you add works at once.
 
 ## File-managed approvals
 
 Set `WARDEN_GITHUB_RULES_FILE` to an absolute path on the broker. This
 replaces the installation form with a read-only web review. The file
 contains no credentials. For example, to propose pull request writes for
-one key-signed agent and turn off installation approvals for another owner,
+one agent and turn off installation approvals for another owner,
 use this TOML file.
 
 ```toml
@@ -275,6 +326,7 @@ out, and the passkey approves exactly what it shows. Nothing is approved while y
 - **What you leave out stays out of renewals**, also a permission of your default. The renewal's page
   names the permissions. To give one back, approve a new request of the agent.
 - **Always approve…** is not offered for part of a request, because a rule matches a whole one.
+  The page says so where the button would be.
 
 The agent is told what it did not get. Access and History show **Approved in part** with the
 list, and the audit log holds what was asked and what was granted.
@@ -493,20 +545,82 @@ keys of one App.
   without it is refused when the release is asked for.
 - **Tag ruleset.** The tag step creates `refs/tags/<tag>` as the App. If you protect release
   tags with a [ruleset](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets)
-  that restricts creating, updating and deleting `v*` tags (you should), the release App must be
+  that restricts creating, updating and deleting `v*` tags (you should, and also the tags of
+  another form that you release, such as `cli/**`), the release App must be
   that ruleset's only bypass actor, in place of a repository administrator. Then the broker
   creates a release's tags, and so can an administrator only by changing the ruleset. GitHub
   lets an App be a bypass actor on a repository owned by a user as well as on one owned by an
   organization (confirmed on a user-owned repository). The server does not check your ruleset.
-  `warden-server doctor --check-github` fails when no active ruleset restricts those tags. GitHub
+  `warden-server doctor --check-github` fails when no active ruleset restricts `v*` tags, and does not look at others. GitHub
   shows the bypass list only to those who can change the ruleset, which this App must not be able
   to, so doctor asks you to check that list yourself.
+- **Workflows that a tag starts** get a name that the agent chose, which can hold text that a shell
+  runs. In a `run` script, use `"$GITHUB_REF_NAME"`, never `${{ github.ref_name }}`: GitHub puts the second
+  into the script before the shell reads it.
 - **Egress.** The broker needs outbound HTTPS to `api.github.com` and to
   `uploads.github.com`, where it attaches the manifest to the draft release. If you limit its
   egress as [the deployment guide](deployment.md#lock-wardens-egress) does, allow both.
 - **Rotation** works as for the agent's App: add a key on GitHub, put it in the item, delete
   the old key. Changing the App or the release key while a grant is open makes its remaining steps
   fail with `policy changed; request access again`: ask again.
+
+### When GitHub refuses the tag
+
+You can approve a release and GitHub can still refuse to put its tag in place. Two causes stay until
+someone changes something, so another approval would not help:
+
+- **The release changes workflow files.** The release App has no `workflows` permission. GitHub may
+  refuse it a tag on a commit that is not on the default branch and whose files under
+  `.github/workflows/` differ from that branch's. warden cannot know this before it tries.
+- **A tag ruleset** does not let the release App create that tag.
+
+The agent then says so, with the id of a tag object. That object is the release's tag, signed with your
+release key, and it is already on GitHub: only its name is missing. Create the name yourself, in bash or
+zsh, with a `gh` login that may write workflow files and that the ruleset lets create the tag.
+
+The agent chose the tag, and a tag can hold quotes, `$(…)` and other text that a shell runs. So **never
+type or paste the tag into a command**, also not between quotes, and use no command that the agent
+gives you for this. The steps below read the tag from the signed object instead.
+
+1. Take the id from the audit log: it is `signed` in the entry `release_step_started` of this grant. It
+   must be the id that the agent gave. If it is not, stop: an agent that can push can make a tag object of
+   its own, on other code.
+2. Run this line alone. Then paste the id, press Enter and press Ctrl-D:
+
+   ```sh
+   id=$(cat)
+   ```
+
+3. Read the signed tag. This changes nothing. It prints the commit, then the tag's name after
+   `refs/tags/` and the id. In the name, `\"` stands for a quote, and `\u0026`, `\u003c` and `\u003e` for
+   `&`, `<` and `>`. If it prints only an empty line, the id is not one that GitHub has as a tag: go back
+   to step 2.
+
+   ```sh
+   repo=example-owner/example-repo
+   [[ $id =~ ^[0-9a-f]{40}$ ]] && ref=$(gh api "repos/$repo/git/tags/$id" \
+     --jq '{ref: ("refs/tags/" + .tag), sha: .sha}') || ref=
+   [[ -n $ref ]] && gh api "repos/$repo/git/tags/$id" --jq '.object.sha'
+   printf '%s\n' "$ref"
+   ```
+
+4. If those are the commit and the tag you approved, put the tag in place:
+
+   ```sh
+   [[ -n $ref ]] && printf '%s\n' "$ref" | gh api "repos/$repo/git/refs" --method POST --input -
+   ```
+
+If GitHub answers `Reference already exists`, there is a tag of that name. **Do not delete or move an
+existing tag** to make room: others may already use it, and a workflow may have released from it. Find
+out who made it first. The same holds when the agent says that a tag of this name appeared before the
+signed one was in place.
+
+The agent then goes on with the steps that are left, under the approval you gave. The publish step
+checks that the tag is signed by your release key and on the commit you approved.
+
+The agent gets this answer for every refusal of GitHub's that is not a limit on calls or a login that
+GitHub does not take. GitHub can also limit calls with an answer that looks like a refusal. The steps
+are right for that case too.
 
 What the broker will and will not do with it, and what stays open, is in
 [the threat model](threat-model.md#phone-approved-releases). In short: it creates the tag you

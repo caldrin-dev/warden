@@ -40,14 +40,14 @@ const KEY_CHANGED: &str = "the commit signing key changed; request a new grant";
 pub(super) async fn public_key(
     State(state): State<AppState>,
     AuthedAgent(agent): AuthedAgent,
-    identity: Option<axum::Extension<crate::identity::RuleIdentity>>,
+    axum::Extension(identity): axum::Extension<crate::identity::RuleIdentity>,
 ) -> Result<Json<CommitSigningKeyView>, Failure> {
     let active = state
         .requests
         .active_commit_signing(&agent)
         .await?
         .ok_or_else(|| refused(StatusCode::FORBIDDEN, NO_ACTIVE_GRANT))?;
-    let key = identity.as_ref().map(|axum::Extension(id)| id.0.as_str());
+    let key = identity.0.as_str();
     if !state
         .requests
         .automatic_grant_key_matches(&active.grant_id, &agent, key)
@@ -68,11 +68,11 @@ pub(super) async fn public_key(
 pub(super) async fn sign(
     State(state): State<AppState>,
     AuthedAgent(agent): AuthedAgent,
-    identity: Option<axum::Extension<crate::identity::RuleIdentity>>,
+    axum::Extension(identity): axum::Extension<crate::identity::RuleIdentity>,
     body: Result<ApiJson<SignCommitRequest>, Failure>,
 ) -> Result<Json<SignCommitResponse>, Failure> {
     let body = body.map(|ApiJson(body)| body);
-    let key = identity.map(|axum::Extension(id)| id.0);
+    let key = identity.0;
     state
         .requests
         .background()
@@ -92,11 +92,11 @@ struct Seen {
 async fn audited(
     state: AppState,
     agent: AgentName,
-    key: Option<String>,
+    key: String,
     body: Result<SignCommitRequest, Failure>,
 ) -> Result<SignCommitResponse, Failure> {
     let mut seen = Seen::default();
-    let result = attempt(&state, &agent, key.as_deref(), body, &mut seen).await;
+    let result = attempt(&state, &agent, &key, body, &mut seen).await;
     if let Err(failure) = &result {
         let reason = failure.outcome();
         tracing::info!(agent = %agent, reason = %reason, "commit signing refused");
@@ -115,7 +115,7 @@ fn refused(status: StatusCode, message: impl Into<String>) -> Failure {
 async fn attempt(
     state: &AppState,
     agent: &AgentName,
-    authenticated_key: Option<&str>,
+    authenticated_key: &str,
     body: Result<SignCommitRequest, Failure>,
     seen: &mut Seen,
 ) -> Result<SignCommitResponse, Failure> {

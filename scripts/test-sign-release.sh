@@ -172,10 +172,8 @@ reset_stub() {
   : > "$STUB/also-listed"
   echo true > "$STUB/is-draft"
   echo "$image_digest" > "$STUB/image-digest"
-  for name in warden warden-demo; do
-    for platform in linux-amd64 linux-arm64 macos-arm64; do
-      echo "$name $platform" > "$STUB/assets/$name-$version-$platform.tar.gz"
-    done
+  for platform in linux-amd64 linux-arm64 macos-arm64; do
+    echo "warden $platform" > "$STUB/assets/warden-$version-$platform.tar.gz"
   done
   for platform in linux-amd64 linux-arm64; do
     echo "server $platform" > "$STUB/assets/warden-server-$version-$platform.tar.gz"
@@ -221,7 +219,11 @@ git -C "$repo" tag -s -m "warden $version" "$tag"
 git -C "$repo" update-ref refs/tags/v6.6.6 "$(git -C "$repo" rev-parse "refs/tags/$tag")"
 
 reset_stub
-must_refuse 'not a release tag' 'not a release tag' main
+# warden's broker releases tags of any name for other repositories. This one's are vX.Y.Z,
+# and no other name reaches a path, a command or a ref here.
+for name in main cli/v1.2.3 v1.2.3/../main -d --help "v1.2.3;touch $work/run" "v1.2.3"$'\n'x; do
+  must_refuse "not a release tag: $name" 'not a release tag' "$name"
+done
 must_refuse 'tag signed by an unlisted key' 'no good signature' v9.9.9
 must_refuse 'unsigned tag' 'no good signature' v8.8.8
 must_refuse 'tag that does not exist' 'not an annotated tag' v7.7.7
@@ -276,8 +278,8 @@ rm "$STUB/assets/warden-$version-linux-arm64.tar.gz"
 must_refuse 'missing archive' 'unexpected archives' "$tag"
 
 reset_stub
-rm "$STUB/assets/warden-demo-$version-macos-arm64.tar.gz"
-must_refuse 'missing demo archive' 'unexpected archives' "$tag"
+echo extra > "$STUB/assets/warden-demo-$version-macos-arm64.tar.gz"
+must_refuse 'retired demo archive' 'unexpected asset' "$tag"
 
 reset_stub
 rm "$STUB/assets/warden_${version}_arm64.deb"
@@ -334,10 +336,6 @@ must_refuse 'file that is not an archive' 'unexpected asset' "$tag"
 reset_stub
 echo "warden-$version-macos-arm64.tar.gz" > "$STUB/unattested"
 must_refuse 'archive without an attestation' 'no valid attestation' "$tag"
-
-reset_stub
-echo "warden-demo-$version-linux-amd64.tar.gz" > "$STUB/unattested"
-must_refuse 'demo archive without an attestation' 'no valid attestation' "$tag"
 
 reset_stub
 echo "warden:$version" > "$STUB/unattested"
@@ -473,13 +471,11 @@ if ! grep -Fxq "$image_digest  ghcr.io/caldrin-dev/warden:$version" "$manifest";
 fi
 echo 'ok: the manifest names the image digest'
 
-for name in warden warden-demo; do
-  for platform in linux-amd64 linux-arm64 macos-arm64; do
-    if ! grep -Fq "  $name-$version-$platform.tar.gz" "$manifest"; then
-      echo "FAIL: the manifest does not list $name for $platform" >&2
-      exit 1
-    fi
-  done
+for platform in linux-amd64 linux-arm64 macos-arm64; do
+  if ! grep -Fq "  warden-$version-$platform.tar.gz" "$manifest"; then
+    echo "FAIL: the manifest does not list warden for $platform" >&2
+    exit 1
+  fi
 done
 for platform in linux-amd64 linux-arm64; do
   if ! grep -Fq "  warden-server-$version-$platform.tar.gz" "$manifest"; then

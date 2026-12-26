@@ -2,17 +2,80 @@
 //! that is down.
 
 use axum::http::StatusCode;
-use serde_json::Value;
+use http::Method;
+use serde_json::{Value, json};
+use ssh_key::Algorithm;
 use warden_broker::audit;
-use warden_broker::policy::{ApiSecretPolicy, ValueFormat};
-use warden_broker::testkit::HttpsUpstream;
-use warden_broker_proto::Window;
+use warden_broker::policy::{AllowedMethods, ApiSecretPolicy, ValueFormat};
+use warden_broker::proxy::ProxyLimits;
+use warden_broker::testkit::{HttpsUpstream, TestBroker};
+use warden_broker_proto::{Access, Window};
 
 use super::{
-    ROTATED, SECRET, assert_response_clean, audit_events, get, proxied, proxy_calls, setup,
+    ROTATED, SECRET, approve_scoped, assert_response_clean, audit_events, call_as, get, proxied,
+    proxy_calls, setup, setup_with,
 };
+use crate::common::automatic::{AGENT, create, enable};
 
 const POLICY_CHANGED: &str = r#"{"error":"policy changed; request access again"}"#;
+
+/// warden-49bn.10: an item that stops setting `methods` can be asked for any method, but no
+/// grant or rule it already has gains one.
+#[tokio::test]
+async fn an_existing_get_grant_and_rule_make_no_post_when_the_item_takes_any_method() {
+    let broker = TestBroker::new().await;
+    let upstream = HttpsUpstream::start().await;
+    let mut policy = upstream.policy("svc");
+    policy.methods = AllowedMethods::Listed(vec![Method::GET]);
+    broker.backend.set_api_secret(policy.clone(), SECRET);
+    let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
+    let read = TestBroker::api_request("svc", "read the items", Window::M15);
+    enable(&broker, &key, &read).await;
+    let grant = create(&broker, &key, &read).await.automatic;
+    assert!(grant.is_some());
+
+    policy.methods = AllowedMethods::Any;
+    broker.backend.set_api_secret(policy, SECRET);
+    let grants: Vec<String> = sqlx::query_scalar("SELECT id FROM grants")
+        .fetch_all(&broker.state().pool)
+        .await
+        .unwrap();
+    for grant in &grants {
+        for (method, status) in [("GET", StatusCode::OK), ("POST", StatusCode::BAD_REQUEST)] {
+            let call = json!({"method": method, "url": upstream.url("/v1/items"), "headers": []});
+            let path = format!("/v1/grants/{grant}/http");
+            let answer = broker
+                .api_signed(&key, AGENT, "POST", &path, call.to_string().as_bytes())
+                .await;
+            assert_eq!(answer.status, status, "{method}: {}", answer.body);
+        }
+    }
+    let mut write = read.clone();
+    if let Access::Api { methods, .. } = &mut write.access {
+        *methods = Some(vec!["POST".to_owned()]);
+    }
+    assert_eq!(create(&broker, &key, &write).await.automatic, None);
+    assert!(create(&broker, &key, &read).await.automatic.is_some());
+}
+
+/// The digest does not tell an item without `methods` from one that lists only `GET`, so a
+/// call checks the grant's methods against the item too.
+#[tokio::test]
+async fn an_item_then_limited_to_get_refuses_a_post_grant() {
+    let s = setup_with(ProxyLimits::default(), |p| p.methods = AllowedMethods::Any).await;
+    let grant = approve_scoped(&s.broker, "bot", "svc", &["POST"], None).await;
+    let url = s.upstream.url("/v1/items");
+    let post = async || call_as(&s.broker, &s.key, &grant, "POST", &url, Some(b"{}")).await;
+    assert_eq!(proxied(&post().await).0.status, 200);
+
+    let mut limited = s.upstream.policy("svc");
+    limited.methods = AllowedMethods::Listed(vec![Method::GET]);
+    s.broker.backend.set_api_secret(limited, SECRET);
+    let refused = post().await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(refused.body, POLICY_CHANGED);
+    assert_eq!(s.upstream.received().len(), 1);
+}
 
 /// A named change to a policy.
 type Change<'a> = (&'static str, Box<dyn Fn(&mut ApiSecretPolicy) + 'a>);
@@ -31,10 +94,15 @@ async fn policy_change_after_approval_is_refused() {
             "path prefix",
             Box::new(|p| p.path_prefix = "/v1".to_owned()),
         ),
-        ("methods", Box::new(|p| p.methods.truncate(1))),
+        (
+            "methods",
+            Box::new(|p| p.methods = AllowedMethods::Listed(vec![Method::GET])),
+        ),
         (
             "extra method",
-            Box::new(|p| p.methods.push(http::Method::DELETE)),
+            Box::new(|p| {
+                p.methods = AllowedMethods::Listed(vec![Method::GET, Method::POST, Method::DELETE]);
+            }),
         ),
         (
             "header",
@@ -61,10 +129,9 @@ async fn policy_change_after_approval_is_refused() {
     assert!(s.upstream.received().is_empty());
     assert!(other.received().is_empty());
 
-    // Method order and the window are not part of the destination.
+    // Method order is not part of the destination.
     let mut reordered = original.clone();
-    reordered.methods.reverse();
-    reordered.max_window = Window::H4;
+    reordered.methods = AllowedMethods::Listed(vec![Method::POST, Method::GET]);
     s.broker.backend.set_api_secret(reordered, SECRET);
     let (proxied, _) = proxied(&get(&s, "/v1/hello").await);
     assert_eq!(proxied.status, 200);

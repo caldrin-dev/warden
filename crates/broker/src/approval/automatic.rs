@@ -161,7 +161,9 @@ pub(super) async fn version(
     Path((id, revision)): Path<(Id, i64)>,
 ) -> Response {
     match state.requests.automatic_version(&id, revision).await {
-        Ok(scope) => pages::automatic::version(&id, revision, &scope).into_response(),
+        Ok(version) => {
+            pages::automatic::version(&id, revision, &version, state.clock.now()).into_response()
+        }
         Err(RequestError::NotFound) => {
             json_error(StatusCode::NOT_FOUND, "this rule version does not exist")
         }
@@ -386,6 +388,9 @@ async fn prepare(state: &AppState, input: &ReviewInput) -> Result<Review, Reques
     }
     let pending = if let Some(approval) = &input.approval {
         let view = state.requests.pending_for_token(&approval.token).await?;
+        if let Some(reason) = state.requests.rule_eligibility(&view).await?.reason() {
+            return Err(RequestError::Rejected(reason));
+        }
         let expected = rule_from_request(&view, input.rule.cap, input.rule.expires_at);
         if view
             .provider_window()

@@ -3,6 +3,7 @@
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
+use warden_broker::policy::AllowedMethods;
 use warden_broker::testkit::{
     FakeBackend, HttpsUpstream, SoftAuthenticator, TestBroker, TestResponse,
 };
@@ -49,9 +50,11 @@ impl Asked {
         let broker = TestBroker::new().await;
         let upstream = HttpsUpstream::start().await;
         let mut policy = upstream.policy("svc");
-        policy.methods = ["GET", "HEAD", "POST", "DELETE"]
-            .map(|m| m.parse().unwrap())
-            .to_vec();
+        policy.methods = AllowedMethods::Listed(
+            ["GET", "HEAD", "POST", "DELETE"]
+                .map(|m| m.parse().unwrap())
+                .to_vec(),
+        );
         broker.backend.set_api_secret(policy, SECRET);
         let key = broker.add_agent("bot").await;
         let mut request = TestBroker::api_request("svc", "tidy up", Window::M30);
@@ -386,7 +389,7 @@ async fn keeping_every_method_is_approving_the_whole_request() {
 #[tokio::test]
 async fn a_damaged_or_missing_record_refuses_every_call() {
     const LOST: &str = "DELETE FROM trimmed_approvals";
-    for (methods, damage) in [
+    let cases = [
         (Some(ALL), LOST),
         (None, LOST),
         (
@@ -419,19 +422,39 @@ async fn a_damaged_or_missing_record_refuses_every_call() {
             None,
             r#"UPDATE grants SET view = json_set(view, '$.access.methods', json('["GET","DELETE"]'))"#,
         ),
-    ] {
+    ];
+    for methods in [Some(ALL), None] {
         let mut asked = Asked::new(methods).await;
         let status = asked.approve(&["GET"]).await;
-        asked.run(damage).await;
-        for method in ["GET", "POST", "DELETE"] {
-            let refused = asked.call(&status, method).await;
-            assert!(
-                refused.status.is_server_error(),
-                "{damage}: {method}: {}",
-                refused.body
-            );
+        let pool = &asked.broker.state().pool;
+        sqlx::raw_sql(
+            "CREATE TABLE original_record AS TABLE trimmed_approvals;
+             CREATE TABLE original_view AS SELECT view FROM grants",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        for (_, damage) in cases.iter().filter(|(scope, _)| *scope == methods) {
+            asked.run(damage).await;
+            for method in ["GET", "POST", "DELETE"] {
+                let refused = asked.call(&status, method).await;
+                assert!(
+                    refused.status.is_server_error(),
+                    "{damage}: {method}: {}",
+                    refused.body
+                );
+            }
+            assert_eq!(asked.upstream.received().len(), 0, "{damage}");
+            sqlx::raw_sql(
+                "DELETE FROM trimmed_approvals;
+                 INSERT INTO trimmed_approvals TABLE original_record;
+                 UPDATE grants SET view = (SELECT view FROM original_view)",
+            )
+            .execute(pool)
+            .await
+            .unwrap();
+            assert_eq!(asked.status().await["status"], "approved");
         }
-        assert_eq!(asked.upstream.received().len(), 0, "{damage}");
     }
 }
 

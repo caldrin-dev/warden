@@ -8,6 +8,7 @@ use warden_broker::{
         nomad::{classify, execute},
     },
     policy::SecretBackend as _,
+    requests::Clock as _,
     testkit::TEST_START,
 };
 use warden_broker_proto::{
@@ -21,7 +22,7 @@ mod streams;
 
 /// `request` in `scope`, approved.
 async fn approved(broker: &TestBroker, scope: &Scope, request: Request<'_>) -> Operation {
-    let op = Operation::bind(scope, request, TEST_START).unwrap();
+    let op = Operation::bind(scope, request, broker.clock.now()).unwrap();
     broker.approve_call(&op).await.unwrap();
     op
 }

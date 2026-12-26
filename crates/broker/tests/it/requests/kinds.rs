@@ -200,6 +200,7 @@ async fn an_operation_is_not_approved_for_good() {
     let (_, token) = asker.ask().await;
     let page = asker.broker().get(&format!("/approve/{token}")).await;
     assert!(!page.body.contains("set-up-rule"), "{}", page.body);
+    assert!(page.body.contains("one at a time"), "{}", page.body);
     let page = asker
         .broker()
         .get(&format!("/approve/{token}/automatic"))

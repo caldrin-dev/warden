@@ -15,6 +15,49 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
+## Releases of any commit and tag name
+
+**A release approval can now cover more.** An agent can ask to release a commit that is not on the
+default branch, under any tag name that git accepts. Existing requests, grants and rules stay as they
+are. Read the red warning on such a request: if you relied on warden to refuse unreviewed code, only
+[your approval and your own rulesets](threat-model.md#phone-approved-releases) do that now.
+
+**Upgrade every CLI before an agent releases a tag that is not like `v1.2.3`.** A CLI up to 0.36.0
+refuses such a tag, and cannot read a list of grants that holds one. While an agent has a grant for
+such a tag, an older CLI that uses the same agent identity:
+
+- fails `warden status`, `warden request collect`, `warden doctor` and `warden login`, whatever the
+  grant they are about, also in a session that never releases;
+- still ends a grant with `warden revoke`, but no longer checks that it belongs to another session.
+
+SSH, HTTPS calls, commit signing and GitHub tokens keep working, and so do agents without such a
+grant. The commands work again when the grant ends or the CLI is upgraded.
+
+**To go back to 0.36.0** after an agent asked for such a tag, restore the backup of the database: that
+release cannot read the stored request.
+
+## API secrets without `methods` take any method
+
+**From the release after 0.36.0, check your API secrets before you upgrade.** An item,
+or a local entry, without `methods` allowed only `GET`. It now allows a request for any
+method except `CONNECT` and `TRACE`, and you decide on the approval page. To keep a
+secret from ever writing, set `methods` to `GET`.
+
+**If you run [native controllers](native-controller.md), also check their ceilings.** A
+controller approves its own requests inside its ceiling: there is no approval page, no
+passkey and no prompt. In your copy of each controller's policy, look for entries of
+`"kind":"api"` whose `method` is not `GET` and whose secret's item sets no `methods`.
+Before, warden refused what such an entry asked for. After the upgrade it sends those
+calls. For each one, either remove the entry, or keep it if the controller should make
+that call unprompted. To refuse it for every requester, set `methods` on the item; you can
+do that before the upgrade.
+
+Live grants and saved rules keep the methods you approved, and none of them needs a new
+review. A request that names no methods still gets only `GET` on such a secret.
+
+`max_window` on SSH targets and API secrets, which had no effect, is no longer read: you
+can remove it.
+
 ## How long a request waits
 
 **The release after 0.36.0 needs [migration 0010](postgres.md#migration-0010).** Without it the
@@ -49,6 +92,11 @@ A request now waits for 30 minutes instead of 10. To keep 10 minutes, set
 minutes after the agent that waited for it stops waiting. A CLI from before this release gives
 up after 11 minutes, so its requests end after about 13 minutes. See
 [How long a request waits](configuration.md#how-long-a-request-waits).
+
+**Agents with a bearer key can now have automatic approval rules.** The upgrade enables none:
+each needs your review and passkey. An entry of `WARDEN_GITHUB_RULES_FILE` that names such an
+agent could not be enabled before and now can. Read [what a copied key then
+gives](threat-model.md#automatic-approvals) first.
 
 ## The audit log moves to PostgreSQL
 

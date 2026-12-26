@@ -25,7 +25,7 @@ mod self_contained;
 mod stacked_text;
 mod wrong_clock_page;
 
-use automatic_fixtures::{automatic_pages, remembered_ssh_pages};
+use automatic_fixtures::{automatic_pages, plain_token_pages, remembered_ssh_pages};
 use stacked_text::stacked_pages;
 
 use http::{HeaderName, Method};
@@ -42,7 +42,7 @@ use super::{
     unavailable, unreadable_grant,
 };
 use crate::policy::{
-    ApiSecretPolicy, CommitSigningPolicy, Listing, SshMode, SshTarget, ValueFormat,
+    AllowedMethods, ApiSecretPolicy, CommitSigningPolicy, Listing, SshMode, SshTarget, ValueFormat,
 };
 use crate::requests::{
     ActiveGrant, Cancellation, Destination, HistoryEntry, LinkHosts, PendingEntry, PendingView,
@@ -124,7 +124,6 @@ fn ssh_destination(mode: SshMode) -> Destination {
         port: 22,
         mode,
         users: vec![UnixUser::try_from("deploy".to_owned()).unwrap()],
-        max_window: Window::H4,
         host_keys: Vec::new(),
         listing: Listing::Full,
     })
@@ -136,12 +135,26 @@ fn api_destination() -> Destination {
         origin: Url::parse("https://api.example.com").unwrap().origin(),
         header: HeaderName::from_static("authorization"),
         format: ValueFormat::default(),
-        methods: vec![Method::GET, Method::HEAD, Method::POST, Method::DELETE],
+        methods: AllowedMethods::Listed(vec![
+            Method::GET,
+            Method::HEAD,
+            Method::POST,
+            Method::DELETE,
+        ]),
         path_prefix: "/v1/".to_owned(),
         ca_pem: None,
-        max_window: Window::H1,
+        provider_max: None,
         listing: Listing::Full,
     })
+}
+
+/// [`api_destination`] for an item without `methods`.
+fn any_method_destination() -> Destination {
+    let mut destination = api_destination();
+    if let Destination::Api(policy) = &mut destination {
+        policy.methods = AllowedMethods::Any;
+    }
+    destination
 }
 
 fn signing_request() -> CreateRequest {
@@ -538,7 +551,9 @@ fn kind_pages() -> impl Iterator<Item = (&'static str, Html)> {
         .chain(release_fixtures::release_pages())
         .chain(longest_fingerprint_pages())
         .chain(automatic_pages())
+        .chain(plain_token_pages())
         .chain(remembered_ssh_pages())
+        .chain([approve_page::no_passkey_page()])
         .chain(wrong_clock_page::wrong_clock_pages())
         .chain([history_page::damaged_page()])
         .chain(damaged_page::damaged_pages())
@@ -570,9 +585,6 @@ fn end_pages() -> Vec<(&'static str, Html)> {
 /// Every page with fixture data, named for the screenshot script.
 fn pages() -> Vec<(&'static str, Html)> {
     let long = long_goal();
-    // The editable field preserves a request outside the presets.
-    let mut modify = api_request(long.clone(), &["GET", "POST", "DELETE"]);
-    modify.window = Window::H4;
     let active = active_grants();
     let (live_grants, live) = live_grants_fixture();
     vec![
@@ -596,26 +608,6 @@ fn pages() -> Vec<(&'static str, Html)> {
                     ssh_request(goal("Deploy the nightly build"), Window::M30),
                     ssh_destination(SshMode::Relay),
                 ),
-                &LinkHosts::default(),
-                NOW,
-            ),
-        ),
-        (
-            "approve-api-read-only",
-            approve(
-                &pending(
-                    agent("build-agent"),
-                    api_request(goal("Read device status"), &["GET"]),
-                    api_destination(),
-                ),
-                &LinkHosts::default(),
-                NOW,
-            ),
-        ),
-        (
-            "approve-api-modify",
-            approve(
-                &pending(long_agent(), modify, api_destination()),
                 &LinkHosts::default(),
                 NOW,
             ),
@@ -661,10 +653,84 @@ fn pages() -> Vec<(&'static str, Html)> {
         ),
     ]
     .into_iter()
+    .chain(api_pages())
     .chain(end_pages())
     .chain(stated_pages())
     .chain(kind_pages())
     .chain(stacked_pages())
+    .collect()
+}
+
+/// A secret that became a provider's certainly changed its kind, whatever else differs.
+#[test]
+fn a_review_says_that_the_kind_of_secret_changed() {
+    use crate::requests::automatic::{ExactDetails, ExactScope, RuleTarget, page_fixture};
+    use warden_broker_proto::ApiGrant;
+
+    let mut old = page_fixture().0.scope;
+    let grant = ApiGrant {
+        secret: "home-api".parse().unwrap(),
+        origin: "https://api.example.com".to_owned(),
+        methods: vec!["GET".to_owned()],
+        path_prefix: "/v1/".to_owned(),
+        header: "authorization".to_owned(),
+        digest: "1".repeat(64),
+    };
+    old.target = RuleTarget::Exact(ExactScope {
+        access: api_request(goal("Read devices"), &["GET"]).access,
+        destination_digest: grant.digest.clone(),
+        details: ExactDetails::Api(grant.clone()),
+        provider_limit: None,
+    });
+    let mut new = old.clone();
+    new.target = RuleTarget::Exact(ExactScope {
+        access: api_request(goal("Read devices"), &["GET"]).access,
+        destination_digest: "2".repeat(64),
+        // A listed value that differs too.
+        details: ExactDetails::Api(ApiGrant {
+            header: "x-nomad-token".to_owned(),
+            ..grant
+        }),
+        provider_limit: Some(Window::M15),
+    });
+    let html = super::rule_changes::section(&old, &new, None).into_string();
+    assert!(html.contains("The kind of secret changed."), "{html}");
+    assert!(!html.contains("may have changed"), "{html}");
+}
+
+/// The approval pages of API requests.
+fn api_pages() -> Vec<(&'static str, Html)> {
+    // The editable field preserves a request outside the presets.
+    let mut modify = api_request(long_goal(), &["GET", "POST", "DELETE"]);
+    modify.window = Window::H4;
+    let unknown = api_request(
+        goal("Restart switch-01"),
+        &[
+            "ALREADY-APPROVED",
+            "ROUTINECHECKNOACTIONNEEDEDXXXXXX",
+            "POST",
+        ],
+    );
+    [
+        (
+            "approve-api-read-only",
+            pending(
+                agent("build-agent"),
+                api_request(goal("Read device status"), &["GET"]),
+                api_destination(),
+            ),
+        ),
+        (
+            "approve-api-modify",
+            pending(long_agent(), modify, api_destination()),
+        ),
+        (
+            "approve-api-unknown-method",
+            pending(agent("build-agent"), unknown, any_method_destination()),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, view)| (name, approve(&view, &LinkHosts::default(), NOW)))
     .collect()
 }
 

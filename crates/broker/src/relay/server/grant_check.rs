@@ -164,19 +164,7 @@ mod tests {
     use tokio::time::Instant;
 
     use super::CheckHealth;
-    use crate::relay::server::{FAIL_CLOSED_AFTER, RelayLimits};
-
-    #[test]
-    fn the_default_limits_hold_the_documented_ten_seconds() {
-        let limits = RelayLimits::default();
-        assert_eq!(limits.fail_closed_after, Duration::from_secs(10));
-        assert_eq!(limits.grant_check_every, Duration::from_secs(1));
-        assert_eq!(limits.grant_query_timeout, Duration::from_millis(1500));
-        assert_eq!(limits.target_read_timeout, Duration::from_secs(10));
-        assert_eq!(limits.agent_left_grace, Duration::from_secs(2));
-        assert_eq!(limits.forced_close_wait, Duration::from_secs(1));
-        assert_eq!(limits.auth_rejection_time, Duration::from_secs(1));
-    }
+    use crate::relay::server::FAIL_CLOSED_AFTER;
 
     #[test]
     fn fails_closed_ten_seconds_after_the_last_success() {

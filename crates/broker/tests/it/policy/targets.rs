@@ -3,7 +3,7 @@
 use serde_json::json;
 use ssh_key::PrivateKey;
 use warden_broker::policy::{Listing, PolicyError, SecretBackend, SshMode};
-use warden_broker_proto::{UnixUser, Window};
+use warden_broker_proto::UnixUser;
 
 use crate::policy::{
     ITEM_PI, THROWAWAY_ECDSA, THROWAWAY_RSA, backend, connect_mock, fill, host_key_line, list,
@@ -25,7 +25,6 @@ async fn parses_valid_cert_target() {
             UnixUser::try_from("admin".to_owned()).unwrap()
         ]
     );
-    assert_eq!(t.max_window, Window::H1);
     assert_eq!(t.host_keys.len(), 1);
 }
 

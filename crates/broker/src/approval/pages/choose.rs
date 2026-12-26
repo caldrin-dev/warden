@@ -12,7 +12,7 @@ use super::end_states::{Chip, end_state_parts};
 use super::format::utc_parts;
 use super::github_token::permission;
 use super::{layout, warning_icon};
-use crate::policy::ApiScope;
+use crate::policy::{ApiScope, is_known_method};
 use crate::requests::{
     Choice, Destination, GithubPending, InstallationCheck, PendingView, ReplacedGrant, Resolution,
     ScopedRepository,
@@ -84,18 +84,6 @@ fn left_out(view: &PendingView) -> Option<Withheld> {
         });
     }
     view.github.as_ref()?.left_out.told()
-}
-
-/// Whether the page of `view` is of a part of the request.
-pub(super) fn is_part(view: &PendingView) -> bool {
-    left_out(view).is_some()
-}
-
-/// Whether the request of `view` renews a grant without a part of the default that the
-/// owner left out before.
-pub(super) fn lacks_default(view: &PendingView) -> bool {
-    let github = view.github.as_ref();
-    github.is_some_and(|github| !github.permissions.left_out_before.is_empty())
 }
 
 /// What the script sends back as `keep`: exactly what the page shows, when that is not
@@ -210,9 +198,16 @@ fn permission_names(withheld: &Withheld) -> Html {
 }
 
 fn method_names(withheld: &Withheld) -> Html {
-    let names = withheld.methods.iter();
-    let names: Vec<Html> = names
-        .map(|name| html! { code { bdi { (name) } } })
+    let mut methods: Vec<&String> = withheld.methods.iter().collect();
+    methods.sort_by_key(|method| !is_known_method(method));
+    let names: Vec<Html> = methods
+        .into_iter()
+        .map(|name| {
+            html! {
+                @if !is_known_method(name) { "unknown method " }
+                code { bdi { (name) } }
+            }
+        })
         .collect();
     in_boxes(&names, "")
 }
@@ -331,12 +326,14 @@ fn method_meaning(method: &str) -> &'static str {
     match method {
         "HEAD" => "Can read, headers only.",
         _ if READ_ONLY_METHODS.contains(&method) => "Can read.",
-        _ => "Can modify.",
+        _ if is_known_method(method) => "Can modify.",
+        _ => "Unknown to warden, named by the agent. Can modify.",
     }
 }
 
 fn method_ticks(destination: &Destination, scope: &ApiScope, ticks: Option<&Choice>) -> Html {
-    let methods = scope.method_names();
+    let mut methods = scope.method_names();
+    methods.sort_by_key(|method| !is_known_method(method));
     html! {
         fieldset.choices {
             legend.label { "Methods" }

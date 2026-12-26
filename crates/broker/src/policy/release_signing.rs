@@ -48,14 +48,16 @@ const MAX_NAMESPACE_CHARS: usize = 64;
 
 /// The manifest a repository signs: the name of the file and the `ssh-keygen -Y`
 /// namespace.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ManifestSpec {
     pattern: String,
     namespace: String,
 }
 
 impl ManifestSpec {
-    /// The manifest's file name for `version`.
+    /// The manifest's file name for `version`, which is a
+    /// [`ReleaseTag::file_version`](warden_broker_proto::release::ReleaseTag::file_version),
+    /// so that the name has no path separator or odd character.
     #[must_use]
     pub fn file_name(&self, version: &str) -> String {
         self.pattern.replace(VERSION_PLACEHOLDER, version)
@@ -222,6 +224,13 @@ impl ReleaseSigningKey {
             manifest,
             publish,
         }
+    }
+
+    /// The same key with another tagger email, as after an edit of its item.
+    #[must_use]
+    pub fn with_tagger_email(mut self, email: &str) -> Self {
+        email.clone_into(&mut self.tagger_email);
+        self
     }
 }
 

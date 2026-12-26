@@ -3,7 +3,7 @@
 use axum::http::{HeaderName, Method, StatusCode};
 use serde_json::json;
 use sqlx::Row as _;
-use warden_broker::policy::{ApiSecretPolicy, ValueFormat};
+use warden_broker::policy::{AllowedMethods, ApiSecretPolicy, ValueFormat};
 use warden_broker::requests::{Clock as _, RequestError};
 use warden_broker::testkit::{CapturingNotifier, FakeBackend, TestBroker};
 use warden_broker_proto::{
@@ -39,7 +39,7 @@ async fn scoped_broker() -> TestBroker {
     let broker = TestBroker::new().await;
     broker.add_agent("bot").await;
     let mut policy = FakeBackend::example_api_secret();
-    policy.methods = vec![Method::POST, Method::GET, Method::HEAD];
+    policy.methods = AllowedMethods::Listed(vec![Method::POST, Method::GET, Method::HEAD]);
     "/v1/".clone_into(&mut policy.path_prefix);
     broker.backend.set_api_secret(policy, API_CREDENTIAL);
     broker
@@ -225,7 +225,7 @@ async fn api_approval_rejected_when_policy_changes() {
                 .origin();
         },
         |p| p.path_prefix = "/admin/".to_owned(),
-        |p| p.methods.push(Method::DELETE),
+        |p| p.methods = AllowedMethods::Listed(vec![Method::GET, Method::DELETE]),
         |p| p.header = HeaderName::from_static("x-api-key"),
         |p| p.ca_pem = Some("-----BEGIN CERTIFICATE-----".to_owned()),
     ];
@@ -282,7 +282,7 @@ async fn api_page_shows_origin_methods_prefix_header_format_and_ca() {
     policy.origin = url::Url::parse("https://api.example.com:8443")
         .unwrap()
         .origin();
-    policy.methods = vec![Method::GET, Method::POST];
+    policy.methods = AllowedMethods::Listed(vec![Method::GET, Method::POST]);
     policy.path_prefix = "/v1/repos/".to_owned();
     policy.header = HeaderName::from_static("x-api-key");
     policy.format = ValueFormat::parse("token=<{{secret}}>;").unwrap();
@@ -399,7 +399,7 @@ async fn approval_refused_when_item_drops_requested_method() {
     let begin = broker.begin_approval(&token, Window::M15).await;
     let (ceremony, credential) = TestBroker::sign(&mut auth, &begin);
     let mut narrowed = FakeBackend::example_api_secret();
-    narrowed.methods = vec![Method::GET, Method::HEAD];
+    narrowed.methods = AllowedMethods::Listed(vec![Method::GET, Method::HEAD]);
     "/v1/".clone_into(&mut narrowed.path_prefix);
     broker.backend.set_api_secret(narrowed, API_CREDENTIAL);
     let finish = broker.finish_approval(&token, &ceremony, &credential).await;
@@ -412,6 +412,76 @@ async fn approval_refused_when_item_drops_requested_method() {
     );
     assert_eq!(grant_count(&broker).await, 0);
     assert_eq!(status(&broker, &created.id).await, RequestStatus::Pending);
+}
+
+/// An item without `methods` digests as one that lists only `GET`, so an edit from
+/// the first to the second is caught by the scope check alone.
+#[tokio::test]
+async fn approval_refused_when_item_without_methods_is_limited_to_get() {
+    let broker = scoped_broker().await;
+    let mut policy = FakeBackend::example_api_secret();
+    policy.methods = AllowedMethods::Any;
+    broker
+        .backend
+        .set_api_secret(policy.clone(), API_CREDENTIAL);
+    let (created, token) = broker
+        .create_request("bot", scoped_request(Some(&["POST"]), None))
+        .await;
+    let mut auth = broker.enroll_soft_passkey().await;
+    let begin = broker.begin_approval(&token, Window::M15).await;
+    let (ceremony, credential) = TestBroker::sign(&mut auth, &begin);
+    policy.methods = AllowedMethods::Listed(vec![Method::GET]);
+    broker.backend.set_api_secret(policy, API_CREDENTIAL);
+    let finish = broker.finish_approval(&token, &ceremony, &credential).await;
+    assert_eq!(finish.status, StatusCode::CONFLICT, "{}", finish.body);
+    assert_eq!(grant_count(&broker).await, 0);
+    assert_eq!(status(&broker, &created.id).await, RequestStatus::Pending);
+}
+
+/// A method an agent made up is labelled as unknown, after the ones warden knows, in the
+/// notification and on the page: it cannot pass for warden's own words.
+#[tokio::test]
+async fn invented_method_is_labelled_unknown() {
+    let broker = scoped_broker().await;
+    let mut policy = FakeBackend::example_api_secret();
+    policy.methods = AllowedMethods::Any;
+    broker.backend.set_api_secret(policy, API_CREDENTIAL);
+    create_scoped(
+        &broker,
+        scoped_request(Some(&["ALREADY-APPROVED", "PUT", "POST"]), None),
+    )
+    .await
+    .unwrap();
+    let bell = broker.capture.rung().pop().unwrap();
+    assert_eq!(
+        bell.title,
+        "warden: bot wants api github (CAN MODIFY: POST, PUT, unknown method \"ALREADY-APPROVED\")"
+    );
+    let token = CapturingNotifier::token(&bell);
+    let page = broker.get(&format!("/approve/{token}")).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(
+        page.body.contains(
+            "</svg> Can modify: POST, PUT, unknown method &quot;ALREADY-APPROVED&quot;</strong>"
+        ),
+        "{}",
+        page.body
+    );
+    assert!(
+        page.body
+            .contains("<bdi>POST, PUT, unknown method &quot;ALREADY-APPROVED&quot;</bdi>"),
+        "{}",
+        page.body
+    );
+    let choose = broker.get(&format!("/approve/{token}/choose")).await;
+    assert_eq!(choose.status, StatusCode::OK, "{}", choose.body);
+    assert!(
+        choose
+            .body
+            .contains("Unknown to warden, named by the agent. Can modify."),
+        "{}",
+        choose.body
+    );
 }
 
 #[tokio::test]
@@ -458,7 +528,7 @@ async fn page_marks_read_only() {
 async fn page_warns_can_modify() {
     let broker = scoped_broker().await;
     let mut policy = FakeBackend::example_api_secret();
-    policy.methods = vec![Method::GET, Method::POST, Method::PUT];
+    policy.methods = AllowedMethods::Listed(vec![Method::GET, Method::POST, Method::PUT]);
     "/v1/".clone_into(&mut policy.path_prefix);
     broker.backend.set_api_secret(policy, API_CREDENTIAL);
     create_scoped(&broker, scoped_request(Some(&["PUT", "GET", "POST"]), None))

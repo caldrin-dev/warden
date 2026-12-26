@@ -184,7 +184,10 @@ it drops the table `proxy_rules`, with every saved rule for operations, and empt
 `proxy_operations`, whose rows now belong to requests. Each row says whether the provider
 answered (`answered`) and who or what ended the operation (`ended_by`, at the time in
 `changed`), and the table refuses a row that contradicts itself. The audit log keeps what
-became of the earlier operations. Fresh installations and
+became of the earlier operations. Last, it adds the column
+`rule_identity` to the view `agent_identities`, which ties an automatic approval rule to an
+agent's present key, and makes the trigger that stops an agent's rules notice a changed bearer
+key too. Fresh installations and
 offline SQLite imports apply it themselves. It needs no new grant.
 
 For an existing installation, apply it once, as the schema owner, with the state schema first

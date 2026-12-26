@@ -104,7 +104,8 @@ path. Broader requests follow the normal approval path. The daily limit is
 per grant and resets with a new grant. Enforce any aggregate quota upstream.
 Only grant access to responses that are safe even under repeated requests.
 
-**Always approve** can remember any requested permission for this device.
+**Always approve** can remember any requested permission for this device, but not an
+[operation of `warden launch`](proxy-operation.md#a-call-is-a-request): each one asks you.
 Every process on the device shares it. The Access page lists operator-approved
 GETs separately. A matching operator GET takes precedence and keeps its exact
 URL restrictions. Removing a passkey rule leaves those GETs in place.

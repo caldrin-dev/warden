@@ -26,17 +26,14 @@ Docker or phone. **It is a demo and is not secure for real use**: everyone on th
 machine counts as the owner. You need a browser on that machine that can create a
 passkey.
 
-The quickest way needs no Rust:
-[download the release binaries](docs/demo.md#with-the-release-binaries) and follow
-the steps there.
-
-To build from source instead, you need [Rust](https://rustup.rs) and a C
-toolchain (`build-essential` on Debian or Ubuntu):
+Build the [demo from source](docs/demo.md) with [Rust](https://rustup.rs), a C
+toolchain and PostgreSQL 16 or newer. The script creates a private database
+cluster for this run and removes it on exit.
 
 ```sh
 git clone https://github.com/caldrin-dev/warden && cd warden
 cargo build --locked -p warden-demo -p warden-broker-cli
-target/debug/warden-demo
+bash scripts/postgres-test.sh target/debug/warden-demo
 ```
 
 It covers API calls only.
@@ -56,9 +53,9 @@ tailnet.
 Each warden server has one owner and can serve many agents. The owner approves
 individual requests and can set [automatic approval rules](docs/github-app.md#automatic-approvals)
 for recurring grants. **Approve once** grants a single window. **Always
-approve** reviews the exact permission for a key-signed agent or trusted device and lets you
-limit each future grant and set an end date. In **Access**, revoke a grant
-to stop it now, or remove the rule to stop future approvals too.
+approve** reviews the exact permission for that agent and lets you limit each
+future grant and set an end date. In **Access**, revoke a grant to stop it now,
+or remove the rule to stop future approvals too.
 
 **Status: early.** The current release is **0.36.0**. warden has a single
 maintainer and has not had an independent security review. Before 1.0,
@@ -377,7 +374,8 @@ still needs its own signing key.
 
 An agent can ask you to approve one release: one tag, at one commit, of one repository. You read
 the commit, its date and the changelog section on your phone, which the broker fetched from
-GitHub and not from the agent, and approve with your passkey. The request defaults to one day. The grant can end sooner when its last step is used. The broker then takes the steps itself, each once, with a signing key and a GitHub
+GitHub and not from the agent, and approve with your passkey. A red warning says when the commit was
+not merged into the default branch. The request defaults to one day. The grant can end sooner when its last step is used. The broker then takes the steps itself, each once, with a signing key and a GitHub
 App it holds and the agent never sees. `tag` signs the tag and creates it, and
 `publish` makes the draft public:
 

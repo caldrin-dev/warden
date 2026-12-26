@@ -20,6 +20,7 @@ mod aws;
 mod catalogue;
 mod git;
 mod github;
+mod lookups;
 pub(crate) mod nomad;
 mod permissions;
 #[expect(

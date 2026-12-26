@@ -92,8 +92,8 @@ warden does **not** protect against:
   host gets every secret at rest.
 - **A compromised agent machine, within its approvals.** Code running as the
   agent's OS user can make requests and use that agent's grants while they
-  last. A compromised key-signed agent can repeatedly obtain the exact access
-  the owner enabled for it in an automatic approval rule.
+  last. A compromised agent, whichever kind of key it has, can repeatedly
+  obtain the exact access the owner enabled for it in an automatic approval rule.
 - **Use of a grant for another task by the same agent.** Grants are not tied
   to a task: everything that runs as the agent's OS user can use any of the
   agent's active grants (issue
@@ -130,9 +130,7 @@ warden does **not** protect against:
 This page is about a real deployment. The [local demo](demo.md) is a separate
 binary that is not secure for real use: on it, everyone on the machine counts as
 the owner. It is not in `warden-server` or the image, and a CI guard keeps it
-out. A release attaches it as a separate archive named as a demo, so a person
-would have to choose to run it, and its attestation and signature say where it came
-from, not that it is safe for real use.
+out. The demo is available only from source.
 
 ## Actors and trust
 
@@ -864,9 +862,11 @@ These were recorded during implementation and are accepted for this release.
   can use the agent's live API grants within their scope, read the answers, list
   and revoke its grants, and cancel its requests. A signing key copied from a file
   gives the same, without needing the owner's login. Neither can approve anything:
-  each new request still needs a passkey approval that shows the agent name and
-  goal. Neither can use a live SSH grant, which needs that grant's ephemeral key. A
-  leaked key is revoked with `warden-server agent revoke`, which ends all of this.
+  a new request needs a passkey approval that shows the agent name and goal, unless
+  the owner enabled an [automatic approval rule](#automatic-approvals) that covers it. Then
+  the holder of the copy gets that access without a prompt, as often as they ask.
+  Neither can use a live SSH grant, which needs that grant's ephemeral key.
+  A leaked key is revoked with `warden-server agent revoke`, which ends all of this.
   The CLI accepts plain `http` to a loopback address, where nothing proves that
   the listener is the broker: another local user who holds the port while the
   broker is down would receive a bearer key. On a shared machine, use a signing
@@ -1275,15 +1275,27 @@ These were recorded during implementation and are accepted for this release.
   until it expires or is revoked, including state-changing calls if the owner
   approved `POST`, `PUT` or `DELETE`. Choose methods and window accordingly,
   and revoke when done if the grant allows more than `GET` or `HEAD`.
-- **The agent cannot widen a request.** The 1Password item is the ceiling. A
+- **An item without `methods` leaves the methods to the approval.** An agent,
+  also a prompt-injected one, can ask for `POST`, `DELETE` or any other method on
+  such a secret, and the owner is notified. Before, warden refused the request.
+  The page's **Can modify** warning, which names the methods, is then what stands
+  between the request and a write. A method that warden does not know is listed last
+  and called unknown, so that an invented name cannot pass for warden's own words.
+  A [native controller](native-controller.md) has no page and no prompt: there, its
+  ceiling is the only limit, and an entry that names a write method on such a secret,
+  which was refused before, now works. Set `methods` on an item that must never write.
+- **The agent cannot widen a request.** What the item sets is the ceiling. A
   request without `--methods` is read-only; requested methods or a path
-  prefix outside the item's (including `CONNECT`, `TRACE`, `/apiary` for
-  `/api`, dot segments, encoded separators and malformed, control or non-UTF-8 escapes)
-  are refused when the request
+  prefix outside the item's (`/apiary` for `/api`, dot segments, encoded
+  separators and malformed, control or non-UTF-8 escapes), and `CONNECT` and
+  `TRACE` on every item, are refused when the request
   is made, and nothing is notified. The broker stores the approved scope and
   checks it on every call; the agent never supplies it again, so a call
   outside the grant is refused even if the item allows it. Editing the item
-  after approval invalidates the grant through the destination digest.
+  after approval invalidates the grant through the destination digest. The digest
+  counts an item without `methods` as one that lists only `GET`, so each call also
+  checks the grant's methods against what the item allows now. Removing the field
+  from such a list gives no grant or rule a method that it did not have.
 - **The owner can leave methods out of an API request, never add or change one.** The path stays as
   asked, at least one method stays, and `GET` does not bring `HEAD`. The choice names what to keep;
   an item that was not asked for, or is named twice, refuses it. The page of what is left, its
@@ -1603,6 +1615,23 @@ The broker fetches public data from fixed paths without credentials.
 Partial data can delay approval. Pausing a rule cannot recall tokens
 already issued.
 
+**A native operation can rely on a minute-old answer from GitHub.** With
+`WARDEN_GITHUB_REQUEST_ALL=1`, the broker keeps what GitHub said the App and
+its installation hold in memory, for at most 60 seconds from before it asked.
+Only the checks of a native controller's operation use it: at the request, the
+approval, the use, the mint and each send. A permission removed, or an
+installation suspended, at GitHub can pass those checks for that long. It gives
+no new token that right: each operation still mints its own token, GitHub
+refuses one the installation no longer covers, and the broker refuses one with
+less than the operation needs. Either refusal ends the kept answer, so the next
+check asks GitHub again. A token minted before the change is GitHub's to
+stop, and the broker may no longer notice the change before it sends with it.
+A kept answer never refuses: the broker asks GitHub again first. Failed lookups
+are not kept, and another App, installation, key or account is asked for
+separately. The item, the operator's scopes and revocations are still read each
+time. Agents' requests, approval pages, renewals and permission discovery ask
+GitHub every time.
+
 **Multiple accounts share one broker and vault.** Every enrolled agent can
 ask about any configured repository. A compromise of the host or vault
 exposes all configured App keys. The broker reads all tagged items to
@@ -1906,21 +1935,53 @@ recall signed objects, issued SSH certificates or issued GitHub tokens.
 A grant cap bounds one grant. Reapplying can also refresh per-grant daily
 budgets. Request rate limits and rule end dates limit repeated issuance.
 A standing rule for shell access, signing or sensitive GitHub permissions
-can have lasting consequences even when each grant is short.
+can have lasting consequences even when each grant is short. The owner can
+choose any cap up to 365 days, or up to the operator's limit on a secret. The
+default is 15 minutes and the review page warns above one hour. A stolen grant,
+or an SSH certificate that warden cannot recall, then works for that long.
 
 An enabled rule authorizes repeated access for its bound agent key or enrolled device. The
 maximum grant duration limits each grant, and the rule's lifetime limits how
-long the agent can reapply. An attacker who can sign as that agent can keep
-asking for matching access until the rule expires, the owner pauses it, or the
-agent is revoked. A rule that stays enabled indefinitely is a durable
+long the agent can reapply. An attacker who can authenticate as that agent can keep
+asking for matching access until the rule expires, the owner pauses it, the agent gets
+another key, or the agent is revoked. A rule that stays enabled indefinitely is a durable
 authorization for its scope.
+
+**A rule for an agent with a bearer key is riskier than one for a signing key.** The agent
+sends its key with every call, so whoever reads one call, the Keychain or `WARDEN_AGENT_KEY`
+has the key itself. From a device of the owner's Tailscale login, the copy then gets everything
+that the rules allow, with no prompt on the phone. Before, a copied bearer key could only use live
+grants and ask. The owner decides: the review, the rule's card and each version warn in red
+that the agent uses a plain token, for as long as that is the agent's key. A signing key in
+hardware avoids this risk. [What to do after a copy](github-app.md#if-a-plain-token-was-copied)
+says what outlives the token.
+
+A rule is bound to one key. For a bearer key the rule keeps a fingerprint: a SHA-256, with a
+label of its own, of the hash that the broker stores. The key has 256 random bits, so nobody can
+find it from the fingerprint, which the API does not accept as a key. Pages and rules hold the
+fingerprint and never the stored hash. When a key changes, the database itself stops the agent's
+rules for review and their grants end. That includes a move from a bearer key to a signing key.
 
 The owner verifies the exact destination, agent key, effective permissions
 and window limits in a one-use passkey ceremony on the approval listener.
 The broker verifies the requesting key and destination policy. For GitHub
 it checks the App installation, repository names and IDs and permission levels.
 The agent's goal and session label supply context for History. Scope changes
-detected by the broker can stop a rule and require review.
+detected by the broker can stop a rule and require review. That review reads the
+destination again and lists what changed. The passkey covers the old and the new
+values, and a destination that changes again before the passkey is refused. A rule
+stores a digest of settings such as SSH host keys, not the settings, so the page
+cannot show the old ones. It shows the current host key fingerprints, or an API's
+header format, allowed methods and path and pinned CA fingerprints, never the
+secret. For a release it shows the signing key fingerprint, tagger name and email,
+manifest file pattern and namespace and release App ID, and for GitHub access the
+App ID and installation ID. The owner has to compare them with the real server, API,
+item or App before accepting: someone who can edit the item chooses what the page
+shows. For a Nomad secret the page only names the settings that can have changed.
+A release rule that stopped with the agent's key can be enabled for the new key
+without reading GitHub again, and an installation rule without reading its App
+again. The page says so. Issuance still compares the exact release facts or the
+App, so a rule that no longer matches gives no grant.
 
 The grant, rule version and history entry are recorded together. The broker
 refuses the grant if it cannot record the authorization in the audit log.
@@ -1940,17 +2001,42 @@ This section covers the request, the approval and the tag, manifest and publish 
   escaped, control characters as escapes and the changelog cut at 16 KiB with a note. The
   commit's title is made to follow the rules for a goal: other spaces become plain ones, and
   what a goal may not hold is left out. A request
-  for a commit off the default branch, or a tag that exists on another commit or under another
-  key, is refused before it is made. The default branch's head is read from its own ref
+  for a tag that exists on another commit or under another
+  key is refused before it is made. The default branch's head is read from its own ref
   (`refs/heads/<branch>`) and compared with the commit by commit id. Nothing GitHub said is quoted in an error, a log line or an
   audit entry.
+- **Code that was never merged can be released, if the owner approves it.** Up to 0.36.0 the broker
+  refused a commit off the default branch, so whatever protects that branch, such as a required
+  review, also protected releases. Now the owner alone does. An agent that can push any branch can
+  ask to release code nobody reviewed, signed with the release key. In a public repository the commit can
+  even come from a stranger's fork, because GitHub answers for a fork's commits under the original
+  repository. The page says in red that the code was not merged, the passkey approves that fact with
+  the rest, and the grant and a saved rule carry it. A commit that shares no history with the
+  default branch counts as not merged: GitHub answers `404` when asked to compare the two, after it
+  gave both commits. If GitHub gives any other answer that does not say where the commit is, the
+  request is refused. An owner who misses the warning has nothing else behind it but the tag ruleset
+  and the repository's own release workflow, which can still refuse such a commit.
+- **A tag can have any name git accepts.** The name reaches GitHub's API as separate, encoded path
+  segments, links on the page percent-encoded, and file names only through a form of letters,
+  digits, `.`, `_`, `+` and `-` that starts with neither a dash nor a dot. Names with hidden or blank
+  characters are refused, and the page says when a name has characters outside ASCII, some of which look
+  like others. A tag ruleset for `v*` does not cover other names: [give it the patterns you
+  use](github-app.md#the-release-app). A name can hold text that a shell runs. warden puts it in no command:
+  the message about a tag that GitHub refused leaves it out, and [the owner's
+  steps](github-app.md#when-github-refuses-the-tag) read it from the signed object, never from the agent.
+  Residual: an agent can still talk an owner into a command of its own, and a workflow that a tag starts
+  must [handle the name as data](github-app.md#the-release-app).
 - **The grant is bound to the key and the App.** It holds a digest of the facts and the key; a
   step is refused once what the broker reads no longer matches it.
 - **The tag is the one that was signed.** The broker builds the tag object, signs it in the `git`
   namespace and computes the id Git will give it, before GitHub is asked. It creates the ref
   only if GitHub made an object with that id; any other answer is refused with no ref, and the
-  step stays used. The read-only checks (the tag does not exist, the commit is still on the
-  default branch) run before the claim, so a refusal there costs the owner nothing. The signing
+  step stays used. The read-only checks (the tag does not exist, git can hold it beside those that do,
+  and a commit approved on the
+  default branch is still there) run before the claim, so a refusal there costs the owner nothing. When
+  GitHub refuses the ref itself, the signed object stays on GitHub with no name, and the message gives its
+  id, so that the owner can [create the ref](github-app.md#when-github-refuses-the-tag). Anyone else who
+  may create tags can do that too: it is the tag the owner approved, at the approved commit. The signing
   code is kept apart from commit signing: they share no key and no code but a unit error.
 - **Time-bounded and passkey-approved.** The CLI asks for one day by default. The owner can
   edit the duration. Further access after expiry needs a new approval.
@@ -2034,11 +2120,16 @@ This section covers the request, the approval and the tag, manifest and publish 
   the broker signs what it sent, so the rules are the guard: the grant's file name, lines of a
   lowercase SHA-256 digest and a name, plain file names that carry the approved version as a
   component or image references tagged with it, no duplicates, 64 KiB at most. So a manifest
-  signed for one version cannot list another version's files. The signed bytes name neither the
+  signed for a full version such as `1.2.3` cannot list another version's files. A short or plain one
+  does not hold that well: `1`, for the tag `v1`, is also a component of `warden-9.9.9-1.x86_64.rpm`, and
+  `nightly` names no version at all, so such a manifest can list the files of any night. Its own file name
+  and the owner's approval are then all that tie it to the release. The signed bytes name neither the
   tag nor the repository, and that format is what existing verifiers check, so the binding is
   through the names only: a name carrying `1.2.3` is also accepted when it continues with a
   pre-release suffix (`-rc.1`), which the name rule cannot tell from a platform or package
   release suffix (`-1.x86_64`), and the repository is told apart only by its release key.
+  Two tags can also have the same version in file names, such as `v1.2.3` and `1.2.3`, or `cli/v1.2.0` and
+  `cli-v1.2.0`: the names then do not tell their manifests apart, and each needs its own approval.
   Verifiers fetch the manifest from the release they want. The signature is in the namespace the owner's item
   names, which tag signatures (`git`) and commit signatures never share. The broker cannot know
   whether a digest is the digest of the right artifact: the owner approved the release, and the

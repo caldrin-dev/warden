@@ -218,9 +218,9 @@ Stacked, one per bead, each its own worktree and pull request. Nothing merges un
 
 **Files:** Create `crates/broker/src/requests/automatic/eligible.rs`; modify `approval/pages/{approve,pending}.rs`, `approval/automatic.rs`.
 
-**Interfaces — Produces:** `Requests::rule_eligibility(&self, view: &PendingView) -> Result<Eligibility, RequestError>`; `enum Eligibility { Offered, NoKey, Partial, NoPasskey }`.
+**Interfaces — Produces:** `Requests::rule_eligibility(&self, view: &PendingView) -> Result<Eligibility, RequestError>`; `enum Eligibility { Offered, Partial, NoPasskey }`.
 
-**Decisions:** every page and route asks this function; other conditions go. Text: `NoKey` "This agent uses a plain token, so warden cannot tie a rule to it. Enroll it with a key to use rules."; `Partial` "A rule needs the whole request. You are approving part of it."; `NoPasskey` keeps the page's present text. If the code has another reason that warden cannot enforce, add a variant with its reason; if the reason is only caution, offer the rule with a warning.
+**Decisions:** every page and route asks this function; other conditions go. Text: `Partial` "A rule needs the whole request. You are approving part of it."; `NoPasskey` "No passkey is enrolled. Run warden-server enroll on the server." An agent with a plain token is offered rules, with a red warning (warden-49bn.8). If the code has another reason that warden cannot enforce, add a variant with its reason; if the reason is only caution, offer the rule with a warning.
 
 - [ ] **Step 1:** Failing test: a table over kinds and the reasons: button or its line, never neither.
 - [ ] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS. **Step 5:** Commit: `Say why a request cannot be always approved (warden-49bn.4)`

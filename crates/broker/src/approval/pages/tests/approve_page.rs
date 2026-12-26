@@ -2,12 +2,117 @@
 
 use warden_broker_proto::{Fingerprint, Window};
 
+use maud::Html;
+
 use super::super::approve;
+use super::super::approve::{TOKEN, for_identity};
+use super::choose_page::{part, part_of_api};
+use super::github_fixtures::{REPO, access, github_view, replaces_view_with, resolved, scoped};
+use super::operation_fixtures::{self, READ};
+use super::release_fixtures::{release_facts, release_view};
 use super::{
-    NOW, agent, api_destination, api_request, goal, pending, ssh_destination, ssh_request,
+    NOW, agent, api_destination, api_request, goal, pending, signing_destination, signing_request,
+    ssh_destination, ssh_request,
 };
 use crate::policy::SshMode;
-use crate::requests::LinkHosts;
+use crate::requests::automatic::Eligibility;
+use crate::requests::{LinkHosts, PendingView};
+
+fn ssh_view() -> PendingView {
+    pending(
+        agent("build-agent"),
+        ssh_request(goal("Deploy the nightly build"), Window::M30),
+        ssh_destination(SshMode::Cert),
+    )
+}
+
+/// The approval page of `view` on a broker with or without a passkey.
+fn offered(view: &PendingView, has_passkey: bool) -> Html {
+    let eligibility = Eligibility::of(view, has_passkey);
+    for_identity(view, TOKEN, &LinkHosts::default(), NOW, eligibility)
+}
+
+/// The page that says that no passkey can sign a rule, for the screenshots.
+pub(super) fn no_passkey_page() -> (&'static str, Html) {
+    ("approve-no-passkey", offered(&ssh_view(), false))
+}
+
+#[test]
+fn every_kind_offers_a_rule_or_says_why_not() {
+    // A renewal that goes without a permission of the default.
+    let mut renewal = replaces_view_with(1);
+    let permissions = &mut renewal.github.as_mut().unwrap().permissions;
+    permissions.left_out_before = vec!["issues:write".parse().unwrap()];
+    let wholes = [
+        ("ssh", ssh_view()),
+        (
+            "api",
+            pending(
+                agent("build-agent"),
+                api_request(goal("Read device status"), &["GET"]),
+                api_destination(),
+            ),
+        ),
+        (
+            "commit signing",
+            pending(
+                agent("build-agent"),
+                signing_request(),
+                signing_destination(),
+            ),
+        ),
+        (
+            "github",
+            github_view(
+                access(&[REPO], None),
+                Some(resolved(vec![scoped(1001, REPO, None)])),
+            ),
+        ),
+        ("release", release_view(release_facts(None))),
+    ];
+    let parts = [
+        ("part of a github request", part()),
+        ("part of an api request", part_of_api(&["GET"])),
+        ("renewal without part of the default", renewal),
+    ];
+    // Whether there is a passkey, and a marker of the line that says why, when there is one.
+    let whole = [
+        (true, None),
+        (
+            false,
+            Some("No passkey is enrolled. Run <code>warden-server enroll</code>"),
+        ),
+    ];
+    let partial = [
+        (true, Some("whole request")),
+        (false, Some("whole request")),
+    ];
+    let single = [
+        (true, Some("one at a time")),
+        (false, Some("one at a time")),
+    ];
+    let call = operation_fixtures::view(&READ, goal("Look at the jobs"), true, None);
+    let operation = ("operation", call);
+    let kinds = wholes.iter().map(|kind| (kind, whole));
+    let kinds = kinds.chain(parts.iter().map(|kind| (kind, partial)));
+    for ((kind, view), cases) in kinds.chain([(&operation, single)]) {
+        for (has_passkey, why) in cases {
+            let html = offered(view, has_passkey).into_string();
+            let line = html
+                .split_once(r#"id="no-rule">"#)
+                .map(|(_, rest)| rest.split_once("</p>").unwrap().0);
+            assert_eq!(
+                html.contains(r#"id="set-up-rule""#),
+                why.is_none(),
+                "{kind}: {html}"
+            );
+            assert_eq!(line.is_some(), why.is_some(), "{kind}: {html}");
+            if let (Some(line), Some(why)) = (line, why) {
+                assert!(line.contains(why), "{kind}: {line}");
+            }
+        }
+    }
+}
 
 #[test]
 fn window_picker_offers_presets_and_preserves_a_custom_request() {
