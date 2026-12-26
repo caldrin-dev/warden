@@ -537,62 +537,49 @@ change.
     to a rate an owner can watch, not to nothing: an owner still needs to watch the disk.
     Refused relay logins are the one source that needs no key, so a stranger can use all
     of their bound every day; the other sources need an enrolled agent with an approved grant.
-- **Opening the log does not hold up the server's appends.** Every writer takes the
-  log's file lock for each append and waits 5 s at most for it. A `warden-server`
-  command that opens the log while the server runs verifies it up to its last complete
-  line without the lock, reading one line at a time, and takes the lock only to check
-  what was appended since and to repair a torn tail, so a large log does not stop the
-  server's appends. If the part it verified is shorter under the lock, or its last line
-  changed, the command refuses to open the log: warden only ever cuts a torn line past
-  the last complete one, so something else changed the file. A line that does not verify
-  in the unlocked pass is read again under the lock, which alone decides, so a torn tail
-  repaired meanwhile is not taken for corruption. Reading and `audit verify` keep at most
-  one line in memory, and refuse a line over 16 MiB.
-- **warden does not follow a log that was cut or replaced.** After each entry, its number and
-  hash are stored in the database. The server and every `warden-server` command that writes to
-  the log check, when they open it and before each entry, that it holds the entry the database
-  knows. A running server also checks, before each entry and
-  under the file lock, that the file at the log's path is the one it has open, that
-  the last entry it knows is still where it was, and that whatever follows, such as the entries of
-  a `warden-server` command, continues the chain from there. Otherwise it refuses the entry,
-  changes nothing in the file and logs an error, and what gives access stops as above.
-  It goes on by itself if the log is put back. A server does not start on such a log. A command
-  that revokes still revokes, and its entries stay in the database rather than go to a log that
-  may be replaced again. Only the owner can take another log, with `warden-server audit accept`
-  on the host, which records the missing entry. See
+- **Reading the log does not hold up the server's appends.** Every append takes the write lock
+  of the database, which all its writers share, and gives up after waiting 5 s for it. One
+  statement or commit of an append ends after 30 s. Opening the log, the daily check,
+  `audit verify`, `audit export` and doctor read all of it in one snapshot without that lock, one
+  entry at a time, and refuse a line over 16 MiB. The other side of one lock: a writer that is
+  stuck with it stops every other one, so a revocation then fails with an error after 5 s and
+  has to be made again.
+- **warden does not follow a log that was cut or replaced.** The transaction that stores an
+  entry also stores its number and hash as the last one recorded. The server and every
+  `warden-server` command that writes to the log verify all of it when they open it, and check
+  before each entry that it ends with the entry recorded. Otherwise they refuse the entry,
+  change nothing in the log and report an error, and what gives access stops as above. A server
+  starts on such a log, and only serves what ends access and the owner's pages. A command that
+  revokes still revokes. The entries of what ended wait in the database. If only the end of the
+  log was wrong when a running server looked, it goes on by itself once the log is put back. What
+  a check of the whole log refused stays refused until the next one, at a restart or within a
+  day. Only the owner can take another log, with `warden-server audit accept` on the host, which
+  records the missing entry. That and `audit import` refuse to run beside a broker. See
   [what to do](deployment.md#if-the-audit-log-was-cut-or-replaced).
-- **The owner is told when the log is refused.** A running server also makes these checks
-  every 15 s, so it finds a cut without an agent asking for anything. It then sends a
-  notification, and another each day while it lasts. One that no channel took is tried again
-  each hour, and two refusals are never told less than an hour apart, also across a restart:
-  the database keeps when the owner was last told. A server that does not start on such a log
-  sends the same before it exits, once a day however often it is restarted. A notice that no
-  channel took is tried again only after an hour. A server that exited must be restarted for
-  that; one that is still up, because its log is still opening or for the reason that follows,
-  tries again by itself.
-  If the database cannot store that the owner was told, the server stays up for up to an hour
-  after the notice instead of exiting, so that a supervisor that restarts it when it exits
-  cannot make it flood the owner. It tries the log again every 15 s meanwhile and starts if the
-  log opens and the database can be written; nothing listens before that. This limit does not hold against something that stops the server during
-  that hour and starts it again, such as a monitor that acts on the health check, which a
-  waiting server does not answer: each start can then tell the owner again.
-  The text is fixed: it holds nothing from the log or from an agent, and no agent can cause it.
-  A running server remembers by itself when it last told the owner, so changing the database
-  does not silence it. What it reads there when it starts can hold a notice back for an hour
-  at most. A server that does not start has only the database to go by: whoever can
-  change it can keep that notice from being sent, or make the cut one of those below. They can
-  also stop the server, which tells nobody.
+- **A log that is empty although entries were recorded does not open.** It is the state before
+  an [import](upgrading.md#the-audit-log-moves-to-postgresql), and also what is left when all
+  entries are deleted. The server stays up without serving anything, revoking included, tries
+  again every 15 s, and tells the owner after 5 minutes as for a log that cannot be read.
+- **The owner is told when the log is refused.** A running server checks the end of the log every
+  15 s and all of it once a day, so it finds a cut without an agent asking for anything. It then
+  sends a notification, and another each day while it lasts. One that no channel took is tried
+  again each hour, and two refusals are never told less than an hour apart. The database keeps
+  when the owner was last told, so a restart on the same refused log does not repeat the notice
+  within the day. The text is fixed: it holds nothing from the log or from an agent, and no agent
+  can cause it. A running server remembers by itself when it last told the owner, so changing
+  the database does not silence it. One that starts has only the database to go by: whoever can
+  change it can hold the notice back for a day, or make the cut one of those below.
 - **The owner is also told when the log cannot be checked or written** for 5 minutes, whatever
-  the reason: a full disk, a lock that is never released, a file that cannot be read, a disk
-  that no longer answers. The notice is another one, with the same limits, and each kind has
-  its own. A full disk shows only when an entry is written: the server remembers that a write
-  failed, and writes nothing to find out. A server that does not start counts the 5 minutes
-  from its first failed start, so it must be restarted to tell, unless the database cannot
-  store when that was: it then stays up and counts by itself. A start whose log neither opens
-  nor fails, as on a disk that no longer answers, tells after 5 minutes and goes on waiting.
-  Not covered: a data directory that others can write to, or a database that does not answer
-  when it is opened, which stops or holds the server before it looks at the log, and a wrong
-  clock, which also stops new entries.
+  the reason: a full disk, a lock that is never released, a missing grant, a database that no
+  longer answers. The notice is another one, with the same limits, and each kind has its own.
+  Trouble that shows only when an entry is written, such as a full disk, is found by the entry
+  that failed: the server remembers that until one is written, and writes nothing to find out. A
+  restart forgets it until the next entry fails, and can then repeat the notice after an hour. A
+  server that cannot read the log when it starts stays up, tries again every 15 s and counts the
+  5 minutes by itself, so something that restarts it meanwhile starts them again. Not covered: a
+  data directory that others can write to, or a database that does not answer when it is
+  opened, which stops or holds the server before it looks at the log, and a wrong clock, which
+  also stops new entries.
 - **The owner is also told when the server cannot open its database** for 5 minutes, and once a
   day while it lasts. That server has nowhere to store when it told them, so it stays up, serves
   nothing and tries again every 15 s, instead of exiting and being started over. Something that
@@ -602,25 +589,16 @@ change.
   create one. What waiting does not help ends the server at once, and the owner is not told: a
   database that cannot be migrated, as after a downgrade, a path that is not a file, or a directory
   that others can write to.
-- **These cuts are still accepted**, and only a copy of the log off the host shows them:
-    - One made with a matching change to the database: an older copy of both, or an edit of the
-        stored entry. Whoever controls the host can do that.
-    - One made while the database knows no entry: before the first start with a version that
-        stores it, or with a new database or one restored from before then. That start takes the
-        log as it is.
-    - One that removes only entries the database does not know yet: those written just before a
-        crash that came between the two writes, or while the database could not be written, which
-        the server's log reports as an error. A running server still knows them. An entry that
-        waited in the database is deleted there only once the later of the two writes succeeded.
-    - After an older database is restored, one that removes only entries later than that copy.
+- **These changes are still accepted**, and only a copy of the log outside the database, such as
+  an `audit export` or the server's log, shows them:
+    - One made with a matching change to the last entry recorded. Whoever can write both
+        tables can do that, and the broker's own role can write the second.
+        [Its grants](postgres.md#audit-log) let it add entries, not change or remove them.
+    - A log and a last entry recorded that are both removed: that reads as a new database.
+    - An older copy of the whole database.
 
-    An earlier entry edited in place is not a cut: a running server rereads the last entry, not
-    the whole file, so `audit verify`, doctor or the next start finds it, not the next entry. If the
-    database cannot be read when an entry is written, or does not answer within 2 s, the log is
-    checked against the last entry
-    read or written before, and in full once the database answers. And a log file mounted into a
-    container on its own and then renamed on the host is still the file the server has open:
-    mount its directory instead.
+    An earlier entry edited in place is not a cut: the end of the log is still right, so
+    `audit verify`, doctor, the daily check or the next start finds it, not the next entry.
 - **warden does not write an entry it could not read back.** An entry whose line would
   be over 16 MiB is refused before any byte reaches the log: the action that needed it
   fails as for any entry that cannot be written, the log stays usable for the next one,

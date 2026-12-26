@@ -1045,13 +1045,18 @@ things as a refused log. They say nothing of what the log holds. A wrong server 
 stops every entry. warden notifies you once this has lasted 5 minutes, and once a day
 while it lasts.
 
-1. Read the server's log, which has the reason, and run `warden-server doctor`.
+1. Read the server's log, which has the reason, and run `warden-server doctor`. What had
+   already happened when its entry failed, such as the end of a relay session, is in the
+   server's log in full.
 2. Repair the cause. For a missing table or grant, see
    [the audit table](postgres.md#audit-log).
 3. A running server goes on by itself once the log can be written again, and writes the
-   entries that waited in the database.
+   entries that waited in the database. It counts the trouble as over, and doctor passes,
+   once one entry was written.
 
-A server that cannot read the log when it starts does not exit. It tries again every 15 s,
+A server that cannot read the log when it starts, or finds it empty because the file of
+an earlier version was [not imported](upgrading.md#the-audit-log-moves-to-postgresql), does
+not exit. It tries again every 15 s,
 starts by itself once the log opens, and notifies you after 5 minutes and then daily.
 
 A server that waits for its log serves nothing, and answers no health check. `docker ps`

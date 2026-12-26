@@ -28,12 +28,13 @@ Schedule downtime. From 0.34.0:
 4. Still as the schema owner, with the new release, run
    `warden-server audit import FILE`, where `FILE` is the old log. It runs in one
    transaction. It refuses a table that has entries, a waiting entry, a file that does not
-   verify, and a file without the last entry the database recorded. It does not change
-   the file. The count and hash it prints must match step 2.
+   verify, and a file without the last entry the database recorded. It also refuses to run
+   beside a broker. It does not change the file. The count and hash it prints must match step 2.
 5. Remove `WARDEN_AUDIT_PATH` from the configuration.
 6. Start the broker with traffic closed. Run `warden-server doctor`, then open traffic.
 
-Until the import is done, warden refuses whatever gives access. Keep the old file
+Until the import is done, a broker with recorded entries does not start: it waits, serves
+nothing and holds the lock that the import needs, so stop it first. Keep the old file
 read-only until you no longer need to roll back. To roll back before the first start of
 the new broker, restore the old configuration and the backup. After it, restore the
 PostgreSQL backup and the volume together.

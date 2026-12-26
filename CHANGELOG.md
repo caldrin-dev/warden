@@ -10,7 +10,7 @@ All notable changes to this project are recorded here. The format follows
 
 - The audit log is in PostgreSQL, one row per entry, and `WARDEN_AUDIT_PATH` is gone.
   Apply migration 0008, then move an existing log with `warden-server audit import FILE`:
-  until then warden refuses whatever gives access. A log that does not verify no longer
+  until then warden waits and does not start. A log that does not verify no longer
   stops the server, which then only serves what ends access and tells the owner.
   `warden-server audit export` writes the log as JSON lines, and `audit verify --from
   FILE` checks such a file.
