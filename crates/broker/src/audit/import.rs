@@ -123,25 +123,20 @@ pub async fn analyze(pool: &PgPool) -> Result<bool, AuditError> {
 /// Store the log in the file at `path` as the log of the database `pool`, which must
 /// have none, in one transaction. The file must hold the last entry that the database
 /// recorded, and may go on after it, as a crash between the two could leave it. Returns
-/// the last entry. The file is not changed.
+/// the last entry. The file is not changed. Entries that wait in the database stay there:
+/// the server writes them after these.
 ///
 /// # Errors
-/// Nothing was imported: a broker is running, the database has a log or entries that wait
-/// for the file, the file does not verify or lacks the entry recorded, or either cannot be
-/// used.
+/// Nothing was imported: a broker is running, the database has a log, the file does not
+/// verify or lacks the entry recorded, or either cannot be used.
 pub async fn import(pool: &PgPool, path: &Path) -> Result<KnownEntry, AuditError> {
     let mut tx = begin(pool).await?;
     require_stopped(&mut tx).await?;
-    let (has_entries, waiting): (bool, i64) = sqlx::query_as(
-        "SELECT EXISTS (SELECT 1 FROM audit_entries), (SELECT COUNT(*) FROM unwritten_audit)",
-    )
-    .fetch_one(&mut *tx)
-    .await?;
+    let has_entries: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM audit_entries)")
+        .fetch_one(&mut *tx)
+        .await?;
     if has_entries {
         return Err(AuditError::NotEmpty);
-    }
-    if waiting > 0 {
-        return Err(AuditError::EntriesWaiting(waiting));
     }
     let recorded = known::recorded(&mut tx).await?;
     let (sender, mut batches) = mpsc::channel::<Batch>(1);

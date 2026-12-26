@@ -261,7 +261,7 @@ On a lost connection, inspect the recorded revision before retrying.
 4. Apply restricted grants. Check the independent pin, audience and marker.
    The copied database holds only the last entry's number and hash. As the schema
    owner, run `warden-server audit import FILE` with the old audit log file.
-   It refuses while an entry waits to be written, so drain those with the old broker.
+   Entries that wait in `unwritten_audit` are written after it, by the new broker.
    Run `warden-server audit verify`, `warden-server stage-catalog --verify DIGEST`
    for Connect, and `warden-server doctor` under the runtime identity.
    Audit and catalog verification must pass. While stopped, expect doctor

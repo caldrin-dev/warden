@@ -134,13 +134,13 @@ replacement. Ignoring them could hide a half-finished migration. **[call]**
 
 ## Migration
 
-Offline, with the broker stopped, after the old version's queue of unwritten entries is empty:
+Offline, with the broker stopped:
 
 1. Back up PostgreSQL and the volume, and run the old `audit verify`.
 2. As schema owner, apply the migration that creates `audit_entries` and its grants.
-3. `warden-server audit import FILE`, as schema owner, in one transaction. It refuses a non-empty table, a waiting
-   entry in `unwritten_audit`, a chain that does not verify, or one that lacks the
-   entry in `audit_head`. It prints the count and last hash, compared with step 1.
+3. `warden-server audit import FILE`, as schema owner, in one transaction. It refuses a non-empty table, a chain that does not
+   verify, or one that lacks the entry in `audit_head`. It leaves entries waiting in
+   `unwritten_audit`, which the broker writes after the imported chain. It prints the count and last hash, compared with step 1.
 4. As schema owner, apply the migration that removes the claim columns from
    `unwritten_audit` and the constraint on `broker_identity`. It refuses to run unless
    `audit_entries` ends with the stored head.

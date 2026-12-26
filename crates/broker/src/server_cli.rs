@@ -47,8 +47,8 @@ const LOG_UNAVAILABLE: &str = "\
     warden has not started, because it cannot read the audit log in its database. This began \
     at least 5 minutes ago. Nothing works until it can, revoking included. SSH certificates \
     and GitHub tokens already issued work until they end. The database may be down or slow, a \
-    migration or a grant on the log's table may be missing, the log of an earlier version may \
-    not be imported yet, or the database server may run with fsync off. Look at the server's log, and follow \"If the audit log cannot be \
+    migration or a grant on the log's table may be missing, or the database server may run \
+    with fsync off. Look at the server's log, and follow \"If the audit log cannot be \
     written\" in docs/deployment.md.";
 
 /// What [`open_audit_or_tell`] and [`open_database_or_tell`] wait for.

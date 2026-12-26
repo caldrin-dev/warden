@@ -556,10 +556,10 @@ change.
   day. Only the owner can take another log, with `warden-server audit accept` on the host, which
   records the missing entry. That and `audit import` refuse to run beside a broker. See
   [what to do](deployment.md#if-the-audit-log-was-cut-or-replaced).
-- **A log that is empty although entries were recorded does not open.** It is the state before
-  an [import](upgrading.md#the-audit-log-moves-to-postgresql), and also what is left when all
-  entries are deleted. The server stays up without serving anything, revoking included, tries
-  again every 15 s, and tells the owner after 5 minutes as for a log that cannot be read.
+- **A log that is empty although entries were recorded is refused like any other.** It is the
+  state before an [import](upgrading.md#the-audit-log-moves-to-postgresql), and also what is
+  left when all entries are deleted. An import leaves the entries that waited in the database,
+  and the server writes them after the imported ones.
 - **The owner is told when the log is refused.** A running server checks the end of the log every
   15 s and all of it once a day, so it finds a cut without an agent asking for anything. It then
   sends a notification, and another each day while it lasts. One that no channel took is tried

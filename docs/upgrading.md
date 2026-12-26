@@ -19,22 +19,23 @@ GitHub and choose **Custom**, then **Releases**.
 The release after 0.34.0 keeps the audit log in the table `audit_entries`, not in a file.
 Schedule downtime. From 0.34.0:
 
-1. While the old broker runs, check that `warden-server doctor` passes `audit.waiting`:
-   no entry may be waiting to be written.
-2. Stop the broker and all other writers. Back up PostgreSQL and the volume together. Run
+1. Stop the broker and all other writers. Back up PostgreSQL and the volume together. Run
    the old `warden-server audit verify`, and note the number of entries and the last hash.
-3. As the schema owner, apply migration 0008 and its grants, as
+2. As the schema owner, apply migration 0008 and its grants, as
    [Audit log](postgres.md#audit-log) says.
-4. Still as the schema owner, with the new release, run
+3. Still as the schema owner, with the new release, run
    `warden-server audit import FILE`, where `FILE` is the old log. It runs in one
-   transaction. It refuses a table that has entries, a waiting entry, a file that does not
-   verify, and a file without the last entry the database recorded. It also refuses to run
-   beside a broker. It does not change the file. The count and hash it prints must match step 2.
-5. Remove `WARDEN_AUDIT_PATH` from the configuration.
-6. Start the broker with traffic closed. Run `warden-server doctor`, then open traffic.
+   transaction. It refuses a table that has entries, a file that does not verify, and a file
+   without the last entry the database recorded. It also refuses to run beside a broker. It
+   does not change the file. The count and hash it prints must match step 1. Entries that
+   waited in the database stay there, and the new broker writes them after the imported ones,
+   with a note that they are late.
+4. Remove `WARDEN_AUDIT_PATH` from the configuration.
+5. Start the broker with traffic closed. Run `warden-server doctor`, then open traffic.
 
-Until the import is done, a broker with recorded entries does not start: it waits, serves
-nothing and holds the lock that the import needs, so stop it first. Keep the old file
+Until the import is done, a broker with recorded entries refuses its log: it gives no
+access and only serves what ends it and the owner's pages. It holds the lock that the
+import needs, so stop it first. Keep the old file
 read-only until you no longer need to roll back. To roll back before the first start of
 the new broker, restore the old configuration and the backup. After it, restore the
 PostgreSQL backup and the volume together.

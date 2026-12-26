@@ -72,14 +72,12 @@ async fn a_file_with_a_line_that_is_no_entry_is_not_imported() {
 }
 
 /// A database that recorded entries and has none was not imported into yet, or lost
-/// them all. Whatever opens the log stops, so that nothing waits for the log by then and
-/// keeps the import from being made.
+/// them all. The log opens refused.
 #[tokio::test]
-async fn a_log_that_was_not_imported_does_not_open_and_says_what_to_do() {
+async fn a_log_that_was_not_imported_opens_refused_and_says_what_to_do() {
     let (_dir, pool, file) = before_the_import().await;
-    let missing = AuditLog::open(&pool).await.map(drop).unwrap_err();
-    assert!(!missing.is_refusal(), "{missing:?}");
-    let said = missing.to_string();
+    let log = AuditLog::open(&pool).await.unwrap();
+    let said = log.append(denied()).await.unwrap_err().to_string();
     assert!(said.contains("warden-server audit import"), "{said}");
     assert!(said.contains("warden-server audit accept"), "{said}");
     import(&pool, &file).await.unwrap();

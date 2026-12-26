@@ -1013,10 +1013,10 @@ is missing. Instead:
    cannot read what the later one wrote: restore the matching
    [database backup](upgrading.md#audit-entries). If nothing explains it, treat the
    database as compromised.
-3. Stop warden. As the schema owner, put the whole `audit_entries` table back from a
-   PostgreSQL backup that still ends with the entry in `audit_head`. Empty the table,
-   then restore its rows only, for example with
-   `pg_restore --data-only --schema=<schema> --table=audit_entries`.
+3. Find a whole copy of the log that holds the entry in `audit_head`: a file written by
+   `audit export`, or one exported from a PostgreSQL backup restored elsewhere. Stop warden.
+   As the schema owner, empty the `audit_entries` table and run
+   `warden-server audit import FILE` with the copy, which it verifies before it stores it.
 4. `docker compose run --rm warden audit verify` must pass.
 5. Start warden. It writes the entries that waited in the database, with a note that they
    are late.
@@ -1054,9 +1054,7 @@ while it lasts.
    entries that waited in the database. It counts the trouble as over, and doctor passes,
    once one entry was written.
 
-A server that cannot read the log when it starts, or finds it empty because the file of
-an earlier version was [not imported](upgrading.md#the-audit-log-moves-to-postgresql), does
-not exit. It tries again every 15 s,
+A server that cannot read the log when it starts does not exit. It tries again every 15 s,
 starts by itself once the log opens, and notifies you after 5 minutes and then daily.
 
 A server that waits for its log serves nothing, and answers no health check. `docker ps`

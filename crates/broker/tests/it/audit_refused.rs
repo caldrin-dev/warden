@@ -11,7 +11,7 @@ use axum::http::StatusCode;
 use serde_json::json;
 use sqlx::PgPool;
 use url::Url;
-use warden_broker::audit::{AuditError, AuditEvent, AuditLog, import, verify, verify_file};
+use warden_broker::audit::{AuditError, AuditEvent, AuditLog, export, import, verify, verify_file};
 use warden_broker::notify::Doorbell;
 use warden_broker::requests::{AuditOutcome, Clock as _, Teller};
 use warden_broker::server_cli::{Wait, open_audit_or_tell};
@@ -489,10 +489,9 @@ async fn a_log_that_never_finishes_opening_is_told_and_still_waited_for() {
     log.append(denied()).await.unwrap();
 }
 
-/// The entries that a sweep would store meanwhile would keep the import from being made, so
-/// the server does not start before it.
+/// It is refused as any other, so that access can be ended before the import.
 #[tokio::test]
-async fn a_server_whose_old_log_was_not_imported_waits_for_that() {
+async fn a_server_whose_old_log_was_not_imported_starts_and_gives_no_access() {
     let dir = tempfile::tempdir().unwrap();
     let pool = new_database(&dir.path().join("warden.db")).await;
     let file = dir.path().join("audit.jsonl");
@@ -504,14 +503,14 @@ async fn a_server_whose_old_log_was_not_imported_waits_for_that() {
         .await
         .unwrap();
     let owner = CapturingNotifier::new();
-    let meanwhile = async |waited| {
-        if waited == 30 {
-            assert_eq!(import(&pool, &file).await.unwrap(), last);
-        }
-    };
-    let (log, waited) = start(&pool, &owner, true, meanwhile).await;
-    assert_eq!((waited, owner.rung().len()), (30, 0));
-    log.append(denied()).await.unwrap();
+    let (log, waited) = start(&pool, &owner, true, async |_| ()).await;
+    assert_eq!((waited, owner.rung().len()), (0, 0));
+    let refused = log.append(denied()).await;
+    assert!(
+        matches!(refused, Err(AuditError::Refused(_))),
+        "{refused:?}"
+    );
+    assert_eq!(audit_text(&pool).await, "");
 }
 
 /// The first sweep tells the owner of it, so the start does not.
@@ -534,10 +533,65 @@ async fn a_refused_log_does_not_hold_up_the_start() {
     );
 }
 
-/// A server that starts on a refused log: whatever has to be recorded first is refused,
-/// and what ends access works, its entry waiting in the database.
 #[tokio::test]
 async fn a_server_on_a_refused_log_gives_no_access_and_still_ends_it() {
+    Box::pin(refused_server(FORGE)).await;
+}
+
+/// Deleting every entry does not keep access from being ended. Importing the log then
+/// leaves the entries that waited, and the server writes them after it.
+#[tokio::test]
+async fn a_server_whose_entries_were_all_deleted_ends_access_and_records_it_after_an_import() {
+    let (broker, whole) = Box::pin(refused_server("DELETE FROM audit_entries")).await;
+    // Of the revocation that is not in the log, then of the log itself.
+    assert_eq!(rung_after_check(&broker).await, 2);
+    assert_says(&broker.capture.rung()[1], "audit log refused", REFUSED);
+
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("audit.jsonl");
+    std::fs::write(&file, &whole).unwrap();
+    let imported = import(&broker.state().pool, &file).await.unwrap();
+    assert_eq!(
+        broker
+            .state()
+            .requests
+            .unwritten_entry_count()
+            .await
+            .unwrap(),
+        2
+    );
+
+    broker.clock.advance(HOUR);
+    let broker = broker.restart().await;
+    let requests = broker.state().requests.clone();
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let sweeper = tokio::spawn(warden_broker::requests::sweep_loop(
+        requests.clone(),
+        Duration::from_secs(3600),
+        stopped,
+    ));
+    test_wait::within_hang("the waiting entries are written", async {
+        while requests.unwritten_entry_count().await.unwrap() > 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    stop.send(true).unwrap();
+    sweeper.await.unwrap();
+
+    let written = audit_text(&broker.state().pool).await;
+    let after = written.strip_prefix(std::str::from_utf8(&whole).unwrap());
+    let after = after.expect("the entries follow the imported ones");
+    for part in ["\"denied\"", "\"grant_revoked\"", "written late"] {
+        assert!(after.contains(part), "{part}: {after}");
+    }
+    assert!(verify(&broker.state().pool).await.unwrap().seq > imported.seq);
+}
+
+/// A server that starts on a log that `damage` made it refuse: whatever has to be recorded
+/// first is refused, and what ends access works, its entry waiting in the database. Returns
+/// it with the log as it was before.
+async fn refused_server(damage: &'static str) -> (TestBroker, Vec<u8>) {
     let broker = TestBroker::new().await;
     broker
         .backend
@@ -556,7 +610,9 @@ async fn a_server_on_a_refused_log_gives_no_access_and_still_ends_it() {
         )
         .await;
     broker.wait_for_audit_kind("notified", 2).await;
-    change(&broker.state().pool, FORGE).await;
+    let mut whole = Vec::new();
+    export(&broker.state().pool, &mut whole).await.unwrap();
+    change(&broker.state().pool, damage).await;
     let left = audit_text(&broker.state().pool).await;
 
     let broker = broker.restart().await;
@@ -601,6 +657,7 @@ async fn a_server_on_a_refused_log_gives_no_access_and_still_ends_it() {
     assert_eq!(status(&approved.id).await, RequestStatus::Revoked);
     assert_eq!(requests.unwritten_entry_count().await.unwrap(), 2);
     assert_eq!(audit_text(&broker.state().pool).await, left);
+    (broker, whole)
 }
 
 /// The real server, on a log that was cut: it stays up and tells the owner.

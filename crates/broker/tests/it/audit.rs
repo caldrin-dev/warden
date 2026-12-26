@@ -151,14 +151,9 @@ async fn a_changed_log_is_refused_and_takes_no_entry() {
         assert!(is_expected(&found), "{sql}: {found:?} in {whole}");
         assert!(found.is_refusal(), "{sql}: {found:?}");
 
-        match AuditLog::open(&pool).await {
-            Ok(reopened) => {
-                let refused = reopened.append(denied()).await.unwrap_err();
-                assert!(refused.is_refusal(), "{sql}: {refused:?}");
-            }
-            // One with no entry at all may still have to be imported.
-            Err(e) => assert!(left.is_empty(), "{sql}: {e:?}"),
-        }
+        let reopened = AuditLog::open(&pool).await.unwrap();
+        let refused = reopened.append(denied()).await.unwrap_err();
+        assert!(refused.is_refusal(), "{sql}: {refused:?}");
         assert_eq!(audit_text(&pool).await, left, "{sql}");
     }
 }
@@ -364,32 +359,23 @@ async fn an_import_that_is_refused_leaves_the_database_as_it_was() {
     let torn = whole.strip_suffix('\n').unwrap();
     let lines: Vec<&str> = whole.split_inclusive('\n').collect();
     let cut = lines[..2].concat();
-    let waiting = "INSERT INTO unwritten_audit (event, took_effect_at) VALUES ('{}', 1)";
-    let cases: [(&str, &str, &str, Expected); 4] = [
-        ("an entry waits", &whole, waiting, |e| {
-            matches!(e, AuditError::EntriesWaiting(1))
-        }),
-        ("an edited file", &forged, "", |e| {
+    let cases: [(&str, &str, Expected); 3] = [
+        ("an edited file", &forged, |e| {
             matches!(e, AuditError::BrokenChain { seq: 2 })
         }),
-        ("an unterminated last line", torn, "", |e| {
+        ("an unterminated last line", torn, |e| {
             matches!(e, AuditError::UnterminatedTail { .. })
         }),
         (
             "a file without the entry recorded",
             &cut,
-            "",
             |e| matches!(e, AuditError::KnownEntryMissing { known, last: 2 } if known.seq == 3),
         ),
     ];
     let file = dir.path().join("audit.jsonl");
-    for (case, content, before, is_expected) in cases {
+    for (case, content, is_expected) in cases {
         std::fs::write(&file, content).unwrap();
         let (_dir, pool) = recorded_only(Some(&last)).await;
-        sqlx::raw_sql(sqlx::AssertSqlSafe(before.to_owned()))
-            .execute(&pool)
-            .await
-            .unwrap();
         let refused = import(&pool, &file).await.unwrap_err();
         assert!(is_expected(&refused), "{case}: {refused:?}");
         assert_eq!(audit_text(&pool).await, "", "{case}");

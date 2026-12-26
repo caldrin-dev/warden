@@ -110,9 +110,7 @@ impl AuditLog {
     /// its entry first, so it is refused, and what ends access goes on.
     ///
     /// # Errors
-    /// The database cannot be read, [`AuditError::NoFsync`], or [`AuditError::NotImported`]:
-    /// whoever goes on with such a log stores entries that wait for it, and an import is
-    /// refused while any does.
+    /// The database cannot be read, or [`AuditError::NoFsync`].
     pub async fn open(pool: &PgPool) -> Result<Self, AuditError> {
         let fsync: String = sqlx::query_scalar("SELECT pg_catalog.current_setting('fsync')")
             .fetch_one(pool)
@@ -120,9 +118,6 @@ impl AuditLog {
         check_fsync(&fsync)?;
         let log = Self::unverified(pool);
         match log.check().await {
-            Err(AuditError::KnownEntryMissing { known, last: 0 }) => {
-                Err(AuditError::NotImported(known))
-            }
             Err(e) if !e.is_refusal() => Err(e),
             _ => Ok(log),
         }
