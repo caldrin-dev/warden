@@ -121,8 +121,14 @@ it themselves. It needs no new grant.
 For an existing installation, apply it once, as the schema owner, with the state schema
 first on the search path, while the broker is stopped. Apply it after 0008 and after the
 [import of the old log](upgrading.md#the-audit-log-moves-to-postgresql), and before you
-start the new broker. Without it, the new broker cannot store an entry that has to wait,
-so a change that ends access fails when the log refuses its entry.
+start the new broker. Without it, the new broker could not store an entry that has to wait,
+and a change that ends access would fail with the log. So without 0008 or 0009:
+
+- `warden-server serve` stops at once, before it serves anything, and `warden-server doctor`
+  fails. Both name the file to apply.
+- The commands that change who has access, or list it, such as `warden-server agent revoke`,
+  refuse with the same message and change nothing.
+- `audit import`, `audit accept`, `audit verify` and `audit export` need 0008 only.
 
 It refuses, and changes nothing, unless the last row of `audit_entries` is the last entry
 the database recorded:

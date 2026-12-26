@@ -404,9 +404,14 @@ the changes it records, so a change and its entries are committed together.
   committed in one transaction with their entries. If the log does not take an entry,
   nothing is changed and the caller gets an error. If the database does not confirm the
   commit, the change and its entries are both there or both absent, and the caller is told
-  to look. If the network to the database drops silently in the middle of an approval,
-  further requests and approvals wait until the connection times out. Revocations do not
-  take that lock. What happens outside the database cannot
+  to look. If the network to the database drops silently in the middle of an approval, warden
+  can wait on that connection until it is restarted: it sets no limit of its own on most
+  statements. Until then, further requests and approvals wait. Revocations do not take that
+  lock, and the database lets go of its own after 10 s. The periodic sweep can stop in the
+  same way, on a statement of its own. That delays marking requests as expired, ending GitHub
+  grants that nobody uses, writing the entries that wait, and the checks of the log. It
+  prolongs no grant: each use compares the end of the grant with the clock, and the relay ends
+  its sessions by itself. What happens outside the database cannot
   be part of that, so its start is recorded first: a proxied call and a relay session before
   anything reaches the target, and a release step (`release_step_started`) once it has
   claimed the step and, for the tag and the manifest, once the release key has signed,
@@ -438,8 +443,9 @@ the changes it records, so a change and its entries are committed together.
     - The owner sees it. The grants page warns for as long as any entry is waiting,
         whatever the page reloads for. A revocation also sends a notification, with the
         grant id or agent name, because an agent can revoke its own grant with no owner
-        there. The server log gets each entry once, when it is stored to wait, and at each
-        attempt an error that says how many still wait. `warden-server agent revoke` always
+        there. The server log gets each entry once: when the server stores it to wait or,
+        if a trigger of the database, a command or an earlier run of the server stored it, when
+        a sweep first finds it still waiting. It also gets, at each attempt, an error that says how many still wait. `warden-server agent revoke` always
         stores its entries first and then writes them to the log. It has no server log, so
         it prints those that still wait and exits with an error, after revoking.
         `warden-server doctor` fails while entries wait, and `warden-server audit verify`
@@ -483,7 +489,8 @@ the changes it records, so a change and its entries are committed together.
         as above. At most 1000 of these wait there. The ones after that are only counted, and
         one entry then says how many there were. The entries of a change that ends access,
         and of how a release step ended, are never counted or left out like this. How a
-        stopped call ended counts towards the 1000.
+        stopped call ended, and a refused GitHub token request that History keeps, count
+        towards the 1000.
     - If the database does not take it, it waits in the server's memory. It is written to the
         server log then, or after 1 s if the database has not answered by that time. The server
         keeps 1000 of these. It counts the ones after that, and one entry then says how many

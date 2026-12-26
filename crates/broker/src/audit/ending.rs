@@ -19,8 +19,11 @@ const LATE_SECS: i64 = 60;
 pub(crate) enum Log {
     /// To the chain, or to wait in the database if it does not take them.
     Chain(AuditLog),
-    /// To wait in the database. The chain is not asked.
+    /// To wait in the database. The chain is not asked. For a command.
     Waiting,
+    /// As [`Log::Waiting`], for the server that has this handle: its sweeps log what others
+    /// stored.
+    WaitingHere(AuditLog),
 }
 
 /// What became of an entry that was tried in a savepoint.
@@ -33,25 +36,38 @@ enum Tried {
 }
 
 /// Commit the change `tx` of `now` with `events` waiting for the log, which is not touched.
-/// Returns their rows.
+/// Returns their rows. The server's log gets the entries as after
+/// [`AuditLog::commit_ending`], and `server`, if this is one, takes note of that.
 ///
 /// # Errors
 /// As for [`AuditLog::commit_ending`].
 pub(crate) async fn commit_waiting(
+    server: Option<&AuditLog>,
     mut tx: WriteTx,
     events: &[AuditEvent],
     now: i64,
     keep: Keep,
 ) -> Result<Vec<i64>, AuditError> {
+    let logged = server.map(AuditLog::logged);
     let mut waiting = Vec::with_capacity(events.len());
     for event in events {
         let stored = within(HOLD_WAIT, store_waiting(&mut tx, event, now, keep)).await;
         match stored {
-            Ok(id) => waiting.push(id),
+            Ok(id) => {
+                waiting.push(id);
+                if let Some(logged) = logged {
+                    logged.add(id);
+                }
+            }
             Err(error) => return Err(give_up(tx, error)),
         }
     }
-    commit(tx, STATEMENT_WAIT).await?;
+    if let Err(error) = commit(tx, STATEMENT_WAIT).await {
+        if let Some(logged) = logged {
+            logged.forget(&waiting);
+        }
+        return Err(error);
+    }
     if keep == Keep::Always {
         for event in events {
             log_waiting(event, now);
@@ -150,6 +166,7 @@ impl AuditLog {
             let storing = store_waiting(&mut tx, event, now, keep);
             match within(self.append_wait(), storing).await {
                 Ok(id) => {
+                    self.logged.add(id);
                     waiting.push(id);
                     left.push(event);
                 }
@@ -160,6 +177,7 @@ impl AuditLog {
             }
         }
         if let Err(error) = commit(tx, self.statement_wait()).await {
+            self.logged.forget(&waiting);
             return Err(NotWritten {
                 in_commit: true,
                 attempted: appended.first().map(|entry| entry.entry.clone()),

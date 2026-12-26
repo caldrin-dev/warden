@@ -308,7 +308,7 @@ async fn run(command: Command) -> Result<u8> {
         }
         Command::Agent(command) => agent(command).await?,
         Command::Delegate(command) => {
-            let pool = store::open_existing(&db_path()?).await?;
+            let pool = store::open_migrated(&db_path()?).await?;
             delegate::cli::run(command, &pool).await?;
         }
         Command::Audit(command) => audit_command(command).await?,
@@ -364,7 +364,7 @@ async fn run(command: Command) -> Result<u8> {
 }
 
 async fn agent(command: AgentCommand) -> Result<()> {
-    let pool = store::open_existing(&db_path()?).await?;
+    let pool = store::open_migrated(&db_path()?).await?;
     match command {
         AgentCommand::AddDevice { name, allow_get } => {
             let audit = open_audit(&pool).await?;
@@ -470,11 +470,11 @@ async fn audit_command(command: AuditCommand) -> Result<()> {
         AuditCommand::Verify { from: None } => server_cli::verify_audit(&db_path()?).await,
         AuditCommand::Export => server_cli::export_audit(&db_path()?).await,
         AuditCommand::Import { file } => {
-            let pool = store::open_existing(&db_path()?).await?;
+            let pool = store::open_audit_log(&db_path()?, false).await?;
             server_cli::import_audit(&pool, &file).await
         }
         AuditCommand::Accept { last_entry } => {
-            let pool = store::open_existing(&db_path()?).await?;
+            let pool = store::open_audit_log(&db_path()?, false).await?;
             server_cli::accept_audit(&pool, last_entry).await
         }
     }
@@ -482,7 +482,7 @@ async fn audit_command(command: AuditCommand) -> Result<()> {
 
 async fn enroll() -> Result<()> {
     let public_url = public_url()?;
-    let pool = store::open_existing(&db_path()?).await?;
+    let pool = store::open_migrated(&db_path()?).await?;
     let audit = Arc::new(open_audit(&pool).await?);
     let service = Passkeys::new(pool, audit, &public_url, Arc::new(SystemClock))
         .context("configuring WebAuthn for WARDEN_PUBLIC_URL")?;
@@ -501,7 +501,7 @@ async fn enroll() -> Result<()> {
 }
 
 async fn passkey(command: PasskeyCommand) -> Result<()> {
-    let pool = store::open_existing(&db_path()?).await?;
+    let pool = store::open_migrated(&db_path()?).await?;
     match command {
         PasskeyCommand::List => {
             for passkey in passkeys::list(&pool).await? {

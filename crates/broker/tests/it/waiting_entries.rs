@@ -61,6 +61,42 @@ async fn each_entry_that_waits_is_in_the_servers_log_once() {
     assert!(logs.count("waiting=4") >= 3);
 }
 
+/// A trigger of the database, a command and a server that stopped store entries that this
+/// server has not logged.
+#[tokio::test]
+async fn an_entry_that_another_process_stored_is_in_the_servers_log_once() {
+    let logs = Logs::capture();
+    let (broker, token) = asked().await;
+    let state = broker.state();
+    let store = async |event: String| {
+        sqlx::query("INSERT INTO unwritten_audit (event, took_effect_at) VALUES ($1, 5)")
+            .bind(event)
+            .execute(&state.pool)
+            .await
+            .unwrap();
+    };
+    break_audit_log(&state.pool).await;
+    // More than are read at once, before and after one that this server logs itself.
+    for n in 0..150 {
+        store(serde_json::to_string(&refusal(n)).unwrap()).await;
+    }
+    state.requests.deny(&token).await.unwrap();
+    store(r#"{"type":"newer"}"#.to_owned()).await;
+    store(serde_json::to_string(&refusal(150)).unwrap()).await;
+    for _ in 0..3 {
+        state.requests.flush_waiting_entries().await;
+    }
+    store(serde_json::to_string(&refusal(151)).unwrap()).await;
+    for _ in 0..2 {
+        state.requests.flush_waiting_entries().await;
+    }
+    for n in 0..152 {
+        assert_eq!(logs.count(&format!("refusal {n}.")), 1, "refusal {n}");
+    }
+    assert_eq!(logs.count("Denied"), 1);
+    assert_eq!(logs.count("cannot be read back by this version"), 1);
+}
+
 async fn types_waiting(pool: &PgPool) -> Vec<String> {
     sqlx::query_scalar("SELECT event::jsonb ->> 'type' FROM unwritten_audit ORDER BY id")
         .fetch_all(pool)

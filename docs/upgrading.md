@@ -38,9 +38,9 @@ Schedule downtime. From 0.34.0 or 0.35.0:
 5. Remove `WARDEN_AUDIT_PATH` from the configuration.
 6. Start the broker with traffic closed. Run `warden-server doctor`, then open traffic.
 
-Until the import is done, a broker with recorded entries refuses its log: it gives no
-access and only serves what ends it and the owner's pages. It holds the lock that the
-import needs, so stop it first. Keep the old file
+Until 0008 and 0009 are applied, the new broker does not start, and says which file is
+missing. The commands that change who has access, `warden-server agent revoke` included,
+refuse in the same way: end access that cannot wait before step 1, with the old release. Keep the old file
 read-only until you no longer need to roll back. To roll back before the first start of
 the new broker, restore the old configuration and the backup. After it, restore the
 PostgreSQL backup and the volume together. An earlier release cannot use a database that

@@ -9,14 +9,16 @@ All notable changes to this project are recorded here. The format follows
 ### Changed
 
 - The audit log is in PostgreSQL, one row per entry, and `WARDEN_AUDIT_PATH` is gone.
-  Apply migration 0008, then move an existing log with `warden-server audit import FILE`:
-  until then warden refuses its log. A log that does not verify no longer stops the
+  Apply migration 0008, then move an existing log with `warden-server audit import FILE`.
+  A log that does not verify no longer stops the
   server, which then only serves what ends access and tells the owner.
   `warden-server audit export` writes the log as JSON lines, and `audit verify --from
   FILE` checks such a file.
 - Apply migration 0009 after that import and before you start the new broker, as
   [upgrading](docs/upgrading.md#the-audit-log-moves-to-postgresql) says. It refuses to run
-  on a log that was not imported. An earlier release cannot use the database afterwards:
+  on a log that was not imported. Without 0008 or 0009 the broker does not start, `doctor`
+  fails, and the commands that change who has access refuse: each names the file to apply. An
+  earlier release cannot use the database afterwards:
   to go back, restore the backup.
 - A change that gives access is committed in one transaction with its audit entries. If
   the log takes no entry, nothing is changed.
@@ -29,7 +31,8 @@ All notable changes to this project are recorded here. The format follows
   minutes before it takes over an entry that another process was writing.
 - When the database does not confirm a commit, warden says that the change may have been
   made, and where to look, instead of saying that it failed. API calls get a 503; the
-  controller API's word for it is `unconfirmed`.
+  controller API's word for it is `unconfirmed`. Only an answer of severity ERROR counts
+  as a refusal: a server that fails during a commit may have made it.
 - Writes have time limits. The database ends a statement of an append after 2 s, another
   statement of a change after 10 s, and a change that sends nothing for 10 s.
 

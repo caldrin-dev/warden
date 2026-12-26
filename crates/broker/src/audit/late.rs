@@ -359,7 +359,8 @@ impl AuditLog {
         }
         // Without the note, which whoever moves it to the log adds.
         let tx = begin(&self.pool).await.map_err(AuditError::from)?;
-        commit_waiting(tx, &[late.event], late.took_effect_at, late.keep).await?;
+        let events = [late.event];
+        commit_waiting(Some(self), tx, &events, late.took_effect_at, late.keep).await?;
         Ok(())
     }
 

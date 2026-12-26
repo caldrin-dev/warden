@@ -246,7 +246,7 @@ pub async fn open_database_or_tell(
     let mut directory = None;
     loop {
         directory = Some(check_directories(config, directory.as_ref()).await?);
-        let opened = store::open_existing(&config.db_path).await;
+        let opened = store::open_migrated(&config.db_path).await;
         let e = match opened {
             Err(e) if store::may_open_later(&e) => e,
             done => return done,
@@ -357,7 +357,7 @@ pub async fn accept_audit(pool: &PgPool, last_entry: Option<u64>) -> Result<()> 
 /// # Errors
 /// The log does not verify, or the database cannot be read.
 pub async fn verify_audit(db: &Path) -> Result<()> {
-    let pool = store::open_read_only(db).await?;
+    let pool = store::open_audit_log(db, true).await?;
     let end = audit::verify(&pool)
         .await
         .context("verifying the audit log")?;
@@ -418,7 +418,7 @@ pub async fn import_audit(pool: &PgPool, path: &Path) -> Result<()> {
 /// # Errors
 /// The log does not verify, or it cannot be read or written: the output is then not whole.
 pub async fn export_audit(db: &Path) -> Result<()> {
-    let pool = store::open_read_only(db).await?;
+    let pool = store::open_audit_log(db, true).await?;
     let mut out = tokio::io::BufWriter::new(tokio::io::stdout());
     let end = audit::export(&pool, &mut out)
         .await

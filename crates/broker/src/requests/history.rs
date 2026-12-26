@@ -7,7 +7,7 @@ use url::form_urlencoded::Serializer;
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{AgentName, CreateRequest, Id, fingerprint};
 
-use super::revocation::{commit_ending, end_access};
+use super::revocation::{commit_refusal, end_access};
 use super::{HistoryEntry, RequestError, Requests, begin, limits, parse};
 use crate::audit::AuditEvent;
 use crate::audit::Log;
@@ -271,7 +271,7 @@ impl Requests {
                 request_id: Some(id),
                 reason: reason.to_owned(),
             };
-            let entries = commit_ending(&log, tx, vec![event], now).await?;
+            let entries = commit_refusal(&log, tx, event, now).await?;
             self.settle_entries(&entries).await;
         }
         Ok(())

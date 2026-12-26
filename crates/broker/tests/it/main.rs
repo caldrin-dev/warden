@@ -73,6 +73,8 @@ mod local_backend_errors;
 #[cfg(test)]
 mod local_backend_support;
 #[cfg(test)]
+mod missing_migrations;
+#[cfg(test)]
 mod native;
 #[cfg(test)]
 mod nested_certificates;

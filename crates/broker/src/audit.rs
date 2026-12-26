@@ -34,7 +34,7 @@ mod waiting;
 pub(crate) use self::ending::{Log, commit_waiting};
 use self::limits::{APPEND_WAIT, limit_statements, within};
 pub(crate) use self::limits::{Checkout, GRACE, STATEMENT_WAIT};
-pub(crate) use self::waiting::Keep;
+pub(crate) use self::waiting::{Keep, log_waiting};
 
 pub use self::accept::last_recorded;
 pub use self::check::{export, verify};
@@ -253,6 +253,8 @@ pub struct AuditLog {
     changes: Arc<ChangeLock<()>>,
     /// Entries that wait in memory while the database does not take them.
     late: Arc<late::Queue>,
+    /// Which of those that wait in the database the server's log has.
+    logged: Arc<waiting::Logged>,
     #[cfg(feature = "testkit")]
     stall: Arc<stall::Gate>,
 }
@@ -337,6 +339,7 @@ impl AuditLog {
             turn: Arc::default(),
             changes: Arc::default(),
             late: Arc::default(),
+            logged: Arc::default(),
             #[cfg(feature = "testkit")]
             stall: Arc::default(),
         }

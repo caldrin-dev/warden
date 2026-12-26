@@ -24,6 +24,8 @@ pub enum AuditLogProbe {
     UnavailableToServer,
     /// It could not be read. Holds the reason.
     Unreadable(String),
+    /// The database is not ready for this version, which does not start on it.
+    NotMigrated(store::MissingMigration),
 }
 
 /// Verify the log in the database `db`. Changes nothing.
@@ -37,8 +39,15 @@ pub(super) async fn probe(db: &Path) -> AuditLogProbe {
         Ok(pool) => pool,
         Err(e) => return AuditLogProbe::Unreadable(e.to_string()),
     };
+    // First, as a log that was not imported yet also reads as one that was cut.
+    let missing = store::missing_migration(&pool).await;
     let verified = verify(&pool).await;
     pool.close().await;
+    match missing {
+        Ok(None) => {}
+        Ok(Some(missing)) => return AuditLogProbe::NotMigrated(missing),
+        Err(e) => return AuditLogProbe::Unreadable(e.to_string()),
+    }
     match verified {
         Ok(_) => match trouble_read_only(db).await {
             Ok(None) => AuditLogProbe::Whole,
@@ -63,6 +72,12 @@ pub(super) fn check(probe: AuditLogProbe) -> Check {
             "The audit log verifies and ends with the last entry warden recorded.",
         ),
         AuditLogProbe::NoLog => Check::pass(NAME, "There is no database yet, so no audit log."),
+        AuditLogProbe::NotMigrated(missing) => Check::fail(
+            NAME,
+            format!("warden does not start: {missing}."),
+            "Do that, as \"The audit log moves to PostgreSQL\" in docs/upgrading.md says, then \
+             run doctor again: it has not judged the log.",
+        ),
         AuditLogProbe::Refused(reason) => Check::fail(
             NAME,
             format!("warden refuses the audit log: {reason}"),
@@ -169,6 +184,26 @@ mod tests {
         store::open(&db).await.unwrap().close().await;
         assert_eq!(probe(&db).await, AuditLogProbe::Whole);
         assert_eq!(check(AuditLogProbe::Whole).status, Status::Pass);
+    }
+
+    /// Without 0009 the log itself is whole, and a server does not start.
+    #[tokio::test]
+    async fn a_migration_that_was_not_applied_fails_and_is_named() {
+        for (undo, file) in [
+            (
+                "ALTER TABLE unwritten_audit DROP COLUMN counted",
+                "0009_audit_cutover.sql",
+            ),
+            ("DROP TABLE audit_entries", "0008_audit_entries.sql"),
+        ] {
+            let files = three_entries().await;
+            sqlx::query(undo).execute(&files.pool).await.unwrap();
+            let check = check(probe(&files.db).await);
+            assert_eq!(check.status, Status::Fail, "{check:?}");
+            let said = format!("{check:?}");
+            assert!(said.contains(file), "{said}");
+            assert!(said.contains("docs/postgres.md"), "{said}");
+        }
     }
 
     /// Only the server knows that it could not read or write the log when it looked, or

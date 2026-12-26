@@ -1,9 +1,11 @@
 use std::time::Duration;
 
-use sqlx::PgPool;
+use sqlx::postgres::{PgConnectOptions, PgSslMode};
+use sqlx::{Connection as _, PgConnection, PgPool};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use warden_broker_proto::Id;
 
-use super::{WriteTx, begin, begin_recorded, commit_recorded};
+use super::{CommitError, WriteTx, begin, begin_recorded, commit_recorded};
 use crate::audit::{AuditError, AuditEvent, AuditLog};
 
 async fn log() -> (tempfile::TempDir, PgPool, AuditLog) {
@@ -123,7 +125,7 @@ async fn a_commit_that_does_not_answer_is_an_error_and_leaves_both_or_neither() 
 }
 
 /// The database's limits on a statement and on the time between two, on `conn`.
-async fn limits(conn: &mut sqlx::PgConnection) -> (String, String) {
+async fn limits(conn: &mut PgConnection) -> (String, String) {
     sqlx::query_as(
         "SELECT current_setting('statement_timeout'), \
          current_setting('idle_in_transaction_session_timeout')",
@@ -212,6 +214,65 @@ async fn the_database_does_not_end_a_commit() {
     assert!(matches!(refused, AuditError::Database(_)), "{refused:?}");
     assert!(refused.to_string().contains("the limit is 0"), "{refused}");
     assert_eq!(stored(&pool).await, (0, 0));
+}
+
+/// A message of the protocol of `PostgreSQL`.
+fn message(kind: u8, body: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(body.len() + 4).unwrap();
+    [&[kind], &length.to_be_bytes()[..], body].concat()
+}
+
+/// What sqlx makes of a server that answers a commit with an error of `severity` and `code`,
+/// and is gone. A real server cannot be made to fail like that.
+async fn answer_to_commit(severity: &str, code: &str) -> sqlx::Error {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = tokio::net::UnixListener::bind(dir.path().join(".s.PGSQL.5432")).unwrap();
+    let error = format!("S{severity}\0V{severity}\0C{code}\0Mit failed\0\0");
+    let server = async {
+        let (mut client, _) = socket.accept().await.unwrap();
+        let startup = client.read_u32().await.unwrap();
+        let mut rest = vec![0; usize::try_from(startup).unwrap() - 4];
+        client.read_exact(&mut rest).await.unwrap();
+        let ready = [message(b'R', &[0; 4]), message(b'Z', b"I")].concat();
+        client.write_all(&ready).await.unwrap();
+        assert_eq!(client.read_u8().await.unwrap(), b'Q');
+        let answer = [message(b'E', error.as_bytes()), message(b'Z', b"I")].concat();
+        client.write_all(&answer).await.unwrap();
+    };
+    let options = PgConnectOptions::new_without_pgpass()
+        .socket(dir.path())
+        .port(5432)
+        .username("test")
+        .ssl_mode(PgSslMode::Disable);
+    let commit = async {
+        let mut conn = PgConnection::connect_with(&options).await.unwrap();
+        sqlx::raw_sql("COMMIT")
+            .execute(&mut conn)
+            .await
+            .unwrap_err()
+    };
+    let both = async { tokio::join!(server, commit).1 };
+    crate::test_wait::within_hang("the answer", both).await
+}
+
+/// A server that fails while it writes the commit can still have made it, whatever its code
+/// says: recovery replays what reached the disk.
+#[tokio::test]
+async fn only_an_error_of_severity_error_says_that_a_commit_was_not_made() {
+    for (severity, code, is_refused) in [
+        ("PANIC", "58030", false),
+        ("PANIC", "53100", false),
+        ("FATAL", "25P04", false),
+        ("FATAL", "57P01", false),
+        ("ERROR", "53100", true),
+        ("ERROR", "23514", true),
+    ] {
+        let answer = answer_to_commit(severity, code).await;
+        assert!(answer.as_database_error().is_some(), "{answer:?}");
+        let failed = CommitError::from(answer);
+        let refused = matches!(failed, CommitError::Refused(_));
+        assert_eq!(refused, is_refused, "{severity} {code}: {failed:?}");
+    }
 }
 
 /// `PostgreSQL` answers such a commit with a rollback, which is no error by itself.

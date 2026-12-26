@@ -5,10 +5,13 @@
 //! and for as long as the log takes nothing: past [`MAX_WAITING`] of them one more entry
 //! counts the rest. Otherwise they could fill the disk, and then no revocation commits.
 
+use std::collections::BTreeSet;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
 use sqlx::{PgConnection, Row as _};
 
 use super::late::when;
-use super::{AuditError, AuditEvent};
+use super::{AuditError, AuditEvent, AuditLog};
 
 /// The most entries about what already happened that wait in the database. Those past it are
 /// only counted.
@@ -112,8 +115,102 @@ pub(super) async fn remove(
     Ok(Some(Some(serde_json::from_str(row.try_get("event")?)?)))
 }
 
+/// Which rows of `unwritten_audit` need no line in the server's log any more, so that an entry
+/// has one however often a sweep finds it waiting. Rows get their numbers under the write lock,
+/// so they appear in order.
+#[derive(Default)]
+pub(crate) struct Logged(Mutex<LoggedRows>);
+
+#[derive(Default)]
+struct LoggedRows {
+    /// The last row that a sweep looked at.
+    up_to: i64,
+    /// Those after it whose entry whoever stored it logs.
+    later: BTreeSet<i64>,
+}
+
+impl Logged {
+    fn rows(&self) -> MutexGuard<'_, LoggedRows> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The caller logs the entry of `row` itself. Call this before the commit that stores it,
+    /// so that no sweep finds it first.
+    pub(super) fn add(&self, row: i64) {
+        let mut rows = self.rows();
+        if row > rows.up_to {
+            rows.later.insert(row);
+        }
+    }
+
+    /// Undo [`Logged::add`] for `stored`, whose commit was not confirmed: the caller does not
+    /// say that they wait.
+    pub(super) fn forget(&self, stored: &[i64]) {
+        self.rows().later.retain(|row| !stored.contains(row));
+    }
+
+    /// A sweep looks at `row`, the first after the last one it looked at. Whether to log its
+    /// entry.
+    fn is_new(&self, row: i64) -> bool {
+        let mut rows = self.rows();
+        if row <= rows.up_to {
+            return false;
+        }
+        rows.up_to = row;
+        let is_logged = rows.later.contains(&row);
+        rows.later.retain(|later| *later > row);
+        !is_logged
+    }
+}
+
+/// How many rows are in memory at once.
+const READ_AT_ONCE: i64 = 100;
+
+impl AuditLog {
+    pub(super) fn logged(&self) -> &Logged {
+        &self.logged
+    }
+
+    /// Give each entry that waits in the database to the server's log, unless this server did
+    /// so already: a trigger, a command or an earlier server stored it.
+    ///
+    /// # Errors
+    /// The database failed. The next call goes on from there.
+    pub(crate) async fn log_new_waiting(&self) -> Result<(), sqlx::Error> {
+        loop {
+            let looked_at = self.logged.rows().up_to;
+            let rows = sqlx::query(
+                "SELECT id, event, took_effect_at FROM unwritten_audit WHERE id > $1 \
+                 ORDER BY id LIMIT $2",
+            )
+            .bind(looked_at)
+            .bind(READ_AT_ONCE)
+            .fetch_all(&self.pool)
+            .await?;
+            if rows.is_empty() {
+                return Ok(());
+            }
+            for row in &rows {
+                let id: i64 = row.try_get("id")?;
+                let (event, since): (&str, i64) =
+                    (row.try_get("event")?, row.try_get("took_effect_at")?);
+                if !self.logged.is_new(id) {
+                    continue;
+                }
+                match serde_json::from_str(event) {
+                    Ok(event) => log_waiting(&event, since),
+                    // Its error can quote the entry.
+                    Err(_) => {
+                        tracing::error!(target: "audit", id, took_effect_at = since, "an entry that waits in the database cannot be read back by this version");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Give `event`, which waits in the database, to the server's log. A sweep only says how many
 /// wait.
-pub(super) fn log_waiting(event: &AuditEvent, took_effect_at: i64) {
+pub(crate) fn log_waiting(event: &AuditEvent, took_effect_at: i64) {
     tracing::error!(target: "audit", ?event, took_effect_at, "this took effect, and its audit entry waits in the database for the log");
 }

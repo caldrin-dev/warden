@@ -195,6 +195,73 @@ pub(crate) async fn open_read_only(path: &Path) -> Result<PgPool> {
     existing(path, true).await
 }
 
+/// A migration that the owner of the schema has not applied. Only those that existing
+/// installations lack when they upgrade to the log in the database are looked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum MissingMigration {
+    /// There is no table for the audit log.
+    #[error(
+        "the database lacks migration 0008: its audit log does not exist. With warden stopped, apply \
+         crates/broker/postgres/0008_audit_entries.sql and its grants as the owner of the \
+         schema: see \"Audit log\" in docs/postgres.md"
+    )]
+    AuditEntries,
+    /// An entry that the log does not take cannot be stored to wait, so a change that ends
+    /// access would fail with the log.
+    #[error(
+        "the database lacks migration 0009. With warden stopped, import the old audit log if \
+         that is not done, then apply crates/broker/postgres/0009_audit_cutover.sql as the \
+         owner of the schema: see \"Migration 0009\" in docs/postgres.md"
+    )]
+    AuditCutover,
+}
+
+/// The first migration that the database `pool` lacks. This reads the catalog, so a missing
+/// grant is not taken for a missing table.
+pub(crate) async fn missing_migration(
+    pool: &PgPool,
+) -> Result<Option<MissingMigration>, sqlx::Error> {
+    let (has_entries, has_cutover): (bool, bool) = sqlx::query_as(
+        "SELECT to_regclass(quote_ident(current_schema()) || '.audit_entries') IS NOT NULL, \
+         EXISTS (SELECT 1 FROM pg_attribute WHERE attname = 'counted' AND NOT attisdropped \
+             AND attrelid = to_regclass(quote_ident(current_schema()) || '.unwritten_audit'))",
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok(if !has_entries {
+        Some(MissingMigration::AuditEntries)
+    } else if !has_cutover {
+        Some(MissingMigration::AuditCutover)
+    } else {
+        None
+    })
+}
+
+/// [`open_existing`], for the server and the commands that change who has access.
+///
+/// # Errors
+/// Also [`MissingMigration`].
+pub async fn open_migrated(path: &Path) -> Result<PgPool> {
+    let pool = open_existing(path).await?;
+    match missing_migration(&pool).await? {
+        None => Ok(pool),
+        Some(missing) => Err(missing.into()),
+    }
+}
+
+/// Open the deployment named by this private marker for a command on its audit log, which
+/// comes before migration 0009.
+///
+/// # Errors
+/// Also [`MissingMigration::AuditEntries`].
+pub async fn open_audit_log(path: &Path, read_only: bool) -> Result<PgPool> {
+    let pool = existing(path, read_only).await?;
+    match missing_migration(&pool).await? {
+        Some(missing @ MissingMigration::AuditEntries) => Err(missing.into()),
+        None | Some(MissingMigration::AuditCutover) => Ok(pool),
+    }
+}
+
 /// Take, until the transaction on `conn` ends, the lock that a broker holds for as long as
 /// it runs. `false` if one is running.
 pub(crate) async fn claim_stopped(conn: &mut sqlx::PgConnection) -> Result<bool, sqlx::Error> {

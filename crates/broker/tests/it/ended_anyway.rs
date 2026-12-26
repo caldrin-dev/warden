@@ -143,6 +143,22 @@ async fn warns(broker: &TestBroker) -> bool {
     page.body.contains("Not in the audit log")
 }
 
+/// The kinds of the entries in the log after number `before`, then of those that wait. One
+/// statement reads both, so an entry that is being moved is in one of the two.
+async fn new_and_waiting(pool: &sqlx::PgPool, before: u64) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT kind FROM ( \
+             SELECT 1 AS place, seq AS id, line::jsonb -> 'event' ->> 'type' AS kind \
+             FROM audit_entries WHERE seq > $1 \
+             UNION ALL SELECT 2, id, event::jsonb ->> 'type' FROM unwritten_audit) entries \
+         WHERE kind <> 'error' ORDER BY place, id",
+    )
+    .bind(i64::try_from(before).unwrap())
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
 /// Do `ending` with `fault`. Access has ended and the entry waits. It is written once the
 /// fault is gone, after one that waited before it.
 async fn ends(ending: Ending, fault: Fault) {
@@ -206,15 +222,29 @@ async fn ends(ending: Ending, fault: Fault) {
     end_fault(&broker, fault, now, hung).await;
     assert_eq!(status(&broker, &created.id).await, ended, "{what}");
     assert_eq!(status(&broker, &first.id).await, RequestStatus::Denied);
-    assert_eq!(audit::verify(pool).await.unwrap().seq, before, "{what}");
-    // As the sweep does, which leaves it to a write that is under way: one that hung ends
-    // its pass at the entry that it could not write.
-    wait::within_hang("writing what waits", async {
+    // The write that hung goes on once it is let go, and moves entries at once.
+    if fault != Fault::Hang {
+        assert_eq!(audit::verify(pool).await.unwrap().seq, before, "{what}");
+    }
+    let all = new_and_waiting(pool, before).await;
+    assert_eq!(all.len(), entries, "{what}: {all:?}");
+    // As the sweep does. One pass writes all that waits, except that a sweep leaves it to a
+    // write that is under way, and one that hung ends its pass at the entry that it could not
+    // write. Whatever moves an entry, it is always in one of the two, once and in order.
+    requests.set_audit_write_wait(wait::HANG).await;
+    let passes = wait::within_hang("writing what waits", async {
+        let mut passes = 0;
         while requests.unwritten_entry_count().await.unwrap() > 0 {
             requests.flush_waiting_entries().await;
+            passes += 1;
+            assert_eq!(new_and_waiting(pool, before).await, all, "{what}");
         }
+        passes
     })
     .await;
+    if fault != Fault::Hang {
+        assert_eq!(passes, 1, "{what}");
+    }
     assert!(!warns(&broker).await, "{what}");
     audit::verify(pool).await.unwrap();
     let written: Vec<String> = warden_broker::testkit::audit_entries(pool)

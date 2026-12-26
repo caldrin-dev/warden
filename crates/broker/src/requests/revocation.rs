@@ -140,9 +140,40 @@ pub(super) async fn try_commit_ending(
     events: Vec<AuditEvent>,
     now: i64,
 ) -> Result<StoredEntries, NotWritten> {
+    commit_kept(log, tx, events, now, Keep::Always).await
+}
+
+/// [`commit_ending`] for a change that only keeps a refusal for History, with its entry
+/// `event`. It gives nothing and ends no access, so its entry counts towards those of which
+/// a limited number waits.
+///
+/// # Errors
+/// Those of [`commit_ending`].
+pub(super) async fn commit_refusal(
+    log: &Log,
+    tx: WriteTx,
+    event: AuditEvent,
+    now: i64,
+) -> Result<StoredEntries, RequestError> {
+    let committed = commit_kept(log, tx, vec![event.clone()], now, Keep::UpToLimit).await;
+    let entries = committed.map_err(|failed| failed.error)?;
+    if !entries.0.is_empty() {
+        crate::audit::log_waiting(&event, now);
+    }
+    Ok(entries)
+}
+
+async fn commit_kept(
+    log: &Log,
+    tx: WriteTx,
+    events: Vec<AuditEvent>,
+    now: i64,
+    keep: Keep,
+) -> Result<StoredEntries, NotWritten> {
     let waiting = match log {
-        Log::Chain(audit) => audit.commit_ending(tx, events, now, Keep::Always).await?,
-        Log::Waiting => commit_waiting(tx, &events, now, Keep::Always).await?,
+        Log::Chain(audit) => audit.commit_ending(tx, events, now, keep).await?,
+        Log::Waiting => commit_waiting(None, tx, &events, now, keep).await?,
+        Log::WaitingHere(audit) => commit_waiting(Some(audit), tx, &events, now, keep).await?,
     };
     Ok(StoredEntries(waiting))
 }
@@ -163,7 +194,7 @@ where
     match change(Log::Chain(audit.clone())).await {
         Err(RequestError::Audit(AuditError::RolledBack(why))) => {
             tracing::error!(cause = why, "ending access again, without the audit log");
-            change(Log::Waiting).await
+            change(Log::WaitingHere(audit.clone())).await
         }
         done => done,
     }
@@ -424,6 +455,10 @@ impl Requests {
         let is_writing = self.entry_writer.try_lock().is_err();
         if !is_writing {
             self.write_waiting_entries(&StoredEntries::default()).await;
+            // After that, as one that was just written waits no more.
+            if let Err(e) = self.audit.log_new_waiting().await {
+                tracing::error!(error = %e, "could not read which audit entries are waiting");
+            }
         }
     }
 

@@ -15,6 +15,7 @@
 use std::ops::{Deref, DerefMut};
 use std::time::Duration;
 
+use sqlx::postgres::{PgDatabaseError, PgSeverity};
 use sqlx::{PgConnection, PgPool};
 
 use super::RequestError;
@@ -65,14 +66,13 @@ pub(crate) enum CommitError {
 impl From<sqlx::Error> for CommitError {
     /// `e` is what came back for a commit that was sent.
     fn from(e: sqlx::Error) -> Self {
-        let is_answer = e.as_database_error().is_some_and(|answer| {
-            // A connection that fails (08) or that the server ends (57P), and a statement
-            // whose outcome the server does not know, say nothing of the commit.
-            answer.code().is_some_and(|code| {
-                !(code.starts_with("08") || code.starts_with("57P") || code == "40003")
-            })
-        });
-        if is_answer {
+        // Any other severity is of a server that ends the session or fails, perhaps once the
+        // commit was on its disk.
+        let is_refusal = e
+            .as_database_error()
+            .and_then(|answer| answer.try_downcast_ref::<PgDatabaseError>())
+            .is_some_and(|answer| matches!(answer.severity(), PgSeverity::Error));
+        if is_refusal {
             Self::Refused(e)
         } else {
             tracing::error!(error = %e, "the database did not confirm a commit");
