@@ -124,7 +124,12 @@ class ConcurrencyTest(unittest.TestCase):
         """critical-path needs its jobs to succeed, and report-red-main needs main."""
         text = (WORKFLOWS / "ci.yml").read_text()
         critical = text.split("\n  critical-path:\n")[1].split("\n    steps:\n")[0]
-        self.assertIn("\n    if: github.event_name == 'pull_request'\n", critical)
+        # A skipped tag lookup must not count as a failed or cancelled PR.
+        self.assertRegex(
+            critical,
+            r"(?m)^    if: (?:>-\s+)?github\.event_name == 'pull_request'"
+            r" && !cancelled\(\) && !failure\(\)$",
+        )
         report = text.split("\n  report-red-main:\n")[1].split("\n    steps:\n")[0]
         self.assertIn(
             "always() && (github.event_name == 'push' || github.event_name == 'schedule')\n"
