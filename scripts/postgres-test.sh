@@ -39,8 +39,16 @@ trap 'cleanup || exit 1' EXIT
 # A full run leaves hundreds of thousands of relations to unlink on macOS.
 # Keep those files in one sparse image under our private directory. Package
 # runs, the demo and older Macs use the regular temporary directory.
-if [[ $OSTYPE == darwin* && ${1:-} == cargo && ${2:-} == nextest && " $* " == *" --workspace "* ]] &&
-    /usr/sbin/diskutil image create blank --help >/dev/null 2>&1; then
+workspace=false
+if [[ $OSTYPE == darwin* && ${1:-} == cargo && ${2:-} == nextest && " $* " == *" --workspace "* ]]; then
+    workspace=true
+    # As in CI, bound concurrent schema creation and audit commits. On a
+    # loaded high-core Mac a worker per CPU can stall writes for seconds.
+    if [[ -z ${NEXTEST_TEST_THREADS:-} ]] && (( $(sysctl -n hw.ncpu) > 10 )); then
+        export NEXTEST_TEST_THREADS=10
+    fi
+fi
+if [[ $workspace == true ]] && /usr/sbin/diskutil image create blank --help >/dev/null 2>&1; then
     mkdir "$root/volume"
     if /usr/sbin/diskutil image create blank --size 8G --volumeName WardenTests "$root/tests.asif" >/dev/null &&
         /usr/sbin/diskutil image attach --nobrowse --mountPoint "$root/volume" "$root/tests.asif" >/dev/null; then

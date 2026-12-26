@@ -8,6 +8,8 @@ For workspace tests on Macs with `diskutil image`, it keeps the cluster in
 a private sparse disk image (8 GB maximum) and ejects it on exit. This avoids
 deleting each table and index individually. Package runs, the demo and Macs
 without image support use ordinary temporary storage.
+On Macs with more than ten CPUs, workspace runs default to ten workers to
+limit database contention. Set `NEXTEST_TEST_THREADS` to override this.
 Prefix individual nextest examples below with `bash scripts/postgres-test.sh`.
 
 For the managed database transport test, build `warden-server` and set
