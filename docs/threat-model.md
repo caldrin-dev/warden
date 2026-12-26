@@ -1940,8 +1940,10 @@ riskier than approving each call, where the owner sees the exact bytes:
 - A rule to deploy a job lets the agent change everything in it: image, commands, mounts and
   privileges. Where Nomad allows privileged jobs, that can be control of its hosts.
 - A rule to run commands, read logs or restart allocations reaches every job in every namespace that
-  the management token reaches. The broker does not look up the namespace of an ID, so the page says
-  that the rule is not limited to one.
+  the management token reaches. The broker does not look up the namespace of an ID, so the rule and
+  its page name none. Most of these can also act in another region than the call names, and then the
+  rule names no region either. The page of a single approval says that Nomad does not check the
+  namespace of such a call.
 - A rule for a call that warden does not know allows whatever that method and path can do with
   any query and body.
 

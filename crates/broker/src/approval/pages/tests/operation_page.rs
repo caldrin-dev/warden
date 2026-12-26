@@ -132,6 +132,32 @@ fn a_dangerous_call_is_marked_and_a_read_is_not() {
     }
 }
 
+/// Nomad does not check the namespace that a call by ID names, so no page shows it as if it
+/// were where the call takes effect.
+#[test]
+fn a_call_by_id_says_that_its_namespace_is_not_checked() {
+    for (call, by_id) in [
+        (EXEC, true),
+        (LOGS, true),
+        (READ, false),
+        (STOP, false),
+        (DEPLOY, false),
+    ] {
+        let entry = past(stored(&call), "why", "approved", Some(ANSWERED));
+        for page in [
+            approval(&call, None),
+            access_with(stored(&call), OperationState::Ready),
+            history(&[entry], &LinkHosts::default()).into_string(),
+        ] {
+            assert_eq!(
+                page.contains("does not check this namespace"),
+                by_id,
+                "{page}"
+            );
+        }
+    }
+}
+
 /// Effects that this version does not know, as another one may have stored them, are not
 /// taken for a read.
 #[test]

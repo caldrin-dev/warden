@@ -128,7 +128,7 @@ impl Review {
             target: scope.target.clone(),
             project: scope.project.clone(),
             repository: scope.repository.clone(),
-            provider: scope.provider.clone(),
+            place: self.permission.action.place(&scope.provider),
             permission: self.permission.clone(),
             logs: self.deployment_log().is_some(),
             destination: scope.destination.clone(),

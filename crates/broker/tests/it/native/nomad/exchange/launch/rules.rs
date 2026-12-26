@@ -212,6 +212,85 @@ async fn a_rule_approves_its_type_of_call_until_it_is_stopped() {
     }
 }
 
+/// Calls that name one object by its ID: what a rule for them says, whether the region that
+/// they name limits them, and the call. The query is completed with a place.
+const BY_ID: &[(&str, bool, &str)] = &[
+    (
+        "run any command in any job",
+        false,
+        "WS client/allocation/{id}/exec?command=%5B%22id%22%5D&task=app&tty=false&",
+    ),
+    (
+        "read the logs of any job",
+        false,
+        "GET client/fs/logs/{id}?task=app&type=stdout&",
+    ),
+    (
+        "restart any allocation",
+        false,
+        "PUT client/allocation/{id}/restart?",
+    ),
+    (
+        "send any signal",
+        false,
+        "PUT client/allocation/{id}/signal?",
+    ),
+    ("read any allocation", false, "GET allocation/{id}?"),
+    ("stop any allocation", true, "PUT allocation/{id}/stop?"),
+    ("any deployment", true, "PUT deployment/promote/{id}?"),
+    ("read any deployment", true, "GET deployment/{id}?"),
+    ("read any evaluation", true, "GET evaluation/{id}?"),
+];
+
+fn by_id(line: &str, id: &str, place: &str) -> Value {
+    let (method, path) = line.split_once(' ').unwrap();
+    let path = format!("/v1/{}{place}", path.replace("{id}", id));
+    if method == "WS" {
+        let mut raw = call("GET", &path, "");
+        raw["transport"] = json!("web_socket");
+        return raw;
+    }
+    call(method, &path, "")
+}
+
+/// Nomad finds these by ID, so neither the rule nor its text is held to the namespace that a
+/// call names, nor to its region where a Nomad agent may not check that.
+#[tokio::test]
+async fn a_rule_for_calls_by_id_says_and_covers_every_namespace() {
+    for (says, in_region, line) in BY_ID {
+        let f = Box::pin(Fixture::new()).await;
+        let first = proposal(&f, &by_id(line, ALLOC, "namespace=default"));
+        let (_, review, _) = always(&f, "create", &first).await;
+        let saved = f.broker.get("/automatic").await.body;
+        for page in [&review, &saved] {
+            assert!(page.contains(says), "{says}: {page}");
+            assert!(page.contains(" of any namespace</h2>"), "{says}: {page}");
+        }
+        assert_eq!(saved.contains("region <bdi>"), *in_region, "{says}");
+
+        let elsewhere = if *in_region { "pending" } else { "approved" };
+        for (place, outcome) in [
+            ("namespace=prod", "approved"),
+            ("namespace=prod&region=west", elsewhere),
+        ] {
+            let other = proposal(&f, &by_id(line, OTHER_ALLOC, place));
+            let asked = asked(&f, "create", &other).await;
+            assert_eq!(asked, outcome, "{says} {place}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_rule_for_a_job_matches_no_call_by_id() {
+    for (says, _, line) in BY_ID {
+        let f = Box::pin(Fixture::new()).await;
+        let job = call("GET", "/v1/job/web?namespace=default", "");
+        always(&f, "create", &proposal(&f, &job)).await;
+        let by_id = proposal(&f, &by_id(line, ALLOC, "namespace=default"));
+        assert_eq!(asked(&f, "create", &by_id).await, "pending", "{says}");
+    }
+}
+
 #[tokio::test]
 async fn asks_outside_the_context() {
     let stop = |path: &str| call("DELETE", path, "");

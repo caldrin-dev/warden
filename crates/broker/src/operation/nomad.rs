@@ -11,6 +11,7 @@ mod disclosure;
 mod routing;
 mod streams;
 pub use actions::Action;
+pub(crate) use actions::reach;
 use disclosure::Projection;
 #[cfg(feature = "fuzzing")]
 pub(crate) use streams::fuzz_frame;

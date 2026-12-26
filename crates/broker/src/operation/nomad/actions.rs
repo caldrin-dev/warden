@@ -10,7 +10,7 @@ use serde::de::{self, Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
 
 use super::disclosure::node_id;
-use super::{Request, identity};
+use super::{Request, Transport, identity, is_stream};
 use crate::operation::permission::{self, Permission, Reach, Warning};
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -147,21 +147,35 @@ impl Action {
             Self::RevertJob => Some("An earlier version can bring back code that was replaced."),
             Self::DrainNode => Some("Draining moves everything off this node."),
             Self::WriteVariable => Some("Jobs that read this variable get what the agent writes."),
+            Self::RestartAllocation => {
+                Some("The agent can restart any allocation of any job of any namespace.")
+            }
+            Self::SignalAllocation => {
+                Some("The agent can send any signal to any job of any namespace.")
+            }
+            Self::StopAllocation => {
+                Some("The agent can stop any allocation of any job of any namespace.")
+            }
+            Self::ChangeDeployment => Some(
+                "The agent can promote, pause, fail or unblock any deployment of any namespace.",
+            ),
             _ => None,
         }
     }
 
     pub(in crate::operation) const fn reach(&self) -> Reach {
         match self {
+            // A Nomad agent that runs the allocation itself answers these without a look at
+            // the region (`rpcHandlerForAlloc`). Any other forwards them to the region.
             Self::ReadAllocation
             | Self::RestartAllocation
             | Self::SignalAllocation
-            | Self::StopAllocation
             | Self::Exec
-            | Self::ReadLogs
+            | Self::ReadLogs => Reach::ByIdInAnyRegion,
+            Self::StopAllocation
             | Self::ReadEvaluation
             | Self::ReadDeployment
-            | Self::ChangeDeployment => Reach::AnyNamespace,
+            | Self::ChangeDeployment => Reach::ById,
             Self::ReadNodes | Self::DrainNode | Self::SetNodeEligibility => Reach::Cluster,
             Self::Unclassified { .. } => Reach::Unknown,
             _ => Reach::Namespace,
@@ -186,6 +200,24 @@ impl Action {
             resource: resource.map(str::to_owned),
         }
     }
+}
+
+/// Where a call takes effect, as far as its stored method and path tell.
+pub(crate) fn reach(transport: Transport, method: &str, path: &str) -> Reach {
+    let (Ok(method), Ok(path)) = (method.parse(), path.parse()) else {
+        return Reach::Unknown;
+    };
+    let request = Request {
+        transport,
+        method: &method,
+        path_and_query: &path,
+        headers: &[],
+        body: b"",
+    };
+    if is_stream(request) {
+        return Reach::ByIdInAnyRegion;
+    }
+    known(request, None).map_or(Reach::Unknown, |(action, _)| action.reach())
 }
 
 /// The permission for the stream that `action` opens.

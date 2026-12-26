@@ -7,7 +7,8 @@ use warden_broker_proto::operation::{OperationAccess, Provider, Transport};
 
 use super::{icon, read_only_badge, warning_icon};
 use crate::api::launch::Review;
-use crate::operation::nomad::{only_plans, only_reads};
+use crate::operation::nomad::{only_plans, only_reads, reach};
+use crate::operation::permission::Reach;
 use crate::requests::history::{CallOutcome, Sent};
 
 /// The worst a call can do, in one line. `None` for one that only reads or plans.
@@ -52,10 +53,21 @@ pub(super) fn warning(call: &OperationAccess, returns_log: bool) -> Html {
 /// Where a call goes and which checkout asks for it.
 fn scope(call: &OperationAccess) -> Html {
     let Provider::Nomad { namespace, region } = &call.provider;
+    let reach = reach(call.transport, &call.method, &call.path);
     html! {
         span.detail {
             @if namespace == "*" { "All namespaces" } @else { "Namespace " bdi { (namespace) } }
             " · region " bdi { (region) } " · repo " bdi { (call.repository) }
+        }
+        @match reach {
+            Reach::ById => span.detail {
+                "Nomad finds it by ID and does not check this namespace: it can be in any."
+            },
+            Reach::ByIdInAnyRegion => span.detail {
+                "Nomad finds it by ID and does not check this namespace: it can be in any. It \
+                 can also be in another region."
+            },
+            Reach::Namespace | Reach::Cluster | Reach::Unknown => {}
         }
     }
 }

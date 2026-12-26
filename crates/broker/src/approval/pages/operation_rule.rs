@@ -2,7 +2,6 @@
 
 use maud::{Html, html};
 use warden_broker_proto::AgentName;
-use warden_broker_proto::operation::Provider;
 
 use super::{icon, read_only_badge, warning_icon};
 use crate::operation::permission::{Reach, Warning};
@@ -10,16 +9,15 @@ use crate::requests::automatic::OperationScope;
 
 /// The permission as one sentence, where it applies and the worst it can do.
 pub(super) fn permission(agent: &AgentName, scope: &OperationScope) -> Html {
-    let Provider::Nomad { namespace, region } = &scope.provider;
     let action = &scope.permission.action;
     let (before, after) = action.words();
     let reach = action.reach();
-    let everywhere = namespace == "*";
-    // The rule is found by it, also where it does not limit what a call can do.
-    let named = html! {
-        "The rule is for calls that name "
-        @if everywhere { "every namespace" } @else { "namespace " bdi { (namespace) } }
-        "."
+    let namespace = html! {
+        @match scope.place.namespace.as_deref() {
+            Some("*") => "every namespace",
+            Some(name) => { "namespace " bdi { (name) } }
+            None => "any namespace",
+        }
     };
     html! {
         h2 {
@@ -30,23 +28,30 @@ pub(super) fn permission(agent: &AgentName, scope: &OperationScope) -> Html {
             @if let Some(resource) = &scope.permission.resource { " " bdi { (resource) } }
             @if !after.is_empty() { " " (after) }
             @match reach {
-                Reach::Namespace if everywhere => " in every namespace",
-                Reach::Namespace => { " in namespace " bdi { (namespace) } }
-                Reach::AnyNamespace => " in any namespace",
+                Reach::Namespace => { " in " (namespace) }
+                Reach::ById | Reach::ByIdInAnyRegion => { " of " (namespace) }
                 Reach::Cluster | Reach::Unknown => "",
             }
             @if scope.logs { ", and read one log of each deployment" }
         }
         p.detail {
-            "On " bdi { (scope.target) } " · region " bdi { (region) }
+            "On " bdi { (scope.target) }
+            @if let Some(region) = &scope.place.region { " · region " bdi { (region) } }
             " · repo " bdi { (scope.repository) }
         }
         @match reach {
-            Reach::AnyNamespace => p.detail {
-                "Nomad finds these by ID, in whatever namespace they are. " (named)
+            Reach::ById => p.detail {
+                "Nomad finds it by ID, whatever namespace the call names."
             },
-            Reach::Unknown | Reach::Cluster => p.detail { (named) },
-            Reach::Namespace => {}
+            Reach::ByIdInAnyRegion => p.detail {
+                "Nomad finds it by ID, whatever namespace the call names. It can also be in \
+                 another region than the call names."
+            },
+            Reach::Unknown => p.detail {
+                "The rule is for calls that name " (namespace) " and this region. Warden cannot \
+                 tell whether that limits them."
+            },
+            Reach::Namespace | Reach::Cluster => {}
         }
         @if action.warning() == Warning::None {
             (read_only_badge())

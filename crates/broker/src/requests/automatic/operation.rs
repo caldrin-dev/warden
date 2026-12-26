@@ -4,12 +4,12 @@
 
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, Row as _};
-use warden_broker_proto::operation::{Digest, Provider};
+use warden_broker_proto::operation::Digest;
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{AgentName, Id, TargetName};
 
 use super::{PreparedRules, Rule, RuleScope, RuleTarget, enrolled_key, refused};
-use crate::operation::permission::Permission;
+use crate::operation::permission::{Permission, Place};
 use crate::requests::{RequestError, Requests, sha256_hex};
 
 /// What the owner is told of a rule in review whose calls the broker would refuse now.
@@ -24,7 +24,7 @@ pub(crate) struct OperationScope {
     pub target: TargetName,
     pub project: Id,
     pub repository: RepoName,
-    pub provider: Provider,
+    pub place: Place,
     pub permission: Permission,
     /// Whether a deployment can also return a log of what it started.
     pub logs: bool,
@@ -43,7 +43,7 @@ impl OperationScope {
             &self.target,
             &self.project,
             &self.repository,
-            &self.provider,
+            &self.place,
             &self.permission,
             self.logs,
         );
@@ -202,7 +202,7 @@ mod tests {
         let mut scope = json!({
             "target": "cluster", "project": "1".repeat(32),
             "repository": "example/service",
-            "provider": {"nomad": {"namespace": "default", "region": "global"}},
+            "place": {"namespace": "default", "region": "global"},
             "permission": {"action": {"nomad": "deploy_job"}, "resource": "web"},
             "logs": false, "destination": "0".repeat(64),
             "origin": "https://cluster.example:4646", "policy_revision": 1,
@@ -222,14 +222,9 @@ mod tests {
             ("target", json!("another")),
             ("project", json!("2".repeat(32))),
             ("repository", json!("example/another")),
-            (
-                "provider",
-                json!({"nomad":{"namespace":"prod","region":"global"}}),
-            ),
-            (
-                "provider",
-                json!({"nomad":{"namespace":"default","region":"west"}}),
-            ),
+            ("place", json!({"namespace":"prod","region":"global"})),
+            ("place", json!({"namespace":"default","region":"west"})),
+            ("place", json!({"region":"global"})),
             ("permission", permission("deploy_job", "db")),
             ("permission", permission("purge_job", "web")),
             ("logs", json!(true)),

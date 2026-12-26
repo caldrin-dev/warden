@@ -1,8 +1,9 @@
 //! The type of permission that a call needs: an action, and what it is done to. An
-//! automatic approval rule covers one of these in one context, never one call. A provider's
-//! adapter names it from the call, and nothing else here knows a provider.
+//! automatic approval rule covers one of these in one [`Place`], never one call. A provider's
+//! adapter names it from the call.
 
 use serde::{Deserialize, Serialize};
+use warden_broker_proto::operation::Provider;
 
 use super::nomad;
 
@@ -44,8 +45,11 @@ impl Warning {
             Self::None => None,
             Self::Write => Some("The agent can change this whenever it wants."),
             Self::Delete => Some("The agent can delete this for good."),
-            Self::Exec => Some("The agent can run any command, read secrets and keep access."),
-            Self::Logs => Some("Logs can contain secrets."),
+            Self::Exec => Some("The agent can run any command in any job of any namespace."),
+            Self::Logs => Some(
+                "The agent can read the logs of any job of any namespace. Logs can contain \
+                 secrets.",
+            ),
             Self::Unclassified => Some(
                 "Warden does not know what this call does. It can run code, keep access or \
                  replace the broker.",
@@ -59,16 +63,42 @@ impl Warning {
 pub enum Reach {
     /// In the namespace that the call names, and in no other.
     Namespace,
-    /// In whichever namespace holds the object, which the provider finds by its ID. The
-    /// namespace that the call names does not limit it.
-    AnyNamespace,
+    /// In whichever namespace of the region holds the object, which the provider finds by its
+    /// ID. The namespace that the call names does not limit it.
+    ById,
+    /// As [`Self::ById`], and the region that the call names does not always limit it either.
+    ByIdInAnyRegion,
     /// What it acts on belongs to no namespace.
     Cluster,
     /// Warden cannot tell.
     Unknown,
 }
 
+/// Where a rule applies: only what limits its calls, or `None`. What a call names without
+/// being held to it is left out, so that the rule does not look narrower than it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Place {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+}
+
 impl Action {
+    /// Where a rule for this action applies, if its first call names what `provider` has.
+    #[must_use]
+    pub fn place(&self, provider: &Provider) -> Place {
+        let Provider::Nomad { namespace, region } = provider;
+        let reach = self.reach();
+        // Both are kept for a call that warden does not know: they can only narrow the rule.
+        let namespaced = matches!(reach, Reach::Namespace | Reach::Unknown);
+        Place {
+            namespace: namespaced.then(|| namespace.clone()),
+            region: (reach != Reach::ByIdInAnyRegion).then(|| region.clone()),
+        }
+    }
+
     /// What the agent can do, for "{agent} can ...": the words before what the call names,
     /// and those after it.
     #[must_use]

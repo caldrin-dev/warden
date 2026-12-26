@@ -105,7 +105,10 @@ the owner.
 
 - **Calls that name an allocation, evaluation or deployment by its ID** reach it in whatever
   namespace it is, because Nomad looks it up by ID. That includes exec, logs and restarts. A
-  rule for one of these covers every job of the cluster, and the page says so.
+  rule for one of these covers every job of every namespace, whatever namespace a call names, and
+  the page says so. A Nomad agent that runs the allocation itself does not check the region
+  either, so a rule to read, restart or signal an allocation, for its logs or for exec has no
+  region.
 - **A call that warden does not know, or that could be read in two ways,** is matched by its exact
   method and path only. Examples are an encoded or empty path part, a wildcard namespace for one
   job, a stop in every region and a body that names another object than the path. The
