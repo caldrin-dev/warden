@@ -236,6 +236,8 @@ def image_problems(text: str) -> list[str]:
     if re.search(r"\bdocker[- ]compose\b", code):
         problems.append("docker compose pulls images that nothing here checks")
     for found in re.finditer(r"\bdocker (?:(?:image|container) )?(?:pull|run|create)\b(.*)", code):
+        if re.match(r"docker (?:container )?(?:run|create) --pull=never ", found[0]):
+            continue  # Docker fails if the image is not there already.
         image = image_argument(found[1])
         if image is None or not pinned(image, code):
             problems.append(f"an image without a digest: {found[0].strip()}")
@@ -428,6 +430,7 @@ class DockerChecksTest(unittest.TestCase):
             f'image=debian:13{self.PIN}\ndocker run --rm -e "A=$b" \\\n  "$image" bash',
             '[[ ! $b =~ ^rust:[a-z]+@sha256:[0-9a-f]{64}$ ]]\ndocker run "$b"',
             "# docker pull debian:13",
+            'docker run --pull=never --rm "$1" --version',
             "          sbom: false",
             f"          sbom: generator=docker/scanner{self.PIN}",
         ):

@@ -22,6 +22,10 @@ regularly to somewhere those administrators cannot change.
 - **Breaking:** the server and `doctor` refuse to run while `WARDEN_DB_PATH`,
   `WARDEN_AUDIT_PATH`, `WARDEN_AUDIENCE_PATH` or `WARDEN_RELAY_HOST_KEY_PATH` is set, and
   name [what replaces it](docs/configuration.md#settings-that-are-gone).
+- **Breaking:** the image has no `/data` directory and declares no volume, and its user can
+  write nothing in it: `/tmp`, `/var/tmp`, `/var/lock` and `/home/nonroot` are read-only too.
+  CI refuses an image where that is not so, and `scripts/test-image-serving.sh` checks that
+  the image serves with nothing writable.
 - **Breaking:** the audit log is in PostgreSQL, one row per entry. Apply migration 0008, move
   the old log with `warden-server audit import FILE`, then apply migration 0009, which
   refuses to run on a log that was not imported. Without 0008 or 0009 the broker does not
