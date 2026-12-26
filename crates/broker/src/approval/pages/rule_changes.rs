@@ -6,7 +6,6 @@
 
 use maud::{Html, html};
 
-use super::automatic::EARLIER_REACH;
 use super::{utc_parts, window_words};
 use crate::policy::{ManifestSpec, methods_label};
 use crate::requests::automatic::{
@@ -305,12 +304,13 @@ fn permissions(permissions: &InstallationPermissions) -> String {
     }
 }
 
-/// How much of its permissions an installation rule gives.
-fn reach(target: &RuleTarget) -> String {
+/// How much of its permissions an installation rule gives, in short: the warning at the top
+/// of the review says it in full.
+fn reach(target: &RuleTarget) -> &'static str {
     if target.has_earlier_reach() {
-        format!("only {EARLIER_REACH}")
+        "the default and the listed extras"
     } else {
-        "all of its permissions that the GitHub App holds, unless the item sets a limit".to_owned()
+        "all of its permissions"
     }
 }
 

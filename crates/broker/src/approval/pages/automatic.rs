@@ -399,8 +399,8 @@ fn named_permissions(scopes: &[RuleScope]) -> PermissionSet {
 }
 
 /// What an installation rule covers while it keeps its earlier reach.
-pub(super) const EARLIER_REACH: &str = "the default permissions that are not sensitive, and the \
-                                        extras that the GitHub App\u{2019}s item lists";
+const EARLIER_REACH: &str = "the default permissions that are not sensitive, and the extras that \
+                             the GitHub App\u{2019}s item lists";
 
 /// The warning that saving `scopes` in place of `replaced` gives it the full reach: the
 /// owner may only have come to change its limits.
