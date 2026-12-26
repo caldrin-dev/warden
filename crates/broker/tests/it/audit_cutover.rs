@@ -18,11 +18,25 @@ async fn claim_columns(pool: &PgPool) -> i64 {
 
 async fn before_the_cutover(pool: &PgPool) {
     sqlx::raw_sql(
-        "ALTER TABLE unwritten_audit ADD COLUMN claim TEXT, ADD COLUMN claimed_at BIGINT",
+        "ALTER TABLE unwritten_audit ADD COLUMN claim TEXT, ADD COLUMN claimed_at BIGINT, \
+         DROP COLUMN counted",
     )
     .execute(pool)
     .await
     .unwrap();
+}
+
+/// `psql -f` goes on after an error and commits each statement by itself, so the check and
+/// the change have to be one. The database prepares no more than one statement at a time.
+#[tokio::test]
+async fn it_changes_nothing_by_itself_after_a_refusal() {
+    let broker = TestBroker::new().await;
+    let pool = &broker.state().pool;
+    before_the_cutover(pool).await;
+    break_audit_log(pool).await;
+    let error = sqlx::query(CUTOVER).execute(pool).await.unwrap_err();
+    assert!(error.to_string().contains("audit import"), "{error}");
+    assert_eq!(claim_columns(pool).await, 2);
 }
 
 #[tokio::test]

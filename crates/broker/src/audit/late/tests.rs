@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use sqlx::PgPool;
 
-use super::{Late, MAX_QUEUED};
-use crate::audit::{AuditEvent, AuditLog, verify};
-use crate::requests::{Clock, unwritten_entries};
+use super::MAX_QUEUED;
+use crate::audit::{AuditEvent, AuditLog, Keep, verify};
+use crate::requests::{Clock, begin, unwritten_entries};
 use crate::store;
 use crate::testkit::{audit_entries, break_audit_log, hold_write_lock, repair_audit_log};
 
@@ -166,14 +166,96 @@ async fn an_entry_that_was_written_after_all_is_not_written_again() {
     let (_dir, pool, log) = log().await;
     log.append(event(0)).await.unwrap();
     let written = verify(&pool).await.unwrap();
-    log.late.push(Late {
-        event: event(0),
-        took_effect_at: 1000,
-        attempted: vec![written.clone()],
-    });
+    let mut late = log.late_entry(event(0), Keep::UpToLimit);
+    late.attempted.push(written.clone());
+    log.late.push(late);
     log.drain_late().await;
     assert_eq!(log.queued_entries(), 0);
     assert_eq!(verify(&pool).await.unwrap(), written);
+}
+
+/// The rest of a change that ends access is limited like any other.
+#[tokio::test]
+async fn an_entry_tried_in_a_change_leaves_the_limits_of_its_transaction() {
+    let (_dir, pool, log) = log().await;
+    let limits = "SELECT current_setting('statement_timeout') || ' ' || \
+                  current_setting('idle_in_transaction_session_timeout')";
+    for is_taken in [true, false] {
+        if !is_taken {
+            break_audit_log(&pool).await;
+        }
+        let mut tx = begin(&pool).await.unwrap();
+        assert_eq!(log.is_appended(&mut tx, &event(0)).await, is_taken);
+        let found: String = sqlx::query_scalar(limits)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(found, "10s 10s", "{is_taken}");
+        tx.rollback().await.unwrap();
+    }
+}
+
+async fn sql(pool: &PgPool, text: &'static str) {
+    sqlx::raw_sql(text).execute(pool).await.unwrap();
+}
+
+/// A queue takes long to store, and the answer of a proxied call that ends meanwhile would be
+/// withheld for that long.
+#[tokio::test]
+async fn an_entry_that_comes_while_the_queue_is_being_stored_does_not_wait_for_all_of_it() {
+    let (_dir, pool, log) = log().await;
+    take_nothing(&pool).await;
+    for n in 0..30 {
+        assert!(!log.append_late(event(n)).await);
+    }
+    take_entries(&pool).await;
+    sql(
+        &pool,
+        "CREATE FUNCTION slow() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN PERFORM pg_sleep(0.1); RETURN NEW; END $$;
+         CREATE TRIGGER slow BEFORE INSERT ON audit_entries
+             FOR EACH ROW EXECUTE FUNCTION slow()",
+    )
+    .await;
+    let draining = tokio::spawn({
+        let log = log.clone();
+        async move { log.drain_late().await }
+    });
+    crate::test_wait::within_hang("the first being stored", async {
+        while log.queued_entries() == 30 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    assert!(log.append_late(event(30)).await);
+    assert!(log.queued_entries() > 0, "it waited for all of them");
+    draining.await.unwrap();
+    assert_eq!(messages(&pool).await.len(), 61);
+    verify(&pool).await.unwrap();
+}
+
+/// The database answers, so nothing is unknown, and those behind it must not wait for good.
+#[tokio::test]
+async fn a_queued_entry_whose_commit_is_refused_waits_in_the_database() {
+    let (_dir, pool, log) = log().await;
+    take_nothing(&pool).await;
+    assert!(!log.append_late(event(0)).await);
+    assert!(!log.append_late(event(1)).await);
+    take_entries(&pool).await;
+    sql(
+        &pool,
+        "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN RAISE EXCEPTION 'refused'; END $$;
+         CREATE CONSTRAINT TRIGGER refuse AFTER INSERT ON audit_entries
+             DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION refuse()",
+    )
+    .await;
+    log.drain_late().await;
+    assert_eq!(log.queued_entries(), 0);
+    assert_eq!(
+        unwritten_entries(&pool).await.unwrap(),
+        [event(0), event(1)]
+    );
 }
 
 /// Only the first entry finds out that the database does not answer.

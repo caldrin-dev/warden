@@ -314,7 +314,7 @@ async fn an_append_that_hangs_gives_up_and_the_log_goes_on() {
         ),
         // Whether the commit was made is not known.
         ("DEFERRABLE INITIALLY DEFERRED", |e| {
-            matches!(e, AuditError::Late)
+            matches!(e, AuditError::CommitUnknown)
         }),
     ] {
         let (_dir, pool, log) = log().await;

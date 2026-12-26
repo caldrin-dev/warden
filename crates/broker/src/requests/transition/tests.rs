@@ -95,7 +95,7 @@ async fn a_commit_that_does_not_answer_is_an_error_and_leaves_both_or_neither() 
     let mut tx = begin(&pool).await.unwrap();
     change(&mut tx).await;
     let late = commit_recorded(&audit, tx, events()).await;
-    assert!(matches!(late, Err(AuditError::Late)), "{late:?}");
+    assert!(matches!(late, Err(AuditError::CommitUnknown)), "{late:?}");
 
     // The next writer waits for the database to be done with it.
     begin(&pool).await.unwrap().rollback().await.unwrap();
@@ -103,6 +103,129 @@ async fn a_commit_that_does_not_answer_is_an_error_and_leaves_both_or_neither() 
     assert!(after == (1, 2) || after == (0, 0), "{after:?}");
     audit.append(events().remove(0)).await.unwrap();
     crate::audit::verify(&pool).await.unwrap();
+}
+
+/// The database's limits on a statement and on the time between two, on `conn`.
+async fn limits(conn: &mut sqlx::PgConnection) -> (String, String) {
+    sqlx::query_as(
+        "SELECT current_setting('statement_timeout'), \
+         current_setting('idle_in_transaction_session_timeout')",
+    )
+    .fetch_one(conn)
+    .await
+    .unwrap()
+}
+
+/// Have the database refuse what `when` says, and say which limit it had for it.
+async fn refuse_with_the_limit(pool: &PgPool, when: &str) {
+    let sql = format!(
+        "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN RAISE EXCEPTION 'the limit is %', current_setting('statement_timeout'); END $$;
+         {when} FOR EACH ROW EXECUTE FUNCTION refuse()"
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// Otherwise a client that is gone, or a statement that hangs, keeps the lock for good.
+#[tokio::test]
+async fn the_database_ends_a_write_transaction_that_hangs_and_no_other_one() {
+    let (_dir, pool, _audit) = log().await;
+    let usual = limits(&mut pool.acquire().await.unwrap()).await;
+    let mut tx = begin(&pool).await.unwrap();
+    assert_eq!(limits(&mut tx).await, ("10s".to_owned(), "10s".to_owned()));
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    // The same connection, given back.
+    let mut same = None;
+    let mut others = Vec::new();
+    while same.is_none() {
+        let mut conn = pool.acquire().await.unwrap();
+        let found: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        if found == pid {
+            same = Some(conn);
+        } else {
+            others.push(conn);
+        }
+    }
+    assert_eq!(limits(&mut same.unwrap()).await, usual);
+}
+
+/// A revocation waits for the write lock for 5 s, so an entry may not hold it for longer.
+#[tokio::test]
+async fn an_entry_of_a_change_that_gives_access_has_two_seconds() {
+    let (_dir, pool, audit) = log().await;
+    refuse_with_the_limit(
+        &pool,
+        "CREATE TRIGGER refuse BEFORE INSERT ON audit_entries",
+    )
+    .await;
+    let mut tx = begin(&pool).await.unwrap();
+    change(&mut tx).await;
+    let given = commit_recorded(&audit, tx, events()).await.unwrap_err();
+    let started = audit.append(events().remove(0)).await.unwrap_err();
+    for refused in [given, started] {
+        assert!(refused.to_string().contains("the limit is 2s"), "{refused}");
+    }
+}
+
+/// A commit that waits for a standby would be reported as made if the database ended it.
+#[tokio::test]
+async fn the_database_does_not_end_a_commit() {
+    let (_dir, pool, audit) = log().await;
+    refuse_with_the_limit(
+        &pool,
+        "CREATE CONSTRAINT TRIGGER refuse AFTER INSERT ON delegates \
+         DEFERRABLE INITIALLY DEFERRED",
+    )
+    .await;
+    let mut tx = begin(&pool).await.unwrap();
+    change(&mut tx).await;
+    let refused = commit_recorded(&audit, tx, events()).await.unwrap_err();
+    // The database answered, so this is no unknown outcome.
+    assert!(matches!(refused, AuditError::Database(_)), "{refused:?}");
+    assert!(refused.to_string().contains("the limit is 0"), "{refused}");
+    assert_eq!(stored(&pool).await, (0, 0));
+}
+
+/// `PostgreSQL` answers such a commit with a rollback, which is no error by itself.
+#[tokio::test]
+async fn a_commit_after_a_failed_statement_is_an_error() {
+    let (_dir, pool, _audit) = log().await;
+    let mut tx = begin(&pool).await.unwrap();
+    change(&mut tx).await;
+    sqlx::raw_sql("SELECT 1/0")
+        .execute(&mut *tx)
+        .await
+        .unwrap_err();
+    assert!(tx.commit().await.is_err());
+    assert_eq!(stored(&pool).await, (0, 0));
+}
+
+/// As when a runtime that is shut down drops its tasks.
+#[test]
+fn a_transaction_can_be_dropped_outside_a_runtime() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let (_dir, pool, tx) = runtime.block_on(async {
+        let (dir, pool, _audit) = log().await;
+        let mut tx = begin(&pool).await.unwrap();
+        change(&mut tx).await;
+        (dir, pool, tx)
+    });
+    drop(tx);
+    runtime.block_on(async {
+        begin(&pool).await.unwrap().commit().await.unwrap();
+        assert_eq!(stored(&pool).await, (0, 0));
+    });
 }
 
 #[tokio::test]

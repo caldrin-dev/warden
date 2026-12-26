@@ -352,7 +352,7 @@ impl Passkeys {
         let id = self.insert(Ceremony::Registration { label, state }, now)?;
         if let Err(e) = tx.commit().await {
             self.lock()?.remove(&id);
-            return Err(e.into());
+            return Err(AuditError::from(e).into());
         }
         Ok((id, options))
     }

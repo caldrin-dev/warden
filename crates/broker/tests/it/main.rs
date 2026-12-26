@@ -121,6 +121,10 @@ mod signed;
 #[cfg(test)]
 mod signed_refusals;
 #[cfg(test)]
+mod unconfirmed;
+#[cfg(test)]
 mod unreadable_request_logs;
 #[cfg(test)]
 mod unusable_clock;
+#[cfg(test)]
+mod waiting_entries;

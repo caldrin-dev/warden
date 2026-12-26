@@ -112,6 +112,7 @@ async fn gives_up(step: Step, statement: &'static str) {
     assert!(dies_at.lock().unwrap().is_none(), "{statement} was sent");
     let is_expected = match step {
         Step::Refused => matches!(found, Err(AuditError::EntryTooLarge { .. })),
+        Step::Append if statement == "COMMIT" => matches!(found, Err(AuditError::CommitUnknown)),
         _ => matches!(found, Err(AuditError::Late)),
     };
     assert!(is_expected, "{step:?} at {statement}: {found:?}");

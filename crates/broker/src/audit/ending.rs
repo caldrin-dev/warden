@@ -5,16 +5,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use sqlx::PgConnection;
-
 use super::late::late_note;
 use super::limits::{STATEMENT_WAIT, limit_statements, within};
-use super::{Appended, AuditError, AuditEvent, AuditLog, Ending, NotWritten, join_error};
-use crate::requests::{Clock, FAR_FUTURE, WriteTx, begin};
-
-/// Longest one statement on the log may take when nothing depends on the entry. It holds
-/// the write lock meanwhile, for which a revocation waits 5 s at most.
-pub(super) const ENDING_WAIT: Duration = Duration::from_secs(2);
+use super::waiting::{Keep, log_waiting, remove, store_waiting};
+use super::{Appended, AuditError, AuditEvent, AuditLog, Ending, NotWritten, broke_off};
+use crate::requests::{Clock, CommitError, FAR_FUTURE, HOLD_WAIT, WriteTx, begin};
 
 /// An entry written this many seconds after its change is noted as late.
 const LATE_SECS: i64 = 60;
@@ -37,21 +32,6 @@ enum Tried {
     Lost(AuditError),
 }
 
-/// Store `event`, of a change of `now`, to wait for the log. Returns its row.
-pub(super) async fn store_waiting(
-    conn: &mut PgConnection,
-    event: &AuditEvent,
-    now: i64,
-) -> Result<i64, AuditError> {
-    Ok(sqlx::query_scalar(
-        "INSERT INTO unwritten_audit (event, took_effect_at) VALUES ($1, $2) RETURNING id",
-    )
-    .bind(serde_json::to_string(event)?)
-    .bind(now)
-    .fetch_one(conn)
-    .await?)
-}
-
 /// Commit the change `tx` of `now` with `events` waiting for the log, which is not touched.
 /// Returns their rows.
 ///
@@ -61,16 +41,22 @@ pub(crate) async fn commit_waiting(
     mut tx: WriteTx,
     events: &[AuditEvent],
     now: i64,
+    keep: Keep,
 ) -> Result<Vec<i64>, AuditError> {
     let mut waiting = Vec::with_capacity(events.len());
     for event in events {
-        let stored = within(STATEMENT_WAIT, store_waiting(&mut tx, event, now)).await;
+        let stored = within(HOLD_WAIT, store_waiting(&mut tx, event, now, keep)).await;
         match stored {
             Ok(id) => waiting.push(id),
             Err(error) => return Err(give_up(tx, error)),
         }
     }
     commit(tx, STATEMENT_WAIT).await?;
+    if keep == Keep::Always {
+        for event in events {
+            log_waiting(event, now);
+        }
+    }
     Ok(waiting)
 }
 
@@ -84,26 +70,18 @@ pub(super) fn give_up(tx: WriteTx, error: AuditError) -> AuditError {
 
 /// Commit `tx`. [`AuditError::RolledBack`] if it is certain that nothing was committed.
 async fn commit(tx: WriteTx, wait: Duration) -> Result<(), AuditError> {
-    within(wait, tx.commit()).await.map_err(|error| {
-        if error.is_answer() {
-            AuditError::RolledBack(error.to_string())
-        } else {
-            tracing::error!(%error, "the database did not confirm a commit");
-            AuditError::CommitUnknown
-        }
+    tx.commit_within(wait).await.map_err(|error| match error {
+        CommitError::Refused(_) => AuditError::RolledBack(error.to_string()),
+        CommitError::Unknown => AuditError::CommitUnknown,
     })
 }
 
 impl AuditLog {
-    /// Longest one statement may take when nothing depends on the entry.
-    pub(super) fn ending_wait(&self) -> Duration {
-        self.statement_wait().min(ENDING_WAIT)
-    }
-
     /// Append `events` in `tx`, each in a savepoint, and commit the change of `now` that
     /// `tx` made. An entry the chain does not take waits in the database instead, and so do
     /// those after it, unless it was refused for its own length. Returns the rows of those
-    /// that wait.
+    /// that wait. The server's log gets those of [`Keep::Always`], and the caller gives it
+    /// the others.
     ///
     /// Dropping the returned future does not interrupt this once it has begun.
     ///
@@ -116,6 +94,7 @@ impl AuditLog {
         tx: WriteTx,
         events: Vec<AuditEvent>,
         now: i64,
+        keep: Keep,
     ) -> Result<Vec<i64>, NotWritten> {
         // Never waits: a check of the log can be waiting for a change that hangs.
         let under_way = Arc::clone(&self.changes).try_read_owned().ok();
@@ -130,10 +109,10 @@ impl AuditLog {
         let log = self.clone();
         tokio::spawn(async move {
             let _under_way = under_way;
-            log.end_change(tx, &events, tried, now).await
+            log.end_change(tx, &events, tried, now, keep).await
         })
         .await
-        .map_err(join_error)?
+        .map_err(broke_off)?
     }
 
     async fn end_change(
@@ -142,9 +121,11 @@ impl AuditLog {
         events: &[AuditEvent],
         tried: usize,
         now: i64,
+        keep: Keep,
     ) -> Result<Vec<i64>, NotWritten> {
         let mut appended = Vec::with_capacity(events.len());
         let mut waiting = Vec::new();
+        let mut left = Vec::new();
         let mut is_taking = true;
         for (index, event) in events.iter().enumerate() {
             if is_taking && index < tried {
@@ -166,9 +147,12 @@ impl AuditLog {
                     }
                 }
             }
-            let stored = within(self.ending_wait(), store_waiting(&mut tx, event, now)).await;
-            match stored {
-                Ok(id) => waiting.push(id),
+            let storing = store_waiting(&mut tx, event, now, keep);
+            match within(self.append_wait(), storing).await {
+                Ok(id) => {
+                    waiting.push(id);
+                    left.push(event);
+                }
                 Err(error) if error.is_answer() => return Err(error.into()),
                 Err(error) => {
                     return Err(AuditError::RolledBack(give_up(tx, error).to_string()).into());
@@ -177,7 +161,7 @@ impl AuditLog {
         }
         if let Err(error) = commit(tx, self.statement_wait()).await {
             return Err(NotWritten {
-                in_commit: matches!(error, AuditError::CommitUnknown),
+                in_commit: true,
                 attempted: appended.first().map(|entry| entry.entry.clone()),
                 error,
             });
@@ -187,17 +171,29 @@ impl AuditLog {
             self.drain_soon();
         }
         appended.into_iter().for_each(Appended::log);
+        if keep == Keep::Always {
+            for event in left {
+                log_waiting(event, now);
+            }
+        }
         Ok(waiting)
     }
 
-    /// Append `event` in `tx`, or leave `tx` as it was.
+    /// Whether [`AuditLog::try_append`] appended `event`.
+    #[cfg(test)]
+    pub(super) async fn is_appended(&self, tx: &mut WriteTx, event: &AuditEvent) -> bool {
+        matches!(self.try_append(tx, event).await, Tried::Appended(_))
+    }
+
+    /// Append `event` in `tx`, or leave `tx` as it was. The limits that [`begin`] set are in
+    /// force again after this.
     async fn try_append(&self, tx: &mut WriteTx, event: &AuditEvent) -> Tried {
-        let wait = self.ending_wait();
+        let wait = self.append_wait();
         let appending = async {
             within(wait, sqlx::raw_sql("SAVEPOINT entry").execute(&mut **tx)).await?;
             within(wait, limit_statements(tx, wait)).await?;
             let appended = self.append_within(tx, event, wait).await?;
-            within(wait, limit_statements(tx, Duration::ZERO)).await?;
+            within(wait, limit_statements(tx, HOLD_WAIT)).await?;
             within(
                 wait,
                 sqlx::raw_sql("RELEASE SAVEPOINT entry").execute(&mut **tx),
@@ -241,29 +237,26 @@ impl AuditLog {
         let log = self.clone();
         tokio::spawn(async move {
             let _turn = turn;
-            let wait = log.ending_wait();
+            let wait = log.append_wait();
             let mut tx = begin(&log.pool).await?;
-            let removed = sqlx::query("DELETE FROM unwritten_audit WHERE id = $1")
-                .bind(id)
-                .execute(&mut *tx);
-            let removed = match within(wait, removed).await {
-                Ok(removed) => removed.rows_affected(),
+            let removed = match within(wait, remove(&mut tx, id)).await {
+                Ok(removed) => removed,
                 Err(error) => return Err(give_up(tx, error)),
             };
-            if removed == 0 {
+            let Some(summary) = removed else {
                 within(wait, tx.rollback()).await?;
                 return Ok(());
-            }
-            let mut events = vec![event];
+            };
+            let mut events = vec![summary.unwrap_or(event)];
             // A change made by an unusable clock has no date of its own.
             if took_effect_at >= FAR_FUTURE
                 || clock.now().saturating_sub(took_effect_at) >= LATE_SECS
             {
                 events.push(late_note(&events[0], took_effect_at)?);
             }
-            log.report(log.end(tx, &events, Ending::Commit, wait).await)
+            log.report(log.end(tx, &events, Ending::Commit(wait), wait).await)
         })
         .await
-        .map_err(join_error)?
+        .map_err(broke_off)?
     }
 }

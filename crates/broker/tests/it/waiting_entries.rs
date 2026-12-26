@@ -1,0 +1,188 @@
+//! Entries that the log does not take: what the server's log says of them, and how many of
+//! them may wait. nextest gives each test a process of its own, which its log needs.
+
+use std::time::Duration;
+
+use sqlx::PgPool;
+use warden_broker::audit::AuditEvent;
+use warden_broker::requests::RequestLimits;
+use warden_broker::requests::revocation::unwritten_entries;
+use warden_broker::testkit::wait::within_hang;
+use warden_broker::testkit::{
+    TestBroker, break_audit_log, hold_write_lock, repair_audit_log, wait_for_audit_kind,
+};
+use warden_broker_proto::{AgentName, Window};
+
+use crate::common::logs::Logs;
+
+fn refusal(n: usize) -> AuditEvent {
+    AuditEvent::Error {
+        context: "test".to_owned(),
+        message: format!("refusal {n}."),
+    }
+}
+
+/// A broker with a request that waits for the owner, and the token of its link.
+async fn asked() -> (TestBroker, String) {
+    let broker = TestBroker::with_request_limits(RequestLimits {
+        max_pending: 1,
+        max_new: 10,
+        window_secs: 600,
+    })
+    .await;
+    broker.add_agent("bot").await;
+    let request = TestBroker::pi_request("restart the job", Window::M15);
+    let (_created, token) = broker.create_request("bot", request).await;
+    wait_for_audit_kind(&broker.state().pool, "notified", 1).await;
+    (broker, token)
+}
+
+/// The log can refuse entries for days, and is tried again every 15 s.
+#[tokio::test]
+async fn each_entry_that_waits_is_in_the_servers_log_once() {
+    let logs = Logs::capture();
+    let (broker, token) = asked().await;
+    let requests = &broker.state().requests;
+    break_audit_log(&broker.state().pool).await;
+    for n in 0..3 {
+        assert!(broker.state().audit.append_late(refusal(n)).await);
+    }
+    requests.deny(&token).await.unwrap();
+    for _ in 0..3 {
+        requests.flush_waiting_entries().await;
+    }
+    assert_eq!(requests.unwritten_entry_count().await.unwrap(), 4);
+    for n in 0..3 {
+        assert_eq!(logs.count(&format!("refusal {n}.")), 1, "refusal {n}");
+    }
+    assert_eq!(logs.count("Denied"), 1);
+    // The sweeps say how many there are.
+    assert!(logs.count("waiting=4") >= 3);
+}
+
+async fn types_waiting(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar("SELECT event::jsonb ->> 'type' FROM unwritten_audit ORDER BY id")
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+/// Agents can cause refusals for as long as the log takes nothing, and a full disk would stop
+/// revocations.
+#[tokio::test]
+async fn refusals_past_the_limit_are_counted_and_ends_of_access_are_all_kept() {
+    let (broker, token) = asked().await;
+    let state = broker.state();
+    break_audit_log(&state.pool).await;
+    for n in 0..1003 {
+        assert!(state.audit.append_late(refusal(n)).await);
+    }
+    state.requests.deny(&token).await.unwrap();
+    // What a trigger of the database stores.
+    sqlx::query("INSERT INTO unwritten_audit (event, took_effect_at) VALUES ($1, 5)")
+        .bind(serde_json::to_string(&refusal(5000)).unwrap())
+        .execute(&state.pool)
+        .await
+        .unwrap();
+    for n in 1003..1007 {
+        assert!(state.audit.append_late(refusal(n)).await);
+    }
+
+    let waiting = unwritten_entries(&state.pool).await.unwrap();
+    assert_eq!(waiting.len(), 1003);
+    assert_eq!(waiting[999], refusal(999));
+    let AuditEvent::Error { message, .. } = &waiting[1000] else {
+        panic!("{:?}", waiting[1000]);
+    };
+    assert!(message.starts_with("7 entries since "), "{message}");
+    assert_eq!(types_waiting(&state.pool).await[1001], "denied");
+    assert_eq!(waiting[1002], refusal(5000));
+
+    repair_audit_log(&state.pool).await;
+    within_hang("the entries being written", async {
+        while state.requests.unwritten_entry_count().await.unwrap() > 0 {
+            state.requests.flush_waiting_entries().await;
+        }
+    })
+    .await;
+    warden_broker::audit::verify(&state.pool).await.unwrap();
+    // There is room again.
+    break_audit_log(&state.pool).await;
+    assert!(state.audit.append_late(refusal(1007)).await);
+    assert_eq!(
+        unwritten_entries(&state.pool).await.unwrap(),
+        [refusal(1007)]
+    );
+}
+
+/// Rows that this version cannot read, as after a downgrade, are more than one pass reads.
+#[tokio::test]
+async fn entries_behind_many_that_can_never_be_written_are_written() {
+    let (broker, token) = asked().await;
+    let state = broker.state();
+    sqlx::query(
+        "INSERT INTO unwritten_audit (event, took_effect_at) \
+         SELECT '{\"type\":\"newer\"}', 5 FROM generate_series(1, 450)",
+    )
+    .execute(&state.pool)
+    .await
+    .unwrap();
+    break_audit_log(&state.pool).await;
+    state.requests.deny(&token).await.unwrap();
+    state.requests.flush_waiting_entries().await;
+    repair_audit_log(&state.pool).await;
+    within_hang("the denial being written", async {
+        while state.requests.unwritten_entry_count().await.unwrap() > 450 {
+            state.requests.flush_waiting_entries().await;
+        }
+    })
+    .await;
+    assert_eq!(broker.audit_events("denied").await.len(), 1);
+}
+
+/// A crash while the database hangs would leave no trace of it otherwise.
+#[tokio::test]
+async fn an_entry_is_in_the_servers_log_while_the_database_hangs() {
+    let logs = Logs::capture();
+    let (broker, _token) = asked().await;
+    let audit = broker.state().audit.clone();
+    assert!(audit.append_late(refusal(0)).await);
+    // As written, and not as missing.
+    assert_eq!(logs.count("refusal 0."), 1);
+    assert_eq!(logs.count("ERROR"), 0);
+
+    let held = hold_write_lock(&broker.state().pool).await;
+    let recording = tokio::spawn(async move { audit.append_late(refusal(1)).await });
+    within_hang("the entry in the server's log", async {
+        while logs.count("refusal 1.") == 0 {
+            assert!(
+                !recording.is_finished(),
+                "it was logged only once it failed"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await;
+    held.rollback().await.unwrap();
+    assert!(recording.await.unwrap());
+}
+
+/// What is held back is only in memory.
+#[tokio::test]
+async fn held_counts_are_in_the_servers_log_when_a_stop_finds_a_database_that_hangs() {
+    let logs = Logs::capture();
+    let (broker, _token) = asked().await;
+    let requests = &broker.state().requests;
+    let bot = AgentName::try_from("bot".to_owned()).unwrap();
+    // The second is held back.
+    for goal in ["first", "second"] {
+        let request = TestBroker::relay_request(goal, Window::M15);
+        requests.create(&bot, request).await.map(drop).unwrap_err();
+    }
+    let before = logs.count("RequestLimited");
+    let held = hold_write_lock(&broker.state().pool).await;
+    assert!(!broker.state().audit.append_late(refusal(0)).await);
+    requests.flush_held_at_shutdown().await;
+    assert_eq!(logs.count("RequestLimited"), before + 1);
+    held.rollback().await.unwrap();
+}

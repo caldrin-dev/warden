@@ -626,6 +626,20 @@ impl Requests {
     /// Write the refusals held back since the last entry, if a minute has
     /// passed (or whatever the time, if `all`).
     pub async fn flush_refusals(&self, all: bool) {
+        if all {
+            // The broker is stopping and waits for a short time only. All at once, so that each
+            // is at least in the server's log by then, also if the first one hangs.
+            let due = self.refusals.take_due(self.clock.now(), true);
+            let tallies = due
+                .iter()
+                .map(|(agent, tally)| self.write_tally(agent, *tally));
+            tokio::join!(
+                self.audit.drain_late(),
+                self.throttles.flush(&self.audit, self.clock.now(), true),
+                futures_util::future::join_all(tallies),
+            );
+            return;
+        }
         self.audit.drain_late().await;
         self.throttles
             .flush(&self.audit, self.clock.now(), all)

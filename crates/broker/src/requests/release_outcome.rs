@@ -20,10 +20,9 @@ use warden_broker_proto::release::ReleaseGrant;
 use warden_broker_proto::{AgentName, GrantAccess, Id};
 
 use super::release_steps::{ActiveRelease, ReleaseStep};
-use super::revocation::{StoredEntries, commit_ending, end_access};
+use super::revocation::{StoredEntries, end_access, try_commit_ending};
 use super::{RequestError, Requests, begin, parse};
-use crate::audit::Log;
-use crate::audit::{AuditEvent, bounded_text};
+use crate::audit::{AuditEvent, Keep, KnownEntry, Log, bounded_text};
 use crate::notify::Doorbell;
 
 /// How long after a notice that no channel took it is tried again, in seconds.
@@ -625,8 +624,9 @@ impl Requests {
     /// same database, so it helps when only that store failed. When nothing can be written,
     /// the server's log has the entry.
     async fn record_end(&self, grant: &Id, keeps: Option<Kept<'_>>, event: &AuditEvent) -> bool {
+        let attempted = Mutex::new(None);
         let stored = end_access(&self.audit, |log| {
-            self.record_end_once(log, grant, keeps, event)
+            self.record_end_once(log, grant, keeps, event, &attempted)
         });
         match stored.await {
             Ok(entries) => {
@@ -637,7 +637,12 @@ impl Requests {
                 tracing::error!(grant = %grant, error = %e, "could not store how a release step ended; recording it by itself");
             }
         }
-        let recording = self.audit.record_ended(event.clone());
+        let attempted = attempted
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        let recording = self
+            .audit
+            .record_ended(event.clone(), attempted, Keep::Always);
         let is_recorded = tokio::time::timeout(self.write_wait().await, recording)
             .await
             .unwrap_or(false);
@@ -656,13 +661,18 @@ impl Requests {
         grant: &Id,
         keeps: Option<Kept<'_>>,
         event: &AuditEvent,
+        attempted: &Mutex<Option<KnownEntry>>,
     ) -> Result<StoredEntries, RequestError> {
         let now = self.clock.now();
         let mut tx = begin(&self.pool).await?;
         if let Some(kept) = keeps {
             kept.store(&mut *tx, grant, now).await?;
         }
-        commit_ending(&log, tx, vec![event.clone()], now).await
+        let ended = try_commit_ending(&log, tx, vec![event.clone()], now).await;
+        ended.map_err(|failed| {
+            *attempted.lock().unwrap_or_else(PoisonError::into_inner) = failed.attempted;
+            failed.error.into()
+        })
     }
 
     /// Store that `grant` has `kept`. If this fails, the next start tells the owner of a

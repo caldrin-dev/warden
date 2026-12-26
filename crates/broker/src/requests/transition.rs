@@ -18,7 +18,7 @@ use std::time::Duration;
 use sqlx::{PgConnection, PgPool};
 
 use super::RequestError;
-use crate::audit::{AuditError, AuditEvent, AuditLog, Checkout};
+use crate::audit::{AuditError, AuditEvent, AuditLog, Checkout, GRACE, STATEMENT_WAIT};
 use crate::background::Background;
 
 /// Run `work`, a state transition or a read whose answer is kept, to completion on
@@ -50,14 +50,81 @@ pub(crate) struct WriteTx {
     conn: Option<Checkout>,
 }
 
+/// Why a commit failed. This alone decides whether it is known that nothing was changed:
+/// the errors made from it keep that apart as [`AuditError::CommitUnknown`].
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CommitError {
+    /// The database answered that it did not commit, so nothing was changed.
+    #[error("database error: {0}")]
+    Refused(#[source] sqlx::Error),
+    /// The database did not say what became of it, so the change may have been made.
+    #[error("{}", AuditError::CommitUnknown)]
+    Unknown,
+}
+
+impl From<sqlx::Error> for CommitError {
+    /// `e` is what came back for a commit that was sent.
+    fn from(e: sqlx::Error) -> Self {
+        let is_answer = e.as_database_error().is_some_and(|answer| {
+            // A connection that fails (08) or that the server ends (57P), and a statement
+            // whose outcome the server does not know, say nothing of the commit.
+            answer.code().is_some_and(|code| {
+                !(code.starts_with("08") || code.starts_with("57P") || code == "40003")
+            })
+        });
+        if is_answer {
+            Self::Refused(e)
+        } else {
+            tracing::error!(error = %e, "the database did not confirm a commit");
+            Self::Unknown
+        }
+    }
+}
+
+impl From<CommitError> for AuditError {
+    fn from(e: CommitError) -> Self {
+        match e {
+            CommitError::Refused(e) => e.into(),
+            CommitError::Unknown => Self::CommitUnknown,
+        }
+    }
+}
+
+impl From<CommitError> for RequestError {
+    fn from(e: CommitError) -> Self {
+        match e {
+            CommitError::Refused(e) => e.into(),
+            CommitError::Unknown => AuditError::CommitUnknown.into(),
+        }
+    }
+}
+
+/// Ends a transaction. The limit on statements goes first: a server that ends its wait for a
+/// standby reports a commit that the standby may lack. In a transaction where a statement
+/// failed, that first statement is an error, where a commit alone would roll back and
+/// report success.
+const COMMIT: &str = "SET LOCAL statement_timeout = 0; COMMIT";
+
 impl WriteTx {
-    /// Commit, and return the connection to its pool.
+    /// Commit, and return the connection to its pool. See [`WriteTx::commit_within`].
     ///
     /// # Errors
-    /// The database failed. The connection is closed, and it can be unknown whether the
-    /// change was made.
-    pub(crate) async fn commit(self) -> Result<(), sqlx::Error> {
-        self.end("COMMIT").await
+    /// Those of [`WriteTx::commit_within`].
+    pub(crate) async fn commit(self) -> Result<(), CommitError> {
+        self.commit_within(STATEMENT_WAIT).await
+    }
+
+    /// Commit, and return the connection to its pool. Give up a little after `wait`: the
+    /// connection is then closed, but a server that waits for a standby goes on with the
+    /// commit, and keeps the write lock until it is done.
+    ///
+    /// # Errors
+    /// [`CommitError`] says whether it is known that nothing was changed. The connection is
+    /// closed.
+    pub(crate) async fn commit_within(self, wait: Duration) -> Result<(), CommitError> {
+        let committing = tokio::time::timeout(wait + GRACE, self.end(COMMIT));
+        let late = |_| sqlx::Error::Io(std::io::ErrorKind::TimedOut.into());
+        Ok(committing.await.map_err(late)??)
     }
 
     /// Roll back now, and not a little later as when this is dropped.
@@ -113,7 +180,7 @@ impl DerefMut for WriteTx {
 
 impl Drop for WriteTx {
     /// Roll back in the background, so that a change that was refused does not cost a
-    /// connection. Outside a runtime the connection is closed.
+    /// connection. Outside a runtime the connection is closed: see [`Checkout`].
     fn drop(&mut self) {
         let Some(conn) = self.conn.take() else { return };
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
@@ -132,13 +199,22 @@ impl Drop for WriteTx {
 
 /// Start a write transaction that takes the write lock up front, so
 /// concurrent writers queue. Waiting over 5 s for a connection or for any lock is an
-/// error, so that a writer that is stuck does not hang the others.
+/// error, so that a writer that is stuck does not hang the others. The database also ends
+/// it if one statement, or the time between two, takes over [`HOLD_WAIT`].
 pub(crate) async fn begin(pool: &PgPool) -> Result<WriteTx, sqlx::Error> {
     let mut tx = WriteTx {
         conn: Some(Checkout::new(pool).await?),
     };
+    let hold = HOLD_WAIT.as_millis();
+    let start = format!(
+        "BEGIN; SET LOCAL statement_timeout = {hold}; \
+         SET LOCAL idle_in_transaction_session_timeout = {hold}"
+    );
     let opening = async {
-        sqlx::raw_sql("BEGIN").execute(&mut *tx).await?;
+        // A number is all that is put in it.
+        sqlx::raw_sql(sqlx::AssertSqlSafe(start))
+            .execute(&mut *tx)
+            .await?;
         lock_writes(&mut tx).await
     };
     // The database ends the wait for the lock itself, unless it does not answer at all.
@@ -154,6 +230,13 @@ pub(crate) async fn begin(pool: &PgPool) -> Result<WriteTx, sqlx::Error> {
 
 /// How long a write transaction waits for a connection, and then for any lock.
 pub(crate) const LOCK_WAIT: Duration = Duration::from_secs(5);
+
+/// Longest one statement of a write transaction may take, and longest it may wait for the
+/// next one: it holds the write lock, which a revocation needs. A change reads and writes a
+/// few rows and awaits nothing slow, so both take milliseconds. This is over [`LOCK_WAIT`],
+/// so that a wait for a lock fails as one, and leaves room for a busy machine. The entries of
+/// the audit log have a shorter limit of their own.
+pub(crate) const HOLD_WAIT: Duration = Duration::from_secs(10);
 
 /// Take the write lock in the transaction on `conn`, as [`begin`] does. The database ends
 /// the wait for this lock, and for any later one, after [`LOCK_WAIT`].
@@ -194,9 +277,8 @@ pub(crate) async fn begin_recorded(
 ///
 /// # Errors
 /// The caller must not act on the change, nor hand out what it made. Nearly always
-/// neither the change nor an entry exists. Only when the database failed
-/// ([`AuditError::Database`]) or did not answer ([`AuditError::Late`]) during the commit
-/// can both exist, and never one alone. So a retry starts from what is stored, as every
+/// neither the change nor an entry exists. Only after [`AuditError::CommitUnknown`] can
+/// both exist, and never one alone. So a retry starts from what is stored, as every
 /// change does, and finds either nothing done, or all of it: the request decided, the name
 /// or the key taken, the passkey enrolled or gone. A key or code that only this call knew
 /// is then lost, and what was stored for it opens nothing: the owner revokes the agent, or

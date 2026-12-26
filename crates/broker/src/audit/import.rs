@@ -92,16 +92,21 @@ fn read_file(
 
 /// Keep a broker from starting until the transaction on `conn` ends. Both commands hold the
 /// write lock for as long as reading the whole log takes, and a running broker would go on
-/// with what it knows of the old one.
+/// with what it knows of the old one. As nothing else then needs the lock, this lifts the
+/// limits of [`begin`]: one statement can copy all of the log, and between two a file is read.
 ///
 /// # Errors
 /// [`AuditError::BrokerRunning`], or the database failed.
 pub(super) async fn require_stopped(conn: &mut PgConnection) -> Result<(), AuditError> {
-    if store::claim_stopped(conn).await? {
-        Ok(())
-    } else {
-        Err(AuditError::BrokerRunning)
+    if !store::claim_stopped(conn).await? {
+        return Err(AuditError::BrokerRunning);
     }
+    sqlx::raw_sql(
+        "SET LOCAL statement_timeout = 0; SET LOCAL idle_in_transaction_session_timeout = 0",
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 /// Have the database count what an import stored, so that it reads the log by its index: a

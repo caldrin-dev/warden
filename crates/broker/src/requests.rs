@@ -50,7 +50,7 @@ pub use self::revocation::{
 #[cfg(feature = "testkit")]
 pub(crate) use self::transition::lock_writes;
 pub(crate) use self::transition::{
-    LOCK_WAIT, WriteTx, begin, begin_recorded, commit_recorded, detached,
+    CommitError, HOLD_WAIT, LOCK_WAIT, WriteTx, begin, begin_recorded, commit_recorded, detached,
 };
 
 mod audit_notices;

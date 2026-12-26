@@ -21,7 +21,7 @@ use tokio::sync::Mutex;
 use warden_broker_proto::Id;
 
 use super::{Clock, RequestError, Requests, WriteTx};
-use crate::audit::{AuditError, AuditEvent, AuditLog, Log, commit_waiting};
+use crate::audit::{AuditError, AuditEvent, AuditLog, Keep, Log, NotWritten, commit_waiting};
 use crate::background::Background;
 use crate::json_fault::JsonFault;
 use crate::notify::Doorbell;
@@ -125,12 +125,24 @@ pub(crate) async fn commit_ending(
     events: Vec<AuditEvent>,
     now: i64,
 ) -> Result<StoredEntries, RequestError> {
+    let ended = try_commit_ending(log, tx, events, now).await;
+    ended.map_err(|failed| failed.error.into())
+}
+
+/// [`commit_ending`], whose error also says what the first entry is in the log if a commit
+/// that was not confirmed was made after all.
+///
+/// # Errors
+/// Those of [`commit_ending`].
+pub(super) async fn try_commit_ending(
+    log: &Log,
+    tx: WriteTx,
+    events: Vec<AuditEvent>,
+    now: i64,
+) -> Result<StoredEntries, NotWritten> {
     let waiting = match log {
-        Log::Chain(audit) => audit
-            .commit_ending(tx, events, now)
-            .await
-            .map_err(|failed| failed.error)?,
-        Log::Waiting => commit_waiting(tx, &events, now).await?,
+        Log::Chain(audit) => audit.commit_ending(tx, events, now, Keep::Always).await?,
+        Log::Waiting => commit_waiting(tx, &events, now, Keep::Always).await?,
     };
     Ok(StoredEntries(waiting))
 }
@@ -215,32 +227,48 @@ async fn write_waiting(
     clock: &Arc<dyn Clock>,
 ) -> Result<Option<String>, RequestError> {
     let mut left = None;
-    let rows = sqlx::query("SELECT id, event, took_effect_at FROM unwritten_audit ORDER BY id")
+    let mut last_read = 0_i64;
+    loop {
+        // A log that takes nothing ends the pass at the first entry, so it must not have read
+        // all of them. Going on after the last one read passes those that stay.
+        let rows = sqlx::query(
+            "SELECT id, event, took_effect_at FROM unwritten_audit WHERE id > $1 \
+             ORDER BY id LIMIT $2",
+        )
+        .bind(last_read)
+        .bind(READ_AT_ONCE)
         .fetch_all(pool)
         .await?;
-    for row in &rows {
-        let id: i64 = row.try_get("id")?;
-        let took_effect_at: i64 = row.try_get("took_effect_at")?;
-        let event = match read_back(id, row.try_get("event")?) {
-            Ok(event) => event,
-            Err(why) => {
-                left.get_or_insert(why);
-                continue;
+        if rows.is_empty() {
+            return Ok(left);
+        }
+        for row in &rows {
+            let id: i64 = row.try_get("id")?;
+            last_read = id;
+            let took_effect_at: i64 = row.try_get("took_effect_at")?;
+            let event = match read_back(id, row.try_get("event")?) {
+                Ok(event) => event,
+                Err(why) => {
+                    left.get_or_insert(why);
+                    continue;
+                }
+            };
+            // An unusable clock can date no entry.
+            clock.usable_now().ok_or(AuditError::Clock)?;
+            let moved = audit.move_waiting(id, event, took_effect_at, Arc::clone(clock));
+            match moved.await {
+                Ok(()) => {}
+                Err(e @ AuditError::EntryTooLarge { .. }) => {
+                    left.get_or_insert_with(|| format!("waiting entry {id}: {e}"));
+                }
+                Err(e) => return Err(e.into()),
             }
-        };
-        // An unusable clock can date no entry.
-        clock.usable_now().ok_or(AuditError::Clock)?;
-        let moved = audit.move_waiting(id, event, took_effect_at, Arc::clone(clock));
-        match moved.await {
-            Ok(()) => {}
-            Err(e @ AuditError::EntryTooLarge { .. }) => {
-                left.get_or_insert_with(|| format!("waiting entry {id}: {e}"));
-            }
-            Err(e) => return Err(e.into()),
         }
     }
-    Ok(left)
 }
+
+/// How many waiting entries are in memory at once.
+const READ_AT_ONCE: i64 = 100;
 
 /// The tasks of a process that write waiting entries.
 #[derive(Default)]
@@ -364,11 +392,13 @@ impl Requests {
             );
         }
         if written.cause.is_some() || written.outcome == AuditOutcome::Missing {
-            let waiting = unwritten_entries(&self.pool).await;
+            // Only how many: every sweep comes here, and each entry is in this log already.
+            let waiting = self.unwritten_entry_count().await;
+            let waiting = waiting.map_or_else(|e| e.to_string(), |count| count.to_string());
             tracing::error!(
                 cause = written.cause.as_deref().unwrap_or("none reported"),
-                ?waiting,
-                "what these entries say took effect, but they are not in the audit log yet"
+                %waiting,
+                "what the waiting entries say took effect, but they are not in the audit log yet"
             );
         }
         written.outcome
@@ -378,7 +408,7 @@ impl Requests {
     /// as for the change that ended it, the log cannot hold this up: after 2 s it goes on by
     /// itself. See [`AuditLog::append_late`] for an entry that the log does not take.
     pub async fn record_stopped_call(&self, event: AuditEvent) {
-        let recording = self.audit.record_ended(event);
+        let recording = self.audit.record_ended(event, None, Keep::UpToLimit);
         if tokio::time::timeout(self.write_wait().await, recording)
             .await
             .is_err()

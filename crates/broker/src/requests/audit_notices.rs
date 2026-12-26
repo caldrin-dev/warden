@@ -164,7 +164,10 @@ impl Notice {
             .bind(i64::from(self.delivered))
             .execute(&mut *tx)
             .await?;
-            tx.commit().await
+            tx.commit().await.map_err(|e| match e {
+                super::CommitError::Refused(e) => e,
+                super::CommitError::Unknown => sqlx::Error::Io(std::io::ErrorKind::TimedOut.into()),
+            })
         };
         in_time(stored, "store").await.is_some()
     }

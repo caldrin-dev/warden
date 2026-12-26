@@ -5,17 +5,25 @@
 
 use std::collections::VecDeque;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use super::ending::{commit_waiting, give_up};
 use super::limits::within;
+use super::waiting::{Keep, summary};
 use super::{AuditError, AuditEvent, AuditLog, Ending, KnownEntry, NotWritten};
 use crate::requests::{FAR_FUTURE, WriteTx, begin, sha256_hex};
 
 /// The most entries kept in memory. Those past it are only counted.
 const MAX_QUEUED: usize = 1000;
+
+/// How long an entry can be under way before the server's log gets it: a crash after that
+/// leaves a trace of it. Far longer than a database that works takes, and under the 2 s that
+/// a stop waits for.
+const TELL_AFTER: Duration = Duration::from_secs(1);
 
 /// Longest entry quoted whole in the note that it is late. Real entries are far
 /// shorter. Quoting at most doubles one, so the note always fits in the log: if it
@@ -39,7 +47,7 @@ pub(super) fn late_note(event: &AuditEvent, took_effect_at: i64) -> Result<Audit
 }
 
 /// `time`, as a note says it.
-fn when(time: i64) -> String {
+pub(super) fn when(time: i64) -> String {
     if time >= FAR_FUTURE {
         "while the server's clock was wrong".to_owned()
     } else {
@@ -58,13 +66,25 @@ enum Queued {
     },
 }
 
-/// One entry that waits in memory.
+/// One entry that waits in memory, or is under way.
 #[derive(Debug, Clone)]
 struct Late {
     event: AuditEvent,
     took_effect_at: i64,
     /// What it is in the log if a commit that was not confirmed was made after all.
     attempted: Vec<KnownEntry>,
+    keep: Keep,
+    /// Whether the server's log has it as one that is not on record. Clones share this.
+    is_told: Arc<AtomicBool>,
+}
+
+impl Late {
+    /// Give the entry to the server's log as one that is not in the audit log, once.
+    fn tell(&self) {
+        if !self.is_told.swap(true, Ordering::Relaxed) {
+            tracing::error!(target: "audit", event = ?self.event, took_effect_at = self.took_effect_at, "an audit entry is not stored; it waits in memory, or in the database if that takes it");
+        }
+    }
 }
 
 /// The entries that wait in memory, oldest first.
@@ -73,6 +93,8 @@ pub(super) struct Queue {
     waiting: StdMutex<VecDeque<Queued>>,
     /// Held while the queue is emptied.
     draining: Arc<Mutex<()>>,
+    /// Whether the queue is being emptied and the database takes what is in it.
+    is_taken: AtomicBool,
 }
 
 impl Queue {
@@ -85,10 +107,12 @@ impl Queue {
     }
 
     /// Queue `late` if others wait already, so that it stays behind them. Gives it back
-    /// otherwise.
+    /// otherwise, and also while the others are being stored: that can take long, and
+    /// whoever waits for `late` would be told that it is not on record. Each of the others
+    /// has a note that it is late.
     fn push_behind(&self, late: Late) -> Option<Late> {
         let mut waiting = self.lock();
-        if waiting.is_empty() {
+        if waiting.is_empty() || self.is_taken.load(Ordering::Relaxed) {
             return Some(late);
         }
         push(&mut waiting, late);
@@ -119,13 +143,12 @@ impl Queue {
 /// Add `late` at the end of `waiting`, or count it if that is full. It goes to the server's
 /// log either way.
 fn push(waiting: &mut VecDeque<Queued>, late: Late) {
-    let event = &late.event;
+    late.tell();
     let is_full = waiting
         .iter()
         .filter(|queued| matches!(queued, Queued::Entry(_)))
         .count()
         >= MAX_QUEUED;
-    tracing::error!(target: "audit", ?event, took_effect_at = late.took_effect_at, is_full, "an audit entry is not stored; it waits in memory unless that is full");
     if !is_full {
         waiting.push_back(Queued::Entry(Box::new(late)));
     } else if let Some(Queued::Dropped { count, .. }) = waiting.back_mut() {
@@ -136,6 +159,17 @@ fn push(waiting: &mut VecDeque<Queued>, late: Late) {
             since: late.took_effect_at,
         });
     }
+}
+
+/// The result of `recording`, which records `late`. The server's log gets `late` if that takes
+/// longer than [`TELL_AFTER`].
+async fn telling(late: &Late, recording: impl Future<Output = bool>) -> bool {
+    let mut recording = std::pin::pin!(recording);
+    tokio::select! {
+        recorded = &mut recording => return recorded,
+        () = tokio::time::sleep(TELL_AFTER) => late.tell(),
+    }
+    recording.await
 }
 
 impl AuditLog {
@@ -149,34 +183,52 @@ impl AuditLog {
         let log = self.clone();
         #[cfg(feature = "testkit")]
         let stall = self.stall.on(&event);
+        let late = self.late_entry(event, Keep::UpToLimit);
         let recording = tokio::spawn(async move {
-            #[cfg(feature = "testkit")]
-            if let Some(stall) = stall {
-                stall.wait().await;
-            }
-            let Some(late) = log.late.push_behind(log.late_entry(event)) else {
-                return false;
+            let told = late.clone();
+            let recording = async move {
+                #[cfg(feature = "testkit")]
+                if let Some(stall) = stall {
+                    stall.wait().await;
+                }
+                let Some(late) = log.late.push_behind(late) else {
+                    return false;
+                };
+                let turn = Arc::clone(&log.turn).lock_owned().await;
+                log.record(late, Some(turn)).await
             };
-            let turn = Arc::clone(&log.turn).lock_owned().await;
-            log.record(late, Some(turn)).await
+            telling(&told, recording).await
         });
         recording.await.unwrap_or(false)
     }
 
     /// [`AuditLog::append_late`], without waiting for the appends under way: for the end of
-    /// something that was stopped, which is told to the agent after this.
-    pub(crate) async fn record_ended(&self, event: AuditEvent) -> bool {
+    /// something that was stopped, which is told to the agent after this. `attempted` is what
+    /// the entry is in the log if an earlier commit of it, which was not confirmed, was made
+    /// after all: it is not written again then.
+    pub(crate) async fn record_ended(
+        &self,
+        event: AuditEvent,
+        attempted: Option<KnownEntry>,
+        keep: Keep,
+    ) -> bool {
         let log = self.clone();
-        let late = self.late_entry(event);
-        let recording = tokio::spawn(async move { log.record(late, None).await });
+        let mut late = self.late_entry(event, keep);
+        late.attempted.extend(attempted);
+        let recording = tokio::spawn(async move {
+            let told = late.clone();
+            telling(&told, log.record(late, None)).await
+        });
         recording.await.unwrap_or(false)
     }
 
-    fn late_entry(&self, event: AuditEvent) -> Late {
+    fn late_entry(&self, event: AuditEvent, keep: Keep) -> Late {
         Late {
             event,
             took_effect_at: self.now(),
             attempted: Vec::new(),
+            keep,
+            is_told: Arc::default(),
         }
     }
 
@@ -184,13 +236,8 @@ impl AuditLog {
         let Some(mut late) = self.late.push_behind(late) else {
             return false;
         };
-        let written = async {
-            let tx = begin(&self.pool).await.map_err(AuditError::from)?;
-            let events = vec![late.event.clone()];
-            self.commit_ending(tx, events, late.took_effect_at).await
-        };
-        match written.await {
-            Ok(_) => true,
+        match self.record_once(&late).await {
+            Ok(()) => true,
             Err(NotWritten {
                 error, attempted, ..
             }) => {
@@ -200,6 +247,23 @@ impl AuditLog {
                 false
             }
         }
+    }
+
+    /// Store `late` in the log or, if the chain does not take it, where it waits for it.
+    async fn record_once(&self, late: &Late) -> Result<(), NotWritten> {
+        let tx = begin(&self.pool).await.map_err(AuditError::from)?;
+        let Some(tx) = self.unless_in_log(tx, &late.attempted).await? else {
+            return Ok(());
+        };
+        let events = vec![late.event.clone()];
+        let waiting = self
+            .commit_ending(tx, events, late.took_effect_at, late.keep)
+            .await?;
+        // An entry that is always kept is in the server's log by now.
+        if !waiting.is_empty() && late.keep == Keep::UpToLimit {
+            late.tell();
+        }
+        Ok(())
     }
 
     /// Store what waits in memory, in order, until the database does not take one. If this
@@ -215,12 +279,14 @@ impl AuditLog {
         }
     }
 
-    /// Start [`AuditLog::drain_late`] on its own task, unless it is under way.
+    /// Start [`AuditLog::drain_late`] on its own task, unless it is under way. Call this when
+    /// the database just took an entry.
     pub(super) fn drain_soon(&self) {
         if self.late.is_empty() {
             return;
         }
         if let Ok(draining) = Arc::clone(&self.late.draining).try_lock_owned() {
+            self.late.is_taken.store(true, Ordering::Relaxed);
             tokio::spawn(self.clone().drain(draining));
         }
     }
@@ -250,10 +316,12 @@ impl AuditLog {
                     if let Some(entry) = attempted {
                         self.late.attempted(entry);
                     }
-                    return;
+                    break;
                 }
                 self.late.remove_first();
+                self.late.is_taken.store(true, Ordering::Relaxed);
             }
+            self.late.is_taken.store(false, Ordering::Relaxed);
         })
     }
 
@@ -265,30 +333,18 @@ impl AuditLog {
                 (*late, Some(note))
             }
             Queued::Dropped { count, since } => {
-                let message = format!(
-                    "{count} entries since {} were not kept while the database did not take \
-                     them; only the server's log has them",
-                    when(since).trim_start_matches("at ")
-                );
-                let late = self.late_entry(AuditEvent::Error {
-                    context: "audit".to_owned(),
-                    message,
-                });
+                // It stands for many, so it is not one that can be left out in turn.
+                let late = self.late_entry(summary(count, since, "database"), Keep::Always);
                 (late, None)
             }
         };
-        let wait = self.ending_wait();
-        let mut tx = begin(&self.pool).await.map_err(AuditError::from)?;
-        let is_written = match is_in_log(&mut tx, &late.attempted, wait).await {
-            Ok(is_written) => is_written,
-            Err(error) => return Err(give_up(tx, error).into()),
-        };
-        if is_written {
-            within(wait, tx.rollback()).await?;
+        let wait = self.append_wait();
+        let tx = begin(&self.pool).await.map_err(AuditError::from)?;
+        let Some(tx) = self.unless_in_log(tx, &late.attempted).await? else {
             return Ok(());
-        }
+        };
         let events: Vec<_> = std::iter::once(late.event.clone()).chain(note).collect();
-        let written = self.end(tx, &events, Ending::Commit, wait).await;
+        let written = self.end(tx, &events, Ending::Commit(wait), wait).await;
         let failed = match written {
             Ok(appended) => {
                 self.report(Ok(appended)).ok();
@@ -297,13 +353,31 @@ impl AuditLog {
             Err(failed) => failed,
         };
         self.note_failed(&failed);
-        if failed.in_commit || !failed.error.is_answer() {
+        // It may be in the log, or the database does not answer.
+        if matches!(failed.error, AuditError::CommitUnknown) || !failed.error.is_answer() {
             return Err(failed);
         }
         // Without the note, which whoever moves it to the log adds.
         let tx = begin(&self.pool).await.map_err(AuditError::from)?;
-        commit_waiting(tx, &[late.event], late.took_effect_at).await?;
+        commit_waiting(tx, &[late.event], late.took_effect_at, late.keep).await?;
         Ok(())
+    }
+
+    /// `tx`, unless one of `attempted` is in the log: `tx` is then over.
+    async fn unless_in_log(
+        &self,
+        mut tx: WriteTx,
+        attempted: &[KnownEntry],
+    ) -> Result<Option<WriteTx>, AuditError> {
+        let wait = self.append_wait();
+        match is_in_log(&mut tx, attempted, wait).await {
+            Ok(false) => Ok(Some(tx)),
+            Ok(true) => {
+                within(wait, tx.rollback()).await?;
+                Ok(None)
+            }
+            Err(error) => Err(give_up(tx, error)),
+        }
     }
 }
 
@@ -311,7 +385,7 @@ impl AuditLog {
 async fn is_in_log(
     tx: &mut WriteTx,
     entries: &[KnownEntry],
-    wait: std::time::Duration,
+    wait: Duration,
 ) -> Result<bool, AuditError> {
     for entry in entries {
         let found = sqlx::query_scalar(

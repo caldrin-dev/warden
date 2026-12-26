@@ -29,10 +29,12 @@ mod late;
 mod limits;
 #[cfg(feature = "testkit")]
 mod stall;
+mod waiting;
 
 pub(crate) use self::ending::{Log, commit_waiting};
-pub(crate) use self::limits::Checkout;
-use self::limits::{STATEMENT_WAIT, limit_statements, within};
+use self::limits::{APPEND_WAIT, limit_statements, within};
+pub(crate) use self::limits::{Checkout, GRACE, STATEMENT_WAIT};
+pub(crate) use self::waiting::Keep;
 
 pub use self::accept::last_recorded;
 pub use self::check::{export, verify};
@@ -225,8 +227,8 @@ struct Writing {
     /// What dates the entries: the system clock, unless [`AuditLog::set_clock`] set
     /// another.
     clock: Arc<dyn Clock>,
-    /// Longest one statement may take: [`STATEMENT_WAIT`], unless a test set another with
-    /// `AuditLog::set_statement_wait`.
+    /// Longest a short read or a commit may take: [`STATEMENT_WAIT`], unless a test set
+    /// another with `AuditLog::set_statement_wait`.
     statement_wait: Duration,
 }
 
@@ -259,6 +261,13 @@ fn join_error(e: tokio::task::JoinError) -> AuditError {
     AuditError::Io(std::io::Error::other(e))
 }
 
+/// The error of a task that broke off while it wrote entries: that can have been in its
+/// commit.
+fn broke_off(e: tokio::task::JoinError) -> AuditError {
+    tracing::error!(target: "audit", error = %join_error(e), "a task broke off while it wrote audit entries");
+    AuditError::CommitUnknown
+}
+
 /// The line of an entry that a transaction holds and has not committed yet.
 #[must_use = "the server's log gets the entry once it is committed"]
 pub(crate) struct Appended {
@@ -277,19 +286,20 @@ impl Appended {
 /// How the transaction of an entry ends.
 #[derive(Clone, Copy)]
 enum Ending {
-    /// The entry is on record.
-    Commit,
+    /// The entry is on record, once the commit is confirmed within this time.
+    Commit(Duration),
     /// It only shows that the database would take one.
     Rollback,
 }
 
-/// Why an entry was not written.
+/// Why an entry was not written. It may be in the log all the same after
+/// [`AuditError::CommitUnknown`], and after no other error.
 pub(crate) struct NotWritten {
     pub(crate) error: AuditError,
-    /// Whether that was in the commit, so that the entry may be in the log all the same.
+    /// Whether that was in the commit.
     in_commit: bool,
     /// Its first entry, as it is in the log if it was committed after all.
-    attempted: Option<KnownEntry>,
+    pub(crate) attempted: Option<KnownEntry>,
 }
 
 impl From<AuditError> for NotWritten {
@@ -376,10 +386,10 @@ impl AuditLog {
     /// Nothing was written, because another writer held the write lock for 5 s
     /// ([`AuditError::LockTimeout`]), the entry is longer than the log can read back
     /// ([`AuditError::EntryTooLarge`]), the clock cannot date it
-    /// ([`AuditError::Clock`]), or the log is refused ([`AuditError::is_refusal`]). Or
+    /// ([`AuditError::Clock`]), the log is refused ([`AuditError::is_refusal`]), or
     /// the database failed ([`AuditError::Database`]) or did not answer in time
-    /// ([`AuditError::Late`]): if that was during the commit, the entry may be in the log
-    /// all the same.
+    /// ([`AuditError::Late`]). Or the database did not confirm the commit
+    /// ([`AuditError::CommitUnknown`]): the entry may be in the log all the same.
     pub async fn append(&self, event: AuditEvent) -> Result<(), AuditError> {
         #[cfg(feature = "testkit")]
         self.stall.pass(&event).await;
@@ -387,11 +397,12 @@ impl AuditLog {
         let log = self.clone();
         tokio::spawn(async move {
             let _turn = turn;
-            let written = log.write(&event, Ending::Commit).await;
+            let ending = Ending::Commit(log.statement_wait());
+            let written = log.write(&event, ending).await;
             log.report(written)
         })
         .await
-        .map_err(join_error)?
+        .map_err(broke_off)?
     }
 
     /// Append `events`, in order, in the transaction `tx` of the change they record, and
@@ -409,13 +420,12 @@ impl AuditLog {
         let log = self.clone();
         tokio::spawn(async move {
             let _under_way = under_way;
-            let written = log
-                .end(tx, &events, Ending::Commit, log.statement_wait())
-                .await;
+            let ending = Ending::Commit(log.statement_wait());
+            let written = log.end(tx, &events, ending, log.append_wait()).await;
             log.report(written)
         })
         .await
-        .map_err(join_error)?
+        .map_err(broke_off)?
     }
 
     /// Remember whether the database took the entries, and give those it did to the
@@ -438,13 +448,14 @@ impl AuditLog {
     /// Write `event` in a transaction of its own, which ends with `ending`.
     async fn write(&self, event: &AuditEvent, ending: Ending) -> Result<Vec<Appended>, NotWritten> {
         let tx = begin(&self.pool).await.map_err(AuditError::from)?;
-        let wait = self.statement_wait();
+        let wait = self.append_wait();
         self.end(tx, std::slice::from_ref(event), ending, wait)
             .await
     }
 
-    /// Append `events` in `tx`, and end it with `ending`. Whatever goes wrong, `tx` is over
-    /// when this returns, and so is its hold on the write lock.
+    /// Append `events` in `tx`, each statement taking `wait` at most, and end it with
+    /// `ending`. Whatever goes wrong, `tx` is over when this returns, and so is its hold on
+    /// the write lock, unless the server goes on with a commit that it did not confirm.
     async fn end(
         &self,
         mut tx: WriteTx,
@@ -458,8 +469,6 @@ impl AuditLog {
             for event in events {
                 appended.push(self.append_within(&mut tx, event, wait).await?);
             }
-            // Not the commit: a server that ends its wait for a standby reports success.
-            within(wait, limit_statements(&mut tx, Duration::ZERO)).await?;
             Ok(appended)
         };
         let appended = match appending.await {
@@ -478,14 +487,12 @@ impl AuditLog {
             }
         };
         match ending {
-            Ending::Commit => {
-                within(wait, tx.commit())
-                    .await
-                    .map_err(|error| NotWritten {
-                        error,
-                        in_commit: true,
-                        attempted: appended.first().map(|first| first.entry.clone()),
-                    })?;
+            Ending::Commit(wait) => {
+                tx.commit_within(wait).await.map_err(|error| NotWritten {
+                    error: error.into(),
+                    in_commit: true,
+                    attempted: appended.first().map(|first| first.entry.clone()),
+                })?;
             }
             Ending::Rollback => within(wait, tx.rollback()).await?,
         }
@@ -523,7 +530,10 @@ impl AuditLog {
         } = failed;
         if !matches!(
             error,
-            AuditError::Database(_) | AuditError::LockTimeout | AuditError::Late
+            AuditError::Database(_)
+                | AuditError::LockTimeout
+                | AuditError::Late
+                | AuditError::CommitUnknown
         ) {
             return;
         }
@@ -562,12 +572,17 @@ impl AuditLog {
             .map_or(Ok(()), |now| Err(AuditError::Unwritable(now.why)))
     }
 
-    /// How long one statement may take.
+    /// How long a short read or a commit may take.
     fn statement_wait(&self) -> Duration {
         self.writing
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .statement_wait
+    }
+
+    /// How long one statement of an append may take.
+    fn append_wait(&self) -> Duration {
+        self.statement_wait().min(APPEND_WAIT)
     }
 
     /// Append `event` in the transaction on `conn`, which must hold the write lock: it is on
@@ -641,9 +656,10 @@ impl AuditLog {
 
 #[cfg(any(test, feature = "testkit"))]
 impl AuditLog {
-    /// Give each statement from now on `wait` at most, instead of 30 s, so that a test of
-    /// a database that hangs does not wait that long. It gives up the same way. Only tests
-    /// and the `testkit` feature build it, so no configuration reaches it.
+    /// Give each short read and each commit from now on `wait` at most, instead of 30 s, and
+    /// each statement of an append too if that is under 2 s, so that a test of a database
+    /// that hangs does not wait that long. It gives up the same way. Only tests and the
+    /// `testkit` feature build it, so no configuration reaches it.
     pub fn set_statement_wait(&self, wait: Duration) {
         self.writing
             .write()

@@ -226,7 +226,11 @@ const fn status_of(e: &RequestError) -> Option<StatusCode> {
         RequestError::Limited(_) => Some(StatusCode::TOO_MANY_REQUESTS),
         RequestError::Unavailable(_)
         | RequestError::GithubUnavailable
-        | RequestError::Contended => Some(StatusCode::SERVICE_UNAVAILABLE),
+        | RequestError::Contended
+        // Its text says that the change may have been made, and holds nothing internal.
+        | RequestError::Audit(crate::audit::AuditError::CommitUnknown) => {
+            Some(StatusCode::SERVICE_UNAVAILABLE)
+        }
         RequestError::UnknownAgent(_)
         | RequestError::Agent(_)
         | RequestError::Db(_)
