@@ -221,6 +221,13 @@ pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<
         (Err(primary), Err(_)) => Err(primary.context("generation close unconfirmed")),
         (outcome, close) => outcome.and(close),
     };
+    // Whatever ended the launch: a call that the tool left may have taken effect.
+    let result = match sent.left_behind() {
+        Some(left) => result
+            .and_then(|()| anyhow::bail!("incomplete call"))
+            .context(left),
+        None => result,
+    };
     if sent.is_open() {
         return result
             .and_then(|()| anyhow::bail!("incomplete stream"))
@@ -243,17 +250,24 @@ struct Generation<'a> {
 
 impl Generation<'_> {
     /// Keep `why` a call has no answer until the tool ends, which decides whether it matters.
+    /// The first counts, but one that the tool did not cause by leaving counts before those.
     fn leave(&self, why: anyhow::Error) {
         let mut slot = self
             .unanswered
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        slot.get_or_insert(why);
+        if slot
+            .as_ref()
+            .is_none_or(|kept| kept.is::<Gone>() && !why.is::<Gone>())
+        {
+            *slot = Some(why);
+        }
     }
 
     /// How the launch ended with a tool that ended with `status`, or that is stopped because it
-    /// left a call that was sent.
+    /// left a call that was sent. That call fails the launch, and [`run`] says what became of it.
     fn outcome(&self, status: Option<ExitStatus>) -> Result<()> {
+        let has_left = self.sent.has_left_any();
         let done = status.is_some_and(|status| {
             status.success() || (matches!(self.step, Step::Plan(_)) && status.code() == Some(1))
         });
@@ -261,22 +275,15 @@ impl Generation<'_> {
             .unanswered
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .take();
+            .take()
+            // Why another call was not sent would read as if the one that was left was not.
+            .filter(|why| !(has_left && why.is::<Gone>()));
         let failed = match status {
             Some(status) if !done => format!("tool failed ({status})"),
             Some(_) => "tool ended without an answer to one of its calls".to_owned(),
             None => "tool stopped".to_owned(),
         };
-        // First of all, whatever the tool made of it: its call may have taken effect.
-        if let Some(left) = self.sent.left_behind() {
-            // Why another call was not sent would read as if this one was not.
-            let error = match why.filter(|why| !why.is::<Gone>()) {
-                Some(why) => why.context(left),
-                None => anyhow::anyhow!(left),
-            };
-            return Err(error.context(failed));
-        }
-        if done && self.pending.load(Ordering::Acquire) == 0 {
+        if done && !has_left && self.pending.load(Ordering::Acquire) == 0 {
             ensure!(
                 self.started.load(Ordering::Acquire),
                 "tool did not use its launch"

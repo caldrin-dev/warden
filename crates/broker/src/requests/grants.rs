@@ -7,6 +7,7 @@ use warden_broker_proto::{
     Access, AgentName, CreateRequest, GrantAccess, GrantView, Id, ListedGrant, TargetName,
 };
 
+use super::expiry::expired_entry;
 use super::revocation::{StoredEntries, commit_ending, end_access};
 use super::transition::detached;
 use super::trimmed::grant_told;
@@ -621,13 +622,11 @@ async fn revoke_agent_to(
     .await?
     {
         // Nobody waits for a request whose id is damaged.
-        let Ok(id) = parse::<Id>(&row, "id") else {
-            continue;
-        };
+        let id = parse::<Id>(&row, "id").ok();
         if row.try_get::<&str, _>("status")? == "expired" {
-            events.push(AuditEvent::Expired { id: id.clone() });
+            events.push(expired_entry(id.as_ref()));
         }
-        affected.push(id);
+        affected.extend(id);
     }
     let grants = sqlx::query(
         "UPDATE grants SET revoked_at = $1, revoked_by = 'agent revoked' \
