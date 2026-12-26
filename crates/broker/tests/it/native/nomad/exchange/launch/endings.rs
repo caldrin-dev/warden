@@ -2,8 +2,11 @@
 
 use base64::Engine as _;
 use futures_util::future::join_all;
+use warden_broker::operation::Ledger;
+use warden_broker::requests::{Clock as _, FAR_FUTURE};
 use warden_broker::testkit::upstream::Gate;
 use warden_broker::testkit::wait::until;
+use warden_broker_proto::operation::Principal;
 
 use super::access::{assert_none_listed, close, found_by, history};
 use super::deploy::{EVAL, answered_with, child, execute, get, planned, step, unplanned};
@@ -23,6 +26,9 @@ enum Then {
     LaunchClosed,
     /// Its launcher stopped renewing the lease, and the sweep ended the launch.
     LaunchLapsed,
+    /// The launch ended while the clock was wrong, which records nothing, and then the broker
+    /// restarted with the right time.
+    ClosedAtWrongTimeThenRestarted,
     AgentRevoked,
     BrokerRestarted,
     AnsweredThenClosed,
@@ -152,6 +158,11 @@ const fn said(then: Then) -> Said {
         Then::LaunchLapsed => Said {
             revoked_by: Some("launch not renewed"),
             audit: &["approved", "revoked by launch not renewed"],
+            ..NEVER_SENT
+        },
+        Then::ClosedAtWrongTimeThenRestarted => Said {
+            revoked_by: None,
+            audit: &["approved"],
             ..NEVER_SENT
         },
         Then::AgentRevoked => Said {
@@ -463,6 +474,16 @@ async fn after(then: Then) -> Fixture {
             let swept = f.broker.state().requests.sweep_launches().await;
             assert_eq!(swept.unwrap(), 1);
         }
+        Then::ClosedAtWrongTimeThenRestarted => {
+            let now = f.broker.clock.now();
+            f.broker.clock.set(FAR_FUTURE);
+            // Below the route, which the clock can go wrong behind.
+            let who = Principal::Agent("launcher".parse().unwrap());
+            let ledger = Ledger::new(f.broker.state());
+            ledger.close(&who, &f.generation).await.unwrap();
+            f.broker.clock.set(now);
+            f.broker = f.broker.restart().await;
+        }
         Then::AgentRevoked => revoke_agent(&f).await,
         Then::BrokerRestarted => f.broker = f.broker.restart().await,
         Then::AnsweredThenClosed => {
@@ -598,6 +619,7 @@ async fn the_agent_history_and_the_audit_log_say_the_same_of_each_ending() {
         Then::CancelledByAgent,
         Then::LaunchClosed,
         Then::LaunchLapsed,
+        Then::ClosedAtWrongTimeThenRestarted,
         Then::AgentRevoked,
         Then::BrokerRestarted,
         Then::AnsweredThenClosed,

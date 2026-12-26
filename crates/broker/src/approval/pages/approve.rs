@@ -84,7 +84,8 @@ pub(in crate::approval) fn for_identity(
     // the page shows a part of the request. A single call is over before the owner could
     // find it under Access, so data-single has its receipt lead to History.
     let content = html! {
-        main.split #approval data-target=(view.destination_digest()) data-keep=[choose::keep(view)]
+        main.split.unpinned[call.is_some_and(|(access, review)| operation_details::unpins(access, review))]
+            #approval data-target=(view.destination_digest()) data-keep=[choose::keep(view)]
             data-single=[call.filter(|(access, _)| !access.deployment).map(|_| "yes")] {
             div.col {
                 span.expiry {
@@ -95,13 +96,7 @@ pub(in crate::approval) fn for_identity(
                 }
                 (question(view))
                 @if let Some((access, review)) = call {
-                    // Both before the reason, which the agent writes: a long one would push
-                    // them off a phone's screen.
-                    (operation_details::warning(access, review.deployment_log().is_some()))
-                    (operation_details::call(review))
-                    (reason)
-                    (operation_details::consequences(access, review))
-                    p.receipt-row { "Approves" strong { (operation_details::extent(access)) } }
+                    (operation_details::request(access, review, &reason))
                     // Not in the decision panel, which would then cover the call on a small phone.
                     (technical_details)
                 } @else {

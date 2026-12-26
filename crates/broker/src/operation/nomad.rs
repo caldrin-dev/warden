@@ -16,6 +16,8 @@ pub use streams::{Frame, is_stream, stream};
 /// The owner reviews these effects and disclosures alongside the exact request.
 pub struct Classification {
     pub provider: Provider,
+    /// The job that a registration or a plan names, which its path may not.
+    pub job: Option<String>,
     pub authority: Digest,
     pub output: Digest,
     /// Can quote the query and the body, so it is held in memory only.
@@ -111,7 +113,7 @@ pub fn classify(request: Request<'_>) -> Result<Classification, Error> {
             return Err(Error::Refused);
         }
     }
-    let job = routing::merge_job_scope(request, &mut namespace, &mut region)?;
+    let registered = routing::merge_job_scope(request, &mut namespace, &mut region)?;
     let namespace = namespace.unwrap_or_else(|| "default".into());
     let region = region.unwrap_or_else(|| "global".into());
     if is_stream(request) {
@@ -131,10 +133,11 @@ pub fn classify(request: Request<'_>) -> Result<Classification, Error> {
     } else {
         "Unclassified management operation. May create credentials, grant lasting access, execute code or change the broker."
     };
-    let effects = format!("{stored_effects}{job}");
+    let effects = format!("{stored_effects}{}", registered.effects);
     let disclosure = projection.description();
     Ok(Classification {
         provider: Provider::Nomad { namespace, region },
+        job: registered.job,
         authority: digest(&format!("nomad-management-v1/{effects}"))?,
         output: digest(&format!("nomad-response-v2/{projection:?}/{disclosure}"))?,
         effects,

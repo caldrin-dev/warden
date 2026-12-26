@@ -261,9 +261,9 @@ impl Requests {
 
     /// The state of request `id` for a call, which the owner approved, as its agent is told
     /// it. A call that was not sent and can no longer be is `expired` or `revoked`. A deployment
-    /// that the owner revoked after its plan was answered is `revoked` too. The rest is an
-    /// `error` whose message says it: `approved` has a grant, and an earlier client knows no
-    /// other word.
+    /// that the owner or a restart ended after its plan was answered is `revoked` too. The rest
+    /// is an `error` whose message says it: `approved` has a grant, and an earlier client knows
+    /// no other word.
     ///
     /// # Errors
     /// Storage failures, and [`RequestError::Corrupt`] if the approval has no record.

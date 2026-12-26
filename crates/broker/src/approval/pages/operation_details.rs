@@ -40,7 +40,8 @@ pub(super) fn warning(call: &OperationAccess, returns_log: bool) -> Html {
         @if let Some(danger) = danger(call) {
             p.sensitive-note {
                 strong { (icon(14, "2.4", &warning_icon())) (danger) }
-                @if returns_log { br; "It also returns a log, which can contain secrets." }
+                // One line on the smallest phone, which has no room for more.
+                @if returns_log { br; "The returned log can contain secrets." }
             }
         } @else if only_reads(&call.effects) {
             (read_only_badge())
@@ -48,14 +49,85 @@ pub(super) fn warning(call: &OperationAccess, returns_log: bool) -> Html {
     }
 }
 
-/// Where a call goes and which checkout asks for it.
-fn scope(call: &OperationAccess) -> Html {
+/// The namespace and the region of a call.
+fn place(call: &OperationAccess) -> Html {
     let Provider::Nomad { namespace, region } = &call.provider;
     html! {
-        span.detail {
-            @if namespace == "*" { "All namespaces" } @else { "Namespace " bdi { (namespace) } }
-            " · region " bdi { (region) } " · repo " bdi { (call.repository) }
+        @if namespace == "*" { "All namespaces" } @else { "Namespace " bdi { (namespace) } }
+        " · region " bdi { (region) }
+    }
+}
+
+/// Characters of the names in [`target`] and of the call that surely fit above the decision
+/// panel together, on a screen of 320 × 568 and under the longest warning.
+const SEEN_WHOLE: usize = 46;
+
+/// Characters of these names alone that leave room above that panel for the line that says how
+/// long the call is.
+const SEEN_NAMES: usize = 40;
+
+/// The method and path of the registration that follows the plan of a deployment.
+const REGISTRATION: &str = "PUT /v1/jobs";
+
+/// Characters of the names that the agent chose for [`target`].
+fn names(access: &OperationAccess, review: &Review) -> usize {
+    let Provider::Nomad { namespace, region } = &access.provider;
+    let job = review.job.as_deref().unwrap_or_default();
+    [namespace, region, job]
+        .map(|name| name.chars().count())
+        .iter()
+        .sum()
+}
+
+/// Whether the names are so long that a pinned decision panel could cover them, or the line
+/// below them. The panel then follows the rest of the page instead.
+pub(super) fn unpins(access: &OperationAccess, review: &Review) -> bool {
+    names(access, review) > SEEN_NAMES
+}
+
+/// What approving allows, with the `reason` for it. The agent writes the call and the reason,
+/// and a long one pushes what follows off a phone's screen: warden's own words come first.
+pub(super) fn request(access: &OperationAccess, review: &Review, reason: &Html) -> Html {
+    html! {
+        (warning(access, review.deployment_log().is_some()))
+        (target(access, review))
+        (call(review))
+        (reason)
+        (consequences(access, review))
+        p.receipt-row { "Approves" strong { (extent(access)) } }
+    }
+}
+
+/// What the call targets, as warden reads it, and how long the call is if a part of it can be
+/// out of sight.
+fn target(access: &OperationAccess, review: &Review) -> Html {
+    let registration = if review.deployment() {
+        REGISTRATION.len()
+    } else {
+        0
+    };
+    let length = review.line.chars().count() + registration;
+    html! {
+        div.field.target {
+            span {
+                (place(access))
+                @if let Some(job) = &review.job { " · job " bdi { (job) } }
+            }
+            @if names(access, review) + length > SEEN_WHOLE {
+                strong {
+                    @if review.deployment() { "These calls have " } @else { "This call has " }
+                    (length) " characters. Scroll to read all of "
+                    @if review.deployment() { "them." } @else { "it." }
+                }
+            }
         }
+    }
+}
+
+/// Where a call goes and which checkout asks for it.
+fn scope(call: &OperationAccess) -> Html {
+    html! {
+        span.detail { (place(call)) " · repo " bdi { (call.repository) } }
     }
 }
 
@@ -64,7 +136,7 @@ fn scope(call: &OperationAccess) -> Html {
 fn lines(line: &Html, deployment: bool) -> Html {
     html! {
         code { (line) }
-        @if deployment { code { "PUT /v1/jobs" } }
+        @if deployment { code { (REGISTRATION) } }
     }
 }
 
@@ -108,7 +180,7 @@ pub(super) fn extent(call: &OperationAccess) -> &'static str {
 }
 
 /// The call as it will be sent, with its query.
-pub(super) fn call(review: &Review) -> Html {
+fn call(review: &Review) -> Html {
     let line = html! { bdi.said { (review.line) } };
     html! {
         div.field.tight { (lines(&line, review.deployment())) }
@@ -116,11 +188,11 @@ pub(super) fn call(review: &Review) -> Html {
 }
 
 /// What the call does and what the agent gets back.
-pub(super) fn consequences(access: &OperationAccess, review: &Review) -> Html {
+fn consequences(access: &OperationAccess, review: &Review) -> Html {
     html! {
         div.field.tight {
             span { bdi { (review.effects) } }
-            (scope(access))
+            span.detail { "Repo " bdi { (access.repository) } }
         }
         div.field.tight {
             strong { "The agent gets back" }

@@ -732,7 +732,7 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
   did not decide in time, or that an approved operation was not sent in time. A cancellation
   cannot undo a request already sent. `revoked` means that an approved operation was ended
   before it was sent, by the agent, the owner, the end of its launch or a restart, or that the
-  owner ended a deployment after its plan was answered. `uncertain` means that the approval was
+  owner or a restart ended a deployment after its plan was answered. `uncertain` means that the approval was
   used and no answer is on record, and it stays so when the operation is cancelled or revoked.
 - `POST /v1/launch/use` takes `operation_b64` and the same `request`.
   The reply contains numeric HTTP `status`, projected `headers` in the
@@ -1086,15 +1086,17 @@ Once the owner approved it, the state is:
   that anything failed: `message` says that the owner approved the operation, and which of
   these holds. The launch can still use the approval, or it used it. Then `message` says how far
   the operation went, in the words that the owner reads in History: completed, refused by the
-  provider, answered with an error, or outcome unknown, and for a deployment which step that was.
+  provider, answered with a redirect or an error, or outcome unknown, and for a
+  deployment which step that was.
   After an error (HTTP status 500 or above) or an unknown outcome, the operation may have been
   carried out, whatever ended it since: check with a separate read, and never repeat it blindly.
 - `revoked`: the approval ended before the launch used it, because the agent cancelled it, the
   owner revoked it, its launch ended or the broker restarted. Nothing was sent.
-  A deployment is also `revoked` if the owner revokes it after its plan was answered. The
-  broker then refuses every step it has left, but its registration may have been sent before:
-  `POST /v1/launch/status` with the registration's own `operation_b64` says so. If its launch
-  ends after the plan was answered, the deployment stays an answered `error`.
+  A deployment is also `revoked` if the owner revokes it, or the broker restarts, after its plan
+  was answered: then its plan was sent. The broker refuses every step it has left, but its
+  registration may have been sent before: `POST /v1/launch/status` with the registration's own
+  `operation_b64` says so. If its launch ends after the plan was answered, the deployment stays
+  an answered `error`.
 - `expired`: its time ran out before the launch used it. Nothing was sent, and the end of the
   launch does not change this status.
 

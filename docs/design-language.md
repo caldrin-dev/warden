@@ -105,14 +105,20 @@ WCAG AA contrast in both modes.
   line for each: the permission and what it can do. It uses no new colour.
 - **Launcher operation**: a call through `warden launch`. The same note, right under the title,
   says in one bold line the worst the call can do. A call that only reads has the Read-only
-  badge there instead. The note adds a sentence when a deployment also returns a log. Then the
-  call, method and path, and for a deployment both of its steps. It comes before the reason, which
-  the agent writes, so that a long reason never pushes it off a phone's screen. After the reason
-  come the effects and the scope, what the agent gets back, **Approves** ("One call" or "One
-  deployment, up to 5 minutes from approval") and Technical details with the headers and body.
-  The decision panel holds only the fingerprint and the buttons, which leaves room for the call
-  at 320 × 568. Pending and Access repeat the note, and say so when they shorten a long path: the
-  whole path is in the details. A chip on Access says "One call" or "One deployment". A
+  badge there instead. The note adds a sentence when a deployment also returns a log. Then what
+  the call targets, as warden reads it (`.target`, 14 px): namespace, region and, for a
+  registration, a plan or a deployment, the job. Then the call, method and path, and for a
+  deployment both of its steps, and then the reason. The agent writes the call and the reason, so
+  neither may push the target off a phone's screen. A bold line under the target says "This call
+  has 648 characters. Scroll to read all of it." whenever a part of the call can be out of sight at
+  320 × 568 under the longest note: from 47 characters on, those of the names in the target
+  included. Names of more than 40 characters in all leave no room for that line above a pinned
+  panel. The decision then follows everything else on the page (`.unpinned`), on every screen.
+  After the reason come the effects and the repository, what the agent gets back,
+  **Approves** ("One call" or "One deployment, up to 5 minutes from approval") and
+  Technical details with the headers and body. The decision panel holds only the fingerprint and
+  the buttons, which leaves room for the target at 320 × 568. Pending and Access repeat the note,
+  and say so when they shorten a long path: the whole path is in the details. A chip on Access says "One call" or "One deployment". A
   plan sent on its own gets neither the note nor the badge.
 - **Unmerged code**: the same note, with the heading "This code was not merged into the
   default branch", above the line that names the release, because the agent chooses the tag and

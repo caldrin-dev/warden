@@ -85,6 +85,8 @@ pub(crate) struct Review {
     pub(super) launch: Launch,
     pub(super) encoded: String,
     pub(crate) op: Operation,
+    /// The job that a registration, a plan or a deployment names.
+    pub(crate) job: Option<String>,
     pub(crate) effects: String,
     pub(crate) disclosure: String,
     pub(crate) line: String,
@@ -104,6 +106,7 @@ impl fmt::Debug for Review {
 #[cfg(test)]
 pub(crate) struct Texts {
     pub(crate) line: &'static str,
+    pub(crate) job: Option<&'static str>,
     pub(crate) details: &'static str,
     pub(crate) effects: &'static str,
     pub(crate) disclosure: &'static str,
@@ -140,6 +143,7 @@ impl Review {
             launch: Launch::fixture(&op, agent, goal, device),
             encoded: String::new(),
             op,
+            job: texts.job.map(str::to_owned),
             effects: texts.effects.to_owned(),
             disclosure: texts.disclosure.to_owned(),
             line: texts.line.to_owned(),

@@ -50,7 +50,10 @@ impl Sent {
 /// own says nothing about how far it got.
 fn refusal(provider: &str, status: u16) -> Option<String> {
     match status {
-        ..400 => None,
+        ..300 => None,
+        300..400 => Some(format!(
+            "{provider} answered with a redirect ({status}), which warden does not follow"
+        )),
         400..500 => Some(format!("{provider} refused it ({status})")),
         500.. => Some(format!("{provider} answered with an error ({status})")),
     }

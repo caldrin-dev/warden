@@ -104,8 +104,9 @@ A launcher from 0.36.0 or earlier cannot renew. Its calls wait only until its le
 most 15 minutes after the launch started.
 
 Only the broker process that holds a call can have it approved. A broker that starts cancels
-every request for a call that still waits, with the reason `the broker restarted`, and
-revokes every approved call that was not sent.
+every request for a call that still waits, with the reason `the broker restarted`. It revokes
+every approved call that was not sent and every deployment with steps left, and stops every call
+that was sent and has no answer, whose outcome stays unknown.
 
 An approval allows one call, or one deployment, and makes no grant. It cannot be saved as a
 rule: each operation asks the owner.
@@ -116,14 +117,15 @@ that is waiting for its answer, and refuses every step a deployment has left. It
 what was already sent, which may still take effect.
 
 **History** then says how far the call went: never sent, outcome unknown, refused, answered with
-an error, or completed. For a deployment it says which step that was, whether the job was
-registered and how many reads were answered after it. An unknown outcome means that the approval
+a redirect or an error, or completed. For a deployment it says which step that was, whether the
+job was registered and how many reads were answered after it. An unknown outcome means that the approval
 was used and no answer is on record, so the call may have been carried out: look at Nomad before
 you repeat it. When a restart of the broker cut the call off, History says so.
 
-The HTTP status that Nomad answered decides the rest. From 400 to 499, Nomad refused the call.
-From 500 on, it answered with an error and may have carried out the call all the same. A plan
-changes nothing, so its error leaves no such doubt. A deployment is over once Nomad did not
+The HTTP status that Nomad answered decides the rest. From 300 to 399, it answered with a
+redirect, which warden does not follow, so the call was not carried out. From 400 to 499, Nomad
+refused the call. From 500 on, it answered with an error and may have carried out the call all
+the same. A plan changes nothing, so its error leaves no such doubt. A deployment is over once Nomad did not
 answer its plan or its registration with 200.
 
 History, the [status that the agent
@@ -135,7 +137,8 @@ say it:
 |---|---|---|---|
 | Its time was over before it was sent | Expired, never sent | `expired` | `approved` alone |
 | It was ended before it was sent | Never sent, revoked, with the time and by whom | `revoked` | `revoked`, `by` |
-| It was answered below 400 | Completed | `error`: completed | `completed`, `http_status` |
+| It was answered below 300 | Completed | `error`: completed | `completed`, `http_status` |
+| Nomad answered with a redirect | Nomad answered with a redirect (307), which warden does not follow | `error`: the same words | `completed`, `http_status` |
 | Nomad refused it | Nomad refused it (409) | `error`: Nomad refused it (409) | `completed`, `http_status` |
 | Nomad answered with an error | Nomad answered with an error (500): it may have been carried out | `error`: the same words | `completed`, `http_status` |
 | Its approval was used and no answer came | Outcome unknown | `error`: it may have been carried out | `consumed`, then `stopped`, `by`, if something ended it |

@@ -174,6 +174,7 @@ pub(super) fn classify(request: Request<'_>, provider: Provider) -> Result<Class
     let disclosure = "HTTP status and task output, possibly including secrets. Up to 1 MiB per direction, 64 KiB per frame and 120 seconds or earlier expiry.";
     Ok(Classification {
         provider,
+        job: None,
         authority: digest(&format!("nomad-stream-v1/{effects}"))?,
         output: digest(&format!("nomad-stream-v1/{disclosure}"))?,
         effects,

@@ -237,7 +237,8 @@ impl Ledger<'_> {
     }
 
     /// Does nothing while the clock is unusable: it would also end every call whose time ran
-    /// out long ago. None can be sent, as no broker holds its bytes.
+    /// out long ago. None can be sent, as no broker holds its bytes. A call whose launch ended
+    /// while the clock was wrong ended by that, so it is left alone.
     async fn stop_lost_once(self, log: Log) -> Result<usize, RequestError> {
         let now = self.0.clock.now();
         if is_unusable(now) {
@@ -245,12 +246,15 @@ impl Ledger<'_> {
         }
         let mut tx = begin(&self.0.pool).await?;
         let by = EndedBy::BrokerRestarted;
-        let stopped = sqlx::query(stop_those!("true"))
-            .bind(now)
-            .bind(now)
-            .bind(by.as_str())
-            .fetch_all(&mut *tx)
-            .await?;
+        let stopped = sqlx::query(stop_those!(
+            "NOT EXISTS (SELECT 1 FROM proxy_closed c
+                         WHERE (c.principal,c.generation)=(o.principal,o.generation))"
+        ))
+        .bind(now)
+        .bind(now)
+        .bind(by.as_str())
+        .fetch_all(&mut *tx)
+        .await?;
         if stopped.is_empty() {
             return Ok(0);
         }

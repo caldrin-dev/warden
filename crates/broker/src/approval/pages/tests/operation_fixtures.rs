@@ -40,6 +40,7 @@ pub(super) const READ: Call = Call {
     path: "/v1/jobs",
     texts: Texts {
         line: "GET /v1/jobs?namespace=build",
+        job: None,
         details: "accept: application/json\nBody: ",
         effects: "Read workload metadata with management access.",
         disclosure: "HTTP status, query metadata, workload, group, pool and datacenter names, operational IDs, states, counts, timestamps and indexes.",
@@ -54,6 +55,7 @@ pub(super) const EXEC: Call = Call {
     path: "/v1/client/allocation/22222222-2222-4222-8222-222222222222/exec",
     texts: Texts {
         line: "WebSocket GET /v1/client/allocation/22222222-2222-4222-8222-222222222222/exec?command=%5B%22cat%22%2C%22%2Fsecrets%2Fapp.env%22%5D&task=app&tty=false",
+        job: None,
         details: "accept: */*\nBody: ",
         effects: "Execute [\"cat\",\"/secrets/app.env\"] on allocation 22222222-2222-4222-8222-222222222222 task app with management access. TTY false. No standard input. May read secrets or persist access.",
         disclosure: TASK_OUTPUT,
@@ -68,6 +70,7 @@ pub(super) const LOGS: Call = Call {
     path: "/v1/client/fs/logs/22222222-2222-4222-8222-222222222222",
     texts: Texts {
         line: "GET /v1/client/fs/logs/22222222-2222-4222-8222-222222222222?task=app&type=stderr",
+        job: None,
         details: "accept: */*\nBody: ",
         effects: "Read stderr logs of allocation 22222222-2222-4222-8222-222222222222 task app with management access. Follow false, offset 0 from start.",
         disclosure: TASK_OUTPUT,
@@ -82,6 +85,7 @@ pub(super) const STOP: Call = Call {
     path: "/v1/job/worker",
     texts: Texts {
         line: "DELETE /v1/job/worker?purge=true",
+        job: None,
         details: "accept: */*\nBody: ",
         effects: "Management access. A job change can execute code, persist access or replace the broker. Nomad cannot compare the job index on stop. A concurrent replacement can be deleted.",
         disclosure: "HTTP status, query metadata, evaluation ID and indexes.",
@@ -108,6 +112,7 @@ pub(super) const UNKNOWN: Call = Call {
     path: "/v1/acl/token",
     texts: Texts {
         line: "POST /v1/acl/token",
+        job: None,
         details: "accept: */*\nBody: {\\\"Type\\\":\\\"management\\\"}",
         effects: UNKNOWN_EFFECTS,
         disclosure: "HTTP status only.",
@@ -122,6 +127,7 @@ pub(super) const DEPLOY: Call = Call {
     path: "/v1/job/worker/plan",
     texts: Texts {
         line: "PUT /v1/job/worker/plan",
+        job: Some("worker"),
         details: "accept: */*\nBody: {\\\"Job\\\":{\\\"ID\\\":\\\"worker\\\"}}\n\nRegistration PUT /v1/jobs\naccept: */*\nBody: {\\\"Job\\\":{\\\"ID\\\":\\\"worker\\\"}}",
         effects: "Plan job worker, then register this exact job once at modify index 8. Management access can execute code, persist access or replace the broker. Allow up to 24 reads from returned IDs for at most five minutes. This includes two cleanup lookups limited to the registered job ID, namespace and revision. Deletion requires separate approval.",
         disclosure: "Plan changes and counts, evaluation and deployment status, allocation and task names, IDs, timestamps and indexes.",
@@ -129,6 +135,47 @@ pub(super) const DEPLOY: Call = Call {
     stored: "Plan this job, then register it once. Management access can execute code, persist access or replace the broker. Allow reads of what the registration started.",
     deployment: true,
 };
+
+/// A stop whose path has `filler` characters before the part of its query that matters.
+pub(super) fn long_query(filler: usize) -> Call {
+    let filler: String = "no_shutdown_delay_".chars().cycle().take(filler).collect();
+    let line = format!("DELETE /v1/job/web?{filler}=1&purge=true&namespace=build");
+    Call {
+        path: "/v1/job/web",
+        texts: Texts {
+            line: Box::leak(line.into_boxed_str()),
+            ..STOP.texts
+        },
+        ..STOP
+    }
+}
+
+/// A registration in a namespace, a region and of a job with the longest names there are,
+/// each starting with its kind.
+pub(super) fn long_names() -> PendingView {
+    let name = |kind: &str| -> String {
+        let rest = "-of-the-example-service".chars().cycle();
+        kind.chars().chain(rest).take(128).collect()
+    };
+    let register = Call {
+        method: "PUT",
+        path: "/v1/jobs",
+        texts: Texts {
+            line: "PUT /v1/jobs",
+            job: Some(Box::leak(name("job").into_boxed_str())),
+            ..UNKNOWN.texts
+        },
+        ..UNKNOWN
+    };
+    let mut view = view(&register, long_goal(), false, None);
+    if let Access::Operation(call) = &mut view.request.access {
+        call.provider = Provider::Nomad {
+            namespace: name("namespace"),
+            region: name("region"),
+        };
+    }
+    view
+}
 
 /// The operation that asks for `call`.
 fn operation(call: &Call) -> Operation {
@@ -386,6 +433,18 @@ pub(super) fn operation_pages() -> Vec<(&'static str, Html)> {
         (
             "approve-operation-long-path",
             show(&LONG, long_goal(), false, None),
+        ),
+        (
+            "approve-operation-long-query",
+            show(&long_query(250), long_goal(), false, None),
+        ),
+        (
+            "approve-operation-longer-query",
+            show(&long_query(600), long_goal(), false, None),
+        ),
+        (
+            "approve-operation-long-names",
+            approve(&long_names(), &hosts, NOW),
         ),
         (
             "approve-deployment",

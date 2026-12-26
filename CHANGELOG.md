@@ -19,11 +19,13 @@ and nothing else stops you. In a public repository, such a commit can come from 
 - Access lists each approved operation of `warden launch` until it is over, with Revoke, which
   also stops the steps a deployment has left. What was already sent may still take effect.
 - History says [how far an approved operation went](docs/proxy-operation.md#how-long-a-call-lives):
-  never sent, completed, refused by Nomad, answered with an error or outcome unknown, and for a
-  deployment which step that was and how many reads were answered. It also says who or what
-  revoked one, and when. The agent reads the same words, and the audit log has the HTTP status.
+  never sent, completed, refused by Nomad, answered with a redirect or an error, or outcome
+  unknown, and for a deployment which step that was and how many reads were answered. It also
+  says who or what revoked one, and when. The agent reads the same words, and the
+  audit log has the HTTP status.
 - The pages of an operation say in red the worst it can do, and mark one that only reads. The
-  approval page shows the call before the agent's reason, also on a small phone.
+  approval page then says what the call targets, before the call and the reason, which the agent
+  writes, and says so when the call is too long to fit on a small phone.
 - `POST /v1/launch/register` takes `protocol`, and `GET /v1/info` says in `launch_protocol`
   which one the broker speaks.
 

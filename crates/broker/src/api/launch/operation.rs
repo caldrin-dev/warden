@@ -393,6 +393,7 @@ async fn propose(
         launch,
         encoded: STANDARD.encode(op.encode()),
         op,
+        job: policy.job,
         effects: policy.effects,
         disclosure: policy.disclosure,
         line,
