@@ -106,7 +106,7 @@ pub use self::listening::{DEFAULT_PENDING_SECS, ListenGuard, MAX_PENDING_SECS, U
 pub use self::methods::ApiPart;
 pub use self::pending::{PendingEntry, PendingList, UnreadableRequest};
 pub use self::pending_view::PendingView;
-pub use self::release::{ReleaseFacts, ReleasePolicy};
+pub use self::release::{ReleaseFacts, ReleasePolicy, ReleaseSettings};
 pub use self::release_approval::ReleaseProgress;
 pub(crate) use self::release_outcome::PublishChange;
 pub use self::release_steps::{ActiveRelease, RecordedManifest, ReleaseStep, RunningRelease};

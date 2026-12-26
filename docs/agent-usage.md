@@ -32,7 +32,8 @@ An owner can [save a recurring grant](github-app.md#automatic-approvals)
 for a key-signed agent or trusted device. Ask normally and give the current goal each time.
 A matching request can finish immediately. Use the reported expiry, since
 the rule may shorten the window or reuse an equivalent live grant. Revoking
-your grant leaves the owner's rule in place.
+your grant leaves the owner's rule in place. If the destination changed, the rule stops
+and your request waits for the owner, who can renew the rule from it.
 
 The [standalone launcher](#standalone-launcher) has separate
 [saved proxy rules](proxy-operation.md#saved-proxy-rules) for selected

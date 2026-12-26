@@ -36,6 +36,12 @@ pub(super) fn release_policy() -> ReleasePolicy {
         publish: true,
         key_digest: "1".repeat(64),
         app_digest: "2".repeat(64),
+        settings: crate::requests::ReleaseSettings {
+            tagger_name: "Release Bot".to_owned(),
+            tagger_email: "release@example.com".to_owned(),
+            manifest: None,
+            app_id: "987654".to_owned(),
+        },
     }
 }
 

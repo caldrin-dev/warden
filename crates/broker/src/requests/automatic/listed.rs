@@ -71,12 +71,9 @@ impl Requests {
     /// # Errors
     /// Storage failures.
     pub(crate) async fn listed_rules(&self) -> Result<RuleList, RequestError> {
-        let rows = sqlx::query(
-            "SELECT c.*, EXISTS(SELECT 1 FROM agents a
-                                WHERE a.name = c.agent AND a.revoked_at IS NOT NULL) AS agent_revoked
-             FROM current_automatic_rules c WHERE state != 'deleted'
-             ORDER BY agent, repository, extras",
-        )
+        let rows = sqlx::query(rules_where!(
+            "state != 'deleted' ORDER BY agent, repository, extras"
+        ))
         .fetch_all(&self.pool)
         .await?;
         let mut rules = RuleList::default();

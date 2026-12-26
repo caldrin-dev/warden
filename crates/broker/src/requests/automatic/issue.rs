@@ -174,7 +174,7 @@ impl Requests {
                 (grant, Some(resolution))
             }
             (RuleTarget::Exact(scope), _, None) => {
-                let destination = self.destination(request).await?;
+                let destination = self.destination(&request.access).await?;
                 if ExactScope::new(&request.access, &destination, checked.release.as_ref())?
                     != *scope
                 {

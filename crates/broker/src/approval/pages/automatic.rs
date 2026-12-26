@@ -3,10 +3,10 @@ use maud::{Html, html};
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::{Access, Id, Window};
 
-use super::{Nav, layout, utc_parts, window_words};
+use super::{Nav, layout, rule_changes, utc_parts, window_words};
 use crate::agents::AgentInfo;
 use crate::requests::automatic::{
-    ExactDetails, Rule, RulePlan, RuleScope, RuleTarget, UnreadableRule,
+    ExactDetails, NEW_REQUEST_NEEDED, Rule, RulePlan, RuleScope, RuleTarget, UnreadableRule,
 };
 use crate::requests::{Destination, PendingView, is_unusable, over_by};
 
@@ -68,6 +68,9 @@ pub(in crate::approval) fn page(
                 form.rule-form action="/automatic/review" method="get" {
                     @if let Some(rule) = edit {
                         (permission(&rule.scope))
+                        @if rule.needs_review() {
+                            p.detail { "This is the access as you saved it. The next page shows what changed since." }
+                        }
                         input type="hidden" name="replace" value=(rule.id);
                         input type="hidden" name="agent" value=(rule.scope.agent);
                         input type="hidden" name="repositories" value="";
@@ -250,8 +253,9 @@ fn cards(rules: &[Rule], changeable: bool, now: i64) -> Html {
                 @if enabled && matches!(rule.scope.target, RuleTarget::Installation { .. }) {
                     button.btn.deny type="button" data-stop-rule=(format!("/automatic/{}/pause", rule.id)) { "Turn off and revoke" }
                 }
+                @if rule.needs_new_request() { p.detail { (NEW_REQUEST_NEEDED) } }
                 div.btns {
-                    @if changeable && !matches!(rule.scope.target, RuleTarget::Installation {file_owner: Some(_), ..}) {
+                    @if changeable && !rule.needs_new_request() && !matches!(rule.scope.target, RuleTarget::Installation {file_owner: Some(_), ..}) {
                         a.btn.ghost href=(format!("/automatic?edit={}", rule.id)) {
                             @if enabled { "Edit rule" } @else { "Review and enable" }
                         }
@@ -306,6 +310,18 @@ pub(in crate::approval) fn review(
                     }
                 }
             }
+            @if let Some(replaced) = plan.replaced() {
+                @if approval.is_some() {
+                    p { "This replaces the saved rule that needs review." }
+                }
+                @for scope in &plan.scopes { (rule_changes::section(replaced, scope, plan.current())) }
+            }
+            @if plan.scopes.iter().any(|scope| scope.longest_grant() > Window::H1) {
+                p.warning { "Each automatic approval lasts longer than an hour." }
+            }
+            @if plan.scopes.iter().any(|scope| scope.longest_grant() < scope.cap) {
+                p.detail { "Each scheduled read lasts at most an hour, also under a longer limit." }
+            }
             @if let Some((window, view, _)) = approval {
                 p { "Approve this request for " strong { (window_words(window)) } "." }
                 p.detail { "Reason from " bdi { (view.agent) } }
@@ -358,8 +374,21 @@ pub(in crate::approval) fn review(
 
 fn limits(cap: Window, expires_at: Option<i64>) -> Html {
     html! {
-        label.label for="rule-cap" { "Max per grant (up to 1 hour)" }
-        input #rule-cap name="cap" type="text" value=(cap) required spellcheck="false" autocapitalize="off";
+        fieldset {
+            legend.label { "Longest approval each time" }
+            div.seg {
+                @for preset in [Window::M15, Window::D1, Window::D30] {
+                    button type="button" data-window=(preset)
+                        aria-pressed=(if preset == cap { "true" } else { "false" }) {
+                        (window_words(preset))
+                    }
+                }
+            }
+        }
+        label.label for="rule-cap" { "Duration" }
+        input #rule-cap name="cap" type="text" value=(cap) required spellcheck="false"
+            autocapitalize="off" autocomplete="off" aria-describedby="rule-cap-range";
+        p.detail #rule-cap-range { "Use 1m to 365d, e.g. 2h30m." }
         label.label for="rule-end" { "End date (optional)" }
         input #rule-end type="datetime-local" data-end=[expires_at];
         input type="hidden" name="expires_at" disabled;
@@ -369,7 +398,7 @@ fn limits(cap: Window, expires_at: Option<i64>) -> Html {
 fn duration(scope: &RuleScope) -> Html {
     html! {
         p.detail {
-            "Up to " (window_words(scope.cap)) " each time · "
+            "Up to " (window_words(scope.longest_grant())) " each time · "
             @if let Some(expires) = scope.expires_at {
                 @let (date, time) = utc_parts(expires);
                 "Until " (date) " " (time)
@@ -461,7 +490,7 @@ fn permission(scope: &RuleScope) -> Html {
                     }
                 },
                 (Access::Api { .. }, ExactDetails::Api(api)) => {
-                    (super::api_access(api))
+                    p { (super::api_access(api)) }
                     @match crate::policy::ApiScope::try_from(api) {
                         Ok(scope) => (super::modify_line(&scope)),
                         Err(_) => (super::can_modify_badge("unverified scope")),

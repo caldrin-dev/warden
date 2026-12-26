@@ -1915,7 +1915,10 @@ recall signed objects, issued SSH certificates or issued GitHub tokens.
 A grant cap bounds one grant. Reapplying can also refresh per-grant daily
 budgets. Request rate limits and rule end dates limit repeated issuance.
 A standing rule for shell access, signing or sensitive GitHub permissions
-can have lasting consequences even when each grant is short.
+can have lasting consequences even when each grant is short. The owner can
+choose any cap up to 365 days, or up to the operator's limit on a secret. The
+default is 15 minutes and the review page warns above one hour. A stolen grant,
+or an SSH certificate that warden cannot recall, then works for that long.
 
 An enabled rule authorizes repeated access for its bound agent key or enrolled device. The
 maximum grant duration limits each grant, and the rule's lifetime limits how
@@ -1929,7 +1932,21 @@ and window limits in a one-use passkey ceremony on the approval listener.
 The broker verifies the requesting key and destination policy. For GitHub
 it checks the App installation, repository names and IDs and permission levels.
 The agent's goal and session label supply context for History. Scope changes
-detected by the broker can stop a rule and require review.
+detected by the broker can stop a rule and require review. That review reads the
+destination again and lists what changed. The passkey covers the old and the new
+values, and a destination that changes again before the passkey is refused. A rule
+stores a digest of settings such as SSH host keys, not the settings, so the page
+cannot show the old ones. It shows the current host key fingerprints, or an API's
+header format, allowed methods and path and pinned CA fingerprints, never the
+secret. For a release it shows the signing key fingerprint, tagger name and email,
+manifest file pattern and namespace and release App ID, and for GitHub access the
+App ID and installation ID. The owner has to compare them with the real server, API,
+item or App before accepting: someone who can edit the item chooses what the page
+shows. For a Nomad secret the page only names the settings that can have changed.
+A release rule that stopped with the agent's key can be enabled for the new key
+without reading GitHub again, and an installation rule without reading its App
+again. The page says so. Issuance still compares the exact release facts or the
+App, so a rule that no longer matches gives no grant.
 
 The grant, rule version and history entry are recorded together. The broker
 refuses the grant if it cannot record the authorization in the audit log.

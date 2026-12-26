@@ -772,6 +772,43 @@ fn pages() -> Vec<(&'static str, Html)> {
     .collect()
 }
 
+/// A secret that became a provider's certainly changed its kind, whatever else differs.
+#[test]
+fn a_review_says_that_the_kind_of_secret_changed() {
+    use crate::requests::automatic::{ExactDetails, ExactScope, RuleTarget, page_fixture};
+    use warden_broker_proto::ApiGrant;
+
+    let mut old = page_fixture().0.scope;
+    let grant = ApiGrant {
+        secret: "home-api".parse().unwrap(),
+        origin: "https://api.example.com".to_owned(),
+        methods: vec!["GET".to_owned()],
+        path_prefix: "/v1/".to_owned(),
+        header: "authorization".to_owned(),
+        digest: "1".repeat(64),
+    };
+    old.target = RuleTarget::Exact(ExactScope {
+        access: api_request(goal("Read devices"), &["GET"]).access,
+        destination_digest: grant.digest.clone(),
+        details: ExactDetails::Api(grant.clone()),
+        provider_limit: None,
+    });
+    let mut new = old.clone();
+    new.target = RuleTarget::Exact(ExactScope {
+        access: api_request(goal("Read devices"), &["GET"]).access,
+        destination_digest: "2".repeat(64),
+        // A listed value that differs too.
+        details: ExactDetails::Api(ApiGrant {
+            header: "x-nomad-token".to_owned(),
+            ..grant
+        }),
+        provider_limit: Some(Window::M15),
+    });
+    let html = super::rule_changes::section(&old, &new, None).into_string();
+    assert!(html.contains("The kind of secret changed."), "{html}");
+    assert!(!html.contains("may have changed"), "{html}");
+}
+
 /// The approval pages of API requests.
 fn api_pages() -> Vec<(&'static str, Html)> {
     // The editable field preserves a request outside the presets.

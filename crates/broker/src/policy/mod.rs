@@ -98,6 +98,17 @@ impl SshTarget {
     /// destinations cannot collide by concatenation.
     #[must_use]
     pub fn destination_digest(&self) -> String {
+        let keys = self.host_key_fingerprints();
+        let port = self.port.to_string();
+        digest_parts(
+            [self.mode.as_str(), self.host.as_str(), port.as_str()]
+                .into_iter()
+                .chain(keys.iter().map(String::as_str)),
+        )
+    }
+
+    /// The SHA-256 fingerprint of each host key, sorted and without duplicates.
+    pub(crate) fn host_key_fingerprints(&self) -> Vec<String> {
         let mut keys: Vec<String> = self
             .host_keys
             .iter()
@@ -105,12 +116,7 @@ impl SshTarget {
             .collect();
         keys.sort_unstable();
         keys.dedup();
-        let port = self.port.to_string();
-        digest_parts(
-            [self.mode.as_str(), self.host.as_str(), port.as_str()]
-                .into_iter()
-                .chain(keys.iter().map(String::as_str)),
-        )
+        keys
     }
 }
 
