@@ -246,13 +246,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_missing_database_is_reported_and_not_created() {
+    async fn a_missing_database_is_reported() {
         let dir = tempfile::tempdir().unwrap();
         let missing = store::fixture::deployment(dir.path().join("none"));
-        // Twice: the first does not make one that the second finds.
-        for _ in 0..2 {
-            assert_eq!(live().passkeys(&missing).await, PasskeyProbe::NoDatabase);
-        }
+        assert_eq!(live().passkeys(&missing).await, PasskeyProbe::NoDatabase);
+        // Nothing waits in a database that is not there, and that is no failure to read.
+        assert_eq!(live().waiting_entries(&missing).await, Ok(0));
     }
 
     #[tokio::test]

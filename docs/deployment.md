@@ -1076,6 +1076,10 @@ up to about 4 s beside one that was started meanwhile. Stop warden before you pa
 or start no other broker until that machine has gone on and its broker has ended, or it is
 switched off.
 
+So is a server whose log output is stalled so far that nothing in it runs. It cannot notice
+that it lost its database session until its output is read again, and can then still act
+before it ends. Stop it before you start another broker in its place.
+
 ### If the database cannot be opened
 
 Keep traffic closed. Check the PostgreSQL primary, role, client certificate,

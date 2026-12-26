@@ -726,7 +726,6 @@ impl Config {
 
         Ok(Self {
             deployment: deployment(&settings)?,
-
             api_listen: addr("WARDEN_API_LISTEN", "127.0.0.1:8080")?,
             approval_listen: addr("WARDEN_APPROVAL_LISTEN", "127.0.0.1:8081")?,
             public_url,

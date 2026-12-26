@@ -53,6 +53,9 @@ Two cases are not covered:
 - **A machine that is paused together with its clock**, as in some pauses of a virtual machine.
   Its broker does not see that time has passed. Once the machine goes on, that broker can act
   for up to about 4 s beside the new one.
+- **A server whose log output is stalled so far that nothing in it runs.** It cannot notice
+  that it lost its database session until its output is read again, and can then still act
+  beside a new broker before it ends.
 
 Only the legacy importer uses
 vault metadata. Connect remains trusted for the values of bound credentials.

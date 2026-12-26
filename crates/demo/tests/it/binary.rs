@@ -131,7 +131,8 @@ fn deletes_its_data_when_stopped_and_verifies_the_audit_log() {
     let mut lines = BufReader::new(stdout).lines();
     let banner = read_banner(&mut lines);
     let dir = PathBuf::from(word_after(&banner, "Data in "));
-    assert!(dir.is_dir(), "{}", dir.display());
+    // What is gone at the end was there, in the directory that the banner names.
+    assert!(dir.join("agent.env").is_file(), "{}", dir.display());
 
     let pid = Pid::from_child(&running.0);
     kill_process(pid, Signal::TERM).unwrap();

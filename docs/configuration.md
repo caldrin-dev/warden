@@ -40,7 +40,7 @@ proxy is not supported for these connections.
 
 | Variable | Meaning |
 |----------|---------|
-| `WARDEN_DEPLOYMENT` | The deployment's schema and id, `<schema>:<id>`, as `init-database` or the [offline importer](postgres.md) printed it. Not secret. warden works only on a database that holds this id, and never creates one by itself. From an earlier version, it is the content of the file that <code>WARDEN_DB_PATH</code> named: see [Settings that are gone](#settings-that-are-gone). |
+| `WARDEN_DEPLOYMENT` | The deployment's schema and id, `<schema>:<id>`, as `init-database` or the [offline importer](postgres.md) printed it. Not secret. warden works only on a database that holds this id, and never creates one by itself. The first [`stage-catalog`](postgres.md#catalog) runs without it; once it is set, `stage-catalog` checks it, and `--replace` and `--extend` need it. From an earlier version, it is the content of the file that <code>WARDEN_DB_PATH</code> named: see [Settings that are gone](#settings-that-are-gone). |
 | `PGHOST`, `PGDATABASE`, `PGUSER` | PostgreSQL DNS name or absolute private socket directory, database and login. Set these on the broker and its administrative commands. |
 | `PGSSLROOTCERT` | Absolute CA bundle path required for network connections. See [managed PostgreSQL](postgres.md) for TLS trust and client authentication. |
 | `WARDEN_CATALOG_REVISION` | Required for Connect. Approved SHA-256 digest printed by `stage-catalog`. |

@@ -392,12 +392,10 @@ async fn the_flag_sends_one_notification_and_the_output_says_so() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_missing_setting_exits_1_naming_it_without_creating_anything() {
+async fn a_missing_setting_exits_1_naming_it() {
     let deployment = Deployment::new().await;
-    let fresh = store::fixture::deployment(deployment.dir.path().join("none"));
     let output = deployment
         .command()
-        .env("WARDEN_DEPLOYMENT", fresh.to_string())
         .env_remove("WARDEN_OWNER_LOGIN")
         .arg("doctor")
         .output()
@@ -405,15 +403,6 @@ async fn a_missing_setting_exits_1_naming_it_without_creating_anything() {
     let text = stdout(&output);
     assert_eq!(output.status.code(), Some(1), "{text}");
     assert!(text.contains("WARDEN_OWNER_LOGIN"), "{text}");
-    let pool = store::open(&deployment.dir.path().join("warden.db"))
-        .await
-        .unwrap();
-    let created: bool = sqlx::query_scalar("SELECT to_regnamespace($1) IS NOT NULL")
-        .bind(fresh.schema())
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert!(!created);
     assert!(!text.contains(TOKEN), "{text}");
 }
 

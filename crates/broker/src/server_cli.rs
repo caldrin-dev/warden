@@ -249,7 +249,6 @@ pub async fn open_database_or_tell(
 ) -> Result<PgPool> {
     let title = "warden: not started, database unavailable";
     let mut not_started = NotStarted::new(teller, title, DATABASE_UNAVAILABLE);
-
     loop {
         let opened = store::open_migrated(&config.deployment).await;
         let e = match opened {

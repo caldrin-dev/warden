@@ -33,7 +33,8 @@ regularly to somewhere those administrators cannot change.
   importer, which has no `--marker` any more.
 - **Breaking:** `WARDEN_RELAY_HOST_KEY_FILE` replaces `WARDEN_RELAY_HOST_KEY_PATH`: a [secret
   file](docs/configuration.md#the-relays-host-key) that warden only reads, required when the
-  relay is on. Its mode is 0400, or 0440 for a group: a file that others can read is refused.
+  relay is on. It belongs to root or to warden's user. Its mode is 0400, or 0440 for a group:
+  a file that others can read is refused.
   It may be a symbolic link, as in Kubernetes. Keep your existing key, which is in
   `/data/relay_host_ed25519` if you never set the old variable: a new one ends the grants that
   are pinned to the old one. warden no longer makes a key: `warden-server relay-key` prints a
