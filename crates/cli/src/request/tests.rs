@@ -274,12 +274,13 @@ fn request_release_validates_arguments() {
         parse_release(&[repo, tag, "--commit", commit, "--goal", "Release 1.2.3"])
     };
     with(good[0], good[1], COMMIT).unwrap();
+    with(good[0], "cli/v1.2.0", COMMIT).unwrap();
     for (repo, tag, commit, what) in [
         ("example-repo", "v1.2.3", COMMIT, "no owner"),
         ("example-owner/..", "v1.2.3", COMMIT, "a dot name"),
         ("bad_owner/example-repo", "v1.2.3", COMMIT, "a bad owner"),
-        ("example-owner/example-repo", "1.2.3", COMMIT, "no v"),
-        ("example-owner/example-repo", "v1.2", COMMIT, "two parts"),
+        ("example-owner/example-repo", "HEAD", COMMIT, "no tag name"),
+        ("example-owner/example-repo", "v1..2", COMMIT, "no git name"),
         (
             "example-owner/example-repo",
             "v1.2.3",

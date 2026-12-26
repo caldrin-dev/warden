@@ -256,8 +256,8 @@ stop and tell the person: they revoke one.
 <!-- warden:section release -->
 ### Releases, if the person asked you to make one
 
-Ask for the one release you were told to make, with `<sha>` the full 40-character commit id,
-on the default branch:
+Ask for the one release you were told to make, with `<sha>` the full 40-character commit id. If
+that commit is not on the default branch, say why in the goal: the owner is warned of it.
 
 ```sh
 warden request release <owner/name> <tag> --commit <sha> --goal "<what this release is>"

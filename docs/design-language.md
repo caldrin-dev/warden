@@ -102,6 +102,11 @@ WCAG AA contrast in both modes.
   The sensitive note (`.sensitive-note`) under the list has a 1.5 px `--deny`
   frame, a warning icon and the heading "Sensitive permissions", then one fixed
   line for each: the permission and what it can do. It uses no new colour.
+- **Unmerged code**: the same note, with the heading "This code was not merged into the
+  default branch", right under what a release request asks for, on a rule for it and on its
+  grant. The request's question also asks "to release unmerged code", so that a small
+  phone shows it before the owner scrolls. Both are there only when GitHub said that the
+  commit is not on that branch.
 - **Repository headline** (`.repos.headline`): the single repository of a GitHub token
   request, at 17 px / 600 like the agent's name; several repositories are a list.
 - **Fingerprint**. Show the five words prominently near the decision, in bold

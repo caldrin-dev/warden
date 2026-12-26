@@ -76,6 +76,7 @@ pub(super) fn release_grants(progress: ReleaseProgress) -> Vec<ActiveGrant> {
             repository: policy.repository.clone(),
             tag: ReleaseTag::try_from("v1.2.3".to_owned()).unwrap(),
             commit: CommitId::try_from(COMMIT.to_owned()).unwrap(),
+            off_default_branch: false,
             key_fingerprint: policy.key_fingerprint.clone(),
             steps: policy.steps(false),
             digest: policy.digest(),
@@ -91,6 +92,26 @@ pub(super) const HALFWAY: ReleaseProgress = ReleaseProgress {
     manifest: false,
     publish: false,
 };
+
+/// A release of a commit that is not on the default branch, at `tag`.
+pub(super) fn unmerged_view(tag: &str) -> PendingView {
+    let mut facts = release_facts(Some(CHANGELOG));
+    facts.on_default_branch = false;
+    let mut view = release_view(facts);
+    if let Access::Release { tag: asked, .. } = &mut view.request.access {
+        *asked = tag.parse().unwrap();
+    }
+    view
+}
+
+/// The grant for [`unmerged_view`].
+pub(super) fn unmerged_grants() -> Vec<ActiveGrant> {
+    let mut grants = release_grants(HALFWAY);
+    if let GrantAccess::Release(grant) = &mut grants[0].access {
+        grant.off_default_branch = true;
+    }
+    grants
+}
 
 fn pending_entry() -> PendingEntry {
     PendingEntry {
@@ -135,6 +156,20 @@ pub(super) fn release_pages() -> Vec<(&'static str, Html)> {
         (
             "approve-release-hostile",
             approve(&release_view(hostile), &hosts, NOW),
+        ),
+        (
+            "approve-release-unmerged",
+            approve(&unmerged_view("hotfix/v1.2.4"), &hosts, NOW),
+        ),
+        (
+            "grants-release-unmerged",
+            grants(
+                &unmerged_grants(),
+                &idle(&unmerged_grants()),
+                &hosts,
+                NOW,
+                0,
+            ),
         ),
         (
             "pending-release",

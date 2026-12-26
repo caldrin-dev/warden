@@ -17,8 +17,20 @@ all of it, and a restored older copy brings back an older log and access that wa
 since. warden reports neither. [Export the log](docs/deployment.md#archive-the-audit-log)
 regularly to somewhere those administrators cannot change.
 
+**A release can be of code that was never merged.** You decide which commit and tag name are
+released. The broker no longer refuses a commit off the default branch: the page warns you in red,
+and nothing else stops you. In a public repository, such a commit can come from anyone's fork.
+
 ### Changed
 
+- A release of a commit that is not on the default branch can be requested, by an agent or under a
+  saved rule. The approval page, the rule and the grant say so in red, and your passkey approves that
+  fact too. If you approved a commit on the default branch and it is no longer there, the tag step
+  still refuses. If GitHub cannot say, the request is still refused.
+- A release tag can have [any name](docs/agent-usage.md#releases) that git and GitHub accept, up to
+  64 bytes, such as `2026.12.1`, `cli/v1.2.0` or `nightly`. The link to compare with the release
+  before uses only tags of the same form. A tag ruleset for `v*` does not cover other names: [add
+  yours](docs/github-app.md#the-release-app). An older CLI or broker refuses them.
 - **Breaking:** the server and `doctor` refuse to run while `WARDEN_DB_PATH`,
   `WARDEN_AUDIT_PATH`, `WARDEN_AUDIENCE_PATH` or `WARDEN_RELAY_HOST_KEY_PATH` is set, and
   name [what replaces it](docs/configuration.md#settings-that-are-gone).

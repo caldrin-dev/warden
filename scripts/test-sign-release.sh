@@ -221,7 +221,11 @@ git -C "$repo" tag -s -m "warden $version" "$tag"
 git -C "$repo" update-ref refs/tags/v6.6.6 "$(git -C "$repo" rev-parse "refs/tags/$tag")"
 
 reset_stub
-must_refuse 'not a release tag' 'not a release tag' main
+# warden's broker releases tags of any name for other repositories. This one's are vX.Y.Z,
+# and no other name reaches a path, a command or a ref here.
+for name in main cli/v1.2.3 v1.2.3/../main -d --help "v1.2.3;touch $work/run" "v1.2.3"$'\n'x; do
+  must_refuse "not a release tag: $name" 'not a release tag' "$name"
+done
 must_refuse 'tag signed by an unlisted key' 'no good signature' v9.9.9
 must_refuse 'unsigned tag' 'no good signature' v8.8.8
 must_refuse 'tag that does not exist' 'not an annotated tag' v7.7.7

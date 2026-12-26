@@ -55,6 +55,7 @@ pub(super) fn grant(
             repository: repository.clone(),
             tag: tag.clone(),
             commit: commit.clone(),
+            off_default_branch: !facts.on_default_branch,
             key_fingerprint: policy.key_fingerprint.clone(),
             steps: policy.steps(facts.tag_in_place),
             digest: policy.digest(),

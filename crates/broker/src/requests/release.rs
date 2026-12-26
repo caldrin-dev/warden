@@ -15,8 +15,10 @@ use super::{RequestError, Requests, release_version};
 use crate::github_release::{GithubError, ReleaseClient};
 use crate::policy::{PolicyError, ReleaseAppKey, ReleaseSigningKey};
 
-/// What the broker says when the commit is not on the default branch.
-const OFF_DEFAULT_BRANCH: &str = "the commit is not on the repository's default branch";
+/// What the broker says when GitHub does not tell whether the commit is on the default
+/// branch: the owner could not be shown the truth.
+const BRANCH_UNKNOWN: &str = "GitHub could not say whether the commit is on the repository's default branch, so the \
+     owner cannot be told";
 /// What the broker says about a tag that already exists but is not its own.
 const TAG_NOT_OURS: &str = "the tag exists on another commit or under another key";
 /// What the broker says when there is nothing for a grant to do.
@@ -34,8 +36,7 @@ pub struct ReleaseFacts {
     pub commit_title: String,
     /// When the commit was made, as `YYYY-MM-DDTHH:MM:SSZ`.
     pub commit_date: String,
-    /// Whether the commit is on the default branch. A request for one that is
-    /// not is refused, so this is true in every stored request.
+    /// Whether the commit is on the default branch. The page warns when it is not.
     pub on_default_branch: bool,
     /// The changelog section for the version, if the commit has one.
     pub changelog: Option<String>,
@@ -45,7 +46,7 @@ pub struct ReleaseFacts {
     pub changelog_cut: bool,
     /// Whether the tag was already in place, signed by the repository's key.
     pub tag_in_place: bool,
-    /// The highest release tag below this one, for a link to compare them.
+    /// The tag of the same form just below this one, for a link to compare them.
     pub previous_tag: Option<ReleaseTag>,
 }
 
@@ -74,7 +75,9 @@ impl ReleasePolicy {
         Self {
             repository: key.repository().clone(),
             key_fingerprint: key.fingerprint(),
-            manifest: key.manifest().map(|spec| spec.file_name(tag.version())),
+            manifest: key
+                .manifest()
+                .map(|spec| spec.file_name(&tag.file_version())),
             publish: key.publish(),
             key_digest: key.destination_digest(),
             app_digest: app.digest(),
@@ -101,6 +104,17 @@ impl ReleasePolicy {
             manifest: self.manifest.clone(),
             publish: self.publish,
         }
+    }
+}
+
+impl ReleaseFacts {
+    /// Lowercase hex digest of what approving the release with these facts under `policy`
+    /// binds the owner's passkey to: [`ReleasePolicy::digest`], and whether the commit is
+    /// on the default branch, which decides what the page warns of.
+    pub(super) fn approval_digest(&self, policy: &ReleasePolicy) -> String {
+        let place = if self.on_default_branch { "on" } else { "off" };
+        let text = format!("{} {place} the default branch", policy.digest());
+        hex::encode(Sha256::digest(text.as_bytes()))
     }
 }
 
@@ -227,8 +241,8 @@ pub(super) struct ReleaseCandidate {
     app: ReleaseAppKey,
 }
 
-/// Read what the owner is shown, and refuse a commit off the default branch and a
-/// tag that is not the repository key's own at the commit.
+/// Read what the owner is shown, and refuse a tag that is not the repository key's own
+/// at the commit, and a commit whose place on the default branch GitHub does not tell.
 async fn read_facts(
     client: &ReleaseClient<'_>,
     key: &ReleaseSigningKey,
@@ -236,13 +250,10 @@ async fn read_facts(
     commit: &CommitId,
 ) -> Result<ReleaseFacts, RequestError> {
     let info = client.commit(commit).await.map_err(|e| github_failed(&e))?;
-    if !client
-        .on_default_branch(commit)
-        .await
-        .map_err(|e| github_failed(&e))?
-    {
-        return Err(RequestError::Rejected(OFF_DEFAULT_BRANCH.to_owned()));
-    }
+    let on_default_branch = client.on_default_branch(commit).await.map_err(|e| {
+        tracing::warn!(error = %e, "release request: the commit's place on the default branch is not known");
+        RequestError::Rejected(BRANCH_UNKNOWN.to_owned())
+    })?;
     let tag_in_place = match client
         .tag_target(tag)
         .await
@@ -270,7 +281,7 @@ async fn read_facts(
     Ok(ReleaseFacts {
         commit_title: info.title,
         commit_date: info.date,
-        on_default_branch: true,
+        on_default_branch,
         changelog: changelog.map(|section| section.text),
         changelog_cut,
         tag_in_place,

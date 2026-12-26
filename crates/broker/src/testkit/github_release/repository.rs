@@ -330,12 +330,12 @@ impl Repository {
                 })
             }
             ("GET", false, ["compare", range]) => self.compare(range, query("page")),
-            ("GET", false, ["git", "ref", "tags", tag]) => {
+            ("GET", false, ["git", "ref", "tags", tag @ ..]) => {
                 if self.failing_tag_reads > 0 {
                     self.failing_tag_reads -= 1;
                     json_answer(502, &json!({"message": "Server Error"}))
                 } else {
-                    self.ref_answer(tag)
+                    self.ref_answer(&tag.join("/"))
                 }
             }
             ("GET", false, ["git", "ref", "heads", branch @ ..]) => self.head_answer(branch),

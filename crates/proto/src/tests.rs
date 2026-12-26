@@ -696,7 +696,7 @@ fn release_access_refuses_bad_fields() {
     assert!(serde_json::from_str::<Access>(&make("example-owner/r", "v1.2.3", COMMIT)).is_ok());
     for bad in [
         make("nope", "v1.2.3", COMMIT),
-        make("example-owner/r", "1.2.3", COMMIT),
+        make("example-owner/r", "v1..3", COMMIT),
         make("example-owner/r", "v1.2.3", "abc"),
         make("example-owner/r", "v1.2.3", &COMMIT.to_uppercase()),
         r#"{"kind":"release","repository":"example-owner/r","tag":"v1.2.3"}"#.to_owned(),

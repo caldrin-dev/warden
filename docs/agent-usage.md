@@ -955,12 +955,34 @@ warden request release example-owner/example-repo v1.2.3 \
 ```
 
 Asks the owner to approve one release: one tag, at one commit, of one repository. Ask for it
-when the commit is on the repository's default branch and you are ready for the owner to read the
-changelog and sign off. The repository, the tag (`v1.2.3`, or `v1.2.3-rc.1`) and the commit (all 40
+when you are ready for the owner to read the
+changelog and sign off. The repository, the tag and the commit (all 40
 lowercase hex characters, not a branch name) are checked on your machine first, and the broker
 checks them against GitHub before the owner is asked, so a refusal comes at once and says what is
-wrong: the commit is not on the default branch, the tag already exists on another commit or under
-another key, there is nothing left to do, or `releases are not configured on this broker`.
+wrong: GitHub cannot say whether the commit is on the default branch, the tag already exists on
+another commit or under another key, there is nothing left to do, or `releases are not configured
+on this broker`.
+
+The commit may be on any branch. When it is not on the repository's default branch, such as for a
+maintenance release, the owner's page warns in red that this code was not merged: say in the goal
+why. A commit that shares no history with the default branch is refused, as GitHub does not compare
+the two.
+
+The tag may have any name that git and GitHub accept, up to 64 bytes: `v1.2.3`, `v1.2.3-rc.1`,
+`2026.12.1`, `cli/v1.2.0` or `nightly`. It has no hidden or blank character, does not start with a
+dash or `refs/`, and is not `HEAD` or 40 hexadecimal digits. What warden takes from it:
+
+- **The changelog section** the owner reads is the one in `CHANGELOG.md` headed `## [<version>]`. The
+  version is the tag without a `v` before a digit, and otherwise the whole tag: `1.2.3` for `v1.2.3`,
+  `cli/v1.2.0` for `cli/v1.2.0`.
+- **The version in file names**, in the manifest's name and the names it lists, is that version with
+  each run of characters other than letters, digits, `.`, `_`, `+` and `-` replaced by one dash, and
+  no dash or dot at the start: `cli-v1.2.0` for `cli/v1.2.0`, `example-cli-1.2.0` for
+  `@example/cli@1.2.0`.
+
+Versions up to 0.35.0 of the CLI and of the broker accept only tags like `v1.2.3`, and refuse others
+before the owner is asked. Such a broker also refuses a commit off the default branch.
+
 The request defaults to one day and accepts `--for`. The grant ends at expiry or when
 its last step is done, whichever comes first. The owner
 sees the steps it covers; the signing key and the GitHub App stay on the broker. When the
@@ -993,7 +1015,10 @@ published v1.2.3
 ```
 
 - **`tag`** signs the tag with the repository's release key and creates it at the approved
-  commit. It refuses when the tag exists, or the commit is no longer on the default branch.
+  commit. It refuses when the tag exists, or when the owner approved a commit on the default branch
+  and it is no longer there. GitHub may refuse the tag, with the step used, when the commit is not on
+  the default branch and its workflow files differ from that branch's: the release App does not have
+  the `workflows` permission.
 - **`sign-manifest`** sends the file you built. Its base name must be the file name the owner
   approved. The manifest is lines of `<64 lowercase hex digits>  <name>`, each ending in a line
   feed, at most 64 KiB (a larger file is refused on your machine, and nothing is sent), with no

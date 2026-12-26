@@ -42,8 +42,9 @@ impl PendingView {
 
     /// Lowercase hex digest of what approving binds the owner's passkey to:
     /// [`Destination::digest`], for a GitHub token also the repositories it
-    /// resolved to and the grants approving would end, and for a part of an API request
-    /// the methods granted and left out.
+    /// resolved to and the grants approving would end, for a part of an API request
+    /// the methods granted and left out, and for a release whether its commit is on the
+    /// default branch.
     #[must_use]
     pub fn destination_digest(&self) -> String {
         match (&self.destination, &self.github, &self.api) {
@@ -52,6 +53,9 @@ impl PendingView {
             }
             (Destination::Api(policy), _, Some(part)) => {
                 policy.part_digest(&part.kept, &part.left_out)
+            }
+            (Destination::Release(policy), ..) if let Some(facts) = &self.release => {
+                facts.approval_digest(policy)
             }
             _ => self.destination.digest(),
         }

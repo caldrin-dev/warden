@@ -56,7 +56,7 @@ const STEP_RUNNING: &str = "another call for this release is still running, and 
                             you call again";
 /// The tag already exists, or is not at the commit the owner approved.
 const TAG_EXISTS: &str = "the tag already exists";
-/// The approved commit is no longer on the default branch.
+/// The owner approved a commit on the default branch, and it is no longer there.
 const COMMIT_MOVED: &str = "the approved commit is not on the repository's default branch";
 /// What the body of a step must be.
 const BAD_BODY: &str = "the request body is not valid";
@@ -339,10 +339,12 @@ async fn create_tag(
     {
         return Err(refused(StatusCode::CONFLICT, TAG_EXISTS).into());
     }
-    if !github
-        .on_default_branch(&grant.commit)
-        .await
-        .map_err(|e| github_failed(agent, step, &e))?
+    // An owner who approved a commit off the default branch was warned of just that.
+    if !grant.off_default_branch
+        && !github
+            .on_default_branch(&grant.commit)
+            .await
+            .map_err(|e| github_failed(agent, step, &e))?
     {
         return Err(refused(StatusCode::CONFLICT, COMMIT_MOVED).into());
     }

@@ -1925,17 +1925,32 @@ This section covers the request, the approval and the tag, manifest and publish 
   escaped, control characters as escapes and the changelog cut at 16 KiB with a note. The
   commit's title is made to follow the rules for a goal: other spaces become plain ones, and
   what a goal may not hold is left out. A request
-  for a commit off the default branch, or a tag that exists on another commit or under another
-  key, is refused before it is made. The default branch's head is read from its own ref
+  for a tag that exists on another commit or under another
+  key is refused before it is made. The default branch's head is read from its own ref
   (`refs/heads/<branch>`) and compared with the commit by commit id. Nothing GitHub said is quoted in an error, a log line or an
   audit entry.
+- **Code that was never merged can be released, if the owner approves it.** Up to 0.35.0 the broker
+  refused a commit off the default branch, so whatever protects that branch, such as a required
+  review, also protected releases. Now the owner alone does. An agent that can push any branch can
+  ask to release code nobody reviewed, signed with the release key. In a public repository the commit can
+  even come from a stranger's fork, because GitHub answers for a fork's commits under the original
+  repository. The page says in red that the code was not merged, the passkey approves that fact with
+  the rest, and the grant and a saved rule carry it. If GitHub cannot say where the commit is, the
+  request is refused. An owner who misses the warning has nothing else behind it but the tag ruleset
+  and the repository's own release workflow, which can still refuse such a commit.
+- **A tag can have any name git accepts.** The name reaches GitHub's API as separate, encoded path
+  segments, links on the page percent-encoded, and file names only through a form of letters,
+  digits, `.`, `_`, `+` and `-` that starts with neither a dash nor a dot. Names with hidden or blank
+  characters are refused, and the page says when a name has characters outside ASCII, some of which look
+  like others. A tag ruleset for `v*` does not cover other names: [give it the patterns you
+  use](github-app.md#the-release-app).
 - **The grant is bound to the key and the App.** It holds a digest of the facts and the key; a
   step is refused once what the broker reads no longer matches it.
 - **The tag is the one that was signed.** The broker builds the tag object, signs it in the `git`
   namespace and computes the id Git will give it, before GitHub is asked. It creates the ref
   only if GitHub made an object with that id; any other answer is refused with no ref, and the
-  step stays used. The read-only checks (the tag does not exist, the commit is still on the
-  default branch) run before the claim, so a refusal there costs the owner nothing. The signing
+  step stays used. The read-only checks (the tag does not exist, and a commit approved on the
+  default branch is still there) run before the claim, so a refusal there costs the owner nothing. The signing
   code is kept apart from commit signing: they share no key and no code but a unit error.
 - **Time-bounded and passkey-approved.** The CLI asks for one day by default. The owner can
   edit the duration. Further access after expiry needs a new approval.
@@ -2024,6 +2039,8 @@ This section covers the request, the approval and the tag, manifest and publish 
   through the names only: a name carrying `1.2.3` is also accepted when it continues with a
   pre-release suffix (`-rc.1`), which the name rule cannot tell from a platform or package
   release suffix (`-1.x86_64`), and the repository is told apart only by its release key.
+  Two tags can also have the same version in file names, such as `v1.2.3` and `1.2.3`, or `cli/v1.2.0` and
+  `cli-v1.2.0`: the names then do not tell their manifests apart, and each needs its own approval.
   Verifiers fetch the manifest from the release they want. The signature is in the namespace the owner's item
   names, which tag signatures (`git`) and commit signatures never share. The broker cannot know
   whether a digest is the digest of the right artifact: the owner approved the release, and the

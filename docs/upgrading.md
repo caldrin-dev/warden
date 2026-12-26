@@ -279,6 +279,14 @@ So do the commands that give access or change it, and `passkey remove` while 000
 `warden-server agent revoke` and `delegate revoke` still end access: their entry waits in the
 database, [as Migration 0009 says](postgres.md#migration-0009).
 
+### What a release approval can now cover
+
+An agent can now ask to release a commit that is not on the default branch, under any tag name that
+git accepts. Existing requests, grants and rules stay as they are. Read the red warning on such a
+request: if you relied on warden to refuse unreviewed code, only [your approval and your own
+rulesets](threat-model.md#phone-approved-releases) do that now. Upgrade the CLI too before an agent
+uses a tag that is not like `v1.2.3`: an older one refuses it, and cannot list a grant for it.
+
 ### Going back to 0.35.0
 
 Before step 4, start the old release again: nothing has changed. After step 4, the way back is the

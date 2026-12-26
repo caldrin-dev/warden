@@ -402,7 +402,11 @@ impl ReleaseClient<'_> {
     /// A [`GithubError`] when the tag cannot be read, including a tag ref that
     /// points at something other than a commit or a tag object.
     pub async fn tag_target(&self, tag: &ReleaseTag) -> Result<Option<ExistingTag>, GithubError> {
-        let answer: RefAnswer = match self.get(&["git", "ref", "tags", tag.as_str()], &[]).await {
+        // One segment per part of the name, as for a branch. No part is empty, `.` or
+        // `..`: git refuses those, and `ReleaseTag` with it.
+        let mut path = vec!["git", "ref", "tags"];
+        path.extend(tag.as_str().split('/'));
+        let answer: RefAnswer = match self.get(&path, &[]).await {
             Ok(answer) => answer,
             Err(GithubError::NotFound) => return Ok(None),
             Err(other) => return Err(other),
@@ -422,9 +426,8 @@ impl ReleaseClient<'_> {
         }
     }
 
-    /// The release tags among the first 100 tags GitHub lists, in the order it
-    /// lists them. A name that is not a [`ReleaseTag`] is left out: only names
-    /// that pass their pattern are returned.
+    /// The first 100 tags GitHub lists, in the order it lists them. A name that is
+    /// not a [`ReleaseTag`], such as one that is too long, is left out.
     ///
     /// GitHub lists the highest versions first. That is observed, not documented. In
     /// another order, the previous release found here could be an older one, and the

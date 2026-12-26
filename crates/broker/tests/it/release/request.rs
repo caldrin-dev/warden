@@ -160,19 +160,48 @@ async fn refuses_unconfigured_repository() {
 }
 
 #[tokio::test]
-async fn refuses_commit_off_default_branch() {
+async fn asks_for_a_commit_off_the_default_branch_and_says_so() {
     let h = harness(Shape::Everything).await;
-    let message = rejected(
-        h.broker
-            .state()
-            .requests
-            .create(&agent(), release(SIDE))
-            .await,
+    let (_, token) = h.broker.create_request("build-agent", release(SIDE)).await;
+    let view = h
+        .broker
+        .state()
+        .requests
+        .pending_for_token(&token)
+        .await
+        .unwrap();
+    assert!(!view.release.unwrap().on_default_branch);
+    let page = h.broker.get(&format!("/approve/{token}")).await;
+    assert!(
+        page.body
+            .contains("This code was not merged into the default branch"),
+        "{}",
+        page.body
     );
-    assert_eq!(
-        message,
-        "the commit is not on the repository's default branch"
-    );
+}
+
+/// The owner could not be shown the truth, so there is nothing to approve.
+#[tokio::test]
+async fn refuses_when_github_does_not_say_whether_the_commit_is_merged() {
+    let h = harness(Shape::Everything).await;
+    for (status, body) in [
+        (500, "{}"),
+        (404, "{}"),
+        (200, r#"{"status":"unheard-of"}"#),
+    ] {
+        h.upstream.github_release().answer_path_with(
+            &format!("/compare/{SIDE}...{HEAD}"),
+            Scripted::with_body(status, body.to_owned()),
+        );
+        let message = rejected(
+            h.broker
+                .state()
+                .requests
+                .create(&agent(), release(SIDE))
+                .await,
+        );
+        assert!(message.contains("could not say whether"), "{message}");
+    }
     assert_eq!(count(&h, "requests").await, 0);
     assert_eq!(count(&h, "release_facts").await, 0);
 }

@@ -39,26 +39,86 @@ fn repo_name_refuses() {
 }
 
 #[test]
-fn release_tag_patterns() {
+fn release_tag_is_any_name_git_and_github_take() {
     let tag = |s: &str| ReleaseTag::try_from(s.to_owned());
-    assert_eq!(tag("v1.2.3").unwrap().version(), "1.2.3");
-    assert_eq!(tag("v0.1.0-rc.2").unwrap().version(), "0.1.0-rc.2");
-    let long = format!("v1.2.3-{}", "a".repeat(57));
-    assert_eq!(long.len(), 64);
-    assert!(tag(&long).is_ok());
-    let too_long = format!("v1.2.3-{}", "a".repeat(58));
+    // The tag, its version and the version in a file name.
+    for (name, version, in_file) in [
+        ("v1.2.3", "1.2.3", "1.2.3"),
+        ("v0.1.0-rc.2", "0.1.0-rc.2", "0.1.0-rc.2"),
+        ("1.2.3", "1.2.3", "1.2.3"),
+        ("v1", "1", "1"),
+        ("v1.2.3+build.5", "1.2.3+build.5", "1.2.3+build.5"),
+        ("2026.12.1", "2026.12.1", "2026.12.1"),
+        ("nightly", "nightly", "nightly"),
+        ("vnext", "vnext", "vnext"),
+        ("v", "v", "v"),
+        ("cli/v1.2.0", "cli/v1.2.0", "cli-v1.2.0"),
+        (
+            "@example/cli@1.2.0",
+            "@example/cli@1.2.0",
+            "example-cli-1.2.0",
+        ),
+        ("v1/-x", "1/-x", "1--x"),
+        ("@.x", "@.x", "x"),
+        ("@", "@", "tag"),
+        (
+            "sortie-d\u{e9}t\u{e9}",
+            "sortie-d\u{e9}t\u{e9}",
+            "sortie-d-t-",
+        ),
+        (
+            "a$(id);b|c#d%2Fe&f'g\"h`i",
+            "a$(id);b|c#d%2Fe&f'g\"h`i",
+            "a-id-b-c-d-2Fe-f-g-h-i",
+        ),
+        ("a.LOCK", "a.LOCK", "a.LOCK"),
+    ] {
+        let tag = tag(name).unwrap_or_else(|e| panic!("{name:?}: {e}"));
+        assert_eq!(tag.version(), version, "{name:?}");
+        assert_eq!(tag.file_version(), in_file, "{name:?}");
+    }
+    assert!(tag(&"a".repeat(64)).is_ok());
     for bad in [
-        "1.2.3",
-        "v1.2",
-        "v1.2.3.4",
-        "v1.2.3+meta",
-        "v1.2.3-",
-        "v1..3",
-        "v1.2.x",
-        "V1.2.3",
-        "v1.2.3-a b",
         "",
-        &too_long,
+        // What git refuses.
+        "a b",
+        "a~1",
+        "a^",
+        "a:b",
+        "a?",
+        "a*",
+        "a[b",
+        "a\\b",
+        "a..b",
+        "../../heads/main",
+        "a@{b",
+        "a.",
+        "/a",
+        "a/",
+        "a//b",
+        ".a",
+        "a/.b",
+        "a/./b",
+        "a.lock",
+        "a.lock/b",
+        "a\nb",
+        "a\u{7f}",
+        // What `git tag` refuses.
+        "-d",
+        "--delete",
+        "HEAD",
+        // What GitHub refuses.
+        "refs/heads/main",
+        "0123456789abcdef0123456789abcdef01234567",
+        "0123456789ABCDEF0123456789abcdef01234567",
+        // What does not show as it is.
+        "v1.2.3\u{202e}",
+        "v1.2.3\u{200b}",
+        "v1.2.3\u{a0}",
+        "v1.2.3\u{3164}",
+        "v1.2.3\u{e000}",
+        &"a".repeat(65),
+        &"\u{e9}".repeat(33),
     ] {
         assert!(tag(bad).is_err(), "{bad:?}");
     }
@@ -77,7 +137,7 @@ fn commit_id_is_40_lower_hex() {
 #[test]
 fn deserializing_validates() {
     assert!(serde_json::from_str::<RepoName>("\"nope\"").is_err());
-    assert!(serde_json::from_str::<ReleaseTag>("\"v1\"").is_err());
+    assert!(serde_json::from_str::<ReleaseTag>("\"v 1\"").is_err());
     assert!(serde_json::from_str::<CommitId>("\"abc\"").is_err());
 }
 
@@ -90,6 +150,7 @@ fn release_grant_round_trips() {
         repository: repo("example-owner/example-repo").unwrap(),
         tag: ReleaseTag::try_from("v1.2.3".to_owned()).unwrap(),
         commit: CommitId::try_from("0123456789abcdef0123456789abcdef01234567".to_owned()).unwrap(),
+        off_default_branch: false,
         key_fingerprint: "SHA256:example".to_owned(),
         steps: ReleaseSteps {
             tag: true,
@@ -111,12 +172,22 @@ fn release_grant_round_trips() {
         )
     );
     assert_eq!(serde_json::from_str::<GrantAccess>(&json).unwrap(), access);
-    let bad = json.replace("v1.2.3", "1.2.3");
+    let mut off = access;
+    if let GrantAccess::Release(grant) = &mut off {
+        grant.off_default_branch = true;
+    }
+    let off_json = serde_json::to_string(&off).unwrap();
+    assert!(
+        off_json.contains(r#""off_default_branch":true"#),
+        "{off_json}"
+    );
+    assert_eq!(serde_json::from_str::<GrantAccess>(&off_json).unwrap(), off);
+    let bad = json.replace("v1.2.3", "v1.2.3:x");
     assert!(serde_json::from_str::<GrantAccess>(&bad).is_err());
 }
 
-/// Names git refuses for `refs/tags/<tag>`, or that are not `SemVer` pre-releases:
-/// refused when asked for, still read from what is stored.
+/// Names git refuses for `refs/tags/<tag>` that earlier versions accepted: refused when
+/// asked for, still read from what is stored.
 #[test]
 fn a_new_request_refuses_a_tag_git_would_refuse() {
     let request = |tag: &str| -> crate::CreateRequest {
@@ -132,18 +203,13 @@ fn a_new_request_refuses_a_tag_git_would_refuse() {
         }))
         .unwrap()
     };
-    for tag in [
-        "v1.0.0-rc.",
-        "v1.0.0-.rc",
-        "v1.0.0-.",
-        "v1.0.0-a..b",
-        "v1.0.0-x.lock",
-    ] {
+    for tag in ["v1.0.0-rc.", "v1.0.0-.", "v1.0.0-a..b", "v1.0.0-x.lock"] {
         assert!(request(tag).check_new().is_err(), "{tag:?}");
     }
     for tag in [
         "v1.0.0",
         "v1.0.0-rc.1",
+        "v1.0.0-.rc",
         "v1.0.0-lock",
         "v1.0.0-x.lock.1",
         "v1.0.0--",
