@@ -14,6 +14,7 @@ use crate::testkit::github_app::{APP_ID, INSTALLATION_ID, github_app_key, token_
 use crate::testkit::upstream::{Gate, HttpsUpstream, Scripted};
 
 mod installation;
+mod memory;
 
 /// 2026-11-08T12:00:00Z.
 const NOW: i64 = 1_794_139_200;

@@ -65,6 +65,12 @@ impl<'de> Deserialize<'de> for Rights {
     }
 }
 
+/// What GitHub says the App is registered for, and what its installation holds.
+pub(super) struct Held {
+    registered: Rights,
+    installed: Rights,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Catalogue {
@@ -123,13 +129,14 @@ impl GithubApi {
         self.live_permissions(key, Some(owner), now).await
     }
 
-    /// The account and App must match before consulting public documentation.
-    async fn authenticated_rights(
+    /// Ask GitHub. The account and App must match before consulting public
+    /// documentation, and a suspended installation is an error.
+    pub(super) async fn held(
         &self,
         key: &GithubAppKey,
         owner: Option<&str>,
         now: i64,
-    ) -> Result<(Rights, Rights), MintError> {
+    ) -> Result<Held, MintError> {
         let signer = key.clone();
         let bearer = tokio::task::spawn_blocking(move || jwt(&signer, now))
             .await
@@ -155,7 +162,17 @@ impl GithubApi {
         {
             return Err(MintError::WrongScope);
         }
-        Ok((app.permissions, installation.permissions))
+        let held = Held {
+            registered: app.permissions,
+            installed: installation.permissions,
+        };
+        if [&held.registered, &held.installed]
+            .iter()
+            .any(|Rights(rights)| rights.get("metadata").map(String::as_str) != Some("read"))
+        {
+            return Err(MintError::Malformed);
+        }
+        Ok(held)
     }
 
     /// Registration and installation are both current requirements. A
@@ -166,13 +183,21 @@ impl GithubApi {
         owner: Option<&str>,
         now: i64,
     ) -> Result<Catalogue, MintError> {
-        let (Rights(registered), Rights(installed)) =
-            self.authenticated_rights(key, owner, now).await?;
-        if registered.get("metadata").map(String::as_str) != Some("read")
-            || installed.get("metadata").map(String::as_str) != Some("read")
-        {
-            return Err(MintError::Malformed);
-        }
+        let held = self.held(key, owner, now).await?;
+        self.describe(key, &held, now).await
+    }
+
+    /// What `held` means under the limits of `key`'s item.
+    pub(super) async fn describe(
+        &self,
+        key: &GithubAppKey,
+        held: &Held,
+        now: i64,
+    ) -> Result<Catalogue, MintError> {
+        let Held {
+            registered: Rights(registered),
+            installed: Rights(installed),
+        } = held;
         let reference = self.reference(now).await;
         let limits = key.permissions();
         let ceiling = limits.default.union(&limits.allowed_extras);

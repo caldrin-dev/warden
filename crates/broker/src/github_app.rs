@@ -17,10 +17,14 @@ use self::answer::Answer;
 use crate::github_http::{self, Failure, Payload};
 use crate::policy::GithubAppKey;
 
-/// Where GitHub's API and its uploads host are, and whom to trust there.
+/// Where GitHub's API and its uploads host are, and whom to trust there. Clones share
+/// the HTTP client and what is remembered of GitHub's answers.
 #[derive(Debug, Clone)]
 pub struct GithubApi {
     reference: std::sync::Arc<tokio::sync::Mutex<reference::Cache>>,
+    memory: std::sync::Arc<memory::Memory>,
+    /// Built at the first call.
+    client: std::sync::Arc<std::sync::OnceLock<Client>>,
     base: Url,
     uploads: Url,
     ca_pem: Option<Vec<u8>>,
@@ -87,6 +91,8 @@ impl GithubApi {
     pub fn public() -> Self {
         Self {
             reference: std::sync::Arc::default(),
+            memory: std::sync::Arc::default(),
+            client: std::sync::Arc::default(),
             #[expect(clippy::expect_used, reason = "a constant URL that parses")]
             base: Url::parse("https://api.github.com").expect("constant URL"),
             #[expect(clippy::expect_used, reason = "a constant URL that parses")]
@@ -116,6 +122,8 @@ impl GithubApi {
     pub fn pinned(base: Url, uploads: Url, ca_pem: Vec<u8>) -> Self {
         Self {
             reference: std::sync::Arc::default(),
+            memory: std::sync::Arc::default(),
+            client: std::sync::Arc::default(),
             base,
             uploads,
             ca_pem: Some(ca_pem),
@@ -143,14 +151,22 @@ impl GithubApi {
         &self.uploads
     }
 
+    /// The one client of every call, which keeps connections open for the next. It
+    /// holds no credential: each request carries its own.
     pub(crate) fn client(&self) -> Result<Client, Failure> {
-        github_http::client(self.ca_pem.as_deref())
+        if let Some(client) = self.client.get() {
+            return Ok(client.clone());
+        }
+        // A failure is not kept, and two first calls at once keep one client.
+        let client = github_http::client(self.ca_pem.as_deref())?;
+        Ok(self.client.get_or_init(|| client).clone())
     }
 }
 
 mod answer;
 pub(crate) mod catalogue;
 mod installation;
+mod memory;
 mod reference;
 
 pub use self::installation::{InstallationPermissions, installation_permissions};
@@ -229,8 +245,23 @@ fn permissions_body(permissions: &PermissionSet) -> serde_json::Value {
 }
 
 /// Ask GitHub for a token with `body` and parse the answer. Nothing is checked
-/// beyond the shape, the token and its expiry: the callers check the scope.
+/// beyond the shape, the token and its expiry: the callers check the scope. A failure
+/// can mean that the App lost a permission or its installation, so it ends what is
+/// remembered of them.
 async fn request(
+    api: &GithubApi,
+    key: &GithubAppKey,
+    body: &serde_json::Value,
+    now: i64,
+) -> Result<Answer, MintError> {
+    let answer = ask_for_token(api, key, body, now).await;
+    if answer.is_err() {
+        api.forget_permissions(key);
+    }
+    answer
+}
+
+async fn ask_for_token(
     api: &GithubApi,
     key: &GithubAppKey,
     body: &serde_json::Value,

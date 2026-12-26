@@ -1,21 +1,35 @@
 use super::{CREATE, PROJECT, REPO, approve, decision, intent, use_once};
+use crate::policy::{
+    backend,
+    github_app::{field, full, with_item},
+};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
+use std::sync::Arc;
 use warden_broker::{
     delegate,
     github_app::GithubApi,
     requests::Clock,
     testkit::{
         HttpsUpstream, TestBroker, TestResponse,
-        github_app::token_answer,
+        github_app::{RSA2048_PKCS8, token_answer},
         github_app_key,
         upstream::{Gate, Scripted},
     },
 };
 use warden_broker_proto::DelegateName;
+use wiremock::MockServer;
 
 const CLASSIFY: &str = "/v1/delegate/classify";
 const TOKEN: &str = "fixture-token-5127";
+
+fn api_of(upstream: &HttpsUpstream) -> GithubApi {
+    GithubApi::pinned(
+        upstream.origin().parse().unwrap(),
+        upstream.origin().parse().unwrap(),
+        upstream.ca_pem().as_bytes().to_vec(),
+    )
+}
 
 pub(super) struct Setup {
     pub b: TestBroker,
@@ -25,13 +39,23 @@ pub(super) struct Setup {
 impl Setup {
     pub(super) async fn new(permissions: &[Value]) -> Self {
         let upstream = HttpsUpstream::start().await;
-        let api = GithubApi::pinned(
-            upstream.origin().parse().unwrap(),
-            upstream.origin().parse().unwrap(),
-            upstream.ca_pem().as_bytes().to_vec(),
-        );
-        let b = TestBroker::with_github_api(api).await;
+        let b = TestBroker::with_github_api(api_of(&upstream)).await;
         b.backend.set_github_app(Some(github_app_key().0));
+        Self::enrolled(b, upstream, permissions).await
+    }
+    /// The App is an item in a Connect server that itself allows only metadata. The
+    /// rest is what GitHub says it holds, as with `WARDEN_GITHUB_REQUEST_ALL=1`.
+    pub(super) async fn with_connect(permissions: &[Value]) -> (Self, MockServer) {
+        let mut fields = full(RSA2048_PKCS8);
+        fields.push(field("default_permissions", "metadata:read"));
+        let connect = with_item(fields).await;
+        let upstream = HttpsUpstream::start().await;
+        let api = api_of(&upstream);
+        let source = backend(&connect).with_requestable_permissions(Some(api.clone()));
+        let b = TestBroker::with_secret_backend_and_github_api(Arc::new(source), api).await;
+        (Self::enrolled(b, upstream, permissions).await, connect)
+    }
+    async fn enrolled(b: TestBroker, upstream: HttpsUpstream, permissions: &[Value]) -> Self {
         let key = b.add_delegate("controller").await;
         let policy:Vec<_>=permissions.iter().map(|p|json!({"project":PROJECT,"repository":REPO,"repository_id":1001,"permission":p})).collect();
         delegate::configure(
@@ -58,7 +82,7 @@ impl Setup {
             "selected",
         )
     }
-    async fn classify(&self, wire: &Value) -> TestResponse {
+    pub(super) async fn classify(&self, wire: &Value) -> TestResponse {
         self.b.api_post_json(&self.key, CLASSIFY, wire).await
     }
     async fn approved(&self, n: u32, wire: &Value) -> Value {

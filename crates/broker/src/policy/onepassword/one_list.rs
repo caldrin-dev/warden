@@ -2,13 +2,19 @@
 //! read with one item list. Each part is read and checked in the order separate reads
 //! would have, so the same problem refuses.
 
+use std::time::Instant;
+
 use warden_broker_proto::TargetName;
 
-use super::{OnePasswordConnect, TARGET_TAG, apps_among, permissions_among, select_app};
+use super::{
+    OnePasswordConnect, TARGET_TAG, apps_among, permissions_among, select_app, unverified,
+    with_extras,
+};
 use crate::policy::{
     GithubAppKey, GithubPermissionPolicy, LoginSecret, PolicyError, SshMode, SshTarget,
     not_a_relay_target,
 };
+use crate::requests::{Clock as _, SystemClock};
 
 impl OnePasswordConnect {
     /// See [`crate::policy::SecretBackend::ssh_target_for_login`].
@@ -47,10 +53,24 @@ impl OnePasswordConnect {
         owner: &str,
         accept: &(dyn Fn(&GithubPermissionPolicy) -> bool + Sync),
     ) -> Result<Option<GithubAppKey>, PolicyError> {
-        // The permissions then come with the App, from GitHub.
-        if self.upstreams.request_all.is_some() {
-            let app = self.selected_app(Some(owner)).await?;
-            return Ok(accept(app.permissions()).then_some(app));
+        // The permissions then come with the App, from GitHub. One operation asks at each
+        // of its checks, so what GitHub said within the last minute will do, but not to
+        // refuse: the permission may have been added since.
+        if let Some(api) = &self.upstreams.request_all {
+            let app = select_app(self.github_apps().await?, Some(owner))?;
+            let offered = async || {
+                let (extras, remembered) = api
+                    .requestable_recently(&app, SystemClock.now(), Instant::now())
+                    .await
+                    .map_err(|_| unverified())?;
+                Ok::<_, PolicyError>((with_extras(app.clone(), extras), remembered))
+            };
+            let (mut found, remembered) = offered().await?;
+            if remembered && !accept(found.permissions()) {
+                api.forget_permissions(&app);
+                (found, _) = offered().await?;
+            }
+            return Ok(accept(found.permissions()).then_some(found));
         }
         let items = self.github_items().await?;
         // The permission fields first: what they do not allow is refused as that, also

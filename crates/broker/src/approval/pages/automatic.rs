@@ -289,7 +289,7 @@ fn cards(rules: &[Rule], changeable: bool, now: i64) -> Html {
                 }
                 @if rule.needs_new_request() { p.detail { (NEW_REQUEST_NEEDED) } }
                 div.btns {
-                    @if changeable && rule.key != BoundKey::Revoked && !rule.needs_new_request() &&!matches!(rule.scope.target, RuleTarget::Installation {file_owner: Some(_), ..}) {
+                    @if changeable && rule.key != BoundKey::Revoked && !rule.needs_new_request() && !matches!(rule.scope.target, RuleTarget::Installation {file_owner: Some(_), ..}) {
                         a.btn.ghost href=(format!("/automatic?edit={}", rule.id)) {
                             @if enabled { "Edit rule" } @else { "Review and enable" }
                         }

@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::KeyPair;
-use aws_lc_rs::signature::RSA_PKCS1_SHA256;
+use aws_lc_rs::signature::{KeyPair as _, RSA_PKCS1_SHA256};
 use rustls_pki_types::PrivateKeyDer;
 use rustls_pki_types::pem::PemObject as _;
 use sha2::{Digest as _, Sha256};
@@ -201,6 +201,11 @@ impl GithubAppKey {
             )
             .map_err(|_| app_error("the App's private key could not sign"))?;
         Ok(signature)
+    }
+
+    /// The SHA-256 digest of the App's public key: it differs for another private key.
+    pub(crate) fn key_digest(&self) -> [u8; 32] {
+        Sha256::digest(self.key.public_key()).into()
     }
 
     /// The policy this App makes.
