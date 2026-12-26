@@ -257,8 +257,8 @@ stop and tell the person: they revoke one.
 <!-- warden:section release -->
 ### Releases, if the person asked you to make one
 
-Ask for the one release you were told to make, with `<sha>` the full 40-character commit id,
-on the default branch:
+Ask for the one release you were told to make, with `<sha>` the full 40-character commit id. If
+that commit is not on the default branch, say why in the goal: the owner is warned of it.
 
 ```sh
 warden request release <owner/name> <tag> --commit <sha> --goal "<what this release is>"
@@ -274,6 +274,9 @@ warden release publish <owner/name> <tag>
 
 Run `sign-manifest` once the draft release exists. When a step fails, its message decides:
 
+- It says that GitHub refused to put the signed tag in place: give the person the
+  message, and no command of your own. Once the tag is in place, take the steps that are left.
+- It says that a tag of this name appeared: never delete or move a tag. Tell the person.
 - It says that the step is used or done, that it may have taken effect, or that the
   release was or may have been published: never repeat the step. Check the release on
   GitHub and tell the person.

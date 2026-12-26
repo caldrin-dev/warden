@@ -6,6 +6,10 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+**A release can be of code that was never merged.** You decide which commit and tag name are
+released. The broker no longer refuses a commit off the default branch: the page warns you in red,
+and nothing else stops you. In a public repository, such a commit can come from anyone's fork.
+
 ### Added
 
 - `WARDEN_REQUEST_PENDING_SECS` sets [how long a request
@@ -53,6 +57,25 @@ All notable changes to this project are recorded here. The format follows
   methods warden knows first, and call any other one unknown.
 - `max_window` on SSH targets and API secrets, which had no effect, is ignored: another value
   no longer makes the item unusable.
+- A release of a commit that is not on the default branch can be requested, by an agent or under a
+  saved rule, also when the two share no history. The approval page, the rule and the grant say so in
+  red, and your passkey approves that fact too. If you approved a commit on the default branch and it
+  is no longer there, the tag step still refuses. If GitHub does not answer, the request is refused.
+- A release tag can have [any name](docs/agent-usage.md#releases) that git and GitHub accept, such as
+  `2026.12.1`, `cli/v1.2.0` or `nightly`. The link to compare with the release before uses only tags
+  of the same form. A tag ruleset for `v*` does not cover other names: [add
+  yours](docs/github-app.md#the-release-app). [Upgrade every CLI
+  first](docs/upgrading.md#releases-of-any-commit-and-tag-name): an older one cannot list a grant for
+  such a tag.
+- A release is refused before you are asked when git cannot hold its tag beside one that exists, such
+  as `cli/v1` beside `cli`, or when its manifest's name would be too long for GitHub.
+- When GitHub refuses to put a signed tag in place, the message leads to [the
+  steps](docs/github-app.md#when-github-refuses-the-tag) that use the signed tag already on GitHub, with
+  no new approval. A tag that someone else made meanwhile gets a message of its own.
+- A tag can hold text that a shell runs. If a workflow of yours starts on release tags, [read the name
+  from `$GITHUB_REF_NAME`](docs/github-app.md#the-release-app).
+- When an answer of GitHub's about a release is larger than the broker reads, the message no longer says
+  to try again.
 
 ### Fixed
 

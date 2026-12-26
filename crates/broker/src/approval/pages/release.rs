@@ -4,7 +4,7 @@
 //! contains can become markup, and nothing invisible can hide in it.
 
 use maud::{Html, html};
-use warden_broker_proto::release::{ReleaseGrant, ReleaseSteps};
+use warden_broker_proto::release::{ReleaseGrant, ReleaseSteps, ReleaseTag};
 use warden_broker_proto::{Access, CreateRequest, is_hidden_char};
 
 use super::{icon, warning_icon};
@@ -41,20 +41,65 @@ fn hides(c: char) -> bool {
 }
 
 /// The repository, tag and commit a release request names.
-fn target(request: &CreateRequest) -> Option<(&str, &str, &str)> {
+fn target(request: &CreateRequest) -> Option<(&str, &ReleaseTag, &str)> {
     match &request.access {
         Access::Release {
             repository,
             tag,
             commit,
-        } => Some((repository.as_str(), tag.as_str(), commit.as_str())),
+        } => Some((repository.as_str(), tag, commit.as_str())),
         _ => None,
     }
 }
 
+/// The red warning that the commit of a release is not on the default branch.
+pub(super) fn unmerged_note() -> Html {
+    html! {
+        div.sensitive-note role="note" {
+            strong {
+                (icon(14, "2.4", &warning_icon()))
+                "This code was not merged into the default branch"
+            }
+            p {
+                "Whatever protects that branch, such as reviews and checks, may never have seen \
+                 it. In a public repository, it can even come from someone else's fork."
+            }
+        }
+    }
+}
+
+/// The note that the name of `tag` may not be what it looks like, when that can be.
+pub(super) fn look_alike_note(tag: &ReleaseTag) -> Html {
+    html! {
+        @if !tag.as_str().is_ascii() {
+            span.detail {
+                "The tag has characters other than plain letters, digits and signs. Some look \
+                 like others."
+            }
+        }
+    }
+}
+
+/// `text` as part of the path of a link: every byte but ASCII letters, digits, `-`, `.`,
+/// `_`, `~` and the slash percent-encoded, so that a tag cannot start a query or a
+/// fragment.
+fn in_path(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'-' | b'.' | b'_' | b'~' | b'/' => char::from(b).to_string(),
+            _ if b.is_ascii_alphanumeric() => char::from(b).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
 /// The steps of a release in the owner's words, each with whether `progress`
 /// says it is used: a claimed step stays used even when it then failed.
-fn step_words(steps: &ReleaseSteps, tag: &str, progress: ReleaseProgress) -> Vec<(String, bool)> {
+fn step_words(
+    steps: &ReleaseSteps,
+    tag: &ReleaseTag,
+    progress: ReleaseProgress,
+) -> Vec<(String, bool)> {
     let mut words = Vec::new();
     if steps.tag {
         words.push((format!("sign and create tag {tag}"), progress.tag));
@@ -68,10 +113,19 @@ fn step_words(steps: &ReleaseSteps, tag: &str, progress: ReleaseProgress) -> Vec
     words
 }
 
-/// What approving a release gives, for the approval and pending pages.
-pub(super) fn access(request: &CreateRequest, policy: &ReleasePolicy) -> Html {
-    let (repository, tag, commit) = target(request).unwrap_or(("", "", ""));
+/// What approving a release gives, for the approval and pending pages. The warning about
+/// the commit comes before the line with the tag, whose length the agent chooses, so that no
+/// tag can push it off a phone's screen. `facts` is `None` in the list of requests, which does not read them.
+pub(super) fn access(
+    request: &CreateRequest,
+    policy: &ReleasePolicy,
+    facts: Option<&ReleaseFacts>,
+) -> Html {
+    let Some((repository, tag, commit)) = target(request) else {
+        return html! {};
+    };
     html! {
+        @if facts.is_some_and(|facts| !facts.on_default_branch) { (unmerged_note()) }
         span {
             "Release " code { bdi { (tag) } } " of " code { bdi { (repository) } }
             " at " code { (commit) }
@@ -79,6 +133,7 @@ pub(super) fn access(request: &CreateRequest, policy: &ReleasePolicy) -> Html {
         strong.badge.modify {
             (icon(14, "2.4", &warning_icon())) " Signs with your release key, and publishes"
         }
+        (look_alike_note(tag))
         span.detail {
             "Key " code { (policy.key_fingerprint) }
             ". warden does each step when this agent asks, once, and records it."
@@ -89,11 +144,16 @@ pub(super) fn access(request: &CreateRequest, policy: &ReleasePolicy) -> Html {
 /// What warden read from GitHub about the release, for the approval page: the commit,
 /// the changelog, a link to compare it with the last release, and the steps.
 pub(super) fn facts(request: &CreateRequest, policy: &ReleasePolicy, facts: &ReleaseFacts) -> Html {
-    let (repository, tag, commit) = target(request).unwrap_or(("", "", ""));
+    let Some((repository, tag, commit)) = target(request) else {
+        return html! {};
+    };
     let steps = policy.steps(facts.tag_in_place);
     let link = match &facts.previous_tag {
         Some(previous) => (
-            format!("https://github.com/{repository}/compare/{previous}...{commit}"),
+            format!(
+                "https://github.com/{repository}/compare/{}...{commit}",
+                in_path(previous.as_str())
+            ),
             format!("Compare {previous} with this commit"),
         ),
         None => (
@@ -101,7 +161,6 @@ pub(super) fn facts(request: &CreateRequest, policy: &ReleasePolicy, facts: &Rel
             "See this commit".to_owned(),
         ),
     };
-    let version = tag.strip_prefix('v').unwrap_or(tag);
     html! {
         div.field {
             span.label { "Commit · read from GitHub" }
@@ -115,11 +174,12 @@ pub(super) fn facts(request: &CreateRequest, policy: &ReleasePolicy, facts: &Rel
             span.detail {
                 (facts.commit_date)
                 @if facts.on_default_branch { " · on the default branch" }
+                @else { " · not on the default branch" }
             }
             a.stated-link href=(link.0) target="_blank" rel="noopener noreferrer" { (link.1) " on GitHub" }
         }
         div.field {
-            span.label { "Changelog for " (version) " · read from GitHub" }
+            span.label { "Changelog for " bdi { (tag.version()) } " · read from GitHub" }
             @match &facts.changelog {
                 Some(text) => {
                     pre.changelog tabindex="0" aria-label="Changelog" { (visible(text)) }
@@ -147,13 +207,15 @@ pub(super) fn facts(request: &CreateRequest, policy: &ReleasePolicy, facts: &Rel
 pub(super) fn grant_access(grant: &ReleaseGrant, progress: Option<ReleaseProgress>) -> Html {
     let progress = progress.unwrap_or(NOTHING_DONE);
     html! {
+        @if grant.off_default_branch { (unmerged_note()) }
         span {
             "Release " code { bdi { (grant.tag) } } " of " code { bdi { (grant.repository) } }
             " at " code { (grant.commit) }
         }
+        (look_alike_note(&grant.tag))
         span.detail { "Key " code { (grant.key_fingerprint) } }
         ul.steps role="list" {
-            @for (words, done) in step_words(&grant.steps, grant.tag.as_str(), progress) {
+            @for (words, done) in step_words(&grant.steps, &grant.tag, progress) {
                 li {
                     (words) ": "
                     @if done { strong.step-state.complete { "used" } }

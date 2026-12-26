@@ -236,14 +236,21 @@ fn exact(changes: &mut Changes, old: &ExactScope, new: &ExactScope) {
                 manifest,
                 publish,
                 tag_in_place,
+                off_default_branch,
             },
             ExactDetails::Release {
                 facts_digest: new_facts,
                 manifest: new_manifest,
                 publish: new_publish,
                 tag_in_place: new_tag,
+                off_default_branch: new_off,
             },
         ) => {
+            changes.compare(
+                "Merged into the default branch",
+                yes_no(!*off_default_branch),
+                yes_no(!*new_off),
+            );
             changes.compare("Tag exists", yes_no(*tag_in_place), yes_no(*new_tag));
             if facts_digest != new_facts {
                 changes.note_hidden(before, "What GitHub says about this release");

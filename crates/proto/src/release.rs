@@ -3,12 +3,17 @@
 use std::fmt;
 use std::str::FromStr;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::free_text::{FreeTextCheck, check_new_free_text, check_stored_line};
 use crate::{Id, ParseError};
 
-/// The longest tag accepted, in characters.
-const MAX_TAG_CHARS: usize = 64;
+/// The longest tag accepted, in bytes. GitHub refuses a push of a ref longer than 255
+/// bytes, and `refs/tags/` is part of the ref.
+const MAX_TAG_BYTES: usize = 255 - "refs/tags/".len();
+
+/// What an error about a tag calls it.
+const TAG_WHAT: &str = "release tag";
 
 /// A GitHub repository, `owner/name`. The owner matches
 /// `^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`, the name `^[A-Za-z0-9._-]{1,100}$` and is
@@ -72,83 +77,141 @@ impl RepoName {
     }
 }
 
-/// A release tag: `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`, at most 64
-/// characters. A new release request is checked further
-/// ([`CreateRequest::check_new`](crate::CreateRequest::check_new)): the
-/// pre-release is dot-separated identifiers, none empty, and the tag does not end
-/// in `.lock`. Deserializing does not ask for this, so that stored requests and
-/// audit lines still load.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+/// A release tag: any name of at most 245 bytes that git takes as `refs/tags/<tag>`,
+/// `git tag` makes and GitHub stores, such as `v1.2.3`, `2026.12.1`, `cli/v1.2.0` or
+/// `nightly`. So it has no space, no `~^:?*[\`, no `..` or `@{`, no empty part between
+/// slashes, no part that starts with `.` or ends with `.lock`, no `.` at its end, no
+/// `-` at its start, and is not `HEAD`; GitHub also refuses a name that starts with
+/// `refs/` or that is 40 hexadecimal digits. No character is hidden or blank, as the
+/// owner reads the name before approving it.
+///
+/// [`TryFrom`] and [`FromStr`] apply all of these rules, for a tag asked for now.
+/// Deserializing also takes what a stored request or the broker's answer may hold: a tag
+/// that git refuses and that is `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`, from
+/// earlier versions, and a character that only another version's Unicode tables know. One
+/// such tag must not make a whole list unreadable. Whatever takes a tag from an agent
+/// checks it with [`CreateRequest::check_new`](crate::CreateRequest::check_new).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[serde(into = "String")]
 pub struct ReleaseTag(String);
 
 impl TryFrom<String> for ReleaseTag {
     type Error = ParseError;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        let refused = || {
-            ParseError::new(
-                "release tag",
-                "must match ^v[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$ and be at most 64 characters",
-            )
-        };
-        if value.len() > MAX_TAG_CHARS {
-            return Err(refused());
+        check_tag(&value, check_new_free_text)?;
+        Ok(Self(value))
+    }
+}
+
+impl<'de> Deserialize<'de> for ReleaseTag {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        if !is_earlier_form(&value) {
+            check_tag(&value, check_stored_line).map_err(serde::de::Error::custom)?;
         }
-        let version = value.strip_prefix('v').ok_or_else(refused)?;
-        let (core, pre) = match version.split_once('-') {
-            Some((core, pre)) => (core, Some(pre)),
-            None => (version, None),
-        };
-        let numbers: Vec<&str> = core.split('.').collect();
-        let numeric = |s: &&str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-        let pre_ok = pre.is_none_or(|p| {
-            !p.is_empty()
-                && p.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
-        });
-        if numbers.len() == 3 && numbers.iter().all(numeric) && pre_ok {
-            Ok(Self(value))
-        } else {
-            Err(refused())
-        }
+        Ok(Self(value))
     }
 }
 string_newtype!(ReleaseTag);
 
+/// Whether `tag` has the only form that versions up to 0.36.0 accepted, of at most 64
+/// bytes.
+fn is_earlier_form(tag: &str) -> bool {
+    if tag.len() > 64 {
+        return false;
+    }
+    let Some(version) = tag.strip_prefix('v') else {
+        return false;
+    };
+    let (core, pre) = match version.split_once('-') {
+        Some((core, pre)) => (core, Some(pre)),
+        None => (version, None),
+    };
+    let numbers: Vec<&str> = core.split('.').collect();
+    numbers.len() == 3
+        && numbers
+            .iter()
+            .all(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        && pre.is_none_or(|p| {
+            !p.is_empty()
+                && p.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
+        })
+}
+
+/// Refuses a tag that git, `git tag` or GitHub would refuse, or whose characters
+/// `check_text` refuses, before the owner is asked and a step of the grant is spent on it.
+fn check_tag(tag: &str, check_text: FreeTextCheck) -> Result<(), ParseError> {
+    if tag.len() > MAX_TAG_BYTES {
+        return Err(ParseError::new(
+            TAG_WHAT,
+            "must be at most 245 bytes, 255 with refs/tags/",
+        ));
+    }
+    check_text(TAG_WHAT, tag)?;
+    let refused = |reason| Err(ParseError::new(TAG_WHAT, reason));
+    if tag.contains([' ', '~', '^', ':', '?', '*', '[', '\\'])
+        || tag.contains("..")
+        || tag.contains("@{")
+        || tag.ends_with('.')
+        || tag.split('/').any(|part| {
+            part.is_empty()
+                || part.starts_with('.')
+                // Case matters to git, so only the lower-case suffix is refused.
+                || part.rsplit_once('.').is_some_and(|(_, end)| end == "lock")
+        })
+    {
+        return refused("must be a name that git accepts under refs/tags/");
+    }
+    if tag.starts_with('-') || tag == "HEAD" {
+        return refused("must not start with a dash or be HEAD, which git tag refuses");
+    }
+    if tag.starts_with("refs/") || (tag.len() == 40 && tag.bytes().all(|b| b.is_ascii_hexdigit())) {
+        return refused("must not start with refs/ or look like a commit id, which GitHub refuses");
+    }
+    Ok(())
+}
+
 impl ReleaseTag {
-    /// The version, which is the tag without its leading `v`.
+    /// The version the tag names: without its leading `v` when a digit follows it
+    /// (`1.2.3` for `v1.2.3`), and otherwise the whole tag (`cli/v1.2.0`, `nightly`).
+    /// It may hold a slash and other characters that a file name must not: see
+    /// [`Self::file_version`].
     #[must_use]
-    #[expect(
-        clippy::string_slice,
-        reason = "every way to make a tag checks that it starts with `v`, and a default would hide a tag that did not"
-    )]
     pub fn version(&self) -> &str {
-        &self.0[1..]
+        self.0
+            .strip_prefix('v')
+            .filter(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+            .unwrap_or(&self.0)
     }
 
-    /// Refuses a tag asked for now that git would not take as `refs/tags/<tag>`,
-    /// or whose pre-release has an empty identifier, before the owner is asked and
-    /// a step of the grant is spent on it. This is not all `SemVer` asks: a number
-    /// with a leading zero, which git takes, passes.
-    pub(crate) fn check_new(&self) -> Result<(), ParseError> {
-        let empty_identifier = self
-            .0
-            .split_once('-')
-            .is_some_and(|(_, pre)| pre.split('.').any(str::is_empty));
-        // Case matters to git, so only the lower-case suffix is refused.
-        if empty_identifier
-            || self
-                .0
-                .rsplit_once('.')
-                .is_some_and(|(_, end)| end == "lock")
-        {
-            return Err(ParseError::new(
-                "release tag",
-                "must have no empty pre-release identifier and must not end in .lock",
-            ));
+    /// [`Self::version`] as part of a file name, `[A-Za-z0-9._+-]+` that starts with
+    /// neither a dash nor a dot. Each run of other characters becomes one dash, and dashes
+    /// and dots at the start go: `cli-v1.2.0` for `cli/v1.2.0`. A tag of which nothing
+    /// is left gives `tag`. So two tags can give the same text, as `v1.2.3` and `1.2.3` do.
+    #[must_use]
+    pub fn file_version(&self) -> String {
+        let is_plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-');
+        let mut name = String::new();
+        let mut replaced = false;
+        for c in self.version().chars() {
+            if is_plain(c) {
+                name.push(c);
+            } else if !replaced {
+                name.push('-');
+            }
+            replaced = !is_plain(c);
         }
-        Ok(())
+        match name.trim_start_matches(['-', '.']) {
+            "" => "tag".to_owned(),
+            name => name.to_owned(),
+        }
+    }
+
+    /// Refuses a tag asked for now that only stored requests may hold.
+    pub(crate) fn check_new(&self) -> Result<(), ParseError> {
+        check_tag(&self.0, check_new_free_text)
     }
 }
 
@@ -216,6 +279,10 @@ pub struct ReleaseGrant {
     pub tag: ReleaseTag,
     /// The commit the tag points at, as the owner approved it.
     pub commit: CommitId,
+    /// Whether the owner approved a commit that was not on the default branch. False, and
+    /// absent, in every grant made before such a commit could be approved.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub off_default_branch: bool,
     /// `SHA256:...` fingerprint of the key that signs the manifest.
     pub key_fingerprint: String,
     /// The steps the owner approved.

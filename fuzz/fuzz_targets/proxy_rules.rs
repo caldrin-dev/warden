@@ -1,8 +1,9 @@
 //! The rules an agent's proxied call must pass before the secret is attached:
 //! a request that passes may only go where the policy says.
 //!
-//! Input: a first byte picking the path prefix, then fields split on `0xFF`:
-//! method, URL, body, and two header names and values. The rest of the input
+//! Input: a first byte picking the path prefix and, with its top bit, a policy that
+//! lists no methods, then fields split on `0xFF`: method, URL, body, and two header
+//! names and values. The rest of the input
 //! is also read as the route's JSON body.
 
 #![no_main]
@@ -12,9 +13,9 @@ use base64::engine::general_purpose::STANDARD;
 use http::{HeaderName, Method};
 use libfuzzer_sys::fuzz_target;
 use url::Url;
-use warden_broker::policy::{ApiSecretPolicy, Listing, ValueFormat};
+use warden_broker::policy::{AllowedMethods, ApiSecretPolicy, Listing, ValueFormat};
 use warden_broker::proxy::{Prepared, check};
-use warden_broker_proto::{ProxyRequest, SecretName, Window};
+use warden_broker_proto::{ProxyRequest, SecretName};
 use warden_fuzz::{fields, text};
 
 const PREFIXES: [&str; 4] = ["/", "/api", "/api/", "/v1/repos"];
@@ -47,17 +48,22 @@ const NEVER_SENT: [&str; 18] = [
     "via",
 ];
 
-fn policy(prefix: &str) -> Option<ApiSecretPolicy> {
+fn policy(prefix: &str, any_method: bool) -> Option<ApiSecretPolicy> {
+    // CONNECT and TRACE must never pass, even listed in a policy.
+    let listed = vec![Method::GET, Method::POST, Method::CONNECT, Method::TRACE];
     Some(ApiSecretPolicy {
         name: SecretName::try_from("home-api".to_owned()).ok()?,
         origin: Url::parse("https://api.example.com").ok()?.origin(),
         header: HeaderName::from_static("x-api-key"),
         format: ValueFormat::default(),
-        // CONNECT and TRACE must never pass, even listed in a policy.
-        methods: vec![Method::GET, Method::POST, Method::CONNECT, Method::TRACE],
+        methods: if any_method {
+            AllowedMethods::Any
+        } else {
+            AllowedMethods::Listed(listed)
+        },
         path_prefix: prefix.to_owned(),
         ca_pem: None,
-        max_window: Window::H1,
+        provider_max: None,
         listing: Listing::Full,
     })
 }
@@ -124,7 +130,9 @@ fn check_prepared(policy: &ApiSecretPolicy, req: &ProxyRequest, prepared: &Prepa
     check_path(url.path(), &policy.path_prefix);
     assert_eq!(Url::parse(url.as_str()).ok().as_ref(), Some(url));
 
-    assert!(policy.methods.contains(&prepared.method));
+    if let AllowedMethods::Listed(methods) = &policy.methods {
+        assert!(methods.contains(&prepared.method));
+    }
     assert_ne!(prepared.method, Method::CONNECT);
     assert_ne!(prepared.method, Method::TRACE);
 
@@ -191,7 +199,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     let prefix = PREFIXES[usize::from(*select) % PREFIXES.len()];
-    let Some(policy) = policy(prefix) else {
+    let Some(policy) = policy(prefix, select & 0x80 != 0) else {
         panic!("the fixed policy is valid");
     };
 

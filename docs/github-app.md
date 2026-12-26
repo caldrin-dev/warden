@@ -523,20 +523,82 @@ keys of one App.
   without it is refused when the release is asked for.
 - **Tag ruleset.** The tag step creates `refs/tags/<tag>` as the App. If you protect release
   tags with a [ruleset](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/about-rulesets)
-  that restricts creating, updating and deleting `v*` tags (you should), the release App must be
+  that restricts creating, updating and deleting `v*` tags (you should, and also the tags of
+  another form that you release, such as `cli/**`), the release App must be
   that ruleset's only bypass actor, in place of a repository administrator. Then the broker
   creates a release's tags, and so can an administrator only by changing the ruleset. GitHub
   lets an App be a bypass actor on a repository owned by a user as well as on one owned by an
   organization (confirmed on a user-owned repository). The server does not check your ruleset.
-  `warden-server doctor --check-github` fails when no active ruleset restricts those tags. GitHub
+  `warden-server doctor --check-github` fails when no active ruleset restricts `v*` tags, and does not look at others. GitHub
   shows the bypass list only to those who can change the ruleset, which this App must not be able
   to, so doctor asks you to check that list yourself.
+- **Workflows that a tag starts** get a name that the agent chose, which can hold text that a shell
+  runs. In a `run` script, use `"$GITHUB_REF_NAME"`, never `${{ github.ref_name }}`: GitHub puts the second
+  into the script before the shell reads it.
 - **Egress.** The broker needs outbound HTTPS to `api.github.com` and to
   `uploads.github.com`, where it attaches the manifest to the draft release. If you limit its
   egress as [the deployment guide](deployment.md#lock-wardens-egress) does, allow both.
 - **Rotation** works as for the agent's App: add a key on GitHub, put it in the item, delete
   the old key. Changing the App or the release key while a grant is open makes its remaining steps
   fail with `policy changed; request access again`: ask again.
+
+### When GitHub refuses the tag
+
+You can approve a release and GitHub can still refuse to put its tag in place. Two causes stay until
+someone changes something, so another approval would not help:
+
+- **The release changes workflow files.** The release App has no `workflows` permission. GitHub may
+  refuse it a tag on a commit that is not on the default branch and whose files under
+  `.github/workflows/` differ from that branch's. warden cannot know this before it tries.
+- **A tag ruleset** does not let the release App create that tag.
+
+The agent then says so, with the id of a tag object. That object is the release's tag, signed with your
+release key, and it is already on GitHub: only its name is missing. Create the name yourself, in bash or
+zsh, with a `gh` login that may write workflow files and that the ruleset lets create the tag.
+
+The agent chose the tag, and a tag can hold quotes, `$(…)` and other text that a shell runs. So **never
+type or paste the tag into a command**, also not between quotes, and use no command that the agent
+gives you for this. The steps below read the tag from the signed object instead.
+
+1. Take the id from the audit log: it is `signed` in the entry `release_step_started` of this grant. It
+   must be the id that the agent gave. If it is not, stop: an agent that can push can make a tag object of
+   its own, on other code.
+2. Run this line alone. Then paste the id, press Enter and press Ctrl-D:
+
+   ```sh
+   id=$(cat)
+   ```
+
+3. Read the signed tag. This changes nothing. It prints the commit, then the tag's name after
+   `refs/tags/` and the id. In the name, `\"` stands for a quote, and `\u0026`, `\u003c` and `\u003e` for
+   `&`, `<` and `>`. If it prints only an empty line, the id is not one that GitHub has as a tag: go back
+   to step 2.
+
+   ```sh
+   repo=example-owner/example-repo
+   [[ $id =~ ^[0-9a-f]{40}$ ]] && ref=$(gh api "repos/$repo/git/tags/$id" \
+     --jq '{ref: ("refs/tags/" + .tag), sha: .sha}') || ref=
+   [[ -n $ref ]] && gh api "repos/$repo/git/tags/$id" --jq '.object.sha'
+   printf '%s\n' "$ref"
+   ```
+
+4. If those are the commit and the tag you approved, put the tag in place:
+
+   ```sh
+   [[ -n $ref ]] && printf '%s\n' "$ref" | gh api "repos/$repo/git/refs" --method POST --input -
+   ```
+
+If GitHub answers `Reference already exists`, there is a tag of that name. **Do not delete or move an
+existing tag** to make room: others may already use it, and a workflow may have released from it. Find
+out who made it first. The same holds when the agent says that a tag of this name appeared before the
+signed one was in place.
+
+The agent then goes on with the steps that are left, under the approval you gave. The publish step
+checks that the tag is signed by your release key and on the commit you approved.
+
+The agent gets this answer for every refusal of GitHub's that is not a limit on calls or a login that
+GitHub does not take. GitHub can also limit calls with an answer that looks like a refusal. The steps
+are right for that case too.
 
 What the broker will and will not do with it, and what stays open, is in
 [the threat model](threat-model.md#phone-approved-releases). In short: it creates the tag you

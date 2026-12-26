@@ -16,9 +16,11 @@ mod automatic;
 mod broken_off;
 mod cut_publish;
 mod manifest;
+mod names;
 mod publish;
 mod publish_changed;
 mod publish_outcome;
+mod refused_ref;
 mod request;
 mod steps;
 mod tag;
@@ -157,12 +159,21 @@ async fn approved(h: &Harness) -> warden_broker::requests::ActiveRelease {
 
 /// [`approved`], for a release of `tag`.
 async fn approved_tag(h: &Harness, tag: &str) -> warden_broker::requests::ActiveRelease {
+    approved_at(h, tag, HEAD).await
+}
+
+/// [`approved`], for a release of `tag` at `commit`.
+async fn approved_at(
+    h: &Harness,
+    tag: &str,
+    commit: &str,
+) -> warden_broker::requests::ActiveRelease {
     let request = warden_broker_proto::CreateRequest {
         goal: "Release 1.2.3".to_owned().try_into().unwrap(),
         access: warden_broker_proto::Access::Release {
             repository: repo(REPO),
             tag: tag.to_owned().try_into().unwrap(),
-            commit: HEAD.to_owned().try_into().unwrap(),
+            commit: commit.to_owned().try_into().unwrap(),
         },
         window: warden_broker_proto::Window::D1,
         session: None,

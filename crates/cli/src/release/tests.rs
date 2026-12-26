@@ -56,6 +56,7 @@ fn commands_validate_repository_and_tag() {
     for line in [
         "tag example-owner/example-repo v1.2.3",
         "publish example-owner/example-repo v1.2.3-rc.1",
+        "publish example-owner/example-repo cli/v1.2.0",
         "sign-manifest example-owner/example-repo v1.2.3 SHA256SUMS",
     ] {
         let args = std::iter::once("warden")
@@ -74,9 +75,10 @@ fn commands_validate_repository_and_tag() {
     for line in [
         "tag not-a-repo v1.2.3",
         "tag ../repo v1.2.3",
-        "tag example-owner/example-repo 1.2.3",
-        "publish example-owner/example-repo v1.2",
-        "sign-manifest example-owner/example-repo main SHA256SUMS",
+        "tag example-owner/example-repo --delete",
+        "tag example-owner/example-repo -- --delete",
+        "publish example-owner/example-repo v1..2",
+        "sign-manifest example-owner/example-repo ../main SHA256SUMS",
         "sign-manifest example-owner/example-repo v1.2.3",
     ] {
         let args = std::iter::once("warden")

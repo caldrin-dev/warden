@@ -291,7 +291,7 @@ fn destination_access(
                 html! { span { "This request does not match its GitHub destination" } }
             }
         }
-        Destination::Release(policy) => release::access(request, policy),
+        Destination::Release(policy) => release::access(request, policy, None),
     }
 }
 

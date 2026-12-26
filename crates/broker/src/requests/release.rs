@@ -12,20 +12,30 @@ use warden_broker_proto::release::{self, CommitId, ReleaseSteps, ReleaseTag, Rep
 use warden_broker_proto::{Access, AgentName};
 
 use super::{RequestError, Requests, release_version};
-use crate::github_release::{GithubError, ReleaseClient};
+use crate::github_release::{GithubError, ReleaseClient, is_asset_name};
 use crate::policy::{ManifestSpec, PolicyError, ReleaseAppKey, ReleaseSigningKey};
 
-/// What the broker says when the commit is not on the default branch.
-const OFF_DEFAULT_BRANCH: &str = "the commit is not on the repository's default branch";
 /// What the broker says about a tag that already exists but is not its own.
 const TAG_NOT_OURS: &str = "the tag exists on another commit or under another key";
+/// What the broker says about a tag that git cannot hold beside one that exists.
+pub(crate) const TAG_CLASHES: &str = "git cannot hold this tag beside one that exists, as with \
+                                      cli and cli/v1: neither name can be a folder in the other; \
+                                      choose another tag";
+/// What the broker says when GitHub would refuse the manifest's files for their names.
+const MANIFEST_NAME_TOO_LONG: &str = "with this tag, the name of the manifest's signature would be \
+                                      longer than the 255 characters GitHub takes; choose a \
+                                      shorter tag";
 /// What the broker says when there is nothing for a grant to do.
 const NOTHING_LEFT: &str = "nothing left to do: the tag exists and this repository signs no manifest and publishes nothing";
 /// What the broker says when GitHub has no such repository installation or commit.
 const NOT_ON_GITHUB: &str =
     "GitHub has no such commit, or the release App is not installed on this repository";
-/// What the broker says when GitHub cannot be asked, whatever the reason.
+/// What the broker says when GitHub cannot be asked, for a reason that may pass.
 const GITHUB_UNAVAILABLE: &str = "GitHub could not be asked about this release; try again";
+/// What the broker says when it does not read an answer of GitHub to its end.
+const ANSWER_TOO_LARGE: &str = "one of GitHub's answers about this release, such as the commit or \
+                                CHANGELOG.md, is larger than the broker reads (1 MiB); asking \
+                                again gives the same answer";
 
 /// What the broker read from GitHub for a release request, stored with it as JSON.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -34,8 +44,7 @@ pub struct ReleaseFacts {
     pub commit_title: String,
     /// When the commit was made, as `YYYY-MM-DDTHH:MM:SSZ`.
     pub commit_date: String,
-    /// Whether the commit is on the default branch. A request for one that is
-    /// not is refused, so this is true in every stored request.
+    /// Whether the commit is on the default branch. The page warns when it is not.
     pub on_default_branch: bool,
     /// The changelog section for the version, if the commit has one.
     pub changelog: Option<String>,
@@ -45,7 +54,7 @@ pub struct ReleaseFacts {
     pub changelog_cut: bool,
     /// Whether the tag was already in place, signed by the repository's key.
     pub tag_in_place: bool,
-    /// The highest release tag below this one, for a link to compare them.
+    /// The tag of the same form just below this one, for a link to compare them.
     pub previous_tag: Option<ReleaseTag>,
 }
 
@@ -90,7 +99,9 @@ impl ReleasePolicy {
         Self {
             repository: key.repository().clone(),
             key_fingerprint: key.fingerprint(),
-            manifest: key.manifest().map(|spec| spec.file_name(tag.version())),
+            manifest: key
+                .manifest()
+                .map(|spec| spec.file_name(&tag.file_version())),
             publish: key.publish(),
             key_digest: key.destination_digest(),
             app_digest: app.digest(),
@@ -126,6 +137,17 @@ impl ReleasePolicy {
     }
 }
 
+impl ReleaseFacts {
+    /// Lowercase hex digest of what approving the release with these facts under `policy`
+    /// binds the owner's passkey to: [`ReleasePolicy::digest`], and whether the commit is
+    /// on the default branch, which decides what the page warns of.
+    pub(super) fn approval_digest(&self, policy: &ReleasePolicy) -> String {
+        let place = if self.on_default_branch { "on" } else { "off" };
+        let text = format!("{} {place} the default branch", policy.digest());
+        hex::encode(Sha256::digest(text.as_bytes()))
+    }
+}
+
 /// The key and App a release of `repository` needs. A repository with no key, or a
 /// broker with no App, gets the same answer: releases are not configured.
 fn not_configured(e: PolicyError) -> RequestError {
@@ -142,6 +164,7 @@ fn github_failed(e: &GithubError) -> RequestError {
     tracing::warn!(error = %e, "release request: GitHub could not be asked");
     match e {
         GithubError::NotFound => RequestError::Rejected(NOT_ON_GITHUB.to_owned()),
+        GithubError::TooLarge => RequestError::Rejected(ANSWER_TOO_LARGE.to_owned()),
         _ => RequestError::Rejected(GITHUB_UNAVAILABLE.to_owned()),
     }
 }
@@ -173,7 +196,8 @@ impl Requests {
     /// A release request with the repository's key and the App, which are read here.
     ///
     /// # Errors
-    /// [`RequestError::Rejected`] with [`release::NOT_CONFIGURED`], or backend errors.
+    /// [`RequestError::Rejected`] with [`release::NOT_CONFIGURED`], or with
+    /// [`MANIFEST_NAME_TOO_LONG`], or backend errors.
     pub(super) async fn release_candidate(
         &self,
         access: &Access,
@@ -196,6 +220,12 @@ impl Requests {
             .release_app(repository)
             .await
             .map_err(not_configured)?;
+        if let Some(spec) = key.manifest() {
+            let signature = format!("{}.sig", spec.file_name(&tag.file_version()));
+            if !is_asset_name(&signature) {
+                return Err(RequestError::Rejected(MANIFEST_NAME_TOO_LONG.to_owned()));
+            }
+        }
         Ok(ReleaseCandidate {
             repository: repository.clone(),
             tag: tag.clone(),
@@ -249,8 +279,9 @@ pub(super) struct ReleaseCandidate {
     app: ReleaseAppKey,
 }
 
-/// Read what the owner is shown, and refuse a commit off the default branch and a
-/// tag that is not the repository key's own at the commit.
+/// Read what the owner is shown, and refuse a tag that is not the repository key's own
+/// at the commit or that git cannot hold, and a commit whose place on the default branch
+/// GitHub does not tell.
 async fn read_facts(
     client: &ReleaseClient<'_>,
     key: &ReleaseSigningKey,
@@ -258,19 +289,25 @@ async fn read_facts(
     commit: &CommitId,
 ) -> Result<ReleaseFacts, RequestError> {
     let info = client.commit(commit).await.map_err(|e| github_failed(&e))?;
-    if !client
+    let on_default_branch = client
         .on_default_branch(commit)
         .await
-        .map_err(|e| github_failed(&e))?
-    {
-        return Err(RequestError::Rejected(OFF_DEFAULT_BRANCH.to_owned()));
-    }
+        .map_err(|e| github_failed(&e))?;
     let tag_in_place = match client
         .tag_target(tag)
         .await
         .map_err(|e| github_failed(&e))?
     {
-        None => false,
+        None => {
+            if client
+                .tag_clashes(tag)
+                .await
+                .map_err(|e| github_failed(&e))?
+            {
+                return Err(RequestError::Rejected(TAG_CLASHES.to_owned()));
+            }
+            false
+        }
         Some(existing) => {
             let ours = existing.commit.as_ref() == Some(commit)
                 && existing
@@ -292,7 +329,7 @@ async fn read_facts(
     Ok(ReleaseFacts {
         commit_title: info.title,
         commit_date: info.date,
-        on_default_branch: true,
+        on_default_branch,
         changelog: changelog.map(|section| section.text),
         changelog_cut,
         tag_in_place,

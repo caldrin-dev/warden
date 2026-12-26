@@ -79,6 +79,9 @@ pub(crate) enum ExactDetails {
         manifest: Option<String>,
         publish: bool,
         tag_in_place: bool,
+        /// Also in `facts_digest`; kept for the rule's page to warn.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        off_default_branch: bool,
     },
 }
 
@@ -116,13 +119,14 @@ impl ExactScope {
                 ExactDetails::CommitSigning(policy.grant())
             }
             (Access::Release { repository, .. }, Destination::Release(policy), Some(facts))
-                if repository.matches(&policy.repository) && facts.on_default_branch =>
+                if repository.matches(&policy.repository) =>
             {
                 ExactDetails::Release {
                     facts_digest: sha256_hex(&serde_json::to_string(facts)?),
                     manifest: policy.manifest.clone(),
                     publish: policy.publish,
                     tag_in_place: facts.tag_in_place,
+                    off_default_branch: !facts.on_default_branch,
                 }
             }
             _ => {
@@ -518,8 +522,12 @@ mod tests {
             approved,
             ExactScope::new(&access, &dest, Some(&facts)).unwrap()
         );
+        facts.changelog = None;
         facts.on_default_branch = false;
-        assert!(ExactScope::new(&access, &dest, Some(&facts)).is_err());
+        assert_ne!(
+            approved,
+            ExactScope::new(&access, &dest, Some(&facts)).unwrap()
+        );
         assert!(ExactScope::new(&access, &dest, None).is_err());
     }
 }

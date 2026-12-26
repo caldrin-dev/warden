@@ -66,6 +66,7 @@ pub(super) fn remembered_ssh_pages() -> Vec<(&'static str, Html)> {
             manifest: Some("SHA256SUMS".to_owned()),
             publish: true,
             tag_in_place: false,
+            off_default_branch: false,
         };
     }
     let mut pages = changed_reviews(&plan, &stopped, &release);
@@ -149,6 +150,41 @@ fn changed_release(plan: &RulePlan, release: &Rule) -> Html {
         settings: policy.settings,
     };
     automatic::review(&new.replacing(old, current), "reviewed", "{}", None)
+}
+
+/// The same release can leave the default branch, when that branch is rewritten.
+#[test]
+fn a_review_says_that_the_code_is_no_longer_merged() {
+    use crate::requests::automatic::{ExactDetails, ExactScope, RuleTarget, page_fixture};
+    use warden_broker_proto::Access;
+
+    let release = |off_default_branch| {
+        let mut scope = page_fixture().0.scope;
+        scope.target = RuleTarget::Exact(ExactScope {
+            access: Access::Release {
+                repository: "example-owner/example-repo".parse().unwrap(),
+                tag: "v1.2.3".parse().unwrap(),
+                commit: "1".repeat(40).parse().unwrap(),
+            },
+            destination_digest: "2".repeat(64),
+            details: ExactDetails::Release {
+                facts_digest: "3".repeat(64),
+                manifest: None,
+                publish: true,
+                tag_in_place: false,
+                off_default_branch,
+            },
+            provider_limit: None,
+        });
+        scope
+    };
+    let changes = |old, new| {
+        crate::approval::pages::rule_changes::section(&release(old), &release(new), None)
+            .into_string()
+    };
+    let row = "Merged into the default branch";
+    assert!(changes(false, true).contains(row));
+    assert!(!changes(true, true).contains(row));
 }
 
 /// The review of a Nomad rule, of whose settings the page can show none.

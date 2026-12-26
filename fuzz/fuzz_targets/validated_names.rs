@@ -52,8 +52,9 @@ fn is_repo_name(s: &str) -> bool {
             .all(|b| alnum(b) || matches!(b, b'.' | b'_' | b'-'))
 }
 
-/// `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`, at most 64 characters
-fn is_release_tag(s: &str) -> bool {
+/// `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`, at most 64 characters: all that versions
+/// up to 0.36.0 accepted, some of which git refuses.
+fn is_earlier_release_tag(s: &str) -> bool {
     let Some(rest) = s.strip_prefix('v') else {
         return false;
     };
@@ -71,6 +72,24 @@ fn is_release_tag(s: &str) -> bool {
                 && p.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-'))
         })
+}
+
+/// An ASCII name that git takes under `refs/tags/`, that `git tag` makes and that GitHub
+/// stores, of at most 245 bytes: 255 with `refs/tags/`.
+fn is_ascii_git_tag(s: &str) -> bool {
+    (1..=245).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_graphic() && !b"~^:?*[\\".contains(&b))
+        && !s.contains("..")
+        && !s.contains("@{")
+        && !s.ends_with('.')
+        && !s.split('/').any(|part| {
+            part.is_empty() || part.starts_with('.') || part.strip_suffix(".lock").is_some()
+        })
+        && !s.starts_with('-')
+        && s != "HEAD"
+        && !s.starts_with("refs/")
+        && !is_hex40(&s.to_ascii_lowercase())
 }
 
 fn is_hex40(s: &str) -> bool {
@@ -172,8 +191,43 @@ fn is_combining_mark(c: char) -> bool {
         | '\u{fe00}'..='\u{fe0f}' | '\u{fe20}'..='\u{fe2f}')
 }
 
-/// A release request is accepted as new exactly when its tag has no empty
-/// pre-release identifier and does not end in `.lock`.
+/// A tag that can be asked for now shows as itself: no character of it is hidden or blank.
+fn check_shown_tag(tag: &ReleaseTag) {
+    let text = tag.as_str();
+    assert!(
+        !text
+            .chars()
+            .any(|c| is_wide_space(c) || is_blank(c) || is_private_use(c)),
+        "{text:?}"
+    );
+}
+
+/// A tag that was read, also from what is stored, keeps the line it is on, and its version
+/// is safe in a file name.
+fn check_read_tag(tag: &ReleaseTag) {
+    let text = tag.as_str();
+    assert!((1..=245).contains(&text.len()), "{text:?}");
+    assert!(
+        !text
+            .chars()
+            .any(|c| c == ' ' || c.is_control() || is_invisible(c)),
+        "{text:?}"
+    );
+    assert!(text.ends_with(tag.version()), "{text:?}");
+    let name = tag.file_version();
+    assert!(
+        !name.is_empty() && !name.starts_with(['-', '.']),
+        "{text:?}"
+    );
+    assert!(
+        name.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-')),
+        "{text:?}"
+    );
+}
+
+/// An ASCII tag is accepted in a new release request exactly when git and GitHub take it,
+/// and is read from what is stored when an earlier version accepted it too.
 fn check_new_release_tag(text: &str) {
     let body = serde_json::json!({
         "goal": "release",
@@ -186,17 +240,34 @@ fn check_new_release_tag(text: &str) {
         "window": "1d",
     });
     let Ok(request) = serde_json::from_value::<CreateRequest>(body) else {
-        assert!(!is_release_tag(text), "{text:?}");
+        assert!(
+            !is_ascii_git_tag(text) && !is_earlier_release_tag(text),
+            "{text:?}"
+        );
         return;
     };
-    let empty_identifier = text
-        .split_once('-')
-        .is_some_and(|(_, pre)| pre.split('.').any(str::is_empty));
-    assert_eq!(
-        request.check_new().is_ok(),
-        !empty_identifier && text.strip_suffix(".lock").is_none(),
-        "{text:?}"
-    );
+    if let Access::Release { tag, .. } = &request.access {
+        check_read_tag(tag);
+        assert_eq!(
+            request.check_new().is_ok(),
+            ReleaseTag::try_from(text.to_owned()).is_ok(),
+            "{text:?}"
+        );
+        if request.check_new().is_ok() {
+            check_shown_tag(tag);
+        }
+    }
+    if text.is_ascii() {
+        assert_eq!(
+            request.check_new().is_ok(),
+            is_ascii_git_tag(text),
+            "{text:?}"
+        );
+        assert!(
+            is_ascii_git_tag(text) || is_earlier_release_tag(text),
+            "{text:?}"
+        );
+    }
 }
 
 fn check_goal(text: &str) {
@@ -327,7 +398,7 @@ fn check_request(data: &[u8]) {
     } = &request.access
     {
         assert!(is_repo_name(repository.as_str()));
-        assert!(is_release_tag(tag.as_str()));
+        check_read_tag(tag);
         assert!(is_hex40(commit.as_str()));
     }
     if let Access::GithubToken(github) = &request.access {
@@ -386,7 +457,6 @@ fuzz_target!(|data: &[u8]| {
     check_exact!(UnixUser, is_unix_user, text);
     check_exact!(RepoName, is_repo_name, text);
     check_permission(text);
-    check_exact!(ReleaseTag, is_release_tag, text);
     check_exact!(CommitId, is_hex40, text);
     check_exact!(Id, is_hex32, text);
     check_exact!(Nonce, is_hex32, text);

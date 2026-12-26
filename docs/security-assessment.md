@@ -1,5 +1,15 @@
 # Security assessment
 
+**2026-12-26, releases of any commit and tag name.** The broker no longer refuses to
+release a commit that is not on the default branch. A branch's protection, such as a
+required review, then no longer stands behind a release: the owner's reading of the page
+does, with a red warning that the passkey approval includes. In a public repository the
+commit can come from a stranger's fork. Tags can have any name git accepts, so the name
+is checked where it becomes a path, a link or a file name, and a tag ruleset for `v*` alone
+leaves other release tags open. This makes a hurried approval (risk 1) cost more. The
+ratings do not change. Details are in
+[the threat model](threat-model.md#phone-approved-releases).
+
 **2026-12-26, remembered GitHub permissions.** With
 `WARDEN_GITHUB_REQUEST_ALL=1`, the checks of a native controller's operation use
 what GitHub said the App holds for up to 60 seconds. A permission removed at
