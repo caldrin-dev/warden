@@ -319,6 +319,9 @@ pub struct Config {
     /// pending limit) and `WARDEN_REQUEST_LIMIT_WINDOW_SECS` (default 600, 60
     /// to 3600).
     pub requests: RequestLimits,
+    /// `WARDEN_REQUEST_PENDING_SECS`, default 1800, 60 to 86400: seconds a request waits
+    /// for the owner.
+    pub request_pending_secs: u32,
     /// `WARDEN_COMMIT_SIGNING_MAX_PER_DAY`, default 5000, 1 to 1000000: signatures per
     /// commit signing grant per UTC day.
     pub commit_signing_max_per_day: u32,
@@ -684,6 +687,13 @@ impl Config {
 
         let proxy = proxy_limits(&get)?;
         let requests = request_limits(&get)?;
+        let request_pending_secs = bounded_u32(
+            &get,
+            "WARDEN_REQUEST_PENDING_SECS",
+            60..=crate::requests::MAX_PENDING_SECS,
+            "must be a whole number of seconds from 60 to 86400",
+            crate::requests::DEFAULT_PENDING_SECS,
+        )?;
         let commit_signing_max_per_day = commit_signing_max_per_day(&get)?;
         let (proxy_max_calls_per_day, relay_max_sessions_per_day) = daily_use_limits(&get)?;
         let github_unused_days = bounded_u32(
@@ -734,6 +744,7 @@ impl Config {
             notify,
             proxy,
             requests,
+            request_pending_secs,
             commit_signing_max_per_day,
             proxy_max_calls_per_day,
             relay_max_sessions_per_day,

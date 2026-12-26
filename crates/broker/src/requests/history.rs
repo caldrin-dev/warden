@@ -69,6 +69,8 @@ pub(crate) struct Details {
     pub grant: Option<Id>,
     pub grant_request: Option<Id>,
     pub refused: Option<String>,
+    /// Why the broker cancelled the request, if it did.
+    pub cancelled: Option<String>,
     pub decided_at: Option<i64>,
     pub permissions: Option<String>,
     pub grant_expires: Option<i64>,
@@ -101,6 +103,7 @@ const SELECT_HISTORY: &str = "
            CASE WHEN f.request_id IS NOT NULL THEN 'refused'
                 WHEN g.id IS NOT NULL AND g.revoked_at IS NOT NULL THEN 'revoked'
                 ELSE r.status END AS outcome,
+           CASE WHEN r.status = 'cancelled' THEN r.error END AS cancelled,
            CASE WHEN r.approval_token_hash LIKE 'automatic:%' THEN d.rule_id END AS rule_id,
            d.revision, d.reused=1 AS reused, f.reason, g.id AS grant_id, g.request_id AS grant_request, g.window_secs,
            g.not_after, g.revoked_at, g.revoked_by, g.unused_secs,
@@ -350,6 +353,7 @@ fn read_entry(row: &PgRow, now: i64) -> Result<HistoryEntry, RequestError> {
             revoked_at,
             grant_expires,
             refused: row.try_get("reason")?,
+            cancelled: row.try_get("cancelled")?,
             decided_at: row.try_get("decided_at")?,
             permissions: row.try_get("permissions")?,
             revoked_by: row.try_get("revoked_by")?,

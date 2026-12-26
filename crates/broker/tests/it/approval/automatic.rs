@@ -260,7 +260,7 @@ impl Interruption {
         let state = broker.state();
         let agent = AGENT.parse().unwrap();
         match self {
-            Self::Expiry => broker.clock.advance(600),
+            Self::Expiry => broker.clock.advance(1800),
             Self::AgentRevoked => {
                 state.requests.revoke_agent(&agent).await.unwrap();
             }

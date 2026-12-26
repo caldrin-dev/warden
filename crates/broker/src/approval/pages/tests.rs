@@ -43,7 +43,7 @@ use crate::policy::{
     ApiSecretPolicy, CommitSigningPolicy, Listing, SshMode, SshTarget, ValueFormat,
 };
 use crate::requests::{
-    ActiveGrant, Destination, HistoryEntry, LinkHosts, PendingEntry, PendingView,
+    ActiveGrant, Cancellation, Destination, HistoryEntry, LinkHosts, PendingEntry, PendingView,
 };
 
 const NOW: i64 = 1_800_000_000;
@@ -665,6 +665,21 @@ fn operation_pages() -> [(&'static str, Html); 7] {
     ]
 }
 
+/// The pages of a link that approves nothing.
+fn end_pages() -> Vec<(&'static str, Html)> {
+    vec![
+        ("not-pending", not_pending()),
+        ("cancelled", cancelled(&Cancellation(None))),
+        (
+            "cancelled-unheard",
+            cancelled(&Cancellation(Some("the agent stopped waiting".to_owned()))),
+        ),
+        ("not-found", not_found()),
+        ("unavailable", unavailable("The broker is starting up.")),
+        ("internal-error", internal_error()),
+    ]
+}
+
 /// Every page with fixture data, named for the screenshot script.
 fn pages() -> Vec<(&'static str, Html)> {
     let long = long_goal();
@@ -718,11 +733,6 @@ fn pages() -> Vec<(&'static str, Html)> {
                 NOW,
             ),
         ),
-        ("not-pending", not_pending()),
-        ("cancelled", cancelled()),
-        ("not-found", not_found()),
-        ("unavailable", unavailable("The broker is starting up.")),
-        ("internal-error", internal_error()),
         (
             "grants-empty",
             grants(&[], &[], &LinkHosts::default(), NOW, 0),
@@ -764,6 +774,7 @@ fn pages() -> Vec<(&'static str, Html)> {
         ),
     ]
     .into_iter()
+    .chain(end_pages())
     .chain(stated_pages())
     .chain(kind_pages())
     .chain(stacked_pages())

@@ -175,6 +175,23 @@ uses only the catalog's own schema, so it is not refused. To go back, restore th
 PostgreSQL that you made before the upgrade into a new database, as
 [Going back](upgrading.md#going-back-to-0350) says.
 
+### Migration 0010
+
+[0010_one_approval_path.sql](../crates/broker/postgres/0010_one_approval_path.sql) adds the
+column `listened` to the table `requests`. It records that a client waited for the request, so
+that the broker can cancel the request when nobody waits any more. Fresh installations and
+offline SQLite imports apply it themselves. It needs no new grant.
+
+For an existing installation, apply it once, as the schema owner, with the state schema first
+on the search path, while the broker is stopped. Apply it after 0009 and before you start the
+new broker, as [Upgrading](upgrading.md#how-long-a-request-waits) says. Without it:
+
+- `warden-server serve` stops at once, before it serves anything, and `warden-server doctor`
+  fails. Both name the file to apply.
+- The commands that give access or change it, listed under [Migration 0009](#migration-0009),
+  refuse with the same message and change nothing.
+- `agent revoke`, `delegate revoke`, `passkey remove`, the lists and the `audit` commands work.
+
 ## Proxy operation records
 
 Fresh installations and offline SQLite imports create the operation tables.
