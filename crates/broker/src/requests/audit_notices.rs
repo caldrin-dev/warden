@@ -4,9 +4,11 @@
 //! changed may also mean that someone tampered with it, so the owner hears of it at
 //! once. Anything else, such as a full disk or a lock that is never released, is told
 //! once it has lasted [`PATIENCE_SECS`]. Every sweep checks the end of the log, and once
-//! a day all of it, so no agent has to ask for anything first. That only reads: a log that
-//! cannot be written is found by the last entry that failed or hangs, and is over once one
-//! is written. The notices hold fixed text only: nothing from the log or from an agent.
+//! a day all of it, so no agent has to ask for anything first. A log that cannot be written
+//! is found by the last entry that failed or hangs. Each sweep then tries one that it rolls
+//! back, and it is over once that works. After a full disk or a failed commit, which such
+//! an entry may not meet, it is over once a real one is written. The notices hold fixed text
+//! only: nothing from the log or from an agent.
 //!
 //! A running server keeps in memory when it last told the owner, so changing the
 //! database does not silence it. The database has a copy, read when a server starts, so
@@ -414,6 +416,8 @@ impl Requests {
                 end = Ok(whole);
             }
         }
+        // Its end was right, and so was the rest when it was last read.
+        let is_whole = matches!(end, Ok(Ok(()) | Err(AuditError::Unwritable(_))));
         let found = match end {
             Ok(Ok(())) => None,
             Ok(Err(e)) => {
@@ -427,17 +431,17 @@ impl Requests {
             }
         };
         let (refused, unavailable) = (&mut watch.refused, &mut watch.unavailable);
+        // Otherwise, whether an earlier refusal is over is not known.
+        if is_whole {
+            self.note_over(refused, Trouble::Refused).await;
+        }
         match found {
-            None => {
-                self.note_over(refused, Trouble::Refused).await;
-                self.note_over(unavailable, Trouble::Unavailable).await;
-            }
+            None => self.note_over(unavailable, Trouble::Unavailable).await,
             Some(Trouble::Refused) => {
                 // It could be read.
                 self.note_over(unavailable, Trouble::Unavailable).await;
                 self.note_trouble(refused, Trouble::Refused).await;
             }
-            // Whether an earlier refusal is over is not known.
             Some(Trouble::Unavailable) => {
                 self.note_trouble(unavailable, Trouble::Unavailable).await;
             }

@@ -5,6 +5,9 @@ use super::KnownEntry;
 /// `SQLSTATE` of a statement that waited for a lock longer than `lock_timeout`.
 const LOCK_NOT_AVAILABLE: &str = "55P03";
 
+/// Class of each `SQLSTATE` for a lack of resources: disk, memory, connections.
+const INSUFFICIENT_RESOURCES: &str = "53";
+
 /// Audit log failures.
 #[derive(Debug, thiserror::Error)]
 pub enum AuditError {
@@ -126,6 +129,16 @@ impl From<sqlx::Error> for AuditError {
 }
 
 impl AuditError {
+    /// Whether the database lacked something it needs, such as room on its disk.
+    pub(super) fn is_out_of_resources(&self) -> bool {
+        let Self::Database(e) = self else {
+            return false;
+        };
+        e.as_database_error()
+            .and_then(sqlx::error::DatabaseError::code)
+            .is_some_and(|code| code.starts_with(INSUFFICIENT_RESOURCES))
+    }
+
     /// Whether the log is refused because it is not the one warden wrote: it was cut,
     /// replaced or changed. The others say that it could not be read or written, which
     /// says nothing of what it holds.

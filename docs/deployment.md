@@ -1014,9 +1014,11 @@ is missing. Instead:
    [database backup](upgrading.md#audit-entries). If nothing explains it, treat the
    database as compromised.
 3. Find a whole copy of the log that holds the entry in `audit_head`: a file written by
-   `audit export`, or one exported from a PostgreSQL backup restored elsewhere. Stop warden.
-   As the schema owner, empty the `audit_entries` table and run
-   `warden-server audit import FILE` with the copy, which it verifies before it stores it.
+   `audit export`, or one exported from a PostgreSQL backup restored elsewhere. Before you
+   change the table, run `warden-server audit verify --from FILE` on it: it must pass, and
+   the last entry it prints must have the number and hash in `audit_head`. An import
+   refuses any other copy. Then stop warden. As the schema owner, empty the
+   `audit_entries` table and run `warden-server audit import FILE`.
 4. `docker compose run --rm warden audit verify` must pass.
 5. Start warden. It writes the entries that waited in the database, with a note that they
    are late.
@@ -1051,8 +1053,10 @@ while it lasts.
 2. Repair the cause. For a missing table or grant, see
    [the audit table](postgres.md#audit-log).
 3. A running server goes on by itself once the log can be written again, and writes the
-   entries that waited in the database. It counts the trouble as over, and doctor passes,
-   once one entry was written.
+   entries that waited in the database. It looks every 15 s, by adding an entry in a
+   transaction that it always rolls back, and doctor then passes. Such an entry does not
+   show that a full disk has room again or that a commit works. After one of these, the
+   trouble counts as over once the next real entry is written.
 
 A server that cannot read the log when it starts does not exit. It tries again every 15 s,
 starts by itself once the log opens, and notifies you after 5 minutes and then daily.

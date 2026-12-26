@@ -3,15 +3,14 @@
 //! The whole log is read in one snapshot, without the write lock and one entry at a
 //! time, so its size holds up no writer and does not grow memory.
 
-use std::sync::PoisonError;
 use std::time::Duration;
 
 use futures_util::TryStreamExt as _;
-use sqlx::{PgConnection, PgPool, Postgres, Row as _, Transaction};
+use sqlx::{Connection as _, PgConnection, PgPool, Row as _};
 use tokio::io::{AsyncWrite, AsyncWriteExt as _};
 
 use super::known::{self, KnownEntry};
-use super::limits::{STATEMENT_WAIT, limit_statements, within};
+use super::limits::{Checkout, STATEMENT_WAIT, limit_statements, within};
 use super::{AuditError, AuditLog, next_entry};
 
 /// Longest wait for the next entry: a database that no longer answers gives no error.
@@ -44,19 +43,17 @@ async fn export_within(
     out: &mut (impl AsyncWrite + Unpin),
     wait: Duration,
 ) -> Result<KnownEntry, AuditError> {
-    let mut tx = snapshot(pool, wait).await?;
-    read_chain(&mut tx, out, wait).await
+    let mut conn = Checkout::new(pool).await?;
+    let mut tx = within(wait, conn.begin_with(SNAPSHOT)).await?;
+    let end = read_chain(&mut tx, out, wait).await?;
+    if within(wait, tx.rollback()).await.is_ok() {
+        conn.give_back();
+    }
+    Ok(end)
 }
 
-/// A read-only transaction whose every statement sees the same moment. It is there within
-/// `wait`.
-async fn snapshot(
-    pool: &PgPool,
-    wait: Duration,
-) -> Result<Transaction<'static, Postgres>, AuditError> {
-    let begin = pool.begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
-    within(wait, begin).await
-}
+/// Starts a read-only transaction whose every statement sees the same moment.
+const SNAPSHOT: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
 
 /// [`export_within`] on `conn`, a transaction where nothing may change the log between two
 /// statements. Later statements in it have no limit.
@@ -65,9 +62,9 @@ pub(super) async fn read_chain(
     out: &mut (impl AsyncWrite + Unpin),
     wait: Duration,
 ) -> Result<KnownEntry, AuditError> {
-    limit_statements(&mut *conn, wait).await?;
-    let recorded = known::recorded(&mut *conn).await?;
-    limit_statements(&mut *conn, Duration::ZERO).await?;
+    within(wait, limit_statements(&mut *conn, wait)).await?;
+    let recorded = within(wait, known::recorded(&mut *conn)).await?;
+    within(wait, limit_statements(&mut *conn, Duration::ZERO)).await?;
     let mut end = KnownEntry::genesis();
     let mut rows =
         sqlx::query("SELECT seq, hash, line FROM audit_entries ORDER BY seq").fetch(&mut *conn);
@@ -151,8 +148,7 @@ impl AuditLog {
 
     /// Check only that the log ends with the last entry recorded, as each append does,
     /// that it was not refused when it was last verified, and that the database took the
-    /// last entry. This writes nothing, so a log that takes entries again is found only
-    /// once one was written.
+    /// last entry, or would take one now ([`AuditLog::try_again`]). No entry is written.
     ///
     /// It waits for the appends under way first, and the caller limits that: an append that
     /// hangs gives no error.
@@ -163,17 +159,21 @@ impl AuditLog {
     pub(crate) async fn check_end(&self) -> Result<(), AuditError> {
         self.refuse_if_broken()?;
         self.settled().await;
+        self.read_end().await?;
+        self.try_again().await
+    }
+
+    /// Check that the log ends with the last entry recorded.
+    async fn read_end(&self) -> Result<(), AuditError> {
         let wait = self.statement_wait();
-        let mut tx = snapshot(&self.pool, wait).await?;
-        limit_statements(&mut tx, wait).await?;
-        known::last(&mut tx).await?;
-        let unwritable = self
-            .unwritable
-            .read()
-            .unwrap_or_else(PoisonError::into_inner);
-        unwritable
-            .clone()
-            .map_or(Ok(()), |why| Err(AuditError::Unwritable(why)))
+        let mut conn = Checkout::new(&self.pool).await?;
+        let mut tx = within(wait, conn.begin_with(SNAPSHOT)).await?;
+        within(wait, limit_statements(&mut tx, wait)).await?;
+        within(wait, known::last(&mut tx)).await?;
+        if within(wait, tx.rollback()).await.is_ok() {
+            conn.give_back();
+        }
+        Ok(())
     }
 }
 

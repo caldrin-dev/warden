@@ -21,8 +21,9 @@ as well as the configured CA bundle. The offline importer uses that bundle
 alone. Restrict the managed endpoint at the network boundary.
 The external digest checks
 policy content on startup. A database administrator can still modify grants,
-passkeys and audit checkpoints. Protect the independent audit volume and
-verify both stores before service resumes. Only the legacy importer uses
+passkeys and the audit log. Keep audit exports and backups out of that
+administrator's reach, and verify the database and the private volume before
+service resumes. Only the legacy importer uses
 vault metadata. Connect remains trusted for the values of bound credentials.
 
 This describes what warden protects, who it trusts, what it must never allow,
@@ -539,7 +540,9 @@ change.
     of their bound every day; the other sources need an enrolled agent with an approved grant.
 - **Reading the log does not hold up the server's appends.** Every append takes the write lock
   of the database, which all its writers share, and gives up after waiting 5 s for it. One
-  statement or commit of an append ends after 30 s. Opening the log, the daily check,
+  statement of an append ends after 30 s. The server stops waiting for a statement or a commit
+  2 s later by itself, also when the connection died without an error, and closes that connection.
+  Opening the log, the daily check,
   `audit verify`, `audit export` and doctor read all of it in one snapshot without that lock, one
   entry at a time, and refuse a line over 16 MiB. The other side of one lock: a writer that is
   stuck with it stops every other one, so a revocation then fails with an error after 5 s and
@@ -573,7 +576,10 @@ change.
   the reason: a full disk, a lock that is never released, a missing grant, a database that no
   longer answers. The notice is another one, with the same limits, and each kind has its own.
   Trouble that shows only when an entry is written, such as a full disk, is found by the entry
-  that failed: the server remembers that until one is written, and writes nothing to find out. A
+  that failed. The server remembers that, and every 15 s tries an entry in a transaction that it
+  always rolls back, so nothing of it is on record. It is over once that works, or once a real
+  entry is written. Only a real one ends it after a lack of resources, such as a full disk, or a
+  failed commit, which the one that is rolled back may not meet. A
   restart forgets it until the next entry fails, and can then repeat the notice after an hour. A
   server that cannot read the log when it starts stays up, tries again every 15 s and counts the
   5 minutes by itself, so something that restarts it meanwhile starts them again. Not covered: a
@@ -2434,12 +2440,13 @@ warden's guarantees depend on its environment being set up as follows.
   listed another target's principal, would accept certificates approved for
   other targets. A target that cannot be set up this way is outside this
   release.
-- **Backups.** PostgreSQL, the deployment marker, the audit log, the audience and the relay
-  host key live on `/data` (`/var/lib/warden` for the systemd service). Losing the database loses requests, grants,
+- **Backups.** PostgreSQL holds the broker's state and the audit log. The deployment marker, the
+  audience and the relay host key live on `/data` (`/var/lib/warden` for the systemd service). Losing the database loses requests, grants,
   enrolled passkeys and agents, which are all enrolled again; losing the
   audience makes key-signed agents log in again. Migrations are one-way, so
-  `/data` is backed up (with warden stopped) before every upgrade. The audit
-  log is a hash chain; `warden-server audit verify` detects an edited,
-  reordered or removed entry before the last one, but whoever can rewrite the
-  whole file can rewrite the chain, so ship the log somewhere the server
-  cannot modify.
+  PostgreSQL and `/data` are backed up together (with warden stopped) before every
+  upgrade. The audit log is a hash chain; `warden-server audit verify` detects an edited,
+  reordered or removed entry, but whoever can rewrite its tables, such as an
+  administrator of the database, can rewrite the chain and the last entry recorded. Only
+  a backup or an export shows that, so keep them somewhere the server and the database's
+  administrators cannot modify.

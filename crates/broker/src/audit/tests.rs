@@ -5,6 +5,8 @@ use super::*;
 use crate::requests::FAR_FUTURE;
 use crate::store;
 
+mod dead_connection;
+
 /// Verify the JSON lines `text`.
 fn read(text: &str) -> Result<KnownEntry, AuditError> {
     read_entries(text.as_bytes(), |_, _| Ok(()))
@@ -191,9 +193,79 @@ async fn only_a_database_that_does_not_take_an_entry_is_reported() {
     let writing = crate::testkit::hold_write_lock(&pool).await;
     let late = log.append(denied()).await;
     assert!(matches!(late, Err(AuditError::LockTimeout)), "{late:?}");
-    writing.rollback().await.unwrap();
     let found = log.check_end().await;
     assert!(matches!(found, Err(AuditError::Unwritable(_))), "{found:?}");
+    writing.rollback().await.unwrap();
+    log.check_end().await.unwrap();
+    log.append(denied()).await.unwrap();
+    log.check_end().await.unwrap();
+}
+
+/// Refuse each entry with the `SQLSTATE` `code`, at once or, as in [`hang_inserts`], in its
+/// commit, until [`take_entries`].
+async fn refuse_entries(pool: &PgPool, code: &str, when: &str) {
+    let sql = format!(
+        "CREATE OR REPLACE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN RAISE EXCEPTION 'refused by the test' USING ERRCODE = '{code}'; END $$;
+         CREATE CONSTRAINT TRIGGER refuse AFTER INSERT ON audit_entries {when}
+             FOR EACH ROW EXECUTE FUNCTION refuse()"
+    );
+    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn take_entries(pool: &PgPool) {
+    sqlx::raw_sql("DROP TRIGGER refuse ON audit_entries")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// What an entry that is rolled back cannot show to be over: a lack of resources, such as a
+/// full disk, and what went wrong in a commit.
+#[tokio::test]
+async fn only_an_entry_ends_what_a_rolled_back_one_does_not_meet() {
+    for (code, when) in [
+        ("53100", ""),
+        ("53400", ""),
+        ("42501", "DEFERRABLE INITIALLY DEFERRED"),
+    ] {
+        let (_dir, pool, log) = log().await;
+        refuse_entries(&pool, code, when).await;
+        log.append(denied()).await.unwrap_err();
+        take_entries(&pool).await;
+        // Another failure since then says nothing of the first.
+        refuse_entries(&pool, "42501", "").await;
+        log.append(denied()).await.unwrap_err();
+        take_entries(&pool).await;
+        for _ in 0..2 {
+            let found = log.check_end().await;
+            assert!(
+                matches!(found, Err(AuditError::Unwritable(_))),
+                "{code}: {found:?}"
+            );
+        }
+        log.append(denied()).await.unwrap();
+        log.check_end().await.unwrap();
+        assert_eq!(verify(&pool).await.unwrap().seq, 1);
+    }
+}
+
+/// The disk may fill up after the entry that failed.
+#[tokio::test]
+async fn a_full_disk_that_only_the_check_meets_is_over_with_an_entry_too() {
+    let (_dir, pool, log) = log().await;
+    for code in ["42501", "53100"] {
+        refuse_entries(&pool, code, "").await;
+        if code == "42501" {
+            log.append(denied()).await.unwrap_err();
+        }
+        log.check_end().await.unwrap_err();
+        take_entries(&pool).await;
+    }
+    log.check_end().await.unwrap_err();
     log.append(denied()).await.unwrap();
     log.check_end().await.unwrap();
 }

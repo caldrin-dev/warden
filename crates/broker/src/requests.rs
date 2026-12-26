@@ -47,7 +47,9 @@ pub use self::revocation::write_entries_within;
 pub use self::revocation::{
     AuditOutcome, EntriesWritten, StoredEntries, unwritten_entries, write_entries,
 };
-pub(crate) use self::transition::{begin, detached, note_if_not_applied, record};
+pub(crate) use self::transition::{
+    LOCK_WAIT, begin, detached, lock_writes, note_if_not_applied, record,
+};
 
 mod audit_notices;
 pub(crate) mod automatic;

@@ -29,9 +29,14 @@ Schedule downtime. From 0.34.0:
    without the last entry the database recorded. It also refuses to run beside a broker. It
    does not change the file. The count and hash it prints must match step 1. Entries that
    waited in the database stay there, and the new broker writes them after the imported ones,
-   with a note that they are late.
+   with a note that they are late. If the old broker stopped between writing such an entry
+   and clearing it, the log then has the entry twice, the second time as late. That is
+   harmless.
 4. Remove `WARDEN_AUDIT_PATH` from the configuration.
-5. Start the broker with traffic closed. Run `warden-server doctor`, then open traffic.
+5. Start the broker with traffic closed. Run `warden-server doctor`, then open traffic. If
+   the old broker stopped while it was writing a waiting entry, the new one leaves that
+   entry for up to 5 minutes, and doctor can fail `audit.waiting` until then. Run it again
+   after that.
 
 Until the import is done, a broker with recorded entries refuses its log: it gives no
 access and only serves what ends it and the owner's pages. It holds the lock that the

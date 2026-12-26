@@ -13,10 +13,10 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{Connection as _, PgConnection, PgPool};
 use tokio::sync::Mutex;
 
-use crate::requests::{Clock, SystemClock, begin};
+use crate::requests::{Clock, LOCK_WAIT, SystemClock, lock_writes};
 
 mod accept;
 mod check;
@@ -28,7 +28,7 @@ mod limits;
 #[cfg(feature = "testkit")]
 mod stall;
 
-use self::limits::{STATEMENT_WAIT, limit_statements, within};
+use self::limits::{Checkout, STATEMENT_WAIT, limit_statements, within};
 
 pub use self::accept::last_recorded;
 pub use self::check::{export, verify};
@@ -236,11 +236,11 @@ pub struct AuditLog {
     pool: PgPool,
     /// Why the chain was refused when it was last verified, if it was.
     refused: Arc<RwLock<Option<String>>>,
-    /// Why the database did not take the last entry, if it did not.
-    unwritable: Arc<RwLock<Option<String>>>,
+    /// Why the database did not take the last entry, if it did not and still would not.
+    unwritable: Arc<RwLock<Option<Unwritable>>>,
     writing: Arc<RwLock<Writing>>,
-    /// Held by each [`AuditLog::append`]: the write lock lets one through at a time
-    /// anyway, and those that wait for it here take no connection.
+    /// Held by each [`AuditLog::append`] and [`AuditLog::try_again`]: the write lock lets
+    /// one through at a time anyway, and those that wait for it here take no connection.
     turn: Arc<Mutex<()>>,
     #[cfg(feature = "testkit")]
     stall: Arc<stall::Gate>,
@@ -260,6 +260,41 @@ impl Appended {
     pub(crate) fn log(self) {
         tracing::info!(target: "audit", line = self.0);
     }
+}
+
+/// How the transaction of an entry ends.
+#[derive(Clone, Copy)]
+enum Ending {
+    /// The entry is on record.
+    Commit,
+    /// It only shows that the database would take one.
+    Rollback,
+}
+
+/// Why an entry was not written.
+struct NotWritten {
+    error: AuditError,
+    /// Whether that was in the commit, so that the entry may be in the log all the same.
+    in_commit: bool,
+}
+
+impl From<AuditError> for NotWritten {
+    fn from(error: AuditError) -> Self {
+        Self {
+            error,
+            in_commit: false,
+        }
+    }
+}
+
+/// Why the database does not take entries.
+#[derive(Clone)]
+struct Unwritable {
+    why: String,
+    /// Whether only an entry that is written shows that it is over. One that is rolled back
+    /// does not meet what goes wrong in a commit, such as a standby that does not answer,
+    /// and may not meet a lack of resources, such as a full disk.
+    needs_entry: bool,
 }
 
 impl AuditLog {
@@ -335,53 +370,121 @@ impl AuditLog {
         let log = self.clone();
         tokio::spawn(async move {
             let _turn = turn;
-            let written = log.write(&event).await;
-            log.note_written(written.as_ref().err());
-            written.map(Appended::log)
+            match log.write(&event, Ending::Commit).await {
+                Ok(appended) => {
+                    log.set_unwritable(None);
+                    appended.log();
+                    Ok(())
+                }
+                Err(failed) => {
+                    log.note_failed(&failed);
+                    Err(failed.error)
+                }
+            }
         })
         .await
         .map_err(join_error)?
     }
 
-    /// Write `event` in a transaction of its own.
-    async fn write(&self, event: &AuditEvent) -> Result<Appended, AuditError> {
+    /// Write `event` in a transaction of its own, which ends with `ending`.
+    async fn write(&self, event: &AuditEvent, ending: Ending) -> Result<Appended, NotWritten> {
         let wait = self.statement_wait();
-        let mut tx = begin(&self.pool).await?;
+        let mut conn = Checkout::new(&self.pool).await?;
+        let mut tx = within(LOCK_WAIT, conn.begin()).await?;
         let appending = async {
-            limit_statements(&mut tx, wait).await?;
+            within(LOCK_WAIT, lock_writes(&mut tx)).await?;
+            within(wait, limit_statements(&mut tx, wait)).await?;
             let appended = self.append_in(&mut tx, event).await?;
             // Not the commit: a server that ends its wait for a standby reports success.
-            limit_statements(&mut tx, Duration::ZERO).await?;
+            within(wait, limit_statements(&mut tx, Duration::ZERO)).await?;
             Ok(appended)
         };
         let appended = match appending.await {
             Ok(appended) => appended,
             Err(e) => {
                 // Now, and not whenever the connection is next used: it has the write
-                // lock. A connection that cannot do this is closed, which frees it too.
-                drop(tx.rollback().await);
-                return Err(e);
+                // lock. A connection that cannot do this, or that already did not answer,
+                // is closed, which frees it too.
+                if !matches!(e, AuditError::Late) && within(wait, tx.rollback()).await.is_ok() {
+                    conn.give_back();
+                }
+                return Err(e.into());
             }
         };
-        within(wait, tx.commit()).await?;
+        match ending {
+            Ending::Commit => {
+                within(wait, tx.commit())
+                    .await
+                    .map_err(|error| NotWritten {
+                        error,
+                        in_commit: true,
+                    })?;
+            }
+            Ending::Rollback => within(wait, tx.rollback()).await?,
+        }
+        conn.give_back();
         Ok(appended)
     }
 
-    /// Remember for [`AuditLog::check_end`] whether the last entry was written, or why the
-    /// database did not take it. The other errors come from the entry, the clock or the
-    /// chain, and say nothing of that.
-    fn note_written(&self, failed: Option<&AuditError>) {
-        let why = match failed {
-            None => None,
-            Some(e @ (AuditError::Database(_) | AuditError::LockTimeout | AuditError::Late)) => {
-                Some(e.to_string())
-            }
-            Some(_) => return,
-        };
+    fn set_unwritable(&self, why: Option<Unwritable>) {
         *self
             .unwritable
             .write()
             .unwrap_or_else(PoisonError::into_inner) = why;
+    }
+
+    /// Why the database does not take entries, as far as is known.
+    fn unwritable(&self) -> Option<Unwritable> {
+        self.unwritable
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Remember for [`AuditLog::check_end`] why the database did not take an entry. The
+    /// other errors come from the entry, the clock or the chain, and say nothing of that.
+    /// Call this with the turn.
+    fn note_failed(&self, failed: &NotWritten) {
+        let NotWritten { error, in_commit } = failed;
+        if !matches!(
+            error,
+            AuditError::Database(_) | AuditError::LockTimeout | AuditError::Late
+        ) {
+            return;
+        }
+        // This failure does not show that the one before is over.
+        let needed_entry = self.unwritable().is_some_and(|before| before.needs_entry);
+        self.set_unwritable(Some(Unwritable {
+            why: error.to_string(),
+            needs_entry: needed_entry || *in_commit || error.is_out_of_resources(),
+        }));
+    }
+
+    /// If the database did not take the last entry, find out whether it would take one now:
+    /// append one in a transaction that is always rolled back, so that it is on no record.
+    /// Without this, one failure would count until something else has to be recorded.
+    ///
+    /// Dropping the returned future closes the connection, which rolls back too.
+    ///
+    /// # Errors
+    /// [`AuditError::Unwritable`] if it would not, or if only a real entry can show it.
+    async fn try_again(&self) -> Result<(), AuditError> {
+        let _turn = self.turn.lock().await;
+        let Some(before) = self.unwritable() else {
+            return Ok(());
+        };
+        if !before.needs_entry {
+            let event = AuditEvent::Error {
+                context: "audit log check".to_owned(),
+                message: "tries whether the log takes an entry; always rolled back".to_owned(),
+            };
+            match self.write(&event, Ending::Rollback).await {
+                Ok(Appended(_)) => self.set_unwritable(None),
+                Err(failed) => self.note_failed(&failed),
+            }
+        }
+        self.unwritable()
+            .map_or(Ok(()), |now| Err(AuditError::Unwritable(now.why)))
     }
 
     /// How long one statement may take.
@@ -392,33 +495,38 @@ impl AuditLog {
             .statement_wait
     }
 
-    /// Append `event` in `tx`, which must come from [`begin`]: it is on record once that
-    /// commits, and the caller then gives it to the server's log with [`Appended::log`].
+    /// Append `event` in the transaction on `conn`, which must hold the write lock: it is on
+    /// record once that commits, and the caller then gives it to the server's log with
+    /// [`Appended::log`].
     ///
     /// # Errors
     /// As for [`AuditLog::append`]. After [`AuditError::Database`] or
-    /// [`AuditError::LockTimeout`], `tx` can only be rolled back.
+    /// [`AuditError::LockTimeout`], the transaction can only be rolled back. After
+    /// [`AuditError::Late`], the connection can only be closed.
     pub(crate) async fn append_in(
         &self,
-        tx: &mut Transaction<'static, Postgres>,
+        conn: &mut PgConnection,
         event: &AuditEvent,
     ) -> Result<Appended, AuditError> {
         self.refuse_if_broken()?;
-        let last = known::last(&mut *tx).await.inspect_err(|e| {
-            tracing::error!(target: "audit", error = %e, "new audit entry refused");
-        })?;
+        let wait = self.statement_wait();
+        let last = within(wait, known::last(&mut *conn))
+            .await
+            .inspect_err(|e| {
+                tracing::error!(target: "audit", error = %e, "new audit entry refused");
+            })?;
         let (line, entry) = {
             let writing = self.writing.read().unwrap_or_else(PoisonError::into_inner);
             let ts = entry_time(writing.clock.as_ref())?;
             encode_line(&last, event, ts, writing.max_line)?
         };
-        sqlx::query("INSERT INTO audit_entries (seq, hash, line) VALUES ($1, $2, $3)")
+        let insert = sqlx::query("INSERT INTO audit_entries (seq, hash, line) VALUES ($1, $2, $3)")
             .bind(known::stored_seq(entry.seq)?)
             .bind(&entry.hash)
             .bind(&line)
-            .execute(&mut **tx)
-            .await?;
-        known::record(&mut *tx, &entry).await?;
+            .execute(&mut *conn);
+        within(wait, insert).await?;
+        within(wait, known::record(conn, &entry)).await?;
         Ok(Appended(line))
     }
 

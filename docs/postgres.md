@@ -2,9 +2,9 @@
 
 The broker needs a dedicated PostgreSQL 16 or later database. Broker state
 includes authentication verifiers, nonces, grants, requests, approvals, limits,
-audit checkpoints and queued events. The credential catalog is a separate
-schema. Keep the append-only audit log, audience, deployment marker and relay
-host key on a private volume outside PostgreSQL.
+the [audit log](#audit-log) and queued events. The credential catalog is a separate
+schema. Keep the audience, deployment marker and relay host key on a private
+volume outside PostgreSQL.
 
 Connect holds secret values. Warden looks them up by vault, item and field
 ID. It never writes to the vault. Policy, including host pins, destinations,
@@ -106,7 +106,9 @@ REVOKE UPDATE, DELETE, TRUNCATE ON warden.audit_entries FROM run_warden;
 
 A grant on all tables in the schema also covers this one. Always follow it with the
 `REVOKE`. Then [import the old log](upgrading.md#the-audit-log-moves-to-postgresql).
-`audit import` and `audit accept` run as the schema owner.
+`audit import` and `audit accept` run as the schema owner. Entries that waited in the
+database stay there during an import, and the broker writes them afterwards. One can then be
+in the log twice, or wait up to 5 minutes more, as the import steps explain.
 
 ## Proxy operation records
 

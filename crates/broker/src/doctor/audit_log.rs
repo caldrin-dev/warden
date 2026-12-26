@@ -75,8 +75,10 @@ pub(super) fn check(probe: AuditLogProbe) -> Check {
         AuditLogProbe::UnavailableToServer => Check::fail(
             NAME,
             "The audit log is whole, but the server could not check or write it when it last looked.",
-            "Run doctor again in a minute. If it stays, the server's log has the reason, as \
-             \"If the audit log cannot be written\" in docs/deployment.md says.",
+            "Run doctor again in a minute: the running server looks again every 15 s. If it stays, \
+             the server's log has the reason, as \"If the audit log cannot be written\" in \
+             docs/deployment.md says. After a full disk or a failed commit, it stays until the \
+             next audit entry is written.",
         ),
         AuditLogProbe::RefusedByServer => Check::fail(
             NAME,

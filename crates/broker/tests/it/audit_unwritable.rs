@@ -11,13 +11,14 @@ use warden_broker::requests::{AuditOutcome, Clock as _};
 use warden_broker::store;
 use warden_broker::testkit::wait::within_hang;
 use warden_broker::testkit::{
-    FakeBackend, TestBroker, audit_text, break_audit_log, hold_write_lock,
+    FakeBackend, TestBroker, audit_text, break_audit_log, hold_write_lock, repair_audit_log,
 };
 use warden_broker_proto::{AgentName, Id, RequestStatus, Window};
 
 use crate::common::logs::Logs;
 
-const DAY: i64 = 86_400;
+const HOUR: i64 = 3_600;
+const DAY: i64 = 24 * HOUR;
 /// How long the log is unavailable before the owner is told.
 const PATIENCE: i64 = 300;
 
@@ -57,9 +58,10 @@ async fn is_reported(pool: &PgPool, trouble: &str) -> bool {
     .unwrap()
 }
 
-/// Reading the log finds nothing wrong here: only an entry that failed does.
+/// Reading the log finds nothing wrong here: only an entry that failed does. It is over once
+/// the log takes entries again, also if there is none to write.
 #[tokio::test]
-async fn the_owner_is_told_of_a_log_that_takes_no_entry_until_one_is_written() {
+async fn the_owner_is_told_of_a_log_that_takes_no_entry_until_it_would() {
     let broker = TestBroker::new().await;
     let (pool, audit) = (&broker.state().pool, &broker.state().audit);
     audit.append(denied()).await.unwrap();
@@ -83,13 +85,70 @@ async fn the_owner_is_told_of_a_log_that_takes_no_entry_until_one_is_written() {
     assert!(bell.title.contains("audit log unavailable"), "{bell:?}");
     assert!(bell.message.contains("missing a grant"), "{bell:?}");
 
-    // Nothing shows that it can be written again before an entry was.
+    let before = stored(pool).await;
     change(pool, TAKE_INSERTS).await;
     assert_eq!(rung_after_check(&broker).await, 1);
-    assert!(is_reported(pool, "unavailable").await);
-    audit.append(denied()).await.unwrap();
-    assert_eq!(rung_after_check(&broker).await, 1);
     assert!(!is_reported(pool, "unavailable").await);
+    assert_eq!(stored(pool).await, before);
+    audit.append(denied()).await.unwrap();
+}
+
+/// The log and the last entry recorded.
+async fn stored(pool: &PgPool) -> (String, Vec<(i64, String)>) {
+    let head = sqlx::query_as("SELECT seq, hash FROM audit_head")
+        .fetch_all(pool)
+        .await
+        .unwrap();
+    (audit_text(pool).await, head)
+}
+
+/// Nobody asks for anything after the one entry that failed, so no other one is written. The
+/// owner must not be told that everything has stopped.
+#[tokio::test]
+async fn a_lock_timeout_that_has_passed_is_over_without_an_entry() {
+    let logs = Logs::capture();
+    let broker = TestBroker::new().await;
+    let (pool, audit) = (&broker.state().pool, &broker.state().audit);
+    audit.append(denied()).await.unwrap();
+    let before = stored(pool).await;
+    let writing = hold_write_lock(pool).await;
+    let late = audit.append(denied()).await;
+    assert!(matches!(late, Err(AuditError::LockTimeout)), "{late:?}");
+    writing.rollback().await.unwrap();
+
+    for _ in 0..2 {
+        assert_eq!(rung_after_check(&broker).await, 0);
+        assert!(!is_reported(pool, "unavailable").await);
+        broker.clock.advance(PATIENCE);
+    }
+    // What the check tried is on no record.
+    assert_eq!(stored(pool).await, before);
+    assert!(logs.line_with(r#""seq\":2"#).is_none());
+    assert!(logs.line_with("audit log check").is_none());
+}
+
+/// A log that can be read again up to its last entry is not refused any more, even if it
+/// takes no entry. So the owner hears of the next cut.
+#[tokio::test]
+async fn a_log_put_right_that_takes_no_entry_is_no_longer_refused() {
+    let broker = TestBroker::new().await;
+    let (pool, audit) = (&broker.state().pool, &broker.state().audit);
+    audit.append(denied()).await.unwrap();
+    assert_eq!(rung_after_check(&broker).await, 0);
+    break_audit_log(pool).await;
+    assert_eq!(rung_after_check(&broker).await, 1);
+    repair_audit_log(pool).await;
+    change(pool, REFUSE_INSERTS).await;
+    audit.append(denied()).await.unwrap_err();
+    assert_eq!(rung_after_check(&broker).await, 1);
+    assert!(!is_reported(pool, "refused").await);
+    assert!(is_reported(pool, "unavailable").await);
+
+    broker.clock.advance(HOUR);
+    break_audit_log(pool).await;
+    assert_eq!(rung_after_check(&broker).await, 2);
+    let bell = &broker.capture.rung()[1];
+    assert!(bell.title.contains("audit log refused"), "{bell:?}");
 }
 
 /// The daily check of the whole log only reads it, so it goes on.

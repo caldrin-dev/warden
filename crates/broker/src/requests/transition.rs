@@ -9,8 +9,9 @@
 //! ends access does not depend on the log: see [`super::revocation`].
 
 use std::fmt::Display;
+use std::time::Duration;
 
-use sqlx::{PgPool, Postgres, Transaction};
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 
 use super::RequestError;
 use crate::audit::{AuditError, AuditEvent, AuditLog, bounded_text};
@@ -82,16 +83,26 @@ where
 /// concurrent writers queue. Waiting over 5 s for a connection or for any lock is an
 /// error, so that a writer that is stuck does not hang the others.
 pub(crate) async fn begin(pool: &PgPool) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
-    let mut tx = tokio::time::timeout(std::time::Duration::from_secs(5), pool.begin())
+    let mut tx = tokio::time::timeout(LOCK_WAIT, pool.begin())
         .await
         .map_err(|_| sqlx::Error::PoolTimedOut)??;
+    lock_writes(&mut tx).await?;
+    Ok(tx)
+}
+
+/// How long a write transaction waits for a connection, and then for any lock.
+pub(crate) const LOCK_WAIT: Duration = Duration::from_secs(5);
+
+/// Take the write lock in the transaction on `conn`, as [`begin`] does. The database ends
+/// the wait for this lock, and for any later one, after [`LOCK_WAIT`].
+pub(crate) async fn lock_writes(conn: &mut PgConnection) -> Result<(), sqlx::Error> {
     sqlx::raw_sql(
         "SET LOCAL lock_timeout = '5s'; \
          SELECT pg_advisory_xact_lock(hashtextextended(current_schema(), 0))",
     )
-    .execute(&mut *tx)
+    .execute(conn)
     .await?;
-    Ok(tx)
+    Ok(())
 }
 
 #[cfg(test)]
