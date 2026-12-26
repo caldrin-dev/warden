@@ -1386,19 +1386,30 @@ networks:
       config: [{subnet: 172.31.251.0/24}]
 ```
 
+Make the relay's key, only once. **If an earlier version ran the relay, do not make one**:
+[use its key](upgrading.md#the-audit-log-moves-to-postgresql), or the grants that are pinned to it
+end. These lines keep a key file that exists, and write none if no key could be made:
+
+```sh
+cd /srv/warden
+( key=relay_host_ed25519
+  if sudo test -e "$key"; then echo "$key exists: keep it" >&2; exit 1; fi
+  new=$(docker run --rm ghcr.io/caldrin-dev/warden:<version>@sha256:<digest> relay-key) &&
+    [ -n "$new" ] &&
+    printf '%s\n' "$new" | sudo install -o root -g 65532 -m 0440 /dev/stdin "$key.new" &&
+    sudo mv -n "$key.new" "$key" )
+```
+
 Prepare and start:
 
 ```sh
 cd /srv/warden
 install -d -m 0700 tailscale-state
-docker run --rm ghcr.io/caldrin-dev/warden:<version>@sha256:<digest> relay-key |
-  sudo install -o root -g 65532 -m 0440 /dev/stdin relay_host_ed25519
 docker compose config -q && docker compose up -d
 docker compose exec tailscale tailscale serve status
 ```
 
-Make the relay's key only once: if you have one, keep it. The status lists the three ports.
-Then:
+The status lists the three ports. Then:
 
 - `WARDEN_PUBLIC_URL` is `https://warden.example.ts.net` (the approval UI
   on 443), agents log in with `https://warden.example.ts.net:8443`, and the

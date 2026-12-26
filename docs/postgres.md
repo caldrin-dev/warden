@@ -157,8 +157,9 @@ the old log yet, run `warden-server audit import FILE`, then apply 0009 again. I
 the log was cut or changed since: follow
 [what to do then](deployment.md#if-the-audit-log-was-cut-or-replaced), then apply 0009.
 
-After 0009, an earlier release cannot use the database. To go back, restore the backup of
-PostgreSQL and the volume that you made before the upgrade, as
+After 0009, never point an earlier release at the database: it is not always refused, and it
+breaks the log in the database. To go back, restore the backup of
+PostgreSQL that you made before the upgrade into a new database, as
 [Going back](upgrading.md#going-back-to-0350) says.
 
 ## Proxy operation records
@@ -227,8 +228,12 @@ The first import does not need `WARDEN_DEPLOYMENT`, because the deployment is
 made after it. `stage-catalog` reads only the Connect settings,
 `WARDEN_CATALOG_REVISION`, `WARDEN_ALLOW_PLAIN_HTTP`, `WARDEN_DEPLOYMENT` and the `PG*`
 variables, so it runs before the rest of the server is configured. When
-`WARDEN_DEPLOYMENT` is set, every form of `stage-catalog` checks that the database holds
-that deployment, and refuses another. Set it for every later use.
+`WARDEN_DEPLOYMENT` is set, `--replace` and `--extend` refuse a database that does not hold
+that deployment. The other forms can come before the deployment, so they refuse only another
+deployment in a schema of the same name. When that schema is not there, they print a note that
+they did not check the database, and go on. `init-database` gives each deployment its own schema
+name, so this is also what the wrong database looks like: read the note, and check `PGHOST` and
+`PGDATABASE` before you add `--commit`. Set `WARDEN_DEPLOYMENT` for every later use.
 
 For new installations pass `--from FILE` to that command. The file is a
 complete versioned JSON document. Each entry key is an item ID. Slots map
