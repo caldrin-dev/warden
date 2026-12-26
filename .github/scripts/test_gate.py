@@ -239,6 +239,7 @@ class WorkflowTest(unittest.TestCase):
         self.assertEqual(listed, [(str(n), str(count)) for n in range(1, count + 1)])
         self.assertIn('WARDEN_TEST_PART: "slice:${{ matrix.part }}"\n', text)
         self.assertIn("\n  test:\n    needs: test-part\n    if: always()\n", text)
+        self.assertIn("RESULT: ${{ needs.test-part.result }}\n", text)
         script = re.search(r'(?m)^ +(\[\[ "\$RESULT" == success \]\])$', text)
         self.assertIsNotNone(script)
         for result, status in (("success", 0), ("failure", 1), ("cancelled", 1), ("skipped", 1)):

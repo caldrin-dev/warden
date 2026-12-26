@@ -467,9 +467,9 @@ jobs:
           fi
 
   # What a pull request waits for in this workflow: from the start of the run to
-  # the last required check here, runner queue included. Jobs here do not wait on
-  # each other, so each job's own time is already bounded by its timeout-minutes;
-  # this adds the queue. It is not a required check: it waits for the binaries
+  # the last required check here, runner queue included. Only `test` waits
+  # for others, its parts, so each job's own time is already bounded by its
+  # timeout-minutes; this adds the queue. It is not a required check: it waits for the binaries
   # that are not required as well, and a slow queue is not the change's doing.
   # The table it writes tells a slow queue from a slow job. The checks of other
   # workflows (dco, zizmor, dependency-review, CodeQL) are not in it: a job can
@@ -501,7 +501,8 @@ jobs:
           python3 -I .github/scripts/ci_time.py --budget-minutes 10 \
             --run "$RUNNER_TEMP/run.json" --jobs "$RUNNER_TEMP/jobs.jsonl" \
             --summary "$GITHUB_STEP_SUMMARY" \
-            --require lint --require test --require deny --require crate-age \
+            --require lint --require "test part (1/2)" --require "test part (2/2)" \
+            --require test --require deny --require crate-age \
             --require "cli (linux-amd64)" --require "cli (linux-arm64)" \
             --require "cli (macos-arm64)" \
             --require "image (linux/amd64)" --require "image (linux/arm64)"

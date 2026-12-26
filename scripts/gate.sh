@@ -99,6 +99,7 @@ run() {
     # nextest runs the test binaries in parallel and lists every failure
     # (.config/nextest.toml: no fail-fast, no retries); it does not run doctests.
     nextest)
+      [ -z "${WARDEN_TEST_PART:-}" ] || echo "WARDEN_TEST_PART: only $WARDEN_TEST_PART of the tests run"
       bash scripts/postgres-test.sh cargo nextest run --workspace --all-features --locked \
         ${WARDEN_TEST_PART:+--partition "$WARDEN_TEST_PART"}
       ;;
