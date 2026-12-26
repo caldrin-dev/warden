@@ -2,7 +2,7 @@
 
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use ssh_key::{Algorithm, PrivateKey, PublicKey};
-use warden_broker_proto::{TargetName, Window};
+use warden_broker_proto::TargetName;
 
 use zeroize::Zeroizing;
 
@@ -22,7 +22,6 @@ fn target(host: &str, port: u16, host_keys: Vec<PublicKey>) -> SshTarget {
         port,
         mode: SshMode::Cert,
         users: Vec::new(),
-        max_window: Window::H1,
         host_keys,
         listing: Listing::Full,
     }

@@ -18,7 +18,7 @@ use warden_broker::policy::{Listing, SshMode, SshTarget};
 use warden_broker::testkit::sshd::{current_user, spawn_listening};
 use warden_broker::testkit::wait::within_hang;
 use warden_broker::testkit::{BaseUrls, CapturingNotifier, TestBroker};
-use warden_broker_proto::{TargetName, UnixUser, Window};
+use warden_broker_proto::{TargetName, UnixUser};
 
 use common::{
     Cli, STATE_DIR, TMP_DIR, approve, approved_grant, approved_grant_in, now, spawn_request,
@@ -143,7 +143,6 @@ async fn setup_with_host_target(host_target: &str) -> Setup {
         port: sshd.port,
         mode: SshMode::Cert,
         users: vec![UnixUser::try_from(current_user()).unwrap()],
-        max_window: Window::H1,
         host_keys: vec![host_key],
         listing: Listing::Full,
     });

@@ -85,11 +85,12 @@ pub struct ApiSecretOffer {
     pub name: SecretName,
     /// The upstream origin, when the listing shows it.
     pub origin: Option<String>,
-    /// The HTTP methods the secret allows.
+    /// The HTTP methods that can be asked for, or only
+    /// [`ANY_METHOD`](crate::ANY_METHOD).
     pub methods: Vec<String>,
     /// The path prefix the secret allows.
     pub path_prefix: String,
-    /// Legacy secret maximum. Superseded by [`Offers::grant_window_max`] when set.
+    /// Limits nothing: earlier CLIs require it. See [`Offers::grant_window_max`].
     pub max_window: Window,
 }
 

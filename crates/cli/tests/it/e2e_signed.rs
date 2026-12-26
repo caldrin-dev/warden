@@ -269,7 +269,6 @@ async fn signed_setup() -> Setup {
             port: sshd.port(),
             mode: SshMode::Relay,
             users: vec![UnixUser::try_from(current_user()).unwrap()],
-            max_window: Window::H1,
             host_keys: vec![sshd.host_key().clone()],
             listing: Listing::Full,
         },

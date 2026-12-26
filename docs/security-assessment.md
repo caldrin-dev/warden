@@ -10,6 +10,15 @@ time. Calls to GitHub now share one HTTP client, with the same TLS, redirect,
 proxy and time limits, that keeps idle connections for 30 seconds. No rating
 changes.
 
+**2026-12-26, API methods.** An API secret whose item sets no `methods` allowed
+only `GET`. It now lets an agent ask for any method except `CONNECT` and `TRACE`,
+and the owner decides. This widens risk 1 for such secrets: an approval the owner
+should not give can now write or delete. The page warns and names the methods, a
+request that names none is still read-only, existing grants and rules gain nothing,
+and a `methods` field still limits the secret. A native controller prompts no one: a
+ceiling entry that names a writing method on such a secret was refused, and now lets
+the call through.
+
 **2026-12-26, how long a request waits.** A pending request now expires after 30 minutes by
 default instead of 10, and the operator can choose from one minute to a day. An approval
 link therefore works for longer, but it still approves nothing without the owner's passkey.
