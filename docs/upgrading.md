@@ -201,6 +201,8 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction \
   -c "SET search_path TO $schema" -f 0009_audit_cutover.sql
 ```
 
+From here on, the database refuses the old release: see [Going back](#going-back-to-0350).
+
 It refuses to run until the import is done. If it refuses after that, the log was cut or
 changed: the same section says what to do. Only if the database had no audience in step 3,
 store the file's now:
@@ -280,9 +282,13 @@ database, [as Migration 0009 says](postgres.md#migration-0009).
 ### Going back to 0.35.0
 
 Before step 4, start the old release again: nothing has changed. After step 4, the way back is the
-backup of step 2. **Never point an earlier release at the upgraded database**, not even for one
-command. It is not always refused, and what it writes goes to its own log file: the log in the
-database then no longer verifies.
+backup of step 2. Do not start the old release on this database between steps 4 and 6.
+
+**From step 6 on, the database refuses every release up to 0.35.0.** Its server stops at once and
+its commands change nothing: they say `relation "broker_identity" does not exist`. Its `doctor`
+fails with `The database, audience or catalog binding cannot be verified`. Nothing is wrong with
+the database then: the old release would write to its own log file, and the log in the database
+would no longer verify.
 
 These steps restore the backup into a **new database** and point the old release at it. The upgraded
 database keeps its content, so you lose nothing if a step fails.
@@ -363,8 +369,7 @@ sudo systemctl daemon-reload
 If your database server lists databases in its access rules, add it there.
 
 **5. Shut the upgraded database**, as the administrator. Each database has its own lock, so two
-brokers would not see each other. This also stops an old release whose `PGDATABASE` you forgot to
-change:
+brokers would not see each other:
 
 ```sh
 psql -X -v ON_ERROR_STOP=1 -U "$admin" -d postgres \

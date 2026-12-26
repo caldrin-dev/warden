@@ -129,7 +129,8 @@ table `unwritten_audit`, where an entry waits for the log. It removes the column
 and `claimed_at`: a waiting entry is now moved in one transaction, so no process has to
 claim it first. It adds the column `counted`, which tells the entries that are always kept
 from those of which only 1000 wait. It also lets `broker_identity` hold an audience before
-the first start has stored a catalog. Fresh installations and offline SQLite imports apply
+the first start has stored a catalog. Last, it changes `broker_identity.version` from 1 to 2, the
+only value that the table then takes. Fresh installations and offline SQLite imports apply
 it themselves. It needs no new grant.
 
 For an existing installation, apply it once, as the schema owner, with the state schema
@@ -157,8 +158,11 @@ the old log yet, run `warden-server audit import FILE`, then apply 0009 again. I
 the log was cut or changed since: follow
 [what to do then](deployment.md#if-the-audit-log-was-cut-or-replaced), then apply 0009.
 
-After 0009, never point an earlier release at the database: it is not always refused, and it
-breaks the log in the database. To go back, restore the backup of
+After 0009, the database refuses every release up to 0.35.0. Such a release looks for version 1
+on each new connection, and without it finds none of warden's tables: its server and its commands
+stop with `relation "broker_identity" does not exist` and change nothing. One that still runs
+keeps the connections it has, so stop it first. `stage-catalog` without `--replace` or `--extend`
+uses only the catalog's own schema, so it is not refused. To go back, restore the backup of
 PostgreSQL that you made before the upgrade into a new database, as
 [Going back](upgrading.md#going-back-to-0350) says.
 
