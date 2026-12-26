@@ -1,5 +1,7 @@
 //! What ended a request that gave nothing, in the words that the owner and the agent read.
 
+use std::collections::HashMap;
+
 use sqlx::Row as _;
 use sqlx::postgres::PgRow;
 use warden_broker_proto::launch::LIVE_SECS;
@@ -151,6 +153,20 @@ pub(crate) enum NotPending {
     Decided,
 }
 
+impl NotPending {
+    /// The title and the sentence of a page that was open when the request ended.
+    pub(crate) fn told_page(self) -> (&'static str, String) {
+        match self {
+            Self::Ended(how) => (how.title(), how.told_owner()),
+            Self::Decided => (
+                "Already decided",
+                "It was approved or denied, and History says which.".to_owned(),
+            ),
+            Self::Unknown => ("Ended", "It no longer waits for you.".to_owned()),
+        }
+    }
+}
+
 /// Why the request in `row`, read with `select_ended`, cannot be decided any more.
 fn reason_in(row: &PgRow) -> Result<NotPending, RequestError> {
     if row.try_get::<&str, _>("status")? == "pending" {
@@ -174,7 +190,7 @@ fn reason_in(row: &PgRow) -> Result<NotPending, RequestError> {
 macro_rules! select_ended {
     ($which:literal) => {
         concat!(
-            "SELECT status, ended_by, created_at, expires_at, \
+            "SELECT id, status, ended_by, created_at, expires_at, \
                     EXISTS (SELECT 1 FROM agents WHERE name = requests.agent \
                             AND revoked_at IS NULL) AS agent_active \
              FROM requests WHERE ",
@@ -191,6 +207,42 @@ impl Requests {
             .fetch_optional(&self.pool)
             .await?;
         row.map_or(Ok(NotPending::Unknown), |row| reason_in(&row))
+    }
+
+    /// Why each request of `ids`, none of which is pending, is not, in the order of `ids`. One
+    /// whose cause cannot be read is [`NotPending::Unknown`], so that it does not hide the others.
+    ///
+    /// # Errors
+    /// Storage failures.
+    pub(crate) async fn why_ended(
+        &self,
+        ids: Vec<Id>,
+    ) -> Result<Vec<(Id, NotPending)>, RequestError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let asked: Vec<&str> = ids.iter().map(Id::as_str).collect();
+        let rows = sqlx::query(select_ended!("id = ANY($1)"))
+            .bind(asked)
+            .fetch_all(&self.pool)
+            .await?;
+        let mut found = HashMap::new();
+        for row in &rows {
+            let id: String = row.try_get("id")?;
+            let why = reason_in(row).unwrap_or_else(|_| {
+                // Without the parser's error, which can quote the record.
+                tracing::warn!(id, "what ended a request cannot be read");
+                NotPending::Unknown
+            });
+            found.insert(id, why);
+        }
+        Ok(ids
+            .into_iter()
+            .map(|id| {
+                let why = found.get(id.as_str()).copied();
+                (id, why.unwrap_or(NotPending::Unknown))
+            })
+            .collect())
     }
 
     /// What ended `agent`'s request `id`, or the approval of its call, as the agent is told it.
@@ -259,5 +311,23 @@ mod tests {
             assert_eq!(approval_ended(by).by, by.as_str());
         }
         assert!(EndedBy::of("nobody").is_err());
+    }
+
+    /// The database takes for a request each cause that is stored, and no other.
+    #[test]
+    fn the_database_knows_the_same_causes() {
+        let migration = include_str!("../../postgres/0010_one_approval_path.sql");
+        let (_, check) = migration
+            .split_once("requests_ended_by_check CHECK")
+            .unwrap();
+        let (check, _) = check.split_once(';').unwrap();
+        let statuses = ["denied", "cancelled", "expired", "revoked", "error"];
+        let mut taken: Vec<&str> = check.split('\'').skip(1).step_by(2).collect();
+        taken.retain(|word| !statuses.contains(word));
+        taken.sort_unstable();
+        let mut known: Vec<&str> = EndedBy::ALL.map(EndedBy::as_str).to_vec();
+        known.retain(|word| *word != EndedBy::NotSent.as_str());
+        known.sort_unstable();
+        assert_eq!(taken, known);
     }
 }

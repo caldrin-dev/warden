@@ -62,6 +62,12 @@ fn expiry(entry: &PendingEntry, now: i64) -> Html {
     }
 }
 
+/// Where the script says how a card's request ended: over its buttons, which are of no use
+/// any more, so that no card moves.
+pub(super) fn why_ended() -> Html {
+    html! { p.why role="status" {} }
+}
+
 /// The card of one pending request. Both buttons are described by whose request
 /// it is and its fingerprint, since every card has the same two labels. The agent
 /// is a heading so that a screen reader can move from card to card. While the clock
@@ -116,6 +122,7 @@ fn card(entry: &PendingEntry, hosts: &LinkHosts, now: i64) -> Html {
                         (icon(20, "2.2", &key_icon())) " Review"
                     }
                 }
+                (why_ended())
             }
         }
     }

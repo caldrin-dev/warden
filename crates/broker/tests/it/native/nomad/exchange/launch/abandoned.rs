@@ -4,7 +4,8 @@
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-use super::{Fixture, request};
+use super::recorded::signed;
+use super::{Algorithm, Fixture, request};
 
 const SAID: &str = "The command stopped waiting before you answered.";
 
@@ -46,6 +47,50 @@ async fn a_waiting_call_ends_as_a_caller_timeout() {
     let events = f.broker.audit_events("request_ended").await;
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["by"], "caller timeout");
+}
+
+/// The owner was at the passkey already.
+#[tokio::test]
+async fn a_late_approval_gives_nothing_and_says_why() {
+    let f = Fixture::new().await;
+    let (reference, url, digest) = f.propose().await;
+    let finish = signed(&f, &url, &digest).await;
+    abandon(&f, &reference).await;
+    let late = f.broker.post_json(&format!("{url}/finish"), &finish).await;
+    assert_eq!(late.status, StatusCode::CONFLICT);
+    let said = format!("Caller timeout. {SAID}");
+    assert_eq!(late.json()["error"], json!(said));
+    assert_eq!(f.status(&reference).await, "cancelled");
+}
+
+#[tokio::test]
+async fn another_agent_cannot_end_a_call() {
+    let f = Fixture::new().await;
+    let (reference, _, _) = f.propose().await;
+    let key = f
+        .broker
+        .add_signing_agent("other", Algorithm::Ed25519)
+        .await;
+    let body = serde_json::to_vec(&reference).unwrap();
+    let path = "/v1/launch/abandon";
+    let answer = f
+        .broker
+        .api_signed(&key, "other", "POST", path, &body)
+        .await;
+    assert!(answer.status.is_client_error(), "{}", answer.body);
+    assert_eq!(f.status(&reference).await, "pending");
+}
+
+/// Its launcher refuses an answer with a field that it does not know.
+#[tokio::test]
+async fn protocol_1_is_not_told_the_cause() {
+    let f = Fixture::speaking(None).await;
+    let create = json!({"generation":f.generation,"request":request()});
+    let created = f.post("create", &create).await;
+    let reference = json!({"operation_b64":created.json()["operation_b64"]});
+    let ended = abandon(&f, &reference).await;
+    assert_eq!(ended["status"], "cancelled");
+    assert_eq!(ended.get("ended"), None, "{ended}");
 }
 
 #[tokio::test]

@@ -82,11 +82,12 @@ pub(in crate::approval) fn for_identity(
     // The script sends data-target back when approval begins, binding
     // the decision to the destination shown here, and data-keep with it when
     // the page shows a part of the request. A single call is over before the owner could
-    // find it under Access, so data-single has its receipt lead to History.
+    // find it under Access, so data-single has its receipt lead to History. data-request is
+    // what the script asks about, to say here how the request ended.
     let content = html! {
         main.split.unpinned[call.is_some_and(|(access, review)| operation_details::unpins(access, review))]
             #approval data-target=(view.destination_digest()) data-keep=[choose::keep(view)]
-            data-single=[call.filter(|(access, _)| !access.deployment).map(|_| "yes")] {
+            data-request=(view.id) data-single=[call.filter(|(access, _)| !access.deployment).map(|_| "yes")] {
             div.col {
                 span.expiry {
                     "Request "

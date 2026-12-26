@@ -110,6 +110,7 @@ enum Rival {
     Expiry,
     Unheard,
     Cancel,
+    Abandon,
 }
 
 /// A call that waits, with the signed answer that approves it.
@@ -176,6 +177,12 @@ impl Waiting {
                     .unwrap();
                 drop(f.api("POST", &format!("/v1/requests/{id}/cancel")).await);
             }
+            Rival::Abandon => {
+                let ended = f.post("abandon", &self.reference).await;
+                assert_eq!(ended.status, StatusCode::OK, "{}", ended.body);
+                let cause = &ended.json()["ended"]["by"];
+                assert_eq!(cause, "caller timeout", "{}", ended.body);
+            }
         }
     }
 
@@ -187,13 +194,14 @@ impl Waiting {
     }
 }
 
-const RIVALS: [Rival; 6] = [
+const RIVALS: [Rival; 7] = [
     Rival::Close,
     Rival::Deny,
     Rival::Deadline,
     Rival::Expiry,
     Rival::Unheard,
     Rival::Cancel,
+    Rival::Abandon,
 ];
 
 #[tokio::test]
@@ -225,8 +233,8 @@ async fn one_decision_wins() {
             usize::from(approved.is_success()),
             "{rival:?}: {ledger:?}"
         );
-        if matches!(rival, Rival::Close) {
-            assert!(!w.is_usable().await, "a closed launch had its call sent");
+        if matches!(rival, Rival::Close | Rival::Abandon) {
+            assert!(!w.is_usable().await, "{rival:?}: the call was sent");
         }
     }
 }

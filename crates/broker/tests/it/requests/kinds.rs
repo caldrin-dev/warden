@@ -1,5 +1,7 @@
 //! Every kind of access is asked for, shown and ended in the same way.
 
+use std::time::Duration;
+
 use axum::http::StatusCode;
 use serde_json::json;
 use warden_broker::testkit::{CapturingNotifier, FakeBackend, HttpsUpstream, TestBroker};
@@ -141,7 +143,8 @@ impl Asker {
         page.body.contains(self.goal()) && page.body.contains(id)
     }
 
-    async fn assert_ended_as(&self, id: &str, outcome: &str) {
+    /// Request `id` is stored as `stored`, and History finds it as `outcome`.
+    async fn assert_ended_as(&self, id: &str, stored: &str, outcome: &str) {
         assert!(!self.is_pending(id).await, "{outcome} and still pending");
         let path = format!("/history?outcome={outcome}");
         let page = self.broker().get(&path).await;
@@ -151,7 +154,7 @@ impl Asker {
             .fetch_one(&self.broker().state().pool)
             .await
             .unwrap();
-        assert_eq!(status, outcome);
+        assert_eq!(status, stored);
     }
 }
 
@@ -178,19 +181,34 @@ async fn every_kind_is_an_ordinary_request() {
         assert_eq!(page.status, StatusCode::OK, "{kind}: {}", page.body);
         let denied = broker.deny(new).await;
         assert_eq!(denied.status, StatusCode::OK, "{kind}: {}", denied.body);
-        asker.assert_ended_as(&id, "denied").await;
+        asker.assert_ended_as(&id, "denied", "denied").await;
 
         // Its agent withdraws it.
         let (id, _) = asker.ask().await;
         assert_eq!(asker.cancel(&id).await, StatusCode::NO_CONTENT, "{kind}");
-        asker.assert_ended_as(&id, "cancelled").await;
+        asker.assert_ended_as(&id, "cancelled", "cancelled").await;
 
         // Nobody decides.
         let (id, _) = asker.ask().await;
         broker.clock.advance(1800);
         broker.state().requests.sweep_expired().await.unwrap();
-        asker.assert_ended_as(&id, "expired").await;
+        asker.assert_ended_as(&id, "expired", "expired").await;
         assert_eq!(broker.capture.rung().len(), 3, "{kind}");
+    }
+}
+
+#[tokio::test]
+async fn every_kind_ends_as_a_caller_timeout() {
+    for kind in KINDS {
+        let asker = Box::pin(Asker::of(kind)).await;
+        let (id, _) = asker.ask().await;
+        let requests = asker.broker().state().requests.clone();
+        let requests = requests.with_unheard_after(Duration::ZERO);
+        drop(requests.listen(&id.parse().unwrap()).await);
+        assert_eq!(requests.cancel_unheard().await.unwrap(), 1, "{kind}");
+        asker
+            .assert_ended_as(&id, "cancelled", "caller_timeout")
+            .await;
     }
 }
 

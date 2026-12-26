@@ -5,6 +5,7 @@ use maud::{Html, html};
 use warden_broker_proto::AgentName;
 
 use super::operation_access;
+use super::pending::why_ended;
 use super::server_clock::timestamp;
 use crate::requests::automatic::UnreadableRule;
 use crate::requests::{FAR_FUTURE, UnreadableGrant, UnreadableOperation, UnreadableRequest};
@@ -125,6 +126,7 @@ pub(super) fn request(request: &UnreadableRequest) -> Html {
                 div.btns {
                     button.btn.deny type="button"
                         aria-describedby=(format!("{who} {named}")) { "Deny" }
+                    (why_ended())
                 }
             }
         } @else {

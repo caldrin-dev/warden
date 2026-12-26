@@ -289,6 +289,37 @@ fn without_0010_a_change_that_gives_access_names_it_and_the_others_work() {
     server.succeeds(&["agent", "add", "other"]);
 }
 
+/// What ended the requests of an earlier version is read from what it stored of them.
+#[test]
+fn applying_0010_says_what_ended_the_earlier_requests() {
+    let server = Server::new(&[UNDO_ONE_PATH, PROXY_RULES]);
+    // The id of each is the cause it should get, after a number.
+    server.change(
+        "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, approval_token_hash,
+                               status, error, created_at, expires_at)
+         SELECT id, 'bot', '', id, body, id, status, error, 1, 2 FROM (VALUES
+            ('1:owner', 'denied', '{}', NULL),
+            ('2:agent', 'cancelled', '{}', NULL),
+            ('3:no answer', 'expired', '{\"access\":{\"kind\":\"ssh\"}}', NULL),
+            ('4:no answer', 'expired',
+             '{\"access\":{\"kind\":\"github_token\",\"repositories\":[\"example/service\"]}}', NULL),
+            ('5:no repositories named', 'expired', '{\"access\":{\"kind\":\"github_token\"}}', NULL),
+            ('6:agent revoked', 'revoked', '{}', NULL),
+            ('7:', 'revoked', '{}', NULL),
+            ('8:not notified', 'error', '{}', 'could not notify the owner: offline'),
+            ('9:', 'error', '{}', 'another failure'),
+            ('10:', 'approved', '{}', NULL),
+            ('11:', 'pending', '{}', NULL)) AS old (id, status, body, error);
+         INSERT INTO grants (id, request_id, agent, window_secs, not_before, not_after, view)
+         VALUES ('grant', '7:', 'bot', 1, 1, 2, '{}')",
+    );
+    server.change(ONE_PATH);
+    let wrong = "SELECT count(*) FROM requests
+                 WHERE COALESCE(ended_by, '') <> split_part(id, ':', 2)";
+    assert_eq!(server.count(wrong), 0);
+    assert_eq!(server.count("SELECT count(*) FROM requests"), 11);
+}
+
 #[test]
 fn without_0008_every_command_that_needs_the_log_names_it() {
     let server = Server::new(&["DROP TABLE audit_entries"]);
