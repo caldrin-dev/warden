@@ -159,7 +159,7 @@ async fn without_a_passkey_no_rule_is_offered_or_reviewed() {
     assert!(page.body.contains(r#"id="no-rule""#), "{}", page.body);
     assert!(!page.body.contains("set-up-rule"), "{}", page.body);
     let review = broker.get(&format!("/approve/{token}/automatic")).await;
-    assert!(review.body.contains("no passkey"), "{}", review.body);
+    assert!(review.body.contains("No passkey"), "{}", review.body);
 }
 
 #[tokio::test]

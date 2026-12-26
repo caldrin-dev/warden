@@ -1,6 +1,7 @@
 mod catalogue;
 mod file;
 mod mint_limit;
+mod plain_token;
 mod stale;
 mod trimmed;
 

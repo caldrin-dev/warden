@@ -50,6 +50,36 @@ async fn release_rule_rechecks_the_commit_tag_and_steps() {
     }
 }
 
+/// From the owner's approval to the tag that a grant of the rule creates (warden-49bn.8).
+#[tokio::test]
+async fn a_release_rule_lets_its_token_create_the_tag() {
+    let h = harness(Shape::Everything).await;
+    let broker = &h.broker;
+    let key = broker.add_agent(AGENT).await;
+    let request = TestBroker::release_request("Release", REPO, TAG, HEAD, Window::M15);
+    enable(broker, &key, &request).await;
+    let agent = AGENT.parse().unwrap();
+    let tag = TAG.to_owned().try_into().unwrap();
+    let first = broker
+        .state()
+        .requests
+        .active_release(&agent, &repo(REPO), &tag)
+        .await
+        .unwrap()
+        .unwrap();
+    let path = format!("/v1/grants/{}/revoke", first.grant_id());
+    let revoked = broker.api_post_json(&key, &path, &json!({})).await;
+    assert_eq!(revoked.status, StatusCode::NO_CONTENT, "{}", revoked.body);
+
+    let next = create(broker, &key, &request).await;
+    assert_eq!(next.automatic, Some(AutomaticApproval::Granted));
+    let target = json!({"repository": REPO, "tag": TAG});
+    let tagged = broker.api_post_json(&key, "/v1/release/tag", &target).await;
+    assert_eq!(tagged.status, StatusCode::OK, "{}", tagged.body);
+    let created = h.upstream.github_release().ref_target(&repo(REPO), TAG);
+    assert!(created.is_some());
+}
+
 /// A rule for a commit off the default branch repeats that, and no more once the commit
 /// was merged: the owner approved another page.
 #[tokio::test]

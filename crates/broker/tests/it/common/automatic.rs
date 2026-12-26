@@ -9,25 +9,38 @@ use warden_broker_proto::{CreateRequest, CreatedResponse, Id};
 
 pub(crate) const AGENT: &str = "bot";
 
+/// What `AGENT` proves who it is with: a signing key, or a bearer key as text.
+pub(crate) trait Credential {
+    async fn post(&self, broker: &TestBroker, path: &str, body: &Value) -> TestResponse;
+}
+
+impl Credential for PrivateKey {
+    async fn post(&self, broker: &TestBroker, path: &str, body: &Value) -> TestResponse {
+        let body = body.to_string();
+        broker
+            .api_signed(self, AGENT, "POST", path, body.as_bytes())
+            .await
+    }
+}
+
+impl Credential for String {
+    async fn post(&self, broker: &TestBroker, path: &str, body: &Value) -> TestResponse {
+        broker.api_post_json(self, path, body).await
+    }
+}
+
 pub(crate) async fn submit(
     broker: &TestBroker,
-    key: &PrivateKey,
+    key: &impl Credential,
     request: &CreateRequest,
 ) -> TestResponse {
-    broker
-        .api_signed(
-            key,
-            AGENT,
-            "POST",
-            "/v1/requests",
-            &serde_json::to_vec(request).unwrap(),
-        )
-        .await
+    let body = serde_json::to_value(request).unwrap();
+    key.post(broker, "/v1/requests", &body).await
 }
 
 pub(crate) async fn create(
     broker: &TestBroker,
-    key: &PrivateKey,
+    key: &impl Credential,
     request: &CreateRequest,
 ) -> CreatedResponse {
     let response = submit(broker, key, request).await;
@@ -85,7 +98,7 @@ pub(crate) async fn change_agent_key(broker: &TestBroker, agent: &str) -> Privat
 /// request and the body that finishes the approval.
 pub(crate) async fn sign_approval_with_rule(
     broker: &TestBroker,
-    key: &PrivateKey,
+    key: &impl Credential,
     request: &CreateRequest,
 ) -> (Id, Value) {
     let (id, finish, _) = sign_reviewed_rule(broker, key, request).await;
@@ -95,7 +108,7 @@ pub(crate) async fn sign_approval_with_rule(
 /// [`sign_approval_with_rule`], also with the page that the owner reviewed.
 pub(crate) async fn sign_reviewed_rule(
     broker: &TestBroker,
-    key: &PrivateKey,
+    key: &impl Credential,
     request: &CreateRequest,
 ) -> (Id, Value, TestResponse) {
     let mut authenticator = broker.enroll_soft_passkey().await;
@@ -117,7 +130,7 @@ pub(crate) async fn sign_reviewed_rule(
 
 pub(crate) async fn enable(
     broker: &TestBroker,
-    key: &PrivateKey,
+    key: &impl Credential,
     request: &CreateRequest,
 ) -> (Id, Id) {
     let (id, finish) = sign_approval_with_rule(broker, key, request).await;

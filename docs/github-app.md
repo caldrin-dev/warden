@@ -97,8 +97,30 @@ request the access. Use **Approve once** when the reason matters each time.
 | GitHub | The complete repository selection, names and IDs, App installation and exact permissions. Policy still limits extras, including sensitive permissions. |
 | Release | Repository, tag, commit, release policy and facts, including the remaining steps. A different version or commit requires a separate approval. |
 
-Bearer agents require a one-time approval. For trusted devices, every
-process shares the device identity. Operator-approved GETs remain separate
+An agent with a [bearer key](agent-usage.md#with-a-bearer-key) can have rules too. Its key is a
+plain token: whoever copies it gets what the rule allows, without asking you. The review and
+the rule say so in red, and [what to do after a copy](#if-a-plain-token-was-copied) is below.
+warden ties the rule to a fingerprint
+of that key, which cannot be used as a key. When an agent of either kind gets another key, its
+rules stop for review and their grants end. Revoking the agent ends its grants, and its rules
+can give nothing more. [`warden launch`](agent-usage.md#standalone-launcher) still needs a signing key or a trusted
+device.
+
+### If a plain token was copied
+
+The broker accepts a bearer key only with the owner's Tailscale login, so the copy also has to
+come from a device of that login, or from a process on the broker's own host that
+[forges it](deployment.md#who-can-reach-the-listeners).
+
+- **Remove rule** or **Pause rule and revoke** ends the grants that the rule gave, and it gives no
+  more. The copy still authenticates: it can use the agent's other live grants and ask for access.
+- To end the token itself, run `warden-server agent revoke <name>`, or move the agent to a signing
+  key with `warden-server agent set-key <name> '<public key>'`. No command replaces a bearer key
+  with another. A revoked name stays taken.
+- Neither step recalls what was already issued. An SSH certificate stays valid on its hosts until
+  it expires. A GitHub token works until an hour after it was minted.
+
+For trusted devices, every process shares the device identity. Operator-approved GETs remain separate
 from passkey rules and keep their exact URL and request restrictions.
 
 **Access** shows active grants and saved rules, including rules with no
@@ -154,8 +176,8 @@ repository, or outcome, or open History for a rule directly from settings.
 
 ## Installation rules
 
-In **Access → Manage automatic approvals → GitHub approvals**, choose a
-key-signed agent or enrolled device and enter the GitHub account that
+In **Access → Manage automatic approvals → GitHub approvals**, choose an
+agent or enrolled device and enter the GitHub account that
 selects the App. Verify the installation ID in the review before signing
 with your passkey. The rule covers every repository the installation can
 reach now or later. The account is a lookup hint. A single App configured
@@ -200,7 +222,7 @@ up to [a minute](threat-model.md#github-tokens). A permission you add works at o
 Set `WARDEN_GITHUB_RULES_FILE` to an absolute path on the broker. This
 replaces the installation form with a read-only web review. The file
 contains no credentials. For example, to propose pull request writes for
-one key-signed agent and turn off installation approvals for another owner,
+one agent and turn off installation approvals for another owner,
 use this TOML file.
 
 ```toml

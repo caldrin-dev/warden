@@ -53,9 +53,9 @@ tailnet.
 Each warden server has one owner and can serve many agents. The owner approves
 individual requests and can set [automatic approval rules](docs/github-app.md#automatic-approvals)
 for recurring grants. **Approve once** grants a single window. **Always
-approve** reviews the exact permission for a key-signed agent or trusted device and lets you
-limit each future grant and set an end date. In **Access**, revoke a grant
-to stop it now, or remove the rule to stop future approvals too.
+approve** reviews the exact permission for that agent and lets you limit each
+future grant and set an end date. In **Access**, revoke a grant to stop it now,
+or remove the rule to stop future approvals too.
 
 **Status: early.** The current release is **0.36.0**. warden has a single
 maintainer and has not had an independent security review. Before 1.0,

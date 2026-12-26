@@ -18,9 +18,9 @@ and nothing else stops you. In a public repository, such a commit can come from 
 
 ### Changed
 
-- **Breaking:** apply migration 0010, which adds a column to `requests`. Without it the broker
-  does not start, and the commands that give access or change it refuse. See
-  [the upgrade steps](docs/upgrading.md#how-long-a-request-waits).
+- **Breaking:** apply migration 0010, which adds a column to `requests` and changes how a rule is
+  tied to an agent's key. Without it the broker does not start, and the commands that give
+  access or change it refuse. See [the upgrade steps](docs/upgrading.md#how-long-a-request-waits).
 - A request waits for the owner for 30 minutes by default, not 10.
 - A request ends as `cancelled` two minutes after the last client that waited for it with a long
   poll is gone, so that the owner does not approve what nobody waits for. The history, the audit
@@ -32,18 +32,25 @@ and nothing else stops you. In a public repository, such a commit can come from 
   request's expiry instead of giving up after 11 minutes, and never give up sooner than that.
   With a broker that sends no expiry they still wait 11 minutes. What they say when they stop,
   and about a request already pending, gives the broker's expiry.
+- An [automatic approval rule](docs/github-app.md#automatic-approvals) can give grants of more
+  than one hour. The review page warns. The default stays 15 minutes, and the operator's limit
+  on a secret still applies.
+- An agent with a bearer key can have [automatic approval
+  rules](docs/github-app.md#automatic-approvals), GitHub rules from the file and scheduled reads
+  included. The rule is bound to that key. The review and the rule warn in red: whoever copies
+  the key gets what the rule allows, without asking you; to end that, remove the rule or revoke
+  the agent. [What outlives that](docs/github-app.md#if-a-plain-token-was-copied).
+- A saved rule of any agent says that it gives nothing once the agent has another key, or is
+  revoked. A revoked agent's rule no longer offers to be edited.
+- **Always approve…** on a new request replaces the rule that needs review for the same access.
+- The approval page says why when it does not offer **Always approve…**: you are approving part
+  of the request, or no passkey is enrolled.
 - With `WARDEN_GITHUB_REQUEST_ALL=1`, a native controller's GitHub or Git
   operation asks GitHub once what the App may do, instead of six to nine
   times. The answer is used for up to a minute. A permission removed at GitHub
   can pass the broker's own check for that long, but GitHub still refuses the
   token. See the [threat model](docs/threat-model.md#github-tokens).
 - Calls to GitHub reuse open connections.
-- An [automatic approval rule](docs/github-app.md#automatic-approvals) can give grants of more
-  than one hour. The review page warns. The default stays 15 minutes, and the operator's limit
-  on a secret still applies.
-- **Always approve…** on a new request replaces the rule that needs review for the same access.
-- The approval page says why when it does not offer **Always approve…**: the agent uses a plain
-  token, you are approving part of the request, or no passkey is enrolled.
 - **Check your API secrets:** one whose item sets no `methods` now lets an agent ask for any
   HTTP method except `CONNECT` and `TRACE`, and the owner decides. It allowed only `GET`.
   Set `methods` to keep a secret read-only. Grants and rules made before keep their methods,

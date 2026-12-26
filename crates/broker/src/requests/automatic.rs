@@ -17,22 +17,22 @@ use super::transition::detached;
 use super::{
     AuditOutcome, RequestError, Requests, begin, commit_recorded, over_by, parse, sha256_hex,
 };
+use crate::agents::BEARER_IDENTITY_PREFIX;
 use crate::approval::passkeys::{Assertion, Enrolled};
 use crate::audit::AuditEvent;
 use crate::audit::Log;
 
 /// The query for the rules that match a condition, with every column that
-/// [`Rule::from_row`] and [`UnreadableRule`] read. `enrolled_key` is the key that the
-/// rule's agent has now.
+/// [`Rule::from_row`] and [`UnreadableRule`] read. `enrolled_key` is the identity that
+/// the rule's agent has now, as [`enrolled_key`] gives it.
 macro_rules! rules_where {
     ($condition:literal) => {
         concat!(
             "SELECT c.*,
                     EXISTS(SELECT 1 FROM agents a
                            WHERE a.name = c.agent AND a.revoked_at IS NOT NULL) AS agent_revoked,
-                    (SELECT i.key_fingerprint FROM agent_identities i
-                     WHERE i.name = c.agent AND i.auth_kind IN ('ssh-key','device')
-                       AND i.revoked_at IS NULL) AS enrolled_key
+                    (SELECT i.rule_identity FROM agent_identities i
+                     WHERE i.name = c.agent AND i.revoked_at IS NULL) AS enrolled_key
              FROM current_automatic_rules c WHERE ",
             $condition
         )
@@ -44,7 +44,7 @@ mod eligible;
 mod file;
 mod issue;
 pub(crate) use current::CurrentSettings;
-pub(crate) use eligible::Eligibility;
+pub(crate) use eligible::{ENROLL_COMMAND, Eligibility};
 pub(crate) use file::FileEntry;
 mod listed;
 mod prepare;
@@ -89,6 +89,7 @@ pub(crate) struct RuleInput {
 #[serde(deny_unknown_fields)]
 pub(crate) struct RuleScope {
     pub agent: AgentName,
+    /// The one identity of the agent that the rule works for, as [`enrolled_key`] gives it.
     pub key_fingerprint: String,
     pub target: RuleTarget,
     pub cap: Window,
@@ -96,6 +97,12 @@ pub(crate) struct RuleScope {
 }
 
 impl RuleScope {
+    /// Whether the agent proves who it is with a bearer key, which works for whoever
+    /// copies it.
+    pub(crate) fn uses_plain_token(&self) -> bool {
+        self.key_fingerprint.starts_with(BEARER_IDENTITY_PREFIX)
+    }
+
     /// The longest grant that the rule can give: a scheduled read has a limit of its own.
     pub(crate) fn longest_grant(&self) -> Window {
         match &self.target {
@@ -164,7 +171,7 @@ pub(crate) fn page_fixture() -> (Rule, RulePlan) {
         revision: 1,
         scope,
         state: "enabled".to_owned(),
-        key_changed: false,
+        key: BoundKey::Live,
         generation: 1,
     };
     (rule, plan)
@@ -225,9 +232,39 @@ pub(crate) struct Rule {
     pub revision: i64,
     pub scope: RuleScope,
     pub state: String,
-    /// The agent has another key now than the one the owner approved.
-    pub key_changed: bool,
+    /// What became of the key that the owner approved.
+    pub key: BoundKey,
     generation: i64,
+}
+
+/// What one saved version of a rule covered, for the page that shows it.
+pub(crate) struct RuleVersion {
+    pub scope: RuleScope,
+    pub key: BoundKey,
+    /// It is the rule's current version, and the rule is enabled.
+    pub enabled: bool,
+}
+
+/// What became of the identity that a rule, or a version of one, is bound to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BoundKey {
+    /// The agent has it still. Only then can the rule give anything.
+    Live,
+    /// The agent has another key now.
+    Replaced,
+    /// The agent is revoked.
+    Revoked,
+}
+
+impl BoundKey {
+    /// `bound` beside the identity that its agent has now, as [`enrolled_key`] gives it.
+    fn of(bound: &str, enrolled: Option<&str>) -> Self {
+        match enrolled {
+            Some(key) if key == bound => Self::Live,
+            Some(_) => Self::Replaced,
+            None => Self::Revoked,
+        }
+    }
 }
 
 impl Rule {
@@ -237,7 +274,7 @@ impl Rule {
         file::apply_limit(&mut scope, row.try_get("file_limit")?)?;
         let enrolled: Option<String> = row.try_get("enrolled_key")?;
         Ok(Self {
-            key_changed: enrolled.is_some_and(|key| key != scope.key_fingerprint),
+            key: BoundKey::of(&scope.key_fingerprint, enrolled.as_deref()),
             id: parse(row, "id")?,
             revision: row.try_get("revision")?,
             scope,
@@ -256,7 +293,7 @@ impl Rule {
     /// too, the owner can accept the new key for the same facts.
     pub(crate) fn needs_new_request(&self) -> bool {
         self.needs_review()
-            && !self.key_changed
+            && self.key == BoundKey::Live
             && matches!(
                 &self.scope.target,
                 RuleTarget::Exact(ExactScope {
@@ -271,14 +308,15 @@ fn refused(message: &str) -> RequestError {
     RequestError::Rejected(message.to_owned())
 }
 
-/// Only an identity bound to a signing key or trusted device can own a rule.
+/// The identity that a rule of `agent` is bound to now: the fingerprint of its signing
+/// key, the name of its trusted device, or a one-way fingerprint of its bearer key.
+/// `None` once the agent is revoked.
 async fn enrolled_key(
     conn: &mut PgConnection,
     agent: &AgentName,
 ) -> Result<Option<String>, RequestError> {
     Ok(sqlx::query_scalar(
-        "SELECT key_fingerprint FROM agent_identities
-                 WHERE name = $1 AND auth_kind IN ('ssh-key','device') AND revoked_at IS NULL",
+        "SELECT rule_identity FROM agent_identities WHERE name = $1 AND revoked_at IS NULL",
     )
     .bind(agent.as_str())
     .fetch_optional(conn)
@@ -290,10 +328,10 @@ impl Requests {
         &self,
         grant: &Id,
         agent: &AgentName,
-        presented: Option<&str>,
+        presented: &str,
     ) -> Result<bool, RequestError> {
         let row = sqlx::query(
-            "SELECT v.scope, a.key_fingerprint AS enrolled, g.revoked_at
+            "SELECT v.scope, a.rule_identity AS enrolled, g.revoked_at
                          FROM automatic_decisions d JOIN grants g ON g.id = d.grant_id
                          JOIN agent_identities a ON a.name = g.agent
                          LEFT JOIN automatic_rule_versions v ON v.rule_id = d.rule_id AND v.revision = d.revision
@@ -309,7 +347,7 @@ impl Requests {
         let revoked_at: Option<i64> = row.try_get("revoked_at")?;
         Ok(revoked_at.is_none()
             && scope.agent == *agent
-            && presented == Some(scope.key_fingerprint.as_str())
+            && presented == scope.key_fingerprint
             && enrolled.as_ref() == Some(&scope.key_fingerprint))
     }
 
@@ -322,20 +360,31 @@ impl Requests {
         Rule::from_row(&row)
     }
 
+    /// Version `revision` of the rule `id`, which a later one may have replaced.
     pub(crate) async fn automatic_version(
         &self,
         id: &Id,
         revision: i64,
-    ) -> Result<RuleScope, RequestError> {
-        let scope: String = sqlx::query_scalar(
-            "SELECT scope FROM automatic_rule_versions WHERE rule_id = $1 AND revision = $2",
+    ) -> Result<RuleVersion, RequestError> {
+        let row = sqlx::query(
+            "SELECT v.scope, EXISTS(SELECT 1 FROM automatic_rules r
+                                    WHERE r.id = v.rule_id AND r.revision = v.revision
+                                      AND r.state = 'enabled') AS enabled
+             FROM automatic_rule_versions v WHERE v.rule_id = $1 AND v.revision = $2",
         )
         .bind(id.as_str())
         .bind(revision)
         .fetch_optional(&self.pool)
         .await?
         .ok_or(RequestError::NotFound)?;
-        RuleScope::decode(&scope)
+        let scope: String = row.try_get("scope")?;
+        let scope = RuleScope::decode(&scope)?;
+        let enrolled = enrolled_key(&mut *self.pool.acquire().await?, &scope.agent).await?;
+        Ok(RuleVersion {
+            key: BoundKey::of(&scope.key_fingerprint, enrolled.as_deref()),
+            scope,
+            enabled: row.try_get("enabled")?,
+        })
     }
 
     pub(crate) async fn enable_automatic_rules(

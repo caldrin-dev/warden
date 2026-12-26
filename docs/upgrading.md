@@ -87,6 +87,11 @@ minutes after the agent that waited for it stops waiting. A CLI from before this
 up after 11 minutes, so its requests end after about 13 minutes. See
 [How long a request waits](configuration.md#how-long-a-request-waits).
 
+**Agents with a bearer key can now have automatic approval rules.** The upgrade enables none:
+each needs your review and passkey. An entry of `WARDEN_GITHUB_RULES_FILE` that names such an
+agent could not be enabled before and now can. Read [what a copied key then
+gives](threat-model.md#automatic-approvals) first.
+
 ## The audit log moves to PostgreSQL
 
 **0.36.0 keeps no local files.** The audit log and the audience are in

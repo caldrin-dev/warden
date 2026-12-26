@@ -23,7 +23,7 @@ mod self_contained;
 mod stacked_text;
 mod wrong_clock_page;
 
-use automatic_fixtures::{automatic_pages, remembered_ssh_pages};
+use automatic_fixtures::{automatic_pages, plain_token_pages, remembered_ssh_pages};
 use stacked_text::stacked_pages;
 
 use http::{HeaderName, Method};
@@ -548,8 +548,9 @@ fn kind_pages() -> impl Iterator<Item = (&'static str, Html)> {
         .chain(release_fixtures::release_pages())
         .chain(longest_fingerprint_pages())
         .chain(automatic_pages())
+        .chain(plain_token_pages())
         .chain(remembered_ssh_pages())
-        .chain(approve_page::no_rule_pages())
+        .chain([approve_page::no_passkey_page()])
         .chain(wrong_clock_page::wrong_clock_pages())
         .chain([history_page::damaged_page()])
         .chain(damaged_page::damaged_pages())

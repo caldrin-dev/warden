@@ -42,7 +42,7 @@ The broker’s rendered pages are the visual reference. Generate them with the
 | `--accent` | `#F5B800` | `#F5B800` | Mascot plume and keyhole, live dot; never text |
 | `--accent-edge` | `#9A6B00` | `#F5B800` | Edge of the live dot, so it keeps 3:1 against a light card |
 | `--warn-bg` / `--warn-ink` / `--warn-line` | `#FFF1D6` / `#7A3300` / `#C25100` | `#3A2306` / `#FFD08A` / `#E08A2C` | "Can modify" badge; the warnings that the server's clock is wrong and that audit log entries are waiting |
-| `--deny` | `#B42318` | `#FF8A80` | Deny and Revoke buttons; a sensitive GitHub permission and its note |
+| `--deny` | `#B42318` | `#FF8A80` | Deny and Revoke buttons; a sensitive GitHub permission and its note; the plain token note |
 
 Dark mode follows `prefers-color-scheme`. (The reference pages switch with a
 `dark` class on `<html>` so both modes can be captured.) All text pairs meet
@@ -127,7 +127,10 @@ WCAG AA contrast in both modes.
 - **Automatic approval**. Use a secondary `--soft` button under the immediate
   decisions. The review shows the exact permission, current grant, future
   cap and rule lifetime before the passkey confirmation. The cap has the presets of
-  Grant duration, and a `.warning` when it is above one hour. A new version of a saved
+  Grant duration, and a `.warning` when it is above one hour. For an agent with a bearer key,
+  a `.danger-note` with the look of the sensitive note says that whoever copies the token gets
+  what the rule allows: directly under the review's title, and on the card and the version of
+  a rule while it gives access. A new version of a saved
   rule lists each old and new value that differs in a card of its own. Where the old
   value was not kept, the card says so and shows the current one under "… now".
 - **Server clock warning** (`.warning`). While the server's clock is wrong, the first

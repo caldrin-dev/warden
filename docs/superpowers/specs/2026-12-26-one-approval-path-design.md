@@ -116,8 +116,9 @@ still takes one of the agent's 10 new requests per 10 minutes.
   completed or unknown.
 - `/operation/*`, `/proxy-rules/*`, their page, their JavaScript and `ring_operation` are deleted.
 - If "Always approve…" cannot be offered, one line says why. One function decides this for every kind.
-  One case remains: a partial approval has no whole request to match. An agent with a bearer key gets rules too,
-  bound to that key, with a warning that a copied key can use them.
+  Two cases remain: a partial approval has no whole request to match, and without an enrolled passkey
+  nothing can sign a rule. An agent with a bearer key gets rules too, bound to a one-way fingerprint of
+  that key. The review and the rule warn in red that whoever copies the key gets what the rule allows.
 
 ### Rules
 
