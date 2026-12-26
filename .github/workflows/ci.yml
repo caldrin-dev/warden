@@ -132,6 +132,10 @@ jobs:
     env:
       # Test helpers, which never ship, are not code to cover.
       COVERAGE_IGNORE: crates/broker/src/testkit|/tests\.rs$
+      # Neither coverage nor the place of a panic comes from debug info, and building
+      # without it is faster. A run with no cache has to fit the limit too: one that is
+      # stopped saves no cache for the next.
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
