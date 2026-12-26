@@ -88,6 +88,38 @@ fn no_wanted_picks_the_newest_of_grants_that_each_hold_something_else() {
     assert_eq!(picked(&pick(&same, None)), id(1));
 }
 
+/// One that the owner cut down comes last, however new, unless it holds all of the others.
+#[test]
+fn no_wanted_picks_a_whole_grant_before_one_cut_down() {
+    let checks = "checks:read,contents:write";
+    for (part_at, whole_at) in [(10, 20), (20, 10)] {
+        let mut part = approved_at(part_at, 1, checks, Some("checks:read"), 100);
+        part.trimmed = true;
+        let whole = approved_at(whole_at, 2, EVERYDAY, None, 100);
+        assert_eq!(picked(&pick(&[part.clone(), whole], None)), id(2));
+        assert_eq!(picked(&pick(&[part.clone()], None)), id(1));
+        let less = approved_at(whole_at, 3, "contents:write", None, 100);
+        assert_eq!(picked(&pick(&[less, part], None)), id(1));
+    }
+}
+
+/// A grant can lack `contents:write` though nothing was left out: the default had none.
+#[test]
+fn no_wanted_picks_a_grant_that_can_push_first() {
+    let reads = "checks:read,contents:read";
+    for (reads_at, push_at) in [(10, 20), (20, 10)] {
+        let reads = approved_at(reads_at, 1, reads, Some("checks:read"), 100);
+        let mut push = approved_at(push_at, 2, EVERYDAY, None, 100);
+        assert_eq!(
+            picked(&pick(&[reads.clone(), push.clone()], None)),
+            id(2),
+            "{reads_at}"
+        );
+        push.trimmed = true;
+        assert_eq!(picked(&pick(&[reads, push], None)), id(2), "{reads_at}");
+    }
+}
+
 #[test]
 fn sensitive_grant_only_when_wanted_needs_it() {
     // The sensitive grant ends sooner and comes first: neither changes the pick.

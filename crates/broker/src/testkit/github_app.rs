@@ -50,6 +50,19 @@ pub fn app_with_permissions(permissions: crate::policy::GithubPermissionPolicy) 
     github_app_key().0.with_permissions(permissions)
 }
 
+/// Another App than the test App, on another installation, with a policy of its own.
+///
+/// # Panics
+/// If the committed test key does not load.
+#[must_use]
+pub fn other_app_with_permissions(
+    permissions: crate::policy::GithubPermissionPolicy,
+) -> GithubAppKey {
+    GithubAppKey::new("987654".to_owned(), INSTALLATION_ID + 1, RSA2048_PKCS8)
+        .expect("the committed test key loads")
+        .with_permissions(permissions)
+}
+
 /// GitHub's `201` for a token request: the token, when it expires, the
 /// repositories it covers as `(id, full_name)`, its permissions and its
 /// `repository_selection`.

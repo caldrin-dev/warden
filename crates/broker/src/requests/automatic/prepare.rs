@@ -78,11 +78,13 @@ impl Requests {
                 return Err(refused("review the GitHub configuration file instead"));
             }
             // Limit-only edits preserve the exact destination. Issuance
-            // still checks current policy and marks drift for review.
+            // still checks current policy and marks drift for review. An installation
+            // rule gets its full reach, as a rule cannot be saved again in another way:
+            // the review says so when it had less.
             if rule.scope.agent != input.agent {
                 return Err(refused("the requesting agent changed"));
             }
-            vec![rule.scope.target.clone()]
+            vec![rule.scope.target.clone().reviewed()]
         } else {
             return Err(refused("choose one to ten GitHub repositories"));
         };
@@ -97,11 +99,7 @@ impl Requests {
                     expires_at: input.expires_at,
                 })
                 .collect(),
-            replacement: existing.map(|rule| Replacement {
-                id: rule.id,
-                generation: rule.generation,
-                revision: rule.revision,
-            }),
+            replacement: existing.map(Replacement::from),
         };
         let mut conn = self.pool.acquire().await?;
         check_plan(&mut conn, &plan, now).await?;

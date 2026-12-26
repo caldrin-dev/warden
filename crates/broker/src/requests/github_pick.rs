@@ -7,13 +7,15 @@
 //! the pick decides only which grant the audit log names and which revoke stops it.
 //!
 //! A mint that names nothing gets all that its grant holds, so here the pick decides what
-//! the token can do. It passes over a grant whose permissions another one holds too, and
-//! takes the newest of the rest: a plain `git push` has the extra the owner just approved.
+//! the token can do. It passes over a grant whose permissions another one holds too. Of the
+//! rest it takes one that can push before one that cannot, then one approved whole before
+//! one from which the owner left something out, then the newest: a plain `git push` has the
+//! extra the owner just approved, and never fails for want of what another live grant holds.
 
 use std::cmp::Reverse;
 
 use warden_broker_proto::Id;
-use warden_broker_proto::github_permissions::PermissionSet;
+use warden_broker_proto::github_permissions::{Level, PermissionSet};
 use warden_broker_proto::github_token::{GithubTokenGrant, GrantRepository};
 
 use super::{RequestError, github_extras_of, github_permissions_of};
@@ -22,6 +24,9 @@ use super::{RequestError, github_extras_of, github_permissions_of};
 #[derive(Debug, Clone)]
 pub(super) struct Candidate {
     pub(super) narrow: bool,
+    /// Whether the owner left a permission out of this grant or of one it renews, be it of
+    /// the default or an extra.
+    pub(super) trimmed: bool,
     /// Whether its unused time is being counted.
     pub(super) is_counted_unused: bool,
     pub(super) grant_id: Id,
@@ -59,6 +64,7 @@ impl Candidate {
         let extras = github_extras_of(&grant)?.unwrap_or_else(PermissionSet::metadata_only);
         Ok(Self {
             narrow: false,
+            trimmed: false,
             is_counted_unused: false,
             grant_id,
             grant,
@@ -87,7 +93,8 @@ pub(super) enum Pick<'a> {
 /// The grant among `candidates` to mint with for `wanted`, the permissions the request
 /// names: the least privileged one holding them all. If none holds them all, the pick
 /// is among every candidate, and the caller refuses naming what it lacks. When the request
-/// names none, the newest of the grants whose permissions no other one exceeds.
+/// names none, the first by [`plain_order`] of the grants whose permissions no other one
+/// exceeds.
 pub(super) fn pick<'a>(candidates: &'a [Candidate], wanted: Option<&PermissionSet>) -> Pick<'a> {
     for (at, candidate) in candidates.iter().enumerate() {
         if let Some(first) = candidates[..at].iter().find(|earlier| {
@@ -100,7 +107,7 @@ pub(super) fn pick<'a>(candidates: &'a [Candidate], wanted: Option<&PermissionSe
         return candidates
             .iter()
             .filter(|candidate| !candidates.iter().any(|other| exceeds(other, candidate)))
-            .min_by_key(|candidate| (Reverse(candidate.not_before), candidate.grant_id.as_str()))
+            .min_by_key(|candidate| plain_order(candidate))
             .map_or(Pick::None, Pick::One);
     };
     let holds = |candidate: &&Candidate| candidate.permissions.covers_all(wanted);
@@ -121,7 +128,23 @@ fn exceeds(other: &Candidate, candidate: &Candidate) -> bool {
         && other.permissions.covers_all(&candidate.permissions)
 }
 
-/// The order of the pick, least privileged first: no sensitive permission, the fewest
+/// The order of the pick for a request that names nothing: one that can push, one approved
+/// whole, the newest, then the id, so that the order is total. A grant can lack
+/// `contents:write` though it is whole: the owner's default had none when it was approved.
+fn plain_order(candidate: &Candidate) -> (bool, bool, Reverse<i64>, &str) {
+    let can_push = candidate
+        .permissions
+        .iter()
+        .any(|p| p.name() == "contents" && p.level() >= Level::Write);
+    (
+        !can_push,
+        candidate.trimmed,
+        Reverse(candidate.not_before),
+        candidate.grant_id.as_str(),
+    )
+}
+
+/// The order of the pick for named permissions, least privileged first: no sensitive permission, the fewest
 /// permissions, the soonest end, then the id, so that the order is total.
 fn privilege(candidate: &Candidate) -> (bool, usize, i64, &str) {
     (

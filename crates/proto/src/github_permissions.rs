@@ -226,25 +226,23 @@ const MEANINGS: &[(&str, Option<&str>, Option<&str>)] = &[
 ];
 
 /// What `permission` allows, as one fixed phrase that completes "can ...", true at
-/// the level it names. A permission that is not sensitive gets a general phrase, so
-/// a caller never shows nothing.
+/// the level it names. `None` for a permission or a level that this version does not
+/// know: a caller says so, as a guess would read as a fact.
 #[must_use]
-pub fn sensitive_meaning(permission: &Permission) -> &'static str {
-    const GENERAL: &str = "reach beyond the repository's code";
-    if permission.level == Level::Admin {
-        return "administer the named resource, including changing its settings";
-    }
-    MEANINGS
+pub fn sensitive_meaning(permission: &Permission) -> Option<&'static str> {
+    let known = MEANINGS
         .iter()
-        .find(|(known, _, _)| *known == permission.name)
-        .map_or(GENERAL, |(_, read, write)| {
-            match permission.level {
-                Level::Read => read,
-                Level::Write => write,
-                Level::Admin => &None,
-            }
-            .unwrap_or(GENERAL)
-        })
+        .find(|(known, _, _)| *known == permission.name);
+    if permission.level == Level::Admin {
+        let is_known = known.is_some() || !is_sensitive(&permission.name);
+        return is_known
+            .then_some("administer the named resource, including changing its settings");
+    }
+    known.and_then(|(_, read, write)| match permission.level {
+        Level::Read => *read,
+        Level::Write => *write,
+        Level::Admin => None,
+    })
 }
 
 /// GitHub installation levels, in ascending order.
@@ -436,14 +434,21 @@ impl PermissionSet {
     /// (`write` covers `read`). `metadata:read`, in every set, stays.
     #[must_use]
     pub fn intersection(&self, other: &Self) -> Self {
+        self.capped(|name| other.0.get(name).copied())
+    }
+
+    /// This set with each permission at most at the level that `limit` gives for its name,
+    /// and without those for which it gives none. `metadata:read` stays.
+    #[must_use]
+    pub fn capped(&self, limit: impl Fn(&str) -> Option<Level>) -> Self {
         Self(
             self.0
                 .iter()
                 .filter_map(|(name, level)| {
-                    other
-                        .0
-                        .get(name)
-                        .map(|theirs| (name.clone(), (*level).min(*theirs)))
+                    if name == "metadata" {
+                        return Some((name.clone(), *level));
+                    }
+                    limit(name).map(|most| (name.clone(), (*level).min(most)))
                 })
                 .collect(),
         )

@@ -128,14 +128,43 @@ pub(crate) fn page_fixture() -> (Rule, RulePlan) {
     (rule, plan)
 }
 
+/// The saved rule that a plan writes a new version of.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct Replacement {
     id: Id,
     generation: i64,
     revision: i64,
+    /// What it covered, which the review compares with the new version. Part of the
+    /// digest, as everything the owner is shown.
+    scope: RuleScope,
+}
+
+impl From<Rule> for Replacement {
+    fn from(rule: Rule) -> Self {
+        Self {
+            id: rule.id,
+            generation: rule.generation,
+            revision: rule.revision,
+            scope: rule.scope,
+        }
+    }
 }
 
 impl RulePlan {
+    /// This plan as a new version of `rule`, for page fixtures.
+    #[cfg(test)]
+    pub(crate) fn replacing(self, rule: Rule) -> Self {
+        Self {
+            replacement: Some(rule.into()),
+            ..self
+        }
+    }
+
+    /// What the rule that this plan replaces covered.
+    pub(crate) fn replaced(&self) -> Option<&RuleScope> {
+        self.replacement.as_ref().map(|rule| &rule.scope)
+    }
+
     pub(crate) fn digest(&self) -> Result<String, RequestError> {
         Ok(sha256_hex(&serde_json::to_string(self)?))
     }

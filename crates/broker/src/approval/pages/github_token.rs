@@ -111,10 +111,7 @@ fn sensitive_note(set: &PermissionSet) -> Html {
                 }
                 ul {
                     @for item in &sensitive {
-                        li {
-                            (permission(item, &[])) " can "
-                            (sensitive_meaning(item)) "."
-                        }
+                        li { (permission(item, &[])) " " (allows(item)) }
                     }
                 }
             }
@@ -122,9 +119,33 @@ fn sensitive_note(set: &PermissionSet) -> Html {
     }
 }
 
+/// What the sensitive `permission` allows, as the end of a sentence about it. GitHub can
+/// offer one that this version does not know: the owner is told that, not a guess.
+pub(super) fn allows(permission: &Permission) -> Html {
+    html! {
+        @if let Some(meaning) = sensitive_meaning(permission) {
+            "can " (meaning) "."
+        } @else {
+            "is not known to this version of warden, which cannot say what it allows. Look it \
+             up on GitHub."
+        }
+    }
+}
+
 /// The permissions a token has: the whole set with its extras marked, how many
 /// there are beyond what `beyond` says (`what`), and what the sensitive ones allow.
 pub(super) fn permissions(set: &PermissionSet, extras: &[Permission], beyond: &str) -> Html {
+    permissions_for(set, extras, beyond, None)
+}
+
+/// As [`permissions`]. With the `agent` that asks, also whose tokens get the extras, above
+/// what the sensitive ones allow: that list can be longer than the screen.
+fn permissions_for(
+    set: &PermissionSet,
+    extras: &[Permission],
+    beyond: &str,
+    agent: Option<&AgentName>,
+) -> Html {
     html! {
         span.detail {
             "Permissions: "
@@ -132,6 +153,7 @@ pub(super) fn permissions(set: &PermissionSet, extras: &[Permission], beyond: &s
         }
         @if !extras.is_empty() {
             span.detail { (extras.len()) " " (beyond) }
+            @if let Some(agent) = agent { (reaches_every_session(agent)) }
         }
         (sensitive_note(set))
     }
@@ -410,10 +432,7 @@ pub(super) fn access(
         }
         // The pending list has no stored set to show, only the approval page does.
         @if let Some(pending) = pending {
-            (permissions(&pending.permissions.full, &pending.permissions.beyond_default, "beyond the default"))
-            @if !pending.permissions.beyond_default.is_empty() {
-                (reaches_every_session(agent))
-            }
+            (permissions_for(&pending.permissions.full, &pending.permissions.beyond_default, "beyond the default", Some(agent)))
             (was(&pending.permissions.full, &pending.replaces))
             (left_out_before(&pending.permissions.left_out_before))
         }

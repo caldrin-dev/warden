@@ -5,12 +5,12 @@
 
 use maud::{Html, html};
 use url::form_urlencoded::Serializer;
-use warden_broker_proto::github_permissions::{Permission, sensitive_meaning};
+use warden_broker_proto::github_permissions::Permission;
 use warden_broker_proto::{AgentName, READ_ONLY_METHODS, Withheld};
 
 use super::end_states::{Chip, end_state_parts};
 use super::format::utc_parts;
-use super::github_token::permission;
+use super::github_token::{allows, permission};
 use super::{layout, warning_icon};
 use crate::policy::ApiScope;
 use crate::requests::{
@@ -310,7 +310,7 @@ fn permission_ticks(github: &GithubPending, ticks: Option<&Choice>) -> Html {
                     span {
                         (permission(&item, extras))
                         @if item.is_sensitive() {
-                            span.detail { "Sensitive: can " (sensitive_meaning(&item)) "." }
+                            span.detail { "Sensitive: " (allows(&item)) }
                         }
                         @if extras.contains(&item) {
                             span.detail { "Beyond the default." }

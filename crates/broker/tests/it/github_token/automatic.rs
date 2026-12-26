@@ -1,4 +1,5 @@
 mod catalogue;
+mod earlier_reach;
 mod file;
 mod mint_limit;
 mod stale;

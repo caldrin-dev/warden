@@ -355,6 +355,53 @@ async fn less_privileged_grant_approved_during_mint_withholds_the_token() {
     assert_eq!(revoked_at, None, "the first grant was not revoked");
 }
 
+/// The owner approves another extra while a plain `git push` waits for GitHub: the newer
+/// grant serves such calls from then on, so the token of the older one is withheld.
+#[tokio::test]
+async fn newer_grant_approved_during_a_plain_mint_withholds_the_token() {
+    let (broker, key, upstream, held) = with_actions().await;
+    allow(&broker, DEFAULT, "actions:write,checks:read");
+    broker.clock.advance(60);
+    let gate = Gate::new();
+    upstream.script_github_token(answer(&broker, &WITH_ACTIONS).held_by(&gate));
+    let expected = github_calls(&upstream).len() as u64 + 1;
+    let call = tokio::spawn({
+        let broker = broker.clone();
+        let key = key.clone();
+        async move { mint(&broker, &key, None).await }
+    });
+    upstream.wait_for_github_token_calls(expected).await;
+    let newer = approve_with_extras(
+        &broker,
+        &upstream,
+        Window::D7,
+        "checks:read",
+        &[("actions", "write"), ("checks", "read")],
+    )
+    .await;
+    assert_ne!(newer, held);
+    gate.open();
+
+    let resp = call.await.unwrap();
+    assert_eq!(resp.status, StatusCode::CONFLICT, "{}", resp.body);
+    assert!(resp.body.contains(OTHER_GRANT_APPLIES), "{}", resp.body);
+    assert!(!resp.body.contains("ghs_"), "{}", resp.body);
+    let refused = entries(&broker, "github_token_refused").await;
+    assert_eq!(refused.last().unwrap()["grant_id"], held.as_str());
+
+    // The call made again gets the newer grant's token.
+    let checks = [
+        ("checks", "read"),
+        ("contents", "write"),
+        ("metadata", "read"),
+        ("pull_requests", "write"),
+    ];
+    upstream.script_github_token(answer(&broker, &checks));
+    let again = mint(&broker, &key, None).await;
+    assert_eq!(again.status, StatusCode::OK, "{}", again.body);
+    assert_eq!(again.json()["grant_id"], newer);
+}
+
 #[tokio::test]
 async fn mint_rechecks_the_app_without_another_separate_permissions_lookup() {
     let (broker, key, upstream, grant) = with_actions().await;

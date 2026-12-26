@@ -36,6 +36,12 @@ pub(crate) enum RuleTarget {
         app_digest: String,
         installation_id: u64,
         permissions: InstallationPermissions,
+        /// Whether the owner saved it with all that it can reach now. A rule saved while an
+        /// item without `extra_permissions` allowed no extras has no such field, and keeps
+        /// [that reach](crate::policy::GithubPermissionPolicy::permits_earlier): the owner
+        /// has not seen the wider one. Only a passkey for a new version sets it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        full_reach: bool,
     },
     Github(GithubScope),
     Exact(ExactScope),
@@ -192,6 +198,26 @@ fn slot(access: &Access) -> Result<(String, String), RequestError> {
 }
 
 impl RuleTarget {
+    /// Whether it keeps the reach that installation rules had before
+    /// (see `full_reach` of [`Self::Installation`]).
+    pub(crate) fn has_earlier_reach(&self) -> bool {
+        matches!(
+            self,
+            Self::Installation {
+                full_reach: false,
+                ..
+            }
+        )
+    }
+
+    /// This target in the plan of a new version, whose review shows its full reach.
+    pub(super) fn reviewed(mut self) -> Self {
+        if let Self::Installation { full_reach, .. } = &mut self {
+            *full_reach = true;
+        }
+        self
+    }
+
     pub(super) fn slot(&self) -> Result<(String, String), RequestError> {
         match self {
             Self::Installation {

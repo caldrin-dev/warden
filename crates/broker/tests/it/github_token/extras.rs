@@ -399,10 +399,11 @@ async fn extra_permissions_are_local_to_the_selected_owner() {
             default: set("contents:read"),
             allowed_extras: Some(set("checks:write")),
         });
-    let other = warden_broker::testkit::github_app::app_with_permissions(GithubPermissionPolicy {
-        default: set(LEGACY),
-        allowed_extras: Some(set("metadata:read")),
-    });
+    let other =
+        warden_broker::testkit::github_app::other_app_with_permissions(GithubPermissionPolicy {
+            default: set(LEGACY),
+            allowed_extras: Some(set("metadata:read")),
+        });
     broker
         .backend
         .set_github_accounts(vec![("example-owner", allowed), ("example-org", other)]);

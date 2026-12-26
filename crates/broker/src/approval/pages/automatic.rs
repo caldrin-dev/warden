@@ -6,7 +6,7 @@ use warden_broker_proto::{Access, Id, Window};
 use super::{Nav, layout, utc_parts, window_words};
 use crate::agents::AgentInfo;
 use crate::requests::automatic::{
-    ExactDetails, Rule, RulePlan, RuleScope, RuleTarget, UnreadableRule,
+    ExactDetails, InstallationPermissions, Rule, RulePlan, RuleScope, RuleTarget, UnreadableRule,
 };
 use crate::requests::{Destination, PendingView, is_unusable, over_by};
 
@@ -28,8 +28,7 @@ pub(in crate::approval) fn page(
                     p.detail { "GitHub installation approvals are off. No active entries in the broker file." }
                 }
                 @for (index, entry) in rows.iter().enumerate() {
-                    @let approved = rules.iter().any(|r| r.state == "enabled" && entry.matches(&r.scope)
-                        && matches!(&r.scope.target, RuleTarget::Installation { permissions, .. } if *permissions == entry.desired()));
+                    @let approved = rules.iter().any(|r| r.state == "enabled" && entry.is_saved_as(&r.scope));
                     section.card {
                             p.label { @if approved { "GitHub · Saved" } @else { "GitHub · Review needed" } }
                             h2 { (entry.agent) " · " (entry.owner) }
@@ -68,6 +67,9 @@ pub(in crate::approval) fn page(
                 form.rule-form action="/automatic/review" method="get" {
                     @if let Some(rule) = edit {
                         (permission(&rule.scope))
+                        @if rule.scope.target.has_earlier_reach() {
+                            p.detail { "Saving this rule again also lets it cover more. The next page shows what." }
+                        }
                         input type="hidden" name="replace" value=(rule.id);
                         input type="hidden" name="agent" value=(rule.scope.agent);
                         input type="hidden" name="repositories" value="";
@@ -245,16 +247,21 @@ fn cards(rules: &[Rule], changeable: bool, now: i64) -> Html {
                         }
                     }
                 }
+                @let earlier = rule.scope.target.has_earlier_reach();
                 (permission(&rule.scope))
                 (duration(&rule.scope))
+                @if earlier { p.detail { "Saved before rules could cover every permission of the GitHub App. Other requests wait for you until you review this rule and save it again." } }
                 @if enabled && matches!(rule.scope.target, RuleTarget::Installation { .. }) {
                     button.btn.deny type="button" data-stop-rule=(format!("/automatic/{}/pause", rule.id)) { "Turn off and revoke" }
                 }
                 div.btns {
                     @if changeable && !matches!(rule.scope.target, RuleTarget::Installation {file_owner: Some(_), ..}) {
                         a.btn.ghost href=(format!("/automatic?edit={}", rule.id)) {
-                            @if enabled { "Edit rule" } @else { "Review and enable" }
+                            @if !enabled { "Review and enable" } @else if earlier { "Review wider access" } @else { "Edit rule" }
                         }
+                    } @else if changeable && earlier {
+                        // The entry of the configuration file, first on that page, leads to its review.
+                        a.btn.ghost href="/automatic" { "Review wider access" }
                     }
                     button.btn.deny type="button" data-remove-rule=(rule.id) { "Remove rule" }
                 }
@@ -296,6 +303,7 @@ pub(in crate::approval) fn review(
         main.review {
             @let managed = plan.scopes.iter().any(|s| matches!(s.target, RuleTarget::Installation { file_owner: Some(_), .. }));
             h1 { @if managed { (managed_heading(&plan.scopes[0])) } @else { "Always approve this access?" } }
+            @if let Some(replaced) = plan.replaced() { (wider_reach(replaced, &plan.scopes)) }
             @for scope in &plan.scopes {
                 section.card.rule-review {
                     (permission(scope))
@@ -356,6 +364,32 @@ pub(in crate::approval) fn review(
     )
 }
 
+/// What an installation rule covers while it keeps its earlier reach.
+const EARLIER_REACH: &str = "the default permissions that are not sensitive, and the extras that \
+                             the GitHub App\u{2019}s item lists";
+
+/// The warning that saving `scopes` in place of `replaced` gives it the full reach: the
+/// owner may only have come to change its limits.
+fn wider_reach(replaced: &RuleScope, scopes: &[RuleScope]) -> Html {
+    let widened = scopes
+        .iter()
+        .find(|scope| !scope.target.has_earlier_reach())
+        .filter(|_| replaced.target.has_earlier_reach());
+    html! {
+        @if let Some(RuleScope { target: RuleTarget::Installation { permissions, .. }, .. }) = widened {
+            p.warning {
+                strong { "Saving this rule lets it cover more. " }
+                "Until now it covers only " (EARLIER_REACH) ". Saved again, it covers "
+                @match permissions {
+                    InstallationPermissions::All => "every permission that the App holds, now and later",
+                    InstallationPermissions::Selected(_) => "each permission below that the App holds",
+                }
+                ", unless the item sets a limit."
+            }
+        }
+    }
+}
+
 fn limits(cap: Window, expires_at: Option<i64>) -> Html {
     html! {
         label.label for="rule-cap" { "Max per grant (up to 1 hour)" }
@@ -392,7 +426,6 @@ fn identity(scope: &RuleScope) -> Html {
 }
 
 fn managed_heading(scope: &RuleScope) -> &'static str {
-    use crate::requests::automatic::InstallationPermissions;
     match &scope.target {
         RuleTarget::Installation {
             permissions: InstallationPermissions::All,
@@ -425,7 +458,7 @@ fn permission(scope: &RuleScope) -> Html {
                     p.label { "GitHub · " (owner) " · Broker configuration" }
                 }
                 p.detail { "Every current and future repository in GitHub installation " (installation_id) }
-                @if let crate::requests::automatic::InstallationPermissions::Selected(set) = permissions {
+                @if let InstallationPermissions::Selected(set) = permissions {
                     @if file_owner.is_some() {
                         @for p in set.iter().filter(|p| p.name() != "metadata") {
                             @if p.name() == "pull_requests" && p.level() == warden_broker_proto::github_permissions::Level::Write {
@@ -438,6 +471,9 @@ fn permission(scope: &RuleScope) -> Html {
                     } @else {
                         p { "Only requests fully covered by " code { (set) } }
                     }
+                    @if scope.target.has_earlier_reach() { p { "Of these, only " (EARLIER_REACH) "." } }
+                } @else if scope.target.has_earlier_reach() {
+                    p { "Allow " (EARLIER_REACH) "." }
                 } @else {
                     p { "Allow all current and future permissions, including administration and workflow changes." }
                 }

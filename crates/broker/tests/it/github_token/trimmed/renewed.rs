@@ -316,10 +316,57 @@ async fn an_unreadable_left_out_refuses_the_grant() {
     }
 }
 
-/// The grant approved in part has the fewest permissions, and would serve every plain
-/// `git push` in place of the one that has them all.
+/// The owner approves an extra without `contents:write`, with an everyday grant live: a
+/// plain `git push` goes on with the everyday one, whichever is newer.
 #[tokio::test]
-async fn a_mint_naming_nothing_prefers_a_grant_with_the_whole_default() {
+async fn a_grant_cut_down_does_not_take_over_from_the_everyday_one() {
+    let everyday = async |asked: &mut Asked| {
+        let request = TestBroker::github_token_request("push the fix", Window::H1, &[REPO_A]);
+        let (id, token) = ask(&asked.broker, &asked.key, "/v1/requests", &request).await;
+        asked
+            .upstream
+            .script_github_token(resolved(&asked.broker, &[(1, REPO_A)]));
+        let done = asked
+            .broker
+            .approve_with(&mut asked.passkey, &token, Window::H1)
+            .await;
+        assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+        super::super::approved_grant(&asked.broker, "bot", &id).await
+    };
+    let kept = choice(
+        &[1],
+        &["checks:read", "issues:write", "pull_requests:write"],
+    );
+    for part_is_newer in [true, false] {
+        let mut asked = Asked::new().await;
+        let whole = if part_is_newer {
+            let whole = everyday(&mut asked).await;
+            asked.broker.clock.advance(60);
+            asked.approve(&kept).await;
+            whole
+        } else {
+            asked.approve(&kept).await;
+            asked.broker.clock.advance(60);
+            everyday(&mut asked).await
+        };
+        let legacy = &[
+            ("contents", "write"),
+            ("issues", "write"),
+            ("metadata", "read"),
+            ("pull_requests", "write"),
+        ];
+        assert_eq!(
+            mint_from(&asked, None, legacy).await,
+            whole,
+            "part is newer: {part_is_newer}"
+        );
+    }
+}
+
+/// The part is contained in the whole grant, which serves every plain `git push`; a mint
+/// that names what the part holds takes the part, which has the fewest permissions.
+#[tokio::test]
+async fn a_mint_naming_nothing_passes_over_a_part_of_another_grant() {
     let mut asked = Asked::new().await;
     let mut part = asked.approve(&choice(&[1], &["contents:write"])).await;
     let full = approve_extra(&mut asked, "checks:read").await;

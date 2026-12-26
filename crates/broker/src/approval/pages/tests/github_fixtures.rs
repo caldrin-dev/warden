@@ -501,6 +501,14 @@ pub(super) fn github_extras_pages() -> Vec<(&'static str, Html)> {
             ),
         ),
         (
+            "approve-github-token-unknown",
+            approve(
+                &extras_view("checks:read,new_repository_feature:write"),
+                &lnk,
+                NOW,
+            ),
+        ),
+        (
             "approve-github-token-sensitive-default",
             approve(
                 &permissions_view(

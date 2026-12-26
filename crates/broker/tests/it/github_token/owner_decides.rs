@@ -7,14 +7,14 @@ use serde_json::{Value, json};
 use warden_broker::policy::GithubPermissionPolicy;
 use warden_broker::requests::Clock as _;
 use warden_broker::testkit::github_app::token_answer;
-use warden_broker::testkit::upstream::HttpsUpstream;
+use warden_broker::testkit::upstream::{HttpsUpstream, Scripted};
 use warden_broker::testkit::{TestBroker, TestResponse};
 use warden_broker_proto::Window;
-use warden_broker_proto::github_token::INSTALLATION_LACKS;
+use warden_broker_proto::github_token::{INSTALLATION_LACKS, INSTALLATION_LOST};
 
 use super::extras::{LEGACY, REPO, allow, approve_with_extras, installation_with, with_extras};
 use super::permissions::set;
-use super::{configured_on_fake, entries, github_calls, resolved};
+use super::{configured_on_fake, entries, github_calls, installation, resolved};
 
 /// A broker whose owner set `default`, and no limit on extras.
 async fn unlimited(default: &str) -> (TestBroker, String, HttpsUpstream) {
@@ -83,6 +83,103 @@ async fn without_a_limit_an_agent_gets_any_permission_the_owner_approves() {
     let (from, asked) = plain_mint(&broker, &key, &upstream, &held).await;
     assert_eq!(from, grant);
     assert_eq!(asked, held.into_iter().collect::<Value>());
+}
+
+/// The owner takes a permission from the App after approving it. A call that names nothing
+/// gets the rest, at the level still held, and the log says what it got. One that names
+/// what was lost is refused.
+#[tokio::test]
+async fn a_plain_token_goes_on_without_what_the_app_lost() {
+    let (broker, key, upstream) = unlimited(LEGACY).await;
+    let more = [("administration", "write")];
+    upstream.answer_github_installation(Some(installation_with(&more)));
+    let grant = approve_with_extras(
+        &broker,
+        &upstream,
+        Window::H1,
+        "administration:write",
+        &more,
+    )
+    .await;
+    let left = [
+        ("contents", "write"),
+        ("issues", "read"),
+        ("metadata", "read"),
+        ("pull_requests", "write"),
+    ];
+    upstream.answer_github_installation(Some(installation(&left)));
+    upstream.script_github_token(Scripted::with_body(422, "{}"));
+    let (from, asked) = plain_mint(&broker, &key, &upstream, &left).await;
+    assert_eq!(from, grant);
+    assert_eq!(asked, left.into_iter().collect::<Value>());
+    let minted = entries(&broker, "github_token_minted").await;
+    assert_eq!(minted.len(), 1, "{minted:?}");
+    assert_eq!(
+        minted[0]["permissions"],
+        json!([
+            "contents:write",
+            "issues:read",
+            "metadata:read",
+            "pull_requests:write"
+        ])
+    );
+
+    upstream.script_github_token(Scripted::with_body(422, "{}"));
+    let named = json!({"repository": REPO, "permissions": "administration:write"});
+    let refused = broker.api_post_json(&key, "/v1/github-token", &named).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    let why = format!("{INSTALLATION_LOST}administration:write");
+    assert!(refused.body.contains(&why), "{}", refused.body);
+}
+
+/// Nothing useful is left: a token that reads metadata alone would fail at GitHub, with
+/// nobody told why.
+#[tokio::test]
+async fn a_plain_token_is_refused_by_name_when_the_app_lost_all_of_it() {
+    let (broker, key, upstream) = unlimited("contents:write").await;
+    let request = TestBroker::github_token_request("Push the fix", Window::H1, &[REPO]);
+    let (_, token) = broker.create_request("bot", request).await;
+    upstream.script_github_token(resolved(&broker, &[(1001, REPO)]));
+    let approved = broker.approve(&token, Window::H1).await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+
+    upstream.answer_github_installation(Some(installation(&[("metadata", "read")])));
+    upstream.script_github_token(Scripted::with_body(422, "{}"));
+    let plain = json!({"repository": REPO});
+    let refused = broker.api_post_json(&key, "/v1/github-token", &plain).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    let why = format!("{INSTALLATION_LOST}contents:write");
+    assert!(refused.body.contains(&why), "{}", refused.body);
+}
+
+/// The installation held the extra when the agent asked, and lost it before the owner
+/// decided.
+#[tokio::test]
+async fn an_extra_that_the_installation_lost_since_the_request_cannot_be_approved() {
+    let (broker, _, upstream) = unlimited(LEGACY).await;
+    upstream.answer_github_installation(Some(installation_with(&[("administration", "write")])));
+    let (_, token) = broker
+        .create_request("bot", with_extras(Window::H1, "administration:write"))
+        .await;
+    upstream.answer_github_installation(Some(installation_with(&[])));
+    upstream.script_github_token(resolved(&broker, &[(1001, REPO)]));
+    let page = broker.get(&format!("/approve/{token}")).await;
+    assert!(
+        page.body
+            .contains("the App does not hold <code>administration:write</code>"),
+        "{}",
+        page.body
+    );
+    upstream.script_github_token(resolved(&broker, &[(1001, REPO)]));
+    let begin = broker.begin_approval(&token, Window::H1).await;
+    assert_eq!(begin.status, StatusCode::BAD_REQUEST, "{}", begin.body);
+    let why = format!("{INSTALLATION_LACKS}administration:write");
+    assert!(begin.body.contains(&why), "{}", begin.body);
+    let grants: i64 = sqlx::query_scalar("SELECT count(*) FROM grants")
+        .fetch_one(&broker.state().pool)
+        .await
+        .unwrap();
+    assert_eq!(grants, 0);
 }
 
 #[tokio::test]

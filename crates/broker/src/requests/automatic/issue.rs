@@ -252,10 +252,12 @@ impl Requests {
                 app_digest,
                 installation_id,
                 permissions: allowed,
+                full_reach,
                 ..
             } if *app_digest == digest
                 && *installation_id == app.installation_id()
-                && allowed.permits(&permissions.full) => {}
+                && allowed.permits(&permissions.full)
+                && (*full_reach || app.permissions().permits_earlier(&permissions.full)) => {}
             _ => return Ok(None),
         }
         let resolution = resolution_of(

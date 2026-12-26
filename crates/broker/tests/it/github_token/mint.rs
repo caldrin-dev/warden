@@ -598,7 +598,7 @@ async fn mint_reports_unreachable_repository() {
 }
 
 /// GitHub refuses the whole mint when the installation no longer holds a permission
-/// of the grant: the refusal names what is missing, not the repository.
+/// that the call names: the refusal names what is missing, not the repository.
 #[tokio::test]
 async fn mint_names_the_permissions_the_installation_lost() {
     let (broker, upstream, key, grant) = granted().await;
@@ -612,7 +612,14 @@ async fn mint_names_the_permissions_the_installation_lost() {
         ("pull_requests", "write"),
         ("ghs_unknown", "write"),
     ]));
-    let resp = mint(&broker, &key).await;
+    let named = "contents:write,issues:write,pull_requests:write";
+    let resp = broker
+        .api_post_json(
+            &key,
+            "/v1/github-token",
+            &json!({"repository": REPO_A, "permissions": named}),
+        )
+        .await;
     assert_refused(
         &broker,
         &resp,

@@ -59,7 +59,7 @@ fn page_marks_sensitive_permissions_with_their_meaning() {
     assert!(html.contains("Sensitive permissions"), "{html}");
     // The text is the one for the level shown: names only for `secrets: read`.
     for text in ["secrets:read", "workflows:write"] {
-        let meaning = sensitive_meaning(&text.parse::<Permission>().unwrap());
+        let meaning = sensitive_meaning(&text.parse::<Permission>().unwrap()).unwrap();
         assert!(html.contains(&format!(" can {meaning}.")), "{text}: {html}");
     }
     assert!(
@@ -75,6 +75,32 @@ fn page_marks_sensitive_permissions_with_their_meaning() {
     );
     // The permission that is not sensitive has no meaning line.
     assert_eq!(html.matches(" can ").count(), 2, "{html}");
+}
+
+/// The list of sensitive permissions can be longer than a phone's screen.
+#[test]
+fn whose_tokens_get_the_extras_is_said_before_what_the_sensitive_ones_allow() {
+    let html = page(&extras_view(SENSITIVE_REQUEST));
+    let at = |text: &str| html.find(text).unwrap_or_else(|| panic!("{text}: {html}"));
+    assert!(at("3 beyond the default") < at("Every session of "));
+    assert!(at("Every session of ") < at("Sensitive permissions"));
+}
+
+/// GitHub can offer a permission that this version does not know: the page guesses nothing.
+#[test]
+fn an_unknown_permission_is_said_to_be_unknown() {
+    const UNKNOWN: &str = "is not known to this version of warden, which cannot say what it \
+                           allows. Look it up on GitHub.";
+    let view = extras_view("checks:read,new_repository_feature:write");
+    let choose = crate::approval::pages::choose::page(&view, "fixture", None).into_string();
+    for html in [page(&view), choose] {
+        assert!(html.contains(UNKNOWN), "{html}");
+        assert!(!html.contains("beyond the repository"), "{html}");
+        assert!(
+            html.contains(r#"<code class="perm sensitive">new_repository_feature: write</code>"#),
+            "{html}"
+        );
+    }
 }
 
 #[test]

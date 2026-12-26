@@ -79,6 +79,24 @@ impl GithubPermissionPolicy {
     pub fn permits_all(&self, set: &PermissionSet) -> bool {
         set.iter().all(|permission| self.permits(&permission))
     }
+
+    /// Whether `set` is within what the item meant while a missing `extra_permissions` was
+    /// no extras and a sensitive default made the App unusable: the default without its
+    /// sensitive permissions, and the extras that the item lists. An installation rule
+    /// saved then keeps to it until the owner saves it again.
+    #[must_use]
+    pub fn permits_earlier(&self, set: &PermissionSet) -> bool {
+        set.iter().all(|permission| {
+            self.default.iter().any(|held| {
+                held.name() == permission.name()
+                    && held.level() >= permission.level()
+                    && !held.is_sensitive()
+            }) || self
+                .allowed_extras
+                .as_ref()
+                .is_some_and(|listed| listed.covers(&permission))
+        })
+    }
 }
 
 /// Read the optional permission fields of the App item, matched by label. A missing
