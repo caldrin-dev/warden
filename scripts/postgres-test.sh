@@ -13,20 +13,45 @@ if [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_OS:-} == Linux && -w /dev/shm ]] &
     base=/dev/shm
 fi
 root=$(mktemp -d "$base/warden-postgres.XXXXXXXX")
+root=$(cd "$root" && pwd -P)
 export PGHOST="$root" PGDATABASE=postgres PGUSER=warden_test PGPORT=5432
 unset PGSERVICE PGSERVICEFILE PGHOSTADDR PGOPTIONS PGPASSWORD PGPASSFILE
+data="$root/data"
 cleanup() {
-    if [[ -f "$root/data/postmaster.pid" ]]; then
+    if [[ -f "$data/postmaster.pid" ]]; then
         # This private cluster is discarded, never restarted. Skip the shutdown
         # checkpoint for thousands of test relations, still wait before removal.
-        "$bindir/pg_ctl" -D "$root/data" -m immediate -w stop >/dev/null || return 1
+        "$bindir/pg_ctl" -D "$data" -m immediate -w stop >/dev/null || return 1
+    fi
+    if [[ $OSTYPE == darwin* && -d "$root/volume" ]]; then
+        # Never recurse into a mounted filesystem, including after a failed attach.
+        local volume_device root_device
+        volume_device=$(stat -f %d "$root/volume") || return 1
+        root_device=$(stat -f %d "$root") || return 1
+        if [[ $volume_device != "$root_device" ]]; then
+            /usr/sbin/diskutil eject "$root/volume" >/dev/null || return 1
+        fi
+        rmdir "$root/volume" || return 1
     fi
     rm -rf -- "$root"
 }
-trap cleanup EXIT
-"$bindir/initdb" -D "$root/data" -U "$PGUSER" --auth-host=reject --auth-local=trust \
+trap 'cleanup || exit 1' EXIT
+# A full run leaves hundreds of thousands of relations to unlink on macOS.
+# Keep those files in one sparse image under our private directory. Package
+# runs, the demo and older Macs use the regular temporary directory.
+if [[ $OSTYPE == darwin* && ${1:-} == cargo && ${2:-} == nextest && " $* " == *" --workspace "* ]] &&
+    /usr/sbin/diskutil image create blank --help >/dev/null 2>&1; then
+    mkdir "$root/volume"
+    if /usr/sbin/diskutil image create blank --size 8G --volumeName WardenTests "$root/tests.asif" >/dev/null &&
+        /usr/sbin/diskutil image attach --nobrowse --mountPoint "$root/volume" "$root/tests.asif" >/dev/null; then
+        data="$root/volume/data"
+    else
+        echo "Temporary image unavailable, using the regular test directory" >&2
+    fi
+fi
+"$bindir/initdb" -D "$data" -U "$PGUSER" --auth-host=reject --auth-local=trust \
     -E UTF8 --no-locale >/dev/null
-"$bindir/pg_ctl" -D "$root/data" -l "$root/log" \
+"$bindir/pg_ctl" -D "$data" -l "$root/log" \
     -o "-k $root -h '' -c max_connections=200" -w start >/dev/null
 # The doctor fixture pins this metadata and serves a disposable key through wiremock.
 "$bindir/psql" -Xq -v ON_ERROR_STOP=1 -f crates/broker/postgres/0002_catalog.sql \

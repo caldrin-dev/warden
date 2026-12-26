@@ -4,6 +4,10 @@ Install PostgreSQL 16 or later with `pg_config`, `initdb`, `pg_ctl` and
 `psql` from the same installation. Run broker tests with
 `bash scripts/postgres-test.sh cargo nextest run --workspace --all-features --locked`.
 The gate creates a disposable database with a private Unix socket.
+For workspace tests on Macs with `diskutil image`, it keeps the cluster in
+a private sparse disk image (8 GB maximum) and ejects it on exit. This avoids
+deleting each table and index individually. Package runs, the demo and Macs
+without image support use ordinary temporary storage.
 Prefix individual nextest examples below with `bash scripts/postgres-test.sh`.
 
 For the managed database transport test, build `warden-server` and set
