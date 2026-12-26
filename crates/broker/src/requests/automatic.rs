@@ -194,10 +194,10 @@ impl RulePlan {
     /// This plan as a new version of `rule`, which leads to `current` now, for page
     /// fixtures.
     #[cfg(test)]
-    pub(crate) fn replacing(self, rule: Rule, current: CurrentSettings) -> Self {
+    pub(crate) fn replacing(self, rule: Rule, current: impl Into<Option<CurrentSettings>>) -> Self {
         Self {
             replacement: Some(rule.into()),
-            current: Some(current),
+            current: current.into(),
             ..self
         }
     }

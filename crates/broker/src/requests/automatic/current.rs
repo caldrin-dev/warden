@@ -4,7 +4,8 @@
 use serde::Serialize;
 
 use super::refused;
-use crate::requests::{Destination, RequestError};
+use crate::policy::GithubTokenPolicy;
+use crate::requests::{Destination, ReleaseSettings, RequestError};
 
 /// The current values of what a rule's digest covers. Part of the plan's digest, as
 /// everything the owner is shown.
@@ -21,8 +22,17 @@ pub(crate) enum CurrentSettings {
         /// The SHA-256 fingerprints of the pinned CA certificates, if any is pinned.
         pinned_ca: Vec<String>,
     },
-    /// The fingerprint of the key that signs the release.
-    Release { signing_key: String },
+    /// The fingerprint of the key that signs the release, and what else its item and
+    /// the release App set.
+    Release {
+        signing_key: String,
+        settings: ReleaseSettings,
+    },
+    /// The GitHub App and the installation that mint the tokens.
+    GithubApp {
+        app_id: String,
+        installation_id: u64,
+    },
     /// The rule keeps its saved access, which was not read again.
     NotRead,
 }
@@ -53,10 +63,17 @@ impl CurrentSettings {
             }),
             Destination::Release(policy) => Some(Self::Release {
                 signing_key: policy.key_fingerprint.clone(),
+                settings: policy.settings.clone(),
             }),
-            Destination::Api(_) | Destination::CommitSigning(_) | Destination::GithubToken(_) => {
-                None
-            }
+            Destination::GithubToken(policy) => Some(Self::github_app(policy)),
+            Destination::Api(_) | Destination::CommitSigning(_) => None,
         })
+    }
+
+    pub(super) fn github_app(policy: &GithubTokenPolicy) -> Self {
+        Self::GithubApp {
+            app_id: policy.app_id.clone(),
+            installation_id: policy.installation_id,
+        }
     }
 }

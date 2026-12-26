@@ -7,6 +7,7 @@
 use maud::{Html, html};
 
 use super::{utc_parts, window_words};
+use crate::policy::ManifestSpec;
 use crate::requests::automatic::{
     CurrentSettings, ExactDetails, ExactScope, GithubScope, InstallationPermissions, RuleScope,
     RuleTarget,
@@ -108,9 +109,29 @@ fn settings(current: &CurrentSettings) -> Vec<(&'static str, Vec<String>)> {
                 },
             ),
         ],
-        CurrentSettings::Release { signing_key } => {
-            vec![("Signing key", vec![signing_key.clone()])]
+        CurrentSettings::Release {
+            signing_key,
+            settings,
+        } => {
+            let manifest = |value: fn(&ManifestSpec) -> &str| {
+                vec![settings.manifest.as_ref().map_or("none", value).to_owned()]
+            };
+            vec![
+                ("Signing key", vec![signing_key.clone()]),
+                ("Tagger name", vec![settings.tagger_name.clone()]),
+                ("Tagger email", vec![settings.tagger_email.clone()]),
+                ("Manifest file pattern", manifest(ManifestSpec::pattern)),
+                ("Manifest namespace", manifest(ManifestSpec::namespace)),
+                ("Release App ID", vec![settings.app_id.clone()]),
+            ]
         }
+        CurrentSettings::GithubApp {
+            app_id,
+            installation_id,
+        } => vec![
+            ("GitHub App ID", vec![app_id.clone()]),
+            ("Installation ID", vec![installation_id.to_string()]),
+        ],
         CurrentSettings::NotRead => Vec::new(),
     }
 }
@@ -185,15 +206,21 @@ fn exact(changes: &mut Changes, old: &ExactScope, new: &ExactScope) {
             changes.compare("Path", &old.path_prefix, &new.path_prefix);
             changes.compare("Header", &old.header, &new.header);
             // Only a provider has a limit, and its digest covers other settings.
-            Some(match (was_provider, is_provider) {
+            match (was_provider, is_provider) {
                 (false, false) => {
-                    "The API's allowed methods or paths, its header format or its pinned CA"
+                    Some("The API's allowed methods or paths, its header format or its pinned CA")
                 }
-                (true, true) => {
-                    "The provider's login, policy, job, keys, certificates or answer setting"
+                (true, true) => Some(
+                    "The provider's login, item, policy, job, keys, certificates or answer \
+                     setting",
+                ),
+                // Certain, so no other value makes it a maybe.
+                _ => {
+                    changes.notes.push("The kind of secret changed.".to_owned());
+                    changes.hidden = true;
+                    None
                 }
-                _ => "The kind of secret",
-            })
+            }
         }
         (ExactDetails::CommitSigning(old), ExactDetails::CommitSigning(new)) => {
             changes.compare("Signing key", &old.key_fingerprint, &new.key_fingerprint);
@@ -220,7 +247,10 @@ fn exact(changes: &mut Changes, old: &ExactScope, new: &ExactScope) {
             let file = |name: &Option<String>| name.clone().unwrap_or_else(|| "none".to_owned());
             changes.compare("Signed file", file(manifest), file(new_manifest));
             changes.compare("Publishes", yes_no(*publish), yes_no(*new_publish));
-            Some("The signing key or the GitHub App")
+            Some(
+                "The signing key, the tagger name or email, the manifest file pattern or \
+                 namespace, or the release App",
+            )
         }
         _ => Some("The kind of access"),
     };
@@ -254,6 +284,7 @@ fn github(changes: &mut Changes, old: &GithubScope, new: &GithubScope) {
         changes
             .notes
             .push("The GitHub App or its installation changed.".to_owned());
+        changes.hidden = true;
     }
 }
 

@@ -12,7 +12,7 @@ use warden_broker_proto::{AutomaticApproval, Window};
 
 use super::{HEAD, MANIFEST, PARENT, REPO, Shape, TAG, harness, repo};
 use ceremony::{
-    AGENT, begin, change_agent_key, create, enable, review_edit, revoke, sign_approval_with_rule,
+    AGENT, begin, change_agent_key, create, enable, review_edit, revoke, sign_reviewed_rule,
 };
 
 #[tokio::test]
@@ -50,10 +50,24 @@ async fn release_rule_rechecks_the_commit_tag_and_steps() {
     }
 }
 
+/// What an edit of the signing key's item changes.
+#[derive(Debug, Clone, Copy)]
+enum ItemChange {
+    SigningKey,
+    TaggerEmail,
+}
+
 /// The facts of a release belong to the request that the owner approved, so there is
-/// nothing to read again: the owner is sent to a new request (warden-49bn.7).
+/// nothing to read again: the owner is sent to a new request (warden-49bn.7). The review of
+/// that request names what can have changed and shows what it is now.
 #[tokio::test]
 async fn a_release_rule_in_review_needs_a_new_request() {
+    for change in [ItemChange::SigningKey, ItemChange::TaggerEmail] {
+        check_release_rule_in_review(change).await;
+    }
+}
+
+async fn check_release_rule_in_review(change: ItemChange) {
     let h = harness(Shape::Everything).await;
     let broker = &h.broker;
     let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
@@ -71,9 +85,24 @@ async fn a_release_rule_in_review_needs_a_new_request() {
         .unwrap()
         .unwrap();
     revoke(broker, &key, live.grant_id()).await;
-    let signing_key = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519).unwrap();
-    let signing_key = ReleaseSigningKey::for_tests(REPO, signing_key, Some(MANIFEST), true);
-    broker.backend.replace_release_keys(signing_key);
+    let signing_key = match change {
+        ItemChange::SigningKey => {
+            PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519).unwrap()
+        }
+        ItemChange::TaggerEmail => h.key.clone(),
+    };
+    let fingerprint = signing_key
+        .fingerprint(ssh_key::HashAlg::Sha256)
+        .to_string();
+    let mut item = ReleaseSigningKey::for_tests(REPO, signing_key, Some(MANIFEST), true);
+    let email = match change {
+        ItemChange::SigningKey => "release@example.com",
+        ItemChange::TaggerEmail => {
+            item = item.with_tagger_email("new-release@example.com");
+            "new-release@example.com"
+        }
+    };
+    broker.backend.replace_release_keys(item);
     assert_eq!(create(broker, &key, &request).await.automatic, None);
     let token = CapturingNotifier::token(&broker.capture.next().await);
     assert_eq!(broker.deny(&token).await.status, StatusCode::OK);
@@ -89,7 +118,23 @@ async fn a_release_rule_in_review_needs_a_new_request() {
     let (review, _) = review_edit(broker, &rule, "15m").await;
     assert_eq!(review.status, StatusCode::BAD_REQUEST, "{}", review.body);
 
-    let (_, finish) = sign_approval_with_rule(broker, &new_key, &request).await;
+    let (_, finish, review) = sign_reviewed_rule(broker, &new_key, &request).await;
+    for text in [
+        "the tagger name or email",
+        "manifest file pattern or namespace",
+        &fingerprint,
+        "Release Bot",
+        email,
+        MANIFEST.0,
+        MANIFEST.1,
+        "987654",
+    ] {
+        assert!(
+            review.body.contains(text),
+            "{change:?}: {text}: {}",
+            review.body
+        );
+    }
     let saved = broker.post_json("/automatic/finish", &finish).await;
     assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
     let enabled = broker.audit_events("automatic_rule_enabled").await;

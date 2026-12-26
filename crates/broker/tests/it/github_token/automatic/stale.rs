@@ -4,6 +4,9 @@
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use ssh_key::{Algorithm, PrivateKey};
+use warden_broker::policy::GithubAppKey;
+use warden_broker::testkit::github_app::{APP_ID, INSTALLATION_ID, RSA2048_PKCS8};
+use warden_broker::testkit::upstream::Scripted;
 use warden_broker::testkit::{CapturingNotifier, TestBroker};
 use warden_broker_proto::{AutomaticApproval, RequestStatus, Window};
 
@@ -96,6 +99,49 @@ async fn review_and_enable_covers_a_recreated_repository() {
     resolved(&broker, &upstream, 8002);
     let next = parsed(&create(&broker, &key, &request).await);
     assert_eq!(next.automatic, Some(AutomaticApproval::Granted));
+}
+
+/// The rule keeps the App and installation only as a digest, so the review shows what they
+/// are now.
+#[tokio::test]
+async fn a_review_after_the_installation_changed_shows_the_app_and_installation() {
+    let (broker, upstream, key) = start().await;
+    let rule = enable(&broker, &upstream).await;
+    let installation = INSTALLATION_ID + 1;
+    let other = GithubAppKey::new(APP_ID.to_owned(), installation, RSA2048_PKCS8).unwrap();
+    broker.backend.set_github_app(Some(other));
+    let held = json!({
+        "id": installation, "app_id": 123_456, "account": {"login": "example-owner"},
+        "suspended_at": null,
+        "permissions": {
+            "contents": "write", "issues": "write", "metadata": "read", "pull_requests": "write"
+        }
+    });
+    upstream.answer_github_installation(Some(Scripted::with_body(
+        200,
+        serde_json::to_vec(&held).unwrap(),
+    )));
+    let request = TestBroker::github_token_request("Push the fix", Window::M15, &[REPO]);
+    // The changed App stops the rule before GitHub is asked for anything.
+    assert_eq!(
+        parsed(&create(&broker, &key, &request).await).automatic,
+        None
+    );
+
+    resolved(&broker, &upstream, 1001);
+    let review = broker
+        .get(&format!(
+            "/automatic/review?agent={AGENT}&repositories=&extras=&cap=15m&replace={rule}"
+        ))
+        .await;
+    assert_eq!(review.status, StatusCode::OK, "{}", review.body);
+    for text in [
+        "GitHub App or its installation changed",
+        APP_ID,
+        &installation.to_string(),
+    ] {
+        assert!(review.body.contains(text), "{text}: {}", review.body);
+    }
 }
 
 /// The rule does not name the account that finds its App, so the review cannot say that

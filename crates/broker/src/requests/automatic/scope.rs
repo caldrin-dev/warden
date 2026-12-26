@@ -481,6 +481,12 @@ mod tests {
             publish: true,
             key_digest: "a".repeat(64),
             app_digest: "b".repeat(64),
+            settings: crate::requests::ReleaseSettings {
+                tagger_name: "Release Bot".into(),
+                tagger_email: "release@example.com".into(),
+                manifest: None,
+                app_id: "987654".into(),
+            },
         };
         let dest = Destination::Release(policy.clone());
         let mut facts = ReleaseFacts {

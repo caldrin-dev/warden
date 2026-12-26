@@ -1914,9 +1914,11 @@ values, and a destination that changes again before the passkey is refused. A ru
 stores a digest of settings such as SSH host keys, not the settings, so the page
 cannot show the old ones. It shows the current host key fingerprints, or an API's
 header format, allowed methods and path and pinned CA fingerprints, never the
-secret. The owner has to compare them with the real server or API before
-accepting: someone who can edit the item chooses what the page shows. For a
-Nomad secret the page only names the settings that can have changed.
+secret. For a release it shows the signing key fingerprint, tagger name and email,
+manifest file pattern and namespace and release App ID, and for GitHub access the
+App ID and installation ID. The owner has to compare them with the real server, API,
+item or App before accepting: someone who can edit the item chooses what the page
+shows. For a Nomad secret the page only names the settings that can have changed.
 A release rule that stopped with the agent's key can be enabled for the new key
 without reading GitHub again, and an installation rule without reading its App
 again. The page says so. Issuance still compares the exact release facts or the

@@ -10,6 +10,7 @@ use super::{
     RulePlan, RuleScope, RuleTarget, check_plan, enrolled_key, refused, require_installation,
 };
 use crate::github_app;
+use crate::policy::GithubTokenPolicy;
 use crate::requests::github_permissions::{check_extras, full_set, not_allowed_text};
 use crate::requests::github_scope::{self, Resolution, resolution_of};
 use crate::requests::{PendingView, RequestError, Requests};
@@ -160,10 +161,13 @@ impl Requests {
                     .iter()
                     .map(|repo| repo.name.clone())
                     .collect();
-                let current = self
+                let (current, app) = self
                     .github_scope(&names, github.extras.as_ref(), github.scheduled, now)
                     .await?;
-                (RuleTarget::Github(in_stored_order(current)), None)
+                (
+                    RuleTarget::Github(in_stored_order(current)),
+                    Some(CurrentSettings::github_app(&app)),
+                )
             }
             // Stopped by a new agent key, or by a permission file that has gone since. The
             // rule does not name the account that finds its App, so the App cannot be read
@@ -179,7 +183,7 @@ impl Requests {
         extras: Option<&PermissionSet>,
         scheduled: Option<ReadProfile>,
         now: i64,
-    ) -> Result<GithubScope, RequestError> {
+    ) -> Result<(GithubScope, GithubTokenPolicy), RequestError> {
         if names.len() > MAX_REPOSITORIES {
             return Err(refused("choose one to ten GitHub repositories"));
         }
@@ -207,7 +211,8 @@ impl Requests {
         } else {
             full_set(&app.permissions().default, extras.as_ref())?.full
         };
-        let app_digest = app.policy().destination_digest();
+        let policy = app.policy();
+        let app_digest = policy.destination_digest();
         let resolution = resolution_of(
             github_app::resolve(&self.github, &app, names, now).await,
             None,
@@ -230,13 +235,14 @@ impl Requests {
             return Err(refused("select each repository once"));
         }
         require_installation(self, &app, &permissions, now).await?;
-        Ok(GithubScope {
+        let scope = GithubScope {
             scheduled,
             repositories,
             app_digest,
             permissions,
             extras,
-        })
+        };
+        Ok((scope, policy))
     }
 
     async fn github_targets(
@@ -245,7 +251,7 @@ impl Requests {
         pending: Option<&PendingView>,
         now: i64,
     ) -> Result<Vec<RuleTarget>, RequestError> {
-        let scope = self
+        let (scope, _) = self
             .github_scope(
                 &input.repositories,
                 input.extras.as_ref(),

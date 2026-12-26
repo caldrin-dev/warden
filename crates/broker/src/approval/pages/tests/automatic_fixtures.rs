@@ -68,9 +68,8 @@ pub(super) fn remembered_ssh_pages() -> Vec<(&'static str, Html)> {
             tag_in_place: false,
         };
     }
-    vec![
-        ("automatic-changed-api", changed_api(&plan, &stopped)),
-        ("automatic-changed-key", changed_key(&plan, &release)),
+    let mut pages = changed_reviews(&plan, &stopped, &release);
+    pages.extend([
         (
             "automatic-changed",
             automatic::review(&current, "reviewed", "{}", None),
@@ -105,6 +104,17 @@ pub(super) fn remembered_ssh_pages() -> Vec<(&'static str, Html)> {
             "access-ssh",
             access(&[grant], &[], &LinkHosts::default(), NOW, 0, &saved),
         ),
+    ]);
+    pages
+}
+
+/// The reviews of rules that stopped, one for each way the page tells what changed.
+fn changed_reviews(plan: &RulePlan, stopped: &Rule, release: &Rule) -> Vec<(&'static str, Html)> {
+    vec![
+        ("automatic-changed-release", changed_release(plan, release)),
+        ("automatic-changed-nomad", changed_nomad(plan, stopped)),
+        ("automatic-changed-api", changed_api(plan, stopped)),
+        ("automatic-changed-key", changed_key(plan, release)),
     ]
 }
 
@@ -116,6 +126,58 @@ fn changed_key(plan: &RulePlan, release: &Rule) -> Html {
     let current = crate::requests::automatic::CurrentSettings::NotRead;
     let new = new.replacing(release.clone(), current);
     automatic::review(&new, "reviewed", "{}", None)
+}
+
+/// The replacement of a release rule of which only the key's item or the App changed.
+fn changed_release(plan: &RulePlan, release: &Rule) -> Html {
+    use crate::requests::automatic::{CurrentSettings, ExactDetails, RuleTarget};
+
+    let mut old = release.clone();
+    if let RuleTarget::Exact(exact) = &mut old.scope.target
+        && let ExactDetails::Release { manifest, .. } = &mut exact.details
+    {
+        *manifest = None;
+    }
+    let mut new = plan.clone();
+    new.scopes = vec![old.scope.clone()];
+    if let RuleTarget::Exact(exact) = &mut new.scopes[0].target {
+        exact.destination_digest = "6".repeat(64);
+    }
+    let policy = super::release_fixtures::release_policy();
+    let current = CurrentSettings::Release {
+        signing_key: policy.key_fingerprint,
+        settings: policy.settings,
+    };
+    automatic::review(&new.replacing(old, current), "reviewed", "{}", None)
+}
+
+/// The review of a Nomad rule, of whose settings the page can show none.
+fn changed_nomad(plan: &RulePlan, stopped: &Rule) -> Html {
+    use crate::requests::automatic::{ExactDetails, ExactScope, RuleTarget};
+    use warden_broker_proto::ApiGrant;
+
+    let digest = "7".repeat(64);
+    let mut old = stopped.clone();
+    old.scope.target = RuleTarget::Exact(ExactScope {
+        provider_limit: Some(Window::M15),
+        access: super::api_request(super::goal("Check health"), &["GET"]).access,
+        destination_digest: digest.clone(),
+        details: ExactDetails::Api(ApiGrant {
+            secret: "scheduler".parse().unwrap(),
+            origin: "https://nomad.example.com".to_owned(),
+            methods: vec!["GET".to_owned()],
+            path_prefix: "/warden/nomad/health".to_owned(),
+            header: "x-nomad-token".to_owned(),
+            digest,
+        }),
+    });
+    let mut new = plan.clone();
+    new.scopes = vec![old.scope.clone()];
+    if let RuleTarget::Exact(exact) = &mut new.scopes[0].target {
+        exact.destination_digest = "8".repeat(64);
+    }
+    // A provider's settings cannot be shown.
+    automatic::review(&new.replacing(old, None), "reviewed", "{}", None)
 }
 
 /// The review of an API rule of which only settings that the rule does not store changed.

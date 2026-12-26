@@ -125,6 +125,9 @@ to compare:
 - API: the header format with `{{secret}}` in place of the secret, the methods and path that
   the secret allows, and the SHA-256 fingerprint of each pinned CA certificate, or that none
   is pinned.
+- Release, on a new request: the signing key's fingerprint, the tagger name and email, the
+  manifest file pattern and namespace, and the release App's ID.
+- GitHub access: the App ID and the installation ID.
 - Nomad: only which settings it can be about. Check the item before you enable the rule.
 
 You can also choose **Always approve…** on a new request: it replaces the rule that needs

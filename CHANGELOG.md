@@ -112,7 +112,9 @@ regularly to somewhere those administrators cannot change.
   what changed and saves it with your passkey. Before, the rule kept the old destination and
   stopped again at the next request. Where the old value was not kept, the page shows the current
   one: SSH host key fingerprints, or an API's header format, allowed methods and path and pinned
-  CA. A release rule needs a new request instead, unless only the agent's key changed.
+  CA; for a release, the signing key, tagger, manifest settings and release App ID; for GitHub
+  access, the App and installation IDs. A release rule needs a new request instead, unless only
+  the agent's key changed.
 - The review of an automatic approval rule for an API shows its access as one sentence, not one
   word per line.
 
