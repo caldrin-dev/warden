@@ -11,8 +11,8 @@ use super::revocation::{StoredEntries, commit_ending, end_access};
 use super::transition::detached;
 use super::trimmed::grant_told;
 use super::{
-    ActiveGrant, AuditOutcome, GrantEnd, LISTED_BY_WRONG_CLOCK, RelayGrantRecord, ReleaseProgress,
-    RequestError, Requests, begin, is_unusable, over_by, parse,
+    ActiveGrant, AuditOutcome, GrantEnd, LISTED_BY_WRONG_CLOCK, LinkedRule, RelayGrantRecord,
+    ReleaseProgress, RequestError, Requests, begin, is_unusable, over_by, parse,
 };
 use crate::agents::{self, AgentError};
 use crate::audit::AuditEvent;
@@ -139,10 +139,7 @@ fn read_active(row: &PgRow) -> Result<ActiveGrant, RequestError> {
         not_before: row.try_get("not_before")?,
         not_after,
         auto_approved: row.try_get("auto_approved")?,
-        automatic_rule: row
-            .try_get::<Option<String>, _>("rule_id")?
-            .map(|_| parse(row, "rule_id"))
-            .transpose()?,
+        automatic_rule: LinkedRule::of(row)?,
         unused: None,
     })
 }
@@ -298,8 +295,8 @@ impl Requests {
         // PostgreSQL treats a NULL limit as unbounded.
         let limit = wrong.then_some(i64::from(LISTED_BY_WRONG_CLOCK));
         let mut rows = sqlx::query(
-            "SELECT g.id, g.agent, g.not_before, g.not_after, g.view, r.body, r.fingerprint, d.rule_id, \
-                         (r.device_read = 1 OR r.approval_token_hash LIKE 'automatic:%') AS auto_approved, \
+            "SELECT g.id, g.agent, g.not_before, g.not_after, g.view, r.body, r.fingerprint, \
+                         d.rule_id, d.revision, (r.device_read = 1 OR r.approval_token_hash LIKE 'automatic:%') AS auto_approved, \
                          s.tag_claimed_at, s.manifest_claimed_at, s.publish_claimed_at, t.withheld \
                          FROM grants g LEFT JOIN requests r ON r.id = g.request_id \
                          LEFT JOIN trimmed_approvals t ON t.request_id = g.request_id \

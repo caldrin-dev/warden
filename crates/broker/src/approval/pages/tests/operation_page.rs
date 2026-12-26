@@ -5,6 +5,7 @@ use warden_broker_proto::launch::Log;
 use warden_broker_proto::operation::{OperationAccess, Provider};
 
 use super::super::{approve, history, pending as pending_page};
+use super::automatic_fixtures::linked;
 use super::operation_fixtures::{
     ANSWERED, Call, DEPLOY, EXEC, LOGS, LONG, PLAN, READ, SEARCH, STOP, UNKNOWN, access, active,
     long_names, long_query, operation_pages, past, purge_by, stored, view, waiting,
@@ -12,7 +13,7 @@ use super::operation_fixtures::{
 use super::{LinkHosts, NOW, goal, id};
 use crate::api::launch::Texts;
 use crate::requests::call_outcome::{CallOutcome, Sent};
-use crate::requests::{ActiveOperations, OperationState};
+use crate::requests::{ActiveOperation, ActiveOperations, OperationState};
 
 fn approval(call: &Call, log: Option<Log>) -> String {
     let view = view(call, goal("the reason"), true, log);
@@ -361,6 +362,34 @@ fn access_lists_an_approved_call_with_its_revoke() {
             assert!(page.contains(shown), "{shown}: {page}");
         }
         assert!(!page.contains("No active grants."), "{page}");
+    }
+}
+
+/// Access says of a call what it says of a grant: that a rule approved it, or that the owner
+/// saved the rule with it, and which version.
+#[test]
+fn access_links_the_rule_behind_a_call() {
+    let link = &format!(r#"<a href="/automatic/{}/versions/1">"#, id(21));
+    let rule = linked(id(21));
+    for (automatic_rule, auto_approved, chip) in [
+        (None, false, None),
+        (Some(rule.clone()), false, Some("Rule linked")),
+        (Some(rule), true, Some("Auto-approved")),
+    ] {
+        let calls = ActiveOperations {
+            readable: vec![ActiveOperation {
+                auto_approved,
+                automatic_rule,
+                ..active(11, stored(&DEPLOY), "why", OperationState::Ready)
+            }],
+            unreadable: Vec::new(),
+        };
+        let page = access(&calls, 4, NOW).into_string();
+        assert!(page.contains("One deployment"), "{page}");
+        assert_eq!(page.contains(link), chip.is_some(), "{page}");
+        for said in ["Rule linked", "Auto-approved"] {
+            assert_eq!(page.contains(said), chip == Some(said), "{said}: {page}");
+        }
     }
 }
 

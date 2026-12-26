@@ -18,6 +18,8 @@ and nothing else stops you. In a public repository, such a commit can come from 
 - `GET /v1/requests?operations=true` also lists the agent's operations of `warden launch`.
 - Access lists each approved operation of `warden launch` until it is over, with Revoke, which
   also stops the steps a deployment has left. What was already sent may still take effect.
+- Access links the version of the rule behind each grant and each operation of `warden launch`,
+  and marks the operations that a rule approved, as it does for grants.
 - **Always approve…** on an operation of `warden launch` saves a rule for [that type of
   call](docs/proxy-operation.md#always-approve-a-type-of-call), such as deploying one job, whatever
   its arguments. A rule for exec, logs or another call by ID reaches every namespace, and the

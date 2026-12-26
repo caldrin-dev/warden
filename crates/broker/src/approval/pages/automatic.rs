@@ -12,7 +12,25 @@ use crate::requests::automatic::{
     BoundKey, ExactDetails, NEW_REQUEST_NEEDED, Rule, RulePlan, RuleScope, RuleTarget, RuleVersion,
     UnreadableRule,
 };
-use crate::requests::{Destination, PendingView, is_unusable, over_by};
+use crate::requests::{Destination, LinkedRule, PendingView, is_unusable, over_by};
+
+/// The link to the version of the rule behind a decision.
+pub(super) fn version_link(linked: &LinkedRule) -> Html {
+    html! {
+        a href=(format!("/automatic/{}/versions/{}", linked.rule, linked.revision)) {
+            "Rule version " (linked.revision)
+        }
+    }
+}
+
+/// What Access says of the rule behind a grant or a call: it `approved` that without asking the
+/// owner, or the owner saved it with the approval.
+pub(super) fn mark(linked: &LinkedRule, approved: bool) -> Html {
+    html! {
+        span.chip { @if approved { "Auto-approved" } @else { "Rule linked" } }
+        (version_link(linked))
+    }
+}
 
 /// The page by a usable clock, with everything it needs read; else see [`stoppable`].
 pub(in crate::approval) fn page(

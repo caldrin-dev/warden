@@ -208,12 +208,19 @@ async fn a_rule_approves_its_type_of_call_until_it_is_stopped() {
         let (rule, review, _) = always(&f, "create", &proposal(&f, &first)).await;
         assert!(review.contains(says), "{says}: {review}");
         let rung = f.broker.capture.rung().len();
+        let version = format!("href=\"/automatic/{rule}/versions/1\"");
+        let access = f.broker.get("/grants").await.body;
+        assert!(access.contains("Rule linked"), "{says}: {access}");
+        assert!(!access.contains("Auto-approved"), "{says}: {access}");
+        assert_eq!(access.matches(&version).count(), 1, "{says}: {access}");
 
         let same = proposal(&f, &same);
         assert_eq!(asked(&f, "create", &same).await, "approved", "{says}");
+        let access = f.broker.get("/grants").await.body;
+        assert!(access.contains("Auto-approved"), "{says}: {access}");
+        assert_eq!(access.matches(&version).count(), 2, "{says}: {access}");
         assert_eq!(f.broker.capture.rung().len(), rung, "{says}");
-        let decided = format!("href=\"/automatic/{rule}/versions/1\"");
-        assert_eq!(history(&f).await.matches(&decided).count(), 1, "{says}");
+        assert_eq!(history(&f).await.matches(&version).count(), 1, "{says}");
         let events = f.broker.audit_events("proxy_operation").await;
         let approved = events.last().unwrap();
         assert_eq!(approved["outcome"], "approved", "{says}");

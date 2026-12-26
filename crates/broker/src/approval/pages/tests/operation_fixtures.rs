@@ -9,6 +9,7 @@ use warden_broker_proto::operation::{Operation, OperationAccess, Provider, Reque
 use warden_broker_proto::{Access, CreateRequest, Goal, Window};
 
 use super::super::{access_page, approve, automatic, history, pending as pending_page};
+use super::automatic_fixtures::linked;
 use super::{
     Destination, HistoryEntry, LinkHosts, NOW, PendingEntry, active_grants, agent, fingerprint,
     goal, id, idle, long_goal,
@@ -426,6 +427,8 @@ pub(super) fn active(
         access,
         state,
         live_until: NOW + 240,
+        auto_approved: false,
+        automatic_rule: None,
     }
 }
 
@@ -554,10 +557,18 @@ pub(super) fn operation_pages() -> Vec<(&'static str, Html)> {
         state,
         live_until: NOW + 60,
     };
+    let by_rule = |auto_approved, call| ActiveOperation {
+        auto_approved,
+        automatic_rule: Some(linked(id(21))),
+        ..call
+    };
+    let deployment = active(11, stored(&DEPLOY), DEPLOY_WHY, OperationState::Running);
+    let search = active(14, stored(&SEARCH), READ_WHY, OperationState::Ready);
     let calls = ActiveOperations {
         readable: vec![
-            active(11, stored(&DEPLOY), DEPLOY_WHY, OperationState::Running),
+            by_rule(true, deployment),
             active(12, stored(&READ), READ_WHY, OperationState::Ready),
+            by_rule(false, search),
         ],
         unreadable: vec![
             damaged(Some(id(13)), OperationState::Running),

@@ -2,6 +2,7 @@
 
 use super::super::super::{LiveGrant, LiveProxyCall, LiveRelaySession};
 use super::super::grants;
+use super::automatic_fixtures::linked;
 use super::github_fixtures::{github_grant, scope_of};
 use super::{NOW, active_grants, id, idle, live_grants_fixture};
 use crate::requests::{FAR_FUTURE, LinkHosts, Unused};
@@ -162,10 +163,16 @@ fn saved_rules_remain_visible_without_a_live_grant() {
     assert!(empty.contains(&format!(r#"data-remove-rule="{}""#, rule.id)));
     assert!(empty.contains("Remove rule and revoke access"));
     let mut active = active_grants();
-    active[0].automatic_rule = Some(rule.id);
+    let version = format!(
+        r#"<a href="/automatic/{}/versions/1">Rule version 1</a>"#,
+        rule.id
+    );
+    assert!(!render(&active).contains(&version));
+    active[0].automatic_rule = Some(linked(rule.id));
     assert!(render(&active).contains("Rule linked"));
     active[0].auto_approved = true;
     let html = render(&active);
+    assert!(html.contains(&version), "{html}");
     assert!(html.contains("Auto-approved"));
     assert!(html.contains("Revoke grant"));
 }

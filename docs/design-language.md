@@ -126,7 +126,10 @@ WCAG AA contrast in both modes.
   Technical details with the headers and body. The decision panel holds only the fingerprint and
   the buttons, which leaves room for the target at 320 × 568. Pending and Access repeat the note,
   and say so when they shorten a long path: the whole path is in the details. History says the same words without red, as nothing is decided
-  there. A chip on Access says "One call" or "One deployment". Below 360 px the fingerprint is
+  there. A chip on Access says "One call" or "One deployment". When a
+  rule stands behind it, a second chip says "Auto-approved", or "Rule linked" when the owner saved
+  the rule with this approval, and a link leads to that version of the rule. A grant has the same
+  chip and link. Below 360 px the fingerprint is
   13 px, so that any five words take two lines.
 - **Unmerged code**: the same note, with the heading "This code was not merged into the
   default branch", above the line that names the release, because the agent chooses the tag and

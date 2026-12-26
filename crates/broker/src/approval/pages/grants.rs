@@ -7,8 +7,8 @@ use super::super::LiveGrant;
 use super::format::{bytes, idle_label};
 use super::stated::stated_lines;
 use super::{
-    Nav, clock, commit_signing, ends, fingerprint_forms, github_token, grant_access, layout,
-    operation_access, release, server_clock, unreadable,
+    Nav, automatic, clock, commit_signing, ends, fingerprint_forms, github_token, grant_access,
+    layout, operation_access, release, server_clock, unreadable,
 };
 use crate::requests::{
     ActiveGrant, ActiveGrants, ActiveOperations, LISTED_BY_WRONG_CLOCK, LinkHosts, is_unusable,
@@ -198,7 +198,7 @@ pub(in crate::approval) fn grants(
     now: i64,
     unwritten: i64,
 ) -> Html {
-    let rules = super::automatic::saved(&[], now);
+    let rules = automatic::saved(&[], now);
     access(grants, live, hosts, now, unwritten, &rules)
 }
 
@@ -262,10 +262,10 @@ fn grant_card(
     html! {
         section.card.grant {
             div.meta {
-                @if grant.auto_approved && grant.automatic_rule.is_none() {
+                @if let Some(linked) = &grant.automatic_rule {
+                    (automatic::mark(linked, grant.auto_approved))
+                } @else if grant.auto_approved {
                     span.chip { "Operator-approved GET" }
-                } @else if grant.automatic_rule.is_some() {
-                    span.chip { @if grant.auto_approved { "Auto-approved" } @else { "Rule linked" } }
                 } @else if grant.withheld.is_some() {
                     span.chip { "Approved in part" }
                 }

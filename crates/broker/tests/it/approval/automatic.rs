@@ -222,6 +222,8 @@ async fn access_keeps_the_rule_visible_without_a_grant_and_removes_it_on_confirm
     let first = broker.get("/grants").await;
     assert!(first.body.contains("Rule linked"));
     assert!(!first.body.contains("Auto-approved"));
+    let version = format!("href=\"/automatic/{rule}/versions/1\"");
+    assert!(first.body.contains(&version), "{}", first.body);
     revoke(&broker, &key, &grant(&broker, &id).await.grant_id).await;
     let idle = broker.get("/grants").await;
     assert!(idle.body.contains("No active grants."));

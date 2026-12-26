@@ -121,7 +121,7 @@ An approval allows one call, or one deployment, and makes no grant.
 "deploy any version of job web in namespace default". Later calls of that type are approved
 without asking the owner, whatever their query values, headers and body. Each is still a
 request of its own that is sent once, [within five minutes](#how-long-a-call-lives) and before the
-rule ends, and History says which rule approved it.
+rule ends, and Access and History say which rule approved it.
 
 A rule matches the agent and its key, the target, project, repository, region and namespace, the
 action, and the job, node or variable that the call names. For a deployment it also matches
