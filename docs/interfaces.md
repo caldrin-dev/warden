@@ -26,10 +26,10 @@ specified. Interfaces with a reference of their own are linked, not repeated.
 
 | Interface | Who uses it | Reference |
 |---|---|---|
-| Signed launch registration and closure | Enrolled trusted host launcher | [Launcher protocol](agent-protocol.md#trusted-launcher-registration) |
-| Signed `POST /v1/launch/{create,status,cancel,use}` | Enrolled launcher for this generation | [Launcher operations](agent-protocol.md#launcher-operations) |
-| Signed `GET /v1/launch/stream/{digest}` over WebSocket | Enrolled launcher for this generation | [Launcher streams](agent-protocol.md#launcher-streams) |
-| Signed `POST /v1/launch/deploy` | Enrolled launcher for this generation | [Approved deployments](proxy-operation.md#approved-deployments) |
+| Launch registration and closure | Enrolled device or signed launcher | [Launcher protocol](agent-protocol.md#trusted-launcher-registration) |
+| `POST /v1/launch/{create,status,cancel,use}` | Enrolled launcher for this generation | [Launcher operations](agent-protocol.md#launcher-operations) |
+| `GET /v1/launch/stream/{digest}` over WebSocket | Enrolled launcher for this generation | [Launcher streams](agent-protocol.md#launcher-streams) |
+| `POST /v1/launch/deploy` | Enrolled launcher for this generation | [Approved deployments](proxy-operation.md#approved-deployments) |
 | Agent API (HTTPS, through Serve), including `GET /v1/offers` (what an agent may request, with the default and extra GitHub permissions), `GET /v1/offers/repository/{owner}/{name}` (account-specific GitHub permissions and whether GitHub tokens, commit signing and releases work for one repository) and the release steps `POST /v1/release/{tag,manifest,publish}` | Agents | [Agent protocol](agent-protocol.md), a complete specification with test vectors |
 | SSH relay (SSH, through a Serve TCP forward) | Agents | [Below](#ssh-relay), and [using a relay grant](agent-protocol.md#relay-grants-kindrelay) |
 | Approval UI (HTTPS, through Serve) | The owner's browser | [Below](#approval-ui) |
@@ -56,9 +56,9 @@ specified. Interfaces with a reference of their own are linked, not repeated.
 | Relay targets | Relayed sessions | An SSH login with the item's credential | [SSH relay mode](design.md#82-ssh-relay-mode) |
 | Certificate targets | Nothing: the agent's `ssh` connects, and warden never does | A certificate, presented by the agent | [SSH targets](ssh-targets.md) |
 | OpenSSH tools on the agent's machine | The CLI runs `ssh` and `ssh-agent`, and talks to `ssh-agent` sockets | Keys, and data to sign | [One-time setup](agent-usage.md#one-time-setup) |
-| Trusted macOS launcher | Enrolled executable under `sandbox-exec`, private loopback TLS, signed requests to the broker | Checkout identity, launch IDs, operation bytes and approved responses | [Standalone launcher](agent-usage.md#standalone-launcher) |
-| Nomad deployment | Isolated stock Nomad CLI commands in one signed launch | Captured plan and registration, constrained monitor reads and optional task logs | [Deployment](agent-usage.md#nomad-deployment) |
-| Nomad logs and exec | Signed WebSocket upgrade and bounded frames over TLS | Approved log output or bidirectional exec messages | [Launcher streams](agent-protocol.md#launcher-streams) |
+| Trusted macOS launcher | Enrolled executable under `sandbox-exec`, private loopback TLS, device or key authentication | Checkout labels, launch IDs, operation bytes and approved responses | [Standalone launcher](agent-usage.md#standalone-launcher) |
+| Nomad deployment | Isolated stock Nomad CLI commands in one authenticated launch | Captured plan and registration, constrained monitor reads and optional task logs | [Deployment](agent-usage.md#nomad-deployment) |
+| Nomad logs and exec | Authenticated WebSocket upgrade and bounded frames over TLS | Approved log output or bidirectional exec messages | [Launcher streams](agent-protocol.md#launcher-streams) |
 | Optional macOS controller | Anonymous Unix socket on stdin, kernel peer credentials and `/bin/ps` for the parent executable path | Session, generation, project and optional exact HTTP request | [Controller channel](agent-protocol.md#controller-channel) |
 | macOS system tools | `warden doctor --proxy` starts `/usr/bin/curl` under `/usr/bin/sandbox-exec` and uses `/usr/sbin/lsof` to inspect established sockets | Loopback HTTPS requests, temporary public CA certificates, process IDs, descriptors and socket endpoints | [Agent checks](agent-usage.md#either-way) |
 | `git` on the agent's machine | `warden setup github` runs `git config` to set the credential helper, globally or with `--local` for one repository, and `warden doctor` reads it. Git runs `warden git-credential` for `https://github.com`. | Settings, and git's credential lines | [GitHub tokens](agent-usage.md#github-tokens) |

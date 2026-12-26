@@ -6,6 +6,11 @@ capability. Warden checks its agent name against a separate broker enrolment.
 No new agent key, local service, 1Password desktop session or SSH agent is
 needed. The machine still holds its Tailscale identity.
 
+To use this identity for Nomad, the operator must also
+[enroll a launcher policy](postgres.md#trusted-launchers). Every process
+on the machine can supply the enrolled project and repository labels and
+use matching saved rules. Device GET permissions do not authorize launches.
+
 ## Before enabling
 
 - Only the trusted Serve listener may reach the agent API. A process with

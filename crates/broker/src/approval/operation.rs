@@ -46,6 +46,7 @@ pub(super) async fn page(State(state): State<AppState>, Path(token): Path<String
         deployment_log: review.deployment_log(),
         automatic: review.pattern.as_ref().map(|p| p.variable.is_some()),
         agent: review.agent(),
+        device_wide: review.device_wide(),
         goal: review.goal(),
         origin: review.origin(),
         op: &review.op,

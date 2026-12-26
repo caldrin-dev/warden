@@ -109,7 +109,7 @@ token as a job operation. It has no independent network listener.
 Both modes have a 64 KiB delivery frame limit and a 1 MiB limit per direction.
 The broker accepts up to 96 KiB per upstream JSON log envelope for 64 KiB
 of decoded data. It splits larger projected records across delivery frames.
-Launchers must use the [signed stream route](agent-protocol.md#launcher-streams)
+Launchers must use the [authenticated stream route](agent-protocol.md#launcher-streams)
 for these operations. The ordinary use route refuses them.
 The configured response limit also caps output. Approval, launch or
 token expiry, revocation, cancellation and lost connections stop delivery.
@@ -172,7 +172,7 @@ for a one-time decision. Remove a rule in **Access** to stop remaining
 authority, including in-flight deployment steps. Revoking one operation leaves the rule
 available. Neither action can reverse a change already sent.
 
-The broker matches the enrolled principal and key, project, repository,
+The broker matches the enrolled principal and key or device, project, repository,
 target, broker audience, origin, credential policy, launcher policy
 revision, provider and effective scope, effects, disclosure and exact
 application request. New sessions, launch generations, reasons and

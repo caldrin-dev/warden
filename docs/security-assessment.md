@@ -1,5 +1,12 @@
 # Security assessment
 
+**2026-12-25, unreleased.** Binding launcher policy to a trusted device
+lets any process sharing its Serve capability request operations, choose
+project labels and spend matching owner-approved rules. Trust all such
+processes before enabling this mode. Restrict backend access to Serve,
+verify that only one machine holds the capability and revoke the device
+before reassigning it. Existing device enrollment alone grants no launch.
+
 **2026-12-25, release 0.34.0.** Reviewed the new PostgreSQL authority
 records, launcher bindings, saved decisions and Nomad management
 exchange. A restored database can lose revocations or restore spent

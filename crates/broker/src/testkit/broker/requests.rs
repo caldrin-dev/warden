@@ -39,11 +39,34 @@ impl TestBroker {
         let key = self
             .add_signing_agent("build-agent", Algorithm::Ed25519)
             .await;
+        self.nomad_policy(fields).await;
+        key
+    }
+
+    /// Bind the Nomad fixture to a disposable Serve device.
+    ///
+    /// # Panics
+    /// If test setup fails.
+    pub async fn enroll_nomad_device(
+        &self,
+        fields: std::collections::HashMap<String, zeroize::Zeroizing<String>>,
+    ) -> AgentName {
+        let agent = "build-agent".parse().unwrap();
+        agents::add_device(&self.state.pool, &self.state.audit, &agent)
+            .await
+            .unwrap();
+        self.nomad_policy(fields).await;
+        agent
+    }
+
+    async fn nomad_policy(
+        &self,
+        fields: std::collections::HashMap<String, zeroize::Zeroizing<String>>,
+    ) {
         sqlx::query("INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
-            SELECT name,key_fingerprint,'33333333333333333333333333333333','example/service','cluster',$1 FROM agents WHERE name='build-agent'")
+            SELECT name,key_fingerprint,'33333333333333333333333333333333','example/service','cluster',$1 FROM agent_identities WHERE name='build-agent'")
             .bind(fields["origin"].as_str()).execute(&self.state.pool).await.unwrap();
         self.backend.set_nomad(fields);
-        key
     }
 
     /// Add an agent and return its key.
