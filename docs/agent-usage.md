@@ -972,7 +972,8 @@ The tag may have any name that git and GitHub accept: `v1.2.3`, `v1.2.3-rc.1`, `
 has no hidden or blank character, does not start with a dash or `refs/`, and is not `HEAD` or 40
 hexadecimal digits. Git cannot hold two tags when one's name is a folder in the other's, so
 `cli/v1` is refused while a tag `cli` exists, and the reverse. A tag so long that the name of the
-manifest's signature would pass 255 characters is refused too. What warden takes from the tag:
+manifest's signature would pass 255 characters is refused too. A name can hold characters that a shell
+reads, such as `$`, `;` or a quote: quote such a tag in the commands below. What warden takes from the tag:
 
 - **The changelog section** the owner reads is the one in `CHANGELOG.md` headed `## [<version>]`. The
   version is the tag without a `v` before a digit, and otherwise the whole tag: `1.2.3` for `v1.2.3`,
@@ -1046,7 +1047,11 @@ published v1.2.3
 The message of a step that failed says what to do next:
 
 - **It says that GitHub refused to put the signed tag in place:** do not call again or ask for a new
-  release. Ask the owner to create the tag at the object it names, then take the steps that are left.
+  release. Give the owner the id of the object it names and the link to
+  [the steps](github-app.md#when-github-refuses-the-tag), and no command of your own: a tag can hold text
+  that a shell runs. Once the tag is in place, take the steps that are left.
+- **It says that a tag of this name appeared:** do not call again, and never delete or move an existing
+  tag. Tell the owner.
 - **It says that the step is used**, or was already used or done: do not call again. Check the
   release on GitHub, and if something is left to do, ask for a new release for the same tag and
   commit.

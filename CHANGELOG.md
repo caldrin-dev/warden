@@ -23,8 +23,13 @@ and nothing else stops you. In a public repository, such a commit can come from 
   first](docs/upgrading.md#upgrading-from-0360): an older one cannot list a grant for such a tag.
 - A release is refused before you are asked when git cannot hold its tag beside one that exists, such
   as `cli/v1` beside `cli`, or when its manifest's name would be too long for GitHub.
-- When GitHub refuses to put a signed tag in place, the message says how to use the signed tag that
-  is already on GitHub, with no new approval.
+- When GitHub refuses to put a signed tag in place, the message leads to [the
+  steps](docs/github-app.md#when-github-refuses-the-tag) that use the signed tag already on GitHub, with
+  no new approval. A tag that someone else made meanwhile gets a message of its own.
+- A tag can hold text that a shell runs. If a workflow of yours starts on release tags, [read the name
+  from `$GITHUB_REF_NAME`](docs/github-app.md#the-release-app).
+- When an answer of GitHub's about a release is larger than the broker reads, the message no longer says
+  to try again.
 
 ## [0.36.0] - 2026-12-26
 

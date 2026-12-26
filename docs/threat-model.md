@@ -1945,7 +1945,11 @@ This section covers the request, the approval and the tag, manifest and publish 
   digits, `.`, `_`, `+` and `-` that starts with neither a dash nor a dot. Names with hidden or blank
   characters are refused, and the page says when a name has characters outside ASCII, some of which look
   like others. A tag ruleset for `v*` does not cover other names: [give it the patterns you
-  use](github-app.md#the-release-app).
+  use](github-app.md#the-release-app). A name can hold text that a shell runs. warden puts it in no command:
+  the message about a tag that GitHub refused leaves it out, and [the owner's
+  steps](github-app.md#when-github-refuses-the-tag) read it from the signed object, never from the agent.
+  Residual: an agent can still talk an owner into a command of its own, and a workflow that a tag starts
+  must [handle the name as data](github-app.md#the-release-app).
 - **The grant is bound to the key and the App.** It holds a digest of the facts and the key; a
   step is refused once what the broker reads no longer matches it.
 - **The tag is the one that was signed.** The broker builds the tag object, signs it in the `git`

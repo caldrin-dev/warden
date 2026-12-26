@@ -39,7 +39,7 @@ pub enum GithubError {
     /// GitHub answered with a status the call does not expect.
     #[error("GitHub refused the request")]
     Refused(StatusCode),
-    /// GitHub takes no more calls for now. See [`is_rate_limited`].
+    /// GitHub takes no more calls for now, and its status or headers say so.
     #[error("GitHub limits the calls for now")]
     RateLimited,
     /// GitHub answered `404`: the repository does not exist, or the release App
