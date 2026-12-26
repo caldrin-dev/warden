@@ -23,6 +23,8 @@ All notable changes to this project are recorded here. The format follows
   to go back, restore the backup.
 - A change that gives access is committed in one transaction with its audit entries. If
   the log takes no entry, nothing is changed.
+- What a passkey approves, a request, an operation or a rule, is recorded only if that
+  passkey is enrolled at that moment. Otherwise nothing is changed, and the page says so.
 - A change that ends access is committed even when the log takes no entry: the entry
   waits in the database. Entries about what already happened, such as refusals, wait there
   too, at most 1000 of them; the rest are counted in one entry. While the database takes
