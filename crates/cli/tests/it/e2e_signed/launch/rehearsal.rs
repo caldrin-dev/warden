@@ -31,7 +31,8 @@ async fn serve(broker: &TestBroker, cli: &SignedCli) -> (std::path::PathBuf, Rel
         .api
         .socket_addrs(|| None)
         .unwrap()[0];
-    let cert = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
+    // Exercise the macOS resolver in the real launcher before it spawns Nomad.
+    let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
     let config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -42,7 +43,10 @@ async fn serve(broker: &TestBroker, cli: &SignedCli) -> (std::path::PathBuf, Rel
         )
         .unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!("https://{}", listener.local_addr().unwrap());
+    let origin = format!(
+        "https://localhost:{}",
+        listener.local_addr().unwrap().port()
+    );
     let acceptor = TlsAcceptor::from(Arc::new(config));
     let checkout = profile(cli, &origin, cert.cert.pem().as_bytes());
     let config = cli.config_path();

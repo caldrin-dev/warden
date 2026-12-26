@@ -124,7 +124,9 @@ operator's checkout mapping. The broker can verify the enrolled signer
 and policy, but cannot observe a remote process. Whoever controls that
 signer can claim launch identity. Keep it out of the tool environment.
 The launcher checks both ends of an established loopback connection and
-restricts one child to that listener. A client can disclose any input
+restricts one child to that listener. Before entering the sandbox, the
+child replaces itself with only the standard streams and refuses to
+proceed if any extra descriptor remains. A client can disclose any input
 file or output it receives. Never enroll a credential as an input file.
 Host commands approved outside the sandbox remain outside this boundary.
 An interactive exec approval lets the enrolled tool read up to 1 MiB

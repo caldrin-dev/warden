@@ -4816,6 +4816,7 @@ dependencies = [
  "hyper-util",
  "jiff 1.1.1",
  "keyring-core",
+ "nix",
  "rcgen",
  "reqwest",
  "rpassword",
