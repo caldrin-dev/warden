@@ -36,9 +36,10 @@ use sqlx::{PgPool, Row as _};
 use warden_broker_proto::DelegateName;
 
 use crate::agents::key_hash;
+use crate::audit::Log;
 use crate::audit::{AuditError, AuditEvent, AuditLog};
-use crate::requests::{RequestError, begin, note_if_not_applied, record};
-use crate::requests::{StoredEntries, revocation::commit_with_entries};
+use crate::requests::{RequestError, begin, begin_recorded, commit_recorded};
+use crate::requests::{StoredEntries, revocation::commit_ending};
 
 /// Prefix of every delegate token.
 const TOKEN_PREFIX: &str = "wdd_";
@@ -67,11 +68,16 @@ pub enum DelegateError {
     /// The operator supplied an invalid verifier.
     #[error("expected the delegate's lowercase SHA-256 verifier on standard input")]
     InvalidDigest,
-    /// Storing a revocation failed, so it did not happen.
-    #[error("the revocation could not be stored: {0}")]
+    /// Storing a revocation failed, so it did not happen, unless the database did not confirm
+    /// it: the text says which.
+    #[error("{}", match .0 {
+        RequestError::Audit(e) if e.is_unconfirmed() => e.of_change("warden-server delegate list"),
+        e => format!("the revocation could not be stored: {e}"),
+    })]
     Revocation(#[source] RequestError),
-    /// Audit must finish before the verifier can be used.
-    #[error("delegate creation could not be audited: {0}")]
+    /// Adding the delegate and recording it, which is one commit, failed. It was not added,
+    /// unless the database did not answer: the text says which.
+    #[error("{}", .0.of_change("warden-server delegate list"))]
     Unaudited(#[source] AuditError),
 }
 
@@ -86,13 +92,12 @@ pub struct DelegateInfo {
     pub revoked: Option<i64>,
 }
 
-/// Record [`AuditEvent::DelegateAdded`] before making the controller's
-/// verifier usable at `now` (unix seconds). Never hold a write lock across
-/// the audit append. Revocations need the database even if the log stalls.
+/// Add the controller's verifier at `now` (unix seconds) and record
+/// [`AuditEvent::DelegateAdded`], in one commit.
 ///
 /// # Errors
 /// [`DelegateError::AlreadyExists`] if the name or verifier is taken, even by a revoked
-/// delegate; [`DelegateError::Unaudited`] if the audit append failed, an
+/// delegate; [`DelegateError::Unaudited`] if the entry or the commit failed; an
 /// invalid digest or a storage failure.
 pub async fn add_audited(
     pool: &PgPool,
@@ -120,25 +125,27 @@ pub async fn add_audited(
     let added = AuditEvent::DelegateAdded {
         delegate: name.clone(),
     };
-    let transition = format!("enrollment of delegate {name}");
-    record(audit, vec![added], &transition)
+
+    let events = vec![added];
+    let mut tx = begin_recorded(audit, pool, &events)
         .await
         .map_err(DelegateError::Unaudited)?;
     let inserted = sqlx::query("INSERT INTO delegates (name, digest, created) VALUES ($1, $2, $3)")
         .bind(name.as_str())
         .bind(digest)
         .bind(now)
-        .execute(pool)
+        .execute(&mut *tx)
         .await;
-    let applied = match inserted {
-        Ok(_) => Ok(()),
+    match inserted {
+        Ok(_) => {}
         Err(sqlx::Error::Database(e)) if e.is_unique_violation() => {
-            Err(DelegateError::AlreadyExists)
+            return Err(DelegateError::AlreadyExists);
         }
-        Err(e) => Err(e.into()),
-    };
-    note_if_not_applied(audit, &applied, &transition).await;
-    applied
+        Err(e) => return Err(e.into()),
+    }
+    commit_recorded(audit, tx, events)
+        .await
+        .map_err(DelegateError::Unaudited)
 }
 
 /// The active delegate holding `presented`.
@@ -219,7 +226,7 @@ pub async fn revoke(
     let event = AuditEvent::DelegateRevoked {
         delegate: name.clone(),
     };
-    commit_with_entries(tx, vec![event], now)
+    commit_ending(&Log::Waiting, tx, vec![event], now)
         .await
         .map_err(DelegateError::Revocation)
 }

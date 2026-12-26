@@ -199,7 +199,14 @@ enum Failure {
 
 impl From<RequestError> for Failure {
     fn from(e: RequestError) -> Self {
-        Self::Request(e)
+        match e {
+            // Its text holds nothing internal.
+            RequestError::Audit(cause) if cause.is_unconfirmed() => Self::Client(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!("{cause}. `warden status` shows your requests and grants"),
+            ),
+            e => Self::Request(e),
+        }
     }
 }
 

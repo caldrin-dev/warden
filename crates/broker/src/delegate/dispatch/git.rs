@@ -441,17 +441,16 @@ impl Stream {
                 r=self.pump(&grant,&sender)=>r,
             };
             drop(permit);
-            let outcome = if result.is_ok() {
-                "stream_complete"
-            } else {
-                "stream_stopped"
-            };
+            if result.is_err() {
+                let stopped = entry.intent.event(name, "stream_stopped");
+                state.audit.append_late(stopped).await;
+                return;
+            }
             if state
                 .audit
-                .append(entry.intent.event(name, outcome))
+                .append(entry.intent.event(name, "stream_complete"))
                 .await
                 .is_ok()
-                && result.is_ok()
             {
                 tokio::select! {
                     _=grant.ended()=>{},

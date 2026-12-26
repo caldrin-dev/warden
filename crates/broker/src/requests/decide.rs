@@ -3,8 +3,8 @@
 
 use std::time::Duration;
 
+use sqlx::Row as _;
 use sqlx::postgres::PgRow;
-use sqlx::{Postgres, Row as _, Transaction};
 use warden_broker_proto::{
     Access, AgentName, CreateRequest, GrantAccess, GrantView, Id, RequestStatus, Window,
 };
@@ -12,15 +12,16 @@ use warden_broker_proto::{
 use super::automatic::PreparedRules;
 use super::bus::next_change;
 use super::choice::{Choice, NOT_IN_PART};
-use super::revocation::commit_with_entries;
+use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
 use super::trimmed::{self, Checked, Extent};
 use super::{
-    AuditOutcome, PendingView, RequestError, Requests, Scope, begin, github_extras_of,
-    github_overlap, note_if_not_applied, over_by, parse, record, release_approval, renewal,
+    AuditOutcome, PendingView, RequestError, Requests, Scope, begin, begin_recorded,
+    commit_recorded, github_extras_of, github_overlap, over_by, parse, release_approval, renewal,
     sha256_hex,
 };
 use crate::audit::AuditEvent;
+use crate::audit::Log;
 use crate::ssh_ca;
 
 /// Longest a status long-poll may wait.
@@ -180,37 +181,42 @@ impl Requests {
     }
 
     async fn deny_now(&self, token: &str) -> Result<AuditOutcome, RequestError> {
+        end_access(&self.audit, |log| self.deny_once(log, token)).await
+    }
+
+    async fn deny_once(&self, log: Log, token: &str) -> Result<AuditOutcome, RequestError> {
         let hash = sha256_hex(token);
         let now = self.clock.now();
         let mut tx = begin(&self.pool).await?;
         let Some(row) = sqlx::query(
-            "UPDATE requests SET status = 'denied', decided_at = $1 \
-                         WHERE approval_token_hash = $2 AND status = 'pending' AND expires_at > $3 \
-                         RETURNING id",
-        )
-        .bind(now)
-        .bind(&hash)
-        .bind(over_by(now))
-        .fetch_optional(&mut *tx)
-        .await?
-        else {
-            drop(tx);
-            return Err(self.not_pending(&hash).await);
-        };
+                "UPDATE requests SET status = 'denied', decided_at = $1 \
+                             WHERE approval_token_hash = $2 AND status = 'pending' AND expires_at > $3 \
+                             RETURNING id",
+            )
+            .bind(now)
+            .bind(&hash)
+            .bind(over_by(now))
+            .fetch_optional(&mut *tx)
+            .await?
+            else {
+                drop(tx);
+                return Err(self.not_pending(&hash).await);
+            };
         let id: Id = parse(&row, "id")?;
-        self.finish_denial(tx, &id, now).await
+        self.finish_denial(&log, tx, &id, now).await
     }
 
     /// Commit the denial of `id` made in `tx`, with its audit entry, and tell
     /// whoever waits on the request.
     pub(super) async fn finish_denial(
         &self,
-        tx: Transaction<'static, Postgres>,
+        log: &Log,
+        tx: crate::requests::WriteTx,
         id: &Id,
         now: i64,
     ) -> Result<AuditOutcome, RequestError> {
         let denied = AuditEvent::Denied { id: id.clone() };
-        let entries = commit_with_entries(tx, vec![denied], now).await?;
+        let entries = commit_ending(log, tx, vec![denied], now).await?;
         let outcome = self.settle_entries(&entries).await;
         self.bus.publish(id);
         Ok(outcome)
@@ -234,19 +240,23 @@ impl Requests {
     }
 
     async fn cancel_now(&self, agent: &AgentName, id: &Id) -> Result<(), RequestError> {
+        end_access(&self.audit, |log| self.cancel_once(log, agent, id)).await
+    }
+
+    async fn cancel_once(&self, log: Log, agent: &AgentName, id: &Id) -> Result<(), RequestError> {
         let now = self.clock.now();
         let mut tx = begin(&self.pool).await?;
         let cancelled = sqlx::query(
-            "UPDATE requests SET status = 'cancelled', decided_at = $1 \
-                         WHERE id = $2 AND agent = $3 AND status = 'pending' AND expires_at > $4",
-        )
-        .bind(now)
-        .bind(id.as_str())
-        .bind(agent.as_str())
-        .bind(over_by(now))
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
+                "UPDATE requests SET status = 'cancelled', decided_at = $1 \
+                             WHERE id = $2 AND agent = $3 AND status = 'pending' AND expires_at > $4",
+            )
+            .bind(now)
+            .bind(id.as_str())
+            .bind(agent.as_str())
+            .bind(over_by(now))
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
         if cancelled == 0 {
             drop(tx);
             // Existence is only revealed for the agent's own requests.
@@ -259,7 +269,7 @@ impl Requests {
             id: id.clone(),
             agent: agent.clone(),
         };
-        let entries = commit_with_entries(tx, vec![event], now).await?;
+        let entries = commit_ending(&log, tx, vec![event], now).await?;
         self.settle_entries(&entries).await;
         self.bus.publish(id);
         Ok(())
@@ -389,58 +399,53 @@ impl Requests {
         if let Some(prepared) = &prepared {
             events.extend(prepared.events());
         }
-        let transition = format!("approval of request {id}");
-        record(&self.audit, events, &transition).await?;
-        let applied = async {
-            let mut tx = begin(&self.pool).await?;
-            // The time again: writing the log may have taken long. The token again
-            // too: a link that was replaced approves nothing.
-            let approved = sqlx::query(
-                "UPDATE requests SET status = 'approved', decided_at = $1 \
-                                 WHERE id = $2 AND approval_token_hash = $3 \
-                                 AND status = 'pending' AND expires_at > $1 \
-                                 AND EXISTS (SELECT 1 FROM agents \
-                                             WHERE agents.name = requests.agent AND agents.revoked_at IS NULL)",
-            )
-            .bind(self.clock.now())
-            .bind(id.as_str())
-            .bind(&hash)
-            .execute(&mut *tx)
-            .await?;
-            if approved.rows_affected() == 0 {
-                return Err(RequestError::AlreadyDecided);
-            }
-            sqlx::query(
-                "INSERT INTO grants \
-                                 (id, request_id, agent, window_secs, not_before, not_after, view) \
-                                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
-            )
-            .bind(grant.grant_id.as_str())
-            .bind(id.as_str())
-            .bind(agent.as_str())
-            .bind(i64::from(window_secs))
-            .bind(grant.not_before)
-            .bind(grant.not_after)
-            .bind(&view)
-            .execute(&mut *tx)
-            .await?;
-            trimmed::store(&mut tx, &id, checked.as_ref()).await?;
-            let ended = self
-                .end_replaced(&mut tx, &agent, &grant, renews, &ending)
-                .await?;
-            if let Some(prepared) = &prepared {
-                prepared.store(&mut tx, self.clock.now()).await?;
-                // Removing this rule should also end the grant the owner
-                // approved alongside it. The original approval token hash
-                // distinguishes this passkey decision from later matches.
-                prepared.link_grant(&mut tx, &id, &grant.grant_id).await?;
-            }
-            tx.commit().await?;
-            Ok(ended)
+
+        let mut tx = begin_recorded(&self.audit, &self.pool, &events).await?;
+        // The time again: waiting for the lock may have taken long. The token again
+        // too: a link that was replaced approves nothing.
+        let approved = sqlx::query(
+            "UPDATE requests SET status = 'approved', decided_at = $1 \
+                             WHERE id = $2 AND approval_token_hash = $3 \
+                             AND status = 'pending' AND expires_at > $1 \
+                             AND EXISTS (SELECT 1 FROM agents \
+                                         WHERE agents.name = requests.agent AND agents.revoked_at IS NULL)",
+        )
+        .bind(self.clock.now())
+        .bind(id.as_str())
+        .bind(&hash)
+        .execute(&mut *tx)
+        .await?;
+        if approved.rows_affected() == 0 {
+            return Err(RequestError::AlreadyDecided);
         }
-        .await;
-        note_if_not_applied(&self.audit, &applied, &transition).await;
-        for request in applied? {
+        sqlx::query(
+            "INSERT INTO grants \
+                             (id, request_id, agent, window_secs, not_before, not_after, view) \
+                             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(grant.grant_id.as_str())
+        .bind(id.as_str())
+        .bind(agent.as_str())
+        .bind(i64::from(window_secs))
+        .bind(grant.not_before)
+        .bind(grant.not_after)
+        .bind(&view)
+        .execute(&mut *tx)
+        .await?;
+        trimmed::store(&mut tx, &id, checked.as_ref()).await?;
+        let ended = self
+            .end_replaced(&mut tx, &agent, &grant, renews, &ending)
+            .await?;
+        if let Some(prepared) = &prepared {
+            prepared.store(&mut tx, self.clock.now()).await?;
+            // Removing this rule should also end the grant the owner
+            // approved alongside it. The original approval token hash
+            // distinguishes this passkey decision from later matches.
+            prepared.link_grant(&mut tx, &id, &grant.grant_id).await?;
+        }
+        commit_recorded(&self.audit, tx, events).await?;
+
+        for request in ended {
             self.bus.publish(&request);
         }
         self.bus.publish(&id);
@@ -453,7 +458,7 @@ impl Requests {
     /// entries for. Returns their requests.
     async fn end_replaced(
         &self,
-        tx: &mut Transaction<'static, Postgres>,
+        tx: &mut crate::requests::WriteTx,
         agent: &AgentName,
         grant: &GrantView,
         renews: Option<&'static str>,
@@ -656,7 +661,7 @@ pub(super) fn is_exactly(found: &[Ending], expected: &[Id]) -> bool {
 /// End `grants` at `now` in `tx`, stored as ended by `by`, and mark their requests
 /// revoked, as revoking one on the owner's screen does. Returns those requests.
 pub(super) async fn end_grants(
-    tx: &mut Transaction<'static, Postgres>,
+    tx: &mut crate::requests::WriteTx,
     grants: Vec<Ending>,
     by: &'static str,
     now: i64,

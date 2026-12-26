@@ -12,13 +12,14 @@ use warden_broker_proto::{AgentName, Id, Window};
 
 use super::github_permissions::extras_slot;
 use super::grants::revoke_request_of;
-use super::revocation::{StoredEntries, commit_with_entries};
+use super::revocation::{StoredEntries, commit_ending, end_access};
 use super::transition::detached;
 use super::{
-    AuditOutcome, RequestError, Requests, begin, note_if_not_applied, over_by, parse, record,
+    AuditOutcome, RequestError, Requests, begin, begin_recorded, commit_recorded, over_by, parse,
     sha256_hex,
 };
 use crate::audit::AuditEvent;
+use crate::audit::Log;
 
 mod file;
 mod issue;
@@ -262,29 +263,20 @@ impl Requests {
     ) -> Result<(), RequestError> {
         let _change = self.recorded_change.lock().await;
         let prepared = PreparedRules::new(plan, passkey_id)?;
-        let transition = "enabling automatic approval rules";
-        record(&self.audit, prepared.events().collect(), transition).await?;
-        let applied: Result<_, RequestError> = async {
-            self.check_file_plan(plan).await?;
-            let mut tx = begin(&self.pool).await?;
-            let now = self.clock.now();
-            check_plan(&mut tx, plan, now).await?;
-            let mut revocations = Vec::new();
-            let affected = match &plan.replacement {
-                Some(previous) => {
-                    end_rule_grants(&mut tx, &previous.id, now, &mut revocations).await?
-                }
-                None => Vec::new(),
-            };
-            prepared.store(&mut tx, now).await?;
-            let entries = commit_with_entries(tx, revocations, now).await?;
-            Ok((affected, entries))
-        }
-        .await;
-        note_if_not_applied(&self.audit, &applied, transition).await;
-        let (affected, entries) = applied?;
+
+        let mut events: Vec<AuditEvent> = prepared.events().collect();
+        // Reads the secret backend, so before the transaction, which checks the plan again.
+        self.check_file_plan(plan).await?;
+        let mut tx = begin_recorded(&self.audit, &self.pool, &events).await?;
+        let now = self.clock.now();
+        check_plan(&mut tx, plan, now).await?;
+        let affected = match &plan.replacement {
+            Some(previous) => end_rule_grants(&mut tx, &previous.id, now, &mut events).await?,
+            None => Vec::new(),
+        };
+        prepared.store(&mut tx, now).await?;
+        commit_recorded(&self.audit, tx, events).await?;
         self.end_rule_activity(affected);
-        self.settle_entries(&entries).await;
         Ok(())
     }
 
@@ -323,15 +315,28 @@ impl Requests {
         state: &'static str,
         generation: Option<i64>,
     ) -> Result<StoredEntries, RequestError> {
+        end_access(&self.audit, |log| {
+            self.stop_rule_once(log, id, state, generation)
+        })
+        .await
+    }
+
+    async fn stop_rule_once(
+        &self,
+        log: Log,
+        id: &Id,
+        state: &'static str,
+        generation: Option<i64>,
+    ) -> Result<StoredEntries, RequestError> {
         let mut tx = begin(&self.pool).await?;
         let now = self.clock.now();
         // A damaged revision must not keep the rule from ending: it is recorded as 0,
         // which no rule has.
         let revision = sqlx::query_scalar(
             "UPDATE automatic_rules SET state = $1, generation = generation + 1
-                         WHERE id = $2 AND state != 'deleted'
-                           AND ($3 IS NULL OR (generation = $3 AND state = 'enabled'))
-                         RETURNING revision",
+                             WHERE id = $2 AND state != 'deleted'
+                               AND ($3 IS NULL OR (generation = $3 AND state = 'enabled'))
+                             RETURNING revision",
         )
         .bind(state)
         .bind(id.as_str())
@@ -346,7 +351,7 @@ impl Requests {
             needs_review: state == "needs_review",
         }];
         let affected = end_rule_grants(&mut tx, id, now, &mut events).await?;
-        let entries = commit_with_entries(tx, events, now).await?;
+        let entries = commit_ending(&log, tx, events, now).await?;
         self.end_rule_activity(affected);
         Ok(entries)
     }

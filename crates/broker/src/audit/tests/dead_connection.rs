@@ -6,11 +6,12 @@ use std::sync::Mutex;
 use sqlx::postgres::PgPoolOptions;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::Barrier;
 
 use super::*;
 
 /// The text of the statement at which a connection dies, once.
-type DiesAt = Arc<Mutex<Option<&'static str>>>;
+pub(super) type DiesAt = Arc<Mutex<Option<&'static str>>>;
 
 /// Pass on what `client` and the database at `server` send, until `client` sends the
 /// statement `dies_at`. From then on nothing is passed on or answered. The database sees
@@ -45,7 +46,7 @@ async fn relay(mut client: UnixStream, server: PathBuf, dies_at: DiesAt) {
 
 /// A pool on the schema of `pool` with one connection, which goes through [`relay`] on a
 /// socket in `dir`.
-async fn through_relay(pool: &PgPool, dir: &Path, dies_at: &DiesAt) -> PgPool {
+pub(super) async fn through_relay(pool: &PgPool, dir: &Path, dies_at: &DiesAt) -> PgPool {
     let options = pool.connect_options();
     let name = format!(".s.PGSQL.{}", options.get_port());
     let server = options
@@ -85,9 +86,30 @@ enum Step {
     CheckEnd,
 }
 
+/// The result of `work`, whose connection dies as `dies_at` says. Once those of all that share
+/// `all_dead` are dead, the longest time that warden waits for an answer passes at once.
+pub(super) fn outlast<T>(
+    dies_at: &DiesAt,
+    all_dead: &Barrier,
+    work: impl Future<Output = T>,
+) -> impl Future<Output = T> {
+    // Boxed before the `async` block: the future of a test holds this one by value.
+    let work = Box::pin(work);
+    async move {
+        let passing = async {
+            let is_dead = || dies_at.lock().unwrap().is_none();
+            crate::test_wait::until("the connection dying", is_dead).await;
+            if all_dead.wait().await.is_leader() {
+                crate::test_wait::pass(STATEMENT_WAIT + GRACE).await;
+            }
+        };
+        in_time(async { tokio::join!(work, passing).0 }).await
+    }
+}
+
 /// Do `step` on a connection that dies at `statement`. It gives up, and the next append
 /// works although the pool has room for one connection only.
-async fn gives_up(step: Step, statement: &'static str) {
+async fn gives_up(step: Step, statement: &'static str, all_dead: Arc<Barrier>) {
     let (_dir, pool, log) = log().await;
     log.append(denied()).await.unwrap();
     // A short path: that of a socket has a small limit.
@@ -95,9 +117,8 @@ async fn gives_up(step: Step, statement: &'static str) {
     let dies_at = DiesAt::default();
     let relayed = through_relay(&pool, sockets.path(), &dies_at).await;
     let log = AuditLog::open(&relayed).await.unwrap();
-    log.set_statement_wait(SHORT_STATEMENT);
     *dies_at.lock().unwrap() = Some(statement);
-    let found = in_time(async {
+    let found = outlast(&dies_at, &all_dead, async {
         match step {
             Step::Append => log.append(denied()).await,
             Step::Refused => {
@@ -112,12 +133,12 @@ async fn gives_up(step: Step, statement: &'static str) {
     assert!(dies_at.lock().unwrap().is_none(), "{statement} was sent");
     let is_expected = match step {
         Step::Refused => matches!(found, Err(AuditError::EntryTooLarge { .. })),
+        Step::Append if statement == "COMMIT" => matches!(found, Err(AuditError::CommitUnknown)),
         _ => matches!(found, Err(AuditError::Late)),
     };
     assert!(is_expected, "{step:?} at {statement}: {found:?}");
 
     log.set_max_line(MAX_LINE_BYTES);
-    log.set_statement_wait(STATEMENT_WAIT);
     log.append(denied()).await.unwrap();
     log.check_end().await.unwrap();
     assert_eq!(verify(&pool).await.unwrap().seq, 2, "{statement}");
@@ -140,8 +161,11 @@ async fn a_connection_that_dies_silently_holds_up_neither_the_log_nor_its_check(
         (Step::CheckEnd, "statement_timeout"),
         (Step::CheckEnd, "LEFT JOIN audit_head"),
     ];
+    let all_dead = Arc::new(Barrier::new(steps.len()));
     // Boxed, as each is large.
-    let all = steps.map(|(step, statement)| tokio::spawn(Box::pin(gives_up(step, statement))));
+    let all = steps.map(|(step, statement)| {
+        tokio::spawn(Box::pin(gives_up(step, statement, Arc::clone(&all_dead))))
+    });
     for one in all {
         one.await.unwrap();
     }

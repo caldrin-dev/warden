@@ -34,6 +34,7 @@ pub mod health;
 pub mod identity;
 pub mod json_fault;
 mod kept;
+mod limit;
 pub mod load;
 pub mod notify;
 pub mod offers_cache;

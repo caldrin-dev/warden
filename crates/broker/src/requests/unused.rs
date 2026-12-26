@@ -15,17 +15,18 @@ use std::time::Duration;
 
 use futures_util::TryStreamExt as _;
 use sqlx::postgres::PgRow;
-use sqlx::{PgConnection, Postgres, Row as _, Transaction};
+use sqlx::{PgConnection, Row as _};
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{AgentName, GrantAccess, Id};
 
 use super::grants::{access_field, revoke_request_of};
-use super::revocation::commit_with_entries;
+use super::revocation::{StoredEntries, commit_ending, end_access};
 use super::{
     ActiveGithubToken, RequestError, Requests, begin, github_permissions_of, parse, stored_view,
 };
 use crate::audit::AuditEvent;
+use crate::audit::Log;
 
 /// Days a GitHub token grant may stay unused, unless the owner set another number.
 pub const UNUSED_DAYS: u32 = 14;
@@ -87,10 +88,7 @@ async fn stored_run_time(conn: &mut PgConnection) -> Result<Option<i64>, sqlx::E
 /// Add what `run` counted to the stored run time and return the sum. If the stored time is
 /// not what this process last saw, another broker on the same database counted the same
 /// hours, so nothing is added. If it is missing or damaged, every count starts again.
-async fn advance(
-    tx: &mut Transaction<'static, Postgres>,
-    run: &RunTime,
-) -> Result<i64, RequestError> {
+async fn advance(tx: &mut crate::requests::WriteTx, run: &RunTime) -> Result<i64, RequestError> {
     let unsaved = i64::try_from(run.unsaved.as_secs())
         .map_err(|_| RequestError::Internal("run time out of range"))?;
     let advanced = match stored_run_time(tx).await? {
@@ -117,7 +115,7 @@ async fn advance(
 /// grants that no agent could use at `now`: past their end by this clock, which may be
 /// wrong, or held by an agent that is not one of `readable` (a JSON array of names).
 async fn mark(
-    tx: &mut Transaction<'static, Postgres>,
+    tx: &mut crate::requests::WriteTx,
     readable: &str,
     secs: i64,
     now: i64,
@@ -232,7 +230,7 @@ impl Due {
 /// # Errors
 /// Storage failures.
 async fn end_due(
-    tx: &mut Transaction<'static, Postgres>,
+    tx: &mut crate::requests::WriteTx,
     days: u32,
     secs: i64,
     now: i64,
@@ -390,12 +388,11 @@ impl Requests {
             return Ok(0);
         };
         let readable = self.agents_able_to_mint(now).await?;
-        let mut tx = begin(&self.pool).await?;
-        let secs = advance(&mut tx, run).await?;
-        mark(&mut tx, &readable, secs, now).await?;
-        let Ended { events, requests } = end_due(&mut tx, days, secs, now).await?;
-        let count = events.len();
-        let entries = commit_with_entries(tx, events, now).await?;
+        let counted: &RunTime = run;
+        let ended = end_access(&self.audit, |log| {
+            self.end_unused_once(log, counted, &readable, now)
+        });
+        let (secs, requests, count, entries) = ended.await?;
         *run = RunTime {
             unsaved: Duration::ZERO,
             seen: Some(secs),
@@ -408,6 +405,25 @@ impl Requests {
             self.bus.publish(id);
         }
         Ok(count)
+    }
+
+    /// Returns the run time stored, the requests whose grants ended, how many entries that
+    /// made and which of them wait.
+    async fn end_unused_once(
+        &self,
+        log: Log,
+        run: &RunTime,
+        readable: &str,
+        now: i64,
+    ) -> Result<(i64, Vec<Id>, usize, StoredEntries), RequestError> {
+        let mut tx = begin(&self.pool).await?;
+        let secs = advance(&mut tx, run).await?;
+        mark(&mut tx, readable, secs, now).await?;
+        let Ended { events, requests } =
+            end_due(&mut tx, self.github_unused_days, secs, now).await?;
+        let count = events.len();
+        let entries = commit_ending(&log, tx, events, now).await?;
+        Ok((secs, requests, count, entries))
     }
 
     /// The agents that hold a live GitHub grant and whose grants can all be read, as a JSON

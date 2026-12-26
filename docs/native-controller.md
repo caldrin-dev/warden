@@ -261,6 +261,11 @@ Serve login is mandatory. Do not mix in device or signed-agent headers.
 The [conformance cases](../crates/broker/tests/fixtures/native-v1.json)
 show the version 1 envelope and negative examples.
 
+An error has the body `{"error":"<word>"}`. A 503 with the word `unconfirmed` means that
+the database did not confirm a change, so it may have been made. Read the state of the
+request before you do anything else. A 503 with the word `unavailable` carries no such
+warning.
+
 ### Inspect GitHub permissions
 
 Send `POST /v1/delegate/github/permissions` with a project UUID and the
@@ -368,9 +373,9 @@ the decisions needed for cleanup. Do not persist bodies or credentials
 with them.
 
 For an emergency stop revoke the controller. To disable all operations while
-keeping its identity configure `[]`. Both commit the cut even without a
-working audit file. Check the error output for queued entries and restore
-audit service. The log records the session, generation, nonce, repository,
+keeping its identity configure `[]`. Both commit the cut even when the
+audit log takes no entry. Check the error output for queued entries and repair
+the log. The log records the session, generation, nonce, repository,
 resource and outcome. Signing also records the payload hash and public key
 fingerprint. Closed operations expire from the database after the longest
 usage window, at least a day past their expiry. Closure markers remain.

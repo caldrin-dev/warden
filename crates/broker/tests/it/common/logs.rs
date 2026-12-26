@@ -39,4 +39,10 @@ impl Logs {
             .find(|line| line.contains(text))
             .map(str::to_owned)
     }
+
+    /// How many lines logged so far contain `text`.
+    pub(crate) fn count(&self, text: &str) -> usize {
+        let logged = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
+        logged.lines().filter(|line| line.contains(text)).count()
+    }
 }

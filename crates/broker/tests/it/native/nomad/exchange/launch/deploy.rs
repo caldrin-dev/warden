@@ -106,6 +106,15 @@ fn plan(index: u64) -> Value {
     json!({"JobModifyIndex":index,"Diff":{"ID":"demo","Type":"Edited"},"FailedTGAllocs":null})
 }
 
+/// Approve a deployment and carry out its plan. Returns the registration it allows next.
+pub(super) async fn planned(f: &Fixture) -> Value {
+    let body = deploy(f);
+    let (encoded, _) = approve(f, &body).await;
+    let done = execute(f, &encoded, &body["plan"], plan(8)).await;
+    assert_eq!(done, StatusCode::OK);
+    body["run"].clone()
+}
+
 #[tokio::test]
 async fn removing_the_saved_rule_after_planning_closes_the_window_and_blocks_registration() {
     // warden-wnic.17: retain the recorded plan result after authority ends.

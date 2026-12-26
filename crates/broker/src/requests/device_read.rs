@@ -2,10 +2,10 @@
 //! qualify. The proxy separately enforces exact URLs on every use.
 
 use super::{
-    RequestError, Requests, Scope, begin,
+    RequestError, Requests, Scope, begin_recorded, commit_recorded,
     create::Checked,
     limits::{self, Asker, Place},
-    note_if_not_applied, parse, record, stored_view,
+    parse, stored_view,
     transition::detached,
 };
 use crate::audit::AuditEvent;
@@ -195,41 +195,35 @@ impl Requests {
             access: GrantAccess::Api(read.scope.clone()),
             withheld: None,
         };
-        let transition = format!("device GET approval of {id}");
-        record(
-            &self.audit,
-            vec![
-                AuditEvent::RequestCreated {
-                    id: id.clone(),
-                    agent: read.agent.clone(),
-                    fingerprint: fp.clone(),
-                    summary: format!(
-                        "GET {} for {}: {}",
-                        read.scope.secret, read.request.window, read.request.goal
-                    ),
-                    session: read.request.session.as_ref().map(ToString::to_string),
-                    by: None,
-                },
-                AuditEvent::DeviceReadApproved {
-                    id: id.clone(),
-                    grant_id: grant.grant_id.clone(),
-                    agent: read.agent.clone(),
-                    url: read.url(),
-                    granted_secs: window.secs(),
-                },
-            ],
-            &transition,
-        )
-        .await?;
+
+        let events = vec![
+            AuditEvent::RequestCreated {
+                id: id.clone(),
+                agent: read.agent.clone(),
+                fingerprint: fp.clone(),
+                summary: format!(
+                    "GET {} for {}: {}",
+                    read.scope.secret, read.request.window, read.request.goal
+                ),
+                session: read.request.session.as_ref().map(ToString::to_string),
+                by: None,
+            },
+            AuditEvent::DeviceReadApproved {
+                id: id.clone(),
+                grant_id: grant.grant_id.clone(),
+                agent: read.agent.clone(),
+                url: read.url(),
+                granted_secs: window.secs(),
+            },
+        ];
         let response = CreatedResponse {
             id,
             fingerprint: fp,
             created: Some(true),
             automatic: Some(AutomaticApproval::Granted),
         };
-        let result = self.store_read(read, &response, &grant, duration).await;
-        note_if_not_applied(&self.audit, &result, &transition).await;
-        result?;
+        self.store_read(read, &response, &grant, duration, events)
+            .await?;
         Ok(Some(response))
     }
 
@@ -239,8 +233,9 @@ impl Requests {
         response: &CreatedResponse,
         grant: &GrantView,
         duration: i64,
+        events: Vec<AuditEvent>,
     ) -> Result<(), RequestError> {
-        let mut tx = begin(&self.pool).await?;
+        let mut tx = begin_recorded(&self.audit, &self.pool, &events).await?;
         let now = self.clock.now();
         if now < grant.not_before
             || now >= grant.not_after
@@ -281,7 +276,7 @@ impl Requests {
         .bind(serde_json::to_string(grant)?)
         .execute(&mut *tx)
         .await?;
-        tx.commit().await?;
+        commit_recorded(&self.audit, tx, events).await?;
         Ok(())
     }
 }

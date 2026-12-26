@@ -32,18 +32,20 @@ Schedule downtime. From 0.34.0 or 0.35.0:
    with a note that they are late. If the old broker stopped between writing such an entry
    and clearing it, the log then has the entry twice, the second time as late. That is
    harmless.
-4. Remove `WARDEN_AUDIT_PATH` from the configuration.
-5. Start the broker with traffic closed. Run `warden-server doctor`, then open traffic. If
-   the old broker stopped while it was writing a waiting entry, the new one leaves that
-   entry for up to 5 minutes, and doctor can fail `audit.waiting` until then. Run it again
-   after that.
+4. As the schema owner, apply [migration 0009](postgres.md#migration-0009) once. It
+   refuses to run until the import is done. If it refuses after that, the log was cut or
+   changed: the same section says what to do.
+5. Remove `WARDEN_AUDIT_PATH` from the configuration.
+6. Start the broker with traffic closed. Run `warden-server doctor`, then open traffic.
 
-Until the import is done, a broker with recorded entries refuses its log: it gives no
-access and only serves what ends it and the owner's pages. It holds the lock that the
-import needs, so stop it first. Keep the old file
+Until 0008 and 0009 are applied, the new broker does not start, and says which file is
+missing. So do the commands that give access or change it, and `passkey remove` while 0008
+is missing. `warden-server agent revoke` and `delegate revoke` still end access: their entry
+waits in the database, [as Migration 0009 says](postgres.md#migration-0009). Keep the old file
 read-only until you no longer need to roll back. To roll back before the first start of
 the new broker, restore the old configuration and the backup. After it, restore the
-PostgreSQL backup and the volume together.
+PostgreSQL backup and the volume together. An earlier release cannot use a database that
+has migration 0009, so going back always means restoring that backup.
 
 ## Upgrading to 0.35.0
 

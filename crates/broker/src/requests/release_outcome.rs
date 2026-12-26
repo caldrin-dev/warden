@@ -20,9 +20,9 @@ use warden_broker_proto::release::ReleaseGrant;
 use warden_broker_proto::{AgentName, GrantAccess, Id};
 
 use super::release_steps::{ActiveRelease, ReleaseStep};
-use super::revocation::commit_with_entries;
+use super::revocation::{StoredEntries, end_access, try_commit_ending};
 use super::{RequestError, Requests, begin, parse};
-use crate::audit::{AuditEvent, bounded_text};
+use crate::audit::{AuditEvent, Keep, KnownEntry, Log, bounded_text};
 use crate::notify::Doorbell;
 
 /// How long after a notice that no channel took it is tried again, in seconds.
@@ -624,36 +624,55 @@ impl Requests {
     /// same database, so it helps when only that store failed. When nothing can be written,
     /// the server's log has the entry.
     async fn record_end(&self, grant: &Id, keeps: Option<Kept<'_>>, event: &AuditEvent) -> bool {
-        let now = self.clock.now();
-        let stored = async {
-            let mut tx = begin(&self.pool).await?;
-            if let Some(kept) = keeps {
-                kept.store(&mut *tx, grant, now).await?;
-            }
-            commit_with_entries(tx, vec![event.clone()], now).await
-        };
+        let attempted = Mutex::new(None);
+        let stored = end_access(&self.audit, |log| {
+            self.record_end_once(log, grant, keeps, event, &attempted)
+        });
         match stored.await {
             Ok(entries) => {
                 self.settle_entries(&entries).await;
                 return true;
             }
             Err(e) => {
-                tracing::error!(grant = %grant, error = %e, "could not store how a release step ended; writing it to the log");
+                tracing::error!(grant = %grant, error = %e, "could not store how a release step ended; recording it by itself");
             }
         }
-        let appending = self.audit.append(event.clone());
-        let cause = match tokio::time::timeout(self.write_wait().await, appending).await {
-            Ok(Ok(())) => {
-                if let Some(kept) = keeps {
-                    self.keep(grant, kept).await;
-                }
-                return true;
-            }
-            Ok(Err(e)) => e.to_string(),
-            Err(_) => "the audit log did not answer in time".to_owned(),
-        };
-        tracing::error!(grant = %grant, cause, ?event, "how a release step ended is not on record");
-        false
+        let attempted = attempted
+            .into_inner()
+            .unwrap_or_else(PoisonError::into_inner);
+        let recording = self
+            .audit
+            .record_ended(event.clone(), attempted, Keep::Always);
+        let is_recorded = tokio::time::timeout(self.write_wait().await, recording)
+            .await
+            .unwrap_or(false);
+        if is_recorded && let Some(kept) = keeps {
+            self.keep(grant, kept).await;
+        }
+        if !is_recorded {
+            tracing::error!(grant = %grant, ?event, "how a release step ended is not on record yet");
+        }
+        is_recorded
+    }
+
+    async fn record_end_once(
+        &self,
+        log: Log,
+        grant: &Id,
+        keeps: Option<Kept<'_>>,
+        event: &AuditEvent,
+        attempted: &Mutex<Option<KnownEntry>>,
+    ) -> Result<StoredEntries, RequestError> {
+        let now = self.clock.now();
+        let mut tx = begin(&self.pool).await?;
+        if let Some(kept) = keeps {
+            kept.store(&mut *tx, grant, now).await?;
+        }
+        let ended = try_commit_ending(&log, tx, vec![event.clone()], now).await;
+        ended.map_err(|failed| {
+            *attempted.lock().unwrap_or_else(PoisonError::into_inner) = failed.attempted;
+            failed.error.into()
+        })
     }
 
     /// Store that `grant` has `kept`. If this fails, the next start tells the owner of a

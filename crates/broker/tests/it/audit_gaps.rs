@@ -14,12 +14,15 @@ use warden_broker::approval::passkeys::{self, PasskeyError};
 use warden_broker::requests::{AuditOutcome, Clock as _, RequestError, RequestLimits, sha256_hex};
 use warden_broker::testkit::wait::{HANG, within_hang};
 use warden_broker::testkit::{
-    FakeBackend, SoftAuthenticator, TestBroker, TestResponse, break_audit_log, repair_audit_log,
+    FakeBackend, SoftAuthenticator, TestBroker, TestResponse, break_audit_log, hold_write_lock,
+    repair_audit_log,
 };
 use warden_broker_proto::{
     AgentName, CreatedResponse, GrantAccess, GrantView, Id, RequestStatus, SshGrant, UnixUser,
     Window,
 };
+
+use crate::common::hung::HungLog;
 
 async fn audit_events(broker: &TestBroker) -> Vec<Value> {
     broker
@@ -79,6 +82,8 @@ async fn row_count(broker: &TestBroker, table: &str) -> i64 {
     let sql = match table {
         "grants" => "SELECT COUNT(*) FROM grants",
         "enrollment_codes" => "SELECT COUNT(*) FROM enrollment_codes",
+        "requests" => "SELECT COUNT(*) FROM requests",
+        "agents" => "SELECT COUNT(*) FROM agents",
         other => panic!("no count query for {other}"),
     };
     sqlx::query_scalar(sql)
@@ -593,23 +598,50 @@ async fn assert_no_write_lock_while_log_waits<T: Send + 'static>(
     );
 }
 
+/// How long a statement on a log that hangs may take in these tests: shorter than the
+/// real 2 s, and given up in the same way.
+const SHORT_STATEMENT: Duration = Duration::from_secs(1);
+
+/// Have each append hang in the database, with the write lock held.
+async fn hang_the_log(broker: &TestBroker) -> HungLog {
+    broker.state().audit.set_statement_wait(SHORT_STATEMENT);
+    HungLog::new(&broker.state().pool).await
+}
+
+/// A change that gives access holds the write lock while its entries are written, as both
+/// are one commit. Check that `change` does not keep it when the log hangs: it is given
+/// up, and another writer gets the lock although the log still hangs.
+async fn assert_lock_given_back<T: Send + 'static, E: Send + 'static>(
+    broker: &TestBroker,
+    change: impl Future<Output = Result<T, E>> + Send + 'static,
+) {
+    let hanging = hang_the_log(broker).await;
+    let change = tokio::spawn(change);
+    hanging.until_hung(1).await;
+    let made = within_hang("the change giving up", change).await.unwrap();
+    assert!(made.is_err(), "made without its entry");
+    let other = hold_write_lock(&broker.state().pool).await;
+    other.rollback().await.unwrap();
+    hanging.let_go().await;
+}
+
 #[tokio::test]
-async fn creating_a_request_holds_no_write_lock_while_the_log_waits() {
+async fn creating_a_request_gives_the_write_lock_back_when_the_log_hangs() {
     let broker = TestBroker::new().await;
     broker.add_agent("bot").await;
     let requests = broker.state().requests.clone();
     let bot = AgentName::try_from("bot".to_owned()).unwrap();
     let request = TestBroker::pi_request("restart the job", Window::M15);
-    // Awaited entries: RequestCreated; the notice's Notified is left to a detached task.
-    assert_no_write_lock_while_log_waits(&broker, 1, async move {
-        drop(Box::pin(requests.create(&bot, request)).await);
+    assert_lock_given_back(&broker, async move {
+        Box::pin(requests.create(&bot, request)).await
     })
     .await;
+    assert_eq!(row_count(&broker, "requests").await, 0);
 }
 
 #[tokio::test]
-async fn approving_holds_no_write_lock_while_the_log_waits() {
-    let (broker, _auth, _created, token) = pending(Window::M15).await;
+async fn approving_gives_the_write_lock_back_when_the_log_hangs() {
+    let (broker, _auth, created, token) = pending(Window::M15).await;
     let now = broker.clock.now();
     let grant = GrantView {
         grant_id: Id::random(),
@@ -625,22 +657,24 @@ async fn approving_holds_no_write_lock_while_the_log_waits() {
         }),
     };
     let requests = broker.state().requests.clone();
-    // Awaited entries: Approved and CertIssued.
-    assert_no_write_lock_while_log_waits(&broker, 2, async move {
-        drop(Box::pin(requests.mark_approved(&token, Window::M15, grant, "passkey", &[])).await);
+    assert_lock_given_back(&broker, async move {
+        Box::pin(requests.mark_approved(&token, Window::M15, grant, "passkey", &[])).await
     })
     .await;
+    assert_eq!(row_count(&broker, "grants").await, 0);
+    assert_eq!(status(&broker, &created).await, RequestStatus::Pending);
 }
 
 #[tokio::test]
-async fn making_an_enrollment_code_holds_no_write_lock_while_the_log_waits() {
+async fn making_an_enrollment_code_gives_the_write_lock_back_when_the_log_hangs() {
     let broker = TestBroker::new().await;
     let passkeys = broker.state().passkeys.clone();
-    // Awaited entries: EnrollmentCodeCreated.
-    assert_no_write_lock_while_log_waits(&broker, 1, async move {
-        drop(passkeys.create_enrollment_code().await);
-    })
+    assert_lock_given_back(
+        &broker,
+        async move { passkeys.create_enrollment_code().await },
+    )
     .await;
+    assert_eq!(row_count(&broker, "enrollment_codes").await, 0);
 }
 
 #[tokio::test]
@@ -655,7 +689,7 @@ async fn denying_holds_no_write_lock_while_the_log_waits() {
 }
 
 #[tokio::test]
-async fn adding_a_key_signed_agent_holds_no_write_lock_while_the_log_waits() {
+async fn adding_a_key_signed_agent_gives_the_write_lock_back_when_the_log_hangs() {
     let broker = TestBroker::new().await;
     let pool = broker.state().pool.clone();
     let audit = broker.state().audit.clone();
@@ -664,11 +698,11 @@ async fn adding_a_key_signed_agent_holds_no_write_lock_while_the_log_waits() {
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOh0zJ+xlPfFH6uwtZmJ2O9GrkMxjqMwPQTsBVmbbBrE new@host",
     )
     .unwrap();
-    // Awaited entries: AgentAdded and AgentKeySet.
-    assert_no_write_lock_while_log_waits(&broker, 2, async move {
-        drop(agents::add_key_audited(&pool, &audit, &name, &key).await);
+    assert_lock_given_back(&broker, async move {
+        agents::add_key_audited(&pool, &audit, &name, &key).await
     })
     .await;
+    assert_eq!(row_count(&broker, "agents").await, 0);
 }
 
 #[tokio::test]
@@ -702,19 +736,22 @@ async fn a_refused_request_holds_no_write_lock_while_the_log_waits() {
     .await;
 }
 
+/// A revocation waits for the write lock as every writer does, so one that gives access
+/// and hangs on the log holds it up. It goes on as soon as that one is given up, and does
+/// not need the log itself.
 #[tokio::test]
-async fn a_revocation_goes_through_while_another_writer_waits_for_the_log() {
+async fn a_revocation_goes_through_once_a_change_that_hangs_on_the_log_is_given_up() {
     let (broker, _key, created, grant) = api_grant().await;
     broker
         .state()
         .requests
         .set_audit_write_wait(SHORT_WRITE_WAIT)
         .await;
-    let holder = broker.state().audit.stall_appends(|_| true);
+    let hanging = hang_the_log(&broker).await;
 
-    // A writer that must have its entry first, waiting for the log.
     let passkeys = broker.state().passkeys.clone();
     let other = tokio::spawn(async move { passkeys.create_enrollment_code().await });
+    hanging.until_hung(1).await;
     let outcome = broker
         .state()
         .requests
@@ -723,8 +760,8 @@ async fn a_revocation_goes_through_while_another_writer_waits_for_the_log() {
         .unwrap();
     assert_eq!(outcome, AuditOutcome::Missing);
     assert_eq!(status(&broker, &created).await, RequestStatus::Revoked);
-    drop(holder);
-    drop(other.await.unwrap());
+    assert!(other.await.unwrap().is_err(), "made without its entry");
+    hanging.let_go().await;
 }
 
 #[tokio::test]

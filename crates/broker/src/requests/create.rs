@@ -12,12 +12,13 @@ use warden_broker_proto::{
 use super::github_permissions::{self, StoredPermissions};
 use super::insert::{Attached, check_key_unbound, existing_request};
 use super::limits::Place;
-use super::revocation::commit_with_entries;
+use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
 use super::{
     PENDING_TTL_SECS, RELAY_NOT_CONFIGURED, ReleaseFacts, RequestError, Requests, Scope,
     approval_token, begin, check_ed25519, github_scope, release,
 };
+use crate::audit::Log;
 use crate::audit::{AuditEvent, bounded_text};
 use crate::notify::{Doorbell, doorbell};
 use crate::policy::SshMode;
@@ -528,30 +529,27 @@ impl Requests {
     /// Ring the owner; on failure end the request in `error`.
     async fn notify(&self, id: &Id, bell: &Doorbell) -> Result<(), RequestError> {
         let result = match self.notifier.ring(bell).await {
-            Ok(channel) => self
-                .audit
-                .append(AuditEvent::Notified {
+            Ok(channel) => {
+                let notified = AuditEvent::Notified {
                     id: id.clone(),
                     channel: channel.to_owned(),
-                })
-                .await
-                .map_err(RequestError::from),
+                };
+                self.audit.append_late(notified).await;
+                Ok(())
+            }
             Err(e) => {
                 tracing::warn!(request = %id, error = %e, "owner notification failed");
-                self.fail_notification(id, self.notifier.name().to_owned(), e.to_string())
-                    .await
+                {
+                    let reason = e.to_string();
+                    end_access(&self.audit, |log| self.fail_notification(log, id, &reason)).await
+                }
             }
         };
         self.bus.publish(id);
         result
     }
 
-    async fn fail_notification(
-        &self,
-        id: &Id,
-        channel: String,
-        reason: String,
-    ) -> Result<(), RequestError> {
+    async fn fail_notification(&self, log: Log, id: &Id, reason: &str) -> Result<(), RequestError> {
         let now = self.clock.now();
         let mut tx = begin(&self.pool).await?;
         sqlx::query(
@@ -565,10 +563,10 @@ impl Requests {
         .await?;
         let failed = AuditEvent::NotifyFailed {
             id: id.clone(),
-            channel,
-            reason: bounded_text(reason),
+            channel: self.notifier.name().to_owned(),
+            reason: bounded_text(reason.to_owned()),
         };
-        let entries = commit_with_entries(tx, vec![failed], now).await?;
+        let entries = commit_ending(&log, tx, vec![failed], now).await?;
         self.settle_entries(&entries).await;
         Ok(())
     }

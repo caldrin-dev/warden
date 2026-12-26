@@ -226,8 +226,8 @@ enabled ones in priority order in `WARDEN_NOTIFY`.
    start/end, proxied call: method, URL, status, bytes) is audited against the
    grant. The logins made with a certificate are not: warden is not on that path. For relay
    sessions and proxied calls the entry comes first, and without it nothing
-   happens. A certificate's entry comes after the audited approval, and if it
-   cannot be written, this is only logged.
+   happens. A certificate's entry is committed with its approval: if either
+   cannot be written, no certificate is issued.
 8. **End.** Expiry or revoke (button on the page; also listed on an index of
    active grants). Revoke kills relay sessions and invalidates proxy grants
    immediately; issued certificates stay valid until their (short) expiry.
@@ -632,8 +632,9 @@ in the log, and this call may have written them.
 
 **Audit.** `proxy_call_started` is written **before** the request is sent; if
 it cannot be written, the call is refused and nothing is sent. `proxy_call` is
-written after the call ends, whatever the outcome; if that write fails, the
-agent gets a 500 and no response. It records: grant, method, origin and path
+written after the call ends, whatever the outcome. An entry the log does not take waits in the
+database. If the database does not take it either, the agent gets a 500 and no response.
+It records: grant, method, origin and path
 (never the query string, which may carry the agent's own data), status,
 response size, redaction count and outcome. For a call that failed, was refused its
 answer or was stopped, status and size are as far as the answer had come. If the broker stopped the call, the

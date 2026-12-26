@@ -720,9 +720,14 @@ async fn a_failed_audit_write_still_refuses_and_the_count_is_written_later() {
         create(&broker, &key, 2).await.status,
         StatusCode::TOO_MANY_REQUESTS
     );
+    // The first waited in the database, and the two after it were counted together.
+    broker.state().requests.flush_waiting_entries().await;
     assert_eq!(
         limited_entries(&broker).await,
-        [("build-agent".to_owned(), 3, 0)]
+        [
+            ("build-agent".to_owned(), 2, 0),
+            ("build-agent".to_owned(), 1, 0)
+        ]
     );
 }
 

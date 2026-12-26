@@ -212,9 +212,11 @@ async fn two_writers_at_once_leave_one_chain() {
 async fn an_append_gives_up_on_a_held_lock_and_the_log_stays_usable() {
     let (_dir, pool, log) = three_entries().await;
     let writing = hold_write_lock(&pool).await;
+    let soon = warden_broker::testkit::give_up_on_the_lock_soon();
     let late = log.append(denied()).await;
     assert!(matches!(late, Err(AuditError::LockTimeout)), "{late:?}");
     writing.rollback().await.unwrap();
+    drop(soon);
     assert_eq!(verify(&pool).await.unwrap().seq, 3);
     log.append(denied()).await.unwrap();
     assert_eq!(verify(&pool).await.unwrap().seq, 4);
@@ -230,7 +232,12 @@ async fn an_append_gives_up_when_no_connection_is_free() {
         taken.push(pool.acquire().await.unwrap());
     }
     let asked = std::time::Instant::now();
-    let late = log.append(denied()).await;
+    // The 5 s that it waits for one pass at once. If it does not wait yet by then, or waits
+    // for longer, the rest passes as it is.
+    let (late, ()) = tokio::join!(log.append(denied()), async {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        warden_broker::testkit::wait::pass(std::time::Duration::from_secs(5)).await;
+    });
     assert!(matches!(late, Err(AuditError::Database(_))), "{late:?}");
     let waited = asked.elapsed();
     assert!(waited < std::time::Duration::from_secs(20), "{waited:?}");

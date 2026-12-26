@@ -627,6 +627,12 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
 - **Retrying.** 5xx statuses and transport errors may be retried with
   backoff (the CLI starts at 1 s and doubles up to 15 s), each attempt signed
   anew. A 4xx is final: do not retry it unchanged.
+- **A change that may have been made.** If the database does not confirm a change,
+  the broker cannot tell whether it was made. It answers 503 with a message that
+  begins `the database did not confirm the change, so it may have been made`, often
+  followed by where to look, such as `warden status` or, for a launcher, the call that
+  shows it. Do not retry such a call before you have looked: it can make the same
+  change a second time.
 - Responses carry `Cache-Control: no-store`. Redirects are never used; do
   not follow one.
 

@@ -563,15 +563,6 @@ impl Refusals {
         Steps { audit, notify }
     }
 
-    /// Put back `tally`, which could not be written. It is tried again when the
-    /// next entry is due, not sooner: during an audit outage, every refusal
-    /// trying again would flood the server log with the failure.
-    fn restore(&self, agent: &AgentName, tally: Tally) {
-        let mut agents = self.lock();
-        let state = agents.entry(agent.clone()).or_default();
-        state.unrecorded.add(tally);
-    }
-
     /// Take the tallies that are due at `now`, or all of them if `all`.
     fn take_due(&self, now: i64, all: bool) -> Vec<(AgentName, Tally)> {
         self.lock()
@@ -635,6 +626,21 @@ impl Requests {
     /// Write the refusals held back since the last entry, if a minute has
     /// passed (or whatever the time, if `all`).
     pub async fn flush_refusals(&self, all: bool) {
+        if all {
+            // The broker is stopping and waits for a short time only. All at once, so that each
+            // is at least in the server's log by then, also if the first one hangs.
+            let due = self.refusals.take_due(self.clock.now(), true);
+            let tallies = due
+                .iter()
+                .map(|(agent, tally)| self.write_tally(agent, *tally));
+            tokio::join!(
+                self.audit.drain_late(),
+                self.throttles.flush(&self.audit, self.clock.now(), true),
+                futures_util::future::join_all(tallies),
+            );
+            return;
+        }
+        self.audit.drain_late().await;
         self.throttles
             .flush(&self.audit, self.clock.now(), all)
             .await;
@@ -650,11 +656,7 @@ impl Requests {
             pending: tally.pending,
             rate: tally.rate,
         };
-        if let Err(e) = self.audit.append(event).await {
-            tracing::error!(agent = %agent, error = %e, "could not audit refused requests");
-            self.refusals.restore(agent, tally);
-            return;
-        }
+        self.audit.append_late(event).await;
         if let Err(e) = self.store_limited_history(agent, tally).await {
             tracing::error!(agent = %agent, error = %e, "could not display refused requests in History");
         }
@@ -701,9 +703,7 @@ impl Requests {
                 }
             }
         };
-        if let Err(e) = self.audit.append(event).await {
-            tracing::error!(agent = %agent, error = %e, "could not audit a request limit notice");
-        }
+        self.audit.append_late(event).await;
     }
 }
 

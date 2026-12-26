@@ -6,6 +6,7 @@ use crate::requests::FAR_FUTURE;
 use crate::store;
 
 mod dead_connection;
+mod ended;
 
 /// Verify the JSON lines `text`.
 fn read(text: &str) -> Result<KnownEntry, AuditError> {
@@ -191,11 +192,13 @@ async fn only_a_database_that_does_not_take_an_entry_is_reported() {
     log.check_end().await.unwrap();
 
     let writing = crate::testkit::hold_write_lock(&pool).await;
+    let soon = crate::testkit::give_up_on_the_lock_soon();
     let late = log.append(denied()).await;
     assert!(matches!(late, Err(AuditError::LockTimeout)), "{late:?}");
     let found = log.check_end().await;
     assert!(matches!(found, Err(AuditError::Unwritable(_))), "{found:?}");
     writing.rollback().await.unwrap();
+    drop(soon);
     log.check_end().await.unwrap();
     log.append(denied()).await.unwrap();
     log.check_end().await.unwrap();
@@ -313,7 +316,7 @@ async fn an_append_that_hangs_gives_up_and_the_log_goes_on() {
         ),
         // Whether the commit was made is not known.
         ("DEFERRABLE INITIALLY DEFERRED", |e| {
-            matches!(e, AuditError::Late)
+            matches!(e, AuditError::CommitUnknown)
         }),
     ] {
         let (_dir, pool, log) = log().await;

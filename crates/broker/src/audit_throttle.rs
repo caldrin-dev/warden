@@ -50,9 +50,7 @@ pub enum Summary<K, V> {
     /// One entry for all keys once the limiter's minute is over. The `u64` it gets
     /// is the number of distinct keys counted: those held during that minute, plus
     /// one if a key that arrived when `max_keys` were held was counted without
-    /// being added. After a failed write the next entry also counts the keys of
-    /// the one that failed, so a key present in both minutes is counted twice: the
-    /// number of keys can be too high, but the summed tally stays exact.
+    /// being added.
     Aggregate {
         /// The most distinct keys held at once.
         max_keys: usize,
@@ -251,13 +249,13 @@ where
 
     /// Write `event` for a call of `key` at `now` if the minute's allowance has
     /// room, and hold `tally` otherwise. Cannot change the outcome of the call,
-    /// which is decided already, so a failure to write is logged, as `what`.
+    /// which is decided already: see [`AuditLog::append_late`].
     pub async fn record(&self, audit: &AuditLog, key: &K, now: i64, tally: V, event: AuditEvent) {
         if !self.note(key, now, tally) {
             return;
         }
-        if let Err(e) = audit.append(event.clone()).await {
-            tracing::error!(error = %e, key = ?key, ?event, "could not audit {}", self.what);
+        if !audit.append_late(event).await {
+            tracing::error!(key = ?key, "{} is not on record yet", self.what);
         }
     }
 
@@ -311,30 +309,13 @@ where
         }
         taken
     }
-
-    fn restore_key(&self, key: &K, tally: V) {
-        let mut inner = self.lock();
-        let minute = inner
-            .keys
-            .entry(key.clone())
-            // Started at 0, so that its minute is over: the key is dropped once
-            // this is written, and not kept for a minute.
-            .or_insert_with(|| KeyMinute::new(0));
-        minute.due.add(tally);
-        minute.due_holding = true;
-    }
-
-    fn restore_aggregate(&self, counted: u64, tally: V) {
-        let mut inner = self.lock();
-        inner.overall.add_due(tally, counted);
-    }
 }
 
 /// Something that writes the counts it holds back.
 #[async_trait]
 pub trait FlushHeld: Send + Sync {
     /// Write what is held: the count of a key when its minute is over, or every
-    /// count when `all`. A count whose write fails is put back for the next time.
+    /// count when `all`.
     async fn flush(&self, audit: &AuditLog, now: i64, all: bool);
 }
 
@@ -347,21 +328,36 @@ where
     async fn flush(&self, audit: &AuditLog, now: i64, all: bool) {
         match self.summary {
             Summary::PerKey(event) => {
-                for (key, tally) in self.take_per_key(now, all) {
-                    if let Err(e) = audit.append(event(key.clone(), tally)).await {
-                        tracing::error!(error = %e, key = ?key, "could not audit {}", self.what);
-                        self.restore_key(&key, tally);
+                let counts = self.take_per_key(now, all).into_iter();
+                let writing = counts.map(|(key, tally)| async move {
+                    if !audit.append_late(event(key.clone(), tally)).await {
+                        tracing::error!(key = ?key, "the count of {} is not on record yet", self.what);
                     }
-                }
+                });
+                write_counts(writing.collect(), all).await;
             }
             Summary::Aggregate { event, .. } => {
-                for (counted, tally) in self.take_aggregate(now, all) {
-                    if let Err(e) = audit.append(event(counted, tally)).await {
-                        tracing::error!(error = %e, "could not audit {}", self.what);
-                        self.restore_aggregate(counted, tally);
+                let counts = self.take_aggregate(now, all).into_iter();
+                let writing = counts.map(|(counted, tally)| async move {
+                    if !audit.append_late(event(counted, tally)).await {
+                        tracing::error!("the count of {} is not on record yet", self.what);
                     }
-                }
+                });
+                write_counts(writing.collect(), all).await;
             }
+        }
+    }
+}
+
+/// Do `writing`, one after the other. With `all` the broker is stopping and waits for a short
+/// time only, so all at once: an entry that the database does not take goes to the server's
+/// log after a while, and those behind it would not be there before the broker is gone.
+async fn write_counts<F: Future<Output = ()>>(writing: Vec<F>, all: bool) {
+    if all {
+        futures_util::future::join_all(writing).await;
+    } else {
+        for one in writing {
+            one.await;
         }
     }
 }
@@ -411,9 +407,10 @@ impl AuditThrottles {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
-        for throttle in throttles {
-            throttle.flush(audit, now, all).await;
-        }
+        let flushing = throttles
+            .iter()
+            .map(|throttle| throttle.flush(audit, now, all));
+        write_counts(flushing.collect(), all).await;
     }
 }
 

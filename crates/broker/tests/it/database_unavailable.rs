@@ -411,6 +411,29 @@ async fn an_incomplete_import_cannot_start() {
     assert!(start.run_at_once().await.is_err());
 }
 
+/// Otherwise it would run, and fail to revoke only once the log refuses an entry. Waiting
+/// does not help: whoever upgrades is looking.
+#[tokio::test]
+async fn a_database_that_lacks_a_migration_stops_the_server_at_once_and_names_it() {
+    for (undo, file) in [
+        (
+            "ALTER TABLE unwritten_audit DROP COLUMN counted",
+            "0009_audit_cutover.sql",
+        ),
+        ("DROP TABLE audit_entries", "0008_audit_entries.sql"),
+    ] {
+        let start = Start::new().await;
+        start.restore();
+        let db = store::open_existing(&start.database()).await.unwrap();
+        sqlx::query(undo).execute(&db).await.unwrap();
+        db.close().await;
+        let said = start.run_at_once().await.unwrap_err();
+        assert!(said.contains(file), "{said}");
+        assert!(said.contains("docs/postgres.md"), "{said}");
+        assert_eq!(start.told(), 0);
+    }
+}
+
 /// The process itself stays up, says why, and stops as told.
 #[tokio::test]
 async fn the_server_stays_up_until_it_is_stopped() {

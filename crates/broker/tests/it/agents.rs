@@ -372,7 +372,7 @@ async fn add_audited_records_agent_added() {
 }
 
 #[tokio::test]
-async fn add_audited_revokes_agent_when_audit_fails() {
+async fn add_audited_makes_no_agent_when_audit_fails() {
     let dir = tempfile::tempdir().unwrap();
     let pool = pool(&dir).await;
 
@@ -383,13 +383,9 @@ async fn add_audited_revokes_agent_when_audit_fails() {
     let err = agents::add_audited(&pool, &audit, &name("bot"))
         .await
         .unwrap_err();
-    assert!(matches!(err, AgentError::Unaudited(_)), "{err:?}");
+    assert!(matches!(err, AgentError::Audit(_)), "{err:?}");
     let listed = agents::list(&pool).await.unwrap();
-    assert_eq!(listed.len(), 1);
-    assert!(
-        listed[0].revoked_at.is_some(),
-        "unaudited agent left active"
-    );
+    assert_eq!(listed, []);
 }
 
 const ED25519: &str =
@@ -560,7 +556,7 @@ async fn add_key_agent_refuses_a_taken_name_or_key() {
     ));
     assert!(matches!(
         agents::set_key_audited(&pool, &audit, &name("bot"), &key).await,
-        Ok(())
+        Ok(None)
     ));
     agents::add(&pool, &name("bearer")).await.unwrap();
     assert!(matches!(
@@ -625,6 +621,40 @@ async fn set_key_disables_bearer() {
     assert_eq!(audit::verify(&pool).await.unwrap().seq, 1);
 }
 
+/// A commit that the database did not confirm may have been made. The other errors come
+/// from before the commit, or are the database's own refusal.
+#[test]
+fn a_failed_change_is_called_unmade_only_when_that_is_known() {
+    use audit::AuditError;
+    use warden_broker::delegate::DelegateError;
+
+    let unknown = || [AuditError::CommitUnknown];
+    // The last two only ever come from before a commit is sent.
+    let known = || {
+        [
+            AuditError::LockTimeout,
+            AuditError::Clock,
+            AuditError::Late,
+            AuditError::Database(sqlx::Error::WorkerCrashed),
+        ]
+    };
+    let agent = |error| AgentError::Audit(error).to_string();
+    let delegate = |error| DelegateError::Unaudited(error).to_string();
+    for (said, list) in [
+        (unknown().map(agent), "`warden-server agent list`"),
+        (unknown().map(delegate), "`warden-server delegate list`"),
+    ] {
+        for said in said {
+            assert!(said.contains("may have been made"), "{said}");
+            assert!(said.contains(list), "{said}");
+            assert!(!said.contains("not made"), "{said}");
+        }
+    }
+    for said in [known().map(agent), known().map(delegate)].concat() {
+        assert!(said.contains("the change was not made"), "{said}");
+    }
+}
+
 #[tokio::test]
 async fn set_key_is_not_made_when_the_audit_fails() {
     let dir = tempfile::tempdir().unwrap();
@@ -648,8 +678,11 @@ async fn set_key_is_not_made_when_the_audit_fails() {
     // Nor beside a writer that holds the database.
     warden_broker::testkit::repair_audit_log(&pool).await;
     let writing = warden_broker::testkit::hold_write_lock(&pool).await;
+    let soon = warden_broker::testkit::give_up_on_the_lock_soon();
     for late in [
-        agents::set_key_audited(&pool, &audit, &name("bot"), &key).await,
+        agents::set_key_audited(&pool, &audit, &name("bot"), &key)
+            .await
+            .map(drop),
         agents::add_key_audited(&pool, &audit, &name("new"), &key).await,
     ] {
         assert!(
@@ -658,6 +691,7 @@ async fn set_key_is_not_made_when_the_audit_fails() {
         );
     }
     writing.rollback().await.unwrap();
+    drop(soon);
 
     // The bearer key still works and no agent was created.
     assert_eq!(

@@ -142,6 +142,15 @@ async fn rotating_an_agent_key_stops_its_rule_and_existing_automatic_grant() {
         )
         .await
         .unwrap();
+        // On record at once: no sweep runs here.
+        let waiting = broker.state().requests.unwritten_entry_count().await;
+        assert_eq!(waiting.unwrap(), 0);
+        let stopped = broker.audit_events("automatic_rule_stopped").await;
+        assert_eq!(stopped.len(), 1, "{stopped:?}");
+        assert_eq!(stopped[0]["rule_id"], rule.as_str());
+        let revoked = broker.audit_events("grant_revoked").await;
+        assert_eq!(revoked.len(), 1, "{revoked:?}");
+        assert_eq!(revoked[0]["by"], "agent key changed");
     }
     assert_eq!(status(&broker, &created.id).await, RequestStatus::Revoked);
     assert!(super::active_for(&broker, AGENT, REPO).await.is_none());

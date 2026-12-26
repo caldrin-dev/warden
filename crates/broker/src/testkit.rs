@@ -11,6 +11,7 @@ mod closed_port;
 mod database;
 pub mod github_app;
 pub mod github_release;
+mod hung;
 mod notify;
 pub mod sshd;
 pub mod upstream;
@@ -18,14 +19,15 @@ pub mod upstream;
 /// Waiting on a condition, bounded by one hang guard.
 pub use crate::test_wait as wait;
 pub use audit::{
-    audit_entries, audit_events, audit_text, break_audit_log, hold_write_lock, repair_audit_log,
-    wait_for_audit, wait_for_audit_kind,
+    Lowered, audit_entries, audit_events, audit_text, break_audit_log, give_up_on_the_lock_soon,
+    hold_write_lock, let_fewer_entries_wait, repair_audit_log, wait_for_audit, wait_for_audit_kind,
 };
 pub use backend::{CaState, FakeBackend};
 pub use broker::{BaseUrls, LiveHold, TestBroker, TestResponse, request_signature};
 pub use clock::ManualClock;
 pub use closed_port::ClosedPort;
 pub use database::{create_database, new_database, with_database};
+pub use hung::HungCommits;
 
 /// Connection settings for children that run against the isolated test cluster.
 pub fn postgres_env() -> impl Iterator<Item = (&'static str, std::ffi::OsString)> {

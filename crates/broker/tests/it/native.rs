@@ -22,6 +22,11 @@ mod git;
 mod github;
 mod nomad;
 mod permissions;
+#[expect(
+    clippy::async_yields_async,
+    reason = "a change is prepared, then refused something, and only then made"
+)]
+mod recorded;
 mod ssh;
 const PENDING: &str = "/v1/delegate/requests";
 const PROJECT: &str = "33333333-3333-4333-8333-333333333333";
@@ -236,6 +241,22 @@ async fn admission_budget_survives_withdrawal_and_never_blocks_cancellation() {
     b.clock.advance(1);
     let last = request(&b, &key, &commit(&b, 129)).await;
     assert_eq!(decision(&b, &key, &last, "revoke").await.status, 200);
+}
+
+/// The controller has a fixed vocabulary, so one word of it says so. The state of the request
+/// then shows what became of it.
+#[tokio::test]
+async fn a_controller_is_told_that_its_decision_was_not_confirmed() {
+    let b = TestBroker::new().await;
+    let key = b.add_delegate("controller").await;
+    configure(&b, &[json!({"kind":"commit"})]).await.unwrap();
+    let revoked = request(&b, &key, &commit(&b, 1)).await;
+    let approved = request(&b, &key, &commit(&b, 2)).await;
+    crate::unconfirmed::confirm_no_commit(&b).await;
+    for (entry, choice) in [(revoked, "revoke"), (approved, "approve")] {
+        let answer = decision(&b, &key, &entry, choice).await;
+        assert_eq!(crate::unconfirmed::error(&answer), "unconfirmed");
+    }
 }
 
 #[tokio::test]

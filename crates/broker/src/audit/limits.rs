@@ -14,14 +14,19 @@ use sqlx::{PgConnection, PgPool, Postgres};
 use super::AuditError;
 use crate::requests::LOCK_WAIT;
 
-/// Longest one statement on the log may take, and one commit. Reading the whole log is one
-/// statement with no such limit: it waits this long at most for the log to start, and a
-/// bounded time for each entry.
-pub(super) const STATEMENT_WAIT: Duration = Duration::from_secs(30);
+/// Longest one short read of the log may take, and longest warden waits for a commit.
+/// Reading the whole log is one statement with no such limit: it waits this long at most for
+/// the log to start, and a bounded time for each entry.
+pub(crate) const STATEMENT_WAIT: Duration = Duration::from_secs(30);
+
+/// Longest one statement of an append may take. It holds the write lock meanwhile, for which
+/// a revocation waits 5 s at most. Whatever an entry gives access to is refused when it takes
+/// longer, and what it only reports waits elsewhere.
+pub(super) const APPEND_WAIT: Duration = Duration::from_secs(2);
 
 /// How much longer than the database warden waits, so that the database's own error comes
 /// first where there is one.
-const GRACE: Duration = Duration::from_secs(2);
+pub(crate) const GRACE: Duration = Duration::from_secs(2);
 
 /// Have the database end each later statement of the transaction on `conn` after `wait`,
 /// or, with a `wait` of zero, let it take as long as it needs.
@@ -54,26 +59,27 @@ where
 /// A connection that is closed when this is dropped, unless it was given back to its pool:
 /// whoever gives up on it does not know what it is in the middle of. Once it is closed, the
 /// database rolls back and lets go of the write lock.
-pub(super) struct Checkout {
-    conn: PoolConnection<Postgres>,
+pub(crate) struct Checkout {
+    /// `None` only while this is being dropped.
+    conn: Option<PoolConnection<Postgres>>,
     is_idle: bool,
 }
 
 impl Checkout {
     /// Take a connection of `pool`, waiting for it as long as a write transaction does.
-    pub(super) async fn new(pool: &PgPool) -> Result<Self, AuditError> {
+    pub(crate) async fn new(pool: &PgPool) -> Result<Self, sqlx::Error> {
         let conn = tokio::time::timeout(LOCK_WAIT, pool.acquire())
             .await
             .map_err(|_| sqlx::Error::PoolTimedOut)??;
         Ok(Self {
-            conn,
+            conn: Some(conn),
             is_idle: false,
         })
     }
 
     /// Return the connection to its pool. Its transaction must have ended, and the database
     /// have said so.
-    pub(super) fn give_back(mut self) {
+    pub(crate) fn give_back(mut self) {
         self.is_idle = true;
     }
 }
@@ -81,21 +87,36 @@ impl Checkout {
 impl Deref for Checkout {
     type Target = PgConnection;
 
+    #[expect(
+        clippy::expect_used,
+        reason = "only dropping this takes the connection"
+    )]
     fn deref(&self) -> &PgConnection {
-        &self.conn
+        self.conn.as_ref().expect("the connection is open")
     }
 }
 
 impl DerefMut for Checkout {
+    #[expect(
+        clippy::expect_used,
+        reason = "only dropping this takes the connection"
+    )]
     fn deref_mut(&mut self) -> &mut PgConnection {
-        &mut self.conn
+        self.conn.as_mut().expect("the connection is open")
     }
 }
 
 impl Drop for Checkout {
     fn drop(&mut self) {
-        if !self.is_idle {
-            self.conn.close_on_drop();
+        let Some(mut conn) = self.conn.take() else {
+            return;
+        };
+        if tokio::runtime::Handle::try_current().is_err() {
+            // The pool closes a connection, or takes it back, on a task, and panics where it
+            // cannot start one. Taken out of the pool, its socket just closes.
+            drop(conn.detach());
+        } else if !self.is_idle {
+            conn.close_on_drop();
         }
     }
 }

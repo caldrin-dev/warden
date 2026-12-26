@@ -412,6 +412,9 @@ fn request_error(e: &RequestError) -> Response {
         RequestError::GithubUnavailable => {
             json_error(StatusCode::SERVICE_UNAVAILABLE, GITHUB_UNAVAILABLE)
         }
+        RequestError::Audit(cause) if cause.is_unconfirmed() => {
+            unconfirmed(cause, "Pending, Access and History show whether it was.")
+        }
         RequestError::Audit(cause) => {
             tracing::error!(error = %cause, "could not write the audit log; change rolled back");
             json_error(StatusCode::SERVICE_UNAVAILABLE, AUDIT_UNAVAILABLE)
@@ -426,8 +429,21 @@ fn request_error(e: &RequestError) -> Response {
     }
 }
 
+/// The answer after `cause`, which says that a change may have been made. `look` says where
+/// the owner sees whether it was.
+fn unconfirmed(cause: &dyn std::fmt::Display, look: &str) -> Response {
+    tracing::error!(error = %cause, "a change was not confirmed");
+    json_error(StatusCode::SERVICE_UNAVAILABLE, format!("{cause}. {look}"))
+}
+
 fn passkey_error(e: &PasskeyError) -> Response {
     let status = match e {
+        PasskeyError::Audit(cause) if cause.is_unconfirmed() => {
+            return unconfirmed(
+                cause,
+                "`warden-server passkey list` on the server shows the passkeys.",
+            );
+        }
         PasskeyError::BadCode | PasskeyError::BadLabel | PasskeyError::WrongCeremony => {
             StatusCode::BAD_REQUEST
         }

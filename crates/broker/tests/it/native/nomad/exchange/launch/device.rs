@@ -7,6 +7,7 @@ use axum::body::Body;
 use base64::Engine as _;
 use http::Request;
 use warden_broker::agents;
+use warden_broker_proto::AgentName;
 
 const LOGIN: &str = "WardenDevice workstation";
 const CAP: &str = r#"{"github.com/pecheriere/warden/device":[{"agent":"workstation"}]}"#;
@@ -15,7 +16,7 @@ fn call(action: &str) -> http::request::Builder {
     Request::post(format!("/v1/launch/{action}")).header("Content-Type", "application/json")
 }
 
-async fn post(f: &Fixture, action: &str, body: &Value) -> TestResponse {
+pub(super) async fn post(f: &Fixture, action: &str, body: &Value) -> TestResponse {
     let req = call(action)
         .header("authorization", LOGIN)
         .header("tailscale-app-capabilities", CAP)
@@ -24,15 +25,28 @@ async fn post(f: &Fixture, action: &str, body: &Value) -> TestResponse {
     f.broker.api_send(req).await
 }
 
+pub(super) async fn enroll(f: &Fixture) -> AgentName {
+    let state = f.broker.state();
+    let agent = "workstation".parse().unwrap();
+    agents::add_device(&state.pool, &state.audit, &agent)
+        .await
+        .unwrap();
+    agent
+}
+
+/// Let the device launch what the agent with a key may.
+pub(super) async fn allow(f: &Fixture) {
+    sqlx::query("INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
+        SELECT 'workstation','device:workstation',project,repository,target,origin FROM proxy_launcher_policy WHERE agent='launcher'")
+        .execute(&f.broker.state().pool).await.unwrap();
+}
+
 #[tokio::test]
 async fn device_needs_both_serve_and_policy_and_cannot_borrow_signed_rules() {
     let f = Fixture::new().await;
     let broker = &f.broker;
     let state = broker.state();
-    let agent = "workstation".parse().unwrap();
-    agents::add_device(&state.pool, &state.audit, &agent)
-        .await
-        .unwrap();
+    let agent = enroll(&f).await;
     let (reference, url, digest) = f.propose().await;
     automatic::save(&f, &url, &digest, false).await;
     let signed = Operation::parse(
@@ -49,9 +63,7 @@ async fn device_needs_both_serve_and_policy_and_cannot_borrow_signed_rules() {
         post(&f, "register", &registration).await.status,
         StatusCode::FORBIDDEN
     );
-    sqlx::query("INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
-        SELECT 'workstation','device:workstation',project,repository,target,origin FROM proxy_launcher_policy WHERE agent='launcher'")
-        .execute(&state.pool).await.unwrap();
+    allow(&f).await;
     for (login, capability) in [
         (LOGIN, None),
         ("WardenDevice launcher", Some(CAP)),

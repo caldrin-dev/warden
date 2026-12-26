@@ -201,8 +201,8 @@ async fn execute(
     ) || tokio::time::Instant::now() >= e.deadline
     {
         s.audit
-            .append(e.intent.event(&name, "response_withheld"))
-            .await?;
+            .append_late(e.intent.event(&name, "response_withheld"))
+            .await;
         return Err(Failure::Expired);
     }
     Ok(match response {

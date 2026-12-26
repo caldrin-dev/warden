@@ -19,6 +19,8 @@ mod approval_refusals;
 #[cfg(test)]
 mod audit;
 #[cfg(test)]
+mod audit_cutover;
+#[cfg(test)]
 mod audit_gaps;
 #[cfg(test)]
 mod audit_offline;
@@ -47,6 +49,8 @@ mod doctor;
 #[cfg(test)]
 mod e2e_server;
 #[cfg(test)]
+mod ended_anyway;
+#[cfg(test)]
 mod failed_server_logs;
 #[cfg(test)]
 mod github_release_logs;
@@ -68,6 +72,8 @@ mod local_backend;
 mod local_backend_errors;
 #[cfg(test)]
 mod local_backend_support;
+#[cfg(test)]
+mod missing_migrations;
 #[cfg(test)]
 mod native;
 #[cfg(test)]
@@ -93,6 +99,12 @@ mod proxy;
 #[cfg(test)]
 mod proxy_ended_calls;
 #[cfg(test)]
+#[expect(
+    clippy::async_yields_async,
+    reason = "a change is prepared, then refused something, and only then made"
+)]
+mod recorded_together;
+#[cfg(test)]
 mod relay;
 #[cfg(test)]
 mod release;
@@ -111,6 +123,10 @@ mod signed;
 #[cfg(test)]
 mod signed_refusals;
 #[cfg(test)]
+mod unconfirmed;
+#[cfg(test)]
 mod unreadable_request_logs;
 #[cfg(test)]
 mod unusable_clock;
+#[cfg(test)]
+mod waiting_entries;

@@ -7,8 +7,8 @@ use crate::{
     AppState,
     audit::AuditEvent,
     identity::{AuthRejection, AuthedAgent, RuleIdentity},
-    operation::Ledger,
-    requests::{AuditOutcome, FAR_FUTURE, begin, revocation::commit_with_entries},
+    operation::{Error, Ledger},
+    requests::{FAR_FUTURE, begin, commit_recorded},
 };
 use axum::{
     Json,
@@ -136,10 +136,10 @@ pub(super) async fn register(
     // Renewal changes only the lease deadline. Never revive a past lease or
     // retarget its generation, even if the previous policy was withdrawn.
     let inserted = sqlx::query(
-        "INSERT INTO proxy_launches AS l (agent,generation,session_id,project,repository,target,goal,revision,origin,started,end_before)
-         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11
+        "INSERT INTO proxy_launches AS l (agent,generation,session_id,project,repository,target,goal,revision,origin,started,end_before,confirmed_before)
+         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11
          WHERE NOT EXISTS (SELECT 1 FROM proxy_closed WHERE principal=$12 AND generation=$2)
-         ON CONFLICT(agent,generation) DO UPDATE SET end_before=EXCLUDED.end_before
+         ON CONFLICT(agent,generation) DO UPDATE SET end_before=EXCLUDED.end_before,confirmed_before=EXCLUDED.confirmed_before
          WHERE (l.session_id,l.project,l.repository,l.target,l.goal,l.revision,l.origin)
              = (EXCLUDED.session_id,EXCLUDED.project,EXCLUDED.repository,EXCLUDED.target,EXCLUDED.goal,EXCLUDED.revision,EXCLUDED.origin)
            AND l.started <= $10 AND l.confirmed_before > $10 AND l.end_before <= $11")
@@ -158,36 +158,25 @@ pub(super) async fn register(
         revision,
         end_before,
     };
-    let entries = commit_with_entries(tx, vec![change], now)
+    // Only the confirmed deadline can authorize a subsequent operation. It commits with its
+    // entry, so a blocked or failed audit cannot make a lease live or extend it.
+    commit_recorded(&state.audit, tx, vec![change])
         .await
-        .map_err(|_| unavailable())?;
-    if state.requests.settle_entries(&entries).await != AuditOutcome::Recorded
-        || state.requests.outcome_of(&entries).await != AuditOutcome::Recorded
-    {
-        return Err(unavailable());
-    }
-    // Only the confirmed deadline can authorize a subsequent operation.
-    // A blocked or failed audit cannot make a lease live or extend it.
-    let mut tx = begin(&state.pool).await.map_err(|_| unavailable())?;
-    let current = state.clock.usable_now().ok_or_else(unavailable)?;
-    let confirmed = sqlx::query(
-        "UPDATE proxy_launches l SET confirmed_before=l.end_before
-         FROM proxy_launcher_policy p JOIN agent_identities a ON a.name=p.agent AND a.key_fingerprint=p.fingerprint
-         WHERE l.agent=$1 AND l.generation=$2 AND l.end_before=$3 AND l.revision=$4
-           AND l.started <= $5 AND l.end_before > $5
-           AND (l.confirmed_before=0 OR l.confirmed_before > $5)
-           AND (p.revision,p.agent,p.project,p.repository,p.target,p.origin)
-             = (l.revision,l.agent,l.project,l.repository,l.target,l.origin)
-           AND p.fingerprint=$6 AND a.revoked_at IS NULL
-           AND NOT EXISTS (SELECT 1 FROM proxy_closed WHERE principal=$7 AND generation=$2)")
-        .bind(agent).bind(request.generation.as_str()).bind(end_before).bind(revision).bind(current)
-        .bind(signer.key_fingerprint()).bind(format!("agent:{agent}"))
-        .execute(&mut *tx).await.map_err(|_| unavailable())?;
-    if confirmed.rows_affected() != 1 {
-        return Err(denied());
-    }
-    tx.commit().await.map_err(|_| unavailable())?;
+        .map_err(|e| {
+            let look = "Register it again to see: that changes only its deadline";
+            failed(&e.into(), unavailable(), look)
+        })?;
     Ok(Json(Registered { origin, end_before }))
+}
+
+/// What the launcher is told of a change that failed with `e`: `known`, unless it may have
+/// been made all the same. `look` then says how to find out.
+fn failed(e: &Error, known: Failure, look: &str) -> Failure {
+    if matches!(e, Error::Unconfirmed) {
+        Failure::Client(StatusCode::SERVICE_UNAVAILABLE, format!("{e}. {look}"))
+    } else {
+        known
+    }
 }
 
 pub(super) async fn close(
@@ -214,6 +203,9 @@ pub(super) async fn close(
             &request.generation,
         )
         .await
-        .map_err(|_| unavailable())?;
+        .map_err(|e| {
+            let look = "Close it again to see: a closed launch stays closed";
+            failed(&e, unavailable(), look)
+        })?;
     Ok(StatusCode::NO_CONTENT)
 }

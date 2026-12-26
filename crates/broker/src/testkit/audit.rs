@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, Transaction};
 
+pub use crate::limit::Lowered;
 use crate::test_wait;
 
 /// The audit log of `pool` as JSON lines, each ending in `\n`, as one string.
@@ -114,13 +115,29 @@ pub async fn repair_audit_log(pool: &PgPool) {
     assert_eq!(repaired.rows_affected(), 1, "the audit log was not broken");
 }
 
+/// Have each writer that starts from now on give up on the write lock after a tenth of a
+/// second instead of 5 s, until the result is dropped. Call this once another writer holds
+/// the lock ([`hold_write_lock`]), and drop the result after that one has let go: only those
+/// that cannot get it have the short limit then, so a machine that is slow fails no other.
+pub fn give_up_on_the_lock_soon() -> Lowered {
+    crate::requests::LOCK_TIMEOUT_MS.lower(100)
+}
+
+/// Have `most` entries about what already happened wait in the database instead of 1000, until
+/// the result is dropped.
+pub fn let_fewer_entries_wait(most: u64) -> Lowered {
+    crate::audit::MAX_WAITING.lower(most)
+}
+
 /// Hold the write lock of the database, as another writer does, until the result is
 /// dropped: an append waits for it, and gives up after 5 s.
 ///
 /// # Panics
 /// If the lock cannot be taken.
 pub async fn hold_write_lock(pool: &PgPool) -> Transaction<'static, Postgres> {
-    crate::requests::begin(pool)
+    let mut tx = pool.begin().await.expect("start a transaction");
+    crate::requests::lock_writes(&mut tx)
         .await
-        .expect("take the write lock")
+        .expect("take the write lock");
+    tx
 }

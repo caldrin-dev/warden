@@ -1,9 +1,9 @@
 //! Ending access does not wait for the audit log, however long the log takes.
 //!
-//! An append here is held until the test lets it go, with no time limit, as on a
-//! disk that has stalled. What a change has done is read from the database while
-//! the append is still held. The timeouts only stop a test from hanging when the
-//! code under test is wrong: they are far beyond anything correct code waits for.
+//! An append here hangs until the test lets it go, with no time limit of its own, as on a
+//! disk that has stalled. What a change has done is read from the database while the log
+//! still hangs. The timeouts only stop a test from hanging when the code under test is
+//! wrong: they are far beyond anything correct code waits for.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,9 +17,11 @@ use warden_broker_proto::{AgentName, Id, RequestStatus, Window};
 
 use warden_broker::testkit::wait::{HANG, within_hang};
 
-/// How long a change waits for its held entries here: shorter than the real 2 s,
-/// so that these tests do not wait it out. The append is held throughout, so the
-/// change gives up the same way however long it waits.
+use crate::common::hung::HungLog;
+
+/// How long a change waits for its entries here: shorter than the real 2 s, so that these
+/// tests do not wait it out. The log hangs throughout, so the change gives up the same way
+/// however long it waits.
 const SHORT_WRITE_WAIT: Duration = Duration::from_millis(50);
 
 fn bot() -> AgentName {
@@ -42,9 +44,13 @@ async fn until_row(broker: &TestBroker, query: &'static str, what: &str) {
     .unwrap_or_else(|_| panic!("{what}, with an append held"));
 }
 
+async fn has_entry(broker: &TestBroker, kind: &str) -> bool {
+    broker.audit_types().await.iter().any(|t| t == kind)
+}
+
 async fn until_recorded(broker: &TestBroker, kind: &str) {
     tokio::time::timeout(HANG, async {
-        while !broker.audit_types().await.iter().any(|t| t == kind) {
+        while !has_entry(broker, kind).await {
             tokio::task::yield_now().await;
         }
     })
@@ -86,36 +92,47 @@ async fn api_grant() -> (TestBroker, String, Id) {
     (broker, key, view.grant_id)
 }
 
-/// Start a change that writes its entry first, and wait until its append is held:
-/// the writer a revocation must get past.
-async fn other_writer_held(broker: &TestBroker, stall: &warden_broker::audit::AppendStall) {
-    let passkeys = broker.state().passkeys.clone();
+/// Have the log hang, and start a change that gives access. Its append hangs with the write
+/// lock held when this returns: the writer that whatever ends access must get past.
+async fn other_writer_hangs(broker: &TestBroker) -> HungLog {
+    let state = broker.state();
+    // Shorter than the real 2 s each, and given up in the same way.
+    state.audit.set_statement_wait(Duration::from_millis(500));
+    state.requests.set_audit_write_wait(SHORT_WRITE_WAIT).await;
+    let hung = HungLog::new(&state.pool).await;
+    let passkeys = state.passkeys.clone();
     drop(tokio::spawn(async move {
         passkeys.create_enrollment_code().await
     }));
-    stall.until_holding(1).await;
+    hung.until_hung(1).await;
+    hung
+}
+
+/// The entry `kind`, which waits, is written once the log answers again.
+async fn follows_once_it_answers(broker: &TestBroker, hung: HungLog, kind: &str) {
+    assert!(!has_entry(broker, kind).await, "the log hangs");
+    hung.let_go().await;
+    let usual = Duration::from_secs(30);
+    broker.state().audit.set_statement_wait(usual);
+    within_hang("writing what waits", async {
+        while !has_entry(broker, kind).await {
+            // As the sweep does.
+            broker.state().requests.flush_waiting_entries().await;
+        }
+    })
+    .await;
 }
 
 #[tokio::test]
-async fn revoking_a_grant_commits_and_answers_with_appends_held() {
+async fn revoking_a_grant_commits_and_answers_while_the_log_hangs() {
     let (broker, key, grant) = api_grant().await;
-    let audit = broker.state().audit.clone();
-    let stall = audit.stall_appends(|_| true);
-    other_writer_held(&broker, &stall).await;
+    let hung = other_writer_hangs(&broker).await;
 
-    let revoke = {
-        let requests = broker.state().requests.clone();
-        let grant = grant.clone();
-        tokio::spawn(async move { requests.revoke_grant(&grant, "owner").await })
-    };
-    // Committed, with the other writer's append and this one's own held.
-    until_row(
-        &broker,
-        "SELECT COUNT(*) FROM grants WHERE revoked_at IS NOT NULL",
-        "the grant was not revoked",
-    )
-    .await;
-    stall.until_holding(2).await;
+    let requests = &broker.state().requests;
+    let revoke = within_hang("revoking", requests.revoke_grant(&grant, "owner")).await;
+    assert_eq!(revoke.unwrap(), AuditOutcome::Missing);
+    // Its own append hung too.
+    hung.until_hung(2).await;
     let refused = broker
         .api_post_json(
             &key,
@@ -124,129 +141,73 @@ async fn revoking_a_grant_commits_and_answers_with_appends_held() {
         )
         .await;
     assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
-
-    // And the owner gets an answer while they are still held.
-    let outcome = tokio::time::timeout(HANG, revoke)
-        .await
-        .expect("revoking waited for the audit log")
-        .unwrap()
-        .unwrap();
-    assert_eq!(outcome, AuditOutcome::Missing);
-    assert!(stall.holding() >= 2);
-
-    // The entry follows once the log answers.
-    drop(stall);
-    until_recorded(&broker, "grant_revoked").await;
+    follows_once_it_answers(&broker, hung, "grant_revoked").await;
 }
 
 #[tokio::test]
-async fn revoking_an_agent_commits_and_answers_with_appends_held() {
+async fn revoking_an_agent_commits_and_answers_while_the_log_hangs() {
     let (broker, key, _grant) = api_grant().await;
-    let audit = broker.state().audit.clone();
-    let stall = audit.stall_appends(|_| true);
-    other_writer_held(&broker, &stall).await;
+    let hung = other_writer_hangs(&broker).await;
 
-    let revoke = {
-        let requests = broker.state().requests.clone();
-        tokio::spawn(async move { requests.revoke_agent(&bot()).await })
-    };
-    until_row(
-        &broker,
-        "SELECT COUNT(*) FROM agents WHERE revoked_at IS NOT NULL",
-        "the agent was not revoked",
-    )
-    .await;
+    let requests = &broker.state().requests;
+    let revoke = within_hang("revoking", requests.revoke_agent(&bot())).await;
+    assert_eq!(revoke.unwrap(), AuditOutcome::Missing);
+    hung.until_hung(2).await;
     until_row(
         &broker,
         "SELECT COUNT(*) FROM grants WHERE revoked_at IS NOT NULL",
         "its grant was not revoked",
     )
     .await;
-    stall.until_holding(2).await;
     let refused = broker.api_get(&key, "/v1/grants").await;
     assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{}", refused.body);
-
-    let outcome = tokio::time::timeout(HANG, revoke)
-        .await
-        .expect("revoking waited for the audit log")
-        .unwrap()
-        .unwrap();
-    assert_eq!(outcome, AuditOutcome::Missing);
-    assert!(stall.holding() >= 2);
-
-    drop(stall);
-    until_recorded(&broker, "agent_revoked").await;
+    follows_once_it_answers(&broker, hung, "agent_revoked").await;
 }
 
 /// What `warden-server agent revoke` does, from a process of its own.
 #[tokio::test]
-async fn the_agent_revoke_command_path_commits_and_answers_with_appends_held() {
+async fn the_agent_revoke_command_path_commits_and_answers_while_the_log_hangs() {
     let (broker, key, _grant) = api_grant().await;
     let audit = broker.state().audit.clone();
-    let stall = audit.stall_appends(|_| true);
-    other_writer_held(&broker, &stall).await;
+    let hung = other_writer_hangs(&broker).await;
 
     let pool = &broker.state().pool;
-    let revoked = tokio::time::timeout(
-        HANG,
-        requests::revoke_agent(pool, &bot(), broker.clock.now()),
-    )
-    .await
-    .expect("revoking waited for the audit log")
-    .unwrap();
+    let bot = bot();
+    let revoke = requests::revoke_agent(pool, &bot, broker.clock.now());
+    let revoked = within_hang("revoking", revoke).await.unwrap();
     let refused = broker.api_get(&key, "/v1/grants").await;
     assert_eq!(refused.status, StatusCode::UNAUTHORIZED, "{}", refused.body);
 
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-    let written = tokio::time::timeout(
-        HANG,
-        requests::write_entries_within(pool, &audit, &revoked.entries, &clock, SHORT_WRITE_WAIT),
-    )
-    .await
-    .expect("writing the entries waited for the audit log");
+    let writing =
+        requests::write_entries_within(pool, &audit, &revoked.entries, &clock, SHORT_WRITE_WAIT);
+    let written = within_hang("writing the entries", writing).await;
     assert_eq!(written.outcome, AuditOutcome::Missing);
-    within_hang("the write's own append held", stall.until_holding(2)).await;
+    hung.until_hung(2).await;
     assert_ne!(requests::unwritten_entries(pool).await.unwrap().len(), 0);
-
-    drop(stall);
-    until_recorded(&broker, "agent_revoked").await;
+    follows_once_it_answers(&broker, hung, "agent_revoked").await;
 }
 
 #[tokio::test]
-async fn denying_commits_and_answers_with_appends_held() {
+async fn denying_commits_and_answers_while_the_log_hangs() {
     let broker = TestBroker::new().await;
     broker.add_agent("bot").await;
     let (_, to_deny) = broker
-        .create_request("bot", TestBroker::pi_request("first", Window::M15))
+        .create_request("bot", TestBroker::pi_request("restart", Window::M15))
         .await;
     until_recorded(&broker, "notified").await;
-    broker
-        .state()
-        .requests
-        .set_audit_write_wait(SHORT_WRITE_WAIT)
-        .await;
-    let audit = broker.state().audit.clone();
-    let stall = audit.stall_appends(|_| true);
-    other_writer_held(&broker, &stall).await;
+    let hung = other_writer_hangs(&broker).await;
 
-    let deny = {
-        let requests = broker.state().requests.clone();
-        tokio::spawn(async move { requests.deny(&to_deny).await })
-    };
+    let denied = within_hang("denying", broker.state().requests.deny(&to_deny)).await;
+    assert_eq!(denied.unwrap(), AuditOutcome::Missing);
+    hung.until_hung(2).await;
     until_row(
         &broker,
         "SELECT COUNT(*) FROM requests WHERE status = 'denied'",
         "the request was not denied",
     )
     .await;
-    let outcome = tokio::time::timeout(HANG, deny)
-        .await
-        .expect("denying waited for the audit log")
-        .unwrap()
-        .unwrap();
-    assert_eq!(outcome, AuditOutcome::Missing);
-    drop(stall);
-    until_recorded(&broker, "denied").await;
+    follows_once_it_answers(&broker, hung, "denied").await;
 }
 
 /// The sweep drives expiry and the writing of waiting entries: a refusal count that

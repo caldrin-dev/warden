@@ -308,7 +308,16 @@ async fn run(command: Command) -> Result<u8> {
         }
         Command::Agent(command) => agent(command).await?,
         Command::Delegate(command) => {
-            let pool = store::open_existing(&db_path()?).await?;
+            let path = db_path()?;
+            let pool = match command {
+                // They only read or end access, so no migration may stop them.
+                DelegateCommand::List | DelegateCommand::Revoke { .. } => {
+                    store::open_existing(&path).await?
+                }
+                DelegateCommand::Add { .. } | DelegateCommand::Configure { .. } => {
+                    store::open_migrated(&path).await?
+                }
+            };
             delegate::cli::run(command, &pool).await?;
         }
         Command::Audit(command) => audit_command(command).await?,
@@ -363,8 +372,19 @@ async fn run(command: Command) -> Result<u8> {
     Ok(0)
 }
 
+/// The database for `command`. No migration may stop one that only reads or ends access.
+async fn open_for_agent(command: &AgentCommand) -> Result<PgPool> {
+    let path = db_path()?;
+    match command {
+        AgentCommand::List | AgentCommand::Revoke { .. } => store::open_existing(&path).await,
+        AgentCommand::AddDevice { .. } | AgentCommand::Add { .. } | AgentCommand::SetKey { .. } => {
+            store::open_migrated(&path).await
+        }
+    }
+}
+
 async fn agent(command: AgentCommand) -> Result<()> {
-    let pool = store::open_existing(&db_path()?).await?;
+    let pool = open_for_agent(&command).await?;
     match command {
         AgentCommand::AddDevice { name, allow_get } => {
             let audit = open_audit(&pool).await?;
@@ -419,13 +439,20 @@ async fn agent(command: AgentCommand) -> Result<()> {
             let key =
                 agents::AgentPublicKey::parse(&public_key).context("refusing the public key")?;
             let audit = open_audit(&pool).await?;
-            agents::set_key_audited(&pool, &audit, &name, &key)
+            let waiting = agents::set_key_audited(&pool, &audit, &name, &key)
                 .await
                 .with_context(|| format!("setting the key of agent {name}"))?;
             eprintln!(
                 "agent {name} now signs requests with key {}; any bearer key it had no longer works",
                 key.fingerprint()
             );
+            if let Some(why) = waiting {
+                eprintln!(
+                    "warning: audit entries still wait in the database, such as those of the \
+                     rules that the new key stopped: {why}. A running server moves them to the \
+                     log once it can"
+                );
+            }
         }
         AgentCommand::List => {
             for agent in agents::list(&pool).await? {
@@ -463,11 +490,11 @@ async fn audit_command(command: AuditCommand) -> Result<()> {
         AuditCommand::Verify { from: None } => server_cli::verify_audit(&db_path()?).await,
         AuditCommand::Export => server_cli::export_audit(&db_path()?).await,
         AuditCommand::Import { file } => {
-            let pool = store::open_existing(&db_path()?).await?;
+            let pool = store::open_audit_log(&db_path()?, false).await?;
             server_cli::import_audit(&pool, &file).await
         }
         AuditCommand::Accept { last_entry } => {
-            let pool = store::open_existing(&db_path()?).await?;
+            let pool = store::open_audit_log(&db_path()?, false).await?;
             server_cli::accept_audit(&pool, last_entry).await
         }
     }
@@ -475,7 +502,7 @@ async fn audit_command(command: AuditCommand) -> Result<()> {
 
 async fn enroll() -> Result<()> {
     let public_url = public_url()?;
-    let pool = store::open_existing(&db_path()?).await?;
+    let pool = store::open_migrated(&db_path()?).await?;
     let audit = Arc::new(open_audit(&pool).await?);
     let service = Passkeys::new(pool, audit, &public_url, Arc::new(SystemClock))
         .context("configuring WebAuthn for WARDEN_PUBLIC_URL")?;
@@ -494,7 +521,13 @@ async fn enroll() -> Result<()> {
 }
 
 async fn passkey(command: PasskeyCommand) -> Result<()> {
-    let pool = store::open_existing(&db_path()?).await?;
+    let path = db_path()?;
+    let pool = match command {
+        PasskeyCommand::List => store::open_existing(&path).await?,
+        // Its removal is committed with its entry, which takes the log of 0008. Nothing
+        // waits, so it can do without 0009.
+        PasskeyCommand::Remove { .. } => store::open_audit_log(&path, false).await?,
+    };
     match command {
         PasskeyCommand::List => {
             for passkey in passkeys::list(&pool).await? {

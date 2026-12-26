@@ -4,11 +4,12 @@ use std::time::Duration;
 
 use warden_broker_proto::Id;
 
-use super::revocation::commit_with_entries;
+use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
 use super::unused::RunTime;
 use super::{RequestError, Requests, Scope, begin, parse, revocation};
 use crate::audit::AuditEvent;
+use crate::audit::Log;
 use crate::background::Background;
 
 impl Requests {
@@ -48,7 +49,11 @@ impl Requests {
     /// Write every count held back for a limit, whatever the time, waiting
     /// for the log at most 2 seconds.
     pub async fn flush_held_at_shutdown(&self) {
-        let flushed = self.flush_refusals(true);
+        let flushed = async {
+            self.flush_refusals(true).await;
+            // What the flush itself could not store, too.
+            self.audit.drain_late().await;
+        };
         if tokio::time::timeout(revocation::WRITE_WAIT, flushed)
             .await
             .is_err()
@@ -99,12 +104,12 @@ impl Requests {
     pub(super) async fn expire_due(&self, scope: Scope) -> Result<usize, RequestError> {
         let this = self.clone();
         detached(&self.background, async move {
-            this.expire_due_now(&scope).await
+            end_access(&this.audit, |log| this.expire_due_now(log, &scope)).await
         })
         .await
     }
 
-    async fn expire_due_now(&self, scope: &Scope) -> Result<usize, RequestError> {
+    async fn expire_due_now(&self, log: Log, scope: &Scope) -> Result<usize, RequestError> {
         let Some(now) = self.clock.usable_now() else {
             return Ok(0);
         };
@@ -146,7 +151,7 @@ impl Requests {
                 }
             });
         }
-        let entries = commit_with_entries(tx, events, now).await?;
+        let entries = commit_ending(&log, tx, events, now).await?;
         self.settle_entries(&entries).await;
         for id in &ids {
             self.bus.publish(id);

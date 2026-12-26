@@ -7,12 +7,13 @@ use url::Url;
 use warden_broker_proto::{Access, AgentName, CreateRequest, Fingerprint, Id, PendingRequest};
 
 use super::decide::NotPending;
+use super::revocation::end_access;
 use super::transition::detached;
 use super::{
-    AuditOutcome, Destination, RequestError, Requests, approval_token, begin, note_if_not_applied,
-    over_by, parse, record, sha256_hex,
+    AuditOutcome, Destination, RequestError, Requests, approval_token, begin, begin_recorded,
+    commit_recorded, over_by, parse, sha256_hex,
 };
-use crate::audit::AuditEvent;
+use crate::audit::{AuditEvent, Log};
 
 /// A request waiting for the owner's decision.
 #[derive(Debug, Clone)]
@@ -254,30 +255,25 @@ impl Requests {
         .fetch_optional(&self.pool)
         .await?
         .ok_or(RequestError::NotFound)?;
-        let transition = format!("replacement of the approval link of request {id}");
+
         let replaced = AuditEvent::ApprovalLinkReplaced { id: id.clone() };
-        record(&self.audit, vec![replaced], &transition).await?;
-        let applied: Result<(), RequestError> = async {
-            let mut tx = begin(&self.pool).await?;
-            // The time again: writing the log may have taken long.
-            let updated = sqlx::query(
-                "UPDATE requests SET approval_token_hash = $1 \
-                                 WHERE id = $2 AND status = 'pending' AND expires_at > $3",
-            )
-            .bind(sha256_hex(&token))
-            .bind(id.as_str())
-            .bind(self.clock.now())
-            .execute(&mut *tx)
-            .await?;
-            if updated.rows_affected() == 0 {
-                return Err(RequestError::NotFound);
-            }
-            tx.commit().await?;
-            Ok(())
+        let events = vec![replaced];
+        let mut tx = begin_recorded(&self.audit, &self.pool, &events).await?;
+        // The time again: waiting for the lock may have taken long.
+        let updated = sqlx::query(
+            "UPDATE requests SET approval_token_hash = $1 \
+                             WHERE id = $2 AND status = 'pending' AND expires_at > $3",
+        )
+        .bind(sha256_hex(&token))
+        .bind(id.as_str())
+        .bind(self.clock.now())
+        .execute(&mut *tx)
+        .await?;
+        if updated.rows_affected() == 0 {
+            return Err(RequestError::NotFound);
         }
-        .await;
-        note_if_not_applied(&self.audit, &applied, &transition).await;
-        applied?;
+        commit_recorded(&self.audit, tx, events).await?;
+
         Ok(link)
     }
 
@@ -292,24 +288,28 @@ impl Requests {
         let this = self.clone();
         let id = id.clone();
         detached(&self.background, async move {
-            let now = this.clock.now();
-            let mut tx = begin(&this.pool).await?;
-            let denied = sqlx::query(
-                "UPDATE requests SET status = 'denied', decided_at = $1 \
-                                 WHERE id = $2 AND status = 'pending' AND expires_at > $3",
-            )
-            .bind(now)
-            .bind(id.as_str())
-            .bind(over_by(now))
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
-            if denied == 0 {
-                return Err(RequestError::NotFound);
-            }
-            this.finish_denial(tx, &id, now).await
+            end_access(&this.audit, |log| this.deny_pending_once(log, &id)).await
         })
         .await
+    }
+
+    async fn deny_pending_once(&self, log: Log, id: &Id) -> Result<AuditOutcome, RequestError> {
+        let now = self.clock.now();
+        let mut tx = begin(&self.pool).await?;
+        let denied = sqlx::query(
+            "UPDATE requests SET status = 'denied', decided_at = $1 \
+                                 WHERE id = $2 AND status = 'pending' AND expires_at > $3",
+        )
+        .bind(now)
+        .bind(id.as_str())
+        .bind(over_by(now))
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if denied == 0 {
+            return Err(RequestError::NotFound);
+        }
+        self.finish_denial(&log, tx, id, now).await
     }
 }
 

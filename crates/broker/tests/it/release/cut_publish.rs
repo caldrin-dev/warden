@@ -251,8 +251,7 @@ async fn a_publish_cut_before_the_comparison_is_reported_as_not_compared() {
     report(&h).await;
     let message = notice(&h, "published unlike it was checked").await;
     assert!(message.contains("could not be compared"), "{message}");
-    // The broker that is gone had claimed this entry, for 5 minutes.
-    h.broker.clock.advance(301);
+
     h.broker.state().requests.flush_waiting_entries().await;
     assert_eq!(recorded(&h, "release_published").await, 1);
     assert_eq!(recorded(&h, "release_published_changed").await, 1);

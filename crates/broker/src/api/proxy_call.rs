@@ -258,9 +258,10 @@ async fn audited_call(
         state.requests.record_proxy_refusal(&agent, event).await;
         return result;
     }
-    if let Err(e) = state.audit.append(event.clone()).await {
-        tracing::error!(grant = %grant_id, error = %e, ?event, "could not audit a proxy call");
-        let failure = Failure::Request(RequestError::Audit(e));
+    if !state.audit.append_late(event).await {
+        tracing::error!(grant = %grant_id, "the end of a proxy call is not on record yet; its answer is withheld");
+        let failure =
+            Failure::Request(RequestError::Internal("the end of a call is not on record"));
         return Err(if sent {
             may_have_taken_effect(failure)
         } else {

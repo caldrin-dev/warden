@@ -13,9 +13,10 @@ mod provider;
 use super::Failure;
 use super::intent::{self, Action, Intent};
 use crate::AppState;
+use crate::audit::Log;
 use crate::audit::{AuditEvent, AuditLog};
 use crate::policy::GithubPermissionPolicy;
-use crate::requests::{StoredEntries, begin, revocation::commit_with_entries};
+use crate::requests::{StoredEntries, begin, commit_recorded, revocation::commit_ending};
 pub(super) use provider::preview;
 
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -249,12 +250,11 @@ async fn replace(
         scopes: scopes.len(),
     };
     // Clearing policy must work even when the audit log takes no entry.
-    if !scopes.is_empty() {
-        audit
-            .ok_or_else(|| anyhow::anyhow!("audit is unavailable"))?
-            .append(event.clone())
-            .await?;
-    }
+    let giving = if scopes.is_empty() {
+        None
+    } else {
+        Some(audit.ok_or_else(|| anyhow::anyhow!("audit is unavailable"))?)
+    };
     let mut tx = begin(pool).await?;
     let result = sqlx::query(
         "INSERT INTO delegate_limits(delegate,policy,revision)
@@ -268,11 +268,11 @@ async fn replace(
     anyhow::ensure!(result.rows_affected() == 1, "unknown or revoked delegate");
     sqlx::query("UPDATE native_requests SET state='revoked',changed=$1 WHERE delegate=$2 AND state IN ('pending','approved','consumed')")
         .bind(now).bind(name.as_str()).execute(&mut *tx).await?;
-    if scopes.is_empty() {
-        Ok(commit_with_entries(tx, vec![event], now).await?)
-    } else {
-        tx.commit().await?;
+    if let Some(audit) = giving {
+        commit_recorded(audit, tx, vec![event]).await?;
         Ok(StoredEntries::default())
+    } else {
+        Ok(commit_ending(&Log::Waiting, tx, vec![event], now).await?)
     }
 }
 

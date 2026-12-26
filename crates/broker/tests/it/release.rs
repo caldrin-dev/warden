@@ -22,6 +22,7 @@ mod publish_outcome;
 mod request;
 mod steps;
 mod tag;
+mod unconfirmed_end;
 mod untold;
 
 const REPO: &str = "example-owner/example-repo";

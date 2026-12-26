@@ -10,8 +10,8 @@ use super::github_permissions::{self, StoredPermissions};
 use super::github_scope::{Resolution, resolution_event};
 use super::limits::{self, Asker, Place};
 use super::{
-    PENDING_TTL_SECS, ReleaseFacts, RequestError, Requests, begin, note_if_not_applied, parse,
-    record, sha256_hex,
+    PENDING_TTL_SECS, ReleaseFacts, RequestError, Requests, begin_recorded, commit_recorded, parse,
+    sha256_hex,
 };
 use crate::audit::AuditEvent;
 
@@ -94,79 +94,72 @@ impl Requests {
             session: req.session.as_ref().map(ToString::to_string),
             by: by_owner.then(|| OWNER.to_owned()),
         };
-        let transition = format!("creation of request {id}");
+
         let mut events = vec![created];
         if let Some(resolution) = resolution {
             events.push(resolution_event(&id, resolution));
         }
-        record(&self.audit, events, &transition).await?;
-        let applied = async {
-            let mut tx = begin(&self.pool).await?;
-            // Read after the write lock: a create that queued for it must see the
-            // requests made meanwhile as earlier than itself, or the limits miss them.
-            let now = self.clock.now();
-            if let Access::Ssh {
-                target, public_key, ..
-            } = &req.access
-            {
-                // In the write transaction, so no concurrent create can bind the
-                // key between this check and the insert.
-                check_key_unbound(&mut tx, agent, target, public_key, now).await?;
-            }
-            // Also in the write transaction, so concurrent creates are counted.
-            limits::check(&mut tx, &self.limits, agent, asker, dedupe_key, now).await?;
-            limits::give_up(&mut tx, agent, place).await?;
-            let inserted = sqlx::query(
-                "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, \
-                                 approval_token_hash, status, created_at, expires_at, accepts_partial) \
-                                 SELECT $1, $2, $3, $4, $5, $6, 'pending', $7, $8, $9 \
-                                 WHERE EXISTS (SELECT 1 FROM agents WHERE name = $10 AND revoked_at IS NULL)",
-            )
-            .bind(id.as_str())
-            .bind(agent.as_str())
-            .bind(fp.as_str())
-            .bind(dedupe_key)
-            .bind(&body)
-            .bind(sha256_hex(token))
-            .bind(now)
-            .bind(now + PENDING_TTL_SECS)
-            .bind(i64::from(accepts_partial))
-            .bind(agent.as_str())
-            .execute(&mut *tx)
-            .await?;
-            if inserted.rows_affected() == 0 {
-                return Err(RequestError::AgentRevoked);
-            }
-            if let Some(facts) = release {
-                // With the request, so a release request never exists without
-                // what the owner is shown.
-                sqlx::query("INSERT INTO release_facts (request_id, facts) VALUES ($1, $2)")
-                    .bind(id.as_str())
-                    .bind(serde_json::to_string(facts)?)
-                    .execute(&mut *tx)
-                    .await?;
-            }
-            if let Some(resolution) = resolution {
-                // With the request, so a page opened in between never resolves it
-                // by name first.
-                sqlx::query(
-                    "INSERT INTO github_repositories (request_id, resolution) VALUES ($1, $2)",
-                )
+
+        let mut tx = begin_recorded(&self.audit, &self.pool, &events).await?;
+        // Read after the write lock: a create that queued for it must see the
+        // requests made meanwhile as earlier than itself, or the limits miss them.
+        let now = self.clock.now();
+        if let Access::Ssh {
+            target, public_key, ..
+        } = &req.access
+        {
+            // In the write transaction, so no concurrent create can bind the
+            // key between this check and the insert.
+            check_key_unbound(&mut tx, agent, target, public_key, now).await?;
+        }
+        // Also in the write transaction, so concurrent creates are counted.
+        limits::check(&mut tx, &self.limits, agent, asker, dedupe_key, now).await?;
+        limits::give_up(&mut tx, agent, place).await?;
+        let inserted = sqlx::query(
+            "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, \
+                             approval_token_hash, status, created_at, expires_at, accepts_partial) \
+                             SELECT $1, $2, $3, $4, $5, $6, 'pending', $7, $8, $9 \
+                             WHERE EXISTS (SELECT 1 FROM agents WHERE name = $10 AND revoked_at IS NULL)",
+        )
+        .bind(id.as_str())
+        .bind(agent.as_str())
+        .bind(fp.as_str())
+        .bind(dedupe_key)
+        .bind(&body)
+        .bind(sha256_hex(token))
+        .bind(now)
+        .bind(now + PENDING_TTL_SECS)
+        .bind(i64::from(accepts_partial))
+        .bind(agent.as_str())
+        .execute(&mut *tx)
+        .await?;
+        if inserted.rows_affected() == 0 {
+            return Err(RequestError::AgentRevoked);
+        }
+        if let Some(facts) = release {
+            // With the request, so a release request never exists without
+            // what the owner is shown.
+            sqlx::query("INSERT INTO release_facts (request_id, facts) VALUES ($1, $2)")
+                .bind(id.as_str())
+                .bind(serde_json::to_string(facts)?)
+                .execute(&mut *tx)
+                .await?;
+        }
+        if let Some(resolution) = resolution {
+            // With the request, so a page opened in between never resolves it
+            // by name first.
+            sqlx::query("INSERT INTO github_repositories (request_id, resolution) VALUES ($1, $2)")
                 .bind(id.as_str())
                 .bind(serde_json::to_string(resolution)?)
                 .execute(&mut *tx)
                 .await?;
-            }
-            if let Some(permissions) = permissions {
-                // With the request, so it never exists without the set it grants.
-                github_permissions::store(&mut tx, &id, permissions).await?;
-            }
-            tx.commit().await?;
-            Ok(())
         }
-        .await;
-        note_if_not_applied(&self.audit, &applied, &transition).await;
-        applied?;
+        if let Some(permissions) = permissions {
+            // With the request, so it never exists without the set it grants.
+            github_permissions::store(&mut tx, &id, permissions).await?;
+        }
+        commit_recorded(&self.audit, tx, events).await?;
+
         Ok(CreatedResponse {
             id,
             fingerprint: fp,

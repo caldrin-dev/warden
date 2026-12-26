@@ -6,12 +6,13 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use warden_broker::policy::GithubPermissionPolicy;
 use warden_broker::testkit::upstream::HttpsUpstream;
-use warden_broker::testkit::{CapturingNotifier, TestBroker};
+use warden_broker::testkit::{CapturingNotifier, TestBroker, break_audit_log};
 use warden_broker_proto::github_token::EXTRA_NOT_ALLOWED;
 use warden_broker_proto::{CreateRequest, Window};
 
 use super::permissions::{WITH_CHECKS, set};
 use super::{active_for, approved_grant, configured_on_fake, entries, installation, resolved};
+use crate::common::logs::Logs;
 
 pub(super) const REPO: &str = "example-owner/example-repo";
 
@@ -131,6 +132,26 @@ async fn extra_outside_allowlist_refused() {
         format!("{EXTRA_NOT_ALLOWED}checks:read"),
         "{refused:?}"
     );
+}
+
+/// An agent can cause refusals for as long as the log takes nothing. One that History shows
+/// too counts with the others of which only so many wait.
+#[tokio::test]
+async fn a_refusal_kept_for_history_counts_towards_the_limit_and_is_logged_once() {
+    let logs = Logs::capture();
+    let (broker, key, _upstream) = configured_on_fake().await;
+    let pool = &broker.state().pool;
+    break_audit_log(pool).await;
+    let (status, body) = post(&broker, &key, &with_extras(Window::D7, "checks:read")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let waiting: Vec<(String, Option<i64>)> =
+        sqlx::query_as("SELECT event::jsonb ->> 'type', counted FROM unwritten_audit")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert_eq!(waiting, [("github_token_refused".to_owned(), Some(0))]);
+    broker.state().requests.flush_waiting_entries().await;
+    assert_eq!(logs.count("GithubTokenRefused"), 1);
 }
 
 #[tokio::test]

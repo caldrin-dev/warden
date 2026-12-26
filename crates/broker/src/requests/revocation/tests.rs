@@ -7,8 +7,8 @@ use std::time::Duration;
 use warden_broker_proto::Id;
 
 use super::{
-    AuditEvent, AuditLog, AuditOutcome, Clock, EntriesWritten, StoredEntries, WRITE_WAIT, Writers,
-    commit_with_entries, count_waiting_read_only, unwritten_entries, write_bounded,
+    AuditEvent, AuditLog, AuditOutcome, Clock, EntriesWritten, Log, StoredEntries, WRITE_WAIT,
+    Writers, commit_ending, count_waiting_read_only, unwritten_entries, write_bounded,
 };
 use crate::requests::{FAR_FUTURE, begin};
 use crate::store;
@@ -79,7 +79,7 @@ async fn write_entries(
 async fn commit_one(pool: &sqlx::PgPool, now: i64) -> AuditEvent {
     let entry = event();
     let tx = begin(pool).await.unwrap();
-    commit_with_entries(tx, vec![entry.clone()], now)
+    commit_ending(&Log::Waiting, tx, vec![entry.clone()], now)
         .await
         .unwrap();
     entry
@@ -179,7 +179,9 @@ async fn an_entry_that_can_never_be_written_does_not_hold_back_those_after_it() 
 
         // A later change whose own entry is written is on record all the same.
         let tx = begin(&pool).await.unwrap();
-        let own = commit_with_entries(tx, vec![event()], 1000).await.unwrap();
+        let own = commit_ending(&Log::Waiting, tx, vec![event()], 1000)
+            .await
+            .unwrap();
         let writers = Writers::default();
         let written = write_bounded(&pool, &audit, &writers, &own, &clock, HANG).await;
         assert_eq!(written.outcome, AuditOutcome::Recorded);
@@ -200,7 +202,9 @@ async fn the_waiting_entry_of_a_revoked_grant_is_found_among_others() {
         by: "owner".to_owned(),
     };
     let tx = begin(&pool).await.unwrap();
-    let own = commit_with_entries(tx, vec![revoked], 1000).await.unwrap();
+    let own = commit_ending(&Log::Waiting, tx, vec![revoked], 1000)
+        .await
+        .unwrap();
     assert_eq!(
         StoredEntries::of_revoked_grant(&pool, &grant)
             .await
@@ -371,39 +375,6 @@ async fn two_processes_writing_at_once_write_each_entry_once() {
     assert_eq!(first.outcome, AuditOutcome::Recorded);
     assert_eq!(second.outcome, AuditOutcome::Recorded);
     assert_eq!(crate::audit::verify(&pool).await.unwrap().seq, 40);
-}
-
-#[tokio::test]
-async fn a_claim_left_by_a_crash_is_taken_over_only_after_it_lapses() {
-    let dir = tempfile::tempdir().unwrap();
-    let (pool, audit) = setup(&dir).await;
-    commit_one(&pool, 1000).await;
-    sqlx::query("UPDATE unwritten_audit SET claim = 'gone', claimed_at = 1000")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let (time, clock) = clock_at(1299);
-    write_entries(&pool, &audit, &clock).await;
-    assert_eq!(crate::audit::verify(&pool).await.unwrap().seq, 0);
-    time.0.store(1300, Ordering::SeqCst);
-    let written = write_entries(&pool, &audit, &clock).await;
-    assert_eq!(written.outcome, AuditOutcome::Recorded);
-    // The entry, and the note that it is late.
-    assert_eq!(crate::audit::verify(&pool).await.unwrap().seq, 2);
-}
-
-#[tokio::test]
-async fn a_claim_stamped_ahead_of_the_clock_is_taken_over() {
-    let dir = tempfile::tempdir().unwrap();
-    let (pool, audit) = setup(&dir).await;
-    commit_one(&pool, 1000).await;
-    sqlx::query("UPDATE unwritten_audit SET claim = 'gone', claimed_at = 5000")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let (_, clock) = clock_at(1000);
-    write_entries(&pool, &audit, &clock).await;
-    assert_eq!(crate::audit::verify(&pool).await.unwrap().seq, 1);
 }
 
 #[tokio::test]

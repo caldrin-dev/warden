@@ -265,5 +265,7 @@ async fn enrollment_reports_a_racing_operator_separately_from_storage_failure() 
     let active = list(&state.pool).await.unwrap();
     assert_eq!(active.len(), 1);
     assert_eq!(active[0].created, 10);
-    assert_eq!(broker.audit_events("error").await.len(), 2);
+    // Neither failed enrollment left an entry.
+    assert_eq!(broker.audit_events("delegate_added").await.len(), 1);
+    assert_eq!(broker.audit_events("error").await.len(), 0);
 }

@@ -289,14 +289,14 @@ async fn changed_policy_after_consumption_refuses_dispatch() {
     assert!(matches!(result, Err(Error::Refused)));
 }
 
-// warden-wnic.1: simulate a writer that claimed the event without appending it.
+// warden-wnic.1: the log takes no entry until the trigger is dropped.
 async fn hold_audit(broker: &TestBroker) {
-    sqlx::query("ALTER TABLE unwritten_audit ALTER COLUMN claim SET DEFAULT 'other', ALTER COLUMN claimed_at SET DEFAULT 1800000000")
+    sqlx::raw_sql("CREATE TRIGGER hold_it BEFORE INSERT ON audit_entries FOR EACH ROW EXECUTE FUNCTION test_refuse()")
         .execute(&broker.state().pool).await.unwrap();
 }
 
 #[tokio::test]
-async fn a_claimed_consumption_record_cannot_dispatch() {
+async fn a_refused_consumption_record_cannot_dispatch() {
     let (broker, op) = pending().await;
     approve(&broker, &op).await;
     hold_audit(&broker).await;
@@ -308,7 +308,7 @@ async fn a_claimed_consumption_record_cannot_dispatch() {
 }
 
 #[tokio::test]
-async fn failed_approval_audit_stays_unusable_after_recovery() {
+async fn an_approval_whose_entry_is_refused_is_not_made_later_either() {
     let (broker, op) = pending().await;
     let ledger = Ledger::new(broker.state());
     let mut auth = broker.enroll_soft_passkey().await;
@@ -318,14 +318,34 @@ async fn failed_approval_audit_stays_unusable_after_recovery() {
         .unwrap();
     hold_audit(&broker).await;
     let result = ledger.approve(&op, &id, &credential).await;
-    sqlx::raw_sql("ALTER TABLE unwritten_audit ALTER COLUMN claim DROP DEFAULT, ALTER COLUMN claimed_at DROP DEFAULT; UPDATE unwritten_audit SET claim=NULL, claimed_at=NULL")
-        .execute(&broker.state().pool).await.unwrap();
-    broker.state().requests.flush_waiting_entries().await;
+    sqlx::raw_sql("DROP TRIGGER hold_it ON audit_entries")
+        .execute(&broker.state().pool)
+        .await
+        .unwrap();
+    assert!(matches!(result, Err(Error::Unavailable)));
+    // Nothing waits that could still say that it was approved, or make it so.
+    let requests = &broker.state().requests;
+    assert_eq!(requests.unwritten_entry_count().await.unwrap(), 0);
+    let log = warden_broker::testkit::audit_text(&broker.state().pool).await;
+    assert!(!log.contains(r#""outcome":"approved""#), "{log}");
     assert!(matches!(
         ledger.consume(&op, op.scope(), request()).await,
         Err(Error::Refused)
     ));
-    assert!(matches!(result, Err(Error::Unavailable)));
+    assert!(matches!(ledger.status(&op).await, Ok(Status::Pending)));
+}
+
+#[tokio::test]
+async fn an_unconfirmed_change_to_an_operation_is_not_called_unavailable() {
+    let (broker, op) = pending().await;
+    approve(&broker, &op).await;
+    crate::unconfirmed::confirm_no_commit(&broker).await;
+    let ledger = Ledger::new(broker.state());
+    let consumed = ledger.consume(&op, op.scope(), request()).await.map(drop);
+    let revoked = ledger.revoke(&op).await;
+    for changed in [consumed, revoked] {
+        crate::unconfirmed::assert_unknown(&changed.unwrap_err().to_string());
+    }
 }
 
 #[tokio::test]

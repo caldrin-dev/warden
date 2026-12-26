@@ -156,16 +156,12 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           key: ${{ hashFiles('Cargo.toml', 'rust-toolchain.toml') }}
-      # From crates.io at a fixed version and with its own lockfile. Dependabot
-      # does not see this version: raise it by hand, to a release at least 7
-      # days old.
-      - name: Install cargo-llvm-cov
-        run: cargo install cargo-llvm-cov --version 0.9.1 --locked
-      # A prebuilt binary, checked against the hash in the action's manifest at this
-      # commit, and nothing else: no fallback to building or another source.
+      # Prebuilt binaries, checked against the hashes in the action's manifest at this
+      # commit, and nothing else: no fallback to building or another source. Dependabot
+      # does not see these versions: raise them by hand, to releases at least 7 days old.
       - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
-          tool: cargo-nextest@0.9.151
+          tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.151
           fallback: none
       # The same setup as the test job, for the Linux-only relay tests: they
       # fail without it, and the number means little without them. Keep the two

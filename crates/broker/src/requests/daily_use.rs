@@ -127,9 +127,7 @@ impl Requests {
                 limit: self.daily_limit(kind),
             },
         };
-        if let Err(e) = self.audit.append(reached).await {
-            tracing::error!(grant = %grant, error = %e, "could not audit a daily limit");
-        }
+        self.audit.append_late(reached).await;
         let this = self.clone();
         let (agent, grant, kind) = (agent.clone(), grant.clone(), kind.clone());
         self.background
@@ -189,9 +187,7 @@ impl Requests {
                 }
             }
         };
-        if let Err(e) = self.audit.append(event).await {
-            tracing::error!(grant = %grant, error = %e, "could not audit a daily limit notice");
-        }
+        self.audit.append_late(event).await;
     }
 }
 

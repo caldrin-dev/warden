@@ -386,14 +386,9 @@ async fn a_replaced_grant_ending_while_the_approval_is_recorded_refuses_it() {
         .await
         .unwrap();
     assert_eq!(status, warden_broker_proto::RequestStatus::Pending);
-    let errors = entries(&broker, "error").await;
-    assert!(
-        errors.iter().any(|e| e["message"]
-            .as_str()
-            .unwrap()
-            .contains("did not take effect")),
-        "{errors:?}"
-    );
+    // Only the first approval is on record, and nothing of the refused one.
+    assert_eq!(entries(&broker, "approved").await.len(), 1);
+    assert_eq!(entries(&broker, "error").await.len(), 0);
 }
 
 /// The repository `A` was deleted and created again under its name, which gave it

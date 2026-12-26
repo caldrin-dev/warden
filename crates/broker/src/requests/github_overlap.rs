@@ -5,7 +5,7 @@
 //! keep an old grant alive past its renewal. A grant from before grants were scoped
 //! names no repository, so any approval ends it, whatever its permissions.
 
-use sqlx::{Postgres, Row as _, Transaction};
+use sqlx::Row as _;
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::github_token::GrantScope;
 use warden_broker_proto::{AgentName, GrantAccess, Id};
@@ -174,7 +174,7 @@ impl Requests {
 /// [`RequestError::UnreadableGrant`] when one of the agent's is not what its approval says;
 /// storage failures.
 pub(super) async fn end_overlapping(
-    tx: &mut Transaction<'static, Postgres>,
+    tx: &mut crate::requests::WriteTx,
     agent: &AgentName,
     kept: &Id,
     new: &GrantScope,

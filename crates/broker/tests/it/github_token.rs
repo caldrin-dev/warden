@@ -57,7 +57,7 @@ const INSTALLATION: &[(&str, &str)] = &[
 /// A broker that holds a GitHub App and talks to a local fake GitHub, with an
 /// enrolled agent `bot` whose key is returned. GitHub answers every read of the
 /// installation with [`INSTALLATION`].
-async fn configured_on_fake() -> (TestBroker, String, HttpsUpstream) {
+pub(crate) async fn configured_on_fake() -> (TestBroker, String, HttpsUpstream) {
     let upstream = fake_github().await;
     let (broker, key) = configured(TestBroker::with_github_api(api_of(&upstream)).await).await;
     (broker, key, upstream)
@@ -93,7 +93,7 @@ fn installation(permissions: &[(&str, &str)]) -> warden_broker::testkit::upstrea
 
 /// GitHub's answer when the App reaches `repositories` (`(id, full_name)`): the
 /// token that resolves their names, which reads metadata only.
-fn resolved(
+pub(crate) fn resolved(
     broker: &TestBroker,
     repositories: &[(u64, &str)],
 ) -> warden_broker::testkit::upstream::Scripted {

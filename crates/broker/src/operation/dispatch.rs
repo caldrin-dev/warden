@@ -158,7 +158,7 @@ impl Dispatch<'_> {
             .map_err(|_| Error::Uncertain)?
             .map_err(|_| Error::Uncertain)?;
         self.ledger
-            .advance(&self.op, "consumed", "completed", None)
+            .complete(&self.op)
             .await
             .map_err(|_| Error::Uncertain)?;
         Ok(value)
