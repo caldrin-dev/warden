@@ -9,11 +9,11 @@ The [native controller protocol](native-controller.md#wire-protocol) uses
 the same listener under `/v1/delegate`, with a distinct identity and
 one-use request records. Agent authentication and grants do not work there.
 
-The [standalone launcher](agent-usage.md#standalone-launcher) needs a
-separate broker enrollment for its signing key, project, repository and
-target. Every call is an HTTPS `POST` signed as below, with a fresh nonce
-and the pinned audience. The launcher never sends a bearer token or uses
-device authentication. It does not follow redirects or retry a dispatch.
+The [standalone launcher](agent-usage.md#standalone-launcher) needs
+[broker policy](postgres.md#trusted-launchers) binding an existing
+trusted device or signing key to a project, repository and target.
+The calls below use authenticated HTTPS `POST`. The launcher never sends
+a bearer token, follows redirects or retries a dispatch.
 
 | Path | JSON request | Required response |
 |---|---|---|
@@ -636,8 +636,8 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
 |-----------------|---------|
 | `GET /healthz` | Liveness, unauthenticated. |
 | `GET /v1/info` | Protocols and audience, unauthenticated. |
-| `POST /v1/launch/register` | Register or renew a trusted launch using its enrolled key. |
-| `POST /v1/launch/close` | Permanently retire this signer's launch generation. |
+| `POST /v1/launch/register` | Register or renew a trusted launch using its enrolled identity. |
+| `POST /v1/launch/close` | Permanently retire this identity's launch generation. |
 | `POST /v1/requests[?partial=1]` | Ask for access. |
 | `GET /v1/requests` | The agent's own pending requests. |
 | `GET /v1/requests/{id}[?wait=N]` | A request's state; long poll. |
@@ -655,22 +655,25 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
 ### Trusted launcher registration
 
 All launch routes require the [enrolled launcher](postgres.md#trusted-launchers)
-to sign the exact request with the pinned broker audience. Bearer keys
-and device login cannot substitute. Use JSON without query parameters.
+to use the same authentication on every call, including WebSocket upgrades.
+Use [trusted device authentication](#trusted-device-authentication) or
+sign the exact request with a fresh nonce and the pinned broker audience.
+Never mix modes or retry with another identity. Device mode covers every
+process on the machine. Use JSON without query parameters.
 
 `POST /v1/launch/register` takes `session`, `generation` and `project`
 (three distinct 32-digit lowercase hex identifiers), `repository`
 (lowercase owner/name), `target` and `goal`. The broker checks the pinned
-signer, repository, project and target against offline policy. A successful
+identity, repository, project and target against offline policy. A successful
 response is HTTP 200 with the canonical HTTPS `origin` and exclusive Unix
-deadline `end_before`. A signed renewal of the same live registration
+deadline `end_before`. An authenticated renewal of the same live registration
 extends the lease to 900 seconds from the broker's current time. Neither
 registration nor renewal grants or extends provider access.
 
 `POST /v1/launch/close` takes only `generation`. A successful close returns
 204 and ends operations for this generation, including active exchanges.
-Expiry or closure requires a fresh generation. The old signing identity
-can close its own launch after policy removal while its key remains enrolled.
+Expiry or closure requires a fresh generation. The old identity
+can close its own launch after policy removal while still enrolled.
 
 ### Launcher operations
 
@@ -739,7 +742,7 @@ Include it in the same position for upfront approval.
 This [separate input permission](proxy-operation.md) is visible
 to the owner. The broker removes the marker before forwarding to Nomad.
 
-Serialize the same `Execute` used for ordinary use, once. Sign an empty
+Serialize the same `Execute` used for ordinary use, once. Authenticate an empty
 `GET /v1/launch/stream/{digest}` with the lowercase hex SHA-256 of those
 bytes in the path. Use compact JSON. The broker checks the size of
 the complete compact message, including the encoded operation, before

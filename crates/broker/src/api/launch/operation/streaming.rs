@@ -1,8 +1,8 @@
-//! A signed, empty GET commits to the exact first text message. A 101
+//! An authenticated, empty GET commits to the exact first text message. A 101
 //! alone conveys no permission to contact the provider. The signed
 //! request nonce is consumed before switching protocols.
 use super::{
-    AppState, Bytes, Digest, Execute, Failure, Launcher, Request, SignedAgent, Transport, consume,
+    AppState, Bytes, Digest, Execute, Failure, Identity, Launcher, Request, Transport, consume,
     denied, nomad, sha256_hex, unavailable,
 };
 use crate::{load::WaitSlots, operation::Guard, serve::Connection};
@@ -88,7 +88,7 @@ pub(in crate::api) async fn stream(
 
 async fn run(
     state: &AppState,
-    signer: &SignedAgent,
+    signer: &Identity,
     digest: &Digest,
     socket: &mut WebSocket,
 ) -> Option<()> {
@@ -110,7 +110,11 @@ async fn run(
         operation_b64,
         request,
     } = serde_json::from_str(&text).ok()?;
-    let review = state.requests.reviews.signed(signer, &operation_b64).ok()?;
+    let review = state
+        .requests
+        .reviews
+        .authenticated(signer, &operation_b64)
+        .ok()?;
     let bytes = Bytes::decode(&request).ok()?;
     let mut headers = Vec::new();
     let request = bytes.request(&mut headers);

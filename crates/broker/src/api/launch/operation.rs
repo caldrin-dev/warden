@@ -1,6 +1,6 @@
 //! The agent can name a registered launch and propose application bytes.
 //! Only the broker selects effect, audience, TTL, destination and disclosure.
-use super::{AppState, Failure, Launcher, Ledger, SignedAgent, denied, unavailable};
+use super::{AppState, Failure, Identity, Launcher, Ledger, denied, unavailable};
 use crate::{
     operation::{Status, nomad},
     requests::sha256_hex,
@@ -45,6 +45,10 @@ struct Launch {
 }
 
 impl Launch {
+    fn device_wide(&self) -> bool {
+        self.fingerprint.starts_with("device:")
+    }
+
     async fn proposal_destination(
         &self,
         state: &AppState,
@@ -81,9 +85,9 @@ async fn current(
            FROM proxy_launches l
            JOIN proxy_launcher_policy p ON (p.revision,p.agent,p.project,p.repository,p.target,p.origin)
              = (l.revision,l.agent,l.project,l.repository,l.target,l.origin)
-           JOIN agents a ON a.name=p.agent AND a.key_fingerprint=p.fingerprint
+           JOIN agent_identities a ON a.name=p.agent AND a.key_fingerprint=p.fingerprint
           WHERE l.agent=$1 AND l.generation=$2 AND p.fingerprint=$3
-            AND a.auth_kind='ssh-key' AND a.revoked_at IS NULL
+            AND a.auth_kind IN ('ssh-key','device') AND a.revoked_at IS NULL
             AND l.started <= $4 AND l.confirmed_before > $4
             AND NOT EXISTS (SELECT 1 FROM proxy_closed WHERE principal=$5 AND generation=$2)")
         .bind(agent.as_str()).bind(generation.as_str()).bind(fingerprint)
@@ -125,6 +129,10 @@ pub(crate) struct Review {
 }
 
 impl Review {
+    pub(crate) fn device_wide(&self) -> bool {
+        self.launch.device_wide()
+    }
+
     pub(crate) fn deployment_log(&self) -> Option<&launch::Log> {
         self.workflow.as_ref()?.log.as_ref()
     }
@@ -241,7 +249,7 @@ impl Reviews {
         self.entries.lock().ok()?.get(&sha256_hex(token)).cloned()
     }
 
-    fn signed(&self, signer: &SignedAgent, encoded: &str) -> Result<Arc<Review>, Failure> {
+    fn authenticated(&self, signer: &Identity, encoded: &str) -> Result<Arc<Review>, Failure> {
         self.entries
             .lock()
             .map_err(|_| unavailable())?
@@ -377,7 +385,7 @@ fn reserve_step(
 
 async fn propose(
     state: &AppState,
-    signer: &SignedAgent,
+    signer: &Identity,
     generation: Id,
     raw: launch::Request,
     deploy: Option<&launch::Deploy>,
@@ -522,12 +530,15 @@ async fn deliver(state: &AppState, review: Review) -> Result<Json<Entry>, Failur
 
 async fn entry(
     state: &AppState,
-    signer: &SignedAgent,
+    signer: &Identity,
     body: Body<Reference>,
     cancel: bool,
 ) -> Result<Json<Entry>, Failure> {
     let Json(Reference { operation_b64 }) = body.map_err(|_| denied())?;
-    let review = state.requests.reviews.signed(signer, &operation_b64)?;
+    let review = state
+        .requests
+        .reviews
+        .authenticated(signer, &operation_b64)?;
     let ledger = Ledger::new(state);
     if cancel {
         ledger.cancel(&review.op).await.map_err(|e| {
@@ -576,7 +587,10 @@ pub(in crate::api) async fn execute(
         operation_b64,
         request,
     }) = body.map_err(|_| denied())?;
-    let review = state.requests.reviews.signed(&signer, &operation_b64)?;
+    let review = state
+        .requests
+        .reviews
+        .authenticated(&signer, &operation_b64)?;
     let bytes = Bytes::decode(&request)?;
     let mut headers = vec![];
     let request = bytes.request(&mut headers);

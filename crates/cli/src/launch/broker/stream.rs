@@ -1,4 +1,4 @@
-//! Signed WebSocket transport to the broker. Only the digest is in the
+//! Authenticated WebSocket transport to the broker. Only the digest is in the
 //! route. The broker verifies it against the first message before use.
 use anyhow::{Context, Result, ensure};
 use futures_util::SinkExt as _;
@@ -65,16 +65,14 @@ impl Broker {
             write!(path, "{byte:02x}")?;
         }
         let key = generate_key();
-        let mut request = self
+        let request = self
             .http
             .get(self.server.join(&path)?)
             .header("connection", "Upgrade")
             .header("upgrade", "websocket")
             .header("sec-websocket-version", "13")
             .header("sec-websocket-key", &key);
-        for (name, value) in self.signer.sign_request("GET", &path, b"").await? {
-            request = request.header(name, value);
-        }
+        let request = self.authenticate(request, "GET", &path, b"").await?;
         if let Some(peer) = &self.controller {
             peer.check()?;
         }

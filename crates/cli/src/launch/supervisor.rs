@@ -1,4 +1,4 @@
-//! Trusted host entry point. Only a signed, registered generation can launch.
+//! Trusted host entry point. Only an authenticated, registered generation can launch.
 //! No profile, signing socket or broker route enters the client sandbox.
 
 use std::{
@@ -187,7 +187,7 @@ pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<
             read(path, 16384)
         })
         .transpose()?;
-    let broker = Broker::new(&config::load()?, registration, ca.as_deref(), control)?;
+    let broker = Broker::new(&config::load()?, registration, ca.as_deref(), control).await?;
     let mut termination =
         tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut hangup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())?;

@@ -95,7 +95,7 @@ Set `version` to the release you picked. `platform` is `linux-amd64`, `linux-arm
 need `publisher=pecheriere`.
 
 ```sh
-version=0.34.0
+version=0.35.0
 publisher=caldrin-dev
 platform=linux-amd64
 file="warden-$version-$platform.tar.gz"
@@ -122,7 +122,7 @@ repository, so install the next release's package yourself. The file is
 Releases up to 0.22.0 need `publisher=pecheriere`.
 
 ```sh
-version=0.34.0
+version=0.35.0
 publisher=caldrin-dev
 file="warden_${version}_amd64.deb"
 curl -fLO "https://github.com/caldrin-dev/warden/releases/download/v$version/$file"
@@ -138,7 +138,7 @@ The packages hold only the CLI. They are not signed with a package key, so
 On another platform, build the CLI from source with Rust 1.100 or later:
 
 ```sh
-cargo install --locked --git https://github.com/caldrin-dev/warden --tag v0.34.0 warden-broker-cli
+cargo install --locked --git https://github.com/caldrin-dev/warden --tag v0.35.0 warden-broker-cli
 ```
 
 For an older release without binaries, substitute that release's tag.
@@ -361,11 +361,18 @@ after authenticating the machine.
 ### Standalone launcher
 
 On macOS, use the trusted host launcher outside the tool sandbox. The
-host's own approvals still apply. The launcher requires an enrolled
-SSH-signed Warden agent profile with a dedicated signing socket, an HTTPS
-broker and the broker's matching launcher enrollment. It fails closed
-when that service is unavailable. A bearer, device login or existing API
-grant cannot stand in for this enrollment.
+host's own approvals still apply. Use the machine's existing
+[device login](trusted-devices.md#use-and-revoke) with `WARDEN_PROFILE`
+unset. Serve authenticates the device. No extra signing key or controller
+is needed. All programs on the device share that identity and its saved
+rules. A goal or session label cannot identify a caller.
+
+The broker must separately enroll that identity for the project,
+repository, target and origin. The launcher checks the broker's audience
+over HTTPS for each device launch. An explicitly configured SSH-signed
+profile also works with its own enrollment and pinned audience. A bearer
+or existing API grant cannot authorize a launch. If authentication fails,
+the launcher stops.
 
 An owner can choose **Approve automatically next time** on eligible
 Nomad requests, select limits and confirm **Approve and save rule** with
@@ -386,7 +393,7 @@ their rules remain active. The node check returns only the HTTP status.
 Each exec still needs a fresh decision, including when the reads match.
 
 The operator puts `launch.toml` next to that profile's `config.toml`,
-outside the checkout. Keep both files, the signing socket, the installed
+outside the checkout. Keep both files, any signing socket, the installed
 tool and the Warden executable under host control. For example,
 
 ```toml

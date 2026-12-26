@@ -16,8 +16,8 @@ GitHub and choose **Custom**, then **Releases**.
 
 ## The audit log moves to PostgreSQL
 
-The release after 0.34.0 keeps the audit log in the table `audit_entries`, not in a file.
-Schedule downtime. From 0.34.0:
+The release after 0.35.0 keeps the audit log in the table `audit_entries`, not in a file.
+Schedule downtime. From 0.34.0 or 0.35.0:
 
 1. Stop the broker and all other writers. Back up PostgreSQL and the volume together. Run
    the old `warden-server audit verify`, and note the number of entries and the last hash.
@@ -45,6 +45,20 @@ read-only until you no longer need to roll back. To roll back before the first s
 the new broker, restore the old configuration and the backup. After it, restore the
 PostgreSQL backup and the volume together.
 
+## Upgrading to 0.35.0
+
+Trusted devices can use [launcher policy](postgres.md#trusted-launchers)
+without another key. Upgrade the broker and CLI together. From 0.34.0
+there is no schema change. From 0.33.x, first follow the
+[0.34.0 migration](#upgrading-to-0340).
+
+Enrollment alone grants no launcher access. Every process on a bound
+device can use matching saved approvals. Verify the [trusted device
+requirements](trusted-devices.md#before-enabling) before binding it.
+To switch identities, close existing launches, revoke
+their saved rules and replace the policy with a fresh revision during
+maintenance. Review each new device-wide rule separately.
+
 ## Upgrading to 0.34.0
 
 **Schedule downtime for PostgreSQL migrations 0003 through 0007.**
@@ -64,7 +78,7 @@ by the upgrade.
 
 To use the [standalone launcher](agent-usage.md#standalone-launcher),
 upgrade the macOS CLI, check the gateway's [deployment requirements](deployment.md),
-and separately enroll a launcher key and a
+and separately enroll a launcher identity and a
 [Nomad management target](postgres.md#adding-a-nomad-management-target).
 Use `stage-catalog --extend` during stopped maintenance to retain existing
 grants and rules. Keep an independent recovery path available.
