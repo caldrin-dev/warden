@@ -11,7 +11,7 @@ use axum::http::StatusCode;
 use serde_json::json;
 use ssh_key::Algorithm;
 use warden_broker::agents::{self, AgentPublicKey, DeviceRead};
-use warden_broker::approval::passkeys;
+use warden_broker::approval::passkeys::{self, Assertion};
 use warden_broker::requests::Clock as _;
 use warden_broker::testkit::{FakeBackend, TEST_ORIGIN, TestBroker};
 use warden_broker_proto::{
@@ -171,9 +171,11 @@ impl Fixture {
                         host_keys: vec![],
                     }),
                 };
+                let enrolled = passkeys::list(&pool).await.unwrap();
+                let assertion = Assertion::by_test_passkey(&pool, &enrolled[0].id).await;
                 Box::pin(async move {
                     requests
-                        .mark_approved(&token, Window::M15, grant, "passkey", &[])
+                        .mark_approved(&token, Window::M15, grant, assertion, &[])
                         .await
                         .map_err(|e| e.to_string())
                 })

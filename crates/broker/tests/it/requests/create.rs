@@ -17,10 +17,10 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, ResponseTemplate};
 
 use super::{
-    CREDENTIAL, ECDSA_PUBLIC, START, TOKEN, agent, api_request, audit_types, broken_connect,
-    connect_with_credential, create_notified, ed25519_public, grant_for, harness, harness_with,
-    harness_with_relay, healthy_connect, message, pi_request, row_count, ssh_request, wait_for,
-    wait_for_audit_entry,
+    CREDENTIAL, ECDSA_PUBLIC, START, TOKEN, agent, api_request, assertion, audit_types,
+    broken_connect, connect_with_credential, create_notified, ed25519_public, grant_for, harness,
+    harness_with, harness_with_relay, healthy_connect, message, pi_request, row_count, ssh_request,
+    wait_for, wait_for_audit_entry,
 };
 
 #[tokio::test]
@@ -282,7 +282,7 @@ async fn public_key_bound_once_across_agents() {
     // Approved: the active grant still holds the key.
     let grant = grant_for(&h, Window::M15);
     h.requests
-        .mark_approved(&token, Window::M15, grant.clone(), "pk1", &[])
+        .mark_approved(&token, Window::M15, grant.clone(), assertion(&h).await, &[])
         .await
         .unwrap();
     let err = h
@@ -339,7 +339,7 @@ async fn same_agent_same_target_live_grant_key_refused() {
         create_notified(&h, "bot", ssh_request("pi", "alice", Window::M30, &key)).await;
     let grant = grant_for(&h, Window::M15);
     h.requests
-        .mark_approved(&token, Window::M15, grant.clone(), "pk1", &[])
+        .mark_approved(&token, Window::M15, grant.clone(), assertion(&h).await, &[])
         .await
         .unwrap();
     // No pending request holds the slot any more, but the live grant still

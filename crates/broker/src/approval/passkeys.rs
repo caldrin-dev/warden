@@ -7,6 +7,14 @@
 //! against that state and hands back exactly what was stored. Ceremonies
 //! live in memory only and are single use (removed on finish, success or
 //! failure). User verification is required for registration and approval.
+//!
+//! A verified assertion is an [`Assertion`], which records a decision only while its
+//! passkey is enrolled.
+
+mod assertion;
+
+pub use self::assertion::Assertion;
+pub(crate) use self::assertion::Enrolled;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -445,7 +453,7 @@ impl Passkeys {
         id: &Id,
         expected: &warden_broker_proto::operation::Digest,
         credential: &PublicKeyCredential,
-    ) -> Result<String, PasskeyError> {
+    ) -> Result<Assertion, PasskeyError> {
         let Ceremony::ProxyOperation { digest, state } = self.take(id)? else {
             return Err(PasskeyError::WrongCeremony);
         };
@@ -504,10 +512,10 @@ impl Passkeys {
         }
     }
 
-    /// Verify the assertion for approval `ceremony` and return the id of the
-    /// passkey that signed it. The passkey's stored counter is raised, never
-    /// lowered: an assertion whose counter is not above it (the counter seen
-    /// at `begin`, or the one stored when finishing) is refused and audited.
+    /// Verify the assertion for approval `ceremony`. The passkey's stored counter
+    /// is raised, never lowered: an assertion whose counter is not above it (the
+    /// counter seen at `begin`, or the one stored when finishing) is refused and
+    /// audited.
     ///
     /// # Errors
     /// [`PasskeyError::Verification`], [`PasskeyError::UnknownCredential`],
@@ -516,7 +524,7 @@ impl Passkeys {
         &self,
         ceremony: ApprovalCeremony,
         cred: &PublicKeyCredential,
-    ) -> Result<String, PasskeyError> {
+    ) -> Result<Assertion, PasskeyError> {
         let ApprovalCeremony { state, .. } = ceremony;
         self.finish_authentication(state, cred).await
     }
@@ -526,7 +534,7 @@ impl Passkeys {
         id: &Id,
         expected_digest: &str,
         cred: &PublicKeyCredential,
-    ) -> Result<String, PasskeyError> {
+    ) -> Result<Assertion, PasskeyError> {
         let Ceremony::AutomaticRule { digest, state } = self.take(id)? else {
             return Err(PasskeyError::WrongCeremony);
         };
@@ -540,7 +548,7 @@ impl Passkeys {
         &self,
         state: PasskeyAuthentication,
         cred: &PublicKeyCredential,
-    ) -> Result<String, PasskeyError> {
+    ) -> Result<Assertion, PasskeyError> {
         let result = match self.webauthn.finish_passkey_authentication(cred, &state) {
             Ok(result) => result,
             // webauthn-rs checks the counter against the snapshot taken at
@@ -579,7 +587,7 @@ impl Passkeys {
             result.counter(),
         )
         .await?;
-        Ok(passkey_id)
+        Ok(Assertion::verified(passkey_id))
     }
 
     /// Store `credential` and `counter` for passkey `passkey_id` only if

@@ -389,6 +389,10 @@ could show one thing and have the passkey sign another, and needs no signature t
   the first completion attempt.
 - The assertion is verified against that stored state, so it cannot be used
   for another request or another window, and a replay finds no state.
+- What an assertion approves, a request, an operation or a rule, is committed only if its
+  passkey is enrolled at that moment. The transaction that records the decision checks it
+  while it holds the write lock, which removing a passkey takes too. Otherwise nothing is
+  changed, no approval is audited, and the owner is told (403).
 - The approval page and the CLI both show a short fingerprint of the request
   (a hash of the agent name and the whole request: target, user, requested
   window, goal, public key, and any session label and link). It is 48 bits, for people to compare, so an agent

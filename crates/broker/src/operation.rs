@@ -6,7 +6,7 @@
 
 use crate::{
     AppState,
-    approval::passkeys::PasskeyError,
+    approval::passkeys::{Enrolled, PasskeyError},
     audit::{AuditError, AuditEvent, Log},
     requests::{
         FAR_FUTURE, RequestError, begin, commit_recorded,
@@ -63,6 +63,9 @@ pub enum Error {
     Unconfirmed,
     #[error("owner authentication failed")]
     Authentication(#[from] PasskeyError),
+    /// See [`RequestError::PasskeyRemoved`].
+    #[error("{}", RequestError::PasskeyRemoved)]
+    PasskeyRemoved,
 }
 
 impl From<sqlx::Error> for Error {
@@ -87,6 +90,7 @@ impl From<RequestError> for Error {
         match e {
             RequestError::Db(e) => e.into(),
             RequestError::Audit(e) => e.into(),
+            RequestError::PasskeyRemoved => Self::PasskeyRemoved,
             _ => Self::Unavailable,
         }
     }
@@ -335,32 +339,32 @@ impl<'a> Ledger<'a> {
     /// Finish once. Only the passkey verified by this broker can approve.
     ///
     /// # Errors
-    /// A changed operation, expired ceremony or competing decision is refused.
+    /// A changed operation, expired ceremony, competing decision or removed passkey is
+    /// refused.
     pub async fn approve(
         self,
         op: &Operation,
         id: &Id,
         credential: &PublicKeyCredential,
     ) -> Result<(), Error> {
-        let passkey = self
+        let assertion = self
             .0
             .passkeys
             .finish_operation(id, &op.digest(), credential)
             .await?;
         // The passkey decision and its audit entry are one commit.
-        self.advance(op, "pending", "approved", Some(passkey)).await
+        let mut tx = begin(&self.0.pool).await?;
+        let passkey = assertion.still_enrolled(&mut tx).await?;
+        self.step_to(&mut tx, op, "pending", "approved", Some(&passkey))
+            .await?;
+        let approved = event(op, "approved", Some(passkey.id().to_owned()));
+        self.record(tx, approved).await
     }
 
-    async fn advance(
-        self,
-        op: &Operation,
-        from: &str,
-        to: &str,
-        key: Option<String>,
-    ) -> Result<(), Error> {
+    async fn advance(self, op: &Operation, from: &str, to: &str) -> Result<(), Error> {
         let mut tx = begin(&self.0.pool).await?;
-        self.step_to(&mut tx, op, from, to, key.as_deref()).await?;
-        self.record(tx, event(op, to, key)).await
+        self.step_to(&mut tx, op, from, to, None).await?;
+        self.record(tx, event(op, to, None)).await
     }
 
     /// Move `op` from phase `from` to phase `to` in `tx`. Returns the time of that.
@@ -370,7 +374,7 @@ impl<'a> Ledger<'a> {
         op: &Operation,
         from: &str,
         to: &str,
-        key: Option<&str>,
+        passkey: Option<&Enrolled>,
     ) -> Result<i64, Error> {
         self.check(tx, op, from).await?;
         let now = self.now()?;
@@ -380,7 +384,7 @@ impl<'a> Ledger<'a> {
         )
         .bind(to)
         .bind(now)
-        .bind(key)
+        .bind(passkey.map(Enrolled::id))
         .bind(op.scope().operation.as_str())
         .bind(from)
         .execute(&mut **tx)

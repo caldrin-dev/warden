@@ -13,6 +13,7 @@ mod enrollment;
 mod grants;
 mod hardening;
 mod relay;
+mod removed_passkey;
 mod stored_text;
 
 use std::time::Duration;

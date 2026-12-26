@@ -12,6 +12,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 use sqlx::Row as _;
 use ssh_key::Algorithm;
+use warden_broker::approval::passkeys::Assertion;
 use warden_broker::audit::AuditEvent;
 use warden_broker::requests::Clock as _;
 use warden_broker::requests::{RequestError, sha256_hex};
@@ -565,9 +566,10 @@ async fn approval_past_its_check(
     let approving = {
         let requests = broker.state().requests.clone();
         let (token, grant) = (token.to_owned(), test_grant(broker.clock.now()));
+        let assertion = Assertion::by_test_passkey(&broker.state().pool, "passkey").await;
         tokio::spawn(async move {
             requests
-                .mark_approved(&token, Window::M15, grant, "passkey", &[])
+                .mark_approved(&token, Window::M15, grant, assertion, &[])
                 .await
         })
     };

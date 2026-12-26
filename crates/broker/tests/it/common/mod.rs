@@ -3,4 +3,5 @@
 pub(crate) mod automatic;
 pub(crate) mod hung;
 pub(crate) mod logs;
+pub(crate) mod removal;
 pub(crate) mod together;

@@ -241,6 +241,7 @@ const fn status_of(e: &RequestError) -> Option<StatusCode> {
         | RequestError::Encoding { .. }
         | RequestError::Corrupt(_)
         | RequestError::UnreadableGrant(_)
+        | RequestError::PasskeyRemoved
         | RequestError::Internal(_) => None,
     }
 }
