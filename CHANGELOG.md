@@ -6,17 +6,6 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
-**Schedule a stopped upgrade.** The broker keeps no local files any more: its state and
-audit log are in PostgreSQL, and its data volume goes. Back up the database and the volume
-together, then follow the [upgrade
-steps](docs/upgrading.md#the-audit-log-moves-to-postgresql) in order. An earlier release
-cannot use the database afterwards: to go back, restore the backup.
-
-**The audit log has no witness outside the database.** A database administrator can rewrite
-all of it, and a restored older copy brings back an older log and access that was ended
-since. warden reports neither. [Export the log](docs/deployment.md#archive-the-audit-log)
-regularly to somewhere those administrators cannot change.
-
 **A release can be of code that was never merged.** You decide which commit and tag name are
 released. The broker no longer refuses a commit off the default branch: the page warns you in red,
 and nothing else stops you. In a public repository, such a commit can come from anyone's fork.
@@ -24,16 +13,54 @@ and nothing else stops you. In a public repository, such a commit can come from 
 ### Changed
 
 - A release of a commit that is not on the default branch can be requested, by an agent or under a
-  saved rule. The approval page, the rule and the grant say so in red, and your passkey approves that
-  fact too. If you approved a commit on the default branch and it is no longer there, the tag step
-  still refuses. If GitHub cannot say, the request is still refused.
-- A release tag can have [any name](docs/agent-usage.md#releases) that git and GitHub accept, up to
-  64 bytes, such as `2026.12.1`, `cli/v1.2.0` or `nightly`. The link to compare with the release
-  before uses only tags of the same form. A tag ruleset for `v*` does not cover other names: [add
-  yours](docs/github-app.md#the-release-app). An older CLI or broker refuses them.
+  saved rule, also when the two share no history. The approval page, the rule and the grant say so in
+  red, and your passkey approves that fact too. If you approved a commit on the default branch and it
+  is no longer there, the tag step still refuses. If GitHub does not answer, the request is refused.
+- A release tag can have [any name](docs/agent-usage.md#releases) that git and GitHub accept, such as
+  `2026.12.1`, `cli/v1.2.0` or `nightly`. The link to compare with the release before uses only tags
+  of the same form. A tag ruleset for `v*` does not cover other names: [add
+  yours](docs/github-app.md#the-release-app). [Upgrade every CLI
+  first](docs/upgrading.md#upgrading-from-0360): an older one cannot list a grant for such a tag.
+- A release is refused before you are asked when git cannot hold its tag beside one that exists, such
+  as `cli/v1` beside `cli`, or when its manifest's name would be too long for GitHub.
+- When GitHub refuses to put a signed tag in place, the message says how to use the signed tag that
+  is already on GitHub, with no new approval.
+
+## [0.36.0] - 2026-12-26
+
+**Schedule a stopped upgrade.** The broker keeps no local files any more: its state and
+audit log are in PostgreSQL, and its data volume goes. Back up the database and the volume
+together, then follow the [upgrade
+steps](https://github.com/caldrin-dev/warden/blob/v0.36.0/docs/upgrading.md#the-audit-log-moves-to-postgresql)
+in order. The new release needs migrations 0008 and 0009 and an import of the old log. It
+refuses to run while `WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH`, `WARDEN_AUDIENCE_PATH` or
+`WARDEN_RELAY_HOST_KEY_PATH` is set. Set `WARDEN_DEPLOYMENT` and, with the relay on,
+`WARDEN_RELAY_HOST_KEY_FILE` with your existing key. An earlier release cannot use the database
+afterwards: to go back, restore the backup.
+
+**The audit log has no witness outside the database.** A database administrator can rewrite
+all of it, and a restored older copy brings back an older log and access that was ended
+since. warden reports neither. [Export the
+log](https://github.com/caldrin-dev/warden/blob/v0.36.0/docs/deployment.md#archive-the-audit-log)
+regularly to somewhere those administrators cannot change.
+
+### Added
+
+- `warden-server doctor` has two new checks. `audit.access` fails when the server's database
+  role could change or delete an audit entry, or lacks a documented grant on the audit log's
+  tables, and names the statements that repair it. It also fails when the role could create
+  something in the state schema, or a trigger on any table of the state or catalog schema, or
+  owns one of these, because that would run with the rights of the schema's owner. A server
+  that logs in as a superuser or as the schema owner fails it: [give it a role of its
+  own](https://github.com/caldrin-dev/warden/blob/v0.36.0/docs/postgres.md#isolation-and-provisioning).
+  `audit.size` shows how much space the log takes and how many entries it has.
+
+### Changed
+
 - **Breaking:** the server and `doctor` refuse to run while `WARDEN_DB_PATH`,
   `WARDEN_AUDIT_PATH`, `WARDEN_AUDIENCE_PATH` or `WARDEN_RELAY_HOST_KEY_PATH` is set, and
-  name [what replaces it](docs/configuration.md#settings-that-are-gone).
+  name [what replaces
+  it](https://github.com/caldrin-dev/warden/blob/v0.36.0/docs/configuration.md#settings-that-are-gone).
 - **Breaking:** the image has no `/data` directory and declares no volume, and its user can
   write nothing in it: `/tmp`, `/var/tmp`, `/var/lock` and `/home/nonroot` are read-only too.
   CI refuses an image with a file or directory that its user could write, and
@@ -46,15 +73,16 @@ and nothing else stops you. In a public repository, such a commit can come from 
   log. `passkey remove` needs 0008 only.
 - **Breaking:** once migration 0009 is applied, the database refuses every release up to 0.35.0:
   its server and its commands stop with `relation "broker_identity" does not exist`. To go back,
-  [restore the backup](docs/upgrading.md#going-back-to-0350).
+  [restore the
+  backup](https://github.com/caldrin-dev/warden/blob/v0.36.0/docs/upgrading.md#going-back-to-0350).
 - **Breaking:** `WARDEN_DEPLOYMENT` replaces `WARDEN_DB_PATH` and the marker file: its value
   is that file's content. `warden-server init-database` prints it, and so does the offline
   importer, which has no `--marker` any more.
 - **Breaking:** `WARDEN_RELAY_HOST_KEY_FILE` replaces `WARDEN_RELAY_HOST_KEY_PATH`: a [secret
-  file](docs/configuration.md#the-relays-host-key) that warden only reads, required when the
-  relay is on. It belongs to root or to warden's user. Its mode is 0400, or 0440 for a group:
-  a file that others can read is refused.
-  It may be a symbolic link, as in Kubernetes. Keep your existing key, which is in
+  file](https://github.com/caldrin-dev/warden/blob/v0.36.0/docs/configuration.md#the-relays-host-key)
+  that warden only reads, required when the relay is on. It belongs to root or to warden's user.
+  Its mode is 0400, or 0440 for a group: a file that others can read is refused. It may be a
+  symbolic link, as in Kubernetes. Keep your existing key, which is in
   `/data/relay_host_ed25519` if you never set the old variable: a new one ends the grants that
   are pinned to the old one. warden no longer makes a key: `warden-server relay-key` prints a
   new one and its fingerprint.
@@ -77,7 +105,8 @@ and nothing else stops you. In a public repository, such a commit can come from 
   a note that they did not check the database, and go on. The first import does not need the
   setting.
 - After a database failover, [the old primary must be stopped or cut
-  off](docs/deployment.md#after-a-database-failover): a broker that still reaches it goes on.
+  off](https://github.com/caldrin-dev/warden/blob/v0.36.0/docs/deployment.md#after-a-database-failover):
+  a broker that still reaches it goes on.
 - A change that gives access is committed in one transaction with its audit entries. If
   the log takes no entry, nothing is changed.
 - What a passkey approves, a request, an operation or a rule, is recorded only if that
@@ -101,18 +130,9 @@ and nothing else stops you. In a public repository, such a commit can come from 
 - The server exits with an error when a request, an approval, the periodic sweep or the
   writing of waiting audit entries has made no progress for about 10 minutes, as when one
   connection to the database died silently. Before, that lasted until a restart by hand.
-  Run warden under a [supervisor that starts it again](docs/deployment.md#what-restarts-warden),
+  Run warden under a [supervisor that starts it
+  again](https://github.com/caldrin-dev/warden/blob/v0.36.0/docs/deployment.md#what-restarts-warden),
   as the Compose file and the systemd unit do.
-
-### Added
-
-- `warden-server doctor` has two new checks. `audit.access` fails when the server's database
-  role could change or delete an audit entry, or lacks a documented grant on the audit log's
-  tables, and names the statements that repair it. It also fails when the role could create
-  something in the state schema, or a trigger on any table of the state or catalog schema, or
-  owns one of these, because that would run with the rights of the schema's owner. A server that logs in as a superuser or as the schema owner
-  fails it: [give it a role of its own](docs/postgres.md#isolation-and-provisioning).
-  `audit.size` shows how much space the log takes and how many entries it has.
 
 ## [0.35.0] - 2026-12-25
 
