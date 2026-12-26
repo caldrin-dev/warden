@@ -12,6 +12,7 @@ use warden_broker_proto::{
 use super::automatic::PreparedRules;
 use super::bus::next_change;
 use super::choice::{Choice, NOT_IN_PART};
+use super::ended::NotPending;
 use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
 use super::trimmed::{self, Checked, Extent};
@@ -206,7 +207,7 @@ impl Requests {
         let now = self.clock.now();
         let mut tx = begin(&self.pool).await?;
         let Some(row) = sqlx::query(
-                "UPDATE requests SET status = 'denied', decided_at = $1 \
+                "UPDATE requests SET status = 'denied', ended_by = 'owner', decided_at = $1 \
                              WHERE approval_token_hash = $2 AND status = 'pending' AND expires_at > $3 \
                              RETURNING id",
             )
@@ -264,7 +265,7 @@ impl Requests {
         let now = self.clock.now();
         let mut tx = begin(&self.pool).await?;
         let cancelled = sqlx::query(
-                "UPDATE requests SET status = 'cancelled', decided_at = $1 \
+                "UPDATE requests SET status = 'cancelled', ended_by = 'agent', decided_at = $1 \
                              WHERE id = $2 AND agent = $3 AND status = 'pending' AND expires_at > $4",
             )
             .bind(now)
@@ -290,24 +291,6 @@ impl Requests {
         self.settle_entries(&entries).await;
         self.publish_ended(id);
         Ok(())
-    }
-
-    /// How the request behind the approval link `token` was cancelled, if it was.
-    ///
-    /// # Errors
-    /// Storage failures.
-    pub(crate) async fn cancellation(
-        &self,
-        token: &str,
-    ) -> Result<Option<Cancellation>, RequestError> {
-        let row = sqlx::query(
-            "SELECT error FROM requests WHERE approval_token_hash = $1 AND status = 'cancelled'",
-        )
-        .bind(sha256_hex(token))
-        .fetch_optional(&self.pool)
-        .await?;
-        row.map(|row| Ok(Cancellation(row.try_get("error")?)))
-            .transpose()
     }
 
     /// Approve the pending request behind `token` with `grant`, atomically:
@@ -537,49 +520,9 @@ impl Requests {
     async fn not_pending(&self, hash: &str) -> RequestError {
         match self.not_pending_reason(hash).await {
             Ok(NotPending::Unknown) => RequestError::NotFound,
-            Ok(
-                NotPending::Expired
-                | NotPending::AgentRevoked
-                | NotPending::Ended(_)
-                | NotPending::Decided,
-            ) => RequestError::AlreadyDecided,
+            Ok(NotPending::Ended(_) | NotPending::Decided) => RequestError::AlreadyDecided,
             Err(e) => e,
         }
-    }
-
-    /// Why the token hashed as `hash` matched no pending request.
-    pub(super) async fn not_pending_reason(&self, hash: &str) -> Result<NotPending, RequestError> {
-        // Revoking an agent ends its pending requests, which never had a grant; a
-        // revoked request that had one was approved first.
-        let Some(row) = sqlx::query(
-            "SELECT status, error, \
-                        (EXISTS (SELECT 1 FROM grants WHERE request_id = requests.id) \
-                                 OR EXISTS (SELECT 1 FROM automatic_decisions \
-                                            WHERE request_id = requests.id)) AS granted, \
-                                EXISTS (SELECT 1 FROM agents WHERE name = requests.agent \
-                                        AND revoked_at IS NULL) AS agent_active \
-                         FROM requests WHERE approval_token_hash = $1",
-        )
-        .bind(hash)
-        .fetch_optional(&self.pool)
-        .await?
-        else {
-            return Ok(NotPending::Unknown);
-        };
-        let status: String = row.try_get("status")?;
-        let granted: bool = row.try_get("granted")?;
-        let agent_active: bool = row.try_get("agent_active")?;
-        Ok(match status.as_str() {
-            "revoked" if !granted => NotPending::AgentRevoked,
-            "pending" if !agent_active => NotPending::AgentRevoked,
-            // Still stored as pending and yet not found as such: past its expiry, and
-            // not swept yet.
-            "pending" | "expired" => NotPending::Expired,
-            "cancelled" => row
-                .try_get::<Option<String>, _>("error")?
-                .map_or(NotPending::Decided, NotPending::Ended),
-            _ => NotPending::Decided,
-        })
     }
 }
 
@@ -611,25 +554,6 @@ pub(super) async fn approve_row(
         return Err(RequestError::AlreadyDecided);
     }
     Ok(())
-}
-
-/// How a request was cancelled: by the broker, for the reason in this, or by its agent.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Cancellation(pub(crate) Option<String>);
-
-/// Why an approval link leads to no pending request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum NotPending {
-    /// No request holds the link's token: it never existed or was replaced.
-    Unknown,
-    /// The request expired before anyone decided it.
-    Expired,
-    /// The agent that made the request was revoked before anyone decided it.
-    AgentRevoked,
-    /// The broker cancelled the request, for this reason.
-    Ended(String),
-    /// The request was decided, cancelled by its agent, or could not be sent to the owner.
-    Decided,
 }
 
 /// The `approved` entry for giving `grant` to request `id`. For a GitHub token and an API

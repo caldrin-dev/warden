@@ -23,7 +23,7 @@ mod dispatch;
 mod ending;
 pub mod nomad;
 pub use dispatch::{Answer, Dispatch, Guard};
-pub(crate) use ending::{EndedBy, stop_agent, stop_launch};
+pub(crate) use ending::{EndedBy, ending_of, keeps_causes, stop_agent, stop_launch};
 
 type Tx = crate::requests::WriteTx;
 

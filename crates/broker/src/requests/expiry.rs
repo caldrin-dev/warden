@@ -116,18 +116,18 @@ impl Requests {
         let mut tx = begin(&self.pool).await?;
         let query = match scope {
             Scope::All => sqlx::query(
-                "UPDATE requests SET status = 'expired', decided_at = $1 \
+                "UPDATE requests SET status = 'expired', ended_by = 'no answer', decided_at = $1 \
                                  WHERE status = 'pending' AND expires_at <= $1 RETURNING id",
             )
             .bind(now),
             Scope::Dedupe(key) => sqlx::query(
-                "UPDATE requests SET status = 'expired', decided_at = $1 \
+                "UPDATE requests SET status = 'expired', ended_by = 'no answer', decided_at = $1 \
                                  WHERE status = 'pending' AND expires_at <= $1 AND dedupe_key = $2 RETURNING id",
             )
             .bind(now)
             .bind(key),
             Scope::Request(id) => sqlx::query(
-                "UPDATE requests SET status = 'expired', decided_at = $1 \
+                "UPDATE requests SET status = 'expired', ended_by = 'no answer', decided_at = $1 \
                                  WHERE status = 'pending' AND expires_at <= $1 AND id = $2 RETURNING id",
             )
             .bind(now)

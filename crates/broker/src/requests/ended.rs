@@ -1,0 +1,263 @@
+//! What ended a request that gave nothing, in the words that the owner and the agent read.
+
+use sqlx::Row as _;
+use sqlx::postgres::PgRow;
+use warden_broker_proto::launch::LIVE_SECS;
+use warden_broker_proto::{self as proto, AgentName, Id};
+
+use super::{RequestError, Requests, parse};
+use crate::operation::{EndedBy, ending_of};
+
+/// What ended a request while it waited for the owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Ended {
+    pub by: EndedBy,
+    /// How long the owner had to answer, in seconds.
+    pub answer_secs: i64,
+}
+
+/// `secs` as people say it, in whole minutes or hours: `30 minutes`.
+fn span(secs: i64) -> String {
+    let (count, unit) = match secs {
+        ..60 => (secs.max(0), "second"),
+        3600.. if secs % 3600 == 0 => (secs / 3600, "hour"),
+        _ => (secs / 60, "minute"),
+    };
+    let s = if count == 1 { "" } else { "s" };
+    format!("{count} {unit}{s}")
+}
+
+impl Ended {
+    /// Read from a row with the columns `ended_by`, `created_at` and `expires_at` of a request.
+    /// `None` if nothing ended it while it waited.
+    pub(super) fn read(row: &PgRow) -> Result<Option<Self>, RequestError> {
+        let Some(by) = row.try_get::<Option<&str>, _>("ended_by")? else {
+            return Ok(None);
+        };
+        Self::by(EndedBy::of(by)?, row).map(Some)
+    }
+
+    fn by(by: EndedBy, row: &PgRow) -> Result<Self, RequestError> {
+        let (made, expires): (i64, i64) = (row.try_get("created_at")?, row.try_get("expires_at")?);
+        Ok(Self {
+            by,
+            answer_secs: expires.saturating_sub(made),
+        })
+    }
+
+    /// The outcome in one or two words, for a chip.
+    pub(crate) const fn title(self) -> &'static str {
+        match self.by {
+            EndedBy::Owner => "Denied",
+            EndedBy::CallerTimeout => "Caller timeout",
+            EndedBy::Agent
+            | EndedBy::LaunchClosed
+            | EndedBy::LaunchNotRenewed
+            | EndedBy::BrokerRestarted => "Cancelled",
+            EndedBy::AgentRevoked => "Revoked",
+            EndedBy::NoAnswer | EndedBy::NoRepositories | EndedBy::NotSent => "Expired",
+            EndedBy::NotNotified => "Failed",
+        }
+    }
+
+    /// What happened, for the owner.
+    pub(crate) fn told_owner(self) -> String {
+        let said = match self.by {
+            EndedBy::Owner => "You denied it.",
+            EndedBy::Agent => "Cancelled by the agent.",
+            EndedBy::CallerTimeout => "The command stopped waiting before you answered.",
+            EndedBy::LaunchClosed => "Its launch ended before you answered.",
+            EndedBy::LaunchNotRenewed => {
+                "Its launch was not renewed, so it ended before you answered."
+            }
+            EndedBy::BrokerRestarted => "The broker restarted before you answered.",
+            EndedBy::AgentRevoked => "Its agent was revoked before you answered.",
+            EndedBy::NoAnswer => {
+                return format!("You did not answer within {}.", span(self.answer_secs));
+            }
+            EndedBy::NotNotified => "warden could not notify you of it.",
+            EndedBy::NoRepositories => "It named no repositories, which warden no longer accepts.",
+            EndedBy::NotSent => "It was not sent in time.",
+        };
+        said.to_owned()
+    }
+
+    /// What happened, for the agent.
+    fn told_agent(self) -> proto::Ended {
+        let reason = match self.by {
+            EndedBy::Owner => "the owner denied it".to_owned(),
+            EndedBy::Agent => "the agent withdrew it".to_owned(),
+            EndedBy::NoAnswer => {
+                format!("the owner did not answer within {}", span(self.answer_secs))
+            }
+            EndedBy::NotNotified => "the owner could not be notified".to_owned(),
+            EndedBy::NoRepositories => "it named no repositories".to_owned(),
+            EndedBy::NotSent => not_sent(),
+            by => format!("{} before the owner decided", happened(by)),
+        };
+        proto::Ended {
+            by: self.by.as_str().to_owned(),
+            reason,
+        }
+    }
+}
+
+/// The clause for what can end a request that waits as well as an approved call.
+const fn happened(by: EndedBy) -> &'static str {
+    match by {
+        EndedBy::CallerTimeout => "the command stopped waiting",
+        EndedBy::LaunchClosed => "its launch ended",
+        EndedBy::LaunchNotRenewed => "its launch was not renewed, so it ended",
+        EndedBy::BrokerRestarted => "the broker restarted",
+        EndedBy::AgentRevoked => "this agent was revoked",
+        EndedBy::Owner => "the owner revoked the approval",
+        EndedBy::Agent => "the agent withdrew it",
+        // These end a request that waits, or come from the time alone.
+        EndedBy::NoAnswer | EndedBy::NotNotified | EndedBy::NoRepositories | EndedBy::NotSent => {
+            "it is over"
+        }
+    }
+}
+
+fn not_sent() -> String {
+    format!(
+        "the owner approved it, and it was not sent within {}",
+        span(LIVE_SECS)
+    )
+}
+
+/// What an agent is told of an approval that `by` ended before the call was sent, or before the
+/// last step of a deployment.
+fn approval_ended(by: EndedBy) -> proto::Ended {
+    let reason = match by {
+        EndedBy::NotSent => not_sent(),
+        EndedBy::Owner => happened(by).to_owned(),
+        by => format!("{} after the owner approved it", happened(by)),
+    };
+    proto::Ended {
+        by: by.as_str().to_owned(),
+        reason,
+    }
+}
+
+/// Why an approval link leads to no pending request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotPending {
+    /// No request holds the link's token: it never existed or was replaced.
+    Unknown,
+    /// It ended without the owner.
+    Ended(Ended),
+    /// The owner decided it, or a rule did.
+    Decided,
+}
+
+/// Why the request in `row`, read with `select_ended`, cannot be decided any more.
+fn reason_in(row: &PgRow) -> Result<NotPending, RequestError> {
+    if row.try_get::<&str, _>("status")? == "pending" {
+        let by = if row.try_get("agent_active")? {
+            // Past its expiry, and not swept yet.
+            EndedBy::NoAnswer
+        } else {
+            EndedBy::AgentRevoked
+        };
+        return Ok(NotPending::Ended(Ended::by(by, row)?));
+    }
+    Ok(match Ended::read(row)? {
+        None
+        | Some(Ended {
+            by: EndedBy::Owner, ..
+        }) => NotPending::Decided,
+        Some(ended) => NotPending::Ended(ended),
+    })
+}
+
+macro_rules! select_ended {
+    ($which:literal) => {
+        concat!(
+            "SELECT status, ended_by, created_at, expires_at, \
+                    EXISTS (SELECT 1 FROM agents WHERE name = requests.agent \
+                            AND revoked_at IS NULL) AS agent_active \
+             FROM requests WHERE ",
+            $which
+        )
+    };
+}
+
+impl Requests {
+    /// Why the token hashed as `hash` matched no pending request.
+    pub(super) async fn not_pending_reason(&self, hash: &str) -> Result<NotPending, RequestError> {
+        let row = sqlx::query(select_ended!("approval_token_hash = $1"))
+            .bind(hash)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map_or(Ok(NotPending::Unknown), |row| reason_in(&row))
+    }
+
+    /// What ended `agent`'s request `id`, or the approval of its call, as the agent is told it.
+    /// `None` if neither ended, or if only the grant that it gave did.
+    ///
+    /// # Errors
+    /// Storage failures.
+    pub(crate) async fn ending_told(
+        &self,
+        agent: &AgentName,
+        id: &Id,
+    ) -> Result<Option<proto::Ended>, RequestError> {
+        let Some(row) = sqlx::query(
+            "SELECT r.ended_by, r.created_at, r.expires_at, o.operation \
+             FROM requests r LEFT JOIN proxy_operations o ON o.request_id = r.id \
+             WHERE r.id = $1 AND r.agent = $2",
+        )
+        .bind(id.as_str())
+        .bind(agent.as_str())
+        .fetch_optional(&self.pool)
+        .await?
+        else {
+            return Ok(None);
+        };
+        if let Some(ended) = Ended::read(&row)? {
+            return Ok(Some(ended.told_agent()));
+        }
+        if row.try_get::<Option<&str>, _>("operation")?.is_none() {
+            return Ok(None);
+        }
+        let operation = parse(&row, "operation")?;
+        let by = ending_of(&self.pool, &operation, self.clock.now()).await?;
+        Ok(by.map(approval_ended))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_time_is_said_in_whole_units() {
+        for (secs, said) in [
+            (1800, "30 minutes"),
+            (60, "1 minute"),
+            (3600, "1 hour"),
+            (5400, "90 minutes"),
+            (86_400, "24 hours"),
+            (45, "45 seconds"),
+        ] {
+            assert_eq!(span(secs), said);
+        }
+    }
+
+    /// What the owner and the agent read of each cause, and that none is left without words.
+    #[test]
+    fn each_cause_is_named() {
+        for by in EndedBy::ALL {
+            assert_eq!(EndedBy::of(by.as_str()).unwrap(), by);
+            let ended = Ended {
+                by,
+                answer_secs: 1800,
+            };
+            assert!(ended.told_owner().ends_with('.'), "{by:?}");
+            assert!(!ended.told_agent().reason.contains("it is over"), "{by:?}");
+            assert_eq!(approval_ended(by).by, by.as_str());
+        }
+        assert!(EndedBy::of("nobody").is_err());
+    }
+}

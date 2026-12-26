@@ -157,16 +157,13 @@ pub enum AuditEvent {
         /// The agent that made and cancelled it.
         agent: AgentName,
     },
-    /// A pending request was cancelled because no client waited for it any more.
-    RequestUnheard {
+    /// The broker cancelled a pending request.
+    RequestEnded {
         /// Request id.
         id: Id,
-    },
-    /// A request for a call through `warden launch` was cancelled as the broker started,
-    /// because it no longer held the bytes of the call.
-    OperationLost {
-        /// Request id.
-        id: Id,
+        /// What ended it, in the words of `requests.ended_by`: `caller timeout` if no client
+        /// waited for it any more, `launch closed`, `launch not renewed` or `broker restarted`.
+        by: String,
     },
     /// The owner opened a pending request from the pending screen: it has a new
     /// approval link, and the one before it stopped working. The token itself is

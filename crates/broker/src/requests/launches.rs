@@ -13,9 +13,6 @@ use super::{RequestError, Requests, WriteTx, begin, parse};
 use crate::audit::{AuditEvent, Log};
 use crate::operation::{EndedBy, lease_over, principal, stop_launch};
 
-/// Why the requests of an ended launch are cancelled.
-const LAUNCH_ENDED: &str = "the launch ended";
-
 /// How a launch ends.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Ending {
@@ -26,18 +23,7 @@ pub(crate) enum Ending {
 }
 
 impl Ending {
-    /// The audit entry for `agent`'s request `id`, which waited.
-    fn cancelled(self, agent: &AgentName, id: &Id) -> AuditEvent {
-        match self {
-            Self::Closed => AuditEvent::RequestCancelled {
-                id: id.clone(),
-                agent: agent.clone(),
-            },
-            Self::Lapsed => AuditEvent::RequestUnheard { id: id.clone() },
-        }
-    }
-
-    /// What the ledger says ended the approved calls of the launch.
+    /// What ended the requests of the launch and its approved calls.
     const fn ended_by(self) -> EndedBy {
         match self {
             Self::Closed => EndedBy::LaunchClosed,
@@ -98,8 +84,12 @@ impl Requests {
         let mut events = Vec::new();
         let mut cancelled = Vec::new();
         if let Principal::Agent(agent) = who {
-            cancelled = cancel_requests(&mut tx, agent, generation, now).await?;
-            events.extend(cancelled.iter().map(|id| ending.cancelled(agent, id)));
+            let by = ending.ended_by().as_str();
+            cancelled = cancel_requests(&mut tx, agent, generation, by, now).await?;
+            events.extend(cancelled.iter().map(|id| AuditEvent::RequestEnded {
+                id: id.clone(),
+                by: by.to_owned(),
+            }));
         }
         events.extend(stop_launch(&mut tx, who, generation, ending.ended_by(), now).await?);
         events.push(AuditEvent::ProxyLaunchClosed {
@@ -239,22 +229,24 @@ impl Requests {
     }
 }
 
-/// Cancel in `tx` the pending requests of `agent`'s launch `generation`. Returns them.
+/// Cancel in `tx` the pending requests of `agent`'s launch `generation`, which `by` ended.
+/// Returns them.
 async fn cancel_requests(
     tx: &mut WriteTx,
     agent: &AgentName,
     generation: &Id,
+    by: &str,
     now: i64,
 ) -> Result<Vec<Id>, RequestError> {
     let rows = sqlx::query(concat!(
-        "UPDATE requests SET status = 'cancelled', error = $1, decided_at = $2 \
+        "UPDATE requests SET status = 'cancelled', ended_by = $1, decided_at = $2 \
          WHERE agent = $3 AND status = 'pending' AND ",
         is_operation!(),
         " AND ",
         super::grants::access_field!("body", "generation"),
         " = $4 RETURNING id"
     ))
-    .bind(LAUNCH_ENDED)
+    .bind(by)
     .bind(now)
     .bind(agent.as_str())
     .bind(generation.as_str())

@@ -25,10 +25,7 @@ use crate::api::launch::Review;
 use crate::approval::passkeys::Assertion;
 use crate::audit::{AuditEvent, Log};
 use crate::notify::doorbell;
-use crate::operation::{Ledger, Origin, Status, approved_event, status_of_request};
-
-/// Why the requests for calls that wait when the broker starts are cancelled.
-const RESTARTED: &str = "the broker restarted";
+use crate::operation::{EndedBy, Ledger, Origin, Status, approved_event, status_of_request};
 
 /// What the owner is told of a call whose bytes are gone.
 const NOT_HELD: &str = "the broker does not hold this call any more, so it cannot be approved. \
@@ -285,6 +282,28 @@ impl Requests {
         })
     }
 
+    /// End `op`, which request `id` is for, as its command stopped waiting: see
+    /// [`Ledger::abandon`]. Does nothing to one that was sent or is over.
+    ///
+    /// # Errors
+    /// Storage failures.
+    pub(crate) async fn abandon_operation(
+        &self,
+        state: &AppState,
+        id: &Id,
+        op: &Operation,
+    ) -> Result<(), RequestError> {
+        let (this, state) = (self.clone(), state.clone());
+        let (id, op) = (id.clone(), op.clone());
+        detached(&self.background, async move {
+            if Ledger::new(&state).abandon(&id, &op).await? {
+                this.publish_ended(&id);
+            }
+            Ok(())
+        })
+        .await
+    }
+
     /// Cancel, as the broker starts, every request for a call: its bytes are gone, so nobody
     /// could review it. Returns how many there were. Part of [`Ledger::end_lost_calls`].
     ///
@@ -297,15 +316,16 @@ impl Requests {
     }
 
     async fn cancel_lost_once(&self, log: Log) -> Result<usize, RequestError> {
+        let by = EndedBy::BrokerRestarted.as_str();
         let now = self.clock.now();
         let mut tx = begin(&self.pool).await?;
         let rows = sqlx::query(concat!(
-            "UPDATE requests SET status = 'cancelled', error = $1, decided_at = $2 \
+            "UPDATE requests SET status = 'cancelled', ended_by = $1, decided_at = $2 \
              WHERE status = 'pending' AND ",
             is_operation!(),
             " RETURNING id"
         ))
-        .bind(RESTARTED)
+        .bind(by)
         .bind(now)
         .fetch_all(&mut *tx)
         .await?;
@@ -321,7 +341,10 @@ impl Requests {
                         message: "a request for a call was cancelled, but its id is damaged"
                             .to_owned(),
                     },
-                    |id| AuditEvent::OperationLost { id },
+                    |id| AuditEvent::RequestEnded {
+                        id,
+                        by: by.to_owned(),
+                    },
                 )
             })
             .collect();

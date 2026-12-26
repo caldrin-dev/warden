@@ -524,7 +524,8 @@ impl Requests {
             changed.push(request_id);
         }
         let pending = sqlx::query(
-            "UPDATE requests SET status = 'expired', decided_at = $1 \
+            "UPDATE requests SET status = 'expired', ended_by = 'no repositories named', \
+                                 decided_at = $1 \
                              WHERE status = 'pending' \
                              AND json_extract(body, '$.access.kind') = 'github_token' \
                              AND COALESCE(json_array_length(body, '$.access.repositories'), 0) = 0 \

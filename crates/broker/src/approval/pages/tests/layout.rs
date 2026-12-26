@@ -1,11 +1,11 @@
 //! The layout every page shares: navigation, inline icons and end states.
 
 use super::super::{
-    approve, cancelled, grants, history, internal_error, not_found, not_pending, unavailable,
+    approve, ended, grants, history, internal_error, not_found, not_pending, unavailable,
     unreadable_grant,
 };
 use super::{NOW, agent, api_destination, api_request, goal, pending};
-use crate::requests::{Cancellation, LinkHosts};
+use crate::requests::{Ended, LinkHosts};
 
 #[test]
 fn marks_the_current_page_in_the_navigation() {
@@ -57,7 +57,13 @@ fn inline_svg_shapes_are_closed() {
 fn end_states_show_the_mascot_in_a_halo_with_a_chip() {
     for (name, page) in [
         ("not_pending", not_pending()),
-        ("cancelled", cancelled(&Cancellation(None))),
+        (
+            "cancelled",
+            ended(Ended {
+                by: crate::operation::EndedBy::Agent,
+                answer_secs: 1800,
+            }),
+        ),
         ("not_found", not_found()),
         ("unavailable", unavailable("x")),
         ("internal_error", internal_error()),

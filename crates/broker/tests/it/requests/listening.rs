@@ -87,7 +87,7 @@ async fn waits_as_long_as_configured() {
 
 #[tokio::test]
 async fn ends_when_the_last_listener_leaves() {
-    const WHY: &str = "the agent stopped waiting";
+    const WHY: &str = "The command stopped waiting before you answered.";
     let (broker, created, token) = pending().await;
     let requests = &broker.state().requests;
     let _still = start_sweeping(requests).await;
@@ -105,7 +105,7 @@ async fn ends_when_the_last_listener_leaves() {
         RequestStatus::Cancelled
     );
     assert_eq!(requests.cancel_unheard().await.unwrap(), 0);
-    let events = broker.audit_events("request_unheard").await;
+    let events = broker.audit_events("request_ended").await;
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["id"], created.id.as_str());
 

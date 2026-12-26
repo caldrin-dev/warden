@@ -14,12 +14,12 @@ use super::{
     passkey_error, release, request_error,
 };
 use crate::AppState;
-use crate::operation::CHANGED;
+use crate::operation::{CHANGED, EndedBy};
 use crate::policy::{ApiScope, ApiSecretPolicy, SshMode, SshTarget};
 use crate::relay::RelayEndpoint;
 use crate::requests::{
-    AuditOutcome, Destination, Extent, NotPending, PendingView, RELAY_NOT_CONFIGURED, RequestError,
-    sha256_hex,
+    AuditOutcome, Destination, Ended, Extent, NotPending, PendingView, RELAY_NOT_CONFIGURED,
+    RequestError, sha256_hex,
 };
 
 /// Whether the current destination policy still allows the requested access.
@@ -290,17 +290,25 @@ pub(super) async fn not_reviewable(
         return request_error(error);
     }
     match state.requests.why_not_pending(token).await {
-        Ok(NotPending::Ended(why)) => ended(&why),
+        // The others look like any link that is not active.
+        Ok(NotPending::Ended(how))
+            if !matches!(
+                how.by,
+                EndedBy::Agent | EndedBy::NoAnswer | EndedBy::AgentRevoked
+            ) =>
+        {
+            ended(how)
+        }
         Ok(_) => request_error(error),
         Err(e) => request_error(&e),
     }
 }
 
-/// The answer for a request that the broker cancelled because of `why`.
-fn ended(why: &str) -> Response {
+/// The answer for a request that ended without the owner, as `how` says.
+fn ended(how: Ended) -> Response {
     json_error(
         StatusCode::CONFLICT,
-        format!("this request was cancelled: {why}"),
+        format!("{}. {}", how.title(), how.told_owner()),
     )
 }
 
@@ -308,19 +316,25 @@ fn ended(why: &str) -> Response {
 /// A token that matches no request existed when the ceremony began, so a newer link
 /// replaced it, unless the request has expired since.
 async fn undecidable(state: &AppState, token: &str, expires_at: i64) -> Response {
+    let expired = || {
+        json_error(
+            StatusCode::GONE,
+            "this request expired before it was approved",
+        )
+    };
     match state.requests.why_not_pending(token).await {
         Ok(NotPending::Unknown) if state.clock.now() < expires_at => {
             json_error(StatusCode::CONFLICT, LINK_REPLACED)
         }
-        Ok(NotPending::Unknown | NotPending::Expired) => json_error(
-            StatusCode::GONE,
-            "this request expired before it was approved",
-        ),
-        Ok(NotPending::AgentRevoked) => json_error(
-            StatusCode::CONFLICT,
-            "the agent that made this request was revoked, so nothing was approved",
-        ),
-        Ok(NotPending::Ended(why)) => ended(&why),
+        Ok(NotPending::Unknown) => expired(),
+        Ok(NotPending::Ended(how)) => match how.by {
+            EndedBy::NoAnswer => expired(),
+            EndedBy::AgentRevoked => json_error(
+                StatusCode::CONFLICT,
+                "the agent that made this request was revoked, so nothing was approved",
+            ),
+            _ => ended(how),
+        },
         Ok(NotPending::Decided) => request_error(&RequestError::AlreadyDecided),
         Err(e) => request_error(&e),
     }
@@ -332,15 +346,17 @@ pub(super) async fn deny(State(state): State<AppState>, Path(token): Path<String
         Ok(AuditOutcome::Missing) => done(DENIED_UNAUDITED),
         Err(e @ RequestError::AlreadyDecided) => {
             match state.requests.why_not_pending(&token).await {
-                Ok(NotPending::Expired) => json_error(
-                    StatusCode::GONE,
-                    "this request expired before it was denied",
-                ),
-                Ok(NotPending::AgentRevoked) => json_error(
-                    StatusCode::CONFLICT,
-                    "the agent that made this request was revoked, which ended the request",
-                ),
-                Ok(NotPending::Ended(why)) => ended(&why),
+                Ok(NotPending::Ended(how)) => match how.by {
+                    EndedBy::NoAnswer => json_error(
+                        StatusCode::GONE,
+                        "this request expired before it was denied",
+                    ),
+                    EndedBy::AgentRevoked => json_error(
+                        StatusCode::CONFLICT,
+                        "the agent that made this request was revoked, which ended the request",
+                    ),
+                    _ => ended(how),
+                },
                 Ok(NotPending::Unknown | NotPending::Decided) => request_error(&e),
                 Err(e) => request_error(&e),
             }

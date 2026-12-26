@@ -17,7 +17,7 @@ use super::{
 use crate::agents::{self, AgentError};
 use crate::audit::AuditEvent;
 use crate::audit::Log;
-use crate::operation::stop_agent;
+use crate::operation::{keeps_causes, stop_agent};
 
 /// Recorded as `by` for grants ended by revoking their agent.
 const AGENT_REVOKE: &str = "agent revoke";
@@ -595,10 +595,13 @@ async fn revoke_agent_to(
             AgentError::Db(e) => RequestError::Db(e),
             other => RequestError::Agent(other),
         })?;
-    let mut affected = sqlx::query(
+    let mut affected = sqlx::query(if keeps_causes(&mut tx).await? {
+        "UPDATE requests SET status = 'revoked', ended_by = 'agent revoked', decided_at = $1 \
+                 WHERE agent = $2 AND status = 'pending' RETURNING id"
+    } else {
         "UPDATE requests SET status = 'revoked', decided_at = $1 \
-                 WHERE agent = $2 AND status = 'pending' RETURNING id",
-    )
+                 WHERE agent = $2 AND status = 'pending' RETURNING id"
+    })
     .bind(now)
     .bind(name.as_str())
     .fetch_all(&mut *tx)

@@ -2,7 +2,7 @@
 //! Base64 fields use the standard alphabet and padding. The first item of a
 //! header pair is a lower-case name, the second its base64-encoded bytes.
 
-use crate::{Goal, Id, TargetName, release::RepoName};
+use crate::{Ended, Goal, Id, TargetName, release::RepoName};
 use serde::{Deserialize, Serialize};
 
 /// The launch protocol of this version. In protocol 1, which names itself by leaving the field
@@ -112,6 +112,10 @@ pub enum Status {
 pub struct Entry {
     pub operation_b64: String,
     pub status: Status,
+    /// What ended the operation before it was sent. Left out otherwise, and for launchers of
+    /// protocol 1, which refuse a body that has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<Ended>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

@@ -100,7 +100,7 @@ async fn a_lapsed_lease_ends_waiting_and_approved_operations() {
     assert_eq!(requests.sweep_launches().await.unwrap(), 1);
     assert_eq!(f.status(&waiting).await, "cancelled");
     assert_eq!(f.status(&approved).await, "revoked");
-    assert_eq!(f.broker.audit_events("request_unheard").await.len(), 1);
+    assert_eq!(f.broker.audit_events("request_ended").await.len(), 1);
     assert_eq!(f.broker.audit_events("proxy_launch_closed").await.len(), 1);
     assert_eq!(requests.sweep_launches().await.unwrap(), 0);
 }

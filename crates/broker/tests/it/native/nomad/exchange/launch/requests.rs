@@ -258,9 +258,13 @@ async fn closing_a_launch_cancels_its_requests() {
     assert_eq!(stored(&f).await.0, ["cancelled", "cancelled"]);
     let page = f.broker.get(&url).await;
     assert_eq!(page.status, StatusCode::NOT_FOUND);
-    assert!(page.body.contains("the launch ended"), "{}", page.body);
+    assert!(
+        page.body.contains("Its launch ended before you answered."),
+        "{}",
+        page.body
+    );
     assert_eq!(f.status(&reference).await, "cancelled");
-    assert_eq!(f.broker.audit_events("request_cancelled").await.len(), 2);
+    assert_eq!(f.broker.audit_events("request_ended").await.len(), 2);
     let late = json!({"generation":f.generation,"request":request()});
     assert_eq!(f.post("create", &late).await.status, StatusCode::FORBIDDEN);
 }
@@ -273,12 +277,17 @@ async fn restart_cancels_waiting_operations() {
     assert_eq!(f.pending().await.len(), 0);
     let page = f.broker.get(&url).await;
     assert_eq!(page.status, StatusCode::NOT_FOUND);
-    assert!(page.body.contains("the broker restarted"), "{}", page.body);
+    assert!(
+        page.body
+            .contains("The broker restarted before you answered."),
+        "{}",
+        page.body
+    );
     assert_eq!(f.status(&reference).await, "cancelled");
-    assert_eq!(f.broker.audit_events("operation_lost").await.len(), 1);
+    assert_eq!(f.broker.audit_events("request_ended").await.len(), 1);
     // The next start finds nothing to cancel.
     f.broker = f.broker.restart().await;
-    assert_eq!(f.broker.audit_events("operation_lost").await.len(), 1);
+    assert_eq!(f.broker.audit_events("request_ended").await.len(), 1);
 }
 
 #[tokio::test]

@@ -558,7 +558,7 @@ impl Requests {
         let now = self.clock.now();
         let mut tx = begin(&self.pool).await?;
         let ended = sqlx::query(
-            "UPDATE requests SET status = 'error', error = $1, decided_at = $2 \
+            "UPDATE requests SET status = 'error', ended_by = 'not notified', error = $1, decided_at = $2 \
                          WHERE id = $3 AND status = 'pending'",
         )
         .bind(format!("could not notify the owner: {reason}"))

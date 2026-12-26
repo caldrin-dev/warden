@@ -414,7 +414,7 @@ pub enum RequestStatus {
     Denied,
     /// Expired without a decision.
     Expired,
-    /// Withdrawn by the agent that made it, before any decision.
+    /// Ended before any decision: withdrawn by the agent that made it, or by the broker.
     Cancelled,
     /// Revoked after approval.
     Revoked,
@@ -423,6 +423,27 @@ pub enum RequestStatus {
         /// What went wrong.
         message: String,
     },
+}
+
+/// Answer to `GET /v1/requests/{id}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusAnswer {
+    /// The state of the request.
+    #[serde(flatten)]
+    pub status: RequestStatus,
+    /// What ended the request, or the approval of its call. Absent while neither has ended, for
+    /// a grant that ended later, and from brokers of 0.36.0 and earlier.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<Ended>,
+}
+
+/// What ended a request, or the approval of a call of `warden launch` before it was sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Ended {
+    /// The cause, such as `caller timeout`. A newer broker can know others.
+    pub by: String,
+    /// The same as a clause for people: `the command stopped waiting before the owner decided`.
+    pub reason: String,
 }
 
 /// Body of `GET /v1/info`: the signing protocols the broker accepts and
