@@ -333,7 +333,9 @@ trust the key holder to verify the process and checkout. Keep its key
 outside the sandbox. With a [trusted device](trusted-devices.md), every
 process sharing the Serve capability can register these labels directly. The broker cannot verify a remote checkout
 or process. The owner sees device-wide scope before deciding.
-The lease conveys no authority to approve a provider operation.
+The lease conveys no authority to approve a provider operation. A launcher renews it for as long
+as its tool runs, so a launch has no fixed end. An operation is sent only while the lease is
+live: when renewals stop, everything the launch asked for ends within 15 minutes.
 
 A [launcher stream](agent-protocol.md#launcher-streams) requires an
 empty authenticated GET bound to the exact opening message. Each upgraded
@@ -348,14 +350,19 @@ inputs only. [Authenticated launcher routes](agent-protocol.md#launcher-operatio
 create an [ordinary request](proxy-operation.md#a-call-is-a-request). Only the owner listener
 can approve it, on the same page and through the same checks as any other request.
 The broker holds the query, headers and body in memory, and sends them to the owner page. It
-forgets them when the request ends without an approval, when the launch closes, or when the
-operation's time is over, at most 5 minutes after it was asked for: one that was carried out,
-or cancelled after its approval, is held until then. They are never in the database, the logs,
-the audit log or a notification. Keep secrets out of requests.
+forgets them when the request ends without an approval, when the operation was answered or
+cancelled, when the launch or its agent ends, or 5 minutes after the approval. They are never in
+the database, the logs, the audit log or a notification. Keep secrets out of requests.
 What became riskier: the method, the path without its query, the namespace, the region and
 broker text about the effects are now stored with the request, in the database and its
 backups, and shown in Pending, in History and to the agent that asked. The notification
 names the method and the path too. A path can hold a job name or an allocation ID.
+An operation can also be approved as long as any other request waits, 30 minutes by default,
+where it was five minutes, so the bytes are in memory for longer and the cluster can have changed
+more since the agent asked. The approval itself is worth no more than before: one exact call,
+sent at most once, within five minutes. One agent can hold at most 40 of the 128 calls the
+broker has room for, and 12 of the 16 MiB, so several agents together can still use up the room,
+and operations are then refused.
 The goal is untrusted. Effects and permitted output come from broker policy.
 The passkey challenge is
 bound in memory to the full operation digest, which commits to every byte of the call. The adapter

@@ -373,8 +373,11 @@ the launcher stops.
 
 Each operation is a [request](proxy-operation.md#a-call-is-a-request) like any other: the
 owner finds it in **Pending** if the notification was missed. `warden status` shows its ID while
-it waits, and `warden request cancel <id>` withdraws it. The operations that still wait are
-cancelled when the launch ends or the broker restarts.
+it waits, and `warden request cancel <id>` withdraws it. It [waits as long as any other
+request](proxy-operation.md#how-long-a-call-lives), 30 minutes by default, and is sent as soon as it
+is approved. The operations that still wait are cancelled when the launch ends or the broker
+restarts. The launch has no time limit of its own: it ends with the tool, or when the launcher
+has not reached the broker for 15 minutes.
 
 For [blocking reads](proxy-operation.md#nomad-blocking-reads), allow
 time for Nomad to respond before the two-minute token expires. A timeout spends

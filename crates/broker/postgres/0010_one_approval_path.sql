@@ -18,6 +18,11 @@ ALTER TABLE proxy_operations
     ADD COLUMN live_until BIGINT NOT NULL,
     -- Only a step that the broker derives from an approved deployment has no request.
     ADD CONSTRAINT proxy_operations_origin CHECK ((request_id IS NULL) = (parent IS NOT NULL));
+-- The sweep looks here for the calls of launches whose lease is over.
+CREATE INDEX proxy_operations_running ON proxy_operations (principal, generation)
+    WHERE phase IN ('approved','consumed') AND NOT stopped;
+-- Whether the launcher renews its lease (2) or its operations end with the first one (1).
+ALTER TABLE proxy_launches ADD COLUMN protocol BIGINT NOT NULL DEFAULT 1;
 -- Its index goes with it. An operation counts against the limits as its request does.
 ALTER TABLE automatic_checks DROP COLUMN proxy_operation, DROP COLUMN proxy_deadline;
 -- History can be searched for the repository of an operation too.

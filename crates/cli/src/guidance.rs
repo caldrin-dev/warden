@@ -21,8 +21,9 @@ pub(crate) fn request_ended(status: &RequestStatus) -> String {
                                   again or look for another way in: ask the owner what to change"
             .to_owned(),
         RequestStatus::Expired => "request expired: the owner did not decide in time and may be \
-                                   away. Tell the owner you need the access, and try again \
-                                   later, not in a loop"
+                                   away, or approved a call of `warden launch` that was not \
+                                   sent within five minutes. Tell the owner you need the \
+                                   access, and try again later, not in a loop"
             .to_owned(),
         RequestStatus::Revoked => "request revoked: its grant was ended, or this agent was \
                                    disabled. Ask the owner before requesting access again"

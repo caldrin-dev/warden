@@ -361,6 +361,7 @@ async fn info(State(state): State<AppState>) -> Json<InfoResponse> {
         github_token_max_window: Some(warden_broker_proto::Window::D30),
         scoped_github_tokens: true,
         github_token_permissions: true,
+        launch_protocol: warden_broker_proto::launch::LAUNCH_PROTOCOL,
     })
 }
 

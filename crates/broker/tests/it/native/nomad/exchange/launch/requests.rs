@@ -13,10 +13,10 @@ use super::{Fixture, STANDARD, Scripted, StatusCode, Value, json, request, token
 const PATH: &str = "/v1/jobs?namespace=build&region=west";
 
 /// Have the fixture's Nomad answer the call of [`request`].
-fn answer(f: &Fixture) {
+pub(super) fn answer(f: &Fixture) {
     f.upstream.script_route(
         "/v1/acl/login",
-        Scripted::with_body(200, token().to_string()),
+        Scripted::with_body(200, f.token().to_string()),
     );
     f.upstream.script_route(
         PATH,
@@ -153,7 +153,7 @@ impl Waiting {
                 drop(f.broker.post_json(&path, &json!({})).await);
             }
             Rival::Expiry => {
-                f.broker.clock.advance(300);
+                f.broker.clock.advance(1800);
                 requests.sweep_expired().await.unwrap();
             }
             Rival::Unheard => {

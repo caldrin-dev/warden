@@ -17,6 +17,7 @@ const CUTOVER: &str = include_str!("../../postgres/0009_audit_cutover.sql");
 const ONE_PATH: &str = include_str!("../../postgres/0010_one_approval_path.sql");
 /// What 0010 undoes of the earlier migrations, but for the table of 0007.
 const UNDO_ONE_PATH: &str = "ALTER TABLE requests DROP COLUMN listened; \
+     DROP INDEX proxy_operations_running; ALTER TABLE proxy_launches DROP COLUMN protocol; \
      ALTER TABLE automatic_checks ADD COLUMN proxy_operation TEXT, ADD COLUMN proxy_deadline BIGINT; \
      ALTER TABLE proxy_operations DROP COLUMN request_id, DROP COLUMN live_until, \
          ALTER COLUMN passkey_id DROP NOT NULL, \

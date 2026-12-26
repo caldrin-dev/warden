@@ -3,7 +3,7 @@
 //! request nonce is consumed before switching protocols.
 use super::{
     AppState, Bytes, Digest, Execute, Failure, Identity, Launcher, Request, Transport, consume,
-    denied, nomad, unavailable,
+    denied, nomad, release, unavailable,
 };
 use crate::{load::WaitSlots, operation::Guard, requests::sha256_hex, serve::Connection};
 use axum::{
@@ -134,13 +134,14 @@ async fn run(
             result = &mut spend => break result.ok()?,
         }
     };
-    dispatch
+    let sent = dispatch
         .run(
             || review.live(state),
             async |guard| exchange(guard, request, socket).await,
         )
-        .await
-        .ok()?;
+        .await;
+    release(state, &review);
+    sent.ok()?;
     // End means both the upstream exchange and the ledger completed.
     timeout(OPEN, control(socket, &Control::End)).await.ok()?
 }

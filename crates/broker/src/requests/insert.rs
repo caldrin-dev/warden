@@ -45,8 +45,8 @@ pub(super) struct Call<'a> {
     pub request: &'a Id,
     /// The launch it belongs to.
     pub generation: &'a Id,
-    /// When the call can no longer be sent, and so the latest the request can end.
-    pub ends: i64,
+    /// The latest the request can wait: an approval after that would leave the call no time.
+    pub waits_until: i64,
 }
 
 impl Attached<'_> {
@@ -141,7 +141,7 @@ impl Requests {
             // In the write transaction: a launch that is closed cancels the requests it
             // finds, and none may come after.
             check_launch_open(&mut tx, agent, call.generation).await?;
-            expires_at = expires_at.min(call.ends);
+            expires_at = expires_at.min(call.waits_until);
         }
         let inserted = sqlx::query(
             "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, \

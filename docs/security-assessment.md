@@ -7,7 +7,11 @@ the owner sees every operation in Pending and History. What moved the other way:
 the path without its query, the namespace and the region of each operation are stored in the
 database and its backups, and a path can hold a job name. The query, headers and body still
 stay in memory only. A broker that starts cancels what waited and revokes what was approved
-and not sent. No rating changes.
+and not sent. An operation now also waits as long as any other request, not five minutes, and
+its launch lasts for as long as the launcher renews it, so the bytes are in memory for longer
+and an old operation can still be approved. An approval is still for one exact call, which must
+be sent within five minutes, and ends with the launch, the agent or the broker's run. Each agent
+has a share of the calls the broker holds, so one cannot keep out the others. No rating changes.
 
 **2026-12-26, how long a request waits.** A pending request now expires after 30 minutes by
 default instead of 10, and the operator can choose from one minute to a day. An approval

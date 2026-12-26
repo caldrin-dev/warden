@@ -50,6 +50,12 @@ minutes after the agent that waited for it stops waiting. A CLI from before this
 up after 11 minutes, so its requests end after about 13 minutes. See
 [How long a request waits](configuration.md#how-long-a-request-waits).
 
+**Upgrade the broker before the CLI on machines that use `warden launch`.** An older broker
+refuses a launch of the new CLI, which then says to upgrade the broker first. An older CLI works
+with the new broker as before: its launch lasts 15 minutes at most, and its operations end with
+it. With the new CLI [an operation waits](proxy-operation.md#how-long-a-call-lives) like any other
+request, and must be sent within five minutes of its approval.
+
 ## The audit log moves to PostgreSQL
 
 **0.36.0 keeps no local files.** The audit log and the audience are in

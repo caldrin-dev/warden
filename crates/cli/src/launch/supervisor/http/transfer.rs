@@ -30,7 +30,7 @@ use tokio_tungstenite::{
     tungstenite::{Message, handshake::derive_accept_key, protocol::Role},
 };
 use warden_broker_proto::{
-    launch::{Control, Execute, Reply},
+    launch::{Control, Execute, LIVE_SECS, Reply},
     operation::Operation,
 };
 
@@ -78,9 +78,9 @@ pub(super) async fn open(
 ) -> Result<Response<Body>> {
     let now = unix_now();
     let operation = Operation::parse(&STANDARD.decode(&body.operation_b64)?, now)?;
-    let remaining = u64::try_from(operation.scope().end_before.saturating_sub(now))?;
-    ensure!((1..=900).contains(&remaining), "stream expired");
-    let deadline = Instant::now() + Duration::from_secs(remaining);
+    // The broker ends the stream this long after the approval, which was not later than now.
+    let end = operation.scope().end_before.min(now + LIVE_SECS);
+    let deadline = Instant::now() + Duration::from_secs(u64::try_from(end - now)?);
     let (socket, status, headers) = timeout_at(deadline, async {
         let mut socket = generation.broker.stream(body).await?;
         let Message::Text(text) = next(&mut socket).await? else {

@@ -444,6 +444,10 @@ pub struct InfoResponse {
     /// names either.
     #[serde(default)]
     pub github_token_permissions: bool,
+    /// The newest [`launch::LAUNCH_PROTOCOL`] the broker accepts. 0 from brokers older than
+    /// protocol 2, which refuse a registration that names one.
+    #[serde(default)]
+    pub launch_protocol: u8,
 }
 
 /// Error body returned by the API.

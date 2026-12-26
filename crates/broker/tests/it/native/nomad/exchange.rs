@@ -216,7 +216,12 @@ async fn setup(
 }
 
 fn token() -> serde_json::Value {
-    json!({"Type":"management","Global":false,"SecretID":TOKEN,"CreateTime":time(0),"ExpirationTime":time(120)})
+    token_at(0)
+}
+
+/// The token of a login `seconds` after the start of the test.
+fn token_at(seconds: i64) -> serde_json::Value {
+    json!({"Type":"management","Global":false,"SecretID":TOKEN,"CreateTime":time(seconds),"ExpirationTime":time(seconds + 120)})
 }
 
 #[tokio::test]

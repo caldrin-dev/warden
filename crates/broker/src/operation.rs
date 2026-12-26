@@ -6,11 +6,11 @@
 
 use crate::{
     AppState,
-    api::launch::{Review, Step},
+    api::launch::Step,
     audit::{AuditError, AuditEvent, Log},
     requests::{
         Clock, FAR_FUTURE, RequestError, begin, commit_recorded,
-        operation::cancel_launch,
+        launches::Ending,
         revocation::{commit_ending, end_access},
     },
 };
@@ -99,7 +99,26 @@ impl From<Error> for RequestError {
 #[derive(Clone, Copy)]
 pub struct Ledger<'a>(&'a AppState);
 
-fn principal(who: &Principal) -> String {
+/// SQL for whether the lease of the launch `$generation` of `$principal` is over at `$now`.
+/// Nothing of such a launch is sent, and it cannot be renewed. Only agents have leases. The
+/// prefix `agent:` is dropped, not matched, so that the primary key finds the launch: what
+/// is left of a delegate's name is no agent's.
+macro_rules! lease_over {
+    ($principal:literal, $generation:literal, $now:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM proxy_launches l WHERE l.agent = substr(",
+            $principal,
+            ", 7) AND l.generation = ",
+            $generation,
+            " AND l.confirmed_before <= ",
+            $now,
+            ")"
+        )
+    };
+}
+
+/// How the tables of operations name `who`.
+pub(crate) fn principal(who: &Principal) -> String {
     match who {
         Principal::Agent(name) => format!("agent:{name}"),
         Principal::Delegate(name) => format!("delegate:{name}"),
@@ -180,9 +199,11 @@ async fn status_of(
 ) -> Result<Option<Status>, Error> {
     let scope = op.scope();
     let Some(row) = sqlx::query(
-        "SELECT o.phase,o.live_until,o.stopped OR c.generation IS NOT NULL AS closed
+        "SELECT o.phase,o.live_until,o.stopped OR c.generation IS NOT NULL AS closed,
+                l.confirmed_before
          FROM proxy_operations o
          LEFT JOIN proxy_closed c ON (c.principal,c.generation)=(o.principal,o.generation)
+         LEFT JOIN proxy_launches l ON (l.agent,l.generation)=(substr(o.principal,7),o.generation)
          WHERE o.operation=$1 AND o.digest=$2 AND o.envelope=$3",
     )
     .bind(scope.operation.as_str())
@@ -195,9 +216,18 @@ async fn status_of(
     };
     let ends = scope.dispatch_before.min(row.try_get("live_until")?);
     Ok(Some(match row.try_get::<&str, _>("phase")? {
-        "approved" if usable_now(clock)? >= ends => Status::Expired,
-        "approved" if !row.try_get::<bool, _>("closed")? => Status::Approved,
-        "approved" | "revoked" => Status::Revoked,
+        "approved" => {
+            let now = usable_now(clock)?;
+            let lease: Option<i64> = row.try_get("confirmed_before")?;
+            if now >= ends {
+                Status::Expired
+            } else if row.try_get("closed")? || lease.is_some_and(|end| end <= now) {
+                Status::Revoked
+            } else {
+                Status::Approved
+            }
+        }
+        "revoked" => Status::Revoked,
         "consumed" => Status::Uncertain,
         "completed" => Status::Completed,
         _ => return Err(Error::Unavailable),
@@ -233,7 +263,8 @@ impl<'a> Ledger<'a> {
     /// `origin` and of the passkey `passkey_id`.
     ///
     /// # Errors
-    /// Refuses a used, expired or closed identity. The caller must not commit `tx` then.
+    /// Refuses a used or expired identity, and one whose launch was closed or not renewed.
+    /// The caller must not commit `tx` then.
     pub(crate) async fn insert_approved(
         self,
         tx: &mut Tx,
@@ -257,13 +288,15 @@ impl<'a> Ledger<'a> {
             Origin::Request(id) => (Some(id.as_str()), None),
             Origin::Deployment(id) => (None, Some(id.as_str())),
         };
-        let inserted = sqlx::query(
+        let inserted = sqlx::query(concat!(
             "INSERT INTO proxy_operations (operation,nonce,principal,generation,revision,envelope,
                                            digest,phase,changed,passkey_id,request_id,parent,live_until)
             SELECT $1,$2,$3,$4,$5,$6,$7,'approved',$8,$9,$10,$11,$12
             WHERE NOT EXISTS (SELECT 1 FROM proxy_closed WHERE principal=$3 AND generation=$4)
-            ON CONFLICT DO NOTHING",
-        )
+            AND NOT ",
+            lease_over!("$3", "$4", "$8"),
+            " ON CONFLICT DO NOTHING",
+        ))
         .bind(scope.operation.as_str())
         .bind(scope.nonce.as_str())
         .bind(principal(&scope.principal))
@@ -285,24 +318,6 @@ impl<'a> Ledger<'a> {
         }
     }
 
-    /// Record in `tx`, which approves `request`, that the call in `review` may be sent.
-    /// `passkey_id` is of a passkey that `tx` found enrolled.
-    ///
-    /// # Errors
-    /// Those of [`Ledger::insert_approved`].
-    pub(crate) async fn approve_in(
-        self,
-        tx: &mut Tx,
-        request: &Id,
-        review: &Review,
-        passkey_id: &str,
-    ) -> Result<(), Error> {
-        let live_until = review.op.scope().end_before;
-        let origin = Origin::Request(request);
-        self.insert_approved(tx, &review.op, origin, passkey_id, live_until)
-            .await
-    }
-
     /// What became of this exact operation since it was approved, or `None` if it was not.
     /// A closed or expired launch never erases evidence of an uncertain dispatch.
     ///
@@ -312,15 +327,19 @@ impl<'a> Ledger<'a> {
         status_of(&self.0.pool, &*self.0.clock, op).await
     }
 
-    async fn check(self, db: &mut PgConnection, op: &Operation, phase: &str) -> Result<(), Error> {
+    /// Refuse `op` unless it is in `phase`, its agent and its launch are live and its time is
+    /// not over. Returns when that is.
+    async fn check(self, db: &mut PgConnection, op: &Operation, phase: &str) -> Result<i64, Error> {
         let scope = op.scope();
         let rev = revision(db, &scope.principal).await?;
-        let row = sqlx::query(
+        let row = sqlx::query(concat!(
             "SELECT revision,envelope,digest,nonce,principal,generation,live_until
-             FROM proxy_operations WHERE operation=$1 AND phase=$2 AND NOT stopped",
-        )
+             FROM proxy_operations o WHERE operation=$1 AND phase=$2 AND NOT stopped AND NOT ",
+            lease_over!("o.principal", "o.generation", "$3"),
+        ))
         .bind(scope.operation.as_str())
         .bind(phase)
+        .bind(self.now()?)
         .fetch_optional(db)
         .await?
         .ok_or(Error::Refused)?;
@@ -335,18 +354,20 @@ impl<'a> Ledger<'a> {
             return Err(Error::Refused);
         }
         let now = self.now()?;
+        let live_until = scope.end_before.min(row.try_get("live_until")?);
         if now < scope.issued
-            || now >= scope.end_before.min(row.try_get("live_until")?)
+            || now >= live_until
             || (phase != "consumed" && now >= scope.dispatch_before)
         {
             return Err(Error::Refused);
         }
-        Ok(())
+        Ok(live_until)
     }
 
     pub(crate) async fn workflow_live(self, step: &Step) -> Result<(), Error> {
         let mut db = self.0.pool.acquire().await?;
-        self.check(&mut db, step.root(), "completed").await
+        self.check(&mut db, step.root(), "completed").await?;
+        Ok(())
     }
 
     // Only the broker's reviewed plan can construct a Step. Losing the
@@ -370,9 +391,9 @@ impl<'a> Ledger<'a> {
             return Err(Error::Refused);
         }
         let mut tx = begin(&self.0.pool).await?;
-        self.check(&mut tx, step.root(), "completed").await?;
-        let (key, live_until): (String, i64) =
-            sqlx::query_as("SELECT passkey_id,live_until FROM proxy_operations WHERE operation=$1")
+        let live_until = self.check(&mut tx, step.root(), "completed").await?;
+        let key: String =
+            sqlx::query_scalar("SELECT passkey_id FROM proxy_operations WHERE operation=$1")
                 .bind(root.operation.as_str())
                 .fetch_one(&mut *tx)
                 .await?;
@@ -384,13 +405,15 @@ impl<'a> Ledger<'a> {
         self.record(tx, event(op, &outcome, Some(key))).await
     }
 
-    async fn advance(self, op: &Operation, from: &str, to: &str) -> Result<(), Error> {
+    /// Spend the approval of `op`. Returns when its time is over.
+    async fn spend(self, op: &Operation) -> Result<i64, Error> {
         let mut tx = begin(&self.0.pool).await?;
-        self.step_to(&mut tx, op, from, to).await?;
-        self.record(tx, event(op, to, None)).await
+        let live_until = self.step_to(&mut tx, op, "approved", "consumed").await?;
+        self.record(tx, event(op, "consumed", None)).await?;
+        Ok(live_until)
     }
 
-    /// Move `op` from phase `from` to phase `to` in `tx`. Returns the time of that.
+    /// Move `op` from phase `from` to phase `to` in `tx`. Returns when its time is over.
     async fn step_to(
         self,
         tx: &mut Tx,
@@ -398,14 +421,13 @@ impl<'a> Ledger<'a> {
         from: &str,
         to: &str,
     ) -> Result<i64, Error> {
-        self.check(tx, op, from).await?;
-        let now = self.now()?;
+        let live_until = self.check(tx, op, from).await?;
         let updated = sqlx::query(
             "UPDATE proxy_operations SET phase=$1, changed=$2
                 WHERE operation=$3 AND phase=$4 AND NOT stopped",
         )
         .bind(to)
-        .bind(now)
+        .bind(self.now()?)
         .bind(op.scope().operation.as_str())
         .bind(from)
         .execute(&mut **tx)
@@ -413,7 +435,7 @@ impl<'a> Ledger<'a> {
         if updated.rows_affected() != 1 {
             return Err(Error::Refused);
         }
-        Ok(now)
+        Ok(live_until)
     }
 
     /// Record that `op`, which was sent, is over. It gives nothing more, so this does not
@@ -430,10 +452,10 @@ impl<'a> Ledger<'a> {
         op: &Operation,
     ) -> Result<Result<(), Error>, RequestError> {
         let mut tx = begin(&self.0.pool).await?;
-        let now = match self.step_to(&mut tx, op, "consumed", "completed").await {
-            Ok(now) => now,
-            Err(refused) => return Ok(Err(refused)),
-        };
+        if let Err(refused) = self.step_to(&mut tx, op, "consumed", "completed").await {
+            return Ok(Err(refused));
+        }
+        let now = self.0.clock.now();
         commit_ending(&log, tx, vec![event(op, "completed", None)], now).await?;
         Ok(Ok(()))
     }
@@ -516,61 +538,8 @@ impl<'a> Ledger<'a> {
     /// # Errors
     /// A storage failure prevents confirmation of closure.
     pub async fn close(self, who: &Principal, generation: &Id) -> Result<(), Error> {
-        let cancelled =
-            end_access(&self.0.audit, |log| self.close_once(log, who, generation)).await?;
-        self.0.requests.reviews.end_launch(who, generation);
-        for request in &cancelled {
-            self.0.requests.bus().publish(request);
-        }
-        Ok(())
-    }
-
-    /// Returns the requests that this cancelled.
-    async fn close_once(
-        self,
-        log: Log,
-        who: &Principal,
-        generation: &Id,
-    ) -> Result<Vec<Id>, RequestError> {
-        let mut tx = begin(&self.0.pool).await?;
-        let now = self.0.clock.now();
-        let actor = principal(who);
-        let inserted = sqlx::query(
-            "INSERT INTO proxy_closed (principal,generation) VALUES ($1,$2) ON CONFLICT DO NOTHING",
-        )
-        .bind(&actor)
-        .bind(generation.as_str())
-        .execute(&mut *tx)
-        .await?;
-        if inserted.rows_affected() == 0 {
-            return Ok(Vec::new());
-        }
-        let mut events = Vec::new();
-        let mut cancelled = Vec::new();
-        if let Principal::Agent(agent) = who {
-            cancelled = cancel_launch(&mut tx, agent, generation, now).await?;
-            events.extend(cancelled.iter().map(|id| AuditEvent::RequestCancelled {
-                id: id.clone(),
-                agent: agent.clone(),
-            }));
-        }
-        sqlx::query(
-            "UPDATE proxy_operations SET stopped=true, changed=$1,
-                phase=CASE WHEN phase='consumed' THEN phase ELSE 'revoked' END
-                WHERE principal=$2 AND generation=$3 AND NOT stopped
-                AND phase IN ('approved','consumed')",
-        )
-        .bind(now)
-        .bind(actor)
-        .bind(generation.as_str())
-        .execute(&mut *tx)
-        .await?;
-        events.push(AuditEvent::ProxyLaunchClosed {
-            principal: who.clone(),
-            generation: generation.clone(),
-        });
-        commit_ending(&log, tx, events, now).await?;
-        Ok(cancelled)
+        let requests = &self.0.requests;
+        Ok(requests.end_launch(who, generation, Ending::Closed).await?)
     }
 
     /// End, as the broker starts, the calls that waited or were approved when its last run

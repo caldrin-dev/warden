@@ -1,10 +1,11 @@
 //! Full signed launcher → owner listener → local TLS Nomad service.
-use super::{Scripted, jobs, setup, token};
+use super::{Scripted, jobs, setup, token, token_at};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http::{StatusCode, uri::PathAndQuery};
 use serde_json::{Value, json};
 use ssh_key::{Algorithm, PrivateKey};
 use warden_broker::operation::Ledger;
+use warden_broker::requests::Clock as _;
 use warden_broker::testkit::wait::within_hang;
 use warden_broker::testkit::{
     CapturingNotifier, HttpsUpstream, TEST_START, TestBroker, TestResponse,
@@ -21,12 +22,13 @@ mod recorded;
 mod removed_passkey;
 mod requests;
 mod streaming;
+mod times;
 mod unconfirmed;
 
 /// The operation that a launcher knows as `encoded`.
 fn operation(encoded: &Value) -> Operation {
     let bytes = STANDARD.decode(encoded.as_str().unwrap()).unwrap();
-    Operation::parse(&bytes, TEST_START).unwrap()
+    Operation::decode(&bytes).unwrap()
 }
 
 pub(crate) struct Fixture {
@@ -35,6 +37,8 @@ pub(crate) struct Fixture {
     pub(crate) broker: TestBroker,
     key: PrivateKey,
     generation: Id,
+    /// What the launch was registered with, and is renewed with.
+    registration: Value,
     /// Whether the launcher is a trusted device, not an agent with a key.
     is_device: bool,
 }
@@ -53,16 +57,20 @@ impl Fixture {
                     .unwrap();
             fixture.is_device = true;
             fixture.generation = Id::random();
-            let registration = json!({"session":Id::random(),"generation":fixture.generation,
-                "project":project,"repository":"example/service","target":"scheduler",
-                "goal":"check status"});
-            let registered = fixture.post("register", &registration).await;
-            assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
+            fixture.registration = json!({"protocol":2,"session":Id::random(),
+                "generation":fixture.generation,"project":project,"repository":"example/service",
+                "target":"scheduler","goal":"check status"});
+            fixture.renew().await;
         }
         fixture
     }
 
     pub(crate) async fn new() -> Self {
+        Self::speaking(Some(2)).await
+    }
+
+    /// The launch of an agent with a key whose launcher speaks `protocol`.
+    async fn speaking(protocol: Option<u8>) -> Self {
         let path = PathAndQuery::from_static("/v1/jobs");
         let (catalog, upstream, broker, scope, _) = setup(jobs(&path)).await;
         let key = broker
@@ -71,20 +79,43 @@ impl Fixture {
         sqlx::query("INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
             SELECT name,key_fingerprint,$1,'example/service','scheduler',$2 FROM agents WHERE name='launcher'")
             .bind(scope.project.as_str()).bind(upstream.origin()).execute(&broker.state().pool).await.unwrap();
+        let mut registration = json!({
+            "session":scope.session,"generation":scope.generation,"project":scope.project,
+            "repository":"example/service","target":"scheduler","goal":"check <script> status"
+        });
+        if let Some(protocol) = protocol {
+            registration["protocol"] = json!(protocol);
+        }
         let fixture = Self {
             catalog,
             upstream,
             broker,
             key,
             generation: scope.generation,
+            registration,
             is_device: false,
         };
-        let registered=fixture.post("register",&json!({
-            "session":scope.session,"generation":fixture.generation,"project":scope.project,
-            "repository":"example/service","target":"scheduler","goal":"check <script> status"
-        })).await;
-        assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
+        fixture.renew().await;
         fixture
+    }
+
+    /// Register the launch, or renew its lease.
+    async fn renew(&self) {
+        let registered = self.post("register", &self.registration).await;
+        assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
+    }
+
+    /// The token of a login to the fixture's Nomad now.
+    fn token(&self) -> Value {
+        token_at(self.broker.clock.now() - TEST_START)
+    }
+
+    /// Let `minutes` pass, in which the launcher renews its lease every five.
+    async fn wait(&self, minutes: i64) {
+        for _ in 0..minutes / 5 {
+            self.broker.clock.advance(300);
+            self.renew().await;
+        }
     }
 
     async fn post(&self, action: &str, body: &Value) -> TestResponse {
@@ -153,7 +184,8 @@ impl Fixture {
         assert_eq!(created.json()["status"], "pending");
         let encoded = created.json()["operation_b64"].clone();
         let op = operation(&encoded);
-        assert_eq!(op.scope().end_before, TEST_START + 300);
+        // 30 minutes for the owner, and five to send it.
+        assert_eq!(op.scope().end_before - op.scope().issued, 2100);
         let token = CapturingNotifier::token(&self.broker.capture.next().await);
         assert!(!created.body.contains(&token));
         (
@@ -217,7 +249,7 @@ async fn concurrent_proposals_share_pending_and_durable_rate_limits() {
 }
 
 #[tokio::test]
-async fn undeliverable_reviews_are_cancelled_and_short_leases_bound_review_lifetime() {
+async fn undeliverable_reviews_are_cancelled() {
     let f = Fixture::new().await;
     let create = json!({"generation": f.generation, "request": request()});
     f.broker.capture.set_outage(true);
@@ -230,25 +262,6 @@ async fn undeliverable_reviews_are_cancelled_and_short_leases_bound_review_lifet
         .unwrap();
     let reference = json!({"operation_b64": untold.json()["operation_b64"]});
     assert_eq!(f.status(&reference).await, "cancelled");
-
-    f.broker.capture.set_outage(false);
-    f.broker.clock.advance(890);
-    let created = f.post("create", &create).await;
-    let encoded = created.json()["operation_b64"].clone();
-    let op = Operation::parse(
-        &STANDARD.decode(encoded.as_str().unwrap()).unwrap(),
-        TEST_START + 890,
-    )
-    .unwrap();
-    assert_eq!(op.scope().dispatch_before, TEST_START + 900);
-    let url = f.broker.capture.next().await.url;
-    f.broker.clock.advance(10);
-    f.broker.state().requests.sweep_expired().await.unwrap();
-    assert_eq!(f.broker.get(url.path()).await.status, StatusCode::NOT_FOUND);
-    assert_eq!(
-        f.post("create", &create).await.status,
-        StatusCode::FORBIDDEN
-    );
 }
 
 #[tokio::test]

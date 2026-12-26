@@ -1,9 +1,9 @@
 //! Use the enrolled device or signer. No bearer fallback, ambient HTTP
-//! proxy, redirects or retries.
+//! proxy or redirects. Nothing is sent twice but a status poll.
 
 use std::time::Duration;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use hyper::header::{HeaderName, HeaderValue};
 use reqwest::{Client, StatusCode};
@@ -12,8 +12,8 @@ use url::Url;
 use warden_broker_proto::{
     AgentName, InfoResponse,
     launch::{
-        Close, Create, Deploy, Entry, Execute, Reference, Register, Registered, Reply, Request,
-        Status, Transport,
+        Close, Create, Deploy, Entry, Execute, LAUNCH_PROTOCOL, Reference, Register, Registered,
+        Reply, Request, Status, Transport,
     },
     operation::{self, Operation, Principal},
     signing::Audience,
@@ -27,6 +27,25 @@ pub(super) mod stream;
 mod tests;
 
 const USE_PATH: &str = "/v1/launch/use";
+
+const NOT_IN_TIME: &str = "operation expired: the owner did not decide in time, or approved it \
+                           and it was not sent within five minutes";
+
+/// An answer of the broker other than the one asked for.
+#[derive(Debug, thiserror::Error)]
+#[error("broker refused the launch operation ({0})")]
+struct Refused(StatusCode);
+
+/// Whether what failed may work when it is asked again: the broker was not reached, or could
+/// not answer.
+fn passes(error: &anyhow::Error) -> bool {
+    match error.downcast_ref() {
+        Some(Refused(status)) => {
+            status.is_server_error() || *status == StatusCode::TOO_MANY_REQUESTS
+        }
+        None => error.is::<reqwest::Error>(),
+    }
+}
 
 enum Login {
     Device(Audience),
@@ -128,7 +147,7 @@ impl Broker {
             .post(self.server.join(path)?)
             .header("content-type", "application/json");
         if path == USE_PATH {
-            // The broker allows up to five minutes from proposal through
+            // The broker allows up to five minutes from approval through
             // delivery. Leave room for a gateway's 305s read deadline.
             req = req.timeout(Duration::from_secs(310));
         }
@@ -155,9 +174,12 @@ impl Broker {
     }
 
     async fn decode<T: DeserializeOwned>(mut res: reqwest::Response) -> Result<T> {
+        if res.status() != StatusCode::OK {
+            return Err(Refused(res.status()).into());
+        }
         ensure!(
-            res.status() == StatusCode::OK && !res.headers().contains_key("content-encoding"),
-            "broker refused the launch operation"
+            !res.headers().contains_key("content-encoding"),
+            "encoded broker response"
         );
         let mut bytes = Zeroizing::new(Vec::new());
         while let Some(chunk) = res.chunk().await? {
@@ -170,7 +192,33 @@ impl Broker {
         serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("invalid broker response"))
     }
 
+    /// Register the launch.
+    ///
+    /// # Errors
+    /// Those of [`Broker::renew`]. The one for a broker too old for this CLI says so.
     pub(super) async fn register(&self) -> Result<Registered> {
+        let refused = match self.renew().await {
+            Err(e) if e.is::<Refused>() => e,
+            done => return done,
+        };
+        match self.info().await {
+            Ok(info) if info.launch_protocol < LAUNCH_PROTOCOL => {
+                Err(refused.context("this broker is older than this CLI: upgrade the broker first"))
+            }
+            _ => Err(refused),
+        }
+    }
+
+    async fn info(&self) -> Result<InfoResponse> {
+        let url = self.server.join("/v1/info")?;
+        Self::decode(self.http.get(url).send().await?).await
+    }
+
+    /// Renew the lease of the launch, whose registration does not change.
+    ///
+    /// # Errors
+    /// [`Refused`], or that the broker cannot be reached.
+    pub(super) async fn renew(&self) -> Result<Registered> {
         self.exchange("/v1/launch/register", &self.registration)
             .await
     }
@@ -190,7 +238,6 @@ impl Broker {
     pub(super) async fn approve(
         &self,
         request: &Request,
-        end: i64,
         deployment: Option<&operation::Digest>,
     ) -> Result<Reference> {
         let body = Create {
@@ -198,19 +245,12 @@ impl Broker {
             request: request.clone(),
         };
         let created: Entry = self.exchange("/v1/launch/create", &body).await?;
-        Ok(self
-            .await_approval(created, request, end, deployment)
-            .await?
-            .0)
+        Ok(self.await_approval(created, request, deployment).await?.0)
     }
 
-    pub(super) async fn deploy(
-        &self,
-        body: &Deploy,
-        end: i64,
-    ) -> Result<(Reference, operation::Digest)> {
+    pub(super) async fn deploy(&self, body: &Deploy) -> Result<(Reference, operation::Digest)> {
         let created: Entry = self.exchange("/v1/launch/deploy", body).await?;
-        self.await_approval(created, &body.plan, end, Some(&body.digest()?))
+        self.await_approval(created, &body.plan, Some(&body.digest()?))
             .await
     }
 
@@ -218,7 +258,6 @@ impl Broker {
         &self,
         created: Entry,
         request: &Request,
-        end: i64,
         deployment: Option<&operation::Digest>,
     ) -> Result<(Reference, operation::Digest)> {
         let reference = Reference {
@@ -234,26 +273,37 @@ impl Broker {
                 && scope.project == self.registration.project
                 && scope.repository == self.registration.repository
                 && scope.target == self.registration.target
-                && scope.deployment.as_ref() == deployment
-                && scope.end_before <= end,
+                && scope.deployment.as_ref() == deployment,
             "broker returned a different launch"
         );
         check(request, Some(&op))?;
         let mut status = created.status;
-        let mut poll = tokio::time::interval(Duration::from_millis(500));
-        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut poll = tokio::time::interval(Duration::from_secs(1));
+        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         while status == Status::Pending {
             poll.tick().await;
-            ensure!(unix_now() < scope.dispatch_before, "approval expired");
-            let updated: Entry = self.exchange("/v1/launch/status", &reference).await?;
+            ensure!(unix_now() < scope.dispatch_before, NOT_IN_TIME);
+            // Asking changes nothing, so it is the one exchange that is repeated.
+            let updated: Entry = match self.exchange("/v1/launch/status", &reference).await {
+                Err(e) if passes(&e) => continue,
+                answer => answer?,
+            };
             ensure!(
                 updated.operation_b64 == reference.operation_b64,
                 "operation changed"
             );
             status = updated.status;
         }
-        ensure!(status == Status::Approved, "operation not approved");
-        Ok((reference, op.digest()))
+        match status {
+            Status::Approved => Ok((reference, op.digest())),
+            Status::Expired => bail!(NOT_IN_TIME),
+            Status::Denied => bail!("the owner denied this operation"),
+            Status::Cancelled => bail!("the operation was cancelled before a decision"),
+            Status::Revoked => bail!("the approval was revoked before the operation was sent"),
+            Status::Pending | Status::Uncertain | Status::Completed => {
+                bail!("the operation cannot be sent")
+            }
+        }
     }
 
     pub(super) fn prepare(reference: Reference, request: Request) -> Result<Execute> {

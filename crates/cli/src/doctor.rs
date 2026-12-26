@@ -453,6 +453,7 @@ mod tests {
             github_token_max_window: None,
             scoped_github_tokens: true,
             github_token_permissions: true,
+            launch_protocol: 2,
             protocols: protocols.iter().map(|p| (*p).to_owned()).collect(),
             audience: audience(id),
         }

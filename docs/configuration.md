@@ -120,7 +120,8 @@ A request waits for the owner for `WARDEN_REQUEST_PENDING_SECS`, 30 minutes by d
 it expires, and the agent has to ask again. A change of the setting applies to new requests.
 
 It ends sooner when nobody waits for it any more. Once a client has waited for a request with
-a [long poll](agent-protocol.md#get-v1requestsid-long-poll), as the CLI does, the broker
+a [long poll](agent-protocol.md#get-v1requestsid-long-poll), as the CLI does, or `warden launch` has
+polled the status of its operation, the broker
 cancels the request two minutes after the last such wait ended. The history, the audit log
 (`request_unheard`) and an open approval page say that the agent stopped waiting. The two
 minutes are fixed. They begin again when the broker starts, and after its database did not

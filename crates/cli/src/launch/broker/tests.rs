@@ -1,4 +1,4 @@
-use super::{Broker, Config, Duration, Execute, Register, Request, Transport};
+use super::{Broker, Config, Duration, Execute, LAUNCH_PROTOCOL, Register, Request, Transport};
 use crate::{config::SshKeyConfig, sign::testing::TestAgent};
 use warden_broker::testkit::{
     HttpsUpstream,
@@ -6,10 +6,8 @@ use warden_broker::testkit::{
 };
 use warden_broker_proto::{Id, signing::Audience};
 
-// warden-wnic.21: a blocking use can outlive an ordinary broker POST.
-#[tokio::test]
-async fn signed_use_waits_for_one_delayed_reply() {
-    let server = HttpsUpstream::start().await;
+/// The client of a launch at `server`, with the agent that holds its key.
+async fn client(server: &HttpsUpstream) -> (Broker, TestAgent) {
     let agent = TestAgent::start();
     let key = warden_broker::test_keys::random_key(ssh_key::Algorithm::Ed25519);
     agent.add(&key);
@@ -25,6 +23,7 @@ async fn signed_use_waits_for_one_delayed_reply() {
         hook: None,
     };
     let registration = Register {
+        protocol: Some(LAUNCH_PROTOCOL),
         session: Id::random(),
         generation: Id::random(),
         project: Id::random(),
@@ -40,6 +39,32 @@ async fn signed_use_waits_for_one_delayed_reply() {
     )
     .await
     .unwrap();
+    (broker, agent)
+}
+
+#[tokio::test]
+async fn a_broker_that_is_too_old_is_to_be_upgraded_first() {
+    // One of 0.36.0 does not say which protocol it speaks.
+    for (protocol, too_old) in [(None, true), (Some(1), true), (Some(2), false)] {
+        let server = HttpsUpstream::start().await;
+        let (broker, _agent) = client(&server).await;
+        let mut info = serde_json::json!({"protocols":[],"audience":Audience::random()});
+        if let Some(protocol) = protocol {
+            info["launch_protocol"] = protocol.into();
+        }
+        server.script_route("/v1/launch/register", Scripted::status(403));
+        server.script_route("/v1/info", Scripted::with_body(200, info.to_string()));
+        let refused = format!("{:#}", broker.register().await.err().unwrap());
+        assert_eq!(refused.contains("upgrade the broker"), too_old, "{refused}");
+        assert!(refused.contains("403"), "{refused}");
+    }
+}
+
+// warden-wnic.21: a blocking use can outlive an ordinary broker POST.
+#[tokio::test]
+async fn signed_use_waits_for_one_delayed_reply() {
+    let server = HttpsUpstream::start().await;
+    let (broker, _agent) = client(&server).await;
     let request = Execute {
         operation_b64: "AQ==".into(),
         request: Request {

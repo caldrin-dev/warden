@@ -182,7 +182,8 @@ that the broker can cancel the request when nobody waits any more. It also makes
 [operation of `warden launch`](proxy-operation.md#a-call-is-a-request) an ordinary request:
 it drops the table `proxy_rules`, with every saved rule for operations, and empties
 `proxy_operations`, whose rows now belong to requests. The audit log keeps what became of the
-earlier operations. Fresh installations and
+earlier operations. The column `protocol` of `proxy_launches` records which launch protocol a
+launcher speaks. Fresh installations and
 offline SQLite imports apply it themselves. It needs no new grant.
 
 For an existing installation, apply it once, as the schema owner, with the state schema first
