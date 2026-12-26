@@ -34,6 +34,7 @@ pub mod health;
 pub mod identity;
 pub mod json_fault;
 mod kept;
+pub mod lease;
 mod limit;
 pub mod load;
 pub mod notify;

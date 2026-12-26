@@ -1,0 +1,262 @@
+//! One broker per deployment: a session of the database holds a lock for as long as the
+//! broker runs.
+//!
+//! PostgreSQL frees the lock when that session ends, which the broker that held it only
+//! learns from a ping. So the next one waits before it goes on.
+
+use std::time::Duration;
+
+use anyhow::{Result, ensure};
+use sqlx::{Connection as _, PgConnection, PgPool};
+use tokio::time::Instant;
+
+use crate::limit::Limit;
+
+/// How long after a ping that was answered was sent the next one is sent.
+const PING_EVERY: Duration = Duration::from_secs(1);
+
+/// How long that next ping may take, or less if the one before took more than [`PING_EVERY`].
+const PING_LIMIT: Duration = Duration::from_secs(3);
+
+/// How long a broker that got the lock waits before it goes on: see [`settle`].
+const SETTLE: Duration = Duration::from_secs(5);
+
+const _: () = assert!(
+    SETTLE.as_secs() > PING_EVERY.as_secs() + PING_LIMIT.as_secs(),
+    "an earlier broker could still run"
+);
+
+/// [`SETTLE`] in milliseconds. A test that starts a server lowers it.
+pub(crate) static SETTLE_MS: Limit = Limit::new(SETTLE.as_secs() * 1000);
+
+/// The session that holds the lock.
+trait Session {
+    /// Whether the database answers it.
+    fn answers(&mut self) -> impl Future<Output = bool> + Send;
+}
+
+impl Session for PgConnection {
+    async fn answers(&mut self) -> bool {
+        self.ping().await.is_ok()
+    }
+}
+
+/// The right to be the broker of a deployment, until this is dropped.
+pub struct BrokerLease {
+    monitor: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for BrokerLease {
+    fn drop(&mut self) {
+        self.monitor.abort();
+    }
+}
+
+impl BrokerLease {
+    /// Become the broker of the deployment that `pool` is connected to.
+    ///
+    /// `lost` is called once the session that holds the lock is gone. It must end the process
+    /// at once: another broker may start, while calls of this one are still under way.
+    ///
+    /// # Errors
+    /// Another broker runs, or the session was lost meanwhile.
+    pub async fn claim(pool: &PgPool, lost: impl FnOnce() + Send + 'static) -> Result<Self> {
+        let mut session = take_lock(pool).await?;
+        let held_at = settle(&mut session).await?;
+        Ok(Self {
+            monitor: tokio::spawn(async move {
+                watch(session, held_at).await;
+                lost();
+            }),
+        })
+    }
+}
+
+/// A session of its own that holds the lock. It is not the pool's any more, which would
+/// replace one that broke.
+async fn take_lock(pool: &PgPool) -> Result<PgConnection> {
+    let mut session = pool.acquire().await?.detach();
+    let held: bool =
+        sqlx::query_scalar("SELECT pg_try_advisory_lock(hashtextextended(current_schema(), 1))")
+            .fetch_one(&mut session)
+            .await?;
+    ensure!(held, "another broker owns this deployment");
+    Ok(session)
+}
+
+/// Wait until an earlier broker that lost the lock has ended, then check that `session` still
+/// holds it. Returns a moment at which it did.
+///
+/// The wait is longer than the longest such a broker goes on without the lock, which is
+/// [`PING_EVERY`] and [`PING_LIMIT`] together: see [`watch`]. It leaves a second to end the
+/// process in.
+async fn settle(session: &mut impl Session) -> Result<Instant> {
+    let wait = Duration::from_millis(SETTLE_MS.get());
+    tracing::info!(
+        seconds = wait.as_secs_f64(),
+        "this broker owns the deployment; it waits for an earlier one to end"
+    );
+    tokio::time::sleep(wait).await;
+    let asked = Instant::now();
+    ensure!(
+        matches!(
+            tokio::time::timeout(PING_LIMIT, session.answers()).await,
+            Ok(true)
+        ),
+        "lost the database session that owns this deployment"
+    );
+    Ok(asked)
+}
+
+/// Return once `session`, which held the lock at `held_at`, may have lost it.
+///
+/// **That is at most 4 s after the database freed the lock.** An answer shows that the lock was
+/// held when its ping was sent, and no more: the answer can take seconds to arrive, and the
+/// lock can be freed meanwhile. So the time runs from when the last ping that was answered was
+/// sent, not from its answer. The lock was freed after that moment, and this returns 4 s after
+/// it unless a later ping is answered, which moves both on.
+async fn watch(mut session: impl Session, mut held_at: Instant) {
+    loop {
+        tokio::time::sleep_until(held_at + PING_EVERY).await;
+        let asked = Instant::now();
+        let limit = held_at + PING_EVERY + PING_LIMIT;
+        if !matches!(
+            tokio::time::timeout_at(limit, session.answers()).await,
+            Ok(true)
+        ) {
+            return;
+        }
+        held_at = asked;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testkit::new_database;
+    use crate::testkit::wait::within_hang;
+
+    /// A session that the database ends at `ended`, without the broker being told. An
+    /// answer takes `delay` to arrive.
+    struct Fake {
+        ended: Instant,
+        delay: Duration,
+    }
+
+    impl Session for Fake {
+        async fn answers(&mut self) -> bool {
+            if Instant::now() >= self.ended {
+                std::future::pending::<()>().await;
+            }
+            tokio::time::sleep(self.delay).await;
+            true
+        }
+    }
+
+    fn millis(ms: u64) -> Duration {
+        Duration::from_millis(ms)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_earlier_broker_has_ended_before_the_next_goes_on() {
+        // Whatever ping is under way when the lock is freed, however late its answer is.
+        for delay in (0..3000).step_by(100).map(millis) {
+            for ends_after in (0..9000).step_by(100).map(millis) {
+                let start = Instant::now();
+                let ended = start + ends_after;
+                watch(Fake { ended, delay }, start).await;
+                let outlived = Instant::now().saturating_duration_since(ended);
+                assert!(
+                    outlived <= PING_EVERY + PING_LIMIT,
+                    "{outlived:?} without the lock: answers take {delay:?}, freed after \
+                     {ends_after:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_broker_whose_database_is_slow_goes_on() {
+        let session = Fake {
+            ended: Instant::now() + Duration::from_hours(1),
+            delay: millis(1900),
+        };
+        let watched = watch(session, Instant::now());
+        let ended = tokio::time::timeout(Duration::from_mins(50), watched).await;
+        assert!(ended.is_err(), "it gave up on a session it still had");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_new_broker_waits_and_then_checks_that_it_still_has_the_lock() {
+        let start = Instant::now();
+        let mut session = Fake {
+            ended: start + Duration::from_hours(1),
+            delay: millis(200),
+        };
+        let held_at = settle(&mut session).await.unwrap();
+        assert_eq!(held_at - start, Duration::from_secs(5));
+        assert_eq!(start.elapsed(), millis(5200));
+
+        let start = Instant::now();
+        let mut lost = Fake {
+            ended: start + Duration::from_secs(4),
+            delay: millis(200),
+        };
+        let error = settle(&mut lost).await.unwrap_err();
+        assert!(error.to_string().contains("lost the database session"));
+        assert_eq!(start.elapsed(), Duration::from_secs(8));
+    }
+
+    /// End the session `pid` and wait until it has.
+    async fn terminate(pool: &PgPool, pid: i32) {
+        let ended: bool = sqlx::query_scalar("SELECT pg_terminate_backend($1, 30000)")
+            .bind(pid)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert!(ended);
+    }
+
+    #[tokio::test]
+    async fn a_second_broker_is_refused_and_a_broken_session_is_not_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = new_database(&dir.path().join("warden.db")).await;
+        let _sooner = SETTLE_MS.lower(300);
+        let (tell, told) = tokio::sync::oneshot::channel();
+        let before = Instant::now();
+        let lease = BrokerLease::claim(&pool, || tell.send(()).unwrap())
+            .await
+            .unwrap();
+        assert!(before.elapsed() >= millis(300), "it did not wait");
+        let second = BrokerLease::claim(&pool, || ()).await.err().unwrap();
+        assert!(
+            second.to_string().contains("another broker owns"),
+            "{second}"
+        );
+
+        let holder: i32 = sqlx::query_scalar(
+            "SELECT pid FROM pg_locks WHERE locktype='advisory' AND granted \
+             AND ((classid::bigint << 32) | objid::bigint) = \
+                 hashtextextended(current_schema(), 1)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        terminate(&pool, holder).await;
+        within_hang("the end of the broker", told).await.unwrap();
+        drop(lease);
+
+        // The lock is free again. This session is lost before the check.
+        let mut session = take_lock(&pool).await.unwrap();
+        let pid = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut session)
+            .await
+            .unwrap();
+        terminate(&pool, pid).await;
+        let error = settle(&mut session).await.unwrap_err();
+        assert!(
+            error.to_string().contains("lost the database session"),
+            "{error}"
+        );
+    }
+}

@@ -14,6 +14,7 @@ use warden_broker::audit_throttle::FlushHeld;
 use warden_broker::config::{BackendSettings, Config};
 use warden_broker::github_app::GithubApi;
 use warden_broker::identity::TailscaleServeIdentity;
+use warden_broker::lease::BrokerLease;
 use warden_broker::notify::{ChannelSettings, Fallback, Notifier};
 use warden_broker::offers_cache::RepositoryOfferCache;
 use warden_broker::policy::{LocalBackend, OnePasswordConnect, SecretBackend};
@@ -178,44 +179,11 @@ async fn secret_backend(
     }
 }
 
-/// A detached session owns the PostgreSQL advisory lock until process shutdown.
-/// A broken session cannot be replaced while in-flight calls still exist.
-struct BrokerLease {
-    monitor: tokio::task::JoinHandle<()>,
-}
-
-impl Drop for BrokerLease {
-    fn drop(&mut self) {
-        self.monitor.abort();
-    }
-}
-
-impl BrokerLease {
-    async fn claim(pool: &sqlx::PgPool) -> Result<Self> {
-        use sqlx::Connection as _;
-
-        let mut conn = pool.acquire().await?.detach();
-        let held: bool = sqlx::query_scalar(
-            "SELECT pg_try_advisory_lock(hashtextextended(current_schema(), 1))",
-        )
-        .fetch_one(&mut conn)
-        .await?;
-        anyhow::ensure!(held, "another broker owns this deployment");
-        Ok(Self {
-            monitor: tokio::spawn(async move {
-                loop {
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                    if !matches!(
-                        tokio::time::timeout(Duration::from_secs(3), conn.ping()).await,
-                        Ok(Ok(()))
-                    ) {
-                        tracing::error!(target: TARGET, "lost the database session that owns this deployment");
-                        std::process::exit(1);
-                    }
-                }
-            }),
-        })
-    }
+/// The database session that makes this the broker of its deployment is gone, so another one
+/// may start: end now, with whatever is under way.
+fn lease_lost() {
+    tracing::error!(target: TARGET, "lost the database session that owns this deployment");
+    std::process::exit(1);
 }
 
 /// The broker's audience, and the catalog to pin if this is the deployment's first start.
@@ -242,7 +210,7 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
     };
     let pause = |wait: server_cli::Wait| tokio::time::sleep(wait.duration());
     let pool = server_cli::open_database_or_tell(config, teller, pause, || began.elapsed()).await?;
-    let lease = BrokerLease::claim(&pool).await?;
+    let lease = BrokerLease::claim(&pool, lease_lost).await?;
     let (audience, initial_pin) = check_binding(config, &pool).await?;
     let audit = server_cli::open_audit_or_tell(&pool, teller, pause, || began.elapsed()).await;
     let audit = Arc::new(audit);
@@ -368,6 +336,8 @@ fn log_listening(config: &Config, api: &TcpListener, approval: &TcpListener) -> 
 
 pub(super) async fn serve() -> Result<()> {
     server_cli::start_logging();
+    #[cfg(feature = "testkit")]
+    let _sooner = warden_broker::testkit::settle_sooner();
     // This reads secret files, so it does not run on the async workers.
     let config = tokio::task::spawn_blocking(Config::from_env)
         .await

@@ -29,11 +29,23 @@ pub use closed_port::ClosedPort;
 pub use database::{create_database, new_database, with_database};
 pub use hung::HungCommits;
 
-/// Connection settings for children that run against the isolated test cluster.
+/// What tells a server built with this feature to call [`settle_sooner`].
+const SETTLE_SOONER: &str = "TESTKIT_SETTLE_SOONER";
+
+/// Connection settings for children that run against the isolated test cluster. A server
+/// among them does not wait for an earlier broker to end.
 pub fn postgres_env() -> impl Iterator<Item = (&'static str, std::ffi::OsString)> {
     ["PGHOST", "PGPORT", "PGUSER", "PGDATABASE"]
         .into_iter()
         .filter_map(|name| std::env::var_os(name).map(|value| (name, value)))
+        .chain([(SETTLE_SOONER, "1".into())])
+}
+
+/// In a server that a test started with [`postgres_env`]: do not wait for an earlier broker to
+/// end, until the result is dropped. No release has this.
+#[must_use = "the server waits as before once this is dropped"]
+pub fn settle_sooner() -> Option<Lowered> {
+    std::env::var_os(SETTLE_SOONER).map(|_| crate::lease::SETTLE_MS.lower(0))
 }
 pub use github_app::github_app_key;
 pub use notify::{CapturingNotifier, FailingNotifier, LongErrorNotifier};
