@@ -413,10 +413,10 @@ pub(crate) enum RequestKind {
     Release {
         /// The repository, `owner/name`.
         repository: RepoName,
-        /// The tag to release, such as v1.2.3.
+        /// The tag to release, such as v1.2.3, 2026.12.1 or cli/v1.2.0.
         tag: ReleaseTag,
-        /// The commit the tag points at: 40 lowercase hex characters, on the
-        /// repository's default branch.
+        /// The commit the tag points at: 40 lowercase hex characters. The owner is
+        /// warned when it is not on the repository's default branch.
         #[arg(long)]
         commit: CommitId,
         /// Requested duration, 1m to 365d (for example 2h30m).

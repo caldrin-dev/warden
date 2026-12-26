@@ -130,7 +130,7 @@ async fn record_broken_off(
             (Recorded::Nothing, ReleaseStep::Tag | ReleaseStep::Manifest) => {
                 let reason = StepFailure::BrokeOff.message();
                 requests
-                    .release_step_failed(agent, &release, step, reason)
+                    .release_step_failed(agent, &release, step, &reason)
                     .await;
             }
         }

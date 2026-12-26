@@ -55,7 +55,9 @@ pub struct ManifestSpec {
 }
 
 impl ManifestSpec {
-    /// The manifest's file name for `version`.
+    /// The manifest's file name for `version`, which is a
+    /// [`ReleaseTag::file_version`](warden_broker_proto::release::ReleaseTag::file_version),
+    /// so that the name has no path separator or odd character.
     #[must_use]
     pub fn file_name(&self, version: &str) -> String {
         self.pattern.replace(VERSION_PLACEHOLDER, version)
