@@ -7,8 +7,12 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use warden_broker::audit::{self, AuditEvent};
 use warden_broker::requests::{self, AuditOutcome, Clock, FAR_FUTURE};
-use warden_broker::testkit::{TestBroker, break_audit_log, repair_audit_log, wait};
+use warden_broker::testkit::{
+    TestBroker, break_audit_log, hold_write_lock, repair_audit_log, wait,
+};
 use warden_broker_proto::{AgentName, Id, RequestStatus, Window};
+
+use crate::common::hung::HungLog;
 
 /// What keeps the log from taking an entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,7 +23,7 @@ enum Fault {
     Insert,
     /// The clock can date no entry.
     Clock,
-    /// Another session has the table, so each insert hangs.
+    /// Each insert hangs in the database, with the write lock held.
     Hang,
 }
 
@@ -50,11 +54,8 @@ async fn status(broker: &TestBroker, id: &Id) -> RequestStatus {
     requests.status(&bot(), id, Duration::ZERO).await.unwrap()
 }
 
-/// A transaction that keeps the log's table from each insert.
-type Holder = sqlx::Transaction<'static, sqlx::Postgres>;
-
 /// Bring `fault` about. What this returns is part of it.
-async fn begin_fault(broker: &TestBroker, fault: Fault) -> Option<Holder> {
+async fn begin_fault(broker: &TestBroker, fault: Fault) -> Option<HungLog> {
     let pool = &broker.state().pool;
     match fault {
         Fault::Refused => break_audit_log(pool).await,
@@ -67,37 +68,30 @@ async fn begin_fault(broker: &TestBroker, fault: Fault) -> Option<Holder> {
             .await;
         }
         Fault::Clock => broker.clock.set(FAR_FUTURE),
-        Fault::Hang => {
-            let mut tx = pool.begin().await.unwrap();
-            sqlx::query("LOCK TABLE audit_entries IN SHARE MODE")
-                .execute(&mut *tx)
-                .await
-                .unwrap();
-            return Some(tx);
-        }
+        Fault::Hang => return Some(HungLog::new(pool).await),
     }
     None
 }
 
-/// End `fault`, which began at `now` with `holder`.
-async fn end_fault(broker: &TestBroker, fault: Fault, now: i64, holder: Option<Holder>) {
+/// End `fault`, which began at `now` with `hung`.
+async fn end_fault(broker: &TestBroker, fault: Fault, now: i64, hung: Option<HungLog>) {
     match fault {
         Fault::Refused => repair_audit_log(&broker.state().pool).await,
         Fault::Insert => sql(broker, "DROP TRIGGER refuse_it ON audit_entries").await,
         Fault::Clock => broker.clock.set(now),
-        Fault::Hang => holder.unwrap().rollback().await.unwrap(),
+        Fault::Hang => hung.unwrap().let_go().await,
     }
 }
 
 /// Do `ending` on the request `id`, which has the approval token `token` or is granted.
-/// Returns what the owner is told of the entry, how the request ended and the kind of the
-/// entry.
+/// Returns what the owner is told of the entry, if anything, how the request ended and the
+/// kind of the entry.
 async fn end(
     broker: &TestBroker,
     ending: Ending,
     id: &Id,
     token: &str,
-) -> (AuditOutcome, RequestStatus, &'static str) {
+) -> (Option<AuditOutcome>, RequestStatus, &'static str) {
     let requests = &broker.state().requests;
     let pool = &broker.state().pool;
     match ending {
@@ -109,11 +103,11 @@ async fn end(
                 .unwrap();
             let grant = Id::try_from(grant).unwrap();
             let outcome = requests.revoke_grant(&grant, "owner").await.unwrap();
-            (outcome, RequestStatus::Revoked, "grant_revoked")
+            (Some(outcome), RequestStatus::Revoked, "grant_revoked")
         }
         Ending::RevokeAgent => {
             let outcome = requests.revoke_agent(&bot()).await.unwrap();
-            (outcome, RequestStatus::Revoked, "agent_revoked")
+            (Some(outcome), RequestStatus::Revoked, "agent_revoked")
         }
         Ending::RevokeAgentCommand => {
             let clock: Arc<dyn Clock> = Arc::clone(&broker.clock) as _;
@@ -122,21 +116,24 @@ async fn end(
                 .unwrap();
             let audit = &broker.state().audit;
             let written = requests::write_entries(pool, audit, &revoked.entries, &clock).await;
-            (written.outcome, RequestStatus::Revoked, "agent_revoked")
+            (
+                Some(written.outcome),
+                RequestStatus::Revoked,
+                "agent_revoked",
+            )
         }
         Ending::Deny => {
             let outcome = requests.deny(token).await.unwrap();
-            (outcome, RequestStatus::Denied, "denied")
+            (Some(outcome), RequestStatus::Denied, "denied")
         }
         Ending::Cancel => {
             requests.cancel(&bot(), id).await.unwrap();
-            let outcome = AuditOutcome::Missing;
-            (outcome, RequestStatus::Cancelled, "request_cancelled")
+            (None, RequestStatus::Cancelled, "request_cancelled")
         }
         Ending::Expire => {
             broker.clock.advance(24 * 3600);
             assert_eq!(requests.sweep_expired().await.unwrap(), 1);
-            (AuditOutcome::Missing, RequestStatus::Expired, "expired")
+            (None, RequestStatus::Expired, "expired")
         }
     }
 }
@@ -171,24 +168,53 @@ async fn ends(ending: Ending, fault: Fault) {
     let before = audit::verify(pool).await.unwrap().seq;
     let now = broker.clock.now();
 
-    let holder = begin_fault(&broker, fault).await;
-    let denied = requests.deny(&first_token).await.unwrap();
+    let hung = begin_fault(&broker, fault).await;
+    let deny = async {
+        let outcome = requests.deny(&first_token).await.unwrap();
+        (outcome, requests.unwritten_entry_count().await.unwrap())
+    };
+    let ending = end(&broker, ending, &created.id, &token);
+    let ((denied, _), (outcome, ended, kind)) = if let Some(hung) = &hung {
+        // The second needs the write lock while the append of the first hangs with it.
+        let ending = async {
+            hung.until_hung(1).await;
+            ending.await
+        };
+        let ended = tokio::join!(deny, ending);
+        // And it leaves the lock to the next, with the log as it was.
+        let other = hold_write_lock(pool).await;
+        other.rollback().await.unwrap();
+        ended
+    } else {
+        let denied = deny.await;
+        assert_eq!(denied.1, 1, "{what}");
+        (denied, ending.await)
+    };
     assert_eq!(denied, AuditOutcome::Missing, "{what}");
-    let (outcome, ended, kind) = end(&broker, ending, &created.id, &token).await;
-    assert_eq!(outcome, AuditOutcome::Missing, "{what}");
+    if let Some(outcome) = outcome {
+        assert_eq!(outcome, AuditOutcome::Missing, "{what}");
+    }
+    // Revoking an agent also says which of its requests ended.
+    let entries = 2 + usize::from(kind == "agent_revoked");
+    let waiting = requests.unwritten_entry_count().await.unwrap();
+    assert_eq!(usize::try_from(waiting).unwrap(), entries, "{what}");
     if fault != Fault::Clock {
         assert_eq!(status(&broker, &created.id).await, ended, "{what}");
     }
     assert!(warns(&broker).await, "{what}");
 
-    end_fault(&broker, fault, now, holder).await;
+    end_fault(&broker, fault, now, hung).await;
     assert_eq!(status(&broker, &created.id).await, ended, "{what}");
     assert_eq!(status(&broker, &first.id).await, RequestStatus::Denied);
     assert_eq!(audit::verify(pool).await.unwrap().seq, before, "{what}");
-    for _ in 0..2 {
-        requests.flush_waiting_entries().await;
-    }
-    assert_eq!(requests.unwritten_entry_count().await.unwrap(), 0, "{what}");
+    // As the sweep does, which leaves it to a write that is under way: one that hung ends
+    // its pass at the entry that it could not write.
+    wait::within_hang("writing what waits", async {
+        while requests.unwritten_entry_count().await.unwrap() > 0 {
+            requests.flush_waiting_entries().await;
+        }
+    })
+    .await;
     assert!(!warns(&broker).await, "{what}");
     audit::verify(pool).await.unwrap();
     let written: Vec<String> = warden_broker::testkit::audit_entries(pool)
@@ -199,9 +225,7 @@ async fn ends(ending: Ending, fault: Fault) {
         .filter(|kind| kind != "error")
         .collect();
     assert_eq!(written[..2], ["denied", kind], "{what}: {written:?}");
-    // Revoking an agent also says which of its requests ended.
-    let more = usize::from(kind == "agent_revoked");
-    assert_eq!(written.len(), 2 + more, "{what}: {written:?}");
+    assert_eq!(written.len(), entries, "{what}: {written:?}");
 }
 
 async fn all_end(fault: Fault, endings: &[Ending]) {
@@ -269,9 +293,12 @@ async fn access_ends_with_an_unusable_clock() {
     all_end(Fault::Clock, &EVERY[..5]).await;
 }
 
-/// The insert hangs for as long as the test wants, with the write lock held.
+/// Two appends hang one after the other for as long as the test wants, each with the write
+/// lock held: that of the ending, and that of one before it.
 #[tokio::test]
-async fn an_append_that_hangs_does_not_stop_a_revocation() {
-    let ended = Box::pin(ends(Ending::RevokeGrant, Fault::Hang));
-    wait::within_hang("ending access", ended).await;
+async fn access_ends_while_appends_hang() {
+    let all = EVERY.map(|ending| tokio::spawn(Box::pin(ends(ending, Fault::Hang))));
+    for one in all {
+        wait::within_hang("ending access", one).await.unwrap();
+    }
 }

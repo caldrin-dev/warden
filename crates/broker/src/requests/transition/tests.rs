@@ -84,13 +84,24 @@ async fn a_commit_that_does_not_answer_is_an_error_and_leaves_both_or_neither() 
     let (_dir, pool, audit) = log().await;
     sqlx::raw_sql(
         "CREATE FUNCTION hang() RETURNS trigger LANGUAGE plpgsql AS $$
-             BEGIN PERFORM pg_sleep(4); RETURN NULL; END $$;
+             BEGIN
+                 WHILE NOT pg_try_advisory_xact_lock_shared(
+                     hashtextextended(current_schema(), 7)) LOOP
+                     PERFORM pg_sleep(0.01);
+                 END LOOP;
+                 RETURN NULL;
+             END $$;
          CREATE CONSTRAINT TRIGGER hang AFTER INSERT ON delegates DEFERRABLE INITIALLY DEFERRED
              FOR EACH ROW EXECUTE FUNCTION hang()",
     )
     .execute(&pool)
     .await
     .unwrap();
+    let mut hanging = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(current_schema(), 7))")
+        .execute(&mut *hanging)
+        .await
+        .unwrap();
     audit.set_statement_wait(Duration::from_millis(200));
     let mut tx = begin(&pool).await.unwrap();
     change(&mut tx).await;
@@ -98,7 +109,13 @@ async fn a_commit_that_does_not_answer_is_an_error_and_leaves_both_or_neither() 
     assert!(matches!(late, Err(AuditError::CommitUnknown)), "{late:?}");
 
     // The next writer waits for the database to be done with it.
-    begin(&pool).await.unwrap().rollback().await.unwrap();
+    hanging.rollback().await.unwrap();
+    crate::test_wait::within_hang("the commit ending", async {
+        while !is_unlocked(&pool).await {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
     let after = stored(&pool).await;
     assert!(after == (1, 2) || after == (0, 0), "{after:?}");
     audit.append(events().remove(0)).await.unwrap();

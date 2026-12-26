@@ -1,0 +1,88 @@
+//! An audit log whose appends hang in the database itself, as on a disk that has stalled.
+//! Unlike `AuditLog::stall_appends`, this goes through the real append: it holds the write
+//! lock, and only the limits that warden sets end it.
+
+use sqlx::{PgPool, Postgres, Transaction};
+use warden_broker::testkit::wait::within_hang;
+
+/// How long a writer waits for the write lock, in milliseconds.
+const LOCK_WAIT_MS: i64 = 5_000;
+
+/// Each insert into the log hangs until this is let go.
+pub(crate) struct HungLog {
+    pool: PgPool,
+    holder: Transaction<'static, Postgres>,
+}
+
+impl HungLog {
+    pub(crate) async fn new(pool: &PgPool) -> Self {
+        // What a sequence counts stays when the transaction of the append is rolled back.
+        // The function polls, so that the limit on waiting for a lock does not end it.
+        sqlx::raw_sql(
+            "CREATE SEQUENCE hung_appends MINVALUE 0;
+             CREATE SEQUENCE longest_append MINVALUE 0;
+             SELECT nextval('hung_appends'), nextval('longest_append');
+             CREATE FUNCTION hang_append() RETURNS trigger LANGUAGE plpgsql AS $$
+             DECLARE
+                 allowed BIGINT := (SELECT setting::bigint FROM pg_settings
+                                    WHERE name = 'statement_timeout');
+             BEGIN
+                 IF allowed = 0 THEN
+                     allowed := 2147483647;
+                 END IF;
+                 PERFORM setval('longest_append',
+                     greatest(allowed, (SELECT last_value FROM longest_append)));
+                 PERFORM nextval('hung_appends');
+                 WHILE NOT pg_try_advisory_xact_lock_shared(
+                     hashtextextended(current_schema(), 7)) LOOP
+                     PERFORM pg_sleep(0.01);
+                 END LOOP;
+                 RETURN NEW;
+             END $$;
+             CREATE TRIGGER hang_append BEFORE INSERT ON audit_entries
+                 FOR EACH ROW EXECUTE FUNCTION hang_append()",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        let mut holder = pool.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(current_schema(), 7))")
+            .execute(&mut *holder)
+            .await
+            .unwrap();
+        Self {
+            pool: pool.clone(),
+            holder,
+        }
+    }
+
+    /// Wait until `count` appends have got as far as their insert, and hung there.
+    pub(crate) async fn until_hung(&self, count: i64) {
+        within_hang("an append reaching the database", async {
+            while sqlx::query_scalar::<_, i64>("SELECT last_value FROM hung_appends")
+                .fetch_one(&self.pool)
+                .await
+                .unwrap()
+                < count
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+    }
+
+    /// Let the appends through from now on. Each that hung had a limit so short that a
+    /// writer gets the lock although two before it hang for all of theirs.
+    pub(crate) async fn let_go(self) {
+        let longest: i64 = sqlx::query_scalar("SELECT last_value FROM longest_append")
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+        assert!(longest > 0, "no append hung");
+        assert!(
+            2 * longest < LOCK_WAIT_MS,
+            "an append may hang for {longest} ms with the write lock"
+        );
+        self.holder.rollback().await.unwrap();
+    }
+}

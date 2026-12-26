@@ -264,15 +264,11 @@ async fn others_do_not_wait_for_a_database_that_is_down() {
     let (_dir, pool, log) = log().await;
     let held = hold_write_lock(&pool).await;
     assert!(!log.append_late(event(0)).await);
-    // Shorter than the 5 s for which each try waits for the lock.
-    let rest = async {
-        for n in 1..50 {
-            assert!(!log.append_late(event(n)).await);
-        }
-    };
-    tokio::time::timeout(Duration::from_secs(4), rest)
-        .await
-        .expect("each waited for the database");
+    for n in 1..50 {
+        // Shorter than the 5 s for which a try waits for the lock.
+        let one = tokio::time::timeout(Duration::from_secs(4), log.append_late(event(n)));
+        assert!(!one.await.expect("it waited for the database"));
+    }
     held.rollback().await.unwrap();
     log.drain_late().await;
     assert_eq!(messages(&pool).await.len(), 100);

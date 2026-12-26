@@ -22,6 +22,8 @@ use warden_broker_proto::{
     Window,
 };
 
+use crate::common::hung::HungLog;
+
 async fn audit_events(broker: &TestBroker) -> Vec<Value> {
     broker
         .audit_entries()
@@ -597,34 +599,13 @@ async fn assert_no_write_lock_while_log_waits<T: Send + 'static>(
 }
 
 /// How long a statement on a log that hangs may take in these tests: shorter than the
-/// real 30 s, and given up in the same way.
-const SHORT_STATEMENT: Duration = Duration::from_millis(200);
+/// real 2 s, and given up in the same way.
+const SHORT_STATEMENT: Duration = Duration::from_secs(1);
 
-/// Have each statement that writes the audit log hang in the database, until the result is
-/// dropped.
-async fn hang_the_log(broker: &TestBroker) -> sqlx::Transaction<'static, sqlx::Postgres> {
+/// Have each append hang in the database, with the write lock held.
+async fn hang_the_log(broker: &TestBroker) -> HungLog {
     broker.state().audit.set_statement_wait(SHORT_STATEMENT);
-    let mut tx = broker.state().pool.begin().await.unwrap();
-    sqlx::query("LOCK TABLE audit_entries IN SHARE MODE")
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    tx
-}
-
-/// Wait until a writer holds the write lock.
-async fn until_locked(broker: &TestBroker) {
-    within_hang("a writer taking the write lock", async {
-        let is_free = "SELECT pg_try_advisory_xact_lock(hashtextextended(current_schema(), 0))";
-        while sqlx::query_scalar(is_free)
-            .fetch_one(&broker.state().pool)
-            .await
-            .unwrap()
-        {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
+    HungLog::new(&broker.state().pool).await
 }
 
 /// A change that gives access holds the write lock while its entries are written, as both
@@ -636,12 +617,12 @@ async fn assert_lock_given_back<T: Send + 'static, E: Send + 'static>(
 ) {
     let hanging = hang_the_log(broker).await;
     let change = tokio::spawn(change);
-    until_locked(broker).await;
+    hanging.until_hung(1).await;
     let made = within_hang("the change giving up", change).await.unwrap();
     assert!(made.is_err(), "made without its entry");
     let other = hold_write_lock(&broker.state().pool).await;
     other.rollback().await.unwrap();
-    hanging.rollback().await.unwrap();
+    hanging.let_go().await;
 }
 
 #[tokio::test]
@@ -770,7 +751,7 @@ async fn a_revocation_goes_through_once_a_change_that_hangs_on_the_log_is_given_
 
     let passkeys = broker.state().passkeys.clone();
     let other = tokio::spawn(async move { passkeys.create_enrollment_code().await });
-    until_locked(&broker).await;
+    hanging.until_hung(1).await;
     let outcome = broker
         .state()
         .requests
@@ -780,7 +761,7 @@ async fn a_revocation_goes_through_once_a_change_that_hangs_on_the_log_is_given_
     assert_eq!(outcome, AuditOutcome::Missing);
     assert_eq!(status(&broker, &created).await, RequestStatus::Revoked);
     assert!(other.await.unwrap().is_err(), "made without its entry");
-    hanging.rollback().await.unwrap();
+    hanging.let_go().await;
 }
 
 #[tokio::test]
