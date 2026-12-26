@@ -69,7 +69,8 @@ pub enum Error {
 }
 
 impl From<sqlx::Error> for Error {
-    fn from(_: sqlx::Error) -> Self {
+    fn from(e: sqlx::Error) -> Self {
+        tracing::error!(error = %e, "the database did not serve an operation's record");
         Self::Unavailable
     }
 }
@@ -87,6 +88,7 @@ impl From<AuditError> for Error {
 impl From<RequestError> for Error {
     fn from(e: RequestError) -> Self {
         match e {
+            RequestError::Db(e) => e.into(),
             RequestError::Audit(e) => e.into(),
             RequestError::PasskeyRemoved => Self::PasskeyRemoved,
             _ => Self::Unavailable,

@@ -2,6 +2,8 @@
 
 import hashlib
 import sqlite3
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -44,7 +46,7 @@ class Migration(unittest.TestCase):
         self.addCleanup(self.pg.close)
 
     def test_dry_run_and_restored_behaviour(self):
-        self.assertEqual(migration.run(self.path, False)["requests"], 1)
+        self.assertEqual(migration.run(self.path, False)[0]["requests"], 1)
         self.assertIsNone(
             self.pg.execute("SELECT to_regnamespace('warden')").fetchone()[0]
         )
@@ -117,6 +119,69 @@ class Migration(unittest.TestCase):
             self.pg.execute("SELECT audience,catalog FROM broker_identity").fetchone(),
             ("a" * 32, "local"),
         )
+
+    def test_a_committed_copy_returns_its_deployment_and_keeps_the_audience(self):
+        audience = self.path.with_name("audience")
+        audience.write_text("a" * 32 + "\n")
+        self.source.execute("UPDATE automatic_rules SET state='needs_review'")
+        self.source.commit()
+        self.addCleanup(self.pg.rollback)
+        self.addCleanup(
+            lambda: (
+                self.pg.execute("DROP SCHEMA IF EXISTS warden CASCADE"),
+                self.pg.commit(),
+            )
+        )
+        counts, deployment = migration.run(self.path, True, audience, "local")
+        self.assertEqual(counts["requests"], 1)
+        self.assertEqual(
+            self.pg.execute(
+                "SELECT version,deployment,audience,catalog FROM warden.broker_identity"
+            ).fetchall(),
+            # The version that no release up to 0.35.0 looks for.
+            [(2, deployment, "a" * 32, "local")],
+        )
+        for version, refused in (
+            (1, psycopg.errors.CheckViolation),
+            (2, psycopg.errors.UniqueViolation),
+        ):
+            with self.assertRaises(refused), self.pg.transaction():
+                self.pg.execute(
+                    "INSERT INTO warden.broker_identity(version,deployment) VALUES(%s,%s)",
+                    (version, "0" * 32),
+                )
+
+    def test_the_command_prints_the_setting_of_a_committed_copy_only(self):
+        audience = self.path.with_name("audience")
+        audience.write_text("a" * 32 + "\n")
+        self.source.execute("UPDATE automatic_rules SET state='needs_review'")
+        self.source.commit()
+        self.addCleanup(
+            lambda: (
+                self.pg.execute("DROP SCHEMA IF EXISTS warden CASCADE"),
+                self.pg.commit(),
+            )
+        )
+
+        def printed(*args):
+            result = subprocess.run(
+                [sys.executable, migration.__file__, self.path, *args],
+                check=False,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.splitlines()
+
+        self.assertRegex("\n".join(printed()), r"\Averified and rolled back [^\n]*\Z")
+        lines = printed("--commit", "--audience", audience, "--revision", "local")
+        deployment = self.pg.execute(
+            "SELECT deployment FROM warden.broker_identity"
+        ).fetchone()[0]
+        self.pg.rollback()
+        # As the server reads it: the schema, then the id that the schema holds.
+        self.assertEqual(lines[1:], [f"WARDEN_DEPLOYMENT=warden:{deployment}"])
 
     def test_failed_copy_leaves_no_schema(self):
         self.source.execute("INSERT INTO passkeys VALUES('bad','x',?,1,0)", ("a\0b",))

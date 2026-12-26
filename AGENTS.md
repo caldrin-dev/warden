@@ -58,7 +58,8 @@ The paths that carry a rule:
 
 | Path | Rule |
 |---|---|
-| `crates/broker/migrations` | SQLite migrations, applied at startup; never edit a released one, add a new file |
+| `crates/broker/postgres` | PostgreSQL migrations, which the schema owner applies by hand to an existing database; never edit a released one, add a new file |
+| `crates/broker/migrations` | the SQLite migrations of earlier versions, which only tests still apply; never edit one |
 | `crates/broker/src/testkit` | test helpers (throwaway `sshd`, fixtures), behind the `testkit` feature |
 | `crates/hook` | the pure detection library behind `warden hook check`: no I/O |
 | `crates/demo` | the throwaway local demo: never in the image, released only as its own archive (`docs/demo.md`) |

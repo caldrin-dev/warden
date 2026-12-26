@@ -204,7 +204,9 @@ impl Requests {
         if !cuts.is_empty() && self.settle_entries(&stored).await == AuditOutcome::Missing {
             for Cut { what, entries } in cuts {
                 // The log may have taken the entries of some of them.
-                if self.outcome_of(&entries).await == AuditOutcome::Missing {
+                let outcome = self.outcome_of(&entries).await;
+                self.moved();
+                if outcome == AuditOutcome::Missing {
                     self.tell_owner_unaudited(what);
                 }
             }
@@ -264,11 +266,15 @@ impl Requests {
                     ("Stopping", stopped)
                 }
             };
+            // Whatever came of it: a try that fails can take as long as one that works.
+            self.moved();
             match cut {
-                Ok(Some(entries)) => cuts.push(Cut {
-                    what: format!("{how} automatic approval rule {}", rule.id),
-                    entries,
-                }),
+                Ok(Some(entries)) => {
+                    cuts.push(Cut {
+                        what: format!("{how} automatic approval rule {}", rule.id),
+                        entries,
+                    });
+                }
                 Ok(None) => {}
                 Err(error) => {
                     tracing::error!(rule = %rule.id, %error, "could not cut a rule to the GitHub permission file");

@@ -15,7 +15,6 @@
 //! that one restarted over and over does not tell the owner each time, and for
 //! `warden-server doctor`.
 
-use std::path::Path;
 use std::time::Duration;
 
 use sqlx::{PgPool, Row as _};
@@ -25,7 +24,7 @@ use super::limits::due;
 use super::{Clock, Requests, begin};
 use crate::audit::{AuditError, DATABASE_LATE, DATABASE_WAIT};
 use crate::notify::{Doorbell, Notifier, NotifyError};
-use crate::store;
+use crate::store::{self, Deployment};
 
 /// How long after a notice that was delivered the owner is told again, while the
 /// trouble lasts.
@@ -272,13 +271,13 @@ impl Teller<'_> {
     }
 }
 
-/// What the server that uses the database file `db` found wrong with its log when it
+/// What the server that uses the database of `db` found wrong with its log when it
 /// last looked, read without changing it. A database from before this was stored says
 /// nothing.
 ///
 /// # Errors
 /// Why the database could not be read.
-pub(crate) async fn trouble_read_only(db: &Path) -> Result<Option<Trouble>, String> {
+pub(crate) async fn trouble_read_only(db: &Deployment) -> Result<Option<Trouble>, String> {
     let pool = store::open_read_only(db).await.map_err(|e| e.to_string())?;
     let found = lasting(&pool).await.map_err(|e| e.to_string());
     pool.close().await;

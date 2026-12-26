@@ -11,30 +11,46 @@ mod closed_port;
 mod database;
 pub mod github_app;
 pub mod github_release;
+mod hung;
 mod notify;
+mod relay_key;
 pub mod sshd;
 pub mod upstream;
 
 /// Waiting on a condition, bounded by one hang guard.
 pub use crate::test_wait as wait;
 pub use audit::{
-    audit_entries, audit_events, audit_text, break_audit_log, hold_write_lock, repair_audit_log,
-    wait_for_audit, wait_for_audit_kind,
+    Lowered, audit_entries, audit_events, audit_text, break_audit_log, give_up_on_the_lock_soon,
+    hold_write_lock, let_fewer_entries_wait, repair_audit_log, wait_for_audit, wait_for_audit_kind,
 };
 pub use backend::{CaState, FakeBackend};
 pub use broker::{BaseUrls, LiveHold, TestBroker, TestResponse, request_signature};
 pub use clock::ManualClock;
 pub use closed_port::ClosedPort;
 pub use database::{create_database, new_database, with_database};
+pub use hung::HungCommits;
 
-/// Connection settings for children that run against the isolated test cluster.
+/// What tells a server built with this feature to call [`settle_sooner`].
+const SETTLE_SOONER: &str = "TESTKIT_SETTLE_SOONER";
+
+/// Connection settings for children that run against the isolated test cluster. A server
+/// among them does not wait for an earlier broker to end.
 pub fn postgres_env() -> impl Iterator<Item = (&'static str, std::ffi::OsString)> {
     ["PGHOST", "PGPORT", "PGUSER", "PGDATABASE"]
         .into_iter()
         .filter_map(|name| std::env::var_os(name).map(|value| (name, value)))
+        .chain([(SETTLE_SOONER, "1".into())])
+}
+
+/// In a server that a test started with [`postgres_env`]: do not wait for an earlier broker to
+/// end, until the result is dropped. No release has this.
+#[must_use = "the server waits as before once this is dropped"]
+pub fn settle_sooner() -> Option<Lowered> {
+    std::env::var_os(SETTLE_SOONER).map(|_| crate::lease::SETTLE_MS.lower(0))
 }
 pub use github_app::github_app_key;
 pub use notify::{CapturingNotifier, FailingNotifier, LongErrorNotifier};
+pub use relay_key::relay_key_file;
 pub use upstream::{HttpsUpstream, Received};
 
 use webauthn_authenticator_rs::softpasskey::SoftPasskey;

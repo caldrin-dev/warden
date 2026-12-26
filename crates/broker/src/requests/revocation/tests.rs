@@ -92,7 +92,7 @@ async fn an_entry_waits_in_the_database_until_it_is_in_the_log() {
     let entry = commit_one(&pool, 1000).await;
     assert_eq!(unwritten_entries(&pool).await.unwrap(), [entry]);
     assert_eq!(crate::audit::verify(&pool).await.unwrap().seq, 0);
-    let db = dir.path().join("warden.db");
+    let db = store::fixture::deployment(dir.path().join("warden.db"));
     assert_eq!(count_waiting_read_only(&db).await.unwrap(), 1);
 
     let (_, clock) = clock_at(1000);

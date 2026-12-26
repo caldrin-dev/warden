@@ -64,7 +64,7 @@ fn says_it_is_a_demo_and_stays_on_loopback_whatever_the_environment_says() {
         ("WARDEN_API_LISTEN", "0.0.0.0:8080"),
         ("WARDEN_APPROVAL_LISTEN", "0.0.0.0:8081"),
         ("WARDEN_PUBLIC_URL", "https://warden.example.ts.net"),
-        ("WARDEN_DB_PATH", "/nonexistent/warden.db"),
+        ("WARDEN_DEPLOYMENT", "not a deployment"),
     ]);
     let banner = read_banner(&mut BufReader::new(stdout).lines());
     assert!(banner.contains("WARDEN DEMO"), "{banner}");
@@ -131,7 +131,8 @@ fn deletes_its_data_when_stopped_and_verifies_the_audit_log() {
     let mut lines = BufReader::new(stdout).lines();
     let banner = read_banner(&mut lines);
     let dir = PathBuf::from(word_after(&banner, "Data in "));
-    assert!(dir.join("warden.db").is_file(), "{}", dir.display());
+    // What is gone at the end was there, in the directory that the banner names.
+    assert!(dir.join("agent.env").is_file(), "{}", dir.display());
 
     let pid = Pid::from_child(&running.0);
     kill_process(pid, Signal::TERM).unwrap();

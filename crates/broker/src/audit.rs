@@ -34,6 +34,8 @@ mod waiting;
 pub(crate) use self::ending::{Log, commit_waiting};
 use self::limits::{APPEND_WAIT, limit_statements, within};
 pub(crate) use self::limits::{Checkout, GRACE, STATEMENT_WAIT};
+#[cfg(feature = "testkit")]
+pub(crate) use self::waiting::MAX_WAITING;
 pub(crate) use self::waiting::{Keep, log_waiting};
 
 pub use self::accept::last_recorded;
@@ -672,4 +674,4 @@ impl AuditLog {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

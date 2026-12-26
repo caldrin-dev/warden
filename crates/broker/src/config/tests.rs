@@ -19,7 +19,10 @@ const SECRET: &str = "ops_not-a-real-token";
 /// A valid configuration, without the Connect token, plus `extra`.
 fn lookup(extra: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> + use<> {
     let base = [
-        ("WARDEN_DB_PATH", "/tmp/warden.db"),
+        (
+            "WARDEN_DEPLOYMENT",
+            "warden:40ad20029e94984d193159667b296d8a",
+        ),
         ("WARDEN_PUBLIC_URL", "https://warden.example.ts.net"),
         ("WARDEN_OWNER_LOGIN", "owner@example.com"),
         ("WARDEN_OP_CONNECT_URL", "http://172.31.251.11:8080"),
@@ -44,6 +47,26 @@ fn link_hosts(extra: &[(&str, &str)]) -> Result<LinkHosts, ConfigError> {
     let mut vars = vec![("WARDEN_OP_CONNECT_TOKEN", SECRET)];
     vars.extend_from_slice(extra);
     Config::from_lookup(lookup(&vars)).map(|config| config.link_hosts)
+}
+
+/// Compose passes a variable that is unset on the host as a blank one.
+#[test]
+fn a_removed_setting_stops_the_server_unless_it_is_blank() {
+    for var in [
+        "WARDEN_DB_PATH",
+        "WARDEN_AUDIT_PATH",
+        "WARDEN_AUDIENCE_PATH",
+        "WARDEN_RELAY_HOST_KEY_PATH",
+    ] {
+        let read = |value| {
+            Config::from_lookup(lookup(&[("WARDEN_OP_CONNECT_TOKEN", SECRET), (var, value)]))
+        };
+        for blank in ["", " \n"] {
+            assert!(read(blank).is_ok(), "{var} {blank:?}");
+        }
+        let refused = read("/data/old").unwrap_err();
+        assert!(refused.to_string().contains(var), "{refused}");
+    }
 }
 
 #[test]
@@ -685,7 +708,7 @@ fn the_opt_in_allows_remote_plain_http_and_it_is_reported() {
 #[test]
 fn the_opt_in_refuses_an_entry_that_does_not_apply() {
     for list in [
-        "WARDEN_DB_PATH",
+        "WARDEN_DEPLOYMENT",
         "WARDEN_NOTIFY_HOMEASSISTANT_WEBHOOK_URL",
         "WARDEN_NOTIFY_NTFY_URL",
     ] {
@@ -758,7 +781,7 @@ fn unknown_settings_are_reported_by_name_only_when_it_is_plain() {
         "WARDEN_PROXY_MAX_CALLS",
         "WARDEN_NOTIFY_NTFY_URL_FILE",
         "WARDEN_OP_CONNECT_TOKEN_FILE",
-        "WARDEN_DB_PATH",
+        "WARDEN_DEPLOYMENT",
         "WARDEN_AGENT_KEY",
         "HOME",
     ];
@@ -791,7 +814,7 @@ fn every_setting_in_the_configuration_reference_is_known() {
         .collect();
     // One from each table, so that a table that is no longer read shows.
     for name in [
-        "WARDEN_DB_PATH",
+        "WARDEN_DEPLOYMENT",
         "WARDEN_API_LISTEN",
         "WARDEN_NOTIFY_NTFY_TOKEN_FILE",
     ] {

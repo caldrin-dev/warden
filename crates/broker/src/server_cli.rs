@@ -15,9 +15,9 @@ use warden_broker_proto::output::{self, Log, Stream, eprintln, println};
 
 use crate::audit::{self, AuditLog};
 use crate::config::{Config, UrlTransport};
-use crate::private_files::{self, DirectoryState};
+use crate::relay::host_key;
 use crate::requests::{self, AuditOutcome, Clock, StoredEntries, SystemClock, Teller};
-use crate::store;
+use crate::store::{self, Deployment};
 
 /// Longest a revocation command waits to open the audit log, which verifies
 /// all of it.
@@ -39,9 +39,10 @@ const DATABASE_RETRY: Duration = Duration::from_hours(1);
 const DATABASE_UNAVAILABLE: &str = "\
     warden has not started, because it cannot open its database. This began at least 5 \
     minutes ago. Nothing works until it can, revoking included. SSH certificates and GitHub \
-    tokens already issued work until they end. The disk may be full, or the file may be \
-    missing, damaged, locked or unreadable. Look at the server's log, and follow \"If the database \
-    cannot be opened\" in docs/deployment.md.";
+    tokens already issued work until they end. The database server may be down or slow, its \
+    disk may be full, or the database may be missing or not be the one that WARDEN_DEPLOYMENT \
+    names. Look at the server's log, and follow \"If the database cannot be opened\" in \
+    docs/deployment.md.";
 
 const LOG_UNAVAILABLE: &str = "\
     warden has not started, because it cannot read the audit log in its database. This began \
@@ -129,53 +130,60 @@ pub fn show_key(name: &AgentName, key: &str) -> Result<()> {
     })
 }
 
+/// `warden-server init-database`: initialize a database, and print the setting that names it.
+///
+/// # Errors
+/// The database cannot be initialized, or the setting cannot be written.
+pub async fn init_database() -> Result<()> {
+    let (pool, deployment) = store::initialize().await?;
+    pool.close().await;
+    output::result(format_args!("{}={deployment}", store::DEPLOYMENT)).with_context(|| {
+        format!(
+            "the database is initialized and its setting cannot be written: {}={deployment}",
+            store::DEPLOYMENT
+        )
+    })
+}
+
+/// Open the database of `deployment` for a command that may come before there is one, as a
+/// first catalog does. Without it, `None` and a note.
+///
+/// # Errors
+/// The database holds another deployment under that name, or cannot be read.
+pub async fn open_if_there(deployment: &Deployment) -> Result<Option<PgPool>> {
+    match store::open_existing(deployment).await {
+        Ok(pool) => Ok(Some(pool)),
+        Err(e) if store::is_missing(&e) => {
+            eprintln!(
+                "note: the database that PGHOST and PGDATABASE name has no deployment \
+                 {deployment} yet, so this does not check that it is the right one"
+            );
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// `warden-server relay-key`: print a new host key for the relay, and its fingerprint apart
+/// from it, so that the key can be piped into a secret store.
+///
+/// # Errors
+/// No key can be made, or it cannot be written.
+pub fn relay_key() -> Result<()> {
+    let key = host_key::generate()?;
+    let text = key.private_key_openssh()?;
+    output::result(format_args!("{}", text.trim_end()))
+        .context("cannot write the key, so run `warden-server relay-key` again")?;
+    eprintln!("{}", key.fingerprint());
+    Ok(())
+}
+
 /// Open the audit log in `pool`. One that does not verify opens and takes no entry.
 ///
 /// # Errors
 /// The log cannot be read.
 pub async fn open_audit(pool: &PgPool) -> Result<AuditLog> {
     AuditLog::open(pool).await.context("opening the audit log")
-}
-
-/// Make the data directory private if it is clearly warden's, and say what
-/// happened if not. Refuses to go on if someone else can replace the files in it,
-/// or in another directory that holds a file warden uses.
-///
-/// `before` is what the check before this one found, if any: a warning that would only
-/// say the same again is not logged. Returns what this one found.
-async fn check_directories(
-    config: &Config,
-    before: Option<&DirectoryState>,
-) -> Result<DirectoryState> {
-    let directory = private_files::directory_of(&config.db_path);
-    let audience = config.audience_path.as_path();
-    let relay_key = config.relay.host_key_path.as_path();
-    let others = [audience, relay_key];
-    let state = private_files::tighten_data_directory(&config.db_path, &others).await?;
-    match &state {
-        // Each time, as it is something warden did.
-        DirectoryState::Tightened => {
-            tracing::info!(path = %directory.display(), "data directory set to mode 0700");
-        }
-        same if before == Some(same) => {}
-        DirectoryState::Readable { reason } => tracing::warn!(
-            path = %directory.display(),
-            %reason,
-            "others can list the data directory, and warden did not change it: they can see \
-             its files' names and sizes, not their contents. warden-server doctor fails it"
-        ),
-        DirectoryState::Unchecked { reason } => tracing::warn!(
-            path = %directory.display(),
-            %reason,
-            "warden could not check the data directory's mode"
-        ),
-        DirectoryState::Private => {}
-    }
-    private_files::check_directories(&[audience]).await?;
-    if config.relay.public_addr.is_some() {
-        private_files::check_directories(&[relay_key]).await?;
-    }
-    Ok(state)
 }
 
 /// Tells the owner, once it has lasted some minutes and then once a day, that the server
@@ -224,17 +232,15 @@ impl<'a> NotStarted<'a> {
 /// It does not exit, because only this process knows when the owner was told: a
 /// supervisor would start another, which would tell them again.
 ///
-/// Every try checks what a new start would. Only the first may create a database: a file
-/// that is missing later was moved away, or is on a volume that is not mounted, and a new
-/// one would have no agents, passkeys or grants.
+/// Every try checks what a new start would. None creates a database: one that is missing was
+/// moved away or is not restored yet, and a new one would have no agents, passkeys or grants.
 ///
 /// Every wait goes through `pause`. `elapsed` says how long ago the start began, by a
 /// clock that nobody can set.
 ///
 /// # Errors
-/// At once, without telling anyone, if someone else can replace the files in warden's
-/// directories, or if waiting does not help, as with the database of a later version or a
-/// path that is no file.
+/// At once, without telling anyone, if waiting does not help, as with the database of a later
+/// version or of another deployment.
 pub async fn open_database_or_tell(
     config: &Config,
     teller: Teller<'_>,
@@ -243,10 +249,8 @@ pub async fn open_database_or_tell(
 ) -> Result<PgPool> {
     let title = "warden: not started, database unavailable";
     let mut not_started = NotStarted::new(teller, title, DATABASE_UNAVAILABLE);
-    let mut directory = None;
     loop {
-        directory = Some(check_directories(config, directory.as_ref()).await?);
-        let opened = store::open_migrated(&config.db_path).await;
+        let opened = store::open_serving(&config.deployment).await;
         let e = match opened {
             Err(e) if store::may_open_later(&e) => e,
             done => return done,
@@ -351,12 +355,12 @@ pub async fn accept_audit(pool: &PgPool, last_entry: Option<u64>) -> Result<()> 
     Ok(())
 }
 
-/// `warden-server audit verify`: verify the log in the database that the marker `db` names,
+/// `warden-server audit verify`: verify the log in the database of the deployment `db`,
 /// and say if entries wait there to be written to it. Changes nothing.
 ///
 /// # Errors
 /// The log does not verify, or the database cannot be read.
-pub async fn verify_audit(db: &Path) -> Result<()> {
+pub async fn verify_audit(db: &Deployment) -> Result<()> {
     let pool = store::open_audit_log(db, true).await?;
     let end = audit::verify(&pool)
         .await
@@ -412,12 +416,12 @@ pub async fn import_audit(pool: &PgPool, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// `warden-server audit export`: write the log in the database that the marker `db` names to
+/// `warden-server audit export`: write the log in the database of the deployment `db` to
 /// standard output, as JSON lines.
 ///
 /// # Errors
 /// The log does not verify, or it cannot be read or written: the output is then not whole.
-pub async fn export_audit(db: &Path) -> Result<()> {
+pub async fn export_audit(db: &Deployment) -> Result<()> {
     let pool = store::open_audit_log(db, true).await?;
     let mut out = tokio::io::BufWriter::new(tokio::io::stdout());
     let end = audit::export(&pool, &mut out)

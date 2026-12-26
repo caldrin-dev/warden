@@ -6,7 +6,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use warden_broker_proto::Id;
 
 use super::{CommitError, WriteTx, begin, begin_recorded, commit_recorded};
-use crate::audit::{AuditError, AuditEvent, AuditLog};
+use crate::audit::{AuditError, AuditEvent, AuditLog, GRACE, STATEMENT_WAIT};
 
 async fn log() -> (tempfile::TempDir, PgPool, AuditLog) {
     let dir = tempfile::tempdir().unwrap();
@@ -84,34 +84,17 @@ async fn a_change_whose_entry_is_refused_is_over_with_its_lock_when_that_is_know
 #[tokio::test]
 async fn a_commit_that_does_not_answer_is_an_error_and_leaves_both_or_neither() {
     let (_dir, pool, audit) = log().await;
-    sqlx::raw_sql(
-        "CREATE FUNCTION hang() RETURNS trigger LANGUAGE plpgsql AS $$
-             BEGIN
-                 WHILE NOT pg_try_advisory_xact_lock_shared(
-                     hashtextextended(current_schema(), 7)) LOOP
-                     PERFORM pg_sleep(0.01);
-                 END LOOP;
-                 RETURN NULL;
-             END $$;
-         CREATE CONSTRAINT TRIGGER hang AFTER INSERT ON delegates DEFERRABLE INITIALLY DEFERRED
-             FOR EACH ROW EXECUTE FUNCTION hang()",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let mut hanging = pool.begin().await.unwrap();
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(current_schema(), 7))")
-        .execute(&mut *hanging)
-        .await
-        .unwrap();
-    audit.set_statement_wait(Duration::from_millis(200));
+    let hung = crate::testkit::HungCommits::new(&pool, "delegates").await;
     let mut tx = begin(&pool).await.unwrap();
     change(&mut tx).await;
-    let late = commit_recorded(&audit, tx, events()).await;
+    let (late, ()) = tokio::join!(commit_recorded(&audit, tx, events()), async {
+        hung.until_hung(1).await;
+        crate::test_wait::pass(STATEMENT_WAIT + GRACE).await;
+    });
     assert!(matches!(late, Err(AuditError::CommitUnknown)), "{late:?}");
 
     // The next writer waits for the database to be done with it.
-    hanging.rollback().await.unwrap();
+    hung.end().await;
     crate::test_wait::within_hang("the commit ending", async {
         while !is_unlocked(&pool).await {
             tokio::task::yield_now().await;
@@ -122,6 +105,42 @@ async fn a_commit_that_does_not_answer_is_an_error_and_leaves_both_or_neither() 
     assert!(after == (1, 2) || after == (0, 0), "{after:?}");
     audit.append(events().remove(0)).await.unwrap();
     crate::audit::verify(&pool).await.unwrap();
+}
+
+/// Other tests lower these or have them pass at once. A revocation gets the write lock
+/// although two entries before it hang for all of their time.
+#[tokio::test]
+async fn how_long_the_write_lock_an_entry_and_a_commit_are_waited_for() {
+    let (_dir, pool, audit) = log().await;
+    assert_eq!(STATEMENT_WAIT, Duration::from_secs(30));
+    assert_eq!(GRACE, Duration::from_secs(2));
+    sqlx::raw_sql(
+        "CREATE SEQUENCE allowed;
+         CREATE FUNCTION note() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN
+                 PERFORM setval('allowed', (SELECT setting::bigint FROM pg_settings
+                                            WHERE name = 'statement_timeout'));
+                 RETURN NEW;
+             END $$;
+         CREATE TRIGGER note BEFORE INSERT ON audit_entries
+             FOR EACH ROW EXECUTE FUNCTION note()",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut tx = begin(&pool).await.unwrap();
+    let lock: String = sqlx::query_scalar("SELECT current_setting('lock_timeout')")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(lock, "5s");
+    let ending = audit.commit_ending(tx, events(), 5, crate::audit::Keep::Always);
+    assert!(ending.await.is_ok_and(|waiting| waiting.is_empty()));
+    let allowed: i64 = sqlx::query_scalar("SELECT last_value FROM allowed")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(allowed, 2000);
 }
 
 /// The database's limits on a statement and on the time between two, on `conn`.

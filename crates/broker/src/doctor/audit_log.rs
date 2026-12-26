@@ -1,13 +1,10 @@
 //! Whether the audit log is the one warden wrote.
 
-use std::io;
-use std::path::Path;
-
 use warden_broker_proto::doctor::Check;
 
 use crate::audit::{AuditError, verify};
 use crate::requests::{Trouble, trouble_read_only};
-use crate::store;
+use crate::store::{self, Deployment};
 
 /// What the audit log's table holds, and what the server says of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,14 +26,11 @@ pub enum AuditLogProbe {
 }
 
 /// Verify the log in the database `db`. Changes nothing.
-pub(super) async fn probe(db: &Path) -> AuditLogProbe {
-    match tokio::fs::symlink_metadata(db).await {
-        // The passkey check reports it.
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return AuditLogProbe::NoLog,
-        _ => {}
-    }
+pub(super) async fn probe(db: &Deployment) -> AuditLogProbe {
     let pool = match store::open_read_only(db).await {
         Ok(pool) => pool,
+        // The passkey check reports it.
+        Err(e) if store::is_missing(&e) => return AuditLogProbe::NoLog,
         Err(e) => return AuditLogProbe::Unreadable(e.to_string()),
     };
     // First, as a log that was not imported yet also reads as one that was cut.
@@ -156,9 +150,10 @@ mod tests {
             ("DELETE FROM audit_entries", "ends at entry 0"),
         ] {
             let files = three_entries().await;
-            assert_eq!(probe(&files.db).await, AuditLogProbe::Whole);
+            let whole = probe(&store::fixture::deployment(&files.db)).await;
+            assert_eq!(whole, AuditLogProbe::Whole);
             sqlx::query(change).execute(&files.pool).await.unwrap();
-            let found = probe(&files.db).await;
+            let found = probe(&store::fixture::deployment(&files.db)).await;
             let AuditLogProbe::Refused(why) = &found else {
                 panic!("{reason}: {found:?}");
             };
@@ -178,11 +173,12 @@ mod tests {
     async fn nothing_to_verify_is_no_failure() {
         let dir = tempfile::tempdir().unwrap();
         let db = dir.path().join("warden.db");
-        assert_eq!(probe(&db).await, AuditLogProbe::NoLog);
+        let none = store::fixture::deployment(&db);
+        assert_eq!(probe(&none).await, AuditLogProbe::NoLog);
         assert_eq!(check(AuditLogProbe::NoLog).status, Status::Pass);
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
         store::open(&db).await.unwrap().close().await;
-        assert_eq!(probe(&db).await, AuditLogProbe::Whole);
+        let new = store::fixture::deployment(&db);
+        assert_eq!(probe(&new).await, AuditLogProbe::Whole);
         assert_eq!(check(AuditLogProbe::Whole).status, Status::Pass);
     }
 
@@ -198,7 +194,7 @@ mod tests {
         ] {
             let files = three_entries().await;
             sqlx::query(undo).execute(&files.pool).await.unwrap();
-            let check = check(probe(&files.db).await);
+            let check = check(probe(&store::fixture::deployment(&files.db)).await);
             assert_eq!(check.status, Status::Fail, "{check:?}");
             let said = format!("{check:?}");
             assert!(said.contains(file), "{said}");
@@ -222,7 +218,7 @@ mod tests {
             .execute(&files.pool)
             .await
             .unwrap();
-            let found = probe(&files.db).await;
+            let found = probe(&store::fixture::deployment(&files.db)).await;
             assert_eq!(found, expected);
             assert_eq!(check(found).status, Status::Fail);
         }
@@ -231,14 +227,18 @@ mod tests {
             .execute(&files.pool)
             .await
             .unwrap();
-        assert_eq!(probe(&files.db).await, AuditLogProbe::Whole);
+        let whole = probe(&store::fixture::deployment(&files.db)).await;
+        assert_eq!(whole, AuditLogProbe::Whole);
     }
 
     #[tokio::test]
     async fn a_database_that_cannot_be_read_is_not_a_pass() {
         let files = three_entries().await;
-        std::fs::write(&files.db, "not a database. ".repeat(16)).unwrap();
-        let found = probe(&files.db).await;
+        sqlx::query("DELETE FROM broker_identity")
+            .execute(&files.pool)
+            .await
+            .unwrap();
+        let found = probe(&store::fixture::deployment(&files.db)).await;
         assert!(matches!(found, AuditLogProbe::Unreadable(_)), "{found:?}");
         assert_eq!(check(found).status, Status::CouldNotCheck);
     }

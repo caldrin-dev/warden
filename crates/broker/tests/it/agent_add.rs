@@ -1,11 +1,11 @@
 //! `warden-server agent add`, the real binary: a bearer key reaches stdout and
 //! nothing else does, and the owner is told what to run on the agent machine.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output};
 
 use tempfile::TempDir;
-use warden_broker::audience;
+use warden_broker::store;
 use warden_broker::testkit::{break_audit_log, create_database, repair_audit_log, with_database};
 
 const PUBLIC_KEY: &str =
@@ -35,15 +35,19 @@ impl Server {
         self.dir.path().join(name)
     }
 
-    fn audience_path(&self) -> PathBuf {
-        self.path("audience")
+    fn audience(&self) -> String {
+        with_database(&self.path("db.sqlite"), async |pool| {
+            store::audience(pool).await.unwrap().to_string()
+        })
     }
 
     fn run(&self, args: &[&str]) -> Output {
         Command::new(env!("CARGO_BIN_EXE_warden-server"))
             .args(args)
-            .env("WARDEN_DB_PATH", self.path("db.sqlite"))
-            .env("WARDEN_AUDIENCE_PATH", self.audience_path())
+            .env(
+                "WARDEN_DEPLOYMENT",
+                store::fixture::setting(self.path("db.sqlite")),
+            )
             .output()
             .unwrap()
     }
@@ -58,13 +62,6 @@ impl Server {
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
-}
-
-fn create_audience(path: &Path) -> String {
-    audience::load_or_create_blocking(path)
-        .unwrap()
-        .as_str()
-        .to_owned()
 }
 
 /// Revoking must work with an audit log that cannot be used, and must say so:
@@ -140,7 +137,7 @@ fn bearer_without_server_shows_what_to_fill_in() {
 #[test]
 fn signing_agent_is_told_the_exact_command_with_the_audience() {
     let server = Server::new();
-    let audience = create_audience(&server.audience_path());
+    let audience = server.audience();
     let out = server.run(&[
         "agent",
         "add",
@@ -162,12 +159,18 @@ fn signing_agent_is_told_the_exact_command_with_the_audience() {
     );
 }
 
-/// Before the server first starts there is no audience: the agent is still
-/// added, the command leaves the pin out, and `agent add` does not create a
-/// file that belongs to the server.
+/// A database that an earlier version made and never started on has no audience: the agent
+/// is still added, the command leaves the pin out, and `agent add` does not make one up:
+/// the owner may have one in a file.
 #[test]
 fn signing_agent_without_an_audience_yet_is_added_without_the_pin() {
     let server = Server::new();
+    with_database(&server.path("db.sqlite"), async |pool| {
+        sqlx::query("UPDATE broker_identity SET audience = NULL")
+            .execute(pool)
+            .await
+            .unwrap();
+    });
     let out = server.run(&[
         "agent",
         "add",
@@ -185,7 +188,13 @@ fn signing_agent_without_an_audience_yet_is_added_without_the_pin() {
         "{stderr}"
     );
     assert!(!stderr.contains("--audience"), "{stderr}");
-    assert!(!server.audience_path().exists());
+    let stored: Option<String> = with_database(&server.path("db.sqlite"), async |pool| {
+        sqlx::query_scalar("SELECT audience FROM broker_identity")
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    });
+    assert_eq!(stored, None);
     assert!(server.agents().contains("build-agent"));
 }
 
@@ -204,5 +213,5 @@ fn bad_server_url_is_refused_before_the_agent_is_made() {
     assert_eq!(out.stdout, [] as [u8; 0]);
     let stderr = text(&out.stderr);
     assert!(stderr.contains("https"), "{stderr}");
-    assert!(!server.path("db.sqlite").exists());
+    assert!(!stderr.contains("WARDEN_DEPLOYMENT"), "{stderr}");
 }

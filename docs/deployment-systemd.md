@@ -50,7 +50,7 @@ Contents:
 |-------------------------------|------|
 | Non-root process | **Holds.** A dedicated `warden` user. |
 | No capabilities, no new privileges | **Holds.** Empty `CapabilityBoundingSet`, `NoNewPrivileges`, and a private user namespace. |
-| Read-only root filesystem, one writable data path | **Holds.** `ProtectSystem=strict`, and only `/var/lib/warden` is writable. |
+| Read-only root filesystem, no data volume | **Holds.** `ProtectSystem=strict`, and only a private `/tmp` is writable, which warden does not use. |
 | No published ports, nothing on `0.0.0.0` | **Replaced.** The listeners stay on loopback, warden's defaults. |
 | Other LAN machines cannot route to the listeners (the reason for Docker Engine 28) | **Replaced.** The kernel drops packets for loopback addresses that arrive on another interface, as long as `route_localnet` stays 0. See [section 4](#4-keep-the-listeners-private). |
 | Connect cannot reach warden's listeners | **Holds.** Connect runs in a container or on another host, and neither can reach this host's loopback. See [section 2](#2-1password-connect-is-still-a-container). |
@@ -214,7 +214,7 @@ else in `/usr/local`, so the binary must be there. `warden.service` is in
 `deploy/systemd/` in a clone.
 
 ```sh
-sudo useradd --system --user-group --home-dir /var/lib/warden --no-create-home \
+sudo useradd --system --user-group --home-dir /nonexistent --no-create-home \
   --shell /usr/sbin/nologin warden
 sudo install -d -m 0755 /usr/local/lib/warden
 sudo install -m 0755 warden-server /usr/local/lib/warden/warden-server-<version>
@@ -241,21 +241,21 @@ PGDATABASE=db_warden
 PGUSER=run_warden
 PGSSLMODE=verify-full
 PGSSLROOTCERT=/etc/warden/postgres-ca.pem
+WARDEN_DEPLOYMENT=replace_with_the_value_init-database_printed
 WARDEN_CATALOG_REVISION=replace_with_approved_digest
 ```
 
-Before starting the unit, follow the [PostgreSQL migration guide](postgres.md).
+Before starting the unit, follow the [PostgreSQL guide](postgres.md), which creates the
+database and prints `WARDEN_DEPLOYMENT`.
 The unit uses verified TCP because its sandbox blocks Unix sockets. Include
 the database address in the network allowlist. For client authentication
 mount the runtime certificate and key privately for the service account
 and set `PGSSLCERT` and `PGSSLKEY` to those paths. Keep the migration key
-out of the service. The unit's `warden.db` path now names a deployment marker.
-Preserve the old SQLite database separately before creating the marker.
+out of the service.
 
 Do not set `WARDEN_API_LISTEN` or `WARDEN_APPROVAL_LISTEN`: their defaults are
 loopback. [Every other setting](configuration.md) that is not secret can go in this
-file too. The unit itself sets the paths of the data files, because warden's default
-for the audience is under `/data`, which does not exist here.
+file too.
 
 ### Secrets
 
@@ -321,11 +321,8 @@ sudo tailscale serve --service=svc:warden     --https=443 --bg http://127.0.0.1:
 sudo tailscale serve --service=svc:warden-api --https=443 --bg http://127.0.0.1:8080
 ```
 
-When moving an existing PostgreSQL installation from Docker, stop all writers.
-Keep the same database, deployment marker path within the volume and approved
-revision. Update the unit and administrative commands to match any custom file
-names. Copy the volume before the first start, with its owner changed:
-`sudo rsync -a --chown=warden:warden /srv/warden/data/ /var/lib/warden/`. Keep
+When moving an existing installation from Docker, stop the container first. Keep the same
+database, `WARDEN_DEPLOYMENT` and approved revision: there are no files to copy. Keep
 `WARDEN_PUBLIC_URL` the same, or every passkey must be enrolled again.
 
 ## 4. Keep the listeners private
@@ -476,8 +473,6 @@ host:
 ```sh
 warden_admin() {
   sudo -u warden sh -c 'umask 077; set -a; . /etc/warden/warden.conf
-    WARDEN_DB_PATH=/var/lib/warden/warden.db
-    WARDEN_AUDIENCE_PATH=/var/lib/warden/audience
     exec /usr/local/bin/warden-server "$@"' warden-admin "$@"
 }
 ```
@@ -498,8 +493,6 @@ unit and drop-in. Remove the lines of the secrets you do not use:
 ```sh
 warden_doctor() {
   sudo -u warden sh -c 'umask 077; set -a; . /etc/warden/warden.conf
-    WARDEN_DB_PATH=/var/lib/warden/warden.db
-    WARDEN_AUDIENCE_PATH=/var/lib/warden/audience
     WARDEN_OP_CONNECT_TOKEN_FILE=/run/credentials/warden.service/op-connect-token
     WARDEN_NOTIFY_HOMEASSISTANT_WEBHOOK_URL_FILE=/run/credentials/warden.service/ha-webhook-url
     WARDEN_NOTIFY_NTFY_URL_FILE=/run/credentials/warden.service/ntfy-url
@@ -528,27 +521,27 @@ those checks. What differs from the Docker setup:
 
 ## 8. Backups
 
-Stop all writers, including the service. Save the approved revision,
-PostgreSQL and the private volume as [one recovery set](deployment.md#what-to-back-up).
-Use a new private destination with the correct database and backup role.
-Check each step before restarting.
+Back up PostgreSQL and `/etc/warden/warden.conf`, which holds `WARDEN_DEPLOYMENT` and the
+approved revision, as [the deployment guide](deployment.md#what-to-back-up) says. Use a role
+that can read both schemas:
 
 ```sh
-sudo systemctl stop warden.service
 backup=$(mktemp -d)
-sudo rsync -a /var/lib/warden/ "$backup/data/"
 pg_dump --format=custom --file="$backup/warden.pg"
+cp /etc/warden/warden.conf "$backup/"
 ```
 
-Preserve the approved revision with this backup. Move the set to protected
-off-host storage before restarting. During migration keep the broker stopped.
-Ship the audit log somewhere the host cannot modify.
+Stop the service first when the backup is for an upgrade. Move the set to protected
+off-host storage. [Export the audit log](deployment.md#archive-the-audit-log) to somewhere
+neither the host nor the database's administrators can modify.
 The credentials in `/etc/warden/credentials` can be issued again, and are better kept
-out of data backups. On a new host, the `warden` user can have another uid: restore
-with `rsync -a --chown=warden:warden`, because warden refuses a relay key it does not
-own.
+out of data backups.
 
 ## 9. Upgrades and rollback
+
+**From 0.34.0 or 0.35.0, follow [its own steps and way
+back](upgrading.md#the-audit-log-moves-to-postgresql)**, not the ones below: they also say what to
+keep of the old unit, its drop-ins and the settings.
 
 Disable automatic upgrades. The switch from SQLite requires the
 [offline PostgreSQL procedure](postgres.md), including a verified backup.
@@ -578,7 +571,7 @@ Disable automatic upgrades. The switch from SQLite requires the
 Run [doctor](#doctor) under the runtime identity. Check both listeners
 and health before restoring traffic. The previous SQLite installation is
 a rollback option only before the first normal PostgreSQL start. After that
-point, [restore PostgreSQL and the matching volume](deployment.md#restoring-an-older-backup)
+point, [restore PostgreSQL](deployment.md#restoring-an-older-backup)
 with the independent revision and reconcile outstanding effects.
 
 Retain backups according to your recovery policy. Upgrade the
@@ -594,7 +587,7 @@ container on arm64, with a binary built by the repository's Dockerfile. There:
 - warden started with every setting in the unit and read its secrets from credentials,
   which did not appear in `/proc/<pid>/environ` or `systemctl show`.
 - On 257, `warden_doctor` read the running unit's credentials and passed `config`,
-  `connect.*`, `ssh-ca`, `listener.*` and `data.*`, against a small fake Connect server on
+  `connect.*`, `ssh-ca` and `listener.*`, against a small fake Connect server on
   loopback, and its failure with no passkey enrolled was right. With the flag it sent one
   message to a fake ntfy server. It printed no secret, and with the service stopped it
   failed as described in [section 7](#doctor). `warden_admin agent add` printed the
@@ -616,9 +609,9 @@ also run under this unit on 257, in the same kind of container, with the local b
 whole unit, `warden-server doctor` resolved a name and made a TLS call, which failed
 without `SocketBindAllow=udp:0`. `scripts/test-systemd-unit-docker.sh` repeats this in CI,
 in a Debian 13 container on GitHub's amd64 and arm64 runners. It also starts the unit with
-two real credentials, the Connect token and an ntfy URL, and checks that warden and doctor
-read them, against a stand-in for both services on loopback. No published binary has been
-run, because none exists yet.
+three real credentials, the Connect token, an ntfy URL and the relay's host key, and checks that
+warden and doctor read them, against a stand-in for Connect and ntfy on loopback. No published
+binary has been run, because none exists yet.
 
 **Not tested:** a clean host, amd64 beyond that CI check, a real Connect server (the sandboxed call went to
 another HTTPS server), Tailscale Serve and Services, a passkey approval, a notification,
@@ -642,6 +635,7 @@ would not be a surprise yet; please report one.
 - [ ] The drop-in allows only the addresses warden needs, and the `IPAddressDeny` check
       fails as it should on this host.
 - [ ] You recorded the commit you built, at a release tag.
-- [ ] PostgreSQL, the independent catalog revision and `/var/lib/warden` are backed up
-      together with all writers stopped before every upgrade.
-- [ ] The audit log is shipped somewhere the host cannot modify.
+- [ ] PostgreSQL, `WARDEN_DEPLOYMENT` and the independent catalog revision are backed up
+      together, with all writers stopped, before every upgrade.
+- [ ] The audit log is exported to somewhere neither the host nor the database's
+      administrators can modify.

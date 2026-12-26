@@ -1,15 +1,48 @@
-//! PostgreSQL broker state. The private local file identifies a specific deployment.
-//! A missing, replaced or partially imported database never gets initialized by a reader.
+//! PostgreSQL broker state. A setting identifies the deployment, and its database holds the
+//! same id. A missing, replaced or partially imported database never gets initialized by a
+//! reader.
 use anyhow::{Context as _, Result, ensure};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions, PgSslMode};
 use sqlx::{ConnectOptions as _, PgPool};
 use std::path::Path;
-use warden_broker_proto::Id;
+use warden_broker_proto::signing::Audience;
 
-use crate::private_files;
+use crate::limit::Limit;
 
+mod deployment;
+#[cfg(any(test, feature = "testkit"))]
+#[expect(clippy::expect_used, reason = "test helpers: a panic fails the test")]
+pub mod fixture;
 #[cfg(test)]
 mod legacy;
+#[cfg(test)]
+#[cfg(feature = "testkit")]
+mod tests;
+
+pub use deployment::{DEPLOYMENT, Deployment, WrongDatabase};
+#[cfg(any(test, feature = "testkit"))]
+pub use fixture::open;
+
+/// Longest a statement of the server waits for a lock, in milliseconds. Twice what a write
+/// transaction waits (`requests::LOCK_WAIT`), so that a change under way ends first, and
+/// far less than the watchdog allows.
+static SERVING_LOCK_MS: Limit = Limit::new(10_000);
+
+/// Longest a statement of the server runs, in milliseconds: as long as warden waits for a
+/// short read of the audit log. The slowest is a page of the history, which takes far less.
+static SERVING_STATEMENT_MS: Limit = Limit::new(30_000);
+
+/// Who uses the connections of a pool.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum For {
+    /// A command that changes nothing.
+    Reading,
+    /// A command, which may take as long as it needs.
+    Command,
+    /// The server: a database that is alive answers it within [`SERVING_STATEMENT_MS`], so
+    /// only a connection that died stays silent.
+    Serving,
+}
 
 const BASELINE: &str = include_str!("../postgres/0001_state.sql");
 
@@ -44,28 +77,50 @@ pub(crate) async fn connection_options() -> Result<PgConnectOptions> {
         .ssl_mode(PgSslMode::VerifyFull))
 }
 
-async fn connect(schema: &str, read_only: bool, expected: Option<String>) -> Result<PgPool> {
+/// Whether the schema named $1 has the table that identifies a deployment. This reads the
+/// catalog, so it gives no error where the schema does not exist.
+const HAS_IDENTITY: &str = "SELECT EXISTS (SELECT FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = $1 AND c.relname = 'broker_identity')";
+
+/// Connect to `deployment`, whose id every connection finds in the database first, unless it
+/// is `new`.
+async fn connect(deployment: &Deployment, used: For, new: bool) -> Result<PgPool> {
     let options = connection_options().await?;
-    let search_path = format!("{schema},pg_catalog,pg_temp");
+    let expected = deployment.clone();
     let pool = PgPoolOptions::new().max_connections(8)
         .after_connect(move |conn,_|{
-            let path = search_path.clone();
-            let deployment = expected.clone();
+            let expected = expected.clone();
             Box::pin(async move {
+                let path = format!("{},pg_catalog,pg_temp", expected.schema());
                 sqlx::query("SELECT pg_catalog.set_config('search_path',$1,false), pg_catalog.set_config('default_transaction_read_only',$2,false), pg_catalog.set_config('default_transaction_isolation','read committed',false)")
-                    .bind(path).bind(if read_only {"on"} else {"off"}).execute(&mut *conn).await?;
+                    .bind(path).bind(if used == For::Reading {"on"} else {"off"}).execute(&mut *conn).await?;
+                if used == For::Serving {
+                    sqlx::query("SELECT pg_catalog.set_config('statement_timeout',$1,false), pg_catalog.set_config('lock_timeout',$2,false)")
+                        .bind(SERVING_STATEMENT_MS.get().to_string()).bind(SERVING_LOCK_MS.get().to_string())
+                        .execute(&mut *conn).await?;
+                }
                 // What a commit allows happens after it, so it has to be on disk by then.
                 // A stricter setting of the server stays.
                 sqlx::query("SELECT pg_catalog.set_config('synchronous_commit','on',false)
                     WHERE pg_catalog.current_setting('synchronous_commit') <> 'remote_apply'")
                     .execute(&mut *conn).await?;
-                if let Some(id) = deployment {
+                if new {
+                    return Ok(());
+                }
+                let exists: bool = sqlx::query_scalar(HAS_IDENTITY)
+                    .bind(expected.schema()).fetch_one(&mut *conn).await?;
+                // Migration 0009 makes version 2 of version 1, and some commands run before it.
+                // The table has one row, so only this looks at the version.
+                let ours = exists && sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM broker_identity WHERE version IN (1,2) AND deployment=$1)")
+                    .bind(expected.id().as_str()).fetch_one(&mut *conn).await?;
+                if !ours {
                     // An unrecognized connection must never resolve a broker table, even
                     // when the pool reconnects after startup. Refuse through lookup errors
                     // rather than retrying a mismatched deployment as a transient outage.
-                    sqlx::query("SELECT pg_catalog.set_config('search_path','pg_catalog,pg_temp',false)
-                        WHERE NOT EXISTS (SELECT 1 FROM broker_identity WHERE version=1 AND deployment=$1)")
-                        .bind(id).execute(&mut *conn).await?;
+                    sqlx::query("SELECT pg_catalog.set_config('search_path','pg_catalog,pg_temp',false)")
+                        .execute(&mut *conn).await?;
                 }
                 Ok(())
             })
@@ -73,48 +128,36 @@ async fn connect(schema: &str, read_only: bool, expected: Option<String>) -> Res
     Ok(pool)
 }
 
-async fn existing(path: &Path, read_only: bool) -> Result<PgPool> {
-    let file = path.to_owned();
-    let marker = tokio::task::spawn_blocking(move || -> Result<String> {
-        if !read_only {
-            private_files::prepare_existing_database(&file)?;
-        }
-        let info = std::fs::symlink_metadata(&file)?;
-        ensure!(info.is_file(), "invalid database marker");
-        if info.len() > 80 {
-            return Err(std::io::Error::from(std::io::ErrorKind::InvalidData).into());
-        }
-        Ok(std::fs::read_to_string(&file)?)
-    })
-    .await??;
-    let (schema, id) = marker
-        .trim()
-        .split_once(':')
-        .context("invalid database marker")?;
-    let id = Id::try_from(id.to_owned())?;
-    ensure!(
-        schema == "warden" || schema == format!("warden_{id}"),
-        "invalid database schema"
-    );
-    let pool = connect(schema, read_only, Some(id.to_string())).await?;
-    let identity: String =
-        sqlx::query_scalar("SELECT deployment FROM broker_identity WHERE version = 1")
-            .fetch_one(&pool)
-            .await?;
-    ensure!(identity == id.as_str(), "database deployment mismatch");
-    Ok(pool)
+async fn existing(deployment: &Deployment, used: For) -> Result<PgPool> {
+    let pool = connect(deployment, used, false).await?;
+    // Any other connection has no schema of warden's on its search path.
+    let (ours, exists): (bool, bool) = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT current_schema() = $1, ({HAS_IDENTITY})"
+    )))
+    .bind(deployment.schema())
+    .fetch_one(&pool)
+    .await?;
+    if ours {
+        return Ok(pool);
+    }
+    pool.close().await;
+    Err(if exists {
+        WrongDatabase::Another(deployment.clone())
+    } else {
+        WrongDatabase::Missing(deployment.clone())
+    }
+    .into())
 }
 
-/// Initialize a fresh private schema and a local deployment marker.
+/// Initialize a fresh private schema, with an audience of its own. The deployment returned
+/// is the only way to it.
 ///
 /// # Errors
-/// Fails if another installation occupies this path or the database cannot be initialized.
-pub async fn initialize(path: &Path) -> Result<PgPool> {
-    use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
-    let id = Id::random();
-    let schema = format!("warden_{id}");
-    let pool = connect(&schema, false, None).await?;
+/// Fails if the database cannot be initialized.
+pub async fn initialize() -> Result<(PgPool, Deployment)> {
+    let deployment = Deployment::random();
+    let schema = deployment.schema();
+    let pool = connect(&deployment, For::Command, true).await?;
     let mut tx = pool.begin().await?;
     // The identifier consists only of a fixed prefix and 32 random lowercase hex digits.
     sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
@@ -151,48 +194,101 @@ pub async fn initialize(path: &Path) -> Result<PgPool> {
     sqlx::query("INSERT INTO broker_run_time (id,secs) VALUES(1,0)")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("INSERT INTO broker_identity (version,deployment) VALUES(1,$1)")
-        .bind(id.as_str())
+    sqlx::query("INSERT INTO broker_identity (version,deployment,audience) VALUES(2,$1,$2)")
+        .bind(deployment.id().as_str())
+        .bind(Audience::random().as_str())
         .execute(&mut *tx)
         .await?;
-    let marker = path.to_owned();
-    tokio::task::spawn_blocking(move || -> Result<()> {
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&marker)?;
-        writeln!(file, "{schema}:{id}")?;
-        file.sync_all()?;
-        private_files::sync_parent(&marker)?;
-        Ok(())
-    })
-    .await??;
     tx.commit().await?;
-    Ok(pool)
+    Ok((pool, deployment))
 }
 
-/// Open an existing deployment. Test fixtures may initialize a new schema.
+/// Open the initialized database of `deployment`.
 ///
 /// # Errors
-/// Missing, inconsistent or unavailable deployments are refused.
-pub async fn open(path: &Path) -> Result<PgPool> {
-    if cfg!(any(test, feature = "testkit")) && !path.try_exists()? {
-        return initialize(path).await;
-    }
-    open_existing(path).await
+/// [`WrongDatabase`] if the database that the `PG*` variables name is not the deployment's,
+/// or why it cannot be reached.
+pub async fn open_existing(deployment: &Deployment) -> Result<PgPool> {
+    existing(deployment, For::Command).await
 }
 
-/// Open the deployment named by this private marker.
+pub(crate) async fn open_read_only(deployment: &Deployment) -> Result<PgPool> {
+    existing(deployment, For::Reading).await
+}
+
+/// The broker's audience: a random identifier that signed agent requests name, so that a
+/// request signed for one broker is refused by every other. `GET /v1/info` publishes it and
+/// clients pin it at login, so it never changes.
 ///
 /// # Errors
-/// The marker must identify an existing initialized database.
-pub async fn open_existing(path: &Path) -> Result<PgPool> {
-    existing(path, false).await
+/// The database has none, or it cannot be read.
+pub async fn audience(pool: &PgPool) -> Result<Audience> {
+    let stored: Option<String> = sqlx::query_scalar("SELECT audience FROM broker_identity")
+        .fetch_one(pool)
+        .await
+        .context("reading the broker's audience")?;
+    let stored = stored.context(
+        "the database has no audience, as an earlier version initialized it and never started \
+         on it. If there is an audience file, which WARDEN_AUDIENCE_PATH named and which was \
+         /data/audience by default, store its content in broker_identity.audience as the owner of \
+         the schema. Otherwise start over with `warden-server init-database`",
+    )?;
+    Audience::try_from(stored)
+        .ok()
+        .context("the audience in the database is not one")
 }
 
-pub(crate) async fn open_read_only(path: &Path) -> Result<PgPool> {
-    existing(path, true).await
+/// Whether the deployment was approved for `catalog`. `false` before its first start, which
+/// pins the catalog with [`pin_catalog`].
+///
+/// # Errors
+/// It was approved for another one, or that cannot be read.
+pub async fn is_catalog_pinned(pool: &PgPool, catalog: &str) -> Result<bool> {
+    let (pinned, imported): (Option<String>, bool) =
+        sqlx::query_as("SELECT catalog, current_schema() = 'warden' FROM broker_identity")
+            .fetch_one(pool)
+            .await
+            .context("reading the approved catalog")?;
+    let Some(pinned) = pinned else {
+        // The offline importer stores the approved one.
+        ensure!(!imported, "the imported database has no approved catalog");
+        return Ok(false);
+    };
+    ensure!(
+        pinned == catalog,
+        "this deployment is approved for another catalog. Correct WARDEN_SECRET_BACKEND or \
+             WARDEN_CATALOG_REVISION, or change the approved catalog with `warden-server \
+             stage-catalog`"
+    );
+    Ok(true)
+}
+
+/// Approve the deployment for `catalog`, at its first start.
+///
+/// # Errors
+/// It is approved for one already, or the database cannot be written.
+pub async fn pin_catalog(pool: &PgPool, catalog: &str) -> Result<()> {
+    let pinned = sqlx::query(
+        "UPDATE broker_identity SET catalog = $1 \
+         WHERE catalog IS NULL AND current_schema() <> 'warden'",
+    )
+    .bind(catalog)
+    .execute(pool)
+    .await
+    .context("storing the approved catalog")?;
+    ensure!(
+        pinned.rows_affected() == 1,
+        "deployment changed during initialization"
+    );
+    Ok(())
+}
+
+/// Whether `e` says that the database does not have the deployment.
+pub(crate) fn is_missing(e: &anyhow::Error) -> bool {
+    matches!(
+        e.downcast_ref::<WrongDatabase>(),
+        Some(WrongDatabase::Missing(_))
+    )
 }
 
 /// A migration that the owner of the schema has not applied. Only those that existing
@@ -237,28 +333,42 @@ pub(crate) async fn missing_migration(
     })
 }
 
-/// [`open_existing`], for the server and the commands that give access or change it. A
-/// command that only reads or ends access uses [`open_existing`], so that no migration can
-/// stop it.
+/// [`open_existing`], for the commands that give access or change it. A command that only
+/// reads or ends access uses [`open_existing`], so that no migration can stop it.
 ///
 /// # Errors
 /// Also [`MissingMigration`].
-pub async fn open_migrated(path: &Path) -> Result<PgPool> {
-    let pool = open_existing(path).await?;
+pub async fn open_migrated(deployment: &Deployment) -> Result<PgPool> {
+    migrated(open_existing(deployment).await?).await
+}
+
+/// [`open_migrated`], for the server: its statements have the limits of [`For::Serving`].
+///
+/// # Errors
+/// As for [`open_migrated`].
+pub(crate) async fn open_serving(deployment: &Deployment) -> Result<PgPool> {
+    migrated(existing(deployment, For::Serving).await?).await
+}
+
+async fn migrated(pool: PgPool) -> Result<PgPool> {
     match missing_migration(&pool).await? {
         None => Ok(pool),
         Some(missing) => Err(missing.into()),
     }
 }
 
-/// Open the deployment named by this private marker for a command that needs its audit log
-/// but not migration 0009: those on the log itself, which come before it, and the removal of
-/// a passkey.
+/// [`open_existing`], for a command that needs the audit log but not migration 0009: those on
+/// the log itself, which come before it, and the removal of a passkey.
 ///
 /// # Errors
 /// Also [`MissingMigration::AuditEntries`].
-pub async fn open_audit_log(path: &Path, read_only: bool) -> Result<PgPool> {
-    let pool = existing(path, read_only).await?;
+pub async fn open_audit_log(deployment: &Deployment, read_only: bool) -> Result<PgPool> {
+    let used = if read_only {
+        For::Reading
+    } else {
+        For::Command
+    };
+    let pool = existing(deployment, used).await?;
     match missing_migration(&pool).await? {
         Some(missing @ MissingMigration::AuditEntries) => Err(missing.into()),
         None | Some(MissingMigration::AuditCutover) => Ok(pool),
@@ -266,11 +376,24 @@ pub async fn open_audit_log(path: &Path, read_only: bool) -> Result<PgPool> {
 }
 
 /// Take, until the transaction on `conn` ends, the lock that a broker holds for as long as
-/// it runs. `false` if one is running.
+/// it runs, and wait as a new broker does until an earlier one that lost it has ended.
+/// `false`, at once, if one is running.
+///
+/// The transaction may then be idle for any time. If it was cut meanwhile, and the lock with
+/// it, its next statement fails.
 pub(crate) async fn claim_stopped(conn: &mut sqlx::PgConnection) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended(current_schema(),1))")
-        .fetch_one(conn)
-        .await
+    let is_stopped: bool = sqlx::query_scalar(
+        "SELECT pg_try_advisory_xact_lock(hashtextextended(current_schema(),1))",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    if is_stopped {
+        sqlx::raw_sql("SET LOCAL idle_in_transaction_session_timeout = 0")
+            .execute(conn)
+            .await?;
+        tokio::time::sleep(crate::lease::settle_wait()).await;
+    }
+    Ok(is_stopped)
 }
 
 pub(crate) async fn has_table(pool: &PgPool, name: &str) -> Result<bool, sqlx::Error> {
@@ -279,16 +402,15 @@ pub(crate) async fn has_table(pool: &PgPool, name: &str) -> Result<bool, sqlx::E
 }
 
 pub(crate) fn may_open_later(e: &anyhow::Error) -> bool {
-    matches!(
-        e.downcast_ref::<private_files::PrivateFileError>(),
-        Some(private_files::PrivateFileError::NoDatabase { .. })
-    ) || e.downcast_ref::<std::io::Error>().is_some_and(|error| {
-        matches!(
-            error.kind(),
-            std::io::ErrorKind::InvalidData | std::io::ErrorKind::NotFound
+    is_missing(e)
+        || e.downcast_ref::<std::io::Error>().is_some_and(|error| {
+            matches!(
+                error.kind(),
+                std::io::ErrorKind::InvalidData | std::io::ErrorKind::NotFound
+            )
+        })
+        || matches!(
+            e.downcast_ref::<sqlx::Error>(),
+            Some(sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut)
         )
-    }) || matches!(
-        e.downcast_ref::<sqlx::Error>(),
-        Some(sqlx::Error::Io(_) | sqlx::Error::PoolTimedOut)
-    )
 }

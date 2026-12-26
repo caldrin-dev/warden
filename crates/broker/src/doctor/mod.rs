@@ -15,7 +15,6 @@
 //! then has the configured secrets removed from it, in case an upstream echoed
 //! one into an error.
 
-use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
 
@@ -30,20 +29,20 @@ use crate::policy::{
     ReleaseSigningProbe, VaultProbe,
 };
 use crate::proxy::{Needles, redact};
+use crate::relay::host_key::HostKeyError;
+use crate::store::Deployment;
 
 mod audit_log;
 mod commit_signing;
 mod connect_items;
-mod data_paths;
-mod directories;
 mod github;
 mod github_app;
 pub mod live;
 mod local;
+mod relay_key;
 mod release;
 
 pub use self::audit_log::AuditLogProbe;
-use self::data_paths::data_checks;
 pub use self::github::GithubAccess;
 
 /// Where the settings are documented, for the release this binary is from.
@@ -86,26 +85,12 @@ pub enum ListenerProbe {
 /// What the database says about passkeys.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PasskeyProbe {
-    /// The database file does not exist.
+    /// The database has no such deployment.
     NoDatabase,
     /// This many passkeys are enrolled.
     Enrolled(usize),
     /// The database could not be read. Holds the reason.
     Unreadable(String),
-}
-
-/// The facts about a path that decide whether its owner and mode are right.
-/// Taken without following a symbolic link.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PathFacts {
-    /// A directory.
-    pub is_dir: bool,
-    /// A regular file.
-    pub is_file: bool,
-    /// The owner's uid.
-    pub uid: u32,
-    /// The permission bits.
-    pub mode: u32,
 }
 
 /// Everything doctor needs from outside this process.
@@ -133,21 +118,16 @@ pub trait Environment: Send + Sync {
     async fn ring(&self, channel: &ChannelSettings, doorbell: &Doorbell)
     -> Result<(), NotifyError>;
     /// Count passkeys, without creating or migrating the database.
-    async fn passkeys(&self, db: &Path) -> PasskeyProbe;
+    async fn passkeys(&self, db: &Deployment) -> PasskeyProbe;
     /// How many audit entries are waiting in the database for the log, or why
     /// that could not be read.
-    async fn waiting_entries(&self, db: &Path) -> Result<i64, String>;
+    async fn waiting_entries(&self, db: &Deployment) -> Result<i64, String>;
     /// Verify the audit log in the database `db`, changing nothing.
-    async fn audit_log(&self, db: &Path) -> AuditLogProbe;
+    async fn audit_log(&self, db: &Deployment) -> AuditLogProbe;
     /// Try a TCP connection to a listener.
     async fn listener(&self, addr: SocketAddr) -> ListenerProbe;
-    /// The facts about `path`.
-    ///
-    /// # Errors
-    /// The I/O error of reading them.
-    async fn path_facts(&self, path: &Path) -> io::Result<PathFacts>;
-    /// The effective uid of this process.
-    fn euid(&self) -> u32;
+    /// Load the relay's host key from `path` as the server does, and drop it. Its fingerprint.
+    async fn relay_host_key(&self, path: &Path) -> Result<String, HostKeyError>;
 }
 
 /// Removes configured secrets from report text, in the encodings
@@ -258,7 +238,7 @@ fn nothing_else_checked(failed: Check, first: &[&str], why: &str, action: &str) 
         "passkey",
         "audit",
         "listener",
-        "data",
+        relay_key::NAME,
     ]);
     for name in names {
         checks.push(Check::could_not_check(name, why, action));
@@ -370,13 +350,13 @@ pub async fn examine(config: &Config, env: &dyn Environment, asked: Asked) -> Re
     if let Some(did) = github_effects {
         effects = format!("{effects} {did}");
     }
-    checks.push(passkey_check(env.passkeys(&config.db_path).await));
+    checks.push(passkey_check(env.passkeys(&config.deployment).await));
     checks.push(waiting_entries_check(
-        env.waiting_entries(&config.db_path).await,
+        env.waiting_entries(&config.deployment).await,
     ));
-    checks.push(audit_log::check(env.audit_log(&config.db_path).await));
+    checks.push(audit_log::check(env.audit_log(&config.deployment).await));
     listener_checks(config, env, &mut checks).await;
-    data_checks(config, env, &mut checks).await;
+    checks.extend(relay_key::check(config, env).await);
     checks.extend(by_hand_checks());
     Scrubber::new(config).report(Report {
         title: TITLE.to_owned(),
@@ -612,9 +592,11 @@ fn passkey_check(probe: PasskeyProbe) -> Check {
         PasskeyProbe::Enrolled(n) => Check::pass(NAME, format!("{n} passkey(s) enrolled.")),
         PasskeyProbe::NoDatabase => Check::fail(
             NAME,
-            "The database does not exist, so no passkey is enrolled.",
-            "Start the server, which creates it, then enroll a passkey with `warden-server \
-             enroll`.",
+            "The database does not have the deployment that WARDEN_DEPLOYMENT names, so no \
+                     passkey is enrolled.",
+            "Correct WARDEN_DEPLOYMENT, PGHOST and PGDATABASE, or restore the database. For a \
+                     new installation, run `warden-server init-database`, set what it prints, start \
+                     the server, then enroll a passkey with `warden-server enroll`.",
         ),
         PasskeyProbe::Unreadable(reason) => Check::could_not_check(
             NAME,

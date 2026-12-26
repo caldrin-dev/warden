@@ -65,7 +65,9 @@ Anti-goal: a compatibility mode that keeps the file log as an option.
 - `WARDEN_RELAY_HOST_KEY_FILE` replaces `WARDEN_RELAY_HOST_KEY_PATH`: a read-only secret
   file, required when the relay is on. It has the same ownership and mode checks as other
   secret files, with a reader that accepts the key's several lines. There is no
-  variable holding the key itself.
+  variable holding the key itself. Symbolic links to it are followed, because Kubernetes
+  mounts secrets as links, and the file that was opened is checked: a regular file, owned by
+  warden's user or root, not writable by its group and not accessible to others.
 - The broker never generates it. `warden-server relay-key` prints a new one for the
   operator to store. An existing key is carried over unchanged. **[call]**
 

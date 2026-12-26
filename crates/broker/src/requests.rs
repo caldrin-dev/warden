@@ -47,11 +47,11 @@ pub use self::revocation::write_entries_within;
 pub use self::revocation::{
     AuditOutcome, EntriesWritten, StoredEntries, unwritten_entries, write_entries,
 };
-#[cfg(feature = "testkit")]
-pub(crate) use self::transition::lock_writes;
 pub(crate) use self::transition::{
     CommitError, HOLD_WAIT, LOCK_WAIT, WriteTx, begin, begin_recorded, commit_recorded, detached,
 };
+#[cfg(feature = "testkit")]
+pub(crate) use self::transition::{LOCK_TIMEOUT_MS, lock_writes};
 
 mod audit_notices;
 pub(crate) mod automatic;
@@ -80,6 +80,9 @@ mod release_version;
 mod renewal;
 mod trimmed;
 mod unused;
+mod watchdog;
+
+use self::watchdog::{WatchedLock, Work};
 
 pub use self::audit_notices::Teller;
 pub(crate) use self::audit_notices::{Trouble, trouble_read_only};
@@ -433,7 +436,9 @@ pub struct Requests {
     relay_slots: Arc<std::sync::OnceLock<Arc<crate::relay::SessionSlots>>>,
     native_refusals: Arc<Throttle<DelegateName, u64>>,
     /// Held while writing the waiting audit entries to the log.
-    entry_writer: Arc<tokio::sync::Mutex<()>>,
+    entry_writer: WatchedLock,
+    /// The periodic sweep, while one is under way.
+    sweeping: Arc<Work>,
     /// What is wrong with the audit log, and when the owner was told. Held while
     /// checking the log and telling them.
     log_watch: Arc<tokio::sync::Mutex<audit_notices::LogWatch>>,
@@ -443,7 +448,7 @@ pub struct Requests {
     /// Held from checking a change that gives access until it has committed. The change
     /// checks again in its transaction, and without this the loser of two racing ones
     /// would be told that it was contended instead of why it is refused.
-    recorded_change: Arc<tokio::sync::Mutex<()>>,
+    recorded_change: WatchedLock,
     /// Held while the rules are cut to what the GitHub permission file allows, so that
     /// each pass sees what the one before it did. Never held while the log is written.
     file_pass: Arc<tokio::sync::Mutex<()>>,
@@ -607,10 +612,11 @@ impl Requests {
                 }),
             ),
             proxy_calls: CallSlots::new(calls.max_calls_per_agent, calls.max_calls),
-            entry_writer: Arc::default(),
+            entry_writer: revocation::entry_writer(),
+            sweeping: Arc::new(Work::new("the periodic sweep")),
             log_watch: Arc::default(),
             write_wait: Arc::new(tokio::sync::RwLock::new(revocation::WRITE_WAIT)),
-            recorded_change: Arc::default(),
+            recorded_change: WatchedLock::new("a change that gives access"),
             file_pass: Arc::default(),
             limits: RequestLimits::default(),
             refusals: Arc::default(),

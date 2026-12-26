@@ -440,11 +440,11 @@ refused until 00:00 UTC. A session is counted once it passed the checks, just be
 **Configuration.** `WARDEN_RELAY_PUBLIC_ADDR` (`host:port`, required for relay
 targets; when unset, requests for relay targets are refused) is the address
 agents connect to; `WARDEN_RELAY_LISTEN` (default `127.0.0.1:2222`) is the
-local listener; `WARDEN_RELAY_HOST_KEY_PATH` (default
-`/data/relay_host_ed25519`) is the relay's Ed25519 host key, generated on
-first use. The file is created atomically with mode 0600 and never
-overwritten. An existing file must be a regular file (not a symbolic link)
-owned by the broker user, not accessible to group or others, and hold an
+local listener; `WARDEN_RELAY_HOST_KEY_FILE` (required for the relay) names the
+relay's Ed25519 host key, a secret that the operator provides and warden only
+reads. `warden-server relay-key` prints a new one. A symbolic link to the file is
+followed. The file that is opened must be a regular file owned by the broker user
+or root, not writable by its group and not accessible to others, and hold an
 unencrypted OpenSSH Ed25519 key; anything else stops the server at startup.
 Its public half is returned in every relay grant, and the CLI pins it (and
 only it) for the relay. The relay address is public information.
@@ -860,8 +860,8 @@ nothing, and that what a denial said stays on screen when the last card goes.
 
 The [PostgreSQL catalog](postgres.md) holds policy, including destinations,
 allowed operations, host pins, visibility and credential bindings. The operator
-approves its digest outside the database. Startup checks the deployment marker,
-audience and revision, then validates the catalog with Connect. An edit requires
+approves its digest outside the database. Startup checks the deployment, its
+audience and the revision, then validates the catalog with Connect. An edit requires
 a stopped broker and a fresh startup. Agents and approvers cannot edit policy.
 
 Only the migration tool discovers legacy items. Serving resolves credential
@@ -891,16 +891,19 @@ The file backend keeps its sealed local policy.
 
 PostgreSQL stores all broker tables, the audit log included. An advisory lock
 serializes writer transactions, and a dedicated session lock prevents a second
-serving broker. The private volume holds the deployment marker, audience file
-and relay host key. Stop all writers and back up both stores together.
+serving broker on the same database. PostgreSQL can release that lock before an
+earlier broker notices, so a broker that takes it waits 5 s and checks it again
+before it serves. `WARDEN_DEPLOYMENT` names the schema and the id that every
+connection checks, and the audience is in the same schema. warden writes no local
+file, so a backup of the database holds the whole state. The secrets, the relay's
+host key among them, come from the scheduler.
 
 ## 13. Deployment model
 
 - warden runs as a container (multi-arch, distroless base), published as
   `ghcr.io/caldrin-dev/warden` with a build provenance attestation or built
-  from this repository, as a non-root user with all capabilities dropped and
-  a read-only root filesystem. The data volume (database and audit log) is the
-  only writable path and is backed up. A
+  from this repository, as a non-root user with all capabilities dropped, a
+  read-only root filesystem and no data volume. A
   [systemd service](deployment-systemd.md) is the alternative for hosts that
   should not run warden in a container, with less isolation.
 - **Two supported ways to publish** the listeners: a dedicated node (below)

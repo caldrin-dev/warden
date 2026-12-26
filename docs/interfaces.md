@@ -72,7 +72,7 @@ specified. Interfaces with a reference of their own are linked, not repeated.
 | Audit log | One JSON object per line, in a hash chain: `{"seq","ts","prev","event","hash"}`. `event` has a `type`. The types are in [`audit/event.rs`](../crates/broker/src/audit/event.rs). For a GitHub token, `approved` holds `permissions` and `repository_ids` (granted), and `asked_permissions` and `asked_repository_ids`: they differ when the owner left something out. For an API grant approved with a passkey it holds `methods` (granted) and `asked_methods`. | [Audit log](design.md#11-audit-log), `warden-server audit verify` |
 | `~/.local/bin/gh` and `github-token.json` | `warden setup github` writes a `gh` wrapper. Key and bearer logins cache tokens by repository and permission set in the state directory (0600). Devices use broker memory. | [GitHub tokens](agent-usage.md#github-tokens) |
 | Standard output | Logs (`RUST_LOG`), and each audit entry again under the target `audit` | [Server data](configuration.md#server-data) |
-| PostgreSQL | Internal state and credential metadata, bound to the deployment marker | [Migration and backup](postgres.md) |
+| PostgreSQL | Internal state, the audit log and credential metadata, in the deployment that `WARDEN_DEPLOYMENT` names | [Migration and backup](postgres.md) |
 
 ## Approval UI
 

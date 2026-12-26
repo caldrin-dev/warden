@@ -40,6 +40,26 @@ pub async fn within_hang<T>(what: &str, future: impl Future<Output = T>) -> T {
         .unwrap_or_else(|_elapsed| panic!("did not finish within {HANG:?}: {what}"))
 }
 
+/// Let `time` pass at once for every timer of this runtime: whoever has waited since before
+/// this call, for no longer than `time`, has given up when this returns. The limits that the
+/// database sets itself go on as they were. Call it once what must run into its limit hangs,
+/// and nothing else is under way that has one: that would run into it too.
+///
+/// # Panics
+/// On a runtime with several threads, whose time cannot be moved.
+#[cfg(feature = "testkit")]
+pub async fn pass(time: Duration) {
+    tokio::time::pause();
+    // Timers have a resolution of a millisecond.
+    tokio::time::advance(time + Duration::from_millis(2)).await;
+    tokio::time::resume();
+    // Each lets every task that is ready run: those whose timer is over, then whoever waited
+    // for them.
+    for _ in 0..3 {
+        tokio::task::yield_now().await;
+    }
+}
+
 /// Wait until a server accepts connections on the Unix socket at `path`. The
 /// path alone is not enough: it appears at `bind`, before `listen`, and a
 /// connection made in between is refused.

@@ -12,10 +12,11 @@ use sqlx::{PgConnection, Row as _};
 
 use super::late::when;
 use super::{AuditError, AuditEvent, AuditLog};
+use crate::limit::Limit;
 
 /// The most entries about what already happened that wait in the database. Those past it are
 /// only counted.
-const MAX_WAITING: i64 = 1000;
+pub(crate) static MAX_WAITING: Limit = Limit::new(1000);
 
 /// Whether an entry that waits in the database can be left out when many do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,7 +62,7 @@ pub(super) async fn store_waiting(
     let waiting: i64 = sqlx::query_scalar("SELECT count(*) FROM unwritten_audit WHERE counted = 0")
         .fetch_one(&mut *conn)
         .await?;
-    if waiting < MAX_WAITING {
+    if waiting.unsigned_abs() < MAX_WAITING.get() {
         return insert(conn, event, now, 0).await;
     }
     // A summary counts only what came after the entries before it.

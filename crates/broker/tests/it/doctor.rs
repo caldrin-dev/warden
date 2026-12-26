@@ -4,7 +4,7 @@
 use std::fs;
 use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::Path;
+
 use std::process::{Command, Output, Stdio};
 
 use getrandom::{SysRng, rand_core::UnwrapErr};
@@ -39,9 +39,7 @@ impl Deployment {
             .unwrap()
             .close()
             .await;
-        let audience = dir.path().join("audience");
-        fs::write(&audience, "").unwrap();
-        fs::set_permissions(&audience, fs::Permissions::from_mode(0o600)).unwrap();
+
         let connect = MockServer::start().await;
         let pem = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519)
             .unwrap()
@@ -81,7 +79,6 @@ impl Deployment {
     }
 
     pub(super) fn serve(&self) -> Command {
-        fs::remove_file(self.path("audience")).unwrap();
         let mut cmd = self.command();
         cmd.arg("serve")
             .env("WARDEN_API_LISTEN", "127.0.0.1:0")
@@ -95,8 +92,10 @@ impl Deployment {
         cmd.env_clear()
             .envs(warden_broker::testkit::postgres_env())
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file)))
-            .env("WARDEN_DB_PATH", self.path("warden.db"))
-            .env("WARDEN_AUDIENCE_PATH", self.path("audience"))
+            .env(
+                "WARDEN_DEPLOYMENT",
+                store::fixture::setting(self.path("warden.db")),
+            )
             .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
             .env("WARDEN_OWNER_LOGIN", "owner@example.com")
             .env("WARDEN_OP_CONNECT_URL", self.connect.uri())
@@ -145,36 +144,45 @@ fn stdout(output: &Output) -> String {
     String::from_utf8(output.stdout.clone()).unwrap()
 }
 
-/// The content of the file `name` in `dir`.
-fn content(dir: &Path, name: &str) -> Vec<u8> {
-    fs::read(dir.join(name)).unwrap()
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unapproved_first_start_does_not_bind_the_deployment() {
     let deployment = Deployment::new().await;
+    let pool = store::open(&deployment.dir.path().join("warden.db"))
+        .await
+        .unwrap();
+    let identity = async || {
+        sqlx::query_as::<_, (String, Option<String>)>(
+            "SELECT audience, catalog FROM broker_identity",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let (audience, _) = identity().await;
+    let other = "0".repeat(64);
     let failed = deployment
         .serve()
-        .env("WARDEN_CATALOG_REVISION", "0".repeat(64))
+        .env("WARDEN_CATALOG_REVISION", &other)
         .output()
         .unwrap();
     assert!(!failed.status.success());
-    let pool = store::open_existing(&deployment.dir.path().join("warden.db"))
-        .await
-        .unwrap();
-    let empty: bool =
-        sqlx::query_scalar("SELECT audience IS NULL AND catalog IS NULL FROM broker_identity")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    assert!(empty);
-    sqlx::query("UPDATE broker_identity SET audience=repeat('a',32),catalog=$1")
-        .bind(REVISION)
+    assert_eq!(identity().await, (audience, None));
+    let doctor = async || {
+        let output = deployment.command().arg("doctor").output().unwrap();
+        stdout(&output)
+    };
+    // Before the first start, that nothing is approved is no fault.
+    let text = doctor().await;
+    assert!(!text.contains("The deployment's database"), "{text}");
+    sqlx::query("UPDATE broker_identity SET catalog=$1")
+        .bind(&other)
         .execute(&pool)
         .await
         .unwrap();
-    let output = deployment.command().arg("doctor").output().unwrap();
-    assert!(line_of(&stdout(&output), "deployment").starts_with("FAIL"));
+    let text = doctor().await;
+    let line = line_of(&text, "deployment");
+    assert!(line.starts_with("FAIL"), "{text}");
+    assert!(text.contains("approved for another catalog"), "{text}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -311,8 +319,7 @@ async fn a_cut_audit_log_fails_and_the_output_says_the_way_out() {
 async fn doctor_changes_no_data_and_sends_nothing_without_the_flag() {
     let deployment = Deployment::new().await;
     let dir = deployment.dir.path();
-    let files = ["warden.db", "audience"];
-    let before = files.map(|name| content(dir, name));
+
     let pool = store::open(&dir.join("warden.db")).await.unwrap();
     let audit = AuditLog::open(&pool).await.unwrap();
     let entry = AuditEvent::Denied { id: Id::random() };
@@ -326,6 +333,15 @@ async fn doctor_changes_no_data_and_sends_nothing_without_the_flag() {
             .unwrap();
         (warden_broker::testkit::audit_text(&pool).await, head)
     };
+    let identity = async || {
+        sqlx::query_as::<_, (String, Option<String>)>(
+            "SELECT audience, catalog FROM broker_identity",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let before = identity().await;
     let log_before = log().await;
     let output = deployment.command().arg("doctor").output().unwrap();
     let text = stdout(&output);
@@ -333,7 +349,7 @@ async fn doctor_changes_no_data_and_sends_nothing_without_the_flag() {
     assert!(line_of(&text, "passkey").starts_with("FAIL"), "{text}");
     assert!(line_of(&text, "audit.log").starts_with("FAIL"), "{text}");
     assert!(text.contains("sent no notification"), "{text}");
-    assert_eq!(files.map(|name| content(dir, name)), before);
+    assert_eq!(identity().await, before);
     assert_eq!(log().await, log_before);
     let requests = deployment.connect.received_requests().await.unwrap();
     assert!(
@@ -376,12 +392,10 @@ async fn the_flag_sends_one_notification_and_the_output_says_so() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_missing_setting_exits_1_naming_it_without_creating_anything() {
+async fn a_missing_setting_exits_1_naming_it() {
     let deployment = Deployment::new().await;
-    let db = deployment.dir.path().join("fresh.db");
     let output = deployment
         .command()
-        .env("WARDEN_DB_PATH", &db)
         .env_remove("WARDEN_OWNER_LOGIN")
         .arg("doctor")
         .output()
@@ -389,7 +403,6 @@ async fn a_missing_setting_exits_1_naming_it_without_creating_anything() {
     let text = stdout(&output);
     assert_eq!(output.status.code(), Some(1), "{text}");
     assert!(text.contains("WARDEN_OWNER_LOGIN"), "{text}");
-    assert!(!db.exists());
     assert!(!text.contains(TOKEN), "{text}");
 }
 

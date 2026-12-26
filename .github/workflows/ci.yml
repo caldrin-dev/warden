@@ -132,6 +132,10 @@ jobs:
     env:
       # Test helpers, which never ship, are not code to cover.
       COVERAGE_IGNORE: crates/broker/src/testkit|/tests\.rs$
+      # Neither coverage nor the place of a panic comes from debug info, and building
+      # without it is faster. A run with no cache has to fit the limit too: one that is
+      # stopped saves no cache for the next.
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -151,21 +155,26 @@ jobs:
       # or plant one that main would read; they restore main's. `key` adds what the
       # build depends on and the action does not hash (it sees only the dependencies
       # of each Cargo.toml, not its profiles), so that a stale entry is replaced
-      # rather than kept until Cargo.lock changes.
+      # rather than kept until Cargo.lock changes. Warden's own version is left out:
+      # its crates are never cached, and a release would cost this job, the slowest to
+      # build, its cache.
+      - name: Hash what the cache depends on
+        id: manifest
+        shell: bash
+        run: |
+          hash=$(sed -E 's/^(version = |warden-.*version = )"[^"]*"/\1/' Cargo.toml \
+            | cat - rust-toolchain.toml | sha256sum | cut -d ' ' -f 1)
+          echo "hash=$hash" >> "$GITHUB_OUTPUT"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-          key: ${{ hashFiles('Cargo.toml', 'rust-toolchain.toml') }}
-      # From crates.io at a fixed version and with its own lockfile. Dependabot
-      # does not see this version: raise it by hand, to a release at least 7
-      # days old.
-      - name: Install cargo-llvm-cov
-        run: cargo install cargo-llvm-cov --version 0.9.1 --locked
-      # A prebuilt binary, checked against the hash in the action's manifest at this
-      # commit, and nothing else: no fallback to building or another source.
+          key: ${{ steps.manifest.outputs.hash }}
+      # Prebuilt binaries, checked against the hashes in the action's manifest at this
+      # commit, and nothing else: no fallback to building or another source. Dependabot
+      # does not see these versions: raise them by hand, to releases at least 7 days old.
       - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
-          tool: cargo-nextest@0.9.151
+          tool: cargo-llvm-cov@0.9.1,cargo-nextest@0.9.151
           fallback: none
       # The same setup as the test job, for the Linux-only relay tests: they
       # fail without it, and the number means little without them. Keep the two

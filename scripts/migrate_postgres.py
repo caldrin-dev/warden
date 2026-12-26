@@ -208,13 +208,13 @@ def bind_deployment(target, audience_path, revision):
         raise Refusal("retire outstanding approvals and device reads before cutover")
     deployment = secrets.token_hex(16)
     target.execute(
-        "INSERT INTO broker_identity (version,deployment,audience,catalog) VALUES(1,%s,%s,%s)",
+        "INSERT INTO broker_identity (version,deployment,audience,catalog) VALUES(2,%s,%s,%s)",
         (deployment, audience.decode("ascii"), revision),
     )
     return deployment
 
 
-def run(path, commit, marker=None, audience=None, revision=None):
+def run(path, commit, audience=None, revision=None):
     host = os.environ.get("PGHOST", "")
     if (
         not host
@@ -243,31 +243,17 @@ def run(path, commit, marker=None, audience=None, revision=None):
             ) as target,
             target.transaction(force_rollback=not commit),
         ):
+            deployment = None
             counts = stage(source, target)
             if commit:
-                if marker is None:
-                    raise Refusal("a new deployment marker path is required")
                 deployment = bind_deployment(target, audience, revision)
-                descriptor = os.open(
-                    marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600
-                )
-                with os.fdopen(descriptor, "w") as output:
-                    output.write(f"warden:{deployment}\n")
-                    output.flush()
-                    os.fsync(output.fileno())
-                directory = os.open(marker.parent, os.O_RDONLY | os.O_DIRECTORY)
-                try:
-                    os.fsync(directory)
-                finally:
-                    os.close(directory)
-    return counts
+    return counts, deployment
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("snapshot", type=Path)
     parser.add_argument("--commit", action="store_true")
-    parser.add_argument("--marker", type=Path)
     parser.add_argument("--audience", type=Path)
     parser.add_argument(
         "--revision",
@@ -275,8 +261,8 @@ if __name__ == "__main__":
     )
     args = parser.parse_args()
     try:
-        result = run(
-            args.snapshot, args.commit, args.marker, args.audience, args.revision
+        result, deployment = run(
+            args.snapshot, args.commit, args.audience, args.revision
         )
     except Refusal as error:
         sys.exit(str(error))
@@ -292,3 +278,5 @@ if __name__ == "__main__":
         sys.exit("migration failed. Inspect destination state before retrying")
     disposition = "staged" if args.commit else "verified and rolled back"
     print(f"{disposition} {sum(result.values())} rows in {len(result)} tables")
+    if deployment:
+        print(f"WARDEN_DEPLOYMENT=warden:{deployment}")

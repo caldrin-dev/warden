@@ -9,7 +9,9 @@ use super::MAX_QUEUED;
 use crate::audit::{AuditEvent, AuditLog, Keep, verify};
 use crate::requests::{Clock, begin, unwritten_entries};
 use crate::store;
-use crate::testkit::{audit_entries, break_audit_log, hold_write_lock, repair_audit_log};
+use crate::testkit::{
+    audit_entries, break_audit_log, give_up_on_the_lock_soon, hold_write_lock, repair_audit_log,
+};
 
 struct At(i64);
 
@@ -127,10 +129,14 @@ async fn the_next_entry_written_has_the_queue_stored() {
 async fn entries_past_the_limit_are_counted_in_one_entry() {
     let (_dir, pool, log) = log().await;
     take_nothing(&pool).await;
-    for n in 0..MAX_QUEUED + 7 {
+    // All but the last few without asking the database, which would refuse each.
+    for n in 0..MAX_QUEUED - 3 {
+        log.late.push(log.late_entry(event(n), Keep::UpToLimit));
+    }
+    for n in MAX_QUEUED - 3..MAX_QUEUED + 7 {
         assert!(!log.append_late(event(n)).await);
     }
-    assert_eq!(log.queued_entries(), MAX_QUEUED);
+    assert_eq!((log.queued_entries(), MAX_QUEUED), (1000, 1000));
     take_entries(&pool).await;
     log.drain_late().await;
     assert_eq!(log.queued_entries(), 0);
@@ -205,14 +211,16 @@ async fn sql(pool: &PgPool, text: &'static str) {
 async fn an_entry_that_comes_while_the_queue_is_being_stored_does_not_wait_for_all_of_it() {
     let (_dir, pool, log) = log().await;
     take_nothing(&pool).await;
-    for n in 0..30 {
+    for n in 0..20 {
         assert!(!log.append_late(event(n)).await);
     }
     take_entries(&pool).await;
+    // The new one gets its turn after one or two of the others, however slow each is. This
+    // only has it come before the last of them.
     sql(
         &pool,
         "CREATE FUNCTION slow() RETURNS trigger LANGUAGE plpgsql AS $$
-             BEGIN PERFORM pg_sleep(0.1); RETURN NEW; END $$;
+             BEGIN PERFORM pg_sleep(0.03); RETURN NEW; END $$;
          CREATE TRIGGER slow BEFORE INSERT ON audit_entries
              FOR EACH ROW EXECUTE FUNCTION slow()",
     )
@@ -222,15 +230,15 @@ async fn an_entry_that_comes_while_the_queue_is_being_stored_does_not_wait_for_a
         async move { log.drain_late().await }
     });
     crate::test_wait::within_hang("the first being stored", async {
-        while log.queued_entries() == 30 {
+        while log.queued_entries() == 20 {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await;
-    assert!(log.append_late(event(30)).await);
+    assert!(log.append_late(event(20)).await);
     assert!(log.queued_entries() > 0, "it waited for all of them");
     draining.await.unwrap();
-    assert_eq!(messages(&pool).await.len(), 61);
+    assert_eq!(messages(&pool).await.len(), 41);
     verify(&pool).await.unwrap();
 }
 
@@ -263,7 +271,9 @@ async fn a_queued_entry_whose_commit_is_refused_waits_in_the_database() {
 async fn others_do_not_wait_for_a_database_that_is_down() {
     let (_dir, pool, log) = log().await;
     let held = hold_write_lock(&pool).await;
+    let soon = give_up_on_the_lock_soon();
     assert!(!log.append_late(event(0)).await);
+    drop(soon);
     for n in 1..50 {
         // Shorter than the 5 s for which a try waits for the lock.
         let one = tokio::time::timeout(Duration::from_secs(4), log.append_late(event(n)));

@@ -17,5 +17,15 @@ BEGIN
     END IF;
     ALTER TABLE unwritten_audit DROP COLUMN claim, DROP COLUMN claimed_at,
         ADD COLUMN counted BIGINT CHECK (counted >= 0);
+    -- The audience is stored when the database is made, and the catalog at the first start.
+    -- Neither value changes here: signed agents pin the audience.
+    ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_check;
+    -- Every release up to 0.35.0 looks for version 1, and without it uses no table of this
+    -- schema: what it writes would not be in this log, which then no longer verifies. With the
+    -- primary key, the constraint keeps the table to one row.
+    ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check;
+    UPDATE broker_identity SET version = 2;
+    ALTER TABLE broker_identity
+        ADD CONSTRAINT broker_identity_version_check CHECK (version = 2);
 END;
 $$;

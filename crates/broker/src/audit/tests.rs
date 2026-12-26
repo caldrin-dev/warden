@@ -5,7 +5,7 @@ use super::*;
 use crate::requests::FAR_FUTURE;
 use crate::store;
 
-mod dead_connection;
+pub(crate) mod dead_connection;
 mod ended;
 
 /// Verify the JSON lines `text`.
@@ -192,11 +192,13 @@ async fn only_a_database_that_does_not_take_an_entry_is_reported() {
     log.check_end().await.unwrap();
 
     let writing = crate::testkit::hold_write_lock(&pool).await;
+    let soon = crate::testkit::give_up_on_the_lock_soon();
     let late = log.append(denied()).await;
     assert!(matches!(late, Err(AuditError::LockTimeout)), "{late:?}");
     let found = log.check_end().await;
     assert!(matches!(found, Err(AuditError::Unwritable(_))), "{found:?}");
     writing.rollback().await.unwrap();
+    drop(soon);
     log.check_end().await.unwrap();
     log.append(denied()).await.unwrap();
     log.check_end().await.unwrap();

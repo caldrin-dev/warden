@@ -419,7 +419,11 @@ async fn start(
         }
         let wait = i64::try_from(wait.duration().as_secs()).unwrap();
         assert!((1..=15).contains(&wait), "{wait}");
-        clock.advance(wait);
+        // Nothing is due for most of a day, which is thousands of waits: each takes 20 minutes
+        // then, as on a machine that slept. What is told meanwhile is still counted.
+        let quiet = PATIENCE + 60..DAY - 1200;
+        let is_quiet = quiet.contains(&(clock.now() - began));
+        clock.advance(if is_quiet { 1200 } else { wait });
         meanwhile(clock.now() - began).await;
     };
     let elapsed = || Duration::from_secs(u64::try_from(clock.now() - began).unwrap());
@@ -685,8 +689,10 @@ async fn the_server_runs_on_a_log_that_was_cut_and_tells_the_owner() {
         .envs(warden_broker::testkit::postgres_env())
         // Only `cargo llvm-cov` sets this: without it, this process reports no coverage.
         .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file)))
-        .env("WARDEN_DB_PATH", dir.path().join("warden.db"))
-        .env("WARDEN_AUDIENCE_PATH", dir.path().join("audience"))
+        .env(
+            "WARDEN_DEPLOYMENT",
+            store::fixture::setting(dir.path().join("warden.db")),
+        )
         .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
         .env("WARDEN_OWNER_LOGIN", "owner@example.com")
         .env("WARDEN_SECRET_BACKEND", "local")
