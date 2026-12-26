@@ -1,4 +1,4 @@
-//! Trusted host entry point. Only a signed, registered generation can launch.
+//! Trusted host entry point. Only an authenticated, registered generation can launch.
 //! No profile, signing socket or broker route enters the client sandbox.
 
 use std::{

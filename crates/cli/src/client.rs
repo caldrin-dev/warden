@@ -1,9 +1,9 @@
 //! Client for the broker's agent API.
 //!
-//! Every call goes through one helper, [`Client::call`], which authenticates
-//! it: with the bearer key, or by signing the exact method, request target
-//! and body bytes it sends (`docs/agent-protocol.md`, section 3), with a
-//! fresh timestamp and nonce for every attempt.
+//! [`Client::call`] authenticates with the device, a bearer key or a signature
+//! over the exact method, request target and body bytes it sends
+//! (`docs/agent-protocol.md`, section 3). Each signature uses a fresh
+//! timestamp and nonce.
 //!
 //! The CLI never sets `Tailscale-User-Login`: in production Tailscale Serve
 //! injects it after authenticating this machine.
