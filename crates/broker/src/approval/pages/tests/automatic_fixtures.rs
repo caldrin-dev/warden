@@ -249,6 +249,33 @@ fn picked_review(mut picked: RulePlan) -> Html {
     automatic::review(&picked, "reviewed", "{}", None)
 }
 
+/// The review and the card of a rule for an agent with a bearer key.
+pub(super) fn plain_token_pages() -> Vec<(&'static str, Html)> {
+    let (mut rule, mut plan) = crate::requests::automatic::page_fixture();
+    rule.scope.key_fingerprint = format!("token:{}", "Ef5".repeat(14) + "z");
+    plan.scopes = vec![rule.scope.clone()];
+    let request = github_fixtures::extras_view("checks:read");
+    let approval = Some((Window::M15, &request, "fixture"));
+    vec![
+        (
+            "automatic-token-review",
+            automatic::review(&plan, "reviewed", "{}", None),
+        ),
+        (
+            "automatic-token-combined",
+            automatic::review(&plan, "reviewed", "{}", approval),
+        ),
+        (
+            "automatic-token-version",
+            automatic::version(&rule.id, rule.revision, &rule.scope),
+        ),
+        (
+            "automatic-token-saved",
+            automatic::page(&[rule], &[], None, NOW, None),
+        ),
+    ]
+}
+
 pub(super) fn automatic_pages() -> Vec<(&'static str, Html)> {
     use crate::requests::history::AutomaticDecision;
 

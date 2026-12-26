@@ -54,18 +54,16 @@ const NO_DIGESTS: &str = "GitHub did not report the files' digests";
 pub(in crate::api) async fn publish(
     State(state): State<AppState>,
     AuthedAgent(agent): AuthedAgent,
-    identity: Option<axum::Extension<crate::identity::RuleIdentity>>,
+    axum::Extension(identity): axum::Extension<crate::identity::RuleIdentity>,
     body: Result<ApiJson<ReleaseTarget>, Failure>,
 ) -> Result<Json<PublishResponse>, Failure> {
     let body = body.map(|ApiJson(target)| target);
-    let key = identity.map(|axum::Extension(id)| id.0);
+    let key = identity.0;
     supervised(
         state,
         agent,
         ReleaseStep::Publish,
-        |state, agent, progress| async move {
-            run(&state, &agent, key.as_deref(), body, &progress).await
-        },
+        |state, agent, progress| async move { run(&state, &agent, &key, body, &progress).await },
     )
     .await
 }
@@ -257,7 +255,7 @@ async fn publish_draft(
 async fn run(
     state: &AppState,
     agent: &AgentName,
-    authenticated_key: Option<&str>,
+    authenticated_key: &str,
     body: Result<ReleaseTarget, Failure>,
     progress: &Progress,
 ) -> Result<PublishResponse, StepError> {

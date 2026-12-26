@@ -6,7 +6,7 @@ use warden_broker_proto::{Access, Window};
 use super::{
     choose, destination_access, github_token, icon, layout, release, stated_fields, window_words,
 };
-use crate::requests::automatic::Eligibility;
+use crate::requests::automatic::{ENROLL_COMMAND, Eligibility};
 use crate::requests::{Destination, LinkHosts, PendingView};
 
 fn question(view: &PendingView) -> Html {
@@ -31,11 +31,10 @@ fn question(view: &PendingView) -> Html {
 #[cfg(test)]
 pub(super) const TOKEN: &str = "example-approval-token";
 
-/// [`for_identity`] of an agent with a key, on a broker with a passkey, for page fixtures.
+/// [`for_identity`] on a broker with a passkey, for page fixtures.
 #[cfg(test)]
 pub(super) fn approve(view: &PendingView, hosts: &LinkHosts, now: i64) -> Html {
-    let eligibility = Eligibility::of(view, true, true);
-    for_identity(view, TOKEN, hosts, now, eligibility)
+    for_identity(view, TOKEN, hosts, now, Eligibility::of(view, true))
 }
 
 /// The page of `view`, which `token` leads to: a whole request or what the owner kept of
@@ -111,7 +110,11 @@ pub(in crate::approval) fn for_identity(
                     // What cannot be approved at all has said so already.
                     @if not_approvable.is_none() {
                         @if let Some(reason) = eligibility.reason() {
-                            p.detail #no-rule { (reason) }
+                            p.detail #no-rule {
+                                @if let Some((before, after)) = reason.split_once(ENROLL_COMMAND) {
+                                    (before) code { (ENROLL_COMMAND) } (after)
+                                } @else { (reason) }
+                            }
                         } @else {
                             button.btn.ghost #set-up-rule type="button" { "Always approve…" }
                         }

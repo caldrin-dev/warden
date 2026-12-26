@@ -6,7 +6,8 @@ use maud::Html;
 
 use super::super::approve;
 use super::super::approve::{TOKEN, for_identity};
-use super::github_fixtures::{REPO, access, github_view, resolved, scoped};
+use super::choose_page::{part, part_of_api};
+use super::github_fixtures::{REPO, access, github_view, replaces_view_with, resolved, scoped};
 use super::release_fixtures::{release_facts, release_view};
 use super::{
     NOW, agent, api_destination, api_request, goal, pending, signing_destination, signing_request,
@@ -24,24 +25,24 @@ fn ssh_view() -> PendingView {
     )
 }
 
-/// The approval page of `view` for an agent with or without a key, on a broker with or
-/// without a passkey.
-fn offered(view: &PendingView, has_key: bool, has_passkey: bool) -> Html {
-    let eligibility = Eligibility::of(view, has_key, has_passkey);
+/// The approval page of `view` on a broker with or without a passkey.
+fn offered(view: &PendingView, has_passkey: bool) -> Html {
+    let eligibility = Eligibility::of(view, has_passkey);
     for_identity(view, TOKEN, &LinkHosts::default(), NOW, eligibility)
 }
 
-/// The pages that say why there is no rule to offer, for the screenshots.
-pub(super) fn no_rule_pages() -> Vec<(&'static str, Html)> {
-    vec![
-        ("approve-no-key", offered(&ssh_view(), false, true)),
-        ("approve-no-passkey", offered(&ssh_view(), true, false)),
-    ]
+/// The page that says that no passkey can sign a rule, for the screenshots.
+pub(super) fn no_passkey_page() -> (&'static str, Html) {
+    ("approve-no-passkey", offered(&ssh_view(), false))
 }
 
 #[test]
 fn every_kind_offers_a_rule_or_says_why_not() {
-    let kinds = [
+    // A renewal that goes without a permission of the default.
+    let mut renewal = replaces_view_with(1);
+    let permissions = &mut renewal.github.as_mut().unwrap().permissions;
+    permissions.left_out_before = vec!["issues:write".parse().unwrap()];
+    let wholes = [
         ("ssh", ssh_view()),
         (
             "api",
@@ -68,16 +69,27 @@ fn every_kind_offers_a_rule_or_says_why_not() {
         ),
         ("release", release_view(release_facts(None))),
     ];
-    // What the broker knows, and a marker of the line that says why, when there is one.
-    let cases = [
-        (true, true, None),
-        (false, true, Some("plain token")),
-        (false, false, Some("plain token")),
-        (true, false, Some("no passkey")),
+    let parts = [
+        ("part of a github request", part()),
+        ("part of an api request", part_of_api(&["GET"])),
+        ("renewal without part of the default", renewal),
     ];
-    for (kind, view) in &kinds {
-        for (has_key, has_passkey, why) in cases {
-            let html = offered(view, has_key, has_passkey).into_string();
+    // Whether there is a passkey, and a marker of the line that says why, when there is one.
+    let whole = [
+        (true, None),
+        (
+            false,
+            Some("No passkey is enrolled. Run <code>warden-server enroll</code>"),
+        ),
+    ];
+    let partial = [
+        (true, Some("whole request")),
+        (false, Some("whole request")),
+    ];
+    let kinds = wholes.iter().map(|kind| (kind, whole));
+    for ((kind, view), cases) in kinds.chain(parts.iter().map(|kind| (kind, partial))) {
+        for (has_passkey, why) in cases {
+            let html = offered(view, has_passkey).into_string();
             let line = html
                 .split_once(r#"id="no-rule">"#)
                 .map(|(_, rest)| rest.split_once("</p>").unwrap().0);

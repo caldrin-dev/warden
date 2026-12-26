@@ -17,22 +17,22 @@ use super::transition::detached;
 use super::{
     AuditOutcome, RequestError, Requests, begin, commit_recorded, over_by, parse, sha256_hex,
 };
+use crate::agents::BEARER_IDENTITY_PREFIX;
 use crate::approval::passkeys::{Assertion, Enrolled};
 use crate::audit::AuditEvent;
 use crate::audit::Log;
 
 /// The query for the rules that match a condition, with every column that
-/// [`Rule::from_row`] and [`UnreadableRule`] read. `enrolled_key` is the key that the
-/// rule's agent has now.
+/// [`Rule::from_row`] and [`UnreadableRule`] read. `enrolled_key` is the identity that
+/// the rule's agent has now, as [`enrolled_key`] gives it.
 macro_rules! rules_where {
     ($condition:literal) => {
         concat!(
             "SELECT c.*,
                     EXISTS(SELECT 1 FROM agents a
                            WHERE a.name = c.agent AND a.revoked_at IS NOT NULL) AS agent_revoked,
-                    (SELECT i.key_fingerprint FROM agent_identities i
-                     WHERE i.name = c.agent AND i.auth_kind IN ('ssh-key','device')
-                       AND i.revoked_at IS NULL) AS enrolled_key
+                    (SELECT i.rule_identity FROM agent_identities i
+                     WHERE i.name = c.agent AND i.revoked_at IS NULL) AS enrolled_key
              FROM current_automatic_rules c WHERE ",
             $condition
         )
@@ -44,7 +44,7 @@ mod eligible;
 mod file;
 mod issue;
 pub(crate) use current::CurrentSettings;
-pub(crate) use eligible::Eligibility;
+pub(crate) use eligible::{ENROLL_COMMAND, Eligibility};
 pub(crate) use file::FileEntry;
 mod listed;
 mod prepare;
@@ -89,6 +89,7 @@ pub(crate) struct RuleInput {
 #[serde(deny_unknown_fields)]
 pub(crate) struct RuleScope {
     pub agent: AgentName,
+    /// The one identity of the agent that the rule works for, as [`enrolled_key`] gives it.
     pub key_fingerprint: String,
     pub target: RuleTarget,
     pub cap: Window,
@@ -96,6 +97,12 @@ pub(crate) struct RuleScope {
 }
 
 impl RuleScope {
+    /// Whether the agent proves who it is with a bearer key, which works for whoever
+    /// copies it.
+    pub(crate) fn uses_plain_token(&self) -> bool {
+        self.key_fingerprint.starts_with(BEARER_IDENTITY_PREFIX)
+    }
+
     /// The longest grant that the rule can give: a scheduled read has a limit of its own.
     pub(crate) fn longest_grant(&self) -> Window {
         match &self.target {
@@ -271,14 +278,15 @@ fn refused(message: &str) -> RequestError {
     RequestError::Rejected(message.to_owned())
 }
 
-/// Only an identity bound to a signing key or trusted device can own a rule.
+/// The identity that a rule of `agent` is bound to now: the fingerprint of its signing
+/// key, the name of its trusted device, or a one-way fingerprint of its bearer key.
+/// `None` once the agent is revoked.
 async fn enrolled_key(
     conn: &mut PgConnection,
     agent: &AgentName,
 ) -> Result<Option<String>, RequestError> {
     Ok(sqlx::query_scalar(
-        "SELECT key_fingerprint FROM agent_identities
-                 WHERE name = $1 AND auth_kind IN ('ssh-key','device') AND revoked_at IS NULL",
+        "SELECT rule_identity FROM agent_identities WHERE name = $1 AND revoked_at IS NULL",
     )
     .bind(agent.as_str())
     .fetch_optional(conn)
@@ -290,10 +298,10 @@ impl Requests {
         &self,
         grant: &Id,
         agent: &AgentName,
-        presented: Option<&str>,
+        presented: &str,
     ) -> Result<bool, RequestError> {
         let row = sqlx::query(
-            "SELECT v.scope, a.key_fingerprint AS enrolled, g.revoked_at
+            "SELECT v.scope, a.rule_identity AS enrolled, g.revoked_at
                          FROM automatic_decisions d JOIN grants g ON g.id = d.grant_id
                          JOIN agent_identities a ON a.name = g.agent
                          LEFT JOIN automatic_rule_versions v ON v.rule_id = d.rule_id AND v.revision = d.revision
@@ -309,7 +317,7 @@ impl Requests {
         let revoked_at: Option<i64> = row.try_get("revoked_at")?;
         Ok(revoked_at.is_none()
             && scope.agent == *agent
-            && presented == Some(scope.key_fingerprint.as_str())
+            && presented == scope.key_fingerprint
             && enrolled.as_ref() == Some(&scope.key_fingerprint))
     }
 

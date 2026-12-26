@@ -91,7 +91,7 @@ fn part_of_many(repositories: usize, permissions: &str) -> PendingView {
     view
 }
 
-fn part() -> PendingView {
+pub(super) fn part() -> PendingView {
     part_of_many(3, "contents:write,issues:write,pull_requests:write")
 }
 
@@ -136,7 +136,7 @@ fn api() -> PendingView {
 }
 
 /// What is left of [`api`] with `methods`.
-fn part_of_api(methods: &[&str]) -> PendingView {
+pub(super) fn part_of_api(methods: &[&str]) -> PendingView {
     let mut view = api();
     let Destination::Api(policy) = &view.destination else {
         panic!("an API destination");

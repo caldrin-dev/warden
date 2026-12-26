@@ -32,7 +32,7 @@ impl Requests {
         };
         let key_fingerprint = enrolled_key(&mut *self.pool.acquire().await?, &input.agent)
             .await?
-            .ok_or_else(|| refused("choose an active key-signed agent or enrolled device"))?;
+            .ok_or_else(|| refused("choose an agent that is not revoked"))?;
         if pending.is_some_and(|view| view.agent != input.agent) {
             return Err(refused("the requesting agent changed"));
         }

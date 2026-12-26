@@ -3,7 +3,7 @@ use maud::{Html, html};
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::{Access, Id, Window};
 
-use super::{Nav, layout, rule_changes, utc_parts, window_words};
+use super::{Nav, icon, layout, rule_changes, utc_parts, warning_icon, window_words};
 use crate::agents::AgentInfo;
 use crate::requests::automatic::{
     ExactDetails, NEW_REQUEST_NEEDED, Rule, RulePlan, RuleScope, RuleTarget, UnreadableRule,
@@ -42,12 +42,8 @@ pub(in crate::approval) fn page(
                     summary { "GitHub approvals" }
                     form.rule-form action="/automatic/review" method="get" {
                         p.detail { "Applies to all current and future repositories in one installation." }
-                        label.label for="installation-agent" { "Key-signed agent or device" }
-                        select #installation-agent name="agent" required {
-                            @for agent in agents.iter().filter(|agent| agent.revoked_at.is_none() && agent.fingerprint.is_some()) {
-                                option value=(agent.name) { (agent.name) }
-                            }
-                        }
+                        label.label for="installation-agent" { "Agent or device" }
+                        select #installation-agent name="agent" required { (agent_options(agents)) }
                         input type="hidden" name="repositories" value="";
                         label.label for="installation" { "GitHub owner to look up the installation" }
                         input #installation name="installation" required spellcheck="false" autocapitalize="off";
@@ -76,12 +72,8 @@ pub(in crate::approval) fn page(
                         input type="hidden" name="repositories" value="";
                         input type="hidden" name="extras" value="";
                     } @else {
-                        label.label for="rule-agent" { "Key-signed agent or device" }
-                        select #rule-agent name="agent" required {
-                            @for agent in agents.iter().filter(|agent| agent.revoked_at.is_none() && agent.fingerprint.is_some()) {
-                                option value=(agent.name) { (agent.name) }
-                            }
-                        }
+                        label.label for="rule-agent" { "Agent or device" }
+                        select #rule-agent name="agent" required { (agent_options(agents)) }
                         label.label for="rule-repositories" { "Repositories" }
                         input #rule-repositories name="repositories" type="text" required placeholder="owner/repo" spellcheck="false" autocapitalize="off";
                         p.detail { "One rule per repository, up to ten." }
@@ -105,6 +97,32 @@ pub(in crate::approval) fn page(
         }
     };
     layout("Automatic approvals", Some(Nav::Automatic), true, &content)
+}
+
+/// The agents that a rule can be for.
+fn agent_options(agents: &[AgentInfo]) -> Html {
+    html! {
+        @for agent in agents.iter().filter(|agent| agent.revoked_at.is_none()) {
+            option value=(agent.name) { (agent.name) }
+        }
+    }
+}
+
+/// What a rule means for an agent that has a bearer key. Such a rule can be used by whoever
+/// copies the key, which warden cannot tell from the agent.
+fn token_warning(scope: &RuleScope) -> Html {
+    html! {
+        @if scope.uses_plain_token() {
+            p.danger-note {
+                strong {
+                    (icon(14, "2.4", &warning_icon()))
+                    span { "This agent uses a plain token." }
+                }
+                " Anyone who copies it gets what this rule allows, without asking you, until you \
+                 change the agent's key."
+            }
+        }
+    }
 }
 
 /// The page while the server's clock is wrong: no rule can be added, changed or
@@ -250,6 +268,7 @@ fn cards(rules: &[Rule], changeable: bool, now: i64) -> Html {
                 }
                 (permission(&rule.scope))
                 (duration(&rule.scope))
+                (token_warning(&rule.scope))
                 @if enabled && matches!(rule.scope.target, RuleTarget::Installation { .. }) {
                     button.btn.deny type="button" data-stop-rule=(format!("/automatic/{}/pause", rule.id)) { "Turn off and revoke" }
                 }
@@ -300,6 +319,8 @@ pub(in crate::approval) fn review(
         main.review {
             @let managed = plan.scopes.iter().any(|s| matches!(s.target, RuleTarget::Installation { file_owner: Some(_), .. }));
             h1 { @if managed { (managed_heading(&plan.scopes[0])) } @else { "Always approve this access?" } }
+            // Above the access, which can fill a phone. Every scope of a plan is for one agent.
+            @if let Some(scope) = plan.scopes.first() { (token_warning(scope)) }
             @for scope in &plan.scopes {
                 section.card.rule-review {
                     (permission(scope))
@@ -515,6 +536,7 @@ pub(in crate::approval) fn version(id: &Id, revision: i64, scope: &RuleScope) ->
         main.wide {
             h1 { "Automatic approval rule version " (revision) }
             section.card.rule-review {
+                (token_warning(scope))
                 (permission(scope))
                 (duration(scope))
                 (identity(scope))

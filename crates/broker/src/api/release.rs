@@ -81,17 +81,17 @@ struct Ready {
 pub(super) async fn tag(
     State(state): State<AppState>,
     AuthedAgent(agent): AuthedAgent,
-    identity: Option<axum::Extension<crate::identity::RuleIdentity>>,
+    axum::Extension(identity): axum::Extension<crate::identity::RuleIdentity>,
     body: Result<ApiJson<ReleaseTarget>, Failure>,
 ) -> Result<Json<TagResponse>, Failure> {
     let body = body.map(|ApiJson(target)| target);
-    let key = identity.map(|axum::Extension(id)| id.0);
+    let key = identity.0;
     supervised(
         state,
         agent,
         ReleaseStep::Tag,
         |state, agent, progress| async move {
-            create_tag(&state, &agent, key.as_deref(), body, &progress).await
+            create_tag(&state, &agent, &key, body, &progress).await
         },
     )
     .await
@@ -102,7 +102,7 @@ pub(super) async fn tag(
 async fn prepare(
     state: &AppState,
     agent: &AgentName,
-    authenticated_key: Option<&str>,
+    authenticated_key: &str,
     target: Result<ReleaseTarget, Failure>,
     step: ReleaseStep,
     progress: &Progress,
@@ -312,7 +312,7 @@ async fn used(
 async fn create_tag(
     state: &AppState,
     agent: &AgentName,
-    authenticated_key: Option<&str>,
+    authenticated_key: &str,
     body: Result<ReleaseTarget, Failure>,
     progress: &Progress,
 ) -> Result<TagResponse, StepError> {
