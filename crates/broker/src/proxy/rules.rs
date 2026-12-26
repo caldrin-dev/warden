@@ -201,12 +201,10 @@ fn check_url(policy: &ApiSecretPolicy, raw: &str) -> Result<Url, Refusal> {
     Ok(url)
 }
 
-/// The method, if the policy lists it. `CONNECT` and `TRACE` are never
-/// allowed: one would tunnel past every rule, the other echoes the request,
-/// secret header included.
+/// The method, if the policy allows it: never `CONNECT` or `TRACE`.
 fn check_method(policy: &ApiSecretPolicy, raw: &str) -> Result<Method, Refusal> {
     let method = Method::from_bytes(raw.as_bytes()).map_err(|_| Refusal::Method)?;
-    if method == Method::CONNECT || method == Method::TRACE || !policy.methods.contains(&method) {
+    if !policy.methods.allows(&method) {
         return Err(Refusal::Method);
     }
     Ok(method)
@@ -271,7 +269,7 @@ mod tests {
     use base64::engine::general_purpose::STANDARD;
     use http::{HeaderName, Method};
     use url::Url;
-    use warden_broker_proto::{ProxyRequest, SecretName, Window};
+    use warden_broker_proto::{ProxyRequest, SecretName};
 
     use super::{Refusal, check};
     use crate::policy::{ApiSecretPolicy, Listing, ValueFormat};
@@ -284,10 +282,10 @@ mod tests {
             origin: Url::parse("https://api.example.com").unwrap().origin(),
             header: HeaderName::from_static("x-api-key"),
             format: ValueFormat::default(),
-            methods: methods.to_vec(),
+            methods: crate::policy::AllowedMethods::Listed(methods.to_vec()),
             path_prefix: prefix.to_owned(),
             ca_pem: None,
-            max_window: Window::H1,
+            provider_max: None,
             listing: Listing::Full,
         }
     }

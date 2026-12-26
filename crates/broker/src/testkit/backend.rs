@@ -7,15 +7,15 @@ use std::time::Duration;
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use ssh_key::{Algorithm, PrivateKey, PublicKey};
 use url::Url;
-use warden_broker_proto::{SecretName, TargetName, UnixUser, Window};
+use warden_broker_proto::{SecretName, TargetName, UnixUser};
 use zeroize::Zeroizing;
 
 use super::{NAS_HOST, PI_HOST};
 #[cfg(doc)]
 use crate::policy::SecretBackend;
 use crate::policy::{
-    ApiSecretPolicy, GithubAppKey, GithubPermissionPolicy, Listing, PolicyError, RelayCredential,
-    ReleaseAppKey, ReleaseSigningKey, SshMode, SshTarget, ValueFormat,
+    AllowedMethods, ApiSecretPolicy, GithubAppKey, GithubPermissionPolicy, Listing, PolicyError,
+    RelayCredential, ReleaseAppKey, ReleaseSigningKey, SshMode, SshTarget, ValueFormat,
 };
 
 mod secret_backend;
@@ -113,7 +113,7 @@ impl FakeBackend {
         }
     }
 
-    /// Target `pi`: cert mode, users `alice` and `admin`, max window 1h,
+    /// Target `pi`: cert mode, users `alice` and `admin`,
     /// `192.0.2.10:22`, one random host key.
     ///
     /// # Panics
@@ -133,13 +133,12 @@ impl FakeBackend {
                 .into_iter()
                 .map(|u| UnixUser::try_from(u.to_owned()).expect("valid user"))
                 .collect(),
-            max_window: Window::H1,
             host_keys: vec![host_key],
             listing: Listing::Full,
         }
     }
 
-    /// Target `nas`: relay mode, user `backup`, max window 1h,
+    /// Target `nas`: relay mode, user `backup`,
     /// `192.0.2.20:22`, one random host key. Not added to any backend by
     /// itself; see [`FakeBackend::set_relay_target`].
     ///
@@ -157,7 +156,6 @@ impl FakeBackend {
             port: 22,
             mode: SshMode::Relay,
             users: vec![UnixUser::try_from("backup".to_owned()).expect("valid user")],
-            max_window: Window::H1,
             host_keys: vec![host_key],
             listing: Listing::Full,
         }
@@ -202,7 +200,7 @@ impl FakeBackend {
 
     /// API secret `github`: origin `https://api.example.com`, header
     /// `Authorization: Bearer {{secret}}`, `GET` only, path prefix `/`, no
-    /// pinned CA, max window 1h. Not added to any backend by itself.
+    /// pinned CA. Not added to any backend by itself.
     ///
     /// # Panics
     /// Never: every part is a valid constant.
@@ -215,10 +213,10 @@ impl FakeBackend {
                 .origin(),
             header: http::header::AUTHORIZATION,
             format: ValueFormat::default(),
-            methods: vec![http::Method::GET],
+            methods: AllowedMethods::Listed(vec![http::Method::GET]),
             path_prefix: "/".to_owned(),
             ca_pem: None,
-            max_window: Window::H1,
+            provider_max: None,
             listing: Listing::Full,
         }
     }
