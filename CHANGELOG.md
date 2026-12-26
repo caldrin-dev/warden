@@ -6,6 +6,11 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Operators can bind Nomad launcher policy to an existing trusted device.
+  Approval pages and saved rules identify device-wide access.
+
 ### Fixed
 
 - On macOS, the proxy now launches its isolated client even when a hostname

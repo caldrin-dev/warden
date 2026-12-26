@@ -14,6 +14,14 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
+## After 0.34.0
+
+Trusted devices can use [launcher policy](postgres.md#trusted-launchers)
+without another key. Upgrade the broker and CLI together. No schema
+change is needed. To switch identities, close existing launches, revoke
+their saved rules and replace the policy with a fresh revision during
+maintenance. Review each new device-wide rule separately.
+
 ## Upgrading to 0.34.0
 
 **Schedule downtime for PostgreSQL migrations 0003 through 0007.**

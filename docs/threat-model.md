@@ -292,15 +292,17 @@ defends against it.
 
 ## Approval binding
 
-The broker trusts an [enrolled host launcher](postgres.md#trusted-launchers)
-to verify the process and checkout. The signed registration binds the
-project, repository, target and origin to offline policy. It cannot
-prove the identity of a remote process. A compromised launcher key can
-register launches for those bindings. Keep the key out of the sandbox.
+An [enrolled launcher](postgres.md#trusted-launchers) registers a project,
+repository, target and origin under offline policy. With a signed agent,
+trust the key holder to verify the process and checkout. Keep its key
+outside the sandbox. With a [trusted device](trusted-devices.md), every
+process sharing the Serve capability can register these labels directly
+and use matching saved rules. The broker cannot verify a remote checkout
+or process. The owner sees device-wide scope before deciding.
 The lease conveys no authority to approve a provider operation.
 
 A [launcher stream](agent-protocol.md#launcher-streams) requires an
-empty signed GET bound to the exact opening message. Each upgraded
+empty authenticated GET bound to the exact opening message. Each upgraded
 socket retains a listener slot and a per-agent wait slot, including
 during the opening timeout. The connection ends on listener shutdown.
 The broker enforces the operation deadline and monitors revocation
@@ -308,7 +310,7 @@ throughout streaming. Treat bytes delivered before a disconnect as
 already disclosed. Revocation cannot recall them.
 
 The [proxy operation ledger](proxy-operation.md) accepts trusted broker
-inputs only. [Signed launcher routes](agent-protocol.md#launcher-operations)
+inputs only. [Authenticated launcher routes](agent-protocol.md#launcher-operations)
 create a review. Only the owner listener can accept a new scope. Review links
 carry random tokens, stored only as hashes in the broker. The notification
 provider sees the link but cannot use it without the owner identity.

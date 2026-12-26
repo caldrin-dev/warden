@@ -407,7 +407,9 @@ up front or review it when the tool sends the request. The owner can
 [save a rule](docs/proxy-operation.md#saved-proxy-rules) for matching reads,
 plans and bounded deployments across launches. Each exec and deletion
 needs a fresh decision. [Upgrade the database](docs/upgrading.md#upgrading-to-0340)
-before enrolling a launcher.
+before enrolling a launcher. Operators can bind launcher policy to a
+[trusted device](docs/trusted-devices.md). Every process on that device
+shares the identity and can use matching saved rules.
 
 With 1Password Connect the controller can [read Nomad job status or dispatch
 a fixed template](docs/native-controller.md#nomad) without receiving an ACL token.

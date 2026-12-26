@@ -13,6 +13,9 @@ separate deletion approval and revocation.
 [Launcher integration tests](../crates/broker/tests/it/launch.rs) cover
 signed registration, rejected identity substitutions, expiry, closure
 and an outstanding audit claim. They do not establish host isolation.
+[Device launcher tests](../crates/broker/tests/it/native/nomad/exchange/launch/device.rs)
+check Serve authentication, explicit policy, revocation and separation
+of device-wide saved decisions from signed agents.
 [Signed operation tests](../crates/broker/tests/it/native/nomad/exchange/launch.rs)
 join the agent and owner listeners with a software passkey, disposable
 PostgreSQL and a local TLS upstream. They check substitutions, policy

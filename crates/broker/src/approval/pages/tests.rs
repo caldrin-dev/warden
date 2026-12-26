@@ -581,6 +581,7 @@ fn operation_pages() -> [(&'static str, Html); 7] {
         deployment_log: None,
         automatic: Some(false),
         agent: &agent("build-agent"),
+        device_wide: true,
         goal: &Goal::try_from("Check the build queue".to_owned()).unwrap(),
         op: &operation,
         origin: "https://cluster.example:4646",

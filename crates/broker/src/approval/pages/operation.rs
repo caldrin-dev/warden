@@ -12,6 +12,7 @@ pub(in crate::approval) struct View<'a> {
     pub deployment_log: Option<&'a warden_broker_proto::launch::Log>,
     pub automatic: Option<bool>,
     pub agent: &'a AgentName,
+    pub device_wide: bool,
     pub goal: &'a Goal,
     pub origin: &'a str,
     pub op: &'a Operation,
@@ -69,6 +70,12 @@ pub(in crate::approval) fn render(view: &View<'_>, status: Status, now: i64) -> 
                     code { bdi { (view.line) } }
                     div { (view.effects) }
                     div.detail { "Returns " (view.disclosure) }
+                }
+                @if view.device_wide {
+                    div.field.tight {
+                        strong { "Device-wide access" }
+                        div { "Any process on this device can request access and use matching saved rules. The project and repository are labels supplied by the caller." }
+                    }
                 }
                 div.field.reason {
                     span { "Reason from " bdi { (view.agent) } }
@@ -128,7 +135,11 @@ fn automatic(view: &View<'_>) -> Html {
             details.disclosure {
                 summary { "Approve automatically next time" }
                 div.field {
-                    p { "Approve now and repeat the same Nomad request, effects and output across sessions for this agent key, project, repository and target. Future reasons may differ." }
+                    p {
+                        "Approve now and repeat the same Nomad request, effects and output across sessions for this "
+                        @if view.device_wide { "whole device" } @else { "agent key" }
+                        ", project, repository and target. Future reasons may differ."
+                    }
                     div.rule-form {
                         label { "For " select #rule-duration {
                             option value="900" {"15 minutes"}
