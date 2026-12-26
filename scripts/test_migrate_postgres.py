@@ -53,6 +53,7 @@ class Migration(unittest.TestCase):
         self.assertEqual(
             query("SELECT counter FROM passkeys").fetchone(), (4294967295,)
         )
+        self.assertEqual(query("SELECT count(*) FROM audit_entries").fetchone(), (0,))
         self.assertEqual(query("SELECT rowid FROM requests").fetchone(), (17,))
         self.assertEqual(
             query("SELECT repository FROM history_repositories").fetchall(),
