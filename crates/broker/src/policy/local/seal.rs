@@ -139,13 +139,12 @@ fn access_lines(policy: &PolicyFile) -> Vec<String> {
     }
     for (name, entry) in &policy.targets {
         lines.push(format!(
-            "target {}: address {}, mode {}, users {}, window {}, {} host key(s), key file {}, \
+            "target {}: address {}, mode {}, users {}, {} host key(s), key file {}, \
              password file {}",
             whole(name),
             shown(entry.address.as_deref()),
             shown(entry.mode.as_deref()),
             list(entry.users.as_ref()),
-            shown(entry.max_window.as_deref()),
             entry.host_keys.as_ref().map_or(0, Vec::len),
             secret_file(entry.private_key_file.as_deref()),
             secret_file(entry.password_file.as_deref()),
@@ -162,12 +161,14 @@ fn access_lines(policy: &PolicyFile) -> Vec<String> {
             },
         );
         lines.push(format!(
-            "API {}: origin {origin}, methods {}, path prefix {}, window {}, header {}, format {}, \
+            "API {}: origin {origin}, methods {}, path prefix {}, header {}, format {}, \
              own CA {}, secret file {}",
             whole(name),
-            list(entry.methods.as_ref()),
+            entry.methods.as_ref().map_or_else(
+                || "any except CONNECT and TRACE".to_owned(),
+                |methods| list(Some(methods))
+            ),
             or_default(entry.path_prefix.as_deref()),
-            shown(entry.max_window.as_deref()),
             or_default(entry.header.as_deref()),
             if entry.format.is_some() {
                 "own"

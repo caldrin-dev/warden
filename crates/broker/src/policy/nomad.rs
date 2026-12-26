@@ -94,7 +94,7 @@ impl NomadTarget {
                 "nomad-agent-api-v1",
                 &self.destination,
             ])),
-            methods: vec![
+            methods: super::AllowedMethods::Listed(vec![
                 Method::GET,
                 Method::HEAD,
                 Method::POST,
@@ -102,10 +102,10 @@ impl NomadTarget {
                 Method::DELETE,
                 Method::PATCH,
                 Method::OPTIONS,
-            ],
+            ]),
             path_prefix: API_PREFIX.into(),
             ca_pem: None,
-            max_window: warden_broker_proto::Window::M15,
+            provider_max: Some(warden_broker_proto::Window::M15),
             listing: super::Listing::Name,
         })
     }
@@ -124,10 +124,10 @@ impl NomadTarget {
                 &self.destination,
                 policy.as_str(),
             ])),
-            methods: vec![Method::GET],
+            methods: super::AllowedMethods::Listed(vec![Method::GET]),
             path_prefix: "/warden/nomad/health".into(),
             ca_pem: None,
-            max_window: warden_broker_proto::Window::M15,
+            provider_max: Some(warden_broker_proto::Window::M15),
             listing: super::Listing::Name,
         })
     }

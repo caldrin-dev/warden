@@ -354,8 +354,9 @@ pub(crate) enum RequestKind {
     Api {
         /// Secret name.
         secret: SecretName,
-        /// Methods to allow, comma separated (default: read-only, GET and
-        /// HEAD); the broker refuses any the secret does not allow.
+        /// Methods to allow, comma separated; the broker refuses any the secret does
+        /// not allow (default: the read-only ones of those it lists, or GET for a
+        /// secret that lists none).
         #[arg(long, value_delimiter = ',')]
         methods: Option<Vec<String>>,
         /// Limit the grant to this path prefix (default: the secret's).

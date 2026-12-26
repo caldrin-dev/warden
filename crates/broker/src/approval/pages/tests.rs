@@ -40,7 +40,7 @@ use super::{
     unavailable, unreadable_grant,
 };
 use crate::policy::{
-    ApiSecretPolicy, CommitSigningPolicy, Listing, SshMode, SshTarget, ValueFormat,
+    AllowedMethods, ApiSecretPolicy, CommitSigningPolicy, Listing, SshMode, SshTarget, ValueFormat,
 };
 use crate::requests::{
     ActiveGrant, Cancellation, Destination, HistoryEntry, LinkHosts, PendingEntry, PendingView,
@@ -122,7 +122,6 @@ fn ssh_destination(mode: SshMode) -> Destination {
         port: 22,
         mode,
         users: vec![UnixUser::try_from("deploy".to_owned()).unwrap()],
-        max_window: Window::H4,
         host_keys: Vec::new(),
         listing: Listing::Full,
     })
@@ -134,12 +133,26 @@ fn api_destination() -> Destination {
         origin: Url::parse("https://api.example.com").unwrap().origin(),
         header: HeaderName::from_static("authorization"),
         format: ValueFormat::default(),
-        methods: vec![Method::GET, Method::HEAD, Method::POST, Method::DELETE],
+        methods: AllowedMethods::Listed(vec![
+            Method::GET,
+            Method::HEAD,
+            Method::POST,
+            Method::DELETE,
+        ]),
         path_prefix: "/v1/".to_owned(),
         ca_pem: None,
-        max_window: Window::H1,
+        provider_max: None,
         listing: Listing::Full,
     })
+}
+
+/// [`api_destination`] for an item without `methods`.
+fn any_method_destination() -> Destination {
+    let mut destination = api_destination();
+    if let Destination::Api(policy) = &mut destination {
+        policy.methods = AllowedMethods::Any;
+    }
+    destination
 }
 
 fn signing_request() -> CreateRequest {
@@ -683,9 +696,6 @@ fn end_pages() -> Vec<(&'static str, Html)> {
 /// Every page with fixture data, named for the screenshot script.
 fn pages() -> Vec<(&'static str, Html)> {
     let long = long_goal();
-    // The editable field preserves a request outside the presets.
-    let mut modify = api_request(long.clone(), &["GET", "POST", "DELETE"]);
-    modify.window = Window::H4;
     let active = active_grants();
     let (live_grants, live) = live_grants_fixture();
     vec![
@@ -709,26 +719,6 @@ fn pages() -> Vec<(&'static str, Html)> {
                     ssh_request(goal("Deploy the nightly build"), Window::M30),
                     ssh_destination(SshMode::Relay),
                 ),
-                &LinkHosts::default(),
-                NOW,
-            ),
-        ),
-        (
-            "approve-api-read-only",
-            approve(
-                &pending(
-                    agent("build-agent"),
-                    api_request(goal("Read device status"), &["GET"]),
-                    api_destination(),
-                ),
-                &LinkHosts::default(),
-                NOW,
-            ),
-        ),
-        (
-            "approve-api-modify",
-            approve(
-                &pending(long_agent(), modify, api_destination()),
                 &LinkHosts::default(),
                 NOW,
             ),
@@ -774,10 +764,47 @@ fn pages() -> Vec<(&'static str, Html)> {
         ),
     ]
     .into_iter()
+    .chain(api_pages())
     .chain(end_pages())
     .chain(stated_pages())
     .chain(kind_pages())
     .chain(stacked_pages())
+    .collect()
+}
+
+/// The approval pages of API requests.
+fn api_pages() -> Vec<(&'static str, Html)> {
+    // The editable field preserves a request outside the presets.
+    let mut modify = api_request(long_goal(), &["GET", "POST", "DELETE"]);
+    modify.window = Window::H4;
+    let unknown = api_request(
+        goal("Restart switch-01"),
+        &[
+            "ALREADY-APPROVED",
+            "ROUTINECHECKNOACTIONNEEDEDXXXXXX",
+            "POST",
+        ],
+    );
+    [
+        (
+            "approve-api-read-only",
+            pending(
+                agent("build-agent"),
+                api_request(goal("Read device status"), &["GET"]),
+                api_destination(),
+            ),
+        ),
+        (
+            "approve-api-modify",
+            pending(long_agent(), modify, api_destination()),
+        ),
+        (
+            "approve-api-unknown-method",
+            pending(agent("build-agent"), unknown, any_method_destination()),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, view)| (name, approve(&view, &LinkHosts::default(), NOW)))
     .collect()
 }
 

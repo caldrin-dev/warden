@@ -190,7 +190,8 @@ falls short.
   question is size: the relay and its dependencies are the largest part of the
   attack surface, and it can be left off (`WARDEN_RELAY_PUBLIC_ADDR` unset).
 - **Fail-safe defaults.** Access is denied unless a grant says otherwise, and:
-    - a request without `methods` is read-only (`scope` in
+    - a request without `methods` is read-only, whether or not the item limits
+        the methods (`scope` in
         [`policy/api.rs`](../crates/broker/src/policy/api.rs));
     - listeners default to loopback ([`config.rs`](../crates/broker/src/config.rs));
     - an item with a missing or invalid field is unusable

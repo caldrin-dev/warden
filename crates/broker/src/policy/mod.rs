@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use sha2::{Digest as _, Sha256};
 use ssh_key::{Algorithm, HashAlg, PrivateKey, PublicKey};
 use warden_broker_proto::release::RepoName;
-use warden_broker_proto::{SecretName, TargetName, UnixUser, Window};
+use warden_broker_proto::{SecretName, TargetName, UnixUser};
 use zeroize::Zeroizing;
 
 mod api;
@@ -32,8 +32,11 @@ pub mod onepassword;
 mod release_app;
 mod release_signing;
 
-pub use api::{ApiScope, ApiSecretPolicy, ValueFormat, is_reserved_header};
-pub(crate) use api::{check_path_prefix, folded_header_name, is_header_text, parse_method};
+pub use api::{AllowedMethods, ApiScope, ApiSecretPolicy, ValueFormat, is_reserved_header};
+pub(crate) use api::{
+    check_path_prefix, folded_header_name, is_header_text, is_known_method, methods_label,
+    parse_method,
+};
 pub(crate) use commit_signing_key::compare_with_release_keys;
 pub use commit_signing_key::{
     CA_UNREADABLE, CommitSigningKey, CommitSigningPolicy, CommitSigningProbe, RELEASE_UNREADABLE,
@@ -80,8 +83,6 @@ pub struct SshTarget {
     pub mode: SshMode,
     /// Unix users that may be requested.
     pub users: Vec<UnixUser>,
-    /// Legacy duration metadata for older agents reading offers.
-    pub max_window: Window,
     /// Public host keys of the target (any OpenSSH algorithm).
     pub host_keys: Vec<PublicKey>,
     /// Whether `warden list` shows this target. Never part of the digest.

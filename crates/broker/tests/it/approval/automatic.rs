@@ -7,7 +7,7 @@ use serde_json::json;
 use ssh_key::{Algorithm, PrivateKey};
 use warden_broker::agents::{AgentPublicKey, set_key_audited};
 use warden_broker::audit::AuditEvent;
-use warden_broker::policy::RelayCredential;
+use warden_broker::policy::{AllowedMethods, RelayCredential};
 use warden_broker::requests::{Clock as _, FAR_FUTURE};
 use warden_broker::testkit::{CapturingNotifier, FakeBackend, TestBroker};
 use warden_broker_proto::{
@@ -108,7 +108,7 @@ async fn relay_rule_matches_fresh_keys_but_stops_on_host_key_change() {
 async fn api_rule_limits_method_and_path_and_removal_ends_original_and_new_grants() {
     let (broker, key) = start().await;
     let mut policy = FakeBackend::example_api_secret();
-    policy.methods = vec![Method::POST, Method::GET];
+    policy.methods = AllowedMethods::Listed(vec![Method::POST, Method::GET]);
     "/v1/".clone_into(&mut policy.path_prefix);
     broker
         .backend
