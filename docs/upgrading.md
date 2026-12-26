@@ -188,8 +188,9 @@ database, [as Migration 0009 says](postgres.md#migration-0009).
 After step 4, the way back is the backup of step 2. An earlier release cannot use a database
 that has migration 0009.
 
-1. Close traffic and stop the new broker. If it has started, first save what happened since:
-   `docker compose exec -T warden /warden-server audit export > after.jsonl`.
+1. Close traffic. If the new broker runs, save what happened since:
+   `docker compose exec -T warden /warden-server audit export > after.jsonl`. Then stop it, and
+   everything that starts it again.
 2. As a database administrator, replace the two schemas with those of the backup. This deletes
    what the new broker stored:
 

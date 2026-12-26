@@ -49,7 +49,8 @@ regularly to somewhere those administrators cannot change.
 - A server waits 5 seconds before it serves, so that an earlier one that lost its database
   connection has ended. That one now ends at most 4 seconds after the last answer it got was
   asked for. A second server for the same deployment is still refused at once.
-  `audit import` and `stage-catalog` with `--replace` or `--extend` wait as long.
+  `audit import`, `audit accept` and `stage-catalog` with `--replace` or `--extend` wait as
+  long.
 - `warden-server stage-catalog` refuses a database that holds another deployment than
   `WARDEN_DEPLOYMENT` names. The first import does not need that setting.
 - After a database failover, [the old primary must be stopped or cut
