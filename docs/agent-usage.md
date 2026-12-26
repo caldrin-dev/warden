@@ -716,8 +716,10 @@ says when it expires, and gives the command to withdraw it:
 
 The CLI waits as long as the broker keeps the request pending: up to 30 minutes by default,
 [set on the server](configuration.md#how-long-a-request-waits). It gives up one minute after
-the expiry the broker sent (with an older broker, which sends none, after 11 minutes).
-Killing the command ends the request about two minutes later. If the broker is briefly
+the expiry the broker sent, but never sooner than after 11 minutes, so that a clock running
+ahead of the broker's does not cut the wait short (with an older broker, which sends no
+expiry, after 11 minutes). Killing the command ends the request about two minutes later,
+[if nothing else waits for it](#if-the-warden-request-is-gone). If the broker is briefly
 unreachable or fails with a 5xx, the CLI retries, pausing
 1 s and doubling up to 15 s, with one note on stderr per failure. A refusal
 (4xx) ends the wait at once. When the CLI gives up, it says so: the request
@@ -747,7 +749,11 @@ tool with a time limit on commands does not end it. If you have lost the output,
 If the command that made a request is killed, the request stays pending on the broker for
 about two more minutes, and the owner can still approve or deny it. Then the broker cancels
 it, because nobody waits for it any more, and the owner sees that the agent stopped waiting.
-If only its output is lost, the command still waits, and so does the request.
+Another command waiting on the same request keeps it pending, and the two minutes start when
+the last wait ends. A request whose wait never reached the broker, as when the command was
+killed at once, stays until it expires. An older broker, which sends no expiry, cancels
+neither: the request expires. If only its output is lost, the command still waits, and so does
+the request.
 
 `warden status` shows your pending requests, under `pending requests:`, with the ID,
 the access, the window, the fingerprint, the goal, any session label and link, and
@@ -787,8 +793,9 @@ notification stops being actionable:
   waiting for the broker at once. It cancels only a request it made: when it
   waits on one already pending that another command made, such as the same
   request from another terminal, it says so and Ctrl-C leaves that request
-  pending. With an older broker, which does not say who made a
-  request, it goes by the fingerprint instead.
+  pending, for the broker to
+  [end once nothing waits for it](#if-the-warden-request-is-gone). With an older broker,
+  which does not say who made a request, it goes by the fingerprint instead.
 - Or run `warden request cancel <id>` with the id printed on the
   `request …` line, for example from another terminal. The waiting
   `warden request` then exits 6.
@@ -802,7 +809,7 @@ SIGTERM, which a harness sends to end a command, does what Ctrl-C does
 throughout, exit code included. Closing the terminal (SIGHUP) or SIGKILL ends
 `warden request` at once, without withdrawing anything: the broker cancels the request it
 leaves about two minutes later, unless the owner answers it first or another command waits
-for it.
+for it ([or no wait ever reached the broker](#if-the-warden-request-is-gone)).
 
 `warden request ssh` checks the local directories it needs, and that it can run
 `ssh-agent`, before it asks the owner. `warden request api` checks that it can
@@ -1687,7 +1694,7 @@ is reported once on stderr and never stops the command.
 | 8 | The broker stopped a `warden http` call that was out, because it could not read the grant's state. No response came back, and the API may have acted on the call: find out before repeating one that changes something. The grant stays; if this repeats, tell the owner. |
 | 22 | `warden http --fail` got an upstream status of 400 or more. The body is still written to stdout. |
 | 64 | Wrong arguments: nothing ran. The message on stderr shows the usage. Fix the command and run it again. |
-| 130 | Interrupted with Ctrl-C or SIGTERM while `warden request` waited; the pending request it made was cancelled, or, if the broker did not answer in time or a second interruption came, left for the broker to end (about two minutes after nobody waits for it, or at its expiry); a request made elsewhere is left pending. Also an interruption while an approved grant was being installed; the message names the grant to revoke. A closed terminal ends `warden request` without this code and without cancelling. `warden revoke` exits 130 after Ctrl-C, SIGTERM or a closed terminal, once it has removed what this machine keeps of the grant. The broker may still have the grant: run the same command again. |
+| 130 | Interrupted with Ctrl-C or SIGTERM while `warden request` waited; the pending request it made was cancelled, or, if the broker did not answer in time or a second interruption came, left for the broker to end; a request made elsewhere is left pending. The broker ends a left request [about two minutes after nothing waits for it, or at its expiry](#if-the-warden-request-is-gone). Also an interruption while an approved grant was being installed; the message names the grant to revoke. A closed terminal ends `warden request` without this code and without cancelling. `warden revoke` exits 130 after Ctrl-C, SIGTERM or a closed terminal, once it has removed what this machine keeps of the grant. The broker may still have the grant: run the same command again. |
 
 Closing a command's output early, as with `| head -1`, does not change its exit
 code: the command finishes its work and the rest of the output is dropped. Where

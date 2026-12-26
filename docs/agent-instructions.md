@@ -94,8 +94,8 @@ warden request api <secret> --methods POST --path <prefix> --for 15m --goal "<wh
 <!-- warden:end -->
 
 `warden request` blocks until the person decides: up to 30 minutes by default, set by the
-server. Killing the command ends the request about two minutes later. At once it
-prints a fingerprint on stderr, as five words and as hex. The person needs the words
+server. Killing the command ends the request about two minutes later, if nothing else
+waits for it. At once it prints a fingerprint on stderr, as five words and as hex. The person needs the words
 before they decide, to compare them with the approval page. So run the command in the
 background, read its output after a few seconds, tell the person the words, and only
 then wait for it to end. If you cannot run it in the background, tell the person first

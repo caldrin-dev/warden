@@ -29,21 +29,44 @@ pub(super) const EXPIRES_UNANSWERED: &str = "it expires unanswered on the broker
 /// How long to wait for a decision on a request made at `now` that expires at
 /// `expires_at`: until a little past then. A broker that sends no expiry is an
 /// older one.
+///
+/// `now` is this machine's clock and `expires_at` the broker's, so a clock that
+/// runs ahead makes the expiry look near: the wait is never shorter than for an
+/// older broker. The broker's own answer that the request ended stops it sooner.
 pub(super) fn decision_timeout(expires_at: Option<i64>, now: i64) -> Duration {
     let left = expires_at.map_or(OLD_BROKER_PENDING_SECS, |at| at.saturating_sub(now));
     let secs = left
-        .clamp(0, MAX_PENDING_SECS)
+        .clamp(OLD_BROKER_PENDING_SECS, MAX_PENDING_SECS)
         .saturating_add(EXPIRY_MARGIN_SECS);
     Duration::from_secs(secs.unsigned_abs())
 }
 
-/// What becomes of `created`, waited for and then left pending. Only a broker
-/// that sends an expiry ends a request nobody waits for.
+/// What a broker that sends an expiry does with a request this command leaves
+/// pending. Any command waiting on it keeps it alive, and the broker only ends one
+/// that a wait has reached, which this command cannot know of its own.
+const ENDS_UNATTENDED: &str = "the broker cancels it about two minutes after the last wait on it \
+                               ends, or, if none reached the broker, keeps it until it expires";
+
+/// What becomes of `created` if this command leaves it pending.
 pub(super) fn if_left_pending(created: &CreatedResponse) -> &'static str {
     if created.expires_at.is_some() {
-        "the broker cancels it about two minutes after nobody waits for it"
+        ENDS_UNATTENDED
     } else {
         EXPIRES_UNANSWERED
+    }
+}
+
+/// What Ctrl-C says about `created`, made elsewhere, which it leaves alone. An
+/// older broker ends no request early, so there is nothing to add for it.
+pub(super) fn left_pending(created: &CreatedResponse) -> String {
+    let message = format!(
+        "interrupted; request {} was made elsewhere and is left pending",
+        created.id
+    );
+    if created.expires_at.is_some() {
+        format!("{message}; {ENDS_UNATTENDED}")
+    } else {
+        message
     }
 }
 
@@ -56,9 +79,9 @@ pub(super) fn gave_up_exit(gave_up: &GaveUp, created: &CreatedResponse, created_
         },
         |at| {
             format!(
-                "and {}; it expires at {} in any case",
-                if_left_pending(created),
-                local_time(at)
+                "and expires at {} at the latest: {}",
+                local_time(at),
+                if_left_pending(created)
             )
         },
     );

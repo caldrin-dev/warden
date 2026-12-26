@@ -100,8 +100,8 @@ regularly to somewhere those administrators cannot change.
   log and an open approval page say that the agent stopped waiting. A request that no client
   ever waited for this way stays until it expires.
 - `warden request`, and the `git` and `gh` helpers that ask for a token, wait until the
-  request's expiry instead of giving up after 11 minutes. With a broker that sends no expiry
-  they still wait 11 minutes. What they say when they stop, and about a request already
+  request's expiry instead of giving up after 11 minutes, and never give up sooner than that.
+  With a broker that sends no expiry they still wait 11 minutes. What they say when they stop, and about a request already
   pending, gives the broker's expiry.
 
 ### Added

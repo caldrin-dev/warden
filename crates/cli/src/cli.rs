@@ -63,7 +63,7 @@ pub(crate) enum Cmd {
     ///
     /// Waits as long as the broker keeps the request pending: up to 30 minutes by
     /// default, set by the server. Killing the command ends the request about two
-    /// minutes later.
+    /// minutes later, if nothing else waits for it.
     Request {
         #[command(subcommand)]
         kind: RequestKind,

@@ -150,8 +150,10 @@ fn deadline_follows_the_brokers_expiry() {
         (Some(2_800), 1_860),
         // An older broker sends none.
         (None, 660),
-        // Already past by this clock: one margin, for the broker to say so.
-        (Some(10), 60),
+        // A client clock ahead of the broker's makes the expiry look near, or past:
+        // the wait is never shorter than for an older broker.
+        (Some(10), 660),
+        (Some(1_100), 660),
         // Longer than any broker keeps a request.
         (Some(i64::MAX), 86_460),
     ] {

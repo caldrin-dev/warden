@@ -415,7 +415,7 @@ async fn request_grant(
                 // Nothing has waited for it, so the broker keeps it until it expires.
                 withdraw_after_interrupt(client, &created.id, EXPIRES_UNANSWERED).await
             }
-            Ok(Ok(created)) => Exit::new(EXIT_INTERRUPTED, left_pending(&created.id)),
+            Ok(Ok(created)) => Exit::new(EXIT_INTERRUPTED, left_pending(&created)),
             Ok(Err(_)) | Err(_) => Exit::new(
                 EXIT_INTERRUPTED,
                 "interrupted; the request may have been made; it expires unanswered on the broker",
@@ -444,7 +444,7 @@ async fn request_grant(
     };
     let Some(waited) = waited else {
         if !ours {
-            return Err(Exit::new(EXIT_INTERRUPTED, left_pending(&created.id)).into());
+            return Err(Exit::new(EXIT_INTERRUPTED, left_pending(&created)).into());
         }
         let left = if_left_pending(&created);
         exit_on_interrupt(
@@ -540,9 +540,15 @@ fn answered_is_ours(
     }
     let ours = made_here(created, answered);
     if !ours && created.automatic.is_none() {
+        // Said up front, since a command that is killed says nothing.
+        let after = if created.expires_at.is_some() {
+            format!(": {}", if_left_pending(created))
+        } else {
+            String::new()
+        };
         eprintln!(
             "warden: {} made elsewhere is already pending (id {}); waiting on it instead. \
-             It is not this command's, so Ctrl-C leaves it pending",
+             It is not this command's, so Ctrl-C leaves it pending{after}",
             if answered == Answered::Other {
                 "a matching request"
             } else {
@@ -561,11 +567,6 @@ fn answered_is_ours(
 /// one's fingerprint is taken to be this command's, as before the flag.
 fn made_here(created: &CreatedResponse, answered: Answered) -> bool {
     created.created.unwrap_or(answered != Answered::Other)
-}
-
-/// What Ctrl-C says about request `id`, made elsewhere, which it leaves alone.
-fn left_pending(id: &Id) -> String {
-    format!("interrupted; request {id} was made elsewhere and is left pending")
 }
 
 /// From now on, end the process at once on Ctrl-C: print `message` and exit
@@ -647,7 +648,8 @@ pub(crate) use github::{request_github, request_github_for_tool};
 use leftover::{unrecorded, used_or_revoked};
 pub(crate) use wait::OLD_BROKER_PENDING_SECS;
 use wait::{
-    EXPIRES_UNANSWERED, decision_timeout, gave_up_exit, if_left_pending, wait_for_decision,
+    EXPIRES_UNANSWERED, decision_timeout, gave_up_exit, if_left_pending, left_pending,
+    wait_for_decision,
 };
 #[cfg(test)]
 use wait::{GaveUp, next_retry_delay};

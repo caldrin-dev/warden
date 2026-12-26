@@ -728,6 +728,8 @@ async fn e2e_ctrl_c_leaves_the_same_request_made_elsewhere() {
         "{rest}"
     );
     assert!(rest.contains("left pending"), "{rest}");
+    // It says what becomes of the request when the other command stops waiting too.
+    assert!(rest.contains("after the last wait on it ends"), "{rest}");
 
     // The first command's request is still pending, and its approval serves it.
     assert_eq!(only_request_id(&s).await, id);
