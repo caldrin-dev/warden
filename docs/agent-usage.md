@@ -29,7 +29,7 @@ Contents:
 end to end.
 
 An owner can [save a recurring grant](github-app.md#automatic-approvals)
-for a key-signed agent or trusted device. Ask normally and give the current goal each time.
+for any agent or trusted device. Ask normally and give the current goal each time.
 A matching request can finish immediately. Use the reported expiry, since
 the rule may shorten the window or reuse an equivalent live grant. Revoking
 your grant leaves the owner's rule in place. If the destination changed, the rule stops
@@ -157,7 +157,7 @@ choose between these two keys:
 | | Signing key | Bearer key |
 |-|-------------|------------|
 | What the machine holds | An SSH key (Ed25519 or ECDSA P-256) behind an `ssh-agent`. Nothing secret is stored by warden. | A `wdn_…` key: in the macOS login Keychain, or in `WARDEN_AGENT_KEY`. |
-| If it is copied | A hardware key cannot be copied. A key file can. | Whoever copies it can use it until the agent is revoked. |
+| If it is copied | A hardware key cannot be copied. A key file can. | Whoever copies it can use it until the agent is revoked or gets a signing key, and gets what the owner's automatic approval rules allow without asking the owner. |
 | Replay | A captured request cannot be replayed or sent to another broker. | The key is sent with every call. |
 | Tailscale identity | Not needed: works from a tagged machine. | The call must come from a device of the owner's Tailscale login. |
 | Platforms | Any, with an `ssh-agent`. | `warden login` stores it on macOS; elsewhere, set `WARDEN_AGENT_KEY`. |

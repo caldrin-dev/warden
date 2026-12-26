@@ -92,8 +92,8 @@ warden does **not** protect against:
   host gets every secret at rest.
 - **A compromised agent machine, within its approvals.** Code running as the
   agent's OS user can make requests and use that agent's grants while they
-  last. A compromised key-signed agent can repeatedly obtain the exact access
-  the owner enabled for it in an automatic approval rule.
+  last. A compromised agent, whichever kind of key it has, can repeatedly
+  obtain the exact access the owner enabled for it in an automatic approval rule.
 - **Use of a grant for another task by the same agent.** Grants are not tied
   to a task: everything that runs as the agent's OS user can use any of the
   agent's active grants (issue
@@ -863,9 +863,11 @@ These were recorded during implementation and are accepted for this release.
   can use the agent's live API grants within their scope, read the answers, list
   and revoke its grants, and cancel its requests. A signing key copied from a file
   gives the same, without needing the owner's login. Neither can approve anything:
-  each new request still needs a passkey approval that shows the agent name and
-  goal. Neither can use a live SSH grant, which needs that grant's ephemeral key. A
-  leaked key is revoked with `warden-server agent revoke`, which ends all of this.
+  a new request needs a passkey approval that shows the agent name and goal, unless
+  the owner enabled an [automatic approval rule](#automatic-approvals) that covers it. Then
+  the holder of the copy gets that access without a prompt, as often as they ask.
+  Neither can use a live SSH grant, which needs that grant's ephemeral key.
+  A leaked key is revoked with `warden-server agent revoke`, which ends all of this.
   The CLI accepts plain `http` to a loopback address, where nothing proves that
   the listener is the broker: another local user who holds the port while the
   broker is down would receive a bearer key. On a shared machine, use a signing
@@ -1924,10 +1926,23 @@ or an SSH certificate that warden cannot recall, then works for that long.
 
 An enabled rule authorizes repeated access for its bound agent key or enrolled device. The
 maximum grant duration limits each grant, and the rule's lifetime limits how
-long the agent can reapply. An attacker who can sign as that agent can keep
-asking for matching access until the rule expires, the owner pauses it, or the
-agent is revoked. A rule that stays enabled indefinitely is a durable
+long the agent can reapply. An attacker who can authenticate as that agent can keep
+asking for matching access until the rule expires, the owner pauses it, the agent gets
+another key, or the agent is revoked. A rule that stays enabled indefinitely is a durable
 authorization for its scope.
+
+**A rule for an agent with a bearer key is riskier than one for a signing key.** The agent
+sends its key with every call, so whoever reads one call, the Keychain or `WARDEN_AGENT_KEY`
+has the key itself. From a device of the owner's Tailscale login, the copy then gets everything
+that the rules allow, with no prompt on the phone. Before, a copied bearer key could only use live
+grants and ask. The owner decides: the review, the rule's card and each version warn in red
+that the agent uses a plain token. A signing key in hardware avoids this risk.
+
+A rule is bound to one key. For a bearer key the rule keeps a fingerprint: a SHA-256, with a
+label of its own, of the hash that the broker stores. The key has 256 random bits, so nobody can
+find it from the fingerprint, which the API does not accept as a key. Pages and rules hold the
+fingerprint and never the stored hash. When a key changes, the database itself stops the agent's
+rules for review and their grants end. That includes a move from a bearer key to a signing key.
 
 The owner verifies the exact destination, agent key, effective permissions
 and window limits in a one-use passkey ceremony on the approval listener.

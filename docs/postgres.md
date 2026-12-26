@@ -179,7 +179,10 @@ PostgreSQL that you made before the upgrade into a new database, as
 
 [0010_one_approval_path.sql](../crates/broker/postgres/0010_one_approval_path.sql) adds the
 column `listened` to the table `requests`. It records that a client waited for the request, so
-that the broker can cancel the request when nobody waits any more. Fresh installations and
+that the broker can cancel the request when nobody waits any more. It also adds the column
+`rule_identity` to the view `agent_identities`, which ties an automatic approval rule to an
+agent's present key, and makes the trigger that stops an agent's rules notice a changed bearer
+key too. Fresh installations and
 offline SQLite imports apply it themselves. It needs no new grant.
 
 For an existing installation, apply it once, as the schema owner, with the state schema first

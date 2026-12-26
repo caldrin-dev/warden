@@ -29,7 +29,7 @@ My calls, which you can override:
 - **[call]** If warden restarts while a Nomad call is waiting, that request is cancelled and the agent asks again. The call's content can hold secrets, so it is never stored.
 - **[call]** Calls approved by a rule get their own limit: 10,000 a day per rule, which you can change.
 
-Two cases still can't be always approved, because warden can't enforce a rule there: agents that use a plain token, and requests you approve only in part. The page will say why.
+One case still can't be always approved, because warden can't enforce a rule there: requests you approve only in part. The page will say why. Agents that use a plain token can have rules, with a red warning that whoever copies the token gets what the rule allows.
 
 ## What it costs
 

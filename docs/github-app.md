@@ -97,8 +97,15 @@ request the access. Use **Approve once** when the reason matters each time.
 | GitHub | The complete repository selection, names and IDs, App installation and exact permissions. Policy still limits extras, including sensitive permissions. |
 | Release | Repository, tag, commit, release policy and facts, including the remaining steps. A different version or commit requires a separate approval. |
 
-Bearer agents require a one-time approval. For trusted devices, every
-process shares the device identity. Operator-approved GETs remain separate
+An agent with a [bearer key](agent-usage.md#with-a-bearer-key) can have rules too. Its key is a
+plain token: whoever copies it gets what the rule allows, without asking you, until you change
+the agent's key. The review and the rule say so in red. warden ties the rule to a fingerprint
+of that key, which cannot be used as a key. When an agent of either kind gets another key, its
+rules stop for review and their grants end. Revoking the agent ends its grants, and its rules
+can give nothing more. [`warden launch`](agent-usage.md#standalone-launcher) still needs a signing key or a trusted
+device.
+
+For trusted devices, every process shares the device identity. Operator-approved GETs remain separate
 from passkey rules and keep their exact URL and request restrictions.
 
 **Access** shows active grants and saved rules, including rules with no
@@ -154,8 +161,8 @@ repository, or outcome, or open History for a rule directly from settings.
 
 ## Installation rules
 
-In **Access → Manage automatic approvals → GitHub approvals**, choose a
-key-signed agent or enrolled device and enter the GitHub account that
+In **Access → Manage automatic approvals → GitHub approvals**, choose an
+agent or enrolled device and enter the GitHub account that
 selects the App. Verify the installation ID in the review before signing
 with your passkey. The rule covers every repository the installation can
 reach now or later. The account is a lookup hint. A single App configured
@@ -199,7 +206,7 @@ the release App alone.
 Set `WARDEN_GITHUB_RULES_FILE` to an absolute path on the broker. This
 replaces the installation form with a read-only web review. The file
 contains no credentials. For example, to propose pull request writes for
-one key-signed agent and turn off installation approvals for another owner,
+one agent and turn off installation approvals for another owner,
 use this TOML file.
 
 ```toml

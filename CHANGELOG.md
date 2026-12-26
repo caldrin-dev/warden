@@ -14,9 +14,9 @@ All notable changes to this project are recorded here. The format follows
 
 ### Changed
 
-- **Breaking:** apply migration 0010, which adds a column to `requests`. Without it the broker
-  does not start, and the commands that give access or change it refuse. See
-  [the upgrade steps](docs/upgrading.md#how-long-a-request-waits).
+- **Breaking:** apply migration 0010, which adds a column to `requests` and changes how a rule is
+  tied to an agent's key. Without it the broker does not start, and the commands that give
+  access or change it refuse. See [the upgrade steps](docs/upgrading.md#how-long-a-request-waits).
 - A request waits for the owner for 30 minutes by default, not 10.
 - A request ends as `cancelled` two minutes after the last client that waited for it with a long
   poll is gone, so that the owner does not approve what nobody waits for. The history, the audit
@@ -30,6 +30,10 @@ All notable changes to this project are recorded here. The format follows
 - An [automatic approval rule](docs/github-app.md#automatic-approvals) can give grants of more
   than one hour. The review page warns. The default stays 15 minutes, and the operator's limit
   on a secret still applies.
+- An agent with a bearer key can have [automatic approval
+  rules](docs/github-app.md#automatic-approvals), GitHub rules from the file and scheduled reads
+  included. The rule is bound to that key. The review and the rule warn in red: whoever copies
+  the key gets what the rule allows, without asking you, until you change the agent's key.
 - **Always approve…** on a new request replaces the rule that needs review for the same access.
 
 ### Fixed
@@ -43,8 +47,8 @@ All notable changes to this project are recorded here. The format follows
   the agent's key changed.
 - The review of an automatic approval rule for an API shows its access as one sentence, not one
   word per line.
-- The approval page says why when it does not offer **Always approve…**: the agent uses a plain
-  token, you are approving part of the request, or no passkey is enrolled.
+- The approval page says why when it does not offer **Always approve…**: you are approving part
+  of the request, or no passkey is enrolled.
 - **Check your API secrets:** one whose item sets no `methods` now lets an agent ask for any
   HTTP method except `CONNECT` and `TRACE`, and the owner decides. It allowed only `GET`.
   Set `methods` to keep a secret read-only. Grants and rules made before keep their methods,
