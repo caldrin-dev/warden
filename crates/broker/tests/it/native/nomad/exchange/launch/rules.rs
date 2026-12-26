@@ -168,9 +168,14 @@ async fn a_rule_approves_its_type_of_call_until_it_is_stopped() {
             job("web", "two"),
         ),
         (
-            "stop and delete job",
+            "and delete it for good",
             call("DELETE", "/v1/job/web?purge=true", ""),
             call("DELETE", "/v1/job/web?no_shutdown_delay=true&purge=1", ""),
+        ),
+        (
+            "in every region",
+            call("DELETE", "/v1/job/web?global=true", ""),
+            call("DELETE", "/v1/job/web?global=1&region=west", ""),
         ),
         (
             "run any command in any job",
@@ -193,7 +198,7 @@ async fn a_rule_approves_its_type_of_call_until_it_is_stopped() {
             call("PUT", "/v1/var/app/web?cas=1", r#"{"Items":{"key":"two"}}"#),
         ),
         (
-            "Warden does not know what this call does",
+            "Unknown to warden",
             call("POST", "/v1/acl/token", r#"{"Type":"client"}"#),
             call("POST", "/v1/acl/token?x=1", r#"{"Type":"management"}"#),
         ),
@@ -273,9 +278,14 @@ async fn a_rule_for_calls_by_id_says_and_covers_every_namespace() {
         let first = proposal(&f, &by_id(line, ALLOC, "namespace=default"));
         let (_, review, _) = always(&f, "create", &first).await;
         let saved = f.broker.get("/automatic").await.body;
+        let place = if *in_region {
+            " of any namespace</h2>"
+        } else {
+            " of any namespace and any region</h2>"
+        };
         for page in [&review, &saved] {
             assert!(page.contains(says), "{says}: {page}");
-            assert!(page.contains(" of any namespace</h2>"), "{says}: {page}");
+            assert!(page.contains(place), "{says}: {page}");
         }
         assert_eq!(saved.contains("region <bdi>"), *in_region, "{says}");
 

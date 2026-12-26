@@ -26,6 +26,7 @@ use crate::api::launch::Review;
 use crate::approval::passkeys::Assertion;
 use crate::audit::{AuditEvent, Log};
 use crate::notify::doorbell;
+use crate::operation::permission::summary;
 use crate::operation::{Ledger, Status, approved_by_rule, approved_event, status_of_request};
 
 /// Why the requests for calls that wait when the broker starts are cancelled.
@@ -78,7 +79,7 @@ impl Requests {
     ) -> Result<CreatedResponse, RequestError> {
         let this = self.clone();
         let agent = agent.clone();
-        let subject = access.summary();
+        let subject = summary(&access);
         let request = CreateRequest {
             goal: goal.clone(),
             access: Access::Operation(Box::new(access)),

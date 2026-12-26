@@ -29,9 +29,8 @@ fn warned(page: &str) -> Option<&str> {
 
 #[test]
 fn a_rule_says_in_red_the_worst_that_its_calls_can_do() {
-    const DEPLOY: &str = "The agent can change everything in this job: image, commands, mounts \
-                          and privileges. It can also stop the job.";
-    let deploy_with_log = format!("{DEPLOY} Its logs can contain secrets.");
+    const DEPLOY: &str = "Can run any code, keep access, replace the broker or stop this job.";
+    let deploy_with_log = format!("{DEPLOY} The log can contain secrets.");
     for (action, resource, logs, danger) in [
         (Action::DeployJob, Some("web"), false, DEPLOY),
         (Action::DeployJob, Some("web"), true, &deploy_with_log),
@@ -39,27 +38,25 @@ fn a_rule_says_in_red_the_worst_that_its_calls_can_do() {
             Action::PurgeJob,
             Some("web"),
             false,
-            "The agent can stop this job and delete it from Nomad.",
+            "Stops this job, whatever its version is by then, and deletes it for good.",
         ),
         (
             Action::Exec,
             None,
             false,
-            "The agent can run any command in any job of any namespace, read secrets and keep \
-             access.",
+            "Can run code in a task, read its secrets and keep access.",
         ),
         (
             Action::ReadLogs,
             None,
             false,
-            "The agent can read the logs of any job of any namespace. Logs can contain secrets.",
+            "Returns logs, which can contain secrets.",
         ),
         (
             Action::ChangeDeployment,
             None,
             false,
-            "The agent can decide whether any deployment of any namespace goes on, and can mark \
-             its allocations healthy or unhealthy.",
+            "Can end a deployment, let it go on, or roll its job back.",
         ),
         (
             Action::WriteVariable,
@@ -71,8 +68,7 @@ fn a_rule_says_in_red_the_worst_that_its_calls_can_do() {
             Action::SearchJobs,
             None,
             false,
-            "By repeating searches, the agent can find out any value stored in them, also \
-             secrets that warden withholds.",
+            "Repeated searches can find out any stored value, also secrets that warden withholds.",
         ),
     ] {
         for page in pages(action.clone(), resource, logs) {
@@ -101,7 +97,7 @@ fn a_rule_that_only_reads_says_so() {
 #[test]
 fn a_rule_for_deployments_says_that_it_can_set_their_health() {
     for page in pages(Action::ChangeDeployment, None, false) {
-        assert!(page.contains("or set the health of any deployment"));
+        assert!(page.contains("pause, resume, fail, unblock or set the health of any deployment"));
     }
 }
 

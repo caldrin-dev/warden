@@ -109,6 +109,8 @@ main.wide>.warning{margin:0 0 16px;width:auto;max-width:none}
 /* Words wrap only at their hyphens. Sized so two of the longest words fit a line: five take three lines at most. */
 .fp .fingerprint{font-size:clamp(17px,4.6vw,23px);font-weight:700;word-break:normal;overflow-wrap:normal}
 @media (min-width:600px){.fp .fingerprint{font-size:clamp(15px,2.2vw,21px)}}
+/* Any five words fit two lines here, so that the pinned panel never grows over what a call targets. */
+@media (max-width:359px){.split .fp .fingerprint{font-size:13px}}
 .fp-hex{color:var(--muted);font-size:13px}
 .fp-hex code{font-size:13px;word-break:normal;white-space:nowrap}
 .fp-words{word-break:normal;overflow-wrap:normal}

@@ -52,7 +52,7 @@ pub(super) fn card(call: &ActiveOperation, now: i64) -> Html {
             }
             div.field.tight {
                 span.who #(who) { bdi { (call.agent) } " → " bdi { (call.access.target) } }
-                (operation_details::warning(&call.access, false))
+                (operation_details::stored_warning(&call.access))
                 (operation_details::access(&call.access))
                 span.detail { bdi.said { (call.goal) } }
             }

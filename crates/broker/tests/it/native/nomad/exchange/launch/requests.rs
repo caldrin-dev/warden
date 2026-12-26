@@ -73,16 +73,29 @@ async fn stores_nothing_of_the_call() {
     plan["path_and_query"] = json!("/v1/job/demo/plan");
     let job = json!({"Job":{"ID":"demo","Name":BODY},"Diff":true});
     plan["body_b64"] = json!(STANDARD.encode(job.to_string()));
+    let mut search = request();
+    search["path_and_query"] = json!(format!("/v1/jobs?filter={QUERY}"));
+    let mut purge = request();
+    purge["method"] = json!("DELETE");
+    purge["path_and_query"] = json!("/v1/job/demo?purge=true&global=true");
+    // One that warden does not know.
+    let mut unknown = request();
+    unknown["path_and_query"] = json!(format!("/v1/job/demo?{QUERY}=1"));
 
     let mut pages = String::new();
-    for raw in [read, plan] {
+    for raw in [read, plan, search, purge, unknown] {
         let (_, url, _) = f.propose_request(&raw).await;
         pages.push_str(&f.broker.get(&url).await.body);
-        for list in ["/pending", "/history"] {
-            let page = f.broker.get(list).await.body;
-            assert!(!page.contains("marker-in-"), "{list}: {page}");
-        }
+        let lists = async || {
+            for list in ["/pending", "/grants", "/history"] {
+                let page = f.broker.get(list).await.body;
+                assert!(!page.contains("marker-in-"), "{list}: {page}");
+                assert!(!page.contains("purge=true"), "{list}: {page}");
+            }
+        };
+        lists().await;
         f.approve(&url).await;
+        lists().await;
     }
     let stored = dump(&f).await;
     let told = format!("{:?}", f.broker.capture.rung());
@@ -378,17 +391,60 @@ async fn history_finds_an_operation_by_its_repository() {
 }
 
 #[tokio::test]
-async fn the_stored_effects_of_a_stop_warn_of_a_concurrent_replacement() {
+async fn a_purge_is_said_on_every_page_from_the_stored_action() {
     let f = Fixture::new().await;
     let mut stop = request();
     stop["method"] = json!("DELETE");
     stop["path_and_query"] = json!("/v1/job/demo?purge=true");
     let (_, url, _) = f.propose_request(&stop).await;
-    let warning = "A concurrent replacement can be deleted";
-    let listed = f.api("GET", "/v1/requests?operations=true").await;
-    for shown in [listed.body, f.broker.get(&url).await.body] {
-        assert!(shown.contains(warning), "{shown}");
-    }
+    let listed = f.api("GET", "/v1/requests?operations=true").await.json();
+    assert_eq!(
+        listed[0]["access"]["action"],
+        json!({"nomad":"purge_job"}),
+        "{listed}"
+    );
+    let said = [
+        "Stop a job and delete it for good",
+        "Stops this job, whatever its version is by then, and deletes it for good.",
+    ];
+    let shows = async |path: &str| {
+        let page = f.broker.get(path).await.body;
+        for said in said {
+            assert!(page.contains(said), "{path}: {page}");
+        }
+    };
+    shows(&url).await;
+    shows("/pending").await;
+    f.approve(&url).await;
+    shows("/grants").await;
+    shows("/history").await;
+    let told = format!("{:?}", f.broker.capture.rung());
+    assert!(told.contains("stop a job and delete it for good"), "{told}");
+}
+
+/// What another version stored, or what is damaged, is never shown as a read.
+#[tokio::test]
+async fn a_stored_action_that_cannot_be_read_is_shown_as_unknown() {
+    let f = Fixture::new().await;
+    let (_, url, _) = f.propose().await;
+    assert!(f.broker.get("/pending").await.body.contains("Read-only"));
+    let damaged = sqlx::query(
+        "UPDATE requests SET body = \
+         jsonb_set(body::jsonb, '{access,action}', '{\"nomad\":\"no_such_action\"}')::text",
+    )
+    .execute(&f.broker.state().pool)
+    .await
+    .unwrap();
+    assert_eq!(damaged.rows_affected(), 1);
+    let unknown = async |path: &str| {
+        let page = f.broker.get(path).await.body;
+        assert!(page.contains("Unknown to warden"), "{path}: {page}");
+        assert!(!page.contains("Read-only"), "{path}: {page}");
+    };
+    unknown("/pending").await;
+    f.approve(&url).await;
+    unknown("/grants").await;
+    unknown("/history").await;
 }
 
 #[tokio::test]

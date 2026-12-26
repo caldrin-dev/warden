@@ -505,6 +505,10 @@ def check_decisions(browser, origin, check):
                           ("approve-operation-long-query", True),
                           ("approve-operation-longer-query", True),
                           ("approve-operation-long-names", True),
+                          ("approve-operation-long-agent", True),
+                          ("approve-operation-longest-fingerprint", True),
+                          ("approve-operation-every-region", True),
+                          ("approve-operation-plan", False),
                           ("approve-deployment", True), ("approve-deployment-log", True)]:
         for width, height in [(320, 568), (390, 844)]:
             page.set_viewport_size({"width": width, "height": height})

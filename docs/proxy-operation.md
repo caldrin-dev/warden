@@ -81,8 +81,12 @@ cancel it, and it ends when nobody decides or nobody waits for it any more. One 
 [rule](#always-approve-a-type-of-call) approves rings nobody and is never pending.
 
 The database keeps the provider, namespace, region, target, repository, project, method, path
-without its query, effects, launch and digest. It keeps no query, header or body: those are
-only in the broker's memory, and on the approval page. At most 128 calls and 16 MiB of
+without its query, type of call, launch and digest. The type says what the query decides, such as
+a stop that also deletes the job, or that a list has a filter. It keeps no query, header or body:
+those are only in the broker's memory, and on the approval page. The approval page, Pending,
+Access, History, the notification and the page of a rule all say what a call does and the worst it
+can do from that type. A stored type that the broker cannot read counts as a call that warden does
+not know. At most 128 calls and 16 MiB of
 escaped details are held at once, of which one agent can have 40 calls and 12 MiB. A call is
 forgotten when its request ends without an approval, when it was answered or cancelled, when
 its launch ends, when its agent is revoked, or when its time is over. A deployment is held
@@ -136,14 +140,20 @@ the owner.
   or the filter fails, tells the agent about that value, and repeated searches can read it
   whole: a password in a job's environment, for example. Only the contents of variables are
   encrypted when the filter runs. The page of a single search warns of this too.
+- **A plan** changes nothing, but its answer says whether each group of the job differs from the
+  stored one. An agent that repeats a plan with a guessed value learns whether the guess is right,
+  also for a value that the answer withholds. So a plan is not marked Read-only, and its page and
+  that of a rule for it say this.
+- **A stop** is a type of its own when it deletes the job for good (`purge`), when it reaches every
+  region (`global=true`) and when it does both. A rule for one does not cover another.
 - **A rule to deploy a job** also lets the agent stop it, with a version that says so or that runs
   nothing.
 - **A rule to change deployments** covers marking their allocations healthy or unhealthy, as well
-  as promoting, pausing, failing and unblocking them.
+  as promoting, pausing, resuming, failing and unblocking them.
 - **A call that warden does not know, or that could be read in two ways,** is matched by its exact
   method and path only. Examples are an encoded or empty path part, a wildcard namespace for one
-  job, a stop in every region and a body that names another object than the path. The
-  page warns in red that warden does not know what the call does.
+  job and a body that names another object than the path. The page warns in red that the call
+  is unknown to warden.
 - **When the target's address, credentials or TLS settings, or the launcher policy, change,** the
   rule stops and shows **Needs review**, and the call asks the owner.
 - **Pausing or removing the rule, or its end date,** ends what it approved. A call that is waiting for

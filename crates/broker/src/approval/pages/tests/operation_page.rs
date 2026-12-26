@@ -6,8 +6,8 @@ use warden_broker_proto::operation::{OperationAccess, Provider};
 
 use super::super::{approve, history, pending as pending_page};
 use super::operation_fixtures::{
-    ANSWERED, Call, DEPLOY, EXEC, LOGS, LONG, READ, SEARCH, STOP, UNKNOWN, access, active,
-    long_names, long_query, operation_pages, past, stored, view, waiting,
+    ANSWERED, Call, DEPLOY, EXEC, LOGS, LONG, PLAN, READ, SEARCH, STOP, UNKNOWN, access, active,
+    long_names, long_query, operation_pages, past, purge_by, stored, view, waiting,
 };
 use super::{LinkHosts, NOW, goal, id};
 use crate::api::launch::Texts;
@@ -48,7 +48,7 @@ fn a_call_shows_everything_once_and_in_order() {
             "Namespace <bdi>build</bdi> · region <bdi>global</bdi>",
             READ.texts.line,
             "the reason",
-            READ.texts.effects,
+            "List the jobs",
             "The agent gets back",
             READ.texts.disclosure,
             "Any process on this device",
@@ -60,7 +60,7 @@ fn a_call_shows_everything_once_and_in_order() {
     );
     for once in [
         READ.texts.line,
-        READ.texts.effects,
+        "List the jobs",
         "Technical details",
         "<h1>",
     ] {
@@ -88,8 +88,8 @@ fn a_deployment_says_that_it_registers_and_for_how_long() {
     in_order(
         &page,
         &[
-            "Can run code",
-            "The returned log can contain secrets.",
+            "Can run any code",
+            "The log can contain secrets.",
             "Namespace <bdi>default</bdi> · region <bdi>global</bdi> · job <bdi>worker</bdi>",
             DEPLOY.texts.line,
             "PUT /v1/jobs",
@@ -99,13 +99,13 @@ fn a_deployment_says_that_it_registers_and_for_how_long() {
             "One deployment, up to 5 minutes from approval",
         ],
     );
-    assert!(!approval(&DEPLOY, None).contains("returned log"));
+    assert!(!approval(&DEPLOY, None).contains("The log can contain secrets."));
 }
 
 /// What a call targets and how long it is come before all that its agent wrote.
 #[test]
 fn a_call_that_can_be_out_of_sight_says_so_above_it() {
-    // The namespace and the region of the fixture have 11 characters.
+    // The agent, the target, the namespace and the region of the fixture have 29 characters.
     let line = |length: usize| -> &'static str {
         Box::leak(format!("DELETE /v1/job/{}", "a".repeat(length - 15)).into_boxed_str())
     };
@@ -130,7 +130,7 @@ fn a_call_that_can_be_out_of_sight_says_so_above_it() {
         in_order(
             &approval(&call, None),
             &[
-                "Stops a job",
+                "Stops this job",
                 "Namespace <bdi>build</bdi>",
                 said,
                 "<code><bdi",
@@ -175,11 +175,12 @@ fn a_call_by_id_has_less_room_above_the_decision() {
         };
         approve(&view, &LinkHosts::default(), NOW).into_string()
     };
-    // 32 characters with the region, then 33. After that, names of 26 characters, then 27.
+    // With the agent, the target and the region: 56 characters, then 57. After that, names of
+    // 44 characters, then 45.
     let short = "PUT /v1/allocation/a1/stop";
-    assert!(page(0, short).contains("does not check this namespace"));
-    assert!(!page(0, short).contains("Scroll to read"));
-    assert!(page(1, short).contains("Scroll to read"));
+    assert!(page(6, short).contains("does not check this namespace"));
+    assert!(!page(6, short).contains("Scroll to read"));
+    assert!(page(7, short).contains("Scroll to read"));
     assert!(!page(20, short).contains("unpinned"));
     assert!(page(21, short).contains("unpinned"));
 }
@@ -199,6 +200,21 @@ fn long_names_put_the_decision_after_everything_else() {
     );
     for call in [READ, EXEC, STOP, LONG, DEPLOY, long_query(600)] {
         assert!(!approval(&call, None).contains("unpinned"));
+    }
+}
+
+/// So do the names of the agent and of its target, which the question holds.
+#[test]
+fn a_long_agent_or_target_name_unpins_the_decision_too() {
+    let longest = "a".repeat(32);
+    for (agent, target, unpinned) in [
+        ("build-agent", "cluster", false),
+        (&longest, "cluster", false),
+        ("build-agent", &longest, true),
+        (&longest, &longest, true),
+    ] {
+        let page = approve(&purge_by(agent, target), &LinkHosts::default(), NOW).into_string();
+        assert_eq!(page.contains("unpinned"), unpinned, "{agent} {target}");
     }
 }
 
@@ -264,13 +280,14 @@ fn the_lists_show_both_calls_of_a_deployment() {
 /// The worst a call can do is in red on every page that offers to allow or end it.
 #[test]
 fn a_dangerous_call_is_marked_and_a_read_is_not() {
-    let marked = r#"<p class="sensitive-note">"#;
+    let marked = r#"<p class="danger-note">"#;
     for (call, danger) in [
-        (DEPLOY, Some("Can run code")),
-        (EXEC, Some("Runs a command in a task")),
+        (DEPLOY, Some("Can run any code")),
+        (EXEC, Some("Can run code in a task")),
         (LOGS, Some("can contain secrets")),
-        (STOP, Some("Stops a job")),
-        (SEARCH, Some("repeated searches can find out secrets")),
+        (STOP, Some("deletes it for good")),
+        (SEARCH, Some("Repeated searches can find out")),
+        (PLAN, Some("repeated plans can confirm a guess")),
         (UNKNOWN, Some("Unknown to warden")),
         (READ, None),
     ] {
@@ -319,17 +336,6 @@ fn a_call_by_id_says_that_its_namespace_is_not_checked() {
             );
         }
     }
-}
-
-/// Effects that this version does not know, as another one may have stored them, are not
-/// taken for a read.
-#[test]
-fn a_call_with_unknown_effects_is_marked() {
-    let mut call = stored(&READ);
-    call.effects = "Read something else.".to_owned();
-    let page = access_with(call, OperationState::Ready);
-    assert!(page.contains("Can run code"), "{page}");
-    assert!(!page.contains("Read-only"), "{page}");
 }
 
 #[test]

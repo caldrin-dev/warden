@@ -357,10 +357,11 @@ async fn propose(
         transport: request.transport,
         method: bytes.method.to_string(),
         path: bytes.path.path().to_owned(),
-        effects: policy.stored_effects.to_owned(),
+        action: policy.permission.action.stored(),
         digest,
         generation: generation.clone(),
         deployment: workflow.is_some(),
+        logs: workflow.as_ref().is_some_and(|deploy| deploy.log.is_some()),
     };
     let scope = Scope {
         audience: state.audience.clone(),

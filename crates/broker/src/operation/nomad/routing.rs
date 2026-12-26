@@ -163,7 +163,7 @@ pub(super) fn merge_job_scope(
                 if !identity(&id) || plan.or(job_path).is_some_and(|target| target != id) {
                     return Err(Error::Refused);
                 }
-                let mut note = format!(" Job ID {id}.");
+                let mut note = format!("Job ID {id}.");
                 if registration && fields.enforce_index == Some(true) {
                     let index = fields.job_modify_index.unwrap_or_default();
                     note = format!("{note} Requires modify index {index}.");

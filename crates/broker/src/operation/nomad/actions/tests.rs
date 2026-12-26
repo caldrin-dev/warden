@@ -1,12 +1,12 @@
 use http::{HeaderName, HeaderValue, Method, uri::PathAndQuery};
 use warden_broker_proto::operation::{Provider, Transport};
 
-use super::super::{Classification, Error, classify, only_searches};
+use super::super::{Classification, Error, classify};
 use super::*;
 
-const NODE: &str = "01234567-89ab-cdef-0123-456789abcdef";
+pub(crate) const NODE: &str = "01234567-89ab-cdef-0123-456789abcdef";
 
-fn call(line: &str, body: &str) -> Result<Classification, Error> {
+pub(crate) fn call(line: &str, body: &str) -> Result<Classification, Error> {
     let (method, path) = line.split_once(' ').expect("a method and a path");
     let (transport, method) = match method {
         "WS" => (Transport::WebSocket, Method::GET),
@@ -46,8 +46,42 @@ fn known(line: &str, body: &str) -> Option<(Action, Option<String>)> {
     }
 }
 
-/// Calls, the action of each and what it names. `{id}` stands for [`NODE`].
-const KNOWN: &[(&str, &str, Action, Option<&str>)] = &[
+/// Calls, the action of each and what it names: every action but the unclassified one.
+/// `{id}` stands for [`NODE`].
+pub(crate) const KNOWN: &[(&str, &str, Action, Option<&str>)] = &[
+    ("GET /v1/jobs?filter=x", "", Action::SearchJobs, None),
+    ("GET /v1/nodes?filter=x", "", Action::SearchNodes, None),
+    (
+        "GET /v1/allocations?filter=x",
+        "",
+        Action::SearchAllocations,
+        None,
+    ),
+    (
+        "GET /v1/evaluations?filter=x",
+        "",
+        Action::SearchEvaluations,
+        None,
+    ),
+    (
+        "GET /v1/deployments?filter=x",
+        "",
+        Action::SearchDeployments,
+        None,
+    ),
+    ("GET /v1/vars?filter=x", "", Action::SearchVariables, None),
+    (
+        "DELETE /v1/job/web?global=true",
+        "",
+        Action::StopJobEverywhere,
+        Some("web"),
+    ),
+    (
+        "DELETE /v1/job/web?global=1&purge=t",
+        "",
+        Action::PurgeJobEverywhere,
+        Some("web"),
+    ),
     ("GET /v1/jobs", "", Action::ListJobs, None),
     (
         "GET /v1/jobs?namespace=*&index=4",
@@ -222,6 +256,22 @@ fn a_call_needs_the_permission_for_its_action_and_what_it_names() {
     }
 }
 
+/// The names of all actions, as the error for an unknown one lists them.
+#[test]
+fn the_calls_of_these_tests_cover_every_action() {
+    let error = serde_json::from_str::<Action>("\"none\"").expect_err("no such action");
+    let error = error.to_string();
+    let names: Vec<&str> = error.split('`').skip(3).step_by(2).collect();
+    assert!(names.contains(&"purge_job_everywhere"), "{error}");
+    let tested: Vec<_> = KNOWN
+        .iter()
+        .map(|(_, _, action, _)| serde_json::to_value(action).expect("a name"))
+        .collect();
+    for name in names.into_iter().filter(|name| *name != "unclassified") {
+        assert!(tested.iter().any(|action| action == name), "{name}");
+    }
+}
+
 /// Nomad compares what it stores with the filter, so what comes back tells more than the
 /// answer shows. However the filter is written, the call is not the plain list.
 #[test]
@@ -257,14 +307,10 @@ fn a_list_with_a_filter_is_a_search() {
         ] {
             let line = format!("GET /v1/{list}?{query}");
             assert_eq!(known(&line, ""), Some((search.clone(), None)), "{line}");
-            let effects = call(&line, "").map(|policy| policy.stored_effects);
-            assert!(effects.is_ok_and(only_searches), "{line}");
         }
         for query in ["", "?prefix=filter", "?next_token=filter%3Dx"] {
             let line = format!("GET /v1/{list}{query}");
             assert_eq!(known(&line, ""), Some((plain.clone(), None)), "{line}");
-            let effects = call(&line, "").map(|policy| policy.stored_effects);
-            assert!(effects.is_ok_and(|said| !only_searches(said)), "{line}");
         }
     }
 }
@@ -294,13 +340,15 @@ fn a_call_that_can_be_read_in_two_ways_is_unclassified() {
         ("GET /v1/client/fs/cat/a1?path=secrets/key", ""),
         // A registration that names no job.
         ("PUT /v1/jobs", r#"{"Job":{"Name":"web"}}"#),
-        // Purges and stops that could be the other one, or are for every region.
+        // Purges and stops that could be another one.
         ("DELETE /v1/job/web?purge=yes", ""),
         ("DELETE /v1/job/web?purge=false&purge=true", ""),
-        ("DELETE /v1/job/web?global=true", ""),
+        ("DELETE /v1/job/web?global=yes", ""),
+        ("DELETE /v1/job/web?global=false&global=true", ""),
         // A wildcard namespace for one job.
         ("GET /v1/job/web?namespace=*", ""),
         ("DELETE /v1/job/web?namespace=*", ""),
+        ("DELETE /v1/job/web?namespace=*&global=true", ""),
         // Lock operations are chosen by the query.
         ("PUT /v1/var/app/web?lock-acquire", r#"{"Path":"app/web"}"#),
         ("PUT /v1/var/app/web?lock-renew", r#"{"Path":"app/web"}"#),

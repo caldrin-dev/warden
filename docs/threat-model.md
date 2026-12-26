@@ -353,10 +353,13 @@ forgets them when the request ends without an approval, when the operation was a
 cancelled, when the launch or its agent ends, or 5 minutes after the approval. They are never in
 the database, the logs, the audit log or a notification. Keep secrets out of requests.
 What became riskier: the method, the path without its query, the namespace, the region and
-broker text about the effects are now stored with the request, in the database and its
+the type of the call are now stored with the request, in the database and its
 backups, and shown in Pending, in History and to the agent that asked. The HTTP status of the
 answer is stored too, in the audit log as well, and nothing else of the answer. The notification
-names the method and the path too. A path can hold a job name or an allocation ID.
+names the type, the method and the path too. A path can hold a job name or an allocation ID. The
+type says that a list has a filter, or that a stop deletes the job, and never a value of the query.
+Every page says what a call does from that type alone. One that is stored and cannot be read is
+shown as unknown, with the red warning, never as a read.
 An operation can also be approved as long as any other request waits, 30 minutes by default,
 where it was five minutes, so the bytes are in memory for longer and the cluster can have changed
 more since the agent asked. The approval itself is worth no more than before: one exact call,
@@ -1958,6 +1961,10 @@ riskier than approving each call, where the owner sees the exact bytes:
   tells this, as a filter can be made to fail on a match. Only the request limits slow it. So such a
   list is an action of its own with a red warning, and a rule for the plain list, marked
   Read-only, does not cover it.
+- A rule to plan a job lets the agent confirm a guess of a value stored in that job, also a secret:
+  the answer says whether a group of the job differs from the stored one. Each plan tests one guess
+  of a whole group, so this finds a value from a short list, not a random one. The plan has a red
+  warning too, and is not marked Read-only.
 - A rule to run commands, read logs or restart allocations reaches every job in every namespace that
   the management token reaches. The broker does not look up the namespace of an ID, so the rule and
   its page name none. Most of these can also act in another region than the call names, and then the

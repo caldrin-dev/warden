@@ -10,8 +10,10 @@ use serde::de::{self, Deserialize, Deserializer, MapAccess, Visitor};
 use serde_json::value::RawValue;
 
 use super::disclosure::node_id;
-use super::{Request, Transport, identity, is_stream};
+use super::{Request, identity};
 use crate::operation::permission::{self, Permission, Reach};
+
+mod words;
 
 /// Nomad runs the `filter` of a list on what it stores, before it leaves out what a list does
 /// not show. Whether an object comes back, or the filter fails on it, tells a value that the
@@ -26,6 +28,8 @@ pub enum Action {
     DeployJob,
     StopJob,
     PurgeJob,
+    StopJobEverywhere,
+    PurgeJobEverywhere,
     ScaleJob,
     DispatchJob,
     ForcePeriodic,
@@ -63,152 +67,10 @@ pub enum Action {
 }
 
 impl Action {
-    /// See [`permission::Action::words`].
-    pub(in crate::operation) const fn words(&self) -> (&'static str, &'static str) {
-        match self {
-            Self::ListJobs => ("list the jobs", ""),
-            Self::SearchJobs => ("search the jobs by their stored values", ""),
-            Self::ReadJob => ("read job", ""),
-            Self::PlanJob => ("plan any version of job", ""),
-            Self::DeployJob => ("deploy any version of job", ""),
-            Self::StopJob => ("stop job", ""),
-            Self::PurgeJob => ("stop and delete job", ""),
-            Self::ScaleJob => ("scale job", "to any size"),
-            Self::DispatchJob => ("start runs of job", "with any input"),
-            Self::ForcePeriodic => ("start a run of periodic job", "at any time"),
-            Self::RevertJob => ("take job", "back to any earlier version"),
-            Self::EvaluateJob => ("have Nomad schedule job", "again"),
-            Self::ReadNodes => ("read every node and the allocations on it", ""),
-            Self::SearchNodes => ("search the nodes by their stored values", ""),
-            Self::DrainNode => ("start or stop draining node", ""),
-            Self::SetNodeEligibility => ("set whether node", "takes new work"),
-            Self::ListAllocations => ("list the allocations", ""),
-            Self::SearchAllocations => ("search the allocations by their stored values", ""),
-            Self::ReadAllocation => ("read any allocation", ""),
-            Self::RestartAllocation => ("restart any allocation", ""),
-            Self::SignalAllocation => ("send any signal to any allocation", ""),
-            Self::StopAllocation => ("stop any allocation", ""),
-            Self::Exec => ("run any command in any job", ""),
-            Self::ReadLogs => ("read the logs of any job", ""),
-            Self::ListEvaluations => ("list the evaluations", ""),
-            Self::SearchEvaluations => ("search the evaluations by their stored values", ""),
-            Self::ReadEvaluation => ("read any evaluation", ""),
-            Self::ListDeployments => ("list the deployments", ""),
-            Self::SearchDeployments => ("search the deployments by their stored values", ""),
-            Self::ReadDeployment => ("read any deployment", ""),
-            Self::ChangeDeployment => (
-                "promote, pause, fail, unblock or set the health of any deployment",
-                "",
-            ),
-            Self::ListVariables => ("list the variables", ""),
-            Self::SearchVariables => ("search the variables by their stored values", ""),
-            Self::ReadVariable => ("read variable", ""),
-            Self::WriteVariable => ("write anything to variable", ""),
-            Self::DeleteVariable => ("delete variable", ""),
-            Self::Unclassified { .. } => ("send", "with any query and content"),
-        }
-    }
-
     pub(in crate::operation) fn unclassified(&self) -> Option<(&str, &str)> {
         match self {
             Self::Unclassified { method, path } => Some((method, path)),
             _ => None,
-        }
-    }
-
-    /// See [`permission::Action::danger`].
-    pub(in crate::operation) const fn danger(&self) -> Option<&'static str> {
-        Some(match self {
-            Self::ListJobs
-            | Self::ReadJob
-            | Self::PlanJob
-            | Self::ReadNodes
-            | Self::ListAllocations
-            | Self::ReadAllocation
-            | Self::ListEvaluations
-            | Self::ReadEvaluation
-            | Self::ListDeployments
-            | Self::ReadDeployment
-            | Self::ListVariables
-            | Self::ReadVariable => return None,
-            Self::SearchJobs
-            | Self::SearchNodes
-            | Self::SearchAllocations
-            | Self::SearchEvaluations
-            | Self::SearchDeployments => {
-                "By repeating searches, the agent can find out any value stored in them, also \
-                 secrets that warden withholds."
-            }
-            // Nomad filters variables while their contents are encrypted.
-            Self::SearchVariables => {
-                "By repeating searches, the agent can find out the path and the lock ID of any \
-                 of them, which warden withholds. Their contents stay encrypted."
-            }
-            Self::DeployJob => {
-                "The agent can change everything in this job: image, commands, mounts and \
-                 privileges. It can also stop the job."
-            }
-            Self::StopJob => "The agent can stop this job whenever it wants.",
-            Self::PurgeJob => "The agent can stop this job and delete it from Nomad.",
-            Self::ScaleJob => "The agent can scale this job down to nothing.",
-            Self::DispatchJob => "The agent chooses the input of each run.",
-            Self::ForcePeriodic => {
-                "The agent can start runs of this job as often as it wants, outside its schedule."
-            }
-            Self::RevertJob => "An earlier version can bring back code that was replaced.",
-            Self::EvaluateJob => {
-                "The agent can make Nomad schedule this job again whenever it wants."
-            }
-            Self::DrainNode => "Draining moves everything off this node.",
-            Self::SetNodeEligibility => {
-                "The agent can keep new work off this node, or let it back on."
-            }
-            Self::WriteVariable => "Jobs that read this variable get what the agent writes.",
-            Self::DeleteVariable => "The agent can delete this variable for good.",
-            Self::RestartAllocation => {
-                "The agent can restart any allocation of any job of any namespace."
-            }
-            Self::SignalAllocation => "The agent can send any signal to any job of any namespace.",
-            Self::StopAllocation => {
-                "The agent can stop any allocation of any job of any namespace."
-            }
-            Self::Exec => {
-                "The agent can run any command in any job of any namespace, read secrets and \
-                 keep access."
-            }
-            Self::ReadLogs => {
-                "The agent can read the logs of any job of any namespace. Logs can contain \
-                 secrets."
-            }
-            Self::ChangeDeployment => {
-                "The agent can decide whether any deployment of any namespace goes on, and can \
-                 mark its allocations healthy or unhealthy."
-            }
-            Self::Unclassified { .. } => {
-                "Warden does not know what this call does. It can run code, keep access or \
-                 replace the broker."
-            }
-        })
-    }
-
-    pub(in crate::operation) const fn reach(&self) -> Reach {
-        match self {
-            // A Nomad agent that runs the allocation itself answers these without a look at
-            // the region (`rpcHandlerForAlloc`). Any other forwards them to the region.
-            Self::ReadAllocation
-            | Self::RestartAllocation
-            | Self::SignalAllocation
-            | Self::Exec
-            | Self::ReadLogs => Reach::ByIdInAnyRegion,
-            Self::StopAllocation
-            | Self::ReadEvaluation
-            | Self::ReadDeployment
-            | Self::ChangeDeployment => Reach::ById,
-            Self::ReadNodes | Self::SearchNodes | Self::DrainNode | Self::SetNodeEligibility => {
-                Reach::Cluster
-            }
-            Self::Unclassified { .. } => Reach::Unknown,
-            _ => Reach::Namespace,
         }
     }
 
@@ -225,7 +87,7 @@ impl Action {
     }
 
     /// Whether it finds objects by values that the answer may withhold.
-    pub(super) const fn searches(&self) -> bool {
+    const fn searches(&self) -> bool {
         matches!(
             self,
             Self::SearchJobs
@@ -245,24 +107,6 @@ impl Action {
     }
 }
 
-/// Where a call takes effect, as far as its stored method and path tell.
-pub(crate) fn reach(transport: Transport, method: &str, path: &str) -> Reach {
-    let (Ok(method), Ok(path)) = (method.parse(), path.parse()) else {
-        return Reach::Unknown;
-    };
-    let request = Request {
-        transport,
-        method: &method,
-        path_and_query: &path,
-        headers: &[],
-        body: b"",
-    };
-    if is_stream(request) {
-        return Reach::ByIdInAnyRegion;
-    }
-    known(request, None).map_or(Reach::Unknown, |(action, _)| action.reach())
-}
-
 /// The permission for the stream that `action` opens.
 pub(super) fn stream(action: Action) -> Permission {
     action.on(None)
@@ -278,7 +122,9 @@ pub(super) fn permission(
     job: Option<&str>,
 ) -> Permission {
     let known = known(request, job).filter(|(action, _)| {
-        namespace != "*" || action.lists() || action.reach() != Reach::Namespace
+        namespace != "*"
+            || action.lists()
+            || !matches!(action.reach(), Reach::Namespace | Reach::EveryRegion)
     });
     match known {
         Some((action, named)) if body_agrees(request, &action, named, namespace, region) => {
@@ -412,16 +258,15 @@ fn names(request: Request<'_>, wanted: impl Fn(&str) -> bool) -> bool {
     url::form_urlencoded::parse(query.as_bytes()).any(|(name, _)| wanted(&name))
 }
 
-/// A stop, or a purge if the query asks for one. `None` if it can be read in two ways, or
-/// if the stop is for every region of the job.
+/// A stop, or a purge if the query asks for one, in one region or in every region of the job.
+/// `None` if it can be read in two ways. Only the enterprise edition of Nomad has jobs in
+/// several regions, and which edition answers cannot be told from the call.
 fn stop(request: Request<'_>) -> Option<Action> {
-    if flag(request, "global")? {
-        return None;
-    }
-    Some(if flag(request, "purge")? {
-        Action::PurgeJob
-    } else {
-        Action::StopJob
+    Some(match (flag(request, "purge")?, flag(request, "global")?) {
+        (false, false) => Action::StopJob,
+        (true, false) => Action::PurgeJob,
+        (false, true) => Action::StopJobEverywhere,
+        (true, true) => Action::PurgeJobEverywhere,
     })
 }
 
@@ -518,4 +363,4 @@ fn body_agrees(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

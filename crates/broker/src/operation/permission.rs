@@ -1,9 +1,12 @@
 //! The type of permission that a call needs: an action, and what it is done to. An
 //! automatic approval rule covers one of these in one [`Place`], never one call. A provider's
 //! adapter names it from the call.
+//!
+//! What the owner is told that a call or a rule can do comes from the action alone, so that
+//! no two pages differ. It is stored with the request, because its query is not.
 
 use serde::{Deserialize, Serialize};
-use warden_broker_proto::operation::Provider;
+use warden_broker_proto::operation::{OperationAccess, Provider};
 
 use super::nomad;
 
@@ -25,11 +28,24 @@ pub enum Action {
     Nomad(nomad::Action),
 }
 
+/// What an action does, as a verb without a subject.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Words {
+    /// What one call does. It names nothing of the call, as it is also said where only the
+    /// action is known.
+    pub call: &'static str,
+    /// What a rule allows any number of times: the words before what the rule names, and those
+    /// after it.
+    pub rule: (&'static str, &'static str),
+}
+
 /// Where an action that names a namespace takes effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reach {
-    /// In the namespace that the call names, and in no other.
+    /// In the namespace and the region that the call names, and in no other.
     Namespace,
+    /// In the namespace that the call names, in every region that has the object.
+    EveryRegion,
     /// In whichever namespace of the region holds the object, which the provider finds by its
     /// ID. The namespace that the call names does not limit it.
     ById,
@@ -53,23 +69,44 @@ pub struct Place {
 }
 
 impl Action {
+    /// The action that was stored with a request. One that this version cannot read is
+    /// unknown to it, and never taken for one that only reads.
+    #[must_use]
+    pub fn of(call: &OperationAccess) -> Self {
+        Self::deserialize(&call.action).unwrap_or_else(|_| {
+            Self::Nomad(nomad::Action::Unclassified {
+                method: call.method.clone(),
+                path: call.path.clone(),
+            })
+        })
+    }
+
+    /// What is stored of it with a request, for [`Self::of`].
+    #[must_use]
+    pub fn stored(&self) -> serde_json::Value {
+        // An action always has a JSON form. Without one, it would read as unknown.
+        serde_json::to_value(self).unwrap_or_default()
+    }
+
     /// Where a rule for this action applies, if its first call names what `provider` has.
     #[must_use]
     pub fn place(&self, provider: &Provider) -> Place {
         let Provider::Nomad { namespace, region } = provider;
         let reach = self.reach();
         // Both are kept for a call that warden does not know: they can only narrow the rule.
-        let namespaced = matches!(reach, Reach::Namespace | Reach::Unknown);
+        let namespaced = matches!(
+            reach,
+            Reach::Namespace | Reach::EveryRegion | Reach::Unknown
+        );
+        let regional = !matches!(reach, Reach::ByIdInAnyRegion | Reach::EveryRegion);
         Place {
             namespace: namespaced.then(|| namespace.clone()),
-            region: (reach != Reach::ByIdInAnyRegion).then(|| region.clone()),
+            region: regional.then(|| region.clone()),
         }
     }
 
-    /// What the agent can do, for "{agent} can ...": the words before what the call names,
-    /// and those after it.
     #[must_use]
-    pub const fn words(&self) -> (&'static str, &'static str) {
+    pub const fn words(&self) -> Words {
         let Self::Nomad(action) = self;
         action.words()
     }
@@ -81,8 +118,8 @@ impl Action {
         action.unclassified()
     }
 
-    /// The worst it can do, which the owner is warned of in red. `None` for an action that only
-    /// reads, and returns no secret by itself.
+    /// The worst that one call or any number of them can do, which the owner is warned of in
+    /// red. `None` for an action that only reads, and returns no secret by itself.
     #[must_use]
     pub const fn danger(&self) -> Option<&'static str> {
         let Self::Nomad(action) = self;
@@ -94,4 +131,11 @@ impl Action {
         let Self::Nomad(action) = self;
         action.reach()
     }
+}
+
+/// The call in one line, for the notification, the audit log and the lists.
+#[must_use]
+pub fn summary(call: &OperationAccess) -> String {
+    let does = Action::of(call).words().call;
+    format!("{} to {does}: {}", call.kind(), call.line())
 }

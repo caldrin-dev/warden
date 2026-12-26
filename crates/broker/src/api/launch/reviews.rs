@@ -90,9 +90,10 @@ pub(crate) struct Review {
     pub(super) encoded: String,
     pub(crate) op: Operation,
     /// The type of permission that it needs. A rule covers that, never the call.
-    pub(super) permission: Permission,
+    pub(crate) permission: Permission,
     /// The job that a registration, a plan or a deployment names.
     pub(crate) job: Option<String>,
+    /// What this call does beyond what `permission` says, or nothing.
     pub(crate) effects: String,
     pub(crate) disclosure: String,
     pub(crate) line: String,
@@ -193,7 +194,7 @@ impl Review {
         &self.launch.goal
     }
 
-    fn agent(&self) -> &AgentName {
+    pub(crate) fn agent(&self) -> &AgentName {
         &self.launch.agent
     }
 
