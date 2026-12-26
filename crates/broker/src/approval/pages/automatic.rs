@@ -472,6 +472,7 @@ fn permission(scope: &RuleScope) -> Html {
                 (Access::Release { repository, tag, commit }, ExactDetails::Release { manifest, publish, tag_in_place, off_default_branch, .. }) => {
                     p { "Release " (repository) " " bdi { (tag) } " at " code { (commit) } }
                     @if *off_default_branch { (super::release::unmerged_note()) }
+                    (super::release::look_alike_note(tag))
                     @if !tag_in_place { p { "Sign and create the tag." } }
                     @if let Some(name) = manifest { p { "Sign " (name) "." } }
                     @if *publish { p { "Publish the draft." } }

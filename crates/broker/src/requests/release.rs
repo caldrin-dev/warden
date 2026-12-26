@@ -12,15 +12,19 @@ use warden_broker_proto::release::{self, CommitId, ReleaseSteps, ReleaseTag, Rep
 use warden_broker_proto::{Access, AgentName};
 
 use super::{RequestError, Requests, release_version};
-use crate::github_release::{GithubError, ReleaseClient};
+use crate::github_release::{GithubError, ReleaseClient, is_asset_name};
 use crate::policy::{PolicyError, ReleaseAppKey, ReleaseSigningKey};
 
-/// What the broker says when GitHub does not tell whether the commit is on the default
-/// branch: the owner could not be shown the truth.
-const BRANCH_UNKNOWN: &str = "GitHub could not say whether the commit is on the repository's default branch, so the \
-     owner cannot be told";
 /// What the broker says about a tag that already exists but is not its own.
 const TAG_NOT_OURS: &str = "the tag exists on another commit or under another key";
+/// What the broker says about a tag that git cannot hold beside one that exists.
+pub(crate) const TAG_CLASHES: &str = "git cannot hold this tag beside one that exists, as with \
+                                      cli and cli/v1: neither name can be a folder in the other; \
+                                      choose another tag";
+/// What the broker says when GitHub would refuse the manifest's files for their names.
+const MANIFEST_NAME_TOO_LONG: &str = "with this tag, the name of the manifest's signature would be \
+                                      longer than the 255 characters GitHub takes; choose a \
+                                      shorter tag";
 /// What the broker says when there is nothing for a grant to do.
 const NOTHING_LEFT: &str = "nothing left to do: the tag exists and this repository signs no manifest and publishes nothing";
 /// What the broker says when GitHub has no such repository installation or commit.
@@ -165,7 +169,8 @@ impl Requests {
     /// A release request with the repository's key and the App, which are read here.
     ///
     /// # Errors
-    /// [`RequestError::Rejected`] with [`release::NOT_CONFIGURED`], or backend errors.
+    /// [`RequestError::Rejected`] with [`release::NOT_CONFIGURED`], or with
+    /// [`MANIFEST_NAME_TOO_LONG`], or backend errors.
     pub(super) async fn release_candidate(
         &self,
         access: &Access,
@@ -188,6 +193,12 @@ impl Requests {
             .release_app(repository)
             .await
             .map_err(not_configured)?;
+        if let Some(spec) = key.manifest() {
+            let signature = format!("{}.sig", spec.file_name(&tag.file_version()));
+            if !is_asset_name(&signature) {
+                return Err(RequestError::Rejected(MANIFEST_NAME_TOO_LONG.to_owned()));
+            }
+        }
         Ok(ReleaseCandidate {
             repository: repository.clone(),
             tag: tag.clone(),
@@ -242,7 +253,8 @@ pub(super) struct ReleaseCandidate {
 }
 
 /// Read what the owner is shown, and refuse a tag that is not the repository key's own
-/// at the commit, and a commit whose place on the default branch GitHub does not tell.
+/// at the commit or that git cannot hold, and a commit whose place on the default branch
+/// GitHub does not tell.
 async fn read_facts(
     client: &ReleaseClient<'_>,
     key: &ReleaseSigningKey,
@@ -250,16 +262,25 @@ async fn read_facts(
     commit: &CommitId,
 ) -> Result<ReleaseFacts, RequestError> {
     let info = client.commit(commit).await.map_err(|e| github_failed(&e))?;
-    let on_default_branch = client.on_default_branch(commit).await.map_err(|e| {
-        tracing::warn!(error = %e, "release request: the commit's place on the default branch is not known");
-        RequestError::Rejected(BRANCH_UNKNOWN.to_owned())
-    })?;
+    let on_default_branch = client
+        .on_default_branch(commit)
+        .await
+        .map_err(|e| github_failed(&e))?;
     let tag_in_place = match client
         .tag_target(tag)
         .await
         .map_err(|e| github_failed(&e))?
     {
-        None => false,
+        None => {
+            if client
+                .tag_clashes(tag)
+                .await
+                .map_err(|e| github_failed(&e))?
+            {
+                return Err(RequestError::Rejected(TAG_CLASHES.to_owned()));
+            }
+            false
+        }
         Some(existing) => {
             let ours = existing.commit.as_ref() == Some(commit)
                 && existing

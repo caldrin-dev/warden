@@ -104,6 +104,7 @@ pub use self::link_hosts::LinkHosts;
 pub use self::methods::ApiPart;
 pub use self::pending::{PendingEntry, PendingList, UnreadableRequest};
 pub use self::pending_view::PendingView;
+pub(crate) use self::release::TAG_CLASHES;
 pub use self::release::{ReleaseFacts, ReleasePolicy};
 pub use self::release_approval::ReleaseProgress;
 pub(crate) use self::release_outcome::PublishChange;

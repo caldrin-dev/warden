@@ -53,7 +53,7 @@ fn is_repo_name(s: &str) -> bool {
 }
 
 /// `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`, at most 64 characters: all that versions
-/// up to 0.35.0 accepted, some of which git refuses.
+/// up to 0.36.0 accepted, some of which git refuses.
 fn is_earlier_release_tag(s: &str) -> bool {
     let Some(rest) = s.strip_prefix('v') else {
         return false;
@@ -75,9 +75,9 @@ fn is_earlier_release_tag(s: &str) -> bool {
 }
 
 /// An ASCII name that git takes under `refs/tags/`, that `git tag` makes and that GitHub
-/// stores, of at most 64 bytes.
+/// stores, of at most 245 bytes: 255 with `refs/tags/`.
 fn is_ascii_git_tag(s: &str) -> bool {
-    (1..=64).contains(&s.len())
+    (1..=245).contains(&s.len())
         && s.bytes()
             .all(|b| b.is_ascii_graphic() && !b"~^:?*[\\".contains(&b))
         && !s.contains("..")
@@ -191,18 +191,26 @@ fn is_combining_mark(c: char) -> bool {
         | '\u{fe00}'..='\u{fe0f}' | '\u{fe20}'..='\u{fe2f}')
 }
 
-/// Whether the characters of `tag` show as themselves, and its version is safe in a file
-/// name.
+/// A tag that can be asked for now shows as itself: no character of it is hidden or blank.
 fn check_shown_tag(tag: &ReleaseTag) {
     let text = tag.as_str();
-    assert!((1..=64).contains(&text.len()), "{text:?}");
     assert!(
-        !text.chars().any(|c| c == ' '
-            || c.is_control()
-            || is_invisible(c)
-            || is_wide_space(c)
-            || is_blank(c)
-            || is_private_use(c)),
+        !text
+            .chars()
+            .any(|c| is_wide_space(c) || is_blank(c) || is_private_use(c)),
+        "{text:?}"
+    );
+}
+
+/// A tag that was read, also from what is stored, keeps the line it is on, and its version
+/// is safe in a file name.
+fn check_read_tag(tag: &ReleaseTag) {
+    let text = tag.as_str();
+    assert!((1..=245).contains(&text.len()), "{text:?}");
+    assert!(
+        !text
+            .chars()
+            .any(|c| c == ' ' || c.is_control() || is_invisible(c)),
         "{text:?}"
     );
     assert!(text.ends_with(tag.version()), "{text:?}");
@@ -239,7 +247,15 @@ fn check_new_release_tag(text: &str) {
         return;
     };
     if let Access::Release { tag, .. } = &request.access {
-        check_shown_tag(tag);
+        check_read_tag(tag);
+        assert_eq!(
+            request.check_new().is_ok(),
+            ReleaseTag::try_from(text.to_owned()).is_ok(),
+            "{text:?}"
+        );
+        if request.check_new().is_ok() {
+            check_shown_tag(tag);
+        }
     }
     if text.is_ascii() {
         assert_eq!(
@@ -382,7 +398,7 @@ fn check_request(data: &[u8]) {
     } = &request.access
     {
         assert!(is_repo_name(repository.as_str()));
-        check_shown_tag(tag);
+        check_read_tag(tag);
         assert!(is_hex40(commit.as_str()));
     }
     if let Access::GithubToken(github) = &request.access {

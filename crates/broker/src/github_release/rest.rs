@@ -196,7 +196,7 @@ impl TryFrom<AssetAnswer> for Asset {
 
 /// Whether `name` is an asset name warden accepts: 1 to 255 characters from
 /// letters, digits and `. _ + -`, and not `.` or `..`.
-fn is_asset_name(name: &str) -> bool {
+pub(crate) fn is_asset_name(name: &str) -> bool {
     (1..=255).contains(&name.len())
         && name != "."
         && name != ".."
@@ -360,11 +360,14 @@ impl ReleaseClient<'_> {
     /// Whether `id` is the head of the default branch or one of its ancestors.
     ///
     /// The branch's head is read from its exact ref, `refs/heads/<branch>`, and
-    /// the comparison names both commits by id.
+    /// the comparison names both commits by id. GitHub answers `404` to the comparison of
+    /// two commits that share no history, so `id`, which the caller found with
+    /// [`Self::commit`], is then not on the branch.
     ///
     /// # Errors
     /// A [`GithubError`] from any call, or [`GithubError::Unreadable`] for a branch
-    /// name, branch ref or comparison status that is not understood.
+    /// name, branch ref or comparison status that is not understood, and when the
+    /// repository has no such branch.
     pub async fn on_default_branch(&self, id: &CommitId) -> Result<bool, GithubError> {
         let repository: RepositoryAnswer = self.get(&[], &[]).await?;
         let branch = repository.default_branch;
@@ -373,7 +376,10 @@ impl ReleaseClient<'_> {
         }
         let mut path = vec!["git", "ref", "heads"];
         path.extend(branch.split('/'));
-        let head: RefAnswer = self.get(&path, &[]).await?;
+        let head: RefAnswer = match self.get(&path, &[]).await {
+            Err(GithubError::NotFound) => return Err(GithubError::Unreadable),
+            other => other?,
+        };
         if head.name != format!("refs/heads/{branch}") || head.object.kind != "commit" {
             return Err(GithubError::Unreadable);
         }
@@ -383,7 +389,10 @@ impl ReleaseClient<'_> {
         // files, with their patches, is only on page 1 whatever `per_page` is (931
         // KB for a real compare). Page 2 of one-commit pages has no files.
         let query = [("per_page", "1"), ("page", "2")];
-        let compare: CompareAnswer = self.get(&["compare", &range], &query).await?;
+        let compare: CompareAnswer = match self.get(&["compare", &range], &query).await {
+            Err(GithubError::NotFound) => return Ok(false),
+            other => other?,
+        };
         match compare.status.as_str() {
             "identical" | "ahead" => Ok(true),
             "behind" | "diverged" => Ok(false),
@@ -424,6 +433,32 @@ impl ReleaseClient<'_> {
             "tag" => self.annotated(tag, sha).await.map(Some),
             _ => Err(GithubError::Unreadable),
         }
+    }
+
+    /// Whether a tag exists that git cannot hold beside `tag`, because one's name would be
+    /// a folder in the other's: `cli` for `cli/v1`, and `cli/v1` for `cli`.
+    ///
+    /// # Errors
+    /// A [`GithubError`] when the tags cannot be read.
+    pub async fn tag_clashes(&self, tag: &ReleaseTag) -> Result<bool, GithubError> {
+        let parts: Vec<&str> = tag.as_str().split('/').collect();
+        for above in 1..parts.len() {
+            let mut path = vec!["git", "ref", "tags"];
+            path.extend(parts.iter().take(above));
+            match self.get::<RefAnswer>(&path, &[]).await {
+                Ok(_) => return Ok(true),
+                Err(GithubError::NotFound) => {}
+                Err(other) => return Err(other),
+            }
+        }
+        // The empty last segment ends the path in a slash, so that GitHub lists what is
+        // below the name and not every tag that starts with it.
+        let mut path = vec!["git", "matching-refs", "tags"];
+        path.extend(parts);
+        path.push("");
+        let below: Vec<RefAnswer> = self.get(&path, &[]).await?;
+        let folder = format!("refs/tags/{tag}/");
+        Ok(below.iter().any(|found| found.name.starts_with(&folder)))
     }
 
     /// The first 100 tags GitHub lists, in the order it lists them. A name that is

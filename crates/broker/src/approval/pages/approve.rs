@@ -74,12 +74,11 @@ pub(in crate::approval) fn for_identity(
                 div.field.tight {
                     @if let (Destination::Api(policy), Some(part)) = (&view.destination, &view.api) {
                         (super::scope_access(policy, &part.kept))
+                    } @else if let Destination::Release(policy) = &view.destination {
+                        (release::access(&view.request, policy, view.release.as_ref()))
                     } @else {
                         (destination_access(&view.agent, &view.request, &view.destination, view.github.as_ref()))
                     }
-                }
-                @if is_unmerged(view) {
-                    (release::unmerged_note())
                 }
                 (choose::on_approval(view, token))
                 div.field.reason {

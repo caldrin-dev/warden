@@ -252,10 +252,24 @@ fn an_unmerged_commit_is_warned_of_and_bound() {
     assert!(html.contains(" to release unmerged code"), "{html}");
     assert_ne!(merged.destination_digest(), unmerged.destination_digest());
 
-    for (list, warns) in [(release_grants(HALFWAY), false), (unmerged_grants(), true)] {
+    for (list, warns) in [
+        (release_grants(HALFWAY), false),
+        (unmerged_grants("v1.2.3"), true),
+    ] {
         let html = grants(&list, &idle(&list), &LinkHosts::default(), NOW, 0).into_string();
         assert_eq!(html.contains(UNMERGED), warns, "{html}");
     }
+}
+
+/// The warning is the first thing after the line that names the release, so that a phone
+/// shows it without scrolling.
+#[test]
+fn the_unmerged_warning_comes_before_the_note_about_the_key() {
+    let html = approve(&unmerged_view("v1.2.3"), &LinkHosts::default(), NOW).into_string();
+    let at = |text: &str| html.find(text).unwrap_or_else(|| panic!("{text}: {html}"));
+    assert!(at(COMMIT) < at(UNMERGED), "{html}");
+    assert!(at(UNMERGED) < at("Signs with your release key"), "{html}");
+    assert_eq!(html.matches(UNMERGED).count(), 1, "{html}");
 }
 
 /// A tag is text in the page and one part of the link's path, whatever it holds.
@@ -275,6 +289,18 @@ fn a_tag_with_odd_characters_stays_text() {
         "{html}"
     );
     assert!(!html.contains("Some look"), "{html}");
-    let html = approve(&unmerged_view("\u{455}table"), &LinkHosts::default(), NOW).into_string();
-    assert!(html.contains("Some look like others"), "{html}");
+}
+
+/// Every page where the owner reads the tag to decide something says that its letters may
+/// not be what they look like. The rule's page is checked with a real rule.
+#[test]
+fn a_tag_that_can_look_like_another_is_noted() {
+    for (tag, noted) in [("\u{455}table", true), ("stable", false)] {
+        let page = approve(&unmerged_view(tag), &LinkHosts::default(), NOW).into_string();
+        let list = unmerged_grants(tag);
+        let card = grants(&list, &idle(&list), &LinkHosts::default(), NOW, 0).into_string();
+        for html in [page, card] {
+            assert_eq!(html.contains("Some look like others"), noted, "{html}");
+        }
+    }
 }

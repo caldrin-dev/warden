@@ -104,13 +104,20 @@ pub(super) fn unmerged_view(tag: &str) -> PendingView {
     view
 }
 
-/// The grant for [`unmerged_view`].
-pub(super) fn unmerged_grants() -> Vec<ActiveGrant> {
+/// The grant for [`unmerged_view`] of `tag`.
+pub(super) fn unmerged_grants(tag: &str) -> Vec<ActiveGrant> {
     let mut grants = release_grants(HALFWAY);
     if let GrantAccess::Release(grant) = &mut grants[0].access {
         grant.off_default_branch = true;
+        grant.tag = tag.parse().unwrap();
     }
     grants
+}
+
+/// The longest tag there can be, with nowhere to break it but between any two characters.
+fn longest_tag() -> String {
+    let start = "@example-organisation/command-line-tools@10.0.0-canary.20261226.1-";
+    format!("{start}{}", "x".repeat(245 - start.len()))
 }
 
 fn pending_entry() -> PendingEntry {
@@ -136,6 +143,8 @@ pub(super) fn release_pages() -> Vec<(&'static str, Html)> {
     hostile.commit_title = "<b>Fix</b> \u{1b}[2J the build".to_owned();
     let mut untitled = release_facts(None);
     untitled.commit_title = String::new();
+    let unmerged = unmerged_grants("hotfix/v1.2.4");
+    let long = unmerged_grants(&longest_tag());
     vec![
         (
             "approve-release-no-title",
@@ -163,13 +172,15 @@ pub(super) fn release_pages() -> Vec<(&'static str, Html)> {
         ),
         (
             "grants-release-unmerged",
-            grants(
-                &unmerged_grants(),
-                &idle(&unmerged_grants()),
-                &hosts,
-                NOW,
-                0,
-            ),
+            grants(&unmerged, &idle(&unmerged), &hosts, NOW, 0),
+        ),
+        (
+            "approve-release-long-tag",
+            approve(&unmerged_view(&longest_tag()), &hosts, NOW),
+        ),
+        (
+            "grants-release-long-tag",
+            grants(&long, &idle(&long), &hosts, NOW, 0),
         ),
         (
             "pending-release",

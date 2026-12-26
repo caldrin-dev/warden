@@ -3,13 +3,14 @@
 use std::fmt;
 use std::str::FromStr;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::free_text::check_new_free_text;
+use crate::free_text::{FreeTextCheck, check_new_free_text, check_stored_line};
 use crate::{Id, ParseError};
 
-/// The longest tag accepted, in bytes.
-const MAX_TAG_BYTES: usize = 64;
+/// The longest tag accepted, in bytes. GitHub refuses a push of a ref longer than 255
+/// bytes, and `refs/tags/` is part of the ref.
+const MAX_TAG_BYTES: usize = 255 - "refs/tags/".len();
 
 /// What an error about a tag calls it.
 const TAG_WHAT: &str = "release tag";
@@ -76,7 +77,7 @@ impl RepoName {
     }
 }
 
-/// A release tag: any name of at most 64 bytes that git takes as `refs/tags/<tag>`,
+/// A release tag: any name of at most 245 bytes that git takes as `refs/tags/<tag>`,
 /// `git tag` makes and GitHub stores, such as `v1.2.3`, `2026.12.1`, `cli/v1.2.0` or
 /// `nightly`. So it has no space, no `~^:?*[\`, no `..` or `@{`, no empty part between
 /// slashes, no part that starts with `.` or ends with `.lock`, no `.` at its end, no
@@ -84,31 +85,42 @@ impl RepoName {
 /// `refs/` or that is 40 hexadecimal digits. No character is hidden or blank, as the
 /// owner reads the name before approving it.
 ///
-/// Requests stored by earlier versions may hold a tag that git refuses and that is
-/// `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`. Deserializing takes those too, so that
-/// they and the audit log still load; a new request with one is refused
-/// ([`CreateRequest::check_new`](crate::CreateRequest::check_new)).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+/// [`TryFrom`] and [`FromStr`] apply all of these rules, for a tag asked for now.
+/// Deserializing also takes what a stored request or the broker's answer may hold: a tag
+/// that git refuses and that is `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`, from
+/// earlier versions, and a character that only another version's Unicode tables know. One
+/// such tag must not make a whole list unreadable. Whatever takes a tag from an agent
+/// checks it with [`CreateRequest::check_new`](crate::CreateRequest::check_new).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
+#[serde(into = "String")]
 pub struct ReleaseTag(String);
 
 impl TryFrom<String> for ReleaseTag {
     type Error = ParseError;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        if value.len() > MAX_TAG_BYTES {
-            return Err(ParseError::new(TAG_WHAT, "must be at most 64 bytes"));
-        }
+        check_tag(&value, check_new_free_text)?;
+        Ok(Self(value))
+    }
+}
+
+impl<'de> Deserialize<'de> for ReleaseTag {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = String::deserialize(deserializer)?;
         if !is_earlier_form(&value) {
-            check_tag(&value)?;
+            check_tag(&value, check_stored_line).map_err(serde::de::Error::custom)?;
         }
         Ok(Self(value))
     }
 }
 string_newtype!(ReleaseTag);
 
-/// Whether `tag` has the only form that versions up to 0.35.0 accepted.
+/// Whether `tag` has the only form that versions up to 0.36.0 accepted, of at most 64
+/// bytes.
 fn is_earlier_form(tag: &str) -> bool {
+    if tag.len() > 64 {
+        return false;
+    }
     let Some(version) = tag.strip_prefix('v') else {
         return false;
     };
@@ -128,10 +140,16 @@ fn is_earlier_form(tag: &str) -> bool {
         })
 }
 
-/// Refuses a tag that git, `git tag` or GitHub would refuse, or that does not show as
-/// what it is, before the owner is asked and a step of the grant is spent on it.
-fn check_tag(tag: &str) -> Result<(), ParseError> {
-    check_new_free_text(TAG_WHAT, tag)?;
+/// Refuses a tag that git, `git tag` or GitHub would refuse, or whose characters
+/// `check_text` refuses, before the owner is asked and a step of the grant is spent on it.
+fn check_tag(tag: &str, check_text: FreeTextCheck) -> Result<(), ParseError> {
+    if tag.len() > MAX_TAG_BYTES {
+        return Err(ParseError::new(
+            TAG_WHAT,
+            "must be at most 245 bytes, 255 with refs/tags/",
+        ));
+    }
+    check_text(TAG_WHAT, tag)?;
     let refused = |reason| Err(ParseError::new(TAG_WHAT, reason));
     if tag.contains([' ', '~', '^', ':', '?', '*', '[', '\\'])
         || tag.contains("..")
@@ -193,7 +211,7 @@ impl ReleaseTag {
 
     /// Refuses a tag asked for now that only stored requests may hold.
     pub(crate) fn check_new(&self) -> Result<(), ParseError> {
-        check_tag(&self.0)
+        check_tag(&self.0, check_new_free_text)
     }
 }
 

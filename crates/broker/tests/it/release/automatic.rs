@@ -51,18 +51,20 @@ async fn release_rule_covers_a_commit_off_the_default_branch_as_long_as_it_is() 
     let h = harness(Shape::Everything).await;
     let broker = &h.broker;
     let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
-    let request = TestBroker::release_request("Release", REPO, TAG, SIDE, Window::M15);
+    // The first letter is Cyrillic.
+    let name = "\u{455}table";
+    let request = TestBroker::release_request("Release", REPO, name, SIDE, Window::M15);
     enable(broker, &key, &request).await;
     let page = broker.get("/automatic").await;
-    assert!(
-        page.body
-            .contains("This code was not merged into the default branch"),
-        "{}",
-        page.body
-    );
+    for note in [
+        "This code was not merged into the default branch",
+        "Some look like others",
+    ] {
+        assert!(page.body.contains(note), "{note}: {}", page.body);
+    }
     let repo_name = repo(REPO);
     let agent = AGENT.parse().unwrap();
-    let tag = TAG.to_owned().try_into().unwrap();
+    let tag = name.to_owned().try_into().unwrap();
     let requests = &broker.state().requests;
     let active = || requests.active_release(&agent, &repo_name, &tag);
     let first = active().await.unwrap().unwrap();

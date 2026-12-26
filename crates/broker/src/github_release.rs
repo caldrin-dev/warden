@@ -319,6 +319,7 @@ impl std::fmt::Debug for ReleaseClient<'_> {
     }
 }
 
+pub(crate) use rest::is_asset_name;
 pub use rest::{
     Asset, ChangelogSection, CommitInfo, CreateTag, ExistingTag, Release, ReleaseState,
 };

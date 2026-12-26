@@ -77,7 +77,7 @@ fn release_tag_is_any_name_git_and_github_take() {
         assert_eq!(tag.version(), version, "{name:?}");
         assert_eq!(tag.file_version(), in_file, "{name:?}");
     }
-    assert!(tag(&"a".repeat(64)).is_ok());
+    assert!(tag(&"a".repeat(245)).is_ok());
     for bad in [
         "",
         // What git refuses.
@@ -117,8 +117,9 @@ fn release_tag_is_any_name_git_and_github_take() {
         "v1.2.3\u{a0}",
         "v1.2.3\u{3164}",
         "v1.2.3\u{e000}",
-        &"a".repeat(65),
-        &"\u{e9}".repeat(33),
+        // Longer than a ref of 255 bytes.
+        &"a".repeat(246),
+        &"\u{e9}".repeat(123),
     ] {
         assert!(tag(bad).is_err(), "{bad:?}");
     }
@@ -139,6 +140,22 @@ fn deserializing_validates() {
     assert!(serde_json::from_str::<RepoName>("\"nope\"").is_err());
     assert!(serde_json::from_str::<ReleaseTag>("\"v 1\"").is_err());
     assert!(serde_json::from_str::<CommitId>("\"abc\"").is_err());
+}
+
+/// A list of grants stays readable when a newer broker sends a tag with a character that
+/// this version does not know, or one that new requests may not hold. What git refuses and
+/// what reorders or breaks the line is still refused.
+#[test]
+fn a_tag_is_read_with_the_rules_for_stored_text() {
+    let read = |tag: &str| serde_json::from_value::<ReleaseTag>(serde_json::json!(tag));
+    for stored in ["v1.2.3-\u{378}", "v1.2.3-\u{e000}", "v1.0.0-rc."] {
+        assert_eq!(read(stored).unwrap().as_str(), stored);
+        assert!(ReleaseTag::try_from(stored.to_owned()).is_err(), "{stored}");
+    }
+    for bad in ["v1.2.3-\u{202e}", "v1\u{2028}", "v1\n", "a..b", ""] {
+        assert!(read(bad).is_err(), "{bad:?}");
+    }
+    assert!(read(&"a".repeat(246)).is_err());
 }
 
 #[test]

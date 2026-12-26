@@ -20,6 +20,7 @@ mod names;
 mod publish;
 mod publish_changed;
 mod publish_outcome;
+mod refused_ref;
 mod request;
 mod steps;
 mod tag;

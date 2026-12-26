@@ -42,7 +42,9 @@ use crate::github_release::{CreateTag, GithubError, ReleaseClient};
 use crate::identity::AuthedAgent;
 use crate::policy::{PolicyError, ReleaseAppKey, ReleaseSigningKey};
 use crate::release_signing::{sign_tag, tag_object_id, tag_payload};
-use crate::requests::{ActiveRelease, ReleasePolicy, ReleaseStep, RequestError, RunningRelease};
+use crate::requests::{
+    ActiveRelease, ReleasePolicy, ReleaseStep, RequestError, RunningRelease, TAG_CLASHES,
+};
 
 /// What the agent is told when GitHub failed, or the time for the checks ran out, before
 /// the step was claimed. Reading the keys takes from that time too, so this does not blame
@@ -293,6 +295,22 @@ fn github_failed_after_claim(agent: &AgentName, step: ReleaseStep, e: &GithubErr
     StepFailure::Github
 }
 
+/// Whether `e` is GitHub's refusal to do what was asked, so that nothing was done and the
+/// same call can be refused again. A failure of GitHub's own and a limit on calls are not.
+fn is_final(e: &GithubError) -> bool {
+    match e {
+        GithubError::NotFound => true,
+        GithubError::Refused(status) => {
+            status.is_client_error()
+                && !matches!(
+                    *status,
+                    StatusCode::REQUEST_TIMEOUT | StatusCode::TOO_MANY_REQUESTS
+                )
+        }
+        GithubError::Unreachable | GithubError::Unreadable => false,
+    }
+}
+
 /// Why `step` of `release`, which is claimed, is refused. Only the manifest step
 /// leaves something in the database that says it finished; a finished publish ends the
 /// grant.
@@ -338,6 +356,13 @@ async fn create_tag(
         .is_some()
     {
         return Err(refused(StatusCode::CONFLICT, TAG_EXISTS).into());
+    }
+    if github
+        .tag_clashes(&grant.tag)
+        .await
+        .map_err(|e| github_failed(agent, step, &e))?
+    {
+        return Err(refused(StatusCode::CONFLICT, TAG_CLASHES).into());
     }
     // An owner who approved a commit off the default branch was warned of just that.
     if !grant.off_default_branch
@@ -393,10 +418,17 @@ async fn create_claimed(
     if created != expected {
         return Err(StepFailure::TagDiffers);
     }
-    github
-        .create_ref(&grant.tag, &created)
-        .await
-        .map_err(|e| github_failed_after_claim(agent, step, &e))?;
+    github.create_ref(&grant.tag, &created).await.map_err(|e| {
+        let failure = github_failed_after_claim(agent, step, &e);
+        if is_final(&e) {
+            StepFailure::RefRefused {
+                tag: grant.tag.clone(),
+                object: created.clone(),
+            }
+        } else {
+            failure
+        }
+    })?;
 
     let is_recorded = state
         .requests

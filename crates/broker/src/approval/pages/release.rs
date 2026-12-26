@@ -68,6 +68,18 @@ pub(super) fn unmerged_note() -> Html {
     }
 }
 
+/// The note that the name of `tag` may not be what it looks like, when that can be.
+pub(super) fn look_alike_note(tag: &ReleaseTag) -> Html {
+    html! {
+        @if !tag.as_str().is_ascii() {
+            span.detail {
+                "The tag has characters other than plain letters, digits and signs. Some look \
+                 like others."
+            }
+        }
+    }
+}
+
 /// `text` as part of the path of a link: every byte but ASCII letters, digits, `-`, `.`,
 /// `_`, `~` and the slash percent-encoded, so that a tag cannot start a query or a
 /// fragment.
@@ -101,8 +113,14 @@ fn step_words(
     words
 }
 
-/// What approving a release gives, for the approval and pending pages.
-pub(super) fn access(request: &CreateRequest, policy: &ReleasePolicy) -> Html {
+/// What approving a release gives, for the approval and pending pages. The warning about
+/// the commit comes right after the line that names it, so that a phone shows it without
+/// scrolling. `facts` is `None` in the list of requests, which does not read them.
+pub(super) fn access(
+    request: &CreateRequest,
+    policy: &ReleasePolicy,
+    facts: Option<&ReleaseFacts>,
+) -> Html {
     let Some((repository, tag, commit)) = target(request) else {
         return html! {};
     };
@@ -111,15 +129,11 @@ pub(super) fn access(request: &CreateRequest, policy: &ReleasePolicy) -> Html {
             "Release " code { bdi { (tag) } } " of " code { bdi { (repository) } }
             " at " code { (commit) }
         }
+        @if facts.is_some_and(|facts| !facts.on_default_branch) { (unmerged_note()) }
         strong.badge.modify {
             (icon(14, "2.4", &warning_icon())) " Signs with your release key, and publishes"
         }
-        @if !tag.as_str().is_ascii() {
-            span.detail {
-                "The tag has characters other than plain letters, digits and signs. Some look \
-                 like others."
-            }
-        }
+        (look_alike_note(tag))
         span.detail {
             "Key " code { (policy.key_fingerprint) }
             ". warden does each step when this agent asks, once, and records it."
@@ -198,6 +212,7 @@ pub(super) fn grant_access(grant: &ReleaseGrant, progress: Option<ReleaseProgres
             " at " code { (grant.commit) }
         }
         @if grant.off_default_branch { (unmerged_note()) }
+        (look_alike_note(&grant.tag))
         span.detail { "Key " code { (grant.key_fingerprint) } }
         ul.steps role="list" {
             @for (words, done) in step_words(&grant.steps, &grant.tag, progress) {

@@ -285,6 +285,13 @@ impl Repository {
         false
     }
 
+    /// Whether some commit is `a` or one of its ancestors, and `b` or one of its.
+    fn share_history(&self, a: &str, b: &str) -> bool {
+        self.commits
+            .keys()
+            .any(|sha| self.is_ancestor(sha, a) && self.is_ancestor(sha, b))
+    }
+
     fn release_json(release: &StoredRelease) -> Value {
         let assets: Vec<Value> = release.assets.iter().map(Self::asset_json).collect();
         json!({
@@ -330,6 +337,16 @@ impl Repository {
                 })
             }
             ("GET", false, ["compare", range]) => self.compare(range, query("page")),
+            ("GET", false, ["git", "matching-refs", "tags", start @ ..]) => {
+                let start = format!("refs/tags/{}", start.join("/"));
+                let found: Vec<Value> = self
+                    .refs
+                    .iter()
+                    .filter(|(name, _)| name.starts_with(&start))
+                    .map(|(name, sha)| self.ref_json(name, sha))
+                    .collect();
+                json_answer(200, &Value::Array(found))
+            }
             ("GET", false, ["git", "ref", "tags", tag @ ..]) => {
                 if self.failing_tag_reads > 0 {
                     self.failing_tag_reads -= 1;
@@ -415,7 +432,8 @@ impl Repository {
         let Some(head) = self.resolve(head) else {
             return not_found();
         };
-        if !self.commits.contains_key(base) {
+        // GitHub answers so too when the two share no history.
+        if !self.commits.contains_key(base) || !self.share_history(base, head) {
             return not_found();
         }
         let status = if base == head {
@@ -468,19 +486,33 @@ impl Repository {
         )
     }
 
+    fn ref_json(&self, name: &str, sha: &str) -> Value {
+        let kind = if self.tags.contains_key(sha) {
+            "tag"
+        } else {
+            "commit"
+        };
+        json!({"ref": name, "object": {"sha": sha, "type": kind}})
+    }
+
     fn ref_answer(&self, tag: &str) -> Scripted {
         let name = format!("refs/tags/{tag}");
         self.refs.get(&name).map_or_else(not_found, |sha| {
-            let kind = if self.tags.contains_key(sha) {
-                "tag"
-            } else {
-                "commit"
-            };
-            json_answer(
-                200,
-                &json!({"ref": name, "object": {"sha": sha, "type": kind}}),
-            )
+            json_answer(200, &self.ref_json(&name, sha))
         })
+    }
+
+    /// Whether git cannot hold the ref `name` beside one there is: one's name would be a
+    /// folder in the other's.
+    fn clashes(&self, name: &str) -> bool {
+        let is_below = |below: &str, folder: &str| {
+            below
+                .strip_prefix(folder)
+                .is_some_and(|rest| rest.starts_with('/'))
+        };
+        self.refs
+            .keys()
+            .any(|held| is_below(held, name) || is_below(name, held))
     }
 
     fn create_tag(&mut self, body: &[u8]) -> Scripted {
@@ -520,19 +552,15 @@ impl Repository {
             return invalid("missing field");
         };
         let known = self.commits.contains_key(sha) || self.tags.contains_key(sha);
-        if !known || self.refs.contains_key(name) || !name.starts_with("refs/tags/") {
+        if !known
+            || self.refs.contains_key(name)
+            || self.clashes(name)
+            || !name.starts_with("refs/tags/")
+        {
             return invalid("Reference cannot be created");
         }
         self.refs.insert(name.to_owned(), sha.to_owned());
-        let kind = if self.tags.contains_key(sha) {
-            "tag"
-        } else {
-            "commit"
-        };
-        json_answer(
-            201,
-            &json!({"ref": name, "object": {"sha": sha, "type": kind}}),
-        )
+        json_answer(201, &self.ref_json(name, sha))
     }
 
     fn release_answer(&mut self, id: &str) -> Scripted {
