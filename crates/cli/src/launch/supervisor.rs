@@ -4,8 +4,9 @@
 use std::{
     io::Read,
     path::{Path, PathBuf},
+    process::ExitStatus,
     sync::{
-        Mutex,
+        Mutex, PoisonError,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
@@ -26,6 +27,7 @@ use crate::{config, unix_now};
 use super::{
     Launch,
     broker::Broker,
+    caller::Caller,
     lease::{self, Periods},
     tls::Route,
 };
@@ -227,8 +229,48 @@ struct Generation<'a> {
     step: Step<'a>,
     started: AtomicBool,
     sending: &'a AtomicUsize,
+    /// Calls that the tool made and that did not end well, or not yet.
     pending: AtomicUsize,
+    /// Why the first call that the tool left unanswered was.
+    unanswered: Mutex<Option<anyhow::Error>>,
     stdin: Mutex<Option<tokio::process::ChildStdin>>,
+}
+
+impl Generation<'_> {
+    /// Keep `why` a call has no answer until the tool ends, which decides whether it matters.
+    fn leave(&self, why: anyhow::Error) {
+        let mut slot = self
+            .unanswered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        slot.get_or_insert(why);
+    }
+
+    /// How the launch ended with a tool that ended with `status`.
+    fn outcome(&self, status: ExitStatus) -> Result<()> {
+        let done =
+            status.success() || (matches!(self.step, Step::Plan(_)) && status.code() == Some(1));
+        if done && self.pending.load(Ordering::Acquire) == 0 {
+            ensure!(
+                self.started.load(Ordering::Acquire),
+                "tool did not use its launch"
+            );
+            return Ok(());
+        }
+        let failed = if done {
+            "tool ended without an answer to one of its calls".to_owned()
+        } else {
+            format!("tool failed ({status})")
+        };
+        let mut slot = self
+            .unanswered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Err(match slot.take() {
+            Some(why) => why.context(failed),
+            None => anyhow::anyhow!(failed),
+        })
+    }
 }
 
 enum Step<'a> {
@@ -336,6 +378,7 @@ impl Session<'_> {
             started: AtomicBool::new(false),
             sending: self.sending,
             pending: AtomicUsize::new(0),
+            unanswered: Mutex::default(),
             stdin: Mutex::new(launch.child.stdin.take()),
         };
         let mut out = launch.child.stdout.take().context("missing stdout")?;
@@ -345,29 +388,40 @@ impl Session<'_> {
         let drive = async {
             let tls = launch.tls.clone();
             let mut active = FuturesUnordered::new();
-            let status = loop {
+            let mut exited = None;
+            // The calls outlive the tool: one that was not sent is ended, and the outcome of
+            // one that was is recorded.
+            while exited.is_none() || !active.is_empty() {
                 let socket = tokio::select! {
                     biased;
-                    Some(result)=active.next(),if !active.is_empty()=>{result?;continue;},
-                    exit = launch.child.wait() => break exit?,
-                    result = launch.listener.accept(),if active.len()<8 => result?.0,
+                    Some(result) = active.next(), if !active.is_empty() => {
+                        match result {
+                            Err(why) if exited.is_some() => generation.leave(why),
+                            result => result?,
+                        }
+                        continue;
+                    }
+                    exit = launch.child.wait(), if exited.is_none() => {
+                        exited = Some(exit?);
+                        continue;
+                    }
+                    result = launch.listener.accept(), if exited.is_none() && active.len() < 8 => {
+                        result?.0
+                    }
                 };
-                if !launch.owns(&socket).await? {
-                    continue;
+                match launch.owns(&socket).await {
+                    Ok(true) => {
+                        let pid = launch.child.id().context("client ended")?;
+                        let caller = Caller::new(&socket, pid)?;
+                        active.push(serve(&tls, &generation, socket, caller));
+                    }
+                    Ok(false) => {}
+                    // It cannot be inspected once it exited, which is seen next.
+                    Err(_) if !launch.is_live().unwrap_or(false) => {}
+                    Err(why) => return Err(why),
                 }
-                active.push(serve(&tls, &generation, socket));
-            };
-            ensure!(
-                (status.success()
-                    || (matches!(generation.step, Step::Plan(_)) && status.code() == Some(1)))
-                    && generation.pending.load(Ordering::Acquire) == 0,
-                "tool failed"
-            );
-            ensure!(
-                generation.started.load(Ordering::Acquire),
-                "tool did not use its launch"
-            );
-            Ok::<_, anyhow::Error>(())
+            }
+            generation.outcome(exited.context("missing exit status")?)
         };
         tokio::try_join!(
             drive,
@@ -382,6 +436,7 @@ async fn serve(
     endpoint: &super::tls::Endpoint,
     generation: &Generation<'_>,
     socket: TcpStream,
+    caller: Caller,
 ) -> Result<()> {
     let channel = timeout(Duration::from_secs(5), async {
         let mut first = [0];
@@ -394,5 +449,5 @@ async fn serve(
         endpoint.open(socket, route).await
     })
     .await??;
-    http::serve(channel, generation).await
+    http::serve(channel, &caller, generation).await
 }

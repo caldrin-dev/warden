@@ -1,6 +1,6 @@
 use super::{
-    Broker, Config, Duration, Execute, HeaderValue, LAUNCH_PROTOCOL, Operation, Register, Request,
-    STANDARD, Transport, operation, unix_now,
+    Broker, Config, Duration, Execute, HeaderValue, LAUNCH_PROTOCOL, Operation, Reference,
+    Register, Request, STANDARD, Transport, operation, unix_now,
 };
 use crate::{config::SshKeyConfig, sign::testing::TestAgent};
 use base64::Engine as _;
@@ -82,7 +82,12 @@ async fn polled(polls: Vec<Scripted>) -> (Result<(), String>, usize) {
             && !poll.cut
         {
             let mut entry = created.clone();
+            // What follows a bar is what ended it.
+            let (status, reason) = status.split_once('|').unwrap_or((&status, ""));
             entry["status"] = status.into();
+            if !reason.is_empty() {
+                entry["ended"] = serde_json::json!({"by":"cause","reason":reason});
+            }
             poll.body = entry.to_string().into_bytes();
         }
         server.script_route("/v1/launch/status", poll);
@@ -145,18 +150,58 @@ async fn a_poll_that_got_no_answer_is_repeated_and_a_refused_one_is_not() {
 }
 
 #[tokio::test]
-async fn an_operation_that_ended_says_what_to_do_next() {
-    for (status, next) in [
-        ("denied", "Ask the owner"),
-        ("expired", "when the owner is there"),
-        ("cancelled", "Run the command again"),
-        ("revoked", "Run the command again"),
-        ("uncertain", "Find out what it did"),
+async fn an_operation_that_ended_says_why_and_what_to_do_next() {
+    // An older broker does not say what ended it: then the causes are listed.
+    for (status, cause, next) in [
+        ("denied", "", "Ask the owner"),
+        ("expired", "five minutes", "when the owner is there"),
+        ("cancelled", "withdrawn", "Run the command again"),
+        ("revoked", "broker restarted", "Run the command again"),
+        ("uncertain", "", "Find out what it did"),
     ] {
         let (decided, _) = polled(vec![Scripted::with_body(200, status)]).await;
         let said = decided.unwrap_err();
         assert!(said.contains(next), "{status}: {said}");
+        assert!(said.contains(cause), "{status}: {said}");
+        if cause.is_empty() {
+            continue;
+        }
+        let told = format!("{status}|this\u{1b}happened");
+        let (decided, _) = polled(vec![Scripted::with_body(200, told)]).await;
+        let said = decided.unwrap_err();
+        assert!(said.contains(next), "{status}: {said}");
+        assert!(said.contains("this?happened"), "{status}: {said}");
+        assert!(!said.contains(cause), "{status}: {said}");
     }
+}
+
+/// The command must not hang on a broker that is gone, and an older one has no such route.
+#[tokio::test]
+async fn an_abandon_that_is_not_confirmed_ends() {
+    let server = HttpsUpstream::start().await;
+    let (broker, _agent) = client(&server).await;
+    let reference = Reference {
+        operation_b64: proposed(&broker),
+    };
+    server.script_route("/v1/launch/abandon", Scripted::status(404));
+    assert!(broker.abandon(&reference).await.is_err());
+
+    let never = Gate::new();
+    server.script_route("/v1/launch/abandon", Scripted::status(200).held_by(&never));
+    let abandon = broker.abandon(&reference);
+    tokio::pin!(abandon);
+    tokio::select! {
+        ended = &mut abandon => panic!("ended before the broker had it: {ended:?}"),
+        () = async {
+            while server.received().len() < 2 {
+                tokio::task::yield_now().await;
+            }
+        } => {}
+    }
+    tokio::time::pause();
+    tokio::time::advance(super::ABANDON).await;
+    let error = abandon.await.unwrap_err();
+    assert!(error.is::<tokio::time::error::Elapsed>(), "{error:#}");
 }
 
 // warden-wnic.21: a blocking use can outlive an ordinary broker POST.

@@ -6,6 +6,7 @@ use crate::{
         MAX,
         stream::{self, Stream},
     },
+    launch::caller::Caller,
     unix_now,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -130,10 +131,15 @@ fn control(text: &str) -> Result<Control> {
 }
 
 impl Job {
-    pub(super) async fn run(mut self) -> Result<()> {
+    pub(super) async fn run(mut self, caller: &Caller) -> Result<()> {
         timeout_at(self.deadline, async {
             match self.client {
-                Client::Logs(tx) => logs(&mut self.socket, tx).await,
+                // An exec reads from its tool, so it sees the end by itself.
+                Client::Logs(tx) => tokio::select! {
+                    biased;
+                    done = logs(&mut self.socket, tx) => done,
+                    () = caller.gone() => bail!("log reader disconnected"),
+                },
                 Client::Exec(upgrade, input) => exec(&mut self.socket, upgrade, input).await,
             }
         })

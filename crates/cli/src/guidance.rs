@@ -5,7 +5,7 @@
 //! These messages hold names, ids and the broker's sanitized words, never a
 //! secret.
 
-use warden_broker_proto::{CreatedResponse, Id, RequestStatus, SecretName, TargetName};
+use warden_broker_proto::{CreatedResponse, Ended, Id, RequestStatus, SecretName, TargetName};
 
 use crate::local_time;
 use crate::request::{OLD_BROKER_PENDING_SECS, status_word};
@@ -14,29 +14,34 @@ use crate::request::{OLD_BROKER_PENDING_SECS, status_word};
 pub(crate) const REQUEST_PLACEHOLDERS: &str = "window: the shortest duration that covers the work, \
                                         from 1m to 365d; goal: what you will do and why";
 
-/// The error for a request that ended without a grant.
-pub(crate) fn request_ended(status: &RequestStatus) -> String {
-    match status {
-        RequestStatus::Denied => "request denied by the owner. Do not send the same request \
-                                  again or look for another way in: ask the owner what to change"
-            .to_owned(),
-        RequestStatus::Expired => "request expired: the owner did not decide in time and may be \
-                                   away, or approved a call of `warden launch` that was not \
-                                   sent within five minutes. Tell the owner you need the \
-                                   access, and try again later, not in a loop"
-            .to_owned(),
-        RequestStatus::Cancelled => "request cancelled before the owner decided: it was \
-                                     withdrawn, nobody waited for it any more, or the `warden \
-                                     launch` that made it ended. If the task still needs it, \
-                                     run the command again"
-            .to_owned(),
-        RequestStatus::Revoked => "request revoked: its grant was ended, this agent was \
-                                   disabled, or the approval of a call of `warden launch` ended \
-                                   before it was sent. Ask the owner before requesting access \
-                                   again"
-            .to_owned(),
-        other => format!("request {}", status_word(other)),
-    }
+/// The error for a request that ended without a grant. `ended` is what the broker says ended
+/// it. An older broker does not say, and then every possible cause is named.
+pub(crate) fn request_ended(status: &RequestStatus, ended: Option<&Ended>) -> String {
+    let (causes, next) = match status {
+        RequestStatus::Denied => {
+            return "request denied by the owner. Do not send the same request again or look for \
+                    another way in: ask the owner what to change"
+                .to_owned();
+        }
+        RequestStatus::Expired => (
+            "the owner did not decide in time and may be away, or approved a call of `warden \
+             launch` that was not sent within five minutes",
+            "Tell the owner you need the access, and try again later, not in a loop",
+        ),
+        RequestStatus::Cancelled => (
+            "it was withdrawn, nobody waited for it any more, or the `warden launch` that made \
+             it ended, all before the owner decided",
+            "If the task still needs it, run the command again",
+        ),
+        RequestStatus::Revoked => (
+            "its grant was ended, this agent was disabled, or the approval of a call of `warden \
+             launch` ended before it was sent",
+            "Ask the owner before requesting access again",
+        ),
+        other => return format!("request {}", status_word(other)),
+    };
+    let cause = ended.map_or(causes, |ended| ended.reason.as_str());
+    format!("request {}: {cause}. {next}", status_word(status))
 }
 
 /// Said when the broker's request is this one without its session label and link.
@@ -218,7 +223,7 @@ pub(crate) fn api_grant_expired(grant: &Id, name: &SecretName, broker: &str) -> 
 #[cfg(test)]
 mod tests {
     use clap::Parser as _;
-    use warden_broker_proto::{CreatedResponse, Id, RequestStatus};
+    use warden_broker_proto::{CreatedResponse, Ended, Id, RequestStatus};
 
     use super::{
         already_pending, api_call_stopped, api_grant_expired, api_grant_revoked, hashed_otherwise,
@@ -258,7 +263,7 @@ mod tests {
 
     #[test]
     fn denied_says_not_to_retry_and_whom_to_ask() {
-        let message = request_ended(&RequestStatus::Denied);
+        let message = request_ended(&RequestStatus::Denied, None);
         assert!(message.contains("denied"), "{message}");
         assert!(
             message.contains("Do not send the same request"),
@@ -267,25 +272,43 @@ mod tests {
         assert!(message.contains("ask the owner"), "{message}");
     }
 
+    /// An older broker does not say what ended a request: then the causes are listed.
     #[test]
-    fn expired_request_says_not_to_loop() {
-        let message = request_ended(&RequestStatus::Expired);
-        assert!(message.contains("expired"), "{message}");
-        assert!(message.contains("not in a loop"), "{message}");
-    }
-
-    #[test]
-    fn revoked_request_sends_the_agent_to_the_owner() {
-        let message = request_ended(&RequestStatus::Revoked);
-        assert!(message.contains("revoked"), "{message}");
-        assert!(message.contains("Ask the owner"), "{message}");
-    }
-
-    #[test]
-    fn cancelled_request_can_be_made_again() {
-        let message = request_ended(&RequestStatus::Cancelled);
-        assert!(message.contains("cancelled"), "{message}");
-        assert!(message.contains("run the command again"), "{message}");
+    fn an_ended_request_names_its_cause_and_what_to_do_next() {
+        for (status, word, other_cause, next) in [
+            (
+                RequestStatus::Expired,
+                "expired",
+                "five minutes",
+                "not in a loop",
+            ),
+            (
+                RequestStatus::Revoked,
+                "revoked",
+                "disabled",
+                "Ask the owner",
+            ),
+            (
+                RequestStatus::Cancelled,
+                "cancelled",
+                "withdrawn",
+                "run the command again",
+            ),
+        ] {
+            let listed = request_ended(&status, None);
+            let ended = Ended {
+                by: "cause".to_owned(),
+                reason: "this happened".to_owned(),
+            };
+            let named = request_ended(&status, Some(&ended));
+            for message in [&listed, &named] {
+                assert!(message.contains(word), "{message}");
+                assert!(message.contains(next), "{message}");
+            }
+            assert!(listed.contains(other_cause), "{listed}");
+            assert!(named.contains("this happened"), "{named}");
+            assert!(!named.contains(other_cause), "{named}");
+        }
     }
 
     /// The command a message suggests, with its placeholders filled in as an

@@ -3,14 +3,16 @@
 
 use std::time::Duration;
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use hyper::header::{HeaderName, HeaderValue};
 use reqwest::{Client, StatusCode};
 use serde::{Serialize, de::DeserializeOwned};
+use tokio::time::timeout;
 use url::Url;
 use warden_broker_proto::{
     AgentName, InfoResponse,
+    doctor::sanitize,
     launch::{
         Close, Create, Deploy, Entry, Execute, LAUNCH_PROTOCOL, Reference, Register, Registered,
         Reply, Request, Status, Transport,
@@ -28,9 +30,9 @@ mod tests;
 
 const USE_PATH: &str = "/v1/launch/use";
 
-const NOT_IN_TIME: &str = "operation expired: the owner did not decide in time, or approved it \
-                           and it was not sent within five minutes. Run the command again when \
-                           the owner is there";
+/// How long the broker has to confirm that an operation was abandoned. It ends one that nobody
+/// waits for by itself, only later.
+const ABANDON: Duration = Duration::from_secs(5);
 
 /// How often the broker is asked whether the owner has decided.
 const POLL: Duration = Duration::from_secs(1);
@@ -63,6 +65,13 @@ impl Login {
             Self::Signed(signer) => signer.audience(),
         }
     }
+}
+
+/// An operation that the broker made for a request of this launch.
+pub(super) struct Proposal {
+    pub(super) reference: Reference,
+    operation: Operation,
+    status: Status,
 }
 
 pub(super) struct Broker {
@@ -246,26 +255,51 @@ impl Broker {
         request: &Request,
         deployment: Option<&operation::Digest>,
     ) -> Result<Reference> {
+        let proposal = self.propose(request, deployment).await?;
+        self.decision(&proposal).await?;
+        Ok(proposal.reference)
+    }
+
+    pub(super) async fn deploy(&self, body: &Deploy) -> Result<(Reference, operation::Digest)> {
+        let created: Entry = self.exchange("/v1/launch/deploy", body).await?;
+        let proposal = self.proposal(created, &body.plan, Some(&body.digest()?))?;
+        self.decision(&proposal).await?;
+        Ok((proposal.reference, proposal.operation.digest()))
+    }
+
+    /// Ask the broker for `request`. Once this began it must finish: only its answer names what
+    /// [`Broker::abandon`] can end.
+    pub(super) async fn propose(
+        &self,
+        request: &Request,
+        deployment: Option<&operation::Digest>,
+    ) -> Result<Proposal> {
         let body = Create {
             generation: self.registration.generation.clone(),
             request: request.clone(),
         };
         let created: Entry = self.exchange("/v1/launch/create", &body).await?;
-        Ok(self.await_approval(created, request, deployment).await?.0)
+        self.proposal(created, request, deployment)
     }
 
-    pub(super) async fn deploy(&self, body: &Deploy) -> Result<(Reference, operation::Digest)> {
-        let created: Entry = self.exchange("/v1/launch/deploy", body).await?;
-        self.await_approval(created, &body.plan, Some(&body.digest()?))
-            .await
+    /// Tell the broker that the command stopped waiting for the operation. Never send it after
+    /// this, whatever the answer: the owner may have approved it meanwhile.
+    ///
+    /// # Errors
+    /// If the broker did not confirm it in time, or is too old to know of it.
+    pub(super) async fn abandon(&self, reference: &Reference) -> Result<()> {
+        let told = self.exchange::<Entry>("/v1/launch/abandon", reference);
+        timeout(ABANDON, told).await??;
+        Ok(())
     }
 
-    async fn await_approval(
+    /// What the broker `created` for `request`, checked against it and this launch.
+    fn proposal(
         &self,
         created: Entry,
         request: &Request,
         deployment: Option<&operation::Digest>,
-    ) -> Result<(Reference, operation::Digest)> {
+    ) -> Result<Proposal> {
         let reference = Reference {
             operation_b64: created.operation_b64,
         };
@@ -283,14 +317,31 @@ impl Broker {
             "broker returned a different launch"
         );
         check(request, Some(&op))?;
-        let mut status = created.status;
+        Ok(Proposal {
+            reference,
+            operation: op,
+            status: created.status,
+        })
+    }
+
+    /// Wait until the owner approves the operation of `proposal`.
+    ///
+    /// # Errors
+    /// What ended it instead.
+    pub(super) async fn decision(&self, proposal: &Proposal) -> Result<()> {
+        let reference = &proposal.reference;
+        let mut status = proposal.status;
+        let mut ended = None;
         let mut poll = tokio::time::interval(self.poll);
         poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         while status == Status::Pending {
             poll.tick().await;
-            ensure!(unix_now() < scope.dispatch_before, NOT_IN_TIME);
+            ensure!(
+                unix_now() < proposal.operation.scope().dispatch_before,
+                unsent(Status::Expired, None)
+            );
             // Asking changes nothing, so it is the one exchange that is repeated.
-            let updated: Entry = match self.exchange("/v1/launch/status", &reference).await {
+            let updated: Entry = match self.exchange("/v1/launch/status", reference).await {
                 Err(e) if passes(&e) => continue,
                 answer => answer?,
             };
@@ -299,30 +350,13 @@ impl Broker {
                 "operation changed"
             );
             status = updated.status;
+            ended = updated.ended;
         }
-        match status {
-            Status::Approved => Ok((reference, op.digest())),
-            Status::Expired => bail!(NOT_IN_TIME),
-            Status::Denied => bail!(
-                "the owner denied this operation. Ask the owner before you try again, in this way \
-                 or another"
-            ),
-            // The broker does not say which.
-            Status::Cancelled => bail!(
-                "the operation was cancelled before the owner decided: it was withdrawn, its \
-                 launch ended, the broker restarted or the owner could not be notified. Run the \
-                 command again"
-            ),
-            Status::Revoked => bail!(
-                "the approval ended before the operation was sent: the owner revoked it, its \
-                 launch ended or the broker restarted. Run the command again, which asks the \
-                 owner again"
-            ),
-            Status::Pending | Status::Uncertain | Status::Completed => bail!(
-                "the operation was sent already, so it is not sent again. Find out what it did \
-                 before you run the command again"
-            ),
-        }
+        ensure!(
+            status == Status::Approved,
+            unsent(status, ended.map(|ended| sanitize(&ended.reason)))
+        );
+        Ok(())
     }
 
     pub(super) fn prepare(reference: Reference, request: Request) -> Result<Execute> {
@@ -337,6 +371,42 @@ impl Broker {
     pub(super) async fn execute(&self, body: &Execute) -> Result<Reply> {
         self.exchange(USE_PATH, body).await
     }
+}
+
+/// Why an operation in `status` is not sent, and what to do next. `reason` is what the broker
+/// says ended it. An older broker does not say, and then every possible cause is named.
+fn unsent(status: Status, reason: Option<String>) -> String {
+    let (what, causes, next) = match status {
+        Status::Expired => (
+            "operation expired",
+            "the owner did not decide in time, or approved it and it was not sent within five \
+             minutes",
+            "Run the command again when the owner is there",
+        ),
+        Status::Cancelled => (
+            "the operation was cancelled",
+            "it was withdrawn, its launch ended, the broker restarted or the owner could not be \
+             notified",
+            "Run the command again",
+        ),
+        Status::Revoked => (
+            "the approval ended before the operation was sent",
+            "the owner revoked it, its launch ended or the broker restarted",
+            "Run the command again, which asks the owner again",
+        ),
+        Status::Denied => {
+            return "the owner denied this operation. Ask the owner before you try again, in this \
+                    way or another"
+                .to_owned();
+        }
+        Status::Approved | Status::Pending | Status::Uncertain | Status::Completed => {
+            return "the operation was sent already, so it is not sent again. Find out what it \
+                    did before you run the command again"
+                .to_owned();
+        }
+    };
+    let cause = reason.unwrap_or_else(|| causes.to_owned());
+    format!("{what}: {cause}. {next}")
 }
 
 pub(super) const MAX: usize = 1024 * 1024;

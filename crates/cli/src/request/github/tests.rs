@@ -335,7 +335,8 @@ async fn refused_grant(created_here: bool) -> (String, Id, RequestStatus) {
     let token = CapturingNotifier::token(&broker.capture.next().await);
     let approved = broker.approve(&token, Window::M30).await;
     assert!(approved.status.is_success(), "{}", approved.body);
-    let Ok(RequestStatus::Approved(grant)) = client.status(&created.id, 0).await else {
+    let answer = client.status(&created.id, 0).await.unwrap();
+    let RequestStatus::Approved(grant) = answer.status else {
         panic!("the request was not approved");
     };
 
@@ -346,8 +347,8 @@ async fn refused_grant(created_here: bool) -> (String, Id, RequestStatus) {
         said.starts_with("the broker returned another kind"),
         "{said}"
     );
-    let status = client.status(&created.id, 0).await.unwrap();
-    (said, grant.grant_id, status)
+    let answer = client.status(&created.id, 0).await.unwrap();
+    (said, grant.grant_id, answer.status)
 }
 
 /// A grant this command's request made is not left live and unnamed.

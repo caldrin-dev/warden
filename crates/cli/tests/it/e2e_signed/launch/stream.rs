@@ -21,12 +21,14 @@ use std::{
     },
 };
 use tokio::{
+    net::TcpStream,
     process::Command,
     sync::{Barrier, Notify},
     time::timeout,
 };
 use tokio_rustls::{
     TlsAcceptor,
+    client::TlsStream,
     rustls::{ServerConfig, crypto::aws_lc_rs, pki_types::PrivatePkcs8KeyDer},
 };
 use tokio_tungstenite::{
@@ -46,6 +48,8 @@ const EXIT: &str = r#"{"exited":true,"result":{"exit_code":0}}"#;
 enum Case {
     Parallel,
     Interrupted,
+    /// The tool stops reading a log, and stays.
+    Left,
     Lost,
     TooLarge,
     Excess,
@@ -175,7 +179,7 @@ impl Server {
         .await
         .unwrap();
         match self.case {
-            Case::Interrupted => {
+            Case::Interrupted | Case::Left => {
                 self.ready.notify_one();
                 assert!(!matches!(ws.next().await, Some(Ok(Message::Binary(_)))));
                 self.stopped.notify_one();
@@ -259,9 +263,22 @@ async fn fixture(
     (state, serve, cli, dir)
 }
 
+/// A launcher's environment, enrolled for a broker that answers as `handle` does.
 pub(super) async fn server<F, Fut>(
     handle: F,
 ) -> (tokio::task::JoinHandle<()>, SignedCli, std::path::PathBuf)
+where
+    F: Fn(Request<Incoming>) -> Fut + Clone + Send + 'static,
+    Fut: Future<Output = Result<Response<Full<Bytes>>, Infallible>> + Send + 'static,
+{
+    let (serve, origin, ca) = serve(handle).await;
+    let cli = SignedCli::new(&warden_broker::test_keys::random_key(Algorithm::Ed25519));
+    let dir = profile(&cli, &origin, ca.as_bytes());
+    (serve, cli, dir)
+}
+
+/// Answer HTTPS requests with `handle`. Returns the task that does, its origin and its CA.
+pub(super) async fn serve<F, Fut>(handle: F) -> (tokio::task::JoinHandle<()>, String, String)
 where
     F: Fn(Request<Incoming>) -> Fut + Clone + Send + 'static,
     Fut: Future<Output = Result<Response<Full<Bytes>>, Infallible>> + Send + 'static,
@@ -293,9 +310,7 @@ where
             });
         }
     });
-    let cli = SignedCli::new(&warden_broker::test_keys::random_key(Algorithm::Ed25519));
-    let dir = profile(&cli, &origin, cert.cert.pem().as_bytes());
-    (serve, cli, dir)
+    (serve, origin, cert.cert.pem())
 }
 
 fn command(cli: &SignedCli, dir: &std::path::Path, case: Case) -> Command {
@@ -309,7 +324,10 @@ fn command(cli: &SignedCli, dir: &std::path::Path, case: Case) -> Command {
     if case == Case::Interactive {
         cmd.arg("--stdin").stdin(Stdio::piped());
     }
-    if matches!(case, Case::Interactive | Case::MissingEnd | Case::Blocked) {
+    if matches!(
+        case,
+        Case::Interactive | Case::MissingEnd | Case::Blocked | Case::Left
+    ) {
         use std::io::Write as _;
         let mut enrollment = std::fs::OpenOptions::new()
             .append(true)
@@ -333,6 +351,7 @@ fn command(cli: &SignedCli, dir: &std::path::Path, case: Case) -> Command {
             match case {
                 Case::Interactive => "input-fixture",
                 Case::Blocked => "blocked-fixture",
+                Case::Left => "left-fixture",
                 _ => "missing-fixture",
             },
         ]);
@@ -461,7 +480,9 @@ async fn exec_recreates_the_handshake_and_binds_the_input_choice() {
     assert!(String::from_utf8_lossy(&result.stderr).contains("uncertain"));
 }
 
-async fn client(mode: &str) {
+/// Connect a tool to its launcher, with a small buffer for what it receives if `is_narrow`.
+/// Returns the address too, which its requests name.
+pub(super) async fn connect(is_narrow: bool) -> (TlsStream<TcpStream>, String) {
     use tokio_rustls::{
         TlsConnector,
         rustls::{
@@ -480,14 +501,28 @@ async fn client(mode: &str) {
         .unwrap()
         .with_root_certificates(roots)
         .with_no_client_auth();
-    let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
-    if mode == "blocked-fixture" {
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    if is_narrow {
         rustix::net::sockopt::set_socket_recv_buffer_size(&tcp, 4096).unwrap();
     }
     let tls = TlsConnector::from(Arc::new(config))
         .connect("127.0.0.1".try_into().unwrap(), tcp)
         .await
         .unwrap();
+    (tls, addr.to_owned())
+}
+
+async fn client(mode: &str) {
+    let (mut tls, addr) = connect(mode == "blocked-fixture").await;
+    if mode == "left-fixture" {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let call = format!("GET {LOG} HTTP/1.1\r\nHost: {addr}\r\nAccept: */*\r\n\r\n");
+        tls.write_all(call.as_bytes()).await.unwrap();
+        // The head of the answer: the stream is open.
+        assert_ne!(tls.read(&mut [0; 1024]).await.unwrap(), 0);
+        drop(tls);
+        return std::future::pending().await;
+    }
     let (mut ws, _) = tokio_tungstenite::client_async(format!("wss://{addr}{EXEC}"), tls)
         .await
         .unwrap();
@@ -517,6 +552,7 @@ async fn cancellation_and_invalid_streams_never_complete_or_retry() {
         Case::TooLarge,
         Case::WrongHead,
         Case::Interrupted,
+        Case::Left,
         Case::Excess,
     ] {
         let result = exercise(case).await;
