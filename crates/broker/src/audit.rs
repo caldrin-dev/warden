@@ -637,10 +637,14 @@ impl AuditLog {
             .unwrap_or_else(PoisonError::into_inner)
             .max_line = bytes;
     }
+}
 
+#[cfg(any(test, feature = "testkit"))]
+impl AuditLog {
     /// Give each statement from now on `wait` at most, instead of 30 s, so that a test of
-    /// a database that hangs does not wait that long.
-    pub(crate) fn set_statement_wait(&self, wait: Duration) {
+    /// a database that hangs does not wait that long. It gives up the same way. Only tests
+    /// and the `testkit` feature build it, so no configuration reaches it.
+    pub fn set_statement_wait(&self, wait: Duration) {
         self.writing
             .write()
             .unwrap_or_else(PoisonError::into_inner)
