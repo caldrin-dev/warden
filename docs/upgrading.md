@@ -39,7 +39,8 @@ have been carried out.
 
 To go back to 0.36.0, restore the backup of step 2 into a new database. The new broker writes
 the audit entry types `request_unheard` and `operation_lost`, and 0.36.0 refuses a log that
-holds one.
+holds one. Put the CLI back to 0.36.0 too on machines that use `warden launch`: 0.36.0 refuses
+a launch of the new CLI.
 
 From 0.35.0 or earlier, follow [the next section](#the-audit-log-moves-to-postgresql), and apply
 0010 the same way right after 0009, in its step 6.

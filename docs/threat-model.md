@@ -1120,7 +1120,11 @@ These were recorded during implementation and are accepted for this release.
     not end such a grant or refuse its use: a clock that is behind for a moment, as after a start
     without network time, looks the same and would cut off access that the owner approved. An agent
     cannot move that clock. The Access page shows when each grant ends, so revoke one that ends
-    too late.
+    too late. The same holds for an approved call of `warden launch`, which has five minutes on
+    that clock: warden refuses it only when the clock reads earlier than when the call was asked
+    for, which can be 30 minutes before the approval by default. So a clock set back can leave
+    such a call about 35 minutes to be sent and answered. It is still sent once at most, and only
+    while its launch is live.
 - **Certificate logins are not audited.** They go straight to the target. warden
   records the approval and the certificate, and the target's `sshd` logs the login
   with the certificate's key id. Ship those logs if you need that trail. The

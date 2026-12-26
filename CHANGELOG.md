@@ -33,7 +33,8 @@ All notable changes to this project are recorded here. The format follows
   within five minutes of its approval. A deployment has five minutes from its approval. The
   launch lasts as long as its tool runs, not 15 minutes: the CLI renews it, and the broker ends
   it 15 minutes after the last renewal.
-- `warden launch` says why an operation was not sent, such as that the owner denied it.
+- `warden launch` says why an operation was not sent, such as that the owner denied it, and what
+  to do next. `warden request` says what to do after a request was cancelled too.
 - One agent can have at most 40 operations and 12 MiB of the 128 and 16 MiB the broker holds.
   Those that were answered or cancelled no longer count.
 - `POST /v1/launch/create` and `/v1/launch/deploy` answer before the owner is notified. When

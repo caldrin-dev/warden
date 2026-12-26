@@ -1069,8 +1069,9 @@ between: a request that you waited for ends
 - `error`: it failed, for example no notification could be delivered;
   `message` says why.
 
-An [operation of `warden launch`](#launcher-operations) gives no grant, so it is never
-`approved` here. Once the owner approved it, the state is:
+An [operation of `warden launch`](#launcher-operations) that still waits is also `cancelled`
+when its launch ends or the broker restarts. It gives no grant, so it is never `approved` here.
+Once the owner approved it, the state is:
 
 - `error` while the launch can still use the approval, and once the operation was sent.
   Nothing failed: `message` says that the owner approved it, and whether it was sent and

@@ -85,7 +85,7 @@ only in the broker's memory, and on the approval page. At most 128 calls and 16 
 escaped details are held at once, of which one agent can have 40 calls and 12 MiB. A call is
 forgotten when its request ends without an approval, when it was answered or cancelled, when
 its launch ends, when its agent is revoked, or when its time is over. A deployment is held
-until its time is over, unless the agent cancels it.
+until its time is over, unless the agent cancels it before its plan is answered.
 
 ### How long a call lives
 
