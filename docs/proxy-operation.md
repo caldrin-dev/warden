@@ -82,8 +82,26 @@ cancel it, and it ends when nobody decides or nobody waits for it any more.
 The database keeps the provider, namespace, region, target, repository, project, method, path
 without its query, effects, launch and digest. It keeps no query, header or body: those are
 only in the broker's memory, and on the approval page. At most 128 calls and 16 MiB of
-escaped details are held at once. A call is forgotten when its request ends without an
-approval, when its launch closes, or when its time is over.
+escaped details are held at once, of which one agent can have 40 calls and 12 MiB. A call is
+forgotten when its request ends without an approval, when it was answered or cancelled, when
+its launch ends, when its agent is revoked, or when its time is over. A deployment is held
+until its time is over, unless the agent cancels it before its plan is answered.
+
+### How long a call lives
+
+A call waits for the owner [as long as any other
+request](configuration.md#how-long-a-request-waits), 30 minutes by default. Once approved, it
+must be sent within five minutes, and its reply or stream ends within the same five minutes. A
+deployment has five minutes from its approval for all of its steps. An approval that is not
+used in time is worth nothing, and the agent has to ask again.
+
+All of this needs a live launch. The launcher renews the launch's lease every five minutes, and
+each renewal lasts 15. When the lease is over nothing of the launch is sent any more, and the
+broker soon cancels its waiting requests, with the reason `the launch ended`, revokes its
+approved calls and cuts those in progress. A lease that is over cannot be renewed.
+
+A launcher from 0.36.0 or earlier cannot renew. Its calls wait only until its lease ends, at
+most 15 minutes after the launch started.
 
 Only the broker process that holds a call can have it approved. A broker that starts cancels
 every request for a call that still waits, with the reason `the broker restarted`, and
@@ -114,7 +132,7 @@ ended. In the audit log, the `outcome` and `by` of its `proxy_operation` entries
 | Its approval was used and no answer came | Outcome unknown | `error`: it may have been carried out | `consumed`, then `stopped`, `by`, if something ended it |
 | The owner revoked a deployment after its plan was answered | How far it went, and revoked by the owner | `revoked` | `completed` for the plan, then `revoked`, `by` |
 
-`by` is `owner`, `agent`, `launch closed` or `broker restarted`. A call whose approval was used
+`by` is `owner`, `agent`, `launch closed`, `launch not renewed` or `broker restarted`. A call whose approval was used
 never reads as revoked, whatever stopped it. One that expired stays expired when its launch
 ends. When the owner revokes a deployment, each step that was under way or allowed has an entry
 of its own.
@@ -170,7 +188,7 @@ placement failure or lost plan result cannot authorize registration.
 Nomad checks the same index at registration to protect against a change
 after planning. Capacity can still change.
 
-For up to five minutes from proposal, the same launch can spend up to
+For up to five minutes from the approval, the same launch can spend up to
 24 reads including optional log access. The broker accepts only evaluation
 IDs from the registration and subsequent matching evaluations, deployments
 from those evaluations and allocations from their allocation lists.
@@ -282,9 +300,11 @@ versions. All hashes are SHA-256 in lowercase hex.
   unambiguous encoding for each policy and change its digest whenever its
   meaning changes.
 - Unix seconds satisfy `0 < issued <= now < dispatch_before <= end_before`.
-  The broker sets deadlines within policy limits. Stop a stream on the
-  earliest of revocation, loss of launch, credential expiry and
-  `end_before`. The dispatch window does not extend credential validity.
+  The broker sets deadlines within policy limits. They are outer limits: an
+  approval ends five minutes after it was given, or at `end_before` if that is
+  sooner, and nothing is sent or streamed after that. Stop a stream on the
+  earliest of revocation, loss of launch, credential expiry and the end of the
+  approval. The dispatch window does not extend credential validity.
 
 ## Request and operation hashes
 

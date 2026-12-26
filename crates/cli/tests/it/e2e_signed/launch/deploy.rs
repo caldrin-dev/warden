@@ -82,11 +82,10 @@ impl Broker {
     fn response(&mut self, path: &str, body: &[u8]) -> Value {
         match path {
             "/v1/launch/register" => {
-                assert!(
-                    self.registration
-                        .replace(serde_json::from_slice(body).unwrap())
-                        .is_none()
-                );
+                let registration: Register = serde_json::from_slice(body).unwrap();
+                // Without it every operation ends with the first lease.
+                assert_eq!(registration.protocol, Some(2));
+                assert!(self.registration.replace(registration).is_none());
                 json!({"origin":"https://cluster.invalid","end_before":super::now()+300})
             }
             "/v1/launch/deploy" => {

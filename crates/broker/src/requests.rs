@@ -68,6 +68,7 @@ mod github_permissions;
 mod github_pick;
 mod github_scope;
 mod github_token;
+pub(crate) mod launches;
 mod limits;
 mod link_hosts;
 mod listening;

@@ -530,6 +530,23 @@ async fn ambiguous_or_failed_lookup_cannot_advance_cleanup() {
     }
 }
 
+#[tokio::test]
+async fn a_launch_can_deploy_again_once_its_deployment_is_over() {
+    for cancelled in [true, false] {
+        let f = Fixture::new().await;
+        let body = deploy(&f);
+        let root = approve(&f, &body).await;
+        assert_ne!(f.post("deploy", &body).await.status, StatusCode::OK);
+        if cancelled {
+            let ended = f.post("cancel", &json!({"operation_b64":root})).await;
+            assert_eq!(ended.status, StatusCode::OK, "{}", ended.body);
+        } else {
+            f.broker.clock.advance(300);
+        }
+        approve(&f, &body).await;
+    }
+}
+
 // warden-wnic.20: both lookups must resolve the registered revision.
 #[tokio::test]
 async fn cleanup_rejects_other_jobs_and_revision_changes() {

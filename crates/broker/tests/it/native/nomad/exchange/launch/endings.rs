@@ -19,6 +19,8 @@ enum Then {
     RevokedByOwner,
     CancelledByAgent,
     LaunchClosed,
+    /// Its launcher stopped renewing the lease, and the sweep ended the launch.
+    LaunchLapsed,
     BrokerRestarted,
     AnsweredThenClosed,
     /// The answer was lost, and then the launch ended.
@@ -109,6 +111,11 @@ const fn said(then: Then) -> Said {
         Then::LaunchClosed => Said {
             revoked_by: Some("launch closed"),
             audit: &["approved", "revoked by launch closed"],
+            ..NEVER_SENT
+        },
+        Then::LaunchLapsed => Said {
+            revoked_by: Some("launch not renewed"),
+            audit: &["approved", "revoked by launch not renewed"],
             ..NEVER_SENT
         },
         Then::BrokerRestarted => Said {
@@ -242,6 +249,10 @@ async fn after(then: Then) -> Fixture {
         deploy(&f, then).await;
         return f;
     }
+    if then == Then::LaunchLapsed {
+        // A minute before the end of the lease.
+        f.broker.clock.advance(840);
+    }
     let (reference, url, _) = f.propose().await;
     f.approve(&url).await;
     let send = json!({"operation_b64":reference["operation_b64"],"request":request()});
@@ -251,6 +262,11 @@ async fn after(then: Then) -> Fixture {
         Then::CancelledByAgent => {
             let cancelled = f.post("cancel", &reference).await;
             assert_eq!(cancelled.status, StatusCode::OK, "{}", cancelled.body);
+        }
+        Then::LaunchLapsed => {
+            f.broker.clock.advance(60);
+            let swept = f.broker.state().requests.sweep_launches().await;
+            assert_eq!(swept.unwrap(), 1);
         }
         Then::BrokerRestarted => f.broker = f.broker.restart().await,
         Then::AnsweredThenClosed => {
@@ -308,7 +324,13 @@ async fn assert_all_say_the_same(then: Then) {
     let page = history(&f).await;
     let went = format!("<span>{}</span>", said.history);
     assert!(page.contains(&went), "{then:?}: {page}");
-    for by in ["owner", "agent", "launch closed", "broker restarted"] {
+    for by in [
+        "owner",
+        "agent",
+        "launch closed",
+        "launch not renewed",
+        "broker restarted",
+    ] {
         assert_eq!(
             page.contains(&format!(" · {by}</span>")),
             said.revoked_by == Some(by),
@@ -329,6 +351,7 @@ async fn the_agent_history_and_the_audit_log_say_the_same_of_each_ending() {
         Then::RevokedByOwner,
         Then::CancelledByAgent,
         Then::LaunchClosed,
+        Then::LaunchLapsed,
         Then::BrokerRestarted,
         Then::AnsweredThenClosed,
         Then::LostThenClosed,

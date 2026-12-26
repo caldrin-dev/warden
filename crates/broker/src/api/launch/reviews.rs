@@ -2,9 +2,12 @@
 //! are held here only: a restart loses them and cannot silently resume a dispatch.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fmt,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicI64, Ordering},
+    },
 };
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -23,17 +26,59 @@ use crate::{AppState, requests::RequestError};
 /// Calls that can be held at once.
 const COUNT: usize = 128;
 
+/// Calls of them that one agent can hold: its five pending requests, and a deployment with all
+/// of its steps.
+const AGENT_COUNT: usize = 40;
+
 /// Bytes of all of them, as the owner reviews them.
 const BYTES: usize = 16 * 1024 * 1024;
 
-/// Room for one call.
+/// Bytes of them that one agent can hold. The largest deployment a request body has room for
+/// fits: 3 MiB, of which each byte takes up to four when it is escaped.
+const AGENT_BYTES: usize = 12 * 1024 * 1024;
+
+/// Places for calls, and bytes for them.
+struct Room {
+    count: Arc<Semaphore>,
+    bytes: Arc<Semaphore>,
+}
+
+impl Room {
+    fn new(count: usize, bytes: usize) -> Self {
+        Self {
+            count: Arc::new(Semaphore::new(count)),
+            bytes: Arc::new(Semaphore::new(bytes)),
+        }
+    }
+
+    fn take(&self, bytes: u32) -> Option<[OwnedSemaphorePermit; 2]> {
+        Some([
+            self.count.clone().try_acquire_owned().ok()?,
+            self.bytes.clone().try_acquire_many_owned(bytes).ok()?,
+        ])
+    }
+}
+
+/// Room for one call, of its agent's and of all.
 pub(super) struct Capacity {
-    _count: OwnedSemaphorePermit,
-    _bytes: OwnedSemaphorePermit,
+    _agent: [OwnedSemaphorePermit; 2],
+    _all: [OwnedSemaphorePermit; 2],
+}
+
+/// Whose room is used up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Full {
+    Agent,
+    Broker,
 }
 
 /// One call, as the owner reviews it and as it is sent.
 pub(crate) struct Review {
+    /// The latest its request can wait for the owner.
+    pub(crate) waits_until: i64,
+    /// When it is over: with its envelope, until its approval says sooner. If the database did
+    /// not confirm the approval, the next sweep finds out.
+    pub(super) over_at: AtomicI64,
     pub(super) workflow: Option<Workflow>,
     pub(super) step: Option<Step>,
     pub(super) _capacity: Capacity,
@@ -82,13 +127,16 @@ impl Review {
         extent: Extent,
     ) -> Self {
         let (agent, goal, device) = who;
+        let capacity = Reviews::default().reserve(&agent, 0, 1);
         Self {
+            waits_until: op.scope().dispatch_before,
+            over_at: AtomicI64::new(op.scope().end_before),
             workflow: match extent {
                 Extent::Call => None,
                 Extent::Deployment(log) => Some(Workflow::fixture(&op, log)),
             },
             step: None,
-            _capacity: Reviews::default().reserve(0, 1).expect("room for a call"),
+            _capacity: capacity.expect("room for a call"),
             launch: Launch::fixture(&op, agent, goal, device),
             encoded: String::new(),
             op,
@@ -125,15 +173,24 @@ impl Review {
         &self.launch.origin
     }
 
+    /// The owner approved it: it is over at `live_until`.
+    pub(crate) fn approved_until(&self, live_until: i64) {
+        self.over_at.store(live_until, Ordering::Release);
+    }
+
+    pub(super) fn over_at(&self) -> i64 {
+        self.over_at.load(Ordering::Acquire)
+    }
+
     /// The scope of the call if its launch, policy and destination are still the ones the
-    /// owner reviews.
+    /// owner reviews, and the lease of the launch is not over.
     pub(crate) async fn live(&self, state: &AppState) -> Option<Scope> {
         let scope = self.op.scope();
         // Check the lease and policy *after* any slow catalog I/O.
         if self.launch.destination(state).await.ok()? != scope.destination {
             return None;
         }
-        let (fresh, deadline) = current(
+        let (fresh, _) = current(
             state,
             self.agent(),
             &self.launch.fingerprint,
@@ -144,8 +201,7 @@ impl Review {
         if let Some(step) = &self.step {
             Ledger::new(state).workflow_live(step).await.ok()?;
         }
-        (self.launch == fresh && scope.end_before <= deadline && state.audience == scope.audience)
-            .then(|| scope.clone())
+        (self.launch == fresh && state.audience == scope.audience).then(|| scope.clone())
     }
 
     /// Whether it belongs to `agent`'s launch `generation`.
@@ -158,16 +214,17 @@ impl Review {
 /// deployment has no request: it is held under the id of its operation.
 pub(crate) struct Reviews {
     entries: Mutex<HashMap<Id, Arc<Review>>>,
-    count: Arc<Semaphore>,
-    bytes: Arc<Semaphore>,
+    all: Room,
+    /// What each agent that made a call can hold.
+    agents: Mutex<HashMap<AgentName, Room>>,
 }
 
 impl Default for Reviews {
     fn default() -> Self {
         Self {
             entries: Mutex::default(),
-            count: Arc::new(Semaphore::new(COUNT)),
-            bytes: Arc::new(Semaphore::new(BYTES)),
+            all: Room::new(COUNT, BYTES),
+            agents: Mutex::default(),
         }
     }
 }
@@ -180,17 +237,28 @@ impl Reviews {
 
     /// Forget the calls whose time is over at `now`.
     pub(crate) fn expire(&self, now: i64) {
-        self.lock()
-            .retain(|_, review| review.op.scope().end_before > now);
+        self.lock().retain(|_, review| review.over_at() > now);
     }
 
-    /// Room for a call of `size` bytes, or `None` if there is none left.
-    pub(super) fn reserve(&self, now: i64, size: usize) -> Option<Capacity> {
+    /// Room for a call of `agent` with `size` bytes.
+    ///
+    /// # Errors
+    /// Whose room is used up.
+    pub(super) fn reserve(
+        &self,
+        agent: &AgentName,
+        now: i64,
+        size: usize,
+    ) -> Result<Capacity, Full> {
         self.expire(now);
-        let bytes = u32::try_from(size).ok()?;
-        Some(Capacity {
-            _count: self.count.clone().try_acquire_owned().ok()?,
-            _bytes: self.bytes.clone().try_acquire_many_owned(bytes).ok()?,
+        let bytes = u32::try_from(size).map_err(|_| Full::Agent)?;
+        let mut agents = self.agents.lock().unwrap_or_else(PoisonError::into_inner);
+        let share = agents
+            .entry(agent.clone())
+            .or_insert_with(|| Room::new(AGENT_COUNT, AGENT_BYTES));
+        Ok(Capacity {
+            _agent: share.take(bytes).ok_or(Full::Agent)?,
+            _all: self.all.take(bytes).ok_or(Full::Broker)?,
         })
     }
 
@@ -226,6 +294,34 @@ impl Reviews {
         self.lock().remove(id);
     }
 
+    /// Forget the call `op`, which cannot be sent again.
+    pub(super) fn end_call(&self, op: &Operation) {
+        let id = &op.scope().operation;
+        self.lock()
+            .retain(|_, review| &review.op.scope().operation != id);
+    }
+
+    /// The calls whose time is still that of their envelope, by the id they are held under:
+    /// no approval is known.
+    pub(crate) fn with_whole_time(&self) -> HashMap<Id, Arc<Review>> {
+        self.lock()
+            .iter()
+            .filter(|(_, review)| review.over_at() == review.op.scope().end_before)
+            .map(|(id, review)| (id.clone(), review.clone()))
+            .collect()
+    }
+
+    /// The agents whose calls are held.
+    pub(crate) fn agents(&self) -> HashSet<AgentName> {
+        let held = self.lock();
+        held.values().map(|review| review.agent().clone()).collect()
+    }
+
+    /// Forget every call of `agent`.
+    pub(crate) fn end_agent(&self, agent: &AgentName) {
+        self.lock().retain(|_, review| review.agent() != agent);
+    }
+
     /// Forget every call of `who`'s launch `generation`.
     pub(crate) fn end_launch(&self, who: &Principal, generation: &Id) {
         if let Principal::Agent(agent) = who {
@@ -234,11 +330,18 @@ impl Reviews {
         }
     }
 
-    /// The deployment of `agent`'s launch `generation`, if it has one.
-    pub(super) fn workflow(&self, agent: &AgentName, generation: &Id) -> Option<Arc<Review>> {
+    /// The deployment of `agent`'s launch `generation`, if it has one that is not over at `now`.
+    pub(super) fn workflow(
+        &self,
+        agent: &AgentName,
+        generation: &Id,
+        now: i64,
+    ) -> Option<Arc<Review>> {
         self.lock()
             .values()
-            .find(|review| review.deployment() && review.is_of(agent, generation))
+            .find(|review| {
+                review.deployment() && review.is_of(agent, generation) && review.over_at() > now
+            })
             .cloned()
     }
 
@@ -257,5 +360,43 @@ impl Reviews {
             })
             .cloned()
             .ok_or_else(denied)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_agent_cannot_use_up_the_room() {
+        let (greedy, other) = ("greedy".parse().unwrap(), "other".parse().unwrap());
+        for size in [1, AGENT_BYTES / 2] {
+            let reviews = Reviews::default();
+            let mut held = Vec::new();
+            let full = loop {
+                match reviews.reserve(&greedy, 0, size) {
+                    Ok(capacity) => held.push(capacity),
+                    Err(full) => break full,
+                }
+            };
+            assert_eq!(full, Full::Agent, "{size}");
+            assert!(reviews.reserve(&other, 0, 1).is_ok(), "{size}");
+            held.pop();
+            assert!(reviews.reserve(&greedy, 0, size).is_ok(), "{size}");
+        }
+    }
+
+    #[test]
+    fn many_agents_can_use_up_the_room() {
+        let reviews = Reviews::default();
+        // Within the share of each, and 16 MiB together.
+        let held = ["first", "second"].map(|agent| {
+            let agent = agent.parse().unwrap();
+            reviews.reserve(&agent, 0, BYTES / 2).ok().unwrap()
+        });
+        let other = "other".parse().unwrap();
+        assert_eq!(reviews.reserve(&other, 0, 1).err(), Some(Full::Broker));
+        drop(held);
+        assert!(reviews.reserve(&other, 0, 1).is_ok());
     }
 }

@@ -40,7 +40,7 @@ pub(crate) async fn management_login(
     let claims = json!({
         "iss":"warden", "aud":target.0.audience, "authority":"management",
         "sub":scope.operation, "session":scope.session, "generation":scope.generation,
-        "iat":now, "exp":now.saturating_add(60).min(scope.dispatch_before),
+        "iat":now, "exp":now.saturating_add(60).min(guard.live_until()),
         "jti":guard.digest()
     });
     let request = login_request(&target.0, &claims, state.config.proxy.timeout).ok()?;

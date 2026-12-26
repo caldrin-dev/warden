@@ -8,7 +8,7 @@ use base64::Engine as _;
 use warden_broker_proto::Id;
 
 use super::recorded::signed;
-use super::{Fixture, STANDARD, Scripted, StatusCode, Value, json, request, token};
+use super::{Fixture, STANDARD, Scripted, StatusCode, Value, json, request};
 
 /// Where the call of [`request`] goes.
 pub(super) const PATH: &str = "/v1/jobs?namespace=build&region=west";
@@ -17,7 +17,7 @@ pub(super) const PATH: &str = "/v1/jobs?namespace=build&region=west";
 pub(super) fn answer(f: &Fixture) {
     f.upstream.script_route(
         "/v1/acl/login",
-        Scripted::with_body(200, token().to_string()),
+        Scripted::with_body(200, f.token().to_string()),
     );
     f.upstream.script_route(
         PATH,
@@ -105,6 +105,8 @@ async fn stores_nothing_of_the_call() {
 enum Rival {
     Close,
     Deny,
+    /// Its time is over, and the broker has not swept it up yet.
+    Deadline,
     Expiry,
     Unheard,
     Cancel,
@@ -122,6 +124,11 @@ impl Waiting {
     async fn against(rival: Rival) -> Self {
         let f = Fixture::new().await;
         let (reference, url, digest) = f.propose().await;
+        if matches!(rival, Rival::Deadline | Rival::Expiry) {
+            // Its last minute, in which neither the lease nor the signed answer ends.
+            f.wait(25).await;
+            f.broker.clock.advance(240);
+        }
         let finish = signed(&f, &url, &digest).await;
         if matches!(rival, Rival::Unheard) {
             let id = Id::try_from(f.pending().await.remove(0)).unwrap();
@@ -153,8 +160,9 @@ impl Waiting {
                 let path = format!("{}/deny", self.url);
                 drop(f.broker.post_json(&path, &json!({})).await);
             }
+            Rival::Deadline => f.broker.clock.advance(60),
             Rival::Expiry => {
-                f.broker.clock.advance(300);
+                f.broker.clock.advance(60);
                 requests.sweep_expired().await.unwrap();
             }
             Rival::Unheard => {
@@ -179,9 +187,10 @@ impl Waiting {
     }
 }
 
-const RIVALS: [Rival; 5] = [
+const RIVALS: [Rival; 6] = [
     Rival::Close,
     Rival::Deny,
+    Rival::Deadline,
     Rival::Expiry,
     Rival::Unheard,
     Rival::Cancel,
@@ -196,6 +205,9 @@ async fn one_decision_wins() {
         assert!(!w.approve().await.is_success(), "{rival:?}");
         let (requests, ledger) = stored(&w.f).await;
         assert_ne!(requests, ["approved"], "{rival:?}");
+        if matches!(rival, Rival::Expiry) {
+            assert_eq!(requests, ["expired"]);
+        }
         assert!(ledger.is_empty(), "{rival:?}: {ledger:?}");
         assert!(!w.is_usable().await, "{rival:?}");
 
@@ -276,7 +288,10 @@ async fn an_approval_is_sent_once() {
     f.approve(&url).await;
     answer(&f);
     let send = json!({"operation_b64":reference["operation_b64"],"request":request()});
+    assert!(f.broker.holds_calls());
     let (a, b) = tokio::join!(f.post("use", &send), f.post("use", &send));
+    // An answered call gives its room back at once.
+    assert!(!f.broker.holds_calls());
     let mut statuses = [a.status, b.status];
     statuses.sort();
     assert_eq!(statuses, [StatusCode::OK, StatusCode::FORBIDDEN]);
@@ -309,6 +324,34 @@ async fn a_waiting_operation_counts_once() {
     assert_eq!(
         f.post("create", &body).await.status,
         StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[tokio::test]
+async fn an_agent_whose_calls_fill_its_share_is_told_to_wait() {
+    let f = Fixture::new().await;
+    // Each byte of the name takes four on the page, so three of these are more than 12 MiB.
+    let job = json!({"Job":{"ID":"demo","Name":"\u{e9}".repeat(520_000)},"Diff":true});
+    let mut plan = request();
+    plan["method"] = json!("PUT");
+    plan["path_and_query"] = json!("/v1/job/demo/plan");
+    plan["body_b64"] = json!(STANDARD.encode(job.to_string()));
+    plan["headers"] = json!([
+        ["accept", "Ki8q"],
+        ["user-agent", STANDARD.encode("x".repeat(40_000))]
+    ]);
+    let body = json!({"generation":f.generation,"request":plan});
+    for _ in 0..2 {
+        let created = f.post("create", &body).await;
+        assert_eq!(created.status, StatusCode::OK, "{}", created.body);
+    }
+    let refused = f.post("create", &body).await;
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    // Not the limit on pending requests, which has the same status.
+    assert!(
+        refused.body.contains("holds too many calls"),
+        "{}",
+        refused.body
     );
 }
 

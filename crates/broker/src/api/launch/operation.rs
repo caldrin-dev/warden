@@ -1,7 +1,8 @@
 //! The agent can name a registered launch and propose application bytes.
 //! Only the broker selects effect, audience, TTL, destination and disclosure.
 use super::{
-    AppState, Error, Failure, Identity, Launcher, Ledger, Review, denied, failed, unavailable,
+    AppState, Error, Failure, Identity, Launcher, Ledger, Review, denied, failed, reviews::Full,
+    unavailable,
 };
 use crate::{
     operation::{Status, nomad},
@@ -12,12 +13,12 @@ use axum::{
     extract::{State, rejection::JsonRejection},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use http::{HeaderName, HeaderValue, Method, uri::PathAndQuery};
+use http::{HeaderName, HeaderValue, Method, StatusCode, uri::PathAndQuery};
 use sqlx::Row as _;
-use std::sync::Arc;
+use std::sync::{Arc, atomic::AtomicI64};
 use warden_broker_proto::{
     AgentName, Goal, Id, TargetName,
-    launch::{self, Create, Entry, Execute, Reference, Reply},
+    launch::{self, Create, Entry, Execute, LIVE_SECS, Reference, Reply},
     operation::{Digest, Operation, OperationAccess, Principal, Request, Scope, Transport},
     release::RepoName,
 };
@@ -39,9 +40,36 @@ pub(super) struct Launch {
     pub(super) goal: Goal,
     pub(super) origin: String,
     revision: i64,
+    protocol: i64,
+}
+
+/// The times of a new operation.
+struct Times {
+    /// The latest its request can wait for the owner.
+    waits_until: i64,
+    /// When it is over at the latest. Its approval ends it sooner.
+    ends: i64,
 }
 
 impl Launch {
+    /// The times of an operation asked for at `now`, while the lease of its launch ends at
+    /// `lease`.
+    fn times(&self, state: &AppState, now: i64, lease: i64) -> Times {
+        if self.protocol == 1 {
+            // Its launcher does not renew the lease, and refuses an envelope that outlives it.
+            return Times {
+                waits_until: lease,
+                ends: lease,
+            };
+        }
+        let waits_until = state.requests.pending_until(now);
+        Times {
+            waits_until,
+            // Even one approved at the last moment has its whole time.
+            ends: waits_until.saturating_add(LIVE_SECS),
+        }
+    }
+
     /// The launch of `op`, for the fixtures of the pages.
     #[cfg(test)]
     pub(super) fn fixture(op: &Operation, agent: AgentName, goal: Goal, device: bool) -> Self {
@@ -61,6 +89,7 @@ impl Launch {
             goal,
             origin: "https://cluster.example:4646".to_owned(),
             revision: 0,
+            protocol: 2,
         }
     }
 
@@ -93,6 +122,7 @@ impl Launch {
     }
 }
 
+/// The live launch `generation` of `agent`, and when its lease ends.
 pub(super) async fn current(
     state: &AppState,
     agent: &AgentName,
@@ -100,7 +130,7 @@ pub(super) async fn current(
     generation: &Id,
 ) -> Result<(Launch, i64), Failure> {
     let row=sqlx::query(
-        "SELECT l.session_id,l.project,l.repository,l.target,l.goal,l.origin,l.revision,l.confirmed_before
+        "SELECT l.session_id,l.project,l.repository,l.target,l.goal,l.origin,l.revision,l.protocol,l.confirmed_before
            FROM proxy_launches l
            JOIN proxy_launcher_policy p ON (p.revision,p.agent,p.project,p.repository,p.target,p.origin)
              = (l.revision,l.agent,l.project,l.repository,l.target,l.origin)
@@ -126,6 +156,7 @@ pub(super) async fn current(
             goal: field("goal")?.parse().map_err(|_| denied())?,
             origin,
             revision: row.try_get("revision").map_err(|_| unavailable())?,
+            protocol: row.try_get("protocol").map_err(|_| unavailable())?,
         },
         row.try_get("confirmed_before").map_err(|_| unavailable())?,
     ))
@@ -259,6 +290,17 @@ fn reserve_step(
     workflow.reserve(root.clone(), request).map(Some)
 }
 
+/// What the launcher is told when there is no room to hold its call.
+fn no_room(full: Full) -> Failure {
+    match full {
+        Full::Agent => Failure::Client(
+            StatusCode::TOO_MANY_REQUESTS,
+            "the broker holds too many calls of this agent: wait until some have ended".into(),
+        ),
+        Full::Broker => unavailable(),
+    }
+}
+
 async fn propose(
     state: &AppState,
     signer: &Identity,
@@ -270,28 +312,31 @@ async fn propose(
     let mut headers = vec![];
     let request = bytes.request(&mut headers);
     let mut policy = nomad::classify(request).map_err(|_| denied())?;
-    let (launch, end) =
+    let (launch, lease) =
         current(state, signer.agent(), signer.key_fingerprint(), &generation).await?;
     let issued = state.clock.usable_now().ok_or_else(unavailable)?;
-    let mut deadline = end.min(issued.saturating_add(300));
     let line = bytes.line();
     let mut details = bytes.details();
     let workflow = deploy
         .map(|d| Workflow::new(d, request, &mut policy, &mut details))
         .transpose()?;
-    let parent = state.requests.reviews.workflow(signer.agent(), &generation);
+    let reviews = &state.requests.reviews;
+    let parent = reviews.workflow(signer.agent(), &generation, issued);
     let step = match &parent {
         Some(root) => reserve_step(root, &launch, request, &policy, workflow.is_some())?,
         None => None,
     };
-    if let Some(child) = &step {
-        deadline = deadline.min(child.root().scope().end_before);
-    }
-    let capacity = state
-        .requests
-        .reviews
-        .reserve(issued, line.len() + details.len())
-        .ok_or_else(unavailable)?;
+    let times = match (&step, &parent) {
+        // It has what is left of its deployment, which the owner approved.
+        (Some(_), Some(root)) => Times {
+            waits_until: root.over_at(),
+            ends: root.over_at(),
+        },
+        _ => launch.times(state, issued, lease),
+    };
+    let capacity = reviews
+        .reserve(signer.agent(), issued, line.len() + details.len())
+        .map_err(no_room)?;
     // Before the backend is read. A step of an approved deployment asks nobody.
     let place = match &step {
         None => Some(state.requests.take_place(signer.agent()).await?),
@@ -330,8 +375,8 @@ async fn propose(
         operation: Id::random(),
         nonce: Id::random(),
         issued,
-        dispatch_before: deadline,
-        end_before: deadline,
+        dispatch_before: times.ends,
+        end_before: times.ends,
     };
     if nomad::is_stream(request) {
         streaming::check_opening(&scope, request, raw)?;
@@ -340,6 +385,8 @@ async fn propose(
     let op = Operation::bind(&scope, request, now).map_err(|_| denied())?;
     let access = access(op.digest());
     let review = Review {
+        waits_until: times.waits_until,
+        over_at: AtomicI64::new(times.ends),
         workflow,
         step,
         _capacity: capacity,
@@ -410,14 +457,18 @@ async fn deliver_step(state: &AppState, review: Review) -> Result<launch::Status
 }
 
 /// What became of `op`, which `signer` made. Its request says so until it is approved, and
-/// the ledger from then on.
+/// the ledger from then on. A launcher that asks while it waits counts as listening, like a
+/// long poll that has just ended.
 async fn status_of(state: &AppState, op: &Operation) -> Result<launch::Status, Failure> {
     let request = state.requests.operation_request(op).await;
-    if let Some((_, status)) = request.map_err(|_| unavailable())?
+    if let Some((id, status)) = request.map_err(|_| unavailable())?
         && status != "approved"
     {
         return match status.as_str() {
-            "pending" => Ok(launch::Status::Pending),
+            "pending" => {
+                drop(state.requests.listen(&id).await);
+                Ok(launch::Status::Pending)
+            }
             "denied" => Ok(launch::Status::Denied),
             "expired" => Ok(launch::Status::Expired),
             // Also when the owner could not be told of it.
@@ -453,7 +504,10 @@ async fn withdraw(state: &AppState, signer: &Identity, op: &Operation) -> Result
         }
     }
     let ended = Ledger::new(state).cancel(op).await;
-    ended.map_err(|e| failed(&e, denied(), look))
+    ended.map_err(|e| failed(&e, denied(), look))?;
+    // Its launch can ask for another one at once, a deployment too.
+    state.requests.reviews.end_call(op);
+    Ok(())
 }
 
 async fn entry(
@@ -513,13 +567,14 @@ pub(in crate::api) async fn execute(
     let mut headers = vec![];
     let request = bytes.request(&mut headers);
     let dispatch = consume(&state, &review, request, false).await?;
-    let mut reply = dispatch
+    let sent = dispatch
         .run(
             || review.live(&state),
             async |guard| nomad::execute(guard, request).await,
         )
-        .await
-        .map_err(|_| unavailable())?;
+        .await;
+    release(&state, &review);
+    let mut reply = sent.map_err(|_| unavailable())?;
     if reply.status == 200
         && let Some(workflow) = &review.workflow
     {
@@ -537,6 +592,14 @@ pub(in crate::api) async fn execute(
             .collect(),
         body_b64: STANDARD.encode(reply.body),
     }))
+}
+
+/// Give up the bytes of the call in `review`, which was sent and is over. A deployment keeps
+/// its own until its time is over: its steps depend on it.
+fn release(state: &AppState, review: &Review) {
+    if !review.deployment() {
+        state.requests.reviews.end_call(&review.op);
+    }
 }
 
 async fn consume<'a>(

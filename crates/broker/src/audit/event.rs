@@ -749,7 +749,8 @@ pub enum AuditEvent {
         revision: i64,
         end_before: i64,
     },
-    /// A launch was closed, including any operations still in flight.
+    /// A launch ended, including any operations still in flight: its launcher closed it, or
+    /// its lease was over.
     ProxyLaunchClosed {
         principal: warden_broker_proto::operation::Principal,
         generation: Id,

@@ -385,9 +385,9 @@ async fn a_sweep_reports_each_step_and_one_that_never_ends_ends_the_process() {
     until("the sweep reaching expiry", || step() == Some(3)).await;
     given_up(&requests).await;
     expiry.rollback().await.unwrap();
-    // Past all five signs of progress.
+    // Past all six signs of progress.
     until("the sweep reaching the waiting entries", || {
-        step() == Some(1 + 5 * 2)
+        step() == Some(1 + 6 * 2)
     })
     .await;
 }

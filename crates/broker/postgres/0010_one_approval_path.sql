@@ -25,11 +25,18 @@ ALTER TABLE proxy_operations
         ELSE NOT answered END),
     -- Who or what stopped it. Nothing changes it after that, so `changed` is then the time.
     ADD COLUMN ended_by TEXT
-        CHECK (ended_by IN ('owner','agent','launch closed','broker restarted')),
+        CHECK (ended_by IN ('owner','agent','launch closed','launch not renewed',
+                            'broker restarted')),
     ADD CONSTRAINT proxy_operations_ended CHECK (
         stopped = (ended_by IS NOT NULL) AND (stopped OR phase <> 'revoked')),
     -- Only a step that the broker derives from an approved deployment has no request.
     ADD CONSTRAINT proxy_operations_origin CHECK ((request_id IS NULL) = (parent IS NOT NULL));
+-- The sweep looks here for the live calls of launches whose lease is over. One whose time ran
+-- out stays, as nothing stops it any more.
+CREATE INDEX proxy_operations_running ON proxy_operations (live_until)
+    WHERE phase IN ('approved','consumed') AND NOT stopped;
+-- Whether the launcher renews its lease (2) or its operations end with the first one (1).
+ALTER TABLE proxy_launches ADD COLUMN protocol BIGINT NOT NULL DEFAULT 1;
 -- Its index goes with it. An operation counts against the limits as its request does.
 ALTER TABLE automatic_checks DROP COLUMN proxy_operation, DROP COLUMN proxy_deadline;
 -- History can be searched for the repository of an operation too.

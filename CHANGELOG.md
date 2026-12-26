@@ -22,6 +22,8 @@ and nothing else stops you. In a public repository, such a commit can come from 
   for a deployment whether the job was registered and how many reads followed. It also says who
   or what revoked one, and when.
 - The pages of an operation say in red the worst it can do, and mark one that only reads.
+- `POST /v1/launch/register` takes `protocol`, and `GET /v1/info` says in `launch_protocol`
+  which one the broker speaks.
 
 ### Changed
 
@@ -35,13 +37,24 @@ and nothing else stops you. In a public repository, such a commit can come from 
   status` shows one that waits, and `warden request cancel` withdraws it. Its method, path,
   namespace and region are stored with it, and never its query, headers or body. The page of
   its own, at `/operation/`, is gone.
+- **Breaking:** upgrade the broker before the CLI. `warden launch` of the new CLI does not work
+  with an older broker, and says so. An older CLI works with the new broker as before.
+- An operation of `warden launch` [waits for the owner like any other
+  request](docs/proxy-operation.md#how-long-a-call-lives), not five minutes, and must be sent
+  within five minutes of its approval. A deployment has five minutes from its approval. The
+  launch lasts as long as its tool runs, not 15 minutes: the CLI renews it, and the broker ends
+  it 15 minutes after the last renewal.
+- `warden launch` says why an operation was not sent, such as that the owner denied it, and what
+  to do next. `warden request` says what to do after a request was cancelled too.
+- One agent can have at most 40 operations and 12 MiB of the 128 and 16 MiB the broker holds.
+  Those that were answered or cancelled no longer count.
 - `POST /v1/launch/create` and `/v1/launch/deploy` answer before the owner is notified. When
   no notification can be delivered, the operation ends as `cancelled`, where they answered 503.
 - When the broker starts, it cancels the operations that still wait for the owner, and revokes
   the approved ones that were not sent.
 - The audit log has [an entry for each approved
   operation](docs/proxy-operation.md#a-call-is-a-request) that is ended, also when its launch
-  closes. It says `by` whom, and `stopped` instead of `revoked` when the operation may have been
+  closes or is not renewed. It says `by` whom, and `stopped` instead of `revoked` when the operation may have been
   sent. An operation that its agent cancelled is `revoked` by `agent`, no longer `cancelled`.
 - A request waits for the owner for 30 minutes by default, not 10.
 - A request ends as `cancelled` two minutes after the last client that waited for it with a long

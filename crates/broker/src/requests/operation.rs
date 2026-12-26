@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use sqlx::Row as _;
+use warden_broker_proto::launch::LIVE_SECS;
 use warden_broker_proto::operation::{Operation, OperationAccess, Principal};
 use warden_broker_proto::{
     Access, AgentName, CreateRequest, CreatedResponse, Goal, Id, RequestStatus, Window,
@@ -16,18 +17,15 @@ use super::limits::Place;
 use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
 use super::{
-    MAX_PENDING_SECS, RequestError, Requests, Scope, WriteTx, approval_token, begin,
-    commit_recorded, parse, sha256_hex,
+    MAX_PENDING_SECS, RequestError, Requests, Scope, approval_token, begin, commit_recorded, parse,
+    sha256_hex,
 };
 use crate::AppState;
 use crate::api::launch::Review;
 use crate::approval::passkeys::Assertion;
 use crate::audit::{AuditEvent, Log};
 use crate::notify::doorbell;
-use crate::operation::{Ledger, Status, approved_event, status_of_request};
-
-/// Why the requests of a closed launch are cancelled.
-const LAUNCH_ENDED: &str = "the launch ended";
+use crate::operation::{Ledger, Origin, Status, approved_event, status_of_request};
 
 /// Why the requests for calls that wait when the broker starts are cancelled.
 const RESTARTED: &str = "the broker restarted";
@@ -128,7 +126,7 @@ impl Requests {
             call: Some(Call {
                 request: id,
                 generation: &scope.generation,
-                ends: scope.dispatch_before,
+                waits_until: review.waits_until,
             }),
             ..Attached::default()
         };
@@ -216,7 +214,7 @@ impl Requests {
 
     /// Approve the pending request `id` behind `token` for the one call in `review`: the
     /// request, its row in the ledger and the audit entry are one commit, made only if the
-    /// passkey of `assertion` is still enrolled.
+    /// passkey of `assertion` is still enrolled. From then on the call has [`LIVE_SECS`].
     ///
     /// # Errors
     /// Those of [`Requests::mark_approved`]; [`RequestError::Rejected`] if the launch ended
@@ -243,11 +241,22 @@ impl Requests {
                     vec![approved_event(&review.op, &id, passkey)]
                 })
                 .await?;
-            approve_row(&mut tx, &id, &hash, this.clock.now()).await?;
+            let now = this.clock.now();
+            approve_row(&mut tx, &id, &hash, now).await?;
+            let live_until = now
+                .saturating_add(LIVE_SECS)
+                .min(review.op.scope().end_before);
             Ledger::new(&state)
-                .approve_in(&mut tx, &id, &review, passkey.id())
+                .insert_approved(
+                    &mut tx,
+                    &review.op,
+                    Origin::Request(&id),
+                    passkey.id(),
+                    live_until,
+                )
                 .await?;
             commit_recorded(&this.audit, tx, events).await?;
+            review.approved_until(live_until);
             this.bus.publish(&id);
             Ok(())
         })
@@ -322,35 +331,4 @@ impl Requests {
         self.settle_entries(&entries).await;
         Ok(rows.len())
     }
-}
-
-/// Cancel in `tx` the pending requests of `agent`'s launch `generation`. Returns them.
-///
-/// # Errors
-/// Storage failures.
-pub(crate) async fn cancel_launch(
-    tx: &mut WriteTx,
-    agent: &AgentName,
-    generation: &Id,
-    now: i64,
-) -> Result<Vec<Id>, RequestError> {
-    let rows = sqlx::query(concat!(
-        "UPDATE requests SET status = 'cancelled', error = $1, decided_at = $2 \
-         WHERE agent = $3 AND status = 'pending' AND ",
-        is_operation!(),
-        " AND ",
-        super::grants::access_field!("body", "generation"),
-        " = $4 RETURNING id"
-    ))
-    .bind(LAUNCH_ENDED)
-    .bind(now)
-    .bind(agent.as_str())
-    .bind(generation.as_str())
-    .fetch_all(&mut **tx)
-    .await?;
-    // Nobody waits for a request whose id is damaged.
-    Ok(rows
-        .iter()
-        .filter_map(|row| parse(row, "id").ok())
-        .collect())
 }

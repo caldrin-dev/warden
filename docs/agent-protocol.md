@@ -17,7 +17,7 @@ a bearer token, follows redirects or retries a dispatch.
 
 | Path | JSON request | Required response |
 |---|---|---|
-| `/v1/launch/register` | `session`, `generation`, `project`, `repository`, `target`, `goal` | 200 with `origin` and exclusive Unix deadline `end_before` |
+| `/v1/launch/register` | `protocol`, `session`, `generation`, `project`, `repository`, `target`, `goal` | 200 with `origin` and exclusive Unix deadline `end_before` |
 | `/v1/launch/create` | `generation`, `request` | 200 with `operation_b64`, `status` |
 | `/v1/launch/deploy` | `generation`, `plan`, `run`, optional `logs` | 200 with plan `operation_b64`, `status` |
 | `/v1/launch/status` | `operation_b64` | 200 with the same `operation_b64` and updated `status` |
@@ -673,6 +673,14 @@ deadline `end_before`. An authenticated renewal of the same live registration
 extends the lease to 900 seconds from the broker's current time. Neither
 registration nor renewal grants or extends provider access.
 
+`protocol` is the launch protocol the launcher speaks, `2` now. A renewal must repeat the
+fields of the registration, this one too. With protocol 2 an operation waits for the owner
+like any other request, so the launcher must renew the lease, every five minutes, for as long
+as the tool runs: once it is over it cannot be renewed, and every operation of the launch ends
+with it. Without the field it is protocol 1, of launchers that do not renew: their operations
+end with the lease. A broker whose [`/v1/info`](#get-v1info) has no `launch_protocol`, or a
+lower one, refuses the field. Upgrade the broker before the launchers.
+
 `POST /v1/launch/close` takes only `generation`. A successful close returns
 204 and ends operations for this generation, including active exchanges.
 Expiry or closure requires a fresh generation. The old identity
@@ -718,7 +726,10 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
   registered context and actual bytes before polling.
 - `POST /v1/launch/status` and `POST /v1/launch/cancel` take only
   `operation_b64` and return the same envelope and current status. Only
-  `approved` permits an attempt. Poll only while `pending`. A cancellation
+  `approved` permits an attempt. Poll only while `pending`. Each poll counts as
+  waiting for the request: the broker cancels it [two minutes after the last
+  one](configuration.md#how-long-a-request-waits). `expired` means that the owner
+  did not decide in time, or that an approved operation was not sent in time. A cancellation
   cannot undo a request already sent. `revoked` means that an approved operation was ended
   before it was sent, by the agent, the owner, the end of its launch or a restart, or that the
   owner ended a deployment after its plan was answered. `uncertain` means that the approval was
@@ -732,10 +743,13 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
   The [Nomad token deadline](proxy-operation.md#nomad-blocking-reads)
   can end a blocking request earlier.
 
-Each operation ends within five minutes or sooner when the registered
-lease ends. A renewal cannot extend an existing operation. Expired or
+An operation [waits like any other request](proxy-operation.md#how-long-a-call-lives), and must be
+sent and answered within five minutes of its approval, or sooner when the registered
+lease ends. The envelope's `dispatch_before` and `end_before` are the latest times possible, not
+the end of the approval. A renewal keeps the launch alive and extends no approval. Expired or
 lost review state can return a refusal instead of a status. No operation
-survives a broker restart as usable authority.
+survives a broker restart as usable authority. `create` and `deploy` answer 429 when the broker
+[holds too many calls](proxy-operation.md#a-call-is-a-request) of the agent.
 
 ### Launcher streams
 
@@ -784,7 +798,7 @@ Not signed. `200` with the plain-text body `ok`.
 Not signed (the tailnet policy still decides who can reach it). `200`:
 
 ```json
-{"protocols":["warden-request-v1"],"audience":"40ad20029e94984d193159667b296d8a","github_token_max_window":"30d","scoped_github_tokens":true,"github_token_permissions":true}
+{"protocols":["warden-request-v1"],"audience":"40ad20029e94984d193159667b296d8a","github_token_max_window":"30d","scoped_github_tokens":true,"github_token_permissions":true,"launch_protocol":2}
 ```
 
 `protocols` lists the signing protocols the broker accepts; `audience` is
@@ -794,7 +808,9 @@ choosing an automatic GitHub request duration. The shared maximum is advertised 
 grants and tokens to repositories (a client that asks for either must refuse a broker that
 leaves it out or says `false`). `github_token_permissions` is `true` when a request may name
 `extra_permissions` and a mint may name `permissions`; a broker that leaves it out or says
-`false` refuses bodies that hold them, and a client must not send them. Brokers older than GitHub tokens leave `github_token_max_window`
+`false` refuses bodies that hold them, and a client must not send them. `launch_protocol` is the
+latest `protocol` that a [launch](#trusted-launcher-registration) can register with; a broker that leaves
+it out knows only launches without the field. Brokers older than GitHub tokens leave `github_token_max_window`
 out; ignore any field you do not know.
 
 ### `POST /v1/requests`
@@ -1062,8 +1078,9 @@ between: a request that you waited for ends
 - `error`: it failed, for example no notification could be delivered;
   `message` says why.
 
-An [operation of `warden launch`](#launcher-operations) gives no grant, so it is never
-`approved` here. Once the owner approved it, the state is:
+An [operation of `warden launch`](#launcher-operations) that still waits is also `cancelled`
+when its launch ends or the broker restarts. It gives no grant, so it is never `approved` here.
+Once the owner approved it, the state is:
 
 - `error` while the launch can still use the approval, and once it used it. This does not mean
   that anything failed: `message` says that the owner approved the operation, and which of

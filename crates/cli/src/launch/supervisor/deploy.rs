@@ -118,7 +118,7 @@ impl Workflow {
             logs: self.logs,
             cleanup: self.cleanup,
         };
-        let (approved, root) = session.broker.deploy(&descriptor, session.end).await?;
+        let (approved, root) = session.broker.deploy(&descriptor).await?;
         session
             .command(&plan_args, Step::Plan(approved))
             .await

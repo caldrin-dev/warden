@@ -5,9 +5,21 @@
 use crate::{Goal, Id, TargetName, release::RepoName};
 use serde::{Deserialize, Serialize};
 
+/// The launch protocol of this version. In protocol 1, which names itself by leaving the field
+/// out, an operation ends with the lease that its launch had when it was made. From 2 on, the
+/// launcher renews its lease, and an operation lives as long as the current one.
+pub const LAUNCH_PROTOCOL: u8 = 2;
+
+/// How long an approved call may be sent and answered, in seconds from its approval. For a
+/// deployment, all of its steps.
+pub const LIVE_SECS: i64 = 300;
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Register {
+    /// Absent from launchers of protocol 1. An earlier broker refuses a body that has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol: Option<u8>,
     pub session: Id,
     pub generation: Id,
     pub project: Id,
