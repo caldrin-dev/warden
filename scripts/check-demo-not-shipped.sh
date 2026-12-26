@@ -127,7 +127,9 @@ expected_builds='    build_args=(-p warden-broker-cli)
 [ "$builds" = "$expected_builds" ] \
   || fail "$script builds something unexpected: $builds"
 commands="$(grep -v '^ *#' "$script" | grep -E "$cargo_word" || true)"
-[ "$commands" = "  cargo build --config \"build.build-dir='\$build_dir'\" \\" ] \
+expected_commands="  cargo build --config \"build.build-dir='\$build_dir'\" \\
+  cargo clean --config \"build.build-dir='\$build_dir'\" --release --target \"\$target\" -p warden-broker -p warden-broker-cli -p warden-broker-proto -p warden-agent-hook"
+[ "$commands" = "$expected_commands" ] \
   || fail "$script runs cargo in an unexpected way: $commands"
 # The packages hold the CLI alone.
 if offending="$(grep -nE 'demo|warden-server' packaging/nfpm.yaml scripts/package-linux.sh | grep -v 'no demo\|the demo is never\|refuses a demo')"; then

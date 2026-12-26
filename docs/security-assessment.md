@@ -63,6 +63,12 @@ its rating stays. An agent at the limit on pending requests can wait longer for 
 which holds back only that agent: risk 13 keeps its rating. What remains is in [the threat
 model](threat-model.md#accepted-residual-risks).
 
+**2026-12-26, CI and release builds.** The release accepts a successful main
+push result for the tagged commit. Without it, CI runs in the release workflow
+before attestation. Neither path imports CI binaries into release builds.
+Only main saves native dependency caches. Test workers verify the archive
+against the digest from their own build job before extracting it.
+
 **2026-12-26, release artifacts.** The local demo now requires a source build.
 The release no longer distributes a binary that trusts every local caller.
 Workspace tests still build the demo before attestation.

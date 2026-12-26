@@ -233,10 +233,10 @@ compromise of GitHub and not against something running as the maintainer there.
 
 ## Not covered yet
 
-**A malicious dependency that runs before the attestations.** The release's `ci` job
-tests every workspace crate, so each dependency's build script runs in the same
-workflow run before anything is attested. That has to come first, so that no image or
-attestation exists until the tests pass. A build script that stole that job's runner
+**A malicious dependency that runs before the attestations.** A release reuses
+a successful main CI result at the same commit without downloading its files.
+If that result cannot be confirmed, the release tests every workspace crate
+in its own run before attesting anything. In that case a build script that stole a runner
 token could try to replace an artifact from another job in the run, such as a CLI
 archive, before it is attested. That file would then be attested
 as genuine. Whether such a token still works after its job ends has not been tested.

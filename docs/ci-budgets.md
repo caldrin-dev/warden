@@ -11,18 +11,21 @@ not in it. Runs without any cache, as after a change to the toolchain or to
 `Cargo.toml` other than Warden's own version, took up to 2.9 minutes for `lint` and
 5.3 for `test`. The slowest of about 130 runs, failed ones included, took 2.9 and 6.1.
 On 2026-12-26 a `test` run without a cache was stopped at its limit of 8 minutes: 3.1
-to build and 4.4 for the tests. Since then two jobs, `test part (1/2)` and `(2/2)`, run
-half of the tests each, and `test` passes only if both do. Their p95 is not measured yet.
+to build and 4.4 for the tests. The two test jobs now share one nextest archive
+and run half the tests each. The build runs doctests once. The required `test`
+check requires the build and both parts to pass. Only a release tag can reuse
+successful main CI on the exact commit. The new jobs have no measured p95 yet.
 
 | Workflow | Job | Budget (minutes) | Measured p95 (minutes) |
 |---|---|---:|---:|
 | ci | `lint` (required) | 5 | 2.2 |
-| ci | `test part (*)`, which `test` (required) waits for | 8 | 5.7, before the split |
+| ci | `test-build` (includes doctests and upload) | 8 | not yet measured |
+| ci | `test part (*)` (includes download) | 8 | not yet measured |
 | ci | `test` (required) | 5 | not measured, it only reads the result of the parts |
 | ci | `image (*)` (required) | 9 | 5.4 |
 | ci | `cli (*)` (required), `server (*)` | 11 | 2.9, 5.6 |
 | coverage | `coverage` (manual dispatch only) | 9 | 6.8 |
-| ci | `archive-check` (tags only) | 5 | One read of the main run status |
+| ci | `main-ci` (tags only) | 5 | One read of the main run status |
 | ci | `deny`, `crate-age` (required) | 5 | 1.5, 0.2 |
 | ci | `critical-path` | 5 | 0.2 |
 | dco, zizmor, dependency-review | each job (required) | 5 | 0.3 or less, measured before #289 |

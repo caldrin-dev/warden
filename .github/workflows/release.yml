@@ -79,7 +79,7 @@ jobs:
     # report-red-main (pushes to main and the daily run only) for issues: write:
     # neither runs for a tag, and every other job there keeps contents: read.
     permissions:
-      actions: read # for ci.yml's archive check and critical-path report
+      actions: read # for ci.yml's main CI lookup and critical-path report
       contents: read
       issues: write # for ci.yml's report-red-main, which a tag skips
 
@@ -158,8 +158,8 @@ jobs:
 
   attest-cli:
     # Attests the CLI archives before the server release build starts, so that a
-    # change made after this job is unattested. This does not cover anything earlier:
-    # the `ci` job already ran every workspace crate in this run, the demo's included
+    # change made after this job is unattested. If main's result was unavailable,
+    # the fallback CI ran every workspace crate before attestation in this run
     # (see "Not covered yet" in docs/verifying-releases.md). Reads the builds'
     # artifacts unmerged, and attests in the same job as the check, with no download
     # in between. It builds nothing. Its digests are the record of what was attested:
