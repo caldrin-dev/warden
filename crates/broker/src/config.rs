@@ -227,9 +227,9 @@ pub struct RelayConfig {
     /// `WARDEN_RELAY_PUBLIC_ADDR`: where agents connect to the relay. Unset
     /// means the relay is off and requests for relay targets are refused.
     pub public_addr: Option<RelayAddress>,
-    /// `WARDEN_RELAY_HOST_KEY_PATH`, default `/data/relay_host_ed25519`:
-    /// the relay's Ed25519 host key, created on first use.
-    pub host_key_path: PathBuf,
+    /// `WARDEN_RELAY_HOST_KEY_FILE`: the file with the relay's Ed25519 host key, which
+    /// warden only reads. Set whenever `public_addr` is.
+    pub host_key_file: Option<PathBuf>,
     /// `WARDEN_RELAY_MAX_SESSIONS`, default 16: relayed sessions open at
     /// once, across all grants.
     pub max_sessions: usize,
@@ -555,6 +555,18 @@ fn deployment(settings: &Settings<'_>) -> Result<Deployment, ConfigError> {
     })
 }
 
+/// Refuse a relay that has no host key to show.
+fn require_relay_key(relay: &RelayConfig) -> Result<(), ConfigError> {
+    if relay.public_addr.is_some() && relay.host_key_file.is_none() {
+        return Err(ConfigError::Invalid {
+            var: "WARDEN_RELAY_HOST_KEY_FILE",
+            reason: "must name the file with the relay's host key while WARDEN_RELAY_PUBLIC_ADDR \
+                     is set; `warden-server relay-key` prints a new key",
+        });
+    }
+    Ok(())
+}
+
 impl Config {
     /// Read the configuration from the process environment.
     ///
@@ -640,9 +652,7 @@ impl Config {
             public_addr: get("WARDEN_RELAY_PUBLIC_ADDR")
                 .map(|v| parse_relay_address(&v))
                 .transpose()?,
-            host_key_path: get("WARDEN_RELAY_HOST_KEY_PATH")
-                .unwrap_or_else(|| "/data/relay_host_ed25519".to_owned())
-                .into(),
+            host_key_file: get("WARDEN_RELAY_HOST_KEY_FILE").map(PathBuf::from),
             max_sessions: match get("WARDEN_RELAY_MAX_SESSIONS") {
                 None => 16,
                 Some(raw) => raw
@@ -656,6 +666,7 @@ impl Config {
                     })?,
             },
         };
+        require_relay_key(&relay)?;
 
         Ok(Self {
             deployment: deployment(&settings)?,

@@ -77,7 +77,7 @@ proxy is not supported for these connections.
 | `WARDEN_REQUEST_LINK_HOSTS` | unset (no links) | The hosts a request may link to, separated by commas. See [Links in requests](#links-in-requests). |
 | `WARDEN_RELAY_PUBLIC_ADDR` | unset | Where agents reach the SSH relay, `host:port`. Unset turns the relay off: requests for relay targets are refused. |
 | `WARDEN_RELAY_LISTEN` | `127.0.0.1:2222` | The SSH relay listener. Used only when `WARDEN_RELAY_PUBLIC_ADDR` is set. |
-| `WARDEN_RELAY_HOST_KEY_PATH` | `/data/relay_host_ed25519` | The relay's Ed25519 host key, created on first use (mode 0600) and never overwritten. An existing file must be a regular file owned by the broker's user, with no group or other permissions (0600). Keep it on the data volume. |
+| `WARDEN_RELAY_HOST_KEY_FILE` | | Required with `WARDEN_RELAY_PUBLIC_ADDR`: the file with the relay's SSH host key, which warden only reads. See [The relay's host key](#the-relays-host-key). |
 | `WARDEN_RELAY_MAX_SESSIONS` | `16` | Relayed sessions open at once, 1 to 1024. Each grant may hold 4. |
 | `RUST_LOG` | `info` | Log filter, in [`tracing` `EnvFilter`](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html) syntax. Above `info`, dependencies log too, and warden does not control what they say: keep the default in production. |
 
@@ -210,7 +210,8 @@ need an initialized PostgreSQL deployment.
 | Command | What it does | Needs |
 |---------|--------------|-------|
 | `init-database` | Makes a new schema with an audience of its own, and prints the `WARDEN_DEPLOYMENT` that names it, alone on stdout. Keep that line. | The `PG*` variables, as a role that may create a schema |
-| `serve` | Runs the agent API, the approval UI and, when configured, the SSH relay. | All of the above. |
+| `serve` | Runs the agent API, the approval UI and, when configured, the SSH relay. One server runs per deployment: a second one stops at once. A new one waits 5 seconds before it serves, so that an earlier one that lost its database connection has ended. | All of the above. |
+| `relay-key` | Prints a new [host key for the relay](#the-relays-host-key) on stdout and its fingerprint on stderr, and stores nothing. | Nothing. |
 | `doctor [--send-test-notification] [--check-github] [--strict]` | Checks the configuration and says what to fix. With `--check-github`, also asks GitHub about the Apps and the release repositories. See [Checking a setup](#checking-a-setup). | The same environment as `serve`. |
 | `enroll` | Prints a one-time code (single use, valid 10 minutes) and the URL of the enrollment page, where the owner creates a passkey. | `WARDEN_DEPLOYMENT`, `WARDEN_PUBLIC_URL` |
 | `passkey list` | Lists enrolled passkeys: id, label, creation time. | `WARDEN_DEPLOYMENT` |
@@ -290,11 +291,7 @@ deployment exits 7 with `--strict`.
 | `audit.waiting` | No audit log entries are waiting in the database. They wait there when the log could not take them; a running server writes them once it can. | The database exists but cannot be read. |
 | `audit.log` | The audit log verifies and holds the last entry the database knows, or neither has an entry yet. It fails if warden refuses the log, and [says what to do](deployment.md#if-the-audit-log-was-cut-or-replaced). It also fails if the running server refused the log, or [could not check or write it](deployment.md#if-the-audit-log-cannot-be-written), when it last looked. It reads the whole log. | The database cannot be read. |
 | `listener.api`, `listener.approval`, `listener.relay` | A process accepts TCP connections on the address, and the address is not `0.0.0.0` or `::`. This does not prove the process is warden. The relay is checked only when it is on. | The connection neither succeeds nor is refused. |
-| `data.directory` | The database's directory belongs to doctor's user, with no group or other permissions (0700). | The path cannot be read. |
-| `data.audience-directory`, `data.relay-host-key-directory` | Only for a file in another directory than the ones before it: that directory belongs to doctor's user or root, and neither its group nor others can write to it. The server refuses to start otherwise. The relay's only when the relay is on. | The path cannot be read. |
-| `data.database`, `data.audience` | Each is a regular file (not a symbolic link) of doctor's user, with no group or other permissions (0600). The server corrects the permissions when it starts, or refuses to start if it cannot. | The path cannot be read. |
-| `data.database-wal`, `data.database-shm` | The same, for each that exists. | The path cannot be read. |
-| `data.relay-host-key` | The same, and the server refuses to start rather than correct it. Only when the relay is on. | The path cannot be read. |
+| `relay.host-key` | The server would take the [relay's host key](#the-relays-host-key). It shows the key's fingerprint. Only when the relay is on. | Doctor's user may not read the file. |
 | `tailscale.funnel-off`, `tailscale.serve` | Never. | Always: from inside its container warden cannot see Tailscale's configuration. The output says what to run on the host. |
 
 What doctor does and does not do:
@@ -360,7 +357,6 @@ on a private network. Any other scheme is refused.
 | Path (default) | Holds |
 |----------------|-------|
 | PostgreSQL | All broker tables, including the credential catalog, the audience id, and the audit log: one JSON object per entry, each with the hash of the previous one. Every entry is also logged on stdout. `WARDEN_DEPLOYMENT` identifies the deployment. |
-| `/data/relay_host_ed25519` | The relay's host key, only with the relay on. |
 
 See [Backups and upgrades](deployment.md#9-backups-and-upgrades). To replace a
 key or token, see [Replacing credentials](assurance-case.md#7-replacing-credentials).
@@ -374,10 +370,23 @@ or the files of the local backend. A later start with another one is refused.
 
 ### The relay's host key
 
-warden never changes the directory of this file. With the relay on, it refuses to start if
-others can write to that directory, if it belongs to a user other than warden's and root,
-or if it does not exist: whoever can write to it can replace the file, whatever the file's
-mode. A host key that others can read is refused too. Doctor checks the same.
+An unencrypted OpenSSH Ed25519 key, in the file that `WARDEN_RELAY_HOST_KEY_FILE` names,
+such as a secret that your scheduler mounts. warden never makes, changes or replaces it.
+`warden-server relay-key` prints a new one, to pipe into a secret store. Keep the
+key you have when you move from an earlier version: agents get its public half with each
+grant, and grants made before a change of key stop working.
+
+With the relay on, the server reads the file once, when it starts, and refuses to start if
+the file:
+
+- is missing or unreadable, or is not a regular file;
+- is itself a symbolic link. Links in the directories that lead to it are followed. In a
+  Kubernetes secret volume, where each file is a link, name the file through `..data`, such as
+  `/run/secrets/relay/..data/key`, or mount it with `subPath`;
+- belongs to a user other than warden's and root;
+- can be written by its group, or accessed in any way by other users. Mode 0400 fits, and
+  so does 0440 for a file that warden reads through its group;
+- holds anything but such a key.
 
 ### Settings that are gone
 
@@ -389,6 +398,7 @@ database that was not finished cannot go unnoticed. The other commands ignore th
 | <code>WARDEN_DB_PATH</code> | Set `WARDEN_DEPLOYMENT` to the content of the file it names. |
 | <code>WARDEN_AUDIT_PATH</code> | Move the log it names with `warden-server audit import`. |
 | <code>WARDEN_AUDIENCE_PATH</code> | Check that `broker_identity.audience` is the content of the file it names. |
+| <code>WARDEN_RELAY_HOST_KEY_PATH</code> | Store the key it names as a secret file, and set `WARDEN_RELAY_HOST_KEY_FILE` to that file. |
 
 A deployment that an earlier version initialized and never started has no audience in its
 database, and does not start. If it has an audience file, apply migration 0009, then, as the

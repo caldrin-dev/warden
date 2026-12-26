@@ -2,7 +2,6 @@
 
 use std::io;
 use std::net::SocketAddr;
-use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::Path;
 use std::time::Duration;
 
@@ -12,8 +11,8 @@ use tokio::net::TcpStream;
 use warden_broker_proto::doctor::Report;
 
 use super::{
-    Asked, AuditLogProbe, Environment, GithubAccess, ListenerProbe, PasskeyProbe, PathFacts,
-    audit_log, examine, github, invalid_config_report, unusable_client_report,
+    Asked, AuditLogProbe, Environment, GithubAccess, ListenerProbe, PasskeyProbe, audit_log,
+    examine, github, invalid_config_report, unusable_client_report,
 };
 use crate::approval::passkeys;
 use crate::config::{BackendSettings, Config};
@@ -24,6 +23,7 @@ use crate::policy::{
     CaProbe, CommitSigningProbe, GithubAppProbe, ItemsProbe, LocalBackend, LocalProbe,
     OnePasswordConnect, PolicyError, ReleaseAppProbe, ReleaseSigningProbe, VaultProbe,
 };
+use crate::relay::host_key::{self, HostKeyError};
 use crate::requests::revocation::count_waiting_read_only;
 use crate::store::{self, Deployment};
 
@@ -220,24 +220,13 @@ impl Environment for Live {
         }
     }
 
-    async fn path_facts(&self, path: &Path) -> io::Result<PathFacts> {
-        let meta = tokio::fs::symlink_metadata(path).await?;
-        Ok(PathFacts {
-            is_file: meta.is_file(),
-            uid: meta.uid(),
-            mode: meta.permissions().mode(),
-        })
-    }
-
-    fn euid(&self) -> u32 {
-        rustix::process::geteuid().as_raw()
+    async fn relay_host_key(&self, path: &Path) -> Result<String, HostKeyError> {
+        tokio::task::block_in_place(|| host_key::load(path)).map(|key| key.fingerprint())
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-    use std::os::unix::fs::PermissionsExt as _;
 
     use secrecy::SecretString;
     use url::Url;
@@ -330,22 +319,5 @@ mod tests {
         assert_eq!(live().listener(addr).await, ListenerProbe::Accepted);
         let closed = crate::testkit::ClosedPort::hold();
         assert_eq!(live().listener(closed.addr()).await, ListenerProbe::Refused);
-    }
-
-    #[tokio::test]
-    async fn path_facts_do_not_follow_links() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("file");
-        fs::write(&file, "x").unwrap();
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o640)).unwrap();
-        let link = dir.path().join("link");
-        std::os::unix::fs::symlink(&file, &link).unwrap();
-        let env = live();
-        let facts = env.path_facts(&file).await.unwrap();
-        assert!(facts.is_file);
-        assert_eq!(facts.mode & 0o777, 0o640);
-        assert_eq!(facts.uid, env.euid());
-        let facts = env.path_facts(&link).await.unwrap();
-        assert!(!facts.is_file);
     }
 }

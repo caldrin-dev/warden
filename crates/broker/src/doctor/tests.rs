@@ -2,9 +2,8 @@
 //! [`Environment`]: no network, no phone, no file system, no clock.
 
 use std::collections::HashMap;
-use std::io;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Mutex;
 
 use async_trait::async_trait;
@@ -13,8 +12,8 @@ use warden_broker_proto::doctor::{
 };
 
 use super::{
-    Asked, AuditLogProbe, Environment, GithubAccess, ListenerProbe, PasskeyProbe, PathFacts,
-    examine, invalid_config_report,
+    Asked, AuditLogProbe, Environment, GithubAccess, ListenerProbe, PasskeyProbe, examine,
+    invalid_config_report,
 };
 use crate::config::{Config, ConfigError};
 use crate::notify::{ChannelSettings, Doorbell, NotifyError};
@@ -22,16 +21,21 @@ use crate::policy::{
     CaProbe, CommitSigningProbe, GithubAppProbe, ItemsProbe, LocalProbe, ReleaseAppProbe,
     ReleaseSigningProbe, VaultProbe,
 };
+use crate::relay::host_key::HostKeyError;
 use crate::store::Deployment;
 
-mod data_files;
 mod github_flag;
+mod relay_key;
 mod release;
 
 const TOKEN: &str = "connect-token-do-not-leak-0123456789";
 const WEBHOOK_ID: &str = "webhook-id-do-not-leak-0123456789";
 const NTFY_TOKEN: &str = "ntfy-token-do-not-leak-0123456789";
-const EUID: u32 = 1000;
+/// The relay, on.
+const RELAY: [(&str, &str); 2] = [
+    ("WARDEN_RELAY_PUBLIC_ADDR", "relay.example:2222"),
+    ("WARDEN_RELAY_HOST_KEY_FILE", "/run/secrets/relay-key"),
+];
 
 const SEND: Asked = Asked {
     send_test_notification: true,
@@ -80,8 +84,7 @@ struct Fake {
     passkeys: PasskeyProbe,
     waiting: Result<i64, String>,
     listener: ListenerProbe,
-    paths: HashMap<PathBuf, io::ErrorKind>,
-    facts: PathFacts,
+    relay_host_key: fn() -> Result<String, HostKeyError>,
     rung: Mutex<Vec<(String, Doorbell)>>,
     asked_for_ca: Mutex<bool>,
     github_app: GithubAppProbe,
@@ -103,12 +106,7 @@ impl Fake {
             passkeys: PasskeyProbe::Enrolled(1),
             waiting: Ok(0),
             listener: ListenerProbe::Accepted,
-            paths: HashMap::new(),
-            facts: PathFacts {
-                is_file: true,
-                uid: EUID,
-                mode: 0o600,
-            },
+            relay_host_key: || Ok("SHA256:relay".to_owned()),
             rung: Mutex::new(Vec::new()),
             asked_for_ca: Mutex::new(false),
             github_app: GithubAppProbe::NotConfigured,
@@ -189,15 +187,8 @@ impl Environment for Fake {
         self.listener.clone()
     }
 
-    async fn path_facts(&self, path: &Path) -> io::Result<PathFacts> {
-        match self.paths.get(path) {
-            Some(kind) => Err(io::Error::from(*kind)),
-            None => Ok(self.facts),
-        }
-    }
-
-    fn euid(&self) -> u32 {
-        EUID
+    async fn relay_host_key(&self, _path: &Path) -> Result<String, HostKeyError> {
+        (self.relay_host_key)()
     }
 }
 
@@ -592,17 +583,17 @@ async fn a_listener_on_every_interface_fails_even_if_it_answers() {
 async fn the_relay_is_checked_only_when_it_is_on() {
     let report = run(&Fake::healthy()).await;
     assert!(!report.checks.iter().any(|c| c.name.contains("relay")));
-    let on = config(&[("WARDEN_RELAY_PUBLIC_ADDR", "relay.example:2222")]);
+    let on = config(&RELAY);
     let report = examine(&on, &Fake::healthy(), Asked::default()).await;
     assert_eq!(status(&report, "listener.relay"), Status::Pass);
-    assert_eq!(status(&report, "data.relay-host-key"), Status::Pass);
+    assert_eq!(status(&report, "relay.host-key"), Status::Pass);
 }
 
 #[tokio::test]
-async fn the_item_and_directory_checks_are_each_reported_once() {
-    let apart = config(&[("WARDEN_RELAY_PUBLIC_ADDR", "relay.example:2222")]);
+async fn the_item_and_relay_key_checks_are_each_reported_once() {
+    let apart = config(&RELAY);
     let report = examine(&apart, &Fake::healthy(), Asked::default()).await;
-    for name in ["connect.items", "data.relay-host-key-directory"] {
+    for name in ["connect.items", "relay.host-key"] {
         let reported = report.checks.iter().filter(|c| c.name == name).count();
         assert_eq!(reported, 1, "{name}");
     }

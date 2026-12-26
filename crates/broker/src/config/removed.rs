@@ -4,7 +4,7 @@
 use super::ConfigError;
 
 /// Each with what replaces it.
-const REMOVED: [(&str, &str); 3] = [
+const REMOVED: [(&str, &str); 4] = [
     (
         "WARDEN_DB_PATH",
         "set WARDEN_DEPLOYMENT to the content of the file it names, then remove it",
@@ -18,6 +18,11 @@ const REMOVED: [(&str, &str); 3] = [
         "WARDEN_AUDIENCE_PATH",
         "the audience is in the database. Check that broker_identity.audience is the content of \
          the file it names, then remove it",
+    ),
+    (
+        "WARDEN_RELAY_HOST_KEY_PATH",
+        "set WARDEN_RELAY_HOST_KEY_FILE to a secret file with the key of the file it names, then \
+         remove it",
     ),
 ];
 

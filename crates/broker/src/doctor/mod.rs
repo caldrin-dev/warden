@@ -15,7 +15,6 @@
 //! then has the configured secrets removed from it, in case an upstream echoed
 //! one into an error.
 
-use std::io;
 use std::net::SocketAddr;
 use std::path::Path;
 
@@ -30,21 +29,20 @@ use crate::policy::{
     ReleaseSigningProbe, VaultProbe,
 };
 use crate::proxy::{Needles, redact};
+use crate::relay::host_key::HostKeyError;
 use crate::store::Deployment;
 
 mod audit_log;
 mod commit_signing;
 mod connect_items;
-mod data_paths;
-
 mod github;
 mod github_app;
 pub mod live;
 mod local;
+mod relay_key;
 mod release;
 
 pub use self::audit_log::AuditLogProbe;
-use self::data_paths::data_checks;
 pub use self::github::GithubAccess;
 
 /// Where the settings are documented, for the release this binary is from.
@@ -95,18 +93,6 @@ pub enum PasskeyProbe {
     Unreadable(String),
 }
 
-/// The facts about a path that decide whether its owner and mode are right.
-/// Taken without following a symbolic link.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PathFacts {
-    /// A regular file.
-    pub is_file: bool,
-    /// The owner's uid.
-    pub uid: u32,
-    /// The permission bits.
-    pub mode: u32,
-}
-
 /// Everything doctor needs from outside this process.
 #[async_trait]
 pub trait Environment: Send + Sync {
@@ -140,13 +126,8 @@ pub trait Environment: Send + Sync {
     async fn audit_log(&self, db: &Deployment) -> AuditLogProbe;
     /// Try a TCP connection to a listener.
     async fn listener(&self, addr: SocketAddr) -> ListenerProbe;
-    /// The facts about `path`.
-    ///
-    /// # Errors
-    /// The I/O error of reading them.
-    async fn path_facts(&self, path: &Path) -> io::Result<PathFacts>;
-    /// The effective uid of this process.
-    fn euid(&self) -> u32;
+    /// Load the relay's host key from `path` as the server does, and drop it. Its fingerprint.
+    async fn relay_host_key(&self, path: &Path) -> Result<String, HostKeyError>;
 }
 
 /// Removes configured secrets from report text, in the encodings
@@ -257,7 +238,6 @@ fn nothing_else_checked(failed: Check, first: &[&str], why: &str, action: &str) 
         "passkey",
         "audit",
         "listener",
-        "data",
     ]);
     for name in names {
         checks.push(Check::could_not_check(name, why, action));
@@ -375,7 +355,7 @@ pub async fn examine(config: &Config, env: &dyn Environment, asked: Asked) -> Re
     ));
     checks.push(audit_log::check(env.audit_log(&config.deployment).await));
     listener_checks(config, env, &mut checks).await;
-    data_checks(config, env, &mut checks).await;
+    checks.extend(relay_key::check(config, env).await);
     checks.extend(by_hand_checks());
     Scrubber::new(config).report(Report {
         title: TITLE.to_owned(),

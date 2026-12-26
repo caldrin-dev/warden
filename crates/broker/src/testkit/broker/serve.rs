@@ -134,20 +134,19 @@ impl TestBroker {
             .await
             .expect("bind relay listener");
         let addr = listener.local_addr().expect("relay listener address");
-        self.serve_relay(listener, &limits).await;
+        self.serve_relay(listener, &limits);
         addr
     }
 
     /// Run the SSH relay with `limits` on `listener` until the broker is
     /// dropped or [`TestBroker::stop_relay`] is called.
-    pub(super) async fn serve_relay(
-        &self,
-        listener: tokio::net::TcpListener,
-        limits: &RelayLimits,
-    ) {
-        let key = host_key::load_or_create(self.db_path.with_file_name("relay_host_ed25519"))
-            .await
-            .expect("relay host key");
+    pub(super) fn serve_relay(&self, listener: tokio::net::TcpListener, limits: &RelayLimits) {
+        let directory = self
+            .db_path
+            .parent()
+            .expect("the database is in a directory");
+        let key =
+            host_key::load(&crate::testkit::relay_key_file(directory)).expect("relay host key");
         let server = RelayServer::new(
             self.state.requests.clone(),
             self.backend.clone(),

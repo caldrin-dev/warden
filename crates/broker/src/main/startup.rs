@@ -50,8 +50,8 @@ fn build_notifier(config: &Config) -> Result<Arc<dyn Notifier>> {
     Ok(Arc::new(Fallback::new(primary, fallbacks)))
 }
 
-/// Where agents reach the relay and the relay's host key (loaded, and
-/// created on first use), or `None` when `WARDEN_RELAY_PUBLIC_ADDR` is unset.
+/// Where agents reach the relay and the relay's host key, or `None` when
+/// `WARDEN_RELAY_PUBLIC_ADDR` is unset.
 async fn relay_endpoint(config: &Config) -> Result<Option<(RelayEndpoint, RelayHostKey)>> {
     let Some(addr) = &config.relay.public_addr else {
         tracing::info!(
@@ -60,10 +60,14 @@ async fn relay_endpoint(config: &Config) -> Result<Option<(RelayEndpoint, RelayH
         );
         return Ok(None);
     };
-    let path = &config.relay.host_key_path;
-    let key = host_key::load_or_create(path.clone())
+    let path = config
+        .relay
+        .host_key_file
+        .clone()
+        .context("missing WARDEN_RELAY_HOST_KEY_FILE")?;
+    let key = tokio::task::spawn_blocking(move || host_key::load(&path))
         .await
-        .with_context(|| format!("loading the relay host key {}", path.display()))?;
+        .context("reading the relay host key")??;
     tracing::info!(
         target: TARGET,
         public_addr = %format!("{}:{}", addr.host, addr.port),
@@ -201,6 +205,8 @@ async fn check_binding<'a>(
 }
 
 async fn build_app(config: &Arc<Config>) -> Result<App> {
+    // First, as neither the database nor waiting for it can make a refused key right.
+    let (relay, relay_key) = relay_endpoint(config).await?.unzip();
     let began = Instant::now();
     let notifier = build_notifier(config)?;
     let teller = Teller {
@@ -220,7 +226,7 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
         store::pin_catalog(&pool, pin).await?;
     }
     tracing::info!(target: TARGET, %audience, "audience loaded");
-    let (relay, relay_key) = relay_endpoint(config).await?.unzip();
+
     let clock = Arc::new(SystemClock);
     let github = GithubApi::public();
     let requests = Requests::new(

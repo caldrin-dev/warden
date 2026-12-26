@@ -1,44 +1,37 @@
-//! The relay's SSH host key: Ed25519, generated on first use and kept in a
-//! private file (`WARDEN_RELAY_HOST_KEY_PATH`). Its public half goes into
-//! every relay grant so the CLI can pin it.
+//! The relay's SSH host key: Ed25519, read from the secret file that
+//! `WARDEN_RELAY_HOST_KEY_FILE` names. warden never writes that file: `warden-server
+//! relay-key` prints a new key for the owner to store. Its public half goes into every relay
+//! grant so the CLI can pin it.
 
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read as _, Write as _};
-use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
+use std::fs::File;
+use std::io::{self, Read as _};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
 
 use rustix::fs::{Mode, OFlags};
-
+use rustix::io::Errno;
 use ssh_key::private::Ed25519Keypair;
 use ssh_key::{Algorithm, HashAlg, LineEnding, PrivateKey};
 use zeroize::Zeroizing;
 
-use crate::private_files::{directory_of, sync_parent};
-
 /// Largest key file read; an OpenSSH Ed25519 key is about 400 bytes.
-const MAX_FILE_BYTES: u64 = 16 * 1024;
+const MAX_FILE_BYTES: u16 = 16 * 1024;
 
-/// A temporary key file older than this was left by a creator that died before
-/// removing it; a live creator does so within milliseconds.
-const STALE_TMP_AGE: Duration = Duration::from_secs(60);
-
-/// The relay host key could not be loaded or created. Messages never carry
-/// key material.
+/// The relay host key could not be loaded or made. Messages never carry key material.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum HostKeyError {
-    /// The file could not be read or written.
+    /// The file could not be read.
     #[error("relay host key {}: {source}", path.display())]
     Io {
-        /// The key file (or its temporary sibling).
+        /// The key file.
         path: PathBuf,
         /// The I/O failure.
         #[source]
         source: io::Error,
     },
-    /// The file exists but is not a usable key.
+    /// The file is not a usable key, or others could change or read it.
     #[error("relay host key {}: {reason}", path.display())]
     Invalid {
         /// The key file.
@@ -51,9 +44,9 @@ pub enum HostKeyError {
     /// `std` feature, which stays off, see the workspace manifest.)
     #[error("relay host key: {0}")]
     Key(ssh_key::Error),
-    /// The blocking file work could not run to completion.
-    #[error("relay host key: loading task failed")]
-    Task,
+    /// The system gave no random numbers to make a key from.
+    #[error("relay host key: OS random number generator unavailable")]
+    Random,
 }
 
 impl From<ssh_key::Error> for HostKeyError {
@@ -86,6 +79,14 @@ impl RelayHostKey {
         Ok(self.key.public_key().to_openssh()?)
     }
 
+    /// The private key as the content of a file that [`load`] reads.
+    ///
+    /// # Errors
+    /// If the key cannot be encoded.
+    pub fn private_key_openssh(&self) -> Result<Zeroizing<String>, HostKeyError> {
+        Ok(self.key.to_openssh(LineEnding::LF)?)
+    }
+
     /// The private key, for the SSH server. The copy is wiped on drop too.
     pub(crate) fn private_key(&self) -> PrivateKey {
         self.key.clone()
@@ -101,440 +102,243 @@ impl RelayHostKey {
     }
 }
 
-/// Load the host key at `path`, creating it first if there is none. Runs
-/// the file work on the blocking pool.
+/// Make a new host key.
 ///
 /// # Errors
-/// See [`load_or_create_blocking`].
-pub async fn load_or_create(path: PathBuf) -> Result<RelayHostKey, HostKeyError> {
-    tokio::task::spawn_blocking(move || load_or_create_blocking(&path))
-        .await
-        .map_err(|_| HostKeyError::Task)?
+/// If the system gives no random numbers.
+pub fn generate() -> Result<RelayHostKey, HostKeyError> {
+    let mut seed = Zeroizing::new([0; 32]);
+    getrandom::fill(seed.as_mut()).map_err(|_| HostKeyError::Random)?;
+    let key = PrivateKey::new(Ed25519Keypair::from_seed(&seed).into(), "")?;
+    Ok(RelayHostKey { key })
 }
 
-/// Load the host key at `path`, creating it first if there is none.
+/// Load the host key at `path`, which holds an unencrypted OpenSSH Ed25519 private key.
 ///
-/// A new key is written to a fresh `0600` temporary file in the same
-/// directory, synced, then hard-linked into place, which fails rather than
-/// replaces if another process created the key meanwhile (that key is then
-/// loaded instead), so the file is never seen half written and is never
-/// overwritten. An existing file must be a regular file (not a symbolic link)
-/// owned by this process's user, not readable or writable by group or
-/// others, holding an unencrypted OpenSSH Ed25519 private key.
+/// It must be a regular file and not a symbolic link, that belongs to this process's user or
+/// to root, that its group cannot write and others cannot access at all. Its group may read
+/// it: a scheduler can own the file and give it to warden's group, and systemd shows a
+/// credential that it grants through an ACL with group bits. Links in the directories that
+/// lead to it are followed.
 ///
-/// Temporary files a crashed creator left behind are removed before a key is
-/// created and after one is loaded: one can be a second link to the key in use.
+/// This blocks.
 ///
 /// # Errors
-/// [`HostKeyError::Io`] if the file or its directory cannot be read or
-/// written; [`HostKeyError::Invalid`] if the file is not a private Ed25519
-/// key; [`HostKeyError::Key`] if generation fails.
-pub fn load_or_create_blocking(path: &Path) -> Result<RelayHostKey, HostKeyError> {
-    match load(path) {
-        Err(HostKeyError::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
-            create(path)
-        }
-        Ok(key) => {
-            remove_stale_tmp(path);
-            Ok(key)
-        }
-        refused => refused,
-    }
+/// [`HostKeyError::Io`] if the file cannot be read, and [`HostKeyError::Invalid`] if it is not
+/// as above.
+pub fn load(path: &Path) -> Result<RelayHostKey, HostKeyError> {
+    load_as(path, rustix::process::geteuid().as_raw())
 }
 
-fn io_error(path: &Path) -> impl FnOnce(io::Error) -> HostKeyError + '_ {
-    move |source| HostKeyError::Io {
+/// [`load`] for the user `euid`.
+fn load_as(path: &Path, euid: u32) -> Result<RelayHostKey, HostKeyError> {
+    let io_error = |source| HostKeyError::Io {
         path: path.to_owned(),
         source,
-    }
-}
-
-fn invalid(path: &Path, reason: &'static str) -> HostKeyError {
-    HostKeyError::Invalid {
+    };
+    let invalid = |reason| HostKeyError::Invalid {
         path: path.to_owned(),
         reason,
-    }
-}
-
-fn load(path: &Path) -> Result<RelayHostKey, HostKeyError> {
-    load_owned_by(path, rustix::process::geteuid().as_raw())
-}
-
-/// Load the key at `path`, which must belong to user `owner`.
-fn load_owned_by(path: &Path, owner: u32) -> Result<RelayHostKey, HostKeyError> {
-    // Refuse a link before opening (a clear message), and open without
-    // following one, so a link swapped in between is refused too. Without
-    // blocking, as opening a FIFO would wait for a writer.
-    if fs::symlink_metadata(path)
-        .map_err(io_error(path))?
-        .file_type()
-        .is_symlink()
-    {
-        return Err(invalid(path, "is a symbolic link"));
-    }
-    let file = File::from(
-        rustix::fs::open(
-            path,
-            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-            Mode::empty(),
-        )
-        .map_err(|e| io_error(path)(e.into()))?,
-    );
+    };
+    // Without blocking, as opening a FIFO would wait for a writer.
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = match rustix::fs::open(path, flags, Mode::empty()) {
+        Ok(file) => File::from(file),
+        Err(Errno::LOOP) => return Err(invalid("is a symbolic link; name the file itself")),
+        Err(e) => return Err(io_error(e.into())),
+    };
     // Checked on the open file, so the checks and the read see the same one.
-    let meta = file.metadata().map_err(io_error(path))?;
+    let meta = file.metadata().map_err(io_error)?;
     if !meta.is_file() {
-        return Err(invalid(path, "is not a regular file"));
+        return Err(invalid("is not a regular file"));
     }
-    if meta.uid() != owner {
-        return Err(invalid(path, "is owned by another user"));
-    }
-    if meta.permissions().mode() & 0o077 != 0 {
+    if meta.uid() != euid && meta.uid() != 0 {
         return Err(invalid(
-            path,
-            "is accessible by group or others; it must be mode 0600",
+            "belongs to another user than warden's and root, who could change it",
         ));
     }
-    if meta.len() > MAX_FILE_BYTES {
-        return Err(invalid(path, "is too large to be an Ed25519 key"));
+    if meta.mode() & 0o007 != 0 {
+        return Err(invalid(
+            "is accessible to other users; use mode 0400, or 0440 for a group",
+        ));
     }
-    let mut text = Zeroizing::new(Vec::new());
-    file.take(MAX_FILE_BYTES)
+    if meta.mode() & 0o020 != 0 {
+        return Err(invalid(
+            "is a file its group can write; use mode 0400, or 0440 for a group",
+        ));
+    }
+    // Allocated once at its largest, so that growing it leaves no copy of the key behind for
+    // `Zeroizing` to miss.
+    let mut text = Zeroizing::new(Vec::with_capacity(usize::from(MAX_FILE_BYTES) + 1));
+    file.take(u64::from(MAX_FILE_BYTES) + 1)
         .read_to_end(&mut text)
-        .map_err(io_error(path))?;
+        .map_err(io_error)?;
+    if text.len() > usize::from(MAX_FILE_BYTES) {
+        return Err(invalid("is too large to be an Ed25519 key"));
+    }
     let key = PrivateKey::from_openssh(text.as_slice())
-        .map_err(|_| invalid(path, "is not an OpenSSH private key"))?;
+        .map_err(|_| invalid("is not an OpenSSH private key"))?;
     if key.is_encrypted() {
-        return Err(invalid(
-            path,
-            "is encrypted; the relay needs it unencrypted",
-        ));
+        return Err(invalid("is encrypted; the relay needs it unencrypted"));
     }
     if key.algorithm() != Algorithm::Ed25519 {
-        return Err(invalid(path, "is not an Ed25519 key"));
+        return Err(invalid("is not an Ed25519 key"));
     }
     Ok(RelayHostKey { key })
-}
-
-fn create(path: &Path) -> Result<RelayHostKey, HostKeyError> {
-    let key = {
-        let mut seed = Zeroizing::new([0; 32]);
-        getrandom::fill(seed.as_mut())
-            .map_err(|_| invalid(path, "OS random number generator unavailable"))?;
-        PrivateKey::new(Ed25519Keypair::from_seed(&seed).into(), "")?
-    };
-    let text = key.to_openssh(LineEnding::LF)?;
-    let dir = directory_of(path);
-    let name = path
-        .file_name()
-        .ok_or_else(|| invalid(path, "does not name a file"))?;
-    remove_stale_tmp(path);
-    let mut suffix = [0_u8; 8];
-    getrandom::fill(&mut suffix)
-        .map_err(|_| io_error(path)(io::Error::other("OS random number generator unavailable")))?;
-    let mut tmp_name = std::ffi::OsString::from(".");
-    tmp_name.push(name);
-    tmp_name.push(format!(".{}.tmp", hex::encode(suffix)));
-    let tmp = dir.join(tmp_name);
-
-    let written = write_new(&tmp, text.as_bytes()).and_then(|()| match fs::hard_link(&tmp, path) {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-        Err(e) => Err(io_error(path)(e)),
-    });
-    // The temporary name is never needed again, whatever happened.
-    let removed = fs::remove_file(&tmp);
-    if !written? {
-        // Another process created the key first; use theirs.
-        return load(path);
-    }
-    removed.map_err(io_error(&tmp))?;
-    sync_parent(path).map_err(io_error(dir))?;
-    Ok(RelayHostKey { key })
-}
-
-/// Remove the temporary files (`.<name>.<hex>.tmp`) of the key at `path` older
-/// than [`STALE_TMP_AGE`]. A creator that died before linking leaves one behind
-/// with a private key nobody will use, and one that died after leaves a second
-/// link to the key in use. Best effort: a file that cannot be inspected or
-/// removed is left alone.
-fn remove_stale_tmp(path: &Path) {
-    let Some(name) = path.file_name().and_then(std::ffi::OsStr::to_str) else {
-        return;
-    };
-    let prefix = format!(".{name}.");
-    let Ok(entries) = fs::read_dir(directory_of(path)) else {
-        return;
-    };
-    let now = SystemTime::now();
-    for entry in entries.flatten() {
-        let file_name = entry.file_name();
-        let Some(file_name) = file_name.to_str() else {
-            continue;
-        };
-        let is_tmp = file_name
-            .strip_prefix(&prefix)
-            .and_then(|rest| rest.strip_suffix(".tmp"))
-            .is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()));
-        if !is_tmp {
-            continue;
-        }
-        let stale = entry
-            .metadata()
-            .ok()
-            .filter(fs::Metadata::is_file)
-            .and_then(|meta| meta.modified().ok())
-            .and_then(|modified| now.duration_since(modified).ok())
-            .is_some_and(|age| age > STALE_TMP_AGE);
-        if stale && let Err(e) = fs::remove_file(entry.path()) {
-            tracing::warn!(file = %entry.path().display(), error = %e, "could not remove a stale relay host key temporary file");
-        }
-    }
-}
-
-/// Write `bytes` to a new file at `path`, mode 0600, and sync it.
-fn write_new(path: &Path, bytes: &[u8]) -> Result<(), HostKeyError> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(io_error(path))?;
-    file.write_all(bytes).map_err(io_error(path))?;
-    file.sync_all().map_err(io_error(path))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
-    use std::time::{Duration, SystemTime};
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+    use std::path::{Path, PathBuf};
 
-    use super::{
-        HostKeyError, MAX_FILE_BYTES, load_or_create, load_or_create_blocking, load_owned_by,
-    };
+    use super::{HostKeyError, MAX_FILE_BYTES, generate, load, load_as};
 
-    fn mode(path: &std::path::Path) -> u32 {
-        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    /// A file with `content` and `mode`, in place of the one before.
+    fn write(dir: &tempfile::TempDir, content: &[u8], mode: u32) -> PathBuf {
+        let path = dir.path().join("key");
+        if path.exists() {
+            fs::remove_file(&path).unwrap();
+        }
+        fs::write(&path, content).unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(mode)).unwrap();
+        path
     }
 
-    #[tokio::test]
-    async fn creates_a_private_ed25519_key_once_and_reloads_it() {
+    /// Why the file at `path` is refused, which says nothing of what is in it.
+    fn refused(path: &Path) -> String {
+        let error = load(path).unwrap_err();
+        assert!(matches!(error, HostKeyError::Invalid { .. }), "{error:?}");
+        let shown = format!("{error} {error:?}");
+        assert!(!shown.contains("BEGIN"), "{shown}");
+        assert!(!shown.contains("secret-looking"), "{shown}");
+        error.to_string()
+    }
+
+    /// A secret store may drop the last line ending, or hand out its own.
+    #[test]
+    fn a_generated_key_loads_however_a_store_ends_its_lines() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("relay_host_ed25519");
-        let first = load_or_create(path.clone()).await.unwrap();
-        assert_eq!(mode(&path), 0o600);
-        let public = first.public_key_openssh().unwrap();
+        let key = generate().unwrap();
+        let public = key.public_key_openssh().unwrap();
         assert!(public.starts_with("ssh-ed25519 "), "{public}");
-
-        let again = load_or_create(path.clone()).await.unwrap();
-        assert_eq!(again.public_key_openssh().unwrap(), public);
-        // Only the key file is left behind.
-        let names: Vec<_> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|e| e.unwrap().file_name())
-            .collect();
-        assert_eq!(names, ["relay_host_ed25519"]);
-    }
-
-    #[test]
-    fn concurrent_first_use_agrees_on_one_key() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("relay_host_ed25519");
-        let keys: Vec<String> = std::thread::scope(|s| {
-            let handles: Vec<_> = (0..8)
-                .map(|_| s.spawn(|| load_or_create_blocking(&path).unwrap()))
-                .collect();
-            handles
-                .into_iter()
-                .map(|h| h.join().unwrap().public_key_openssh().unwrap())
-                .collect()
-        });
-        assert!(keys.iter().all(|k| *k == keys[0]), "{keys:?}");
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
-    }
-
-    #[test]
-    fn refuses_a_key_others_can_read() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("relay_host_ed25519");
-        load_or_create_blocking(&path).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
-        let err = load_or_create_blocking(&path).unwrap_err();
-        assert!(matches!(err, HostKeyError::Invalid { .. }), "{err:?}");
-        assert!(err.to_string().contains("0600"), "{err}");
-    }
-
-    #[test]
-    fn refuses_other_key_types_encrypted_keys_and_garbage_without_echoing() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("relay_host_ed25519");
-        let cases = [
-            include_str!("../../tests/fixtures/throwaway-test-only-ecdsa.key"),
-            include_str!("../../tests/fixtures/throwaway-test-only-ed25519-encrypted.key"),
-            "not-a-key-but-a-secret-looking-string",
-        ];
-        for contents in cases {
-            std::fs::write(&path, contents).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-            let err = load_or_create_blocking(&path).unwrap_err();
-            assert!(matches!(err, HostKeyError::Invalid { .. }), "{err:?}");
-            let shown = format!("{err} {err:?}");
-            assert!(!shown.contains("secret-looking"), "{shown}");
-            assert!(!shown.contains("BEGIN"), "{shown}");
-            // The bad file is left alone, never replaced.
-            assert_eq!(std::fs::read_to_string(&path).unwrap(), contents);
+        assert_ne!(generate().unwrap().public_key_openssh().unwrap(), public);
+        let text = key.private_key_openssh().unwrap();
+        let crlf = text.replace('\n', "\r\n");
+        for content in [text.as_str(), text.trim_end(), &crlf] {
+            let loaded = load(&write(&dir, content.as_bytes(), 0o600)).unwrap();
+            assert_eq!(loaded.public_key_openssh().unwrap(), public);
         }
-    }
-
-    #[test]
-    fn refuses_a_symbolic_link() {
-        let dir = tempfile::tempdir().unwrap();
-        let real = dir.path().join("elsewhere");
-        load_or_create_blocking(&real).unwrap();
-        let path = dir.path().join("relay_host_ed25519");
-        std::os::unix::fs::symlink(&real, &path).unwrap();
-        let err = load_or_create_blocking(&path).unwrap_err();
-        assert!(matches!(err, HostKeyError::Invalid { .. }), "{err:?}");
-        assert!(err.to_string().contains("symbolic link"), "{err}");
-        // A dangling link is refused too, not followed to create a key.
-        let dangling = dir.path().join("dangling");
-        std::os::unix::fs::symlink(dir.path().join("absent"), &dangling).unwrap();
-        let err = load_or_create_blocking(&dangling).unwrap_err();
-        assert!(err.to_string().contains("symbolic link"), "{err}");
-        assert!(!dir.path().join("absent").exists());
-    }
-
-    #[test]
-    fn refuses_a_key_owned_by_another_user() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("relay_host_ed25519");
-        load_or_create_blocking(&path).unwrap();
-        let me = rustix::process::geteuid().as_raw();
-        load_owned_by(&path, me).unwrap();
-        let err = load_owned_by(&path, me.wrapping_add(1)).unwrap_err();
-        assert!(matches!(err, HostKeyError::Invalid { .. }), "{err:?}");
-        assert!(err.to_string().contains("another user"), "{err}");
-    }
-
-    #[test]
-    fn creating_removes_stale_temporary_files_only() {
-        let dir = tempfile::tempdir().unwrap();
-        let stale = dir.path().join(".relay_host_ed25519.00112233aabbccdd.tmp");
-        let fresh = dir.path().join(".relay_host_ed25519.0123456789abcdef.tmp");
-        let other = dir.path().join(".other.00112233aabbccdd.tmp");
-        for file in [&stale, &fresh, &other] {
-            std::fs::write(file, "leftover").unwrap();
-        }
-        let old = SystemTime::now() - Duration::from_secs(3600);
-        for file in [&stale, &other] {
-            std::fs::File::options()
-                .write(true)
-                .open(file)
-                .unwrap()
-                .set_modified(old)
-                .unwrap();
-        }
-        load_or_create_blocking(&dir.path().join("relay_host_ed25519")).unwrap();
-        assert!(!stale.exists());
-        // A recent one may belong to a creator still running.
-        assert!(fresh.exists());
-        assert!(other.exists());
-    }
-
-    /// A creator that died after linking the key left its temporary name, which is
-    /// a second link to the key in use.
-    #[test]
-    fn loading_removes_a_stale_second_link_to_the_key() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("relay_host_ed25519");
-        let key = load_or_create_blocking(&path).unwrap();
-        let left = dir.path().join(".relay_host_ed25519.00112233aabbccdd.tmp");
-        std::fs::hard_link(&path, &left).unwrap();
-        // Just made, it may belong to a creator still running.
-        load_or_create_blocking(&path).unwrap();
-        assert!(left.exists());
-
-        let old = SystemTime::now() - Duration::from_secs(3600);
-        let file = std::fs::File::options().write(true).open(&path).unwrap();
-        file.set_modified(old).unwrap();
-        let again = load_or_create_blocking(&path).unwrap();
-        assert!(!left.exists());
-        assert_eq!(again.fingerprint(), key.fingerprint());
-        assert_eq!(std::fs::metadata(&path).unwrap().nlink(), 1);
-    }
-
-    #[test]
-    fn a_stale_link_that_cannot_be_removed_does_not_stop_the_load() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("relay_host_ed25519");
-        load_or_create_blocking(&path).unwrap();
-        let left = dir.path().join(".relay_host_ed25519.00112233aabbccdd.tmp");
-        std::fs::hard_link(&path, &left).unwrap();
-        let old = SystemTime::now() - Duration::from_secs(3600);
-        let file = std::fs::File::options().write(true).open(&path).unwrap();
-        file.set_modified(old).unwrap();
-        let set_mode = |mode| {
-            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode)).unwrap();
-        };
-        set_mode(0o500);
-        let loaded = load_or_create_blocking(&path);
-        set_mode(0o700);
-        loaded.unwrap();
-    }
-
-    #[test]
-    fn a_fifo_in_its_place_is_refused_without_waiting() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("relay_host_ed25519");
-        let made = std::process::Command::new("mkfifo")
-            .arg(&path)
-            .status()
-            .unwrap();
-        assert!(made.success());
-        let err = load_or_create_blocking(&path).unwrap_err();
-        assert!(err.to_string().contains("not a regular file"), "{err}");
-    }
-
-    #[test]
-    fn missing_directory_is_an_io_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("absent").join("relay_host_ed25519");
-        let err = load_or_create_blocking(&path).unwrap_err();
-        assert!(matches!(err, HostKeyError::Io { .. }), "{err:?}");
-    }
-
-    #[test]
-    fn debug_shows_only_the_fingerprint() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("relay_host_ed25519");
-        let key = load_or_create_blocking(&path).unwrap();
         let shown = format!("{key:?}");
         assert!(shown.contains(&key.fingerprint()), "{shown}");
-        assert!(key.fingerprint().starts_with("SHA256:"));
-        let private = std::fs::read_to_string(&path).unwrap();
-        let body: String = private.lines().nth(1).unwrap().to_owned();
-        assert!(!shown.contains(&body), "{shown}");
         assert!(!shown.contains("PRIVATE"), "{shown}");
     }
 
     #[test]
-    fn a_directory_in_its_place_is_refused() {
+    fn a_file_that_others_could_change_or_read_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("relay_host_ed25519");
-        std::fs::create_dir(&path).unwrap();
-        let err = load_or_create_blocking(&path).unwrap_err();
-        assert!(err.to_string().contains("not a regular file"), "{err}");
-        assert!(path.is_dir());
+        let text = generate().unwrap().private_key_openssh().unwrap();
+        for mode in [0o400, 0o600, 0o440, 0o640] {
+            load(&write(&dir, text.as_bytes(), mode)).unwrap();
+        }
+        for mode in [0o420, 0o460, 0o620, 0o660] {
+            let why = refused(&write(&dir, text.as_bytes(), mode));
+            assert!(why.contains("group can write"), "{mode:o}: {why}");
+        }
+        for mode in [0o404, 0o444, 0o602, 0o601, 0o644, 0o666] {
+            let why = refused(&write(&dir, text.as_bytes(), mode));
+            assert!(why.contains("other users"), "{mode:o}: {why}");
+        }
     }
 
     #[test]
-    fn an_oversized_file_is_refused_and_kept() {
+    fn a_file_of_a_user_other_than_warden_s_and_root_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("relay_host_ed25519");
-        let bytes = vec![b'x'; usize::try_from(MAX_FILE_BYTES).unwrap() + 1];
-        std::fs::write(&path, &bytes).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let err = load_or_create_blocking(&path).unwrap_err();
-        assert!(err.to_string().contains("too large"), "{err}");
-        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        let text = generate().unwrap().private_key_openssh().unwrap();
+        let path = write(&dir, text.as_bytes(), 0o400);
+        let mut owner = rustix::process::geteuid().as_raw();
+        if owner == 0 {
+            // Root's, as a scheduler leaves it for a service that runs as another user.
+            load_as(&path, 65532).unwrap();
+            owner = 65532;
+            std::os::unix::fs::chown(&path, Some(owner), None).unwrap();
+        }
+        load_as(&path, owner).unwrap();
+        let error = load_as(&path, owner + 1).unwrap_err();
+        assert!(error.to_string().contains("another user"), "{error}");
+    }
+
+    #[test]
+    fn other_key_types_encrypted_keys_and_garbage_are_refused_without_echoing() {
+        let dir = tempfile::tempdir().unwrap();
+        let large = "x".repeat(usize::from(MAX_FILE_BYTES) + 1);
+        for (content, reason) in [
+            (
+                include_str!("../../tests/fixtures/throwaway-test-only-ecdsa.key"),
+                "not an Ed25519 key",
+            ),
+            (
+                include_str!("../../tests/fixtures/throwaway-test-only-ed25519-encrypted.key"),
+                "is encrypted",
+            ),
+            (
+                "not-a-key-but-a-secret-looking-string",
+                "not an OpenSSH private key",
+            ),
+            ("", "not an OpenSSH private key"),
+            (&large, "too large"),
+        ] {
+            let path = write(&dir, content.as_bytes(), 0o600);
+            let why = refused(&path);
+            assert!(why.contains(reason), "{why}");
+            assert_eq!(fs::read_to_string(&path).unwrap(), content);
+        }
+    }
+
+    /// Kubernetes shows a secret as a link into a directory it swaps: the path through that
+    /// directory names the file itself.
+    #[test]
+    fn a_link_is_refused_and_a_linked_directory_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = generate().unwrap().private_key_openssh().unwrap();
+        let real = dir.path().join("..version");
+        fs::create_dir(&real).unwrap();
+        fs::write(real.join("key"), text.as_bytes()).unwrap();
+        fs::set_permissions(real.join("key"), Permissions::from_mode(0o440)).unwrap();
+        symlink("..version", dir.path().join("..data")).unwrap();
+        symlink("..data/key", dir.path().join("key")).unwrap();
+        let why = refused(&dir.path().join("key"));
+        assert!(why.contains("symbolic link"), "{why}");
+        load(&dir.path().join("..data/key")).unwrap();
+
+        let dangling = dir.path().join("dangling");
+        symlink(dir.path().join("absent"), &dangling).unwrap();
+        assert!(refused(&dangling).contains("symbolic link"));
+        assert!(!dir.path().join("absent").exists());
+    }
+
+    #[test]
+    fn a_missing_file_is_an_error_and_is_not_made() {
+        let dir = tempfile::tempdir().unwrap();
+        let error = load(&dir.path().join("key")).unwrap_err();
+        assert!(
+            matches!(&error, HostKeyError::Io { source, .. }
+                if source.kind() == std::io::ErrorKind::NotFound),
+            "{error:?}"
+        );
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    /// Opening a FIFO waits for a writer, and a device never ends.
+    #[test]
+    fn what_is_no_regular_file_is_refused_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("fifo");
+        let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+        assert!(made.unwrap().success());
+        for path in [fifo.as_path(), Path::new("/dev/null"), dir.path()] {
+            assert!(refused(path).contains("not a regular file"));
+        }
     }
 }

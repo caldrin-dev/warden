@@ -26,10 +26,18 @@ All notable changes to this project are recorded here. The format follows
   has no `--marker` any more.
 - The audience is only in the database, and `WARDEN_AUDIENCE_PATH` is gone. An existing
   deployment keeps the one it has.
-- The server and `doctor` refuse to run while `WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH` or
-  `WARDEN_AUDIENCE_PATH` is set, and name [what replaces it](docs/configuration.md#settings-that-are-gone).
-- warden no longer checks or changes a data directory. It still checks the directory of
-  the relay's host key when the relay is on.
+- `WARDEN_RELAY_HOST_KEY_FILE` replaces `WARDEN_RELAY_HOST_KEY_PATH`: a [secret
+  file](docs/configuration.md#the-relays-host-key) that warden only reads, required when the
+  relay is on. Keep your existing key. warden no longer makes one: `warden-server relay-key`
+  prints a new key and its fingerprint.
+- The server and `doctor` refuse to run while `WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH`,
+  `WARDEN_AUDIENCE_PATH` or `WARDEN_RELAY_HOST_KEY_PATH` is set, and name [what replaces
+  it](docs/configuration.md#settings-that-are-gone).
+- warden no longer writes any file, nor checks or changes a data directory. Doctor's
+  `data.*` checks are gone, and `relay.host-key` checks the relay's key.
+- A server waits 5 seconds before it serves, so that an earlier one that lost its database
+  connection has ended. That one now ends at most 4 seconds after the last answer it got was
+  asked for. A second server for the same deployment is still refused at once.
 - A change that gives access is committed in one transaction with its audit entries. If
   the log takes no entry, nothing is changed.
 - A change that ends access is committed even when the log takes no entry: the entry

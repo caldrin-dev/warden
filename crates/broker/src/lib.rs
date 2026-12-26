@@ -42,7 +42,6 @@ pub mod offers_cache;
 pub mod operation;
 mod per_agent;
 pub mod policy;
-pub mod private_files;
 pub mod proxy;
 pub mod relay;
 pub mod release_signing;

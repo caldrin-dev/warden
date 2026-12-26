@@ -246,11 +246,11 @@ async fn a_server_that_cannot_start_does_not_report_a_cut_publish() {
     let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let taken = taken.local_addr().map(|addr| (taken, addr.to_string()));
     let (_listening, relay) = taken.unwrap();
-    let key = dir.join("relay_host_key");
+    let key = warden_broker::testkit::relay_key_file(dir);
     let start = |listen: &str| {
         let more = [
             ("WARDEN_RELAY_PUBLIC_ADDR", "warden.example.ts.net:2222"),
-            ("WARDEN_RELAY_HOST_KEY_PATH", key.to_str().unwrap()),
+            ("WARDEN_RELAY_HOST_KEY_FILE", key.to_str().unwrap()),
             ("WARDEN_RELAY_LISTEN", listen),
         ];
         Server::spawn_with(dir, &url, &more)

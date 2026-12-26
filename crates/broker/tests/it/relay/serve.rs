@@ -1,7 +1,7 @@
 //! `warden-broker serve` runs the relay only when it is configured.
 
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, BufReader};
@@ -48,10 +48,6 @@ fn address(line: &str, field: &str) -> SocketAddr {
         .unwrap_or_else(|e| panic!("{field} address in {line:?}: {e}"))
 }
 
-fn host_key(dir: &Path) -> PathBuf {
-    dir.join("relay_host_ed25519")
-}
-
 impl Server {
     /// Run `warden-server serve` with a minimal configuration (the relay's
     /// public address only if `relay_public` is set). Every listener binds
@@ -82,13 +78,16 @@ impl Server {
             .env("WARDEN_API_LISTEN", "127.0.0.1:0")
             .env("WARDEN_APPROVAL_LISTEN", "127.0.0.1:0")
             .env("WARDEN_RELAY_LISTEN", "127.0.0.1:0")
-            .env("WARDEN_RELAY_HOST_KEY_PATH", host_key(dir))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
         if relay_public {
-            cmd.env("WARDEN_RELAY_PUBLIC_ADDR", "relay.example.ts.net:2222");
+            cmd.env("WARDEN_RELAY_PUBLIC_ADDR", "relay.example.ts.net:2222")
+                .env(
+                    "WARDEN_RELAY_HOST_KEY_FILE",
+                    warden_broker::testkit::relay_key_file(dir),
+                );
         }
         let mut child = cmd.spawn().unwrap();
         let (tx, lines) = mpsc::unbounded_channel();
@@ -200,14 +199,7 @@ async fn serve_runs_the_relay_only_when_configured() {
     let mut banner = [0_u8; 16];
     conn.read_exact(&mut banner).await.unwrap();
     assert_eq!(&banner, b"SSH-2.0-warden\r\n");
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = std::fs::metadata(host_key(dir.path()))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600);
-    }
+
     server.terminate().await;
     // Stopping closed the relay's connections too.
     let mut rest = Vec::new();
@@ -224,5 +216,4 @@ async fn serve_runs_the_relay_only_when_configured() {
     // whole output shows whether it ever listened.
     let output = server.terminate().await;
     assert!(!output.contains("SSH relay listening"), "{output}");
-    assert!(!host_key(dir.path()).exists());
 }

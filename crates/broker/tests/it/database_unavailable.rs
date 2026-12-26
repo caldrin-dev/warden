@@ -3,10 +3,7 @@
 //! database.
 
 use std::cell::Cell;
-use std::fs::{self, Permissions};
 use std::io::{BufRead as _, BufReader};
-use std::os::unix::fs::PermissionsExt as _;
-use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -38,15 +35,12 @@ const SETTINGS: [(&str, &str); 8] = [
 
 /// The start of a server, with waits that take no time.
 struct Start {
-    dir: tempfile::TempDir,
     deployment: Deployment,
     /// Connections to the same server that no deployment's checks bind.
     admin: PgPool,
     owner: CapturingNotifier,
     /// Seconds that each try after the first takes.
     try_takes: Cell<u64>,
-    /// With the relay, whose host key is in the directory `data`.
-    relay: bool,
 }
 
 impl Start {
@@ -62,16 +56,10 @@ impl Start {
         pool.close().await;
         Self {
             deployment: store::fixture::deployment(&path),
-            dir,
             admin: PgPool::connect_with(PgConnectOptions::new()).await.unwrap(),
             owner: CapturingNotifier::new(),
             try_takes: Cell::new(0),
-            relay: false,
         }
-    }
-
-    fn data(&self) -> PathBuf {
-        self.dir.path().join("data")
     }
 
     /// Run `sql`, in which `$SCHEMA` is the deployment's.
@@ -108,11 +96,7 @@ impl Start {
 
     fn settings(&self) -> Vec<(&'static str, String)> {
         let mut settings = vec![("WARDEN_DEPLOYMENT", self.deployment.to_string())];
-        if self.relay {
-            let key = self.data().join("relay_host_ed25519");
-            settings.push(("WARDEN_RELAY_HOST_KEY_PATH", key.display().to_string()));
-            settings.push(("WARDEN_RELAY_PUBLIC_ADDR", "relay.example:2222".to_owned()));
-        }
+
         settings.extend(SETTINGS.map(|(name, value)| (name, value.to_owned())));
         settings
     }
@@ -235,26 +219,6 @@ async fn a_notice_no_channel_took_is_tried_again_after_an_hour() {
         })
         .await;
     assert_restored(&opened.unwrap()).await;
-}
-
-/// Every try checks what a new start would.
-#[tokio::test]
-async fn a_directory_others_can_write_to_is_refused_when_it_appears_later() {
-    let mut start = Start::new().await;
-    start.relay = true;
-    fs::create_dir(start.data()).unwrap();
-    let set_mode = |mode| fs::set_permissions(start.data(), Permissions::from_mode(mode)).unwrap();
-    set_mode(0o700);
-    start.take_away().await;
-    let opened = start
-        .run(async |now| {
-            assert_eq!(now, 0, "the server did not check the directory again");
-            set_mode(0o777);
-            start.restore().await;
-        })
-        .await;
-    let error = opened.expect_err("the server refuses the directory");
-    assert!(error.contains("mode 0777"), "{error}");
 }
 
 /// Neither where the schema is missing nor where it is empty, as at the beginning of a

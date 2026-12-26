@@ -15,7 +15,7 @@ use warden_broker_proto::output::{self, Log, Stream, eprintln, println};
 
 use crate::audit::{self, AuditLog};
 use crate::config::{Config, UrlTransport};
-use crate::private_files;
+use crate::relay::host_key;
 use crate::requests::{self, AuditOutcome, Clock, StoredEntries, SystemClock, Teller};
 use crate::store::{self, Deployment};
 
@@ -145,21 +145,26 @@ pub async fn init_database() -> Result<()> {
     })
 }
 
+/// `warden-server relay-key`: print a new host key for the relay, and its fingerprint apart
+/// from it, so that the key can be piped into a secret store.
+///
+/// # Errors
+/// No key can be made, or it cannot be written.
+pub fn relay_key() -> Result<()> {
+    let key = host_key::generate()?;
+    let text = key.private_key_openssh()?;
+    output::result(format_args!("{}", text.trim_end()))
+        .context("cannot write the key, so run `warden-server relay-key` again")?;
+    eprintln!("{}", key.fingerprint());
+    Ok(())
+}
+
 /// Open the audit log in `pool`. One that does not verify opens and takes no entry.
 ///
 /// # Errors
 /// The log cannot be read.
 pub async fn open_audit(pool: &PgPool) -> Result<AuditLog> {
     AuditLog::open(pool).await.context("opening the audit log")
-}
-
-/// Refuses to go on if someone else can replace the relay's host key, which warden creates.
-/// It is only a file of warden's when the relay is on.
-async fn check_relay_key_directory(config: &Config) -> Result<()> {
-    if config.relay.public_addr.is_some() {
-        private_files::check_directory_of(&config.relay.host_key_path).await?;
-    }
-    Ok(())
 }
 
 /// Tells the owner, once it has lasted some minutes and then once a day, that the server
@@ -215,8 +220,8 @@ impl<'a> NotStarted<'a> {
 /// clock that nobody can set.
 ///
 /// # Errors
-/// At once, without telling anyone, if someone else can replace the relay's host key, or if
-/// waiting does not help, as with the database of a later version or of another deployment.
+/// At once, without telling anyone, if waiting does not help, as with the database of a later
+/// version or of another deployment.
 pub async fn open_database_or_tell(
     config: &Config,
     teller: Teller<'_>,
@@ -227,7 +232,6 @@ pub async fn open_database_or_tell(
     let mut not_started = NotStarted::new(teller, title, DATABASE_UNAVAILABLE);
 
     loop {
-        check_relay_key_directory(config).await?;
         let opened = store::open_migrated(&config.deployment).await;
         let e = match opened {
             Err(e) if store::may_open_later(&e) => e,

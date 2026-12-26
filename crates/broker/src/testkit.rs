@@ -13,6 +13,7 @@ pub mod github_app;
 pub mod github_release;
 mod hung;
 mod notify;
+mod relay_key;
 pub mod sshd;
 pub mod upstream;
 
@@ -49,6 +50,7 @@ pub fn settle_sooner() -> Option<Lowered> {
 }
 pub use github_app::github_app_key;
 pub use notify::{CapturingNotifier, FailingNotifier, LongErrorNotifier};
+pub use relay_key::relay_key_file;
 pub use upstream::{HttpsUpstream, Received};
 
 use webauthn_authenticator_rs::softpasskey::SoftPasskey;

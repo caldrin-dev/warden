@@ -64,6 +64,10 @@ enum Command {
     },
     /// Run the agent API and approval UI.
     Serve,
+    /// Print a new SSH host key for the relay on stdout, to store as the secret file
+    /// that `WARDEN_RELAY_HOST_KEY_FILE` names, and its fingerprint on stderr. Needs
+    /// no setting.
+    RelayKey,
     /// Manage agent API keys.
     #[command(subcommand)]
     Agent(AgentCommand),
@@ -338,6 +342,7 @@ async fn run(command: Command) -> Result<u8> {
             health::probe(listen).await?;
         }
         Command::Serve => startup::serve().await?,
+        Command::RelayKey => server_cli::relay_key()?,
         Command::Enroll => enroll().await?,
         Command::Passkey(command) => passkey(command).await?,
         Command::SealPolicy {

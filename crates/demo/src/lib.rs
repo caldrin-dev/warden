@@ -67,17 +67,14 @@ const SWEEP_EVERY: Duration = Duration::from_secs(15);
 /// where the demo listens. The Connect and ntfy values are placeholders that
 /// nothing reads, because the demo passes its own backend and notifier.
 fn demo_config(
-    dir: &Path,
     deployment: &Deployment,
     api_listen: SocketAddr,
     approval_listen: SocketAddr,
     public_url: Url,
 ) -> Result<Config> {
-    let path = |file: &str| dir.join(file).display().to_string();
     let mut config = Config::from_lookup(|var| match var {
         "WARDEN_DEPLOYMENT" => Some(deployment.to_string()),
 
-        "WARDEN_RELAY_HOST_KEY_PATH" => Some(path("relay_host_ed25519")),
         "WARDEN_API_LISTEN" => Some(api_listen.to_string()),
         "WARDEN_APPROVAL_LISTEN" => Some(approval_listen.to_string()),
         "WARDEN_PUBLIC_URL" => Some("https://localhost".to_owned()),
@@ -245,7 +242,6 @@ impl Prepared {
         let target_url = target_origin.join("v1/hello")?;
         let (pool, deployment) = store::initialize().await?;
         let config = Arc::new(demo_config(
-            dir.path(),
             &deployment,
             api_addr,
             approval_addr,
@@ -570,11 +566,9 @@ mod tests {
 
     #[test]
     fn config_takes_nothing_from_the_environment() {
-        let dir = tempfile::tempdir().unwrap();
         let deployment = Deployment::parse("warden:40ad20029e94984d193159667b296d8a").unwrap();
         let public = Url::parse("http://localhost:1/").unwrap();
         let config = demo_config(
-            dir.path(),
             &deployment,
             addr("127.0.0.1:1"),
             addr("127.0.0.1:2"),
@@ -585,7 +579,7 @@ mod tests {
         assert_eq!(config.api_listen, addr("127.0.0.1:1"));
         assert_eq!(config.approval_listen, addr("127.0.0.1:2"));
         assert_eq!(config.deployment, deployment);
-        assert!(config.relay.host_key_path.starts_with(dir.path()));
+        assert!(config.relay.host_key_file.is_none());
         assert!(config.relay.public_addr.is_none(), "the relay stays off");
     }
 

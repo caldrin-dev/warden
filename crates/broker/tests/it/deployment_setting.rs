@@ -261,6 +261,7 @@ async fn a_setting_of_an_earlier_version_stops_the_server_and_doctor() {
         ("WARDEN_DB_PATH", "WARDEN_DEPLOYMENT"),
         ("WARDEN_AUDIT_PATH", "warden-server audit import"),
         ("WARDEN_AUDIENCE_PATH", "broker_identity.audience"),
+        ("WARDEN_RELAY_HOST_KEY_PATH", "WARDEN_RELAY_HOST_KEY_FILE"),
     ] {
         for command in ["serve", "doctor"] {
             let output = server
