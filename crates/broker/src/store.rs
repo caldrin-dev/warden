@@ -206,8 +206,8 @@ pub enum MissingMigration {
          schema: see \"Audit log\" in docs/postgres.md"
     )]
     AuditEntries,
-    /// An entry that the log does not take cannot be stored to wait, so a change that ends
-    /// access would fail with the log.
+    /// Entries cannot wait for the log as the broker stores and moves them. A change that
+    /// only ends access still stores its entry, which then waits until this is applied.
     #[error(
         "the database lacks migration 0009. With warden stopped, import the old audit log if \
          that is not done, then apply crates/broker/postgres/0009_audit_cutover.sql as the \
@@ -237,7 +237,9 @@ pub(crate) async fn missing_migration(
     })
 }
 
-/// [`open_existing`], for the server and the commands that change who has access.
+/// [`open_existing`], for the server and the commands that give access or change it. A
+/// command that only reads or ends access uses [`open_existing`], so that no migration can
+/// stop it.
 ///
 /// # Errors
 /// Also [`MissingMigration`].
@@ -249,8 +251,9 @@ pub async fn open_migrated(path: &Path) -> Result<PgPool> {
     }
 }
 
-/// Open the deployment named by this private marker for a command on its audit log, which
-/// comes before migration 0009.
+/// Open the deployment named by this private marker for a command that needs its audit log
+/// but not migration 0009: those on the log itself, which come before it, and the removal of
+/// a passkey.
 ///
 /// # Errors
 /// Also [`MissingMigration::AuditEntries`].

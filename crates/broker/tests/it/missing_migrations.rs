@@ -1,11 +1,15 @@
 //! What the commands do on a database on which migration 0008 or 0009 was not applied, the
 //! real binary. That the server does not start is in `database_unavailable.rs`.
 
+use std::io::Write as _;
 use std::path::PathBuf;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
+use std::sync::Arc;
 
 use tempfile::TempDir;
-use warden_broker::testkit::{break_audit_log, create_database, with_database};
+use warden_broker::audit::AuditLog;
+use warden_broker::requests::{self, Clock, StoredEntries, SystemClock};
+use warden_broker::testkit::{audit_text, break_audit_log, create_database, with_database};
 
 const CUTOVER: &str = include_str!("../../postgres/0009_audit_cutover.sql");
 const OLD_LOG: &str = include_str!("../fixtures/audit-0.34.0.jsonl");
@@ -14,28 +18,48 @@ const OLD_LOG: &str = include_str!("../fixtures/audit-0.34.0.jsonl");
 const UNDO_CUTOVER: &str = "ALTER TABLE unwritten_audit DROP COLUMN counted, \
      ADD COLUMN claim TEXT, ADD COLUMN claimed_at BIGINT";
 
-/// Every command that changes who has access.
-const CHANGES: [&[&str]; 5] = [
-    &["agent", "revoke", "bot"],
+/// As if 0008 had not been applied. The entries are kept, to stand for their import.
+const UNDO_LOG: &str = "ALTER TABLE audit_entries RENAME TO audit_entries_away";
+const REDO_LOG: &str = "ALTER TABLE audit_entries_away RENAME TO audit_entries";
+
+// Public, inert test vectors.
+const DIGEST: &str = "81a3a37ca7ffafabe9b9e67c2807c9eb5675501c320ee5938afae6bb24ecfb80";
+const PUBLIC_KEY: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+
+/// The commands that give access or change it.
+const GIVING: [&[&str]; 6] = [
     &["agent", "add", "other"],
-    &["delegate", "revoke", "controller"],
-    &["passkey", "remove", "passkey-1"],
+    &["agent", "add-device", "device"],
+    &["agent", "set-key", "bot", PUBLIC_KEY],
+    &["delegate", "add", "other"],
+    &["delegate", "configure", "controller"],
     &["enroll"],
 ];
+
+/// A removal of a passkey is committed with its entry, so it needs the log, but not the
+/// table as 0009 leaves it.
+const REMOVE_PASSKEY: &[&str] = &["passkey", "remove", "passkey-1"];
 
 struct Server {
     dir: TempDir,
 }
 
 impl Server {
-    /// With an agent, and with the changes `sql` to its database.
-    fn new(sql: &'static str) -> Self {
+    /// With an agent, a delegate and a passkey, and then the changes `sql` to its database.
+    fn new(sql: &[&'static str]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let server = Self { dir };
         create_database(&server.db());
-        let added = server.run(&["agent", "add", "bot"]);
-        assert!(added.status.success(), "{added:?}");
-        server.change(sql);
+        server.succeeds(&["agent", "add", "bot"]);
+        server.succeeds(&["delegate", "add", "controller"]);
+        server.change(
+            "INSERT INTO passkeys (id, label, credential, created_at) \
+             VALUES ('passkey-1', 'phone', '{}', 1)",
+        );
+        for sql in sql {
+            server.change(sql);
+        }
         server
     }
 
@@ -50,12 +74,23 @@ impl Server {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_warden-server"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_warden-server"))
             .args(args)
             .env("WARDEN_DB_PATH", self.db())
             .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
-            .output()
-            .unwrap()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let input = if args.starts_with(&["delegate", "add"]) {
+            DIGEST
+        } else {
+            ""
+        };
+        // A command that refuses may end before it reads this.
+        let _ = child.stdin.take().unwrap().write_all(input.as_bytes());
+        child.wait_with_output().unwrap()
     }
 
     /// Run `args`, which must fail because of `file`.
@@ -69,33 +104,135 @@ impl Server {
         assert!(!said.contains("error returned"), "{args:?}: {said}");
     }
 
-    fn succeeds(&self, args: &[&str]) {
+    fn succeeds(&self, args: &[&str]) -> String {
         let output = self.run(args);
         assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    fn count(&self, sql: &'static str) -> i64 {
+        with_database(&self.db(), async |pool| {
+            sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
+        })
+    }
+
+    fn waiting(&self) -> i64 {
+        self.count("SELECT count(*) FROM unwritten_audit")
+    }
+
+    /// How many entries of `kind` the log has.
+    fn logged(&self, kind: &str) -> usize {
+        let log = with_database(&self.db(), async |pool| audit_text(pool).await);
+        log.matches(&format!("\"type\":\"{kind}\"")).count()
+    }
+
+    /// As a sweep of a running server does.
+    fn move_waiting(&self) {
+        with_database(&self.db(), async |pool| {
+            let audit = Arc::new(AuditLog::open(pool).await.unwrap());
+            let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+            requests::write_entries(pool, &audit, &StoredEntries::default(), &clock).await;
+        });
+    }
+}
+
+/// Each way a migration can be missing: what undoes it, and what applies it.
+const MISSING: [(&str, &[&str], &[&str]); 3] = [
+    ("0008", &[UNDO_LOG], &[REDO_LOG]),
+    ("0009", &[UNDO_CUTOVER], &[CUTOVER]),
+    ("both", &[UNDO_LOG, UNDO_CUTOVER], &[REDO_LOG, CUTOVER]),
+];
+
+#[test]
+fn whatever_migration_is_missing_access_can_be_ended() {
+    let ending: [(&[&str], &str, &str); 2] = [
+        (
+            &["agent", "revoke", "bot"],
+            "SELECT count(*) FROM agents WHERE name = 'bot' AND revoked_at IS NOT NULL",
+            "agent_revoked",
+        ),
+        (
+            &["delegate", "revoke", "controller"],
+            "SELECT count(*) FROM delegates WHERE name = 'controller' AND revoked IS NOT NULL",
+            "delegate_revoked",
+        ),
+    ];
+    for (missing, undo, apply) in MISSING {
+        for (args, ended, kind) in ending {
+            let case = format!("{args:?} without {missing}");
+            let server = Server::new(undo);
+            let output = server.run(args);
+            let said = String::from_utf8(output.stderr).unwrap();
+            // As for a log that is refused.
+            assert_eq!(output.status.code(), Some(1), "{case}: {said}");
+            assert!(
+                said.contains("is revoked, but this is NOT in the audit log"),
+                "{case}: {said}"
+            );
+            assert_eq!(server.count(ended), 1, "{case}");
+            assert_eq!(server.waiting(), 1, "{case}");
+
+            for sql in apply {
+                server.change(sql);
+            }
+            assert_eq!(server.logged(kind), 0, "{case}");
+            server.move_waiting();
+            server.move_waiting();
+            assert_eq!(server.logged(kind), 1, "{case}");
+            assert_eq!(server.waiting(), 0, "{case}");
+        }
     }
 }
 
 #[test]
-fn without_0009_a_change_of_access_names_it_and_works_once_it_is_applied() {
-    let server = Server::new(UNDO_CUTOVER);
-    for args in CHANGES {
+fn whatever_migration_is_missing_access_can_be_listed() {
+    let listing: [(&[&str], &str); 3] = [
+        (&["agent", "list"], "bot\t"),
+        (&["delegate", "list"], "controller\t"),
+        (&["passkey", "list"], "passkey-1\t"),
+    ];
+    for (missing, undo, _) in MISSING {
+        let server = Server::new(undo);
+        for (args, shown) in listing {
+            let listed = server.succeeds(args);
+            assert!(
+                listed.contains(shown),
+                "{args:?} without {missing}: {listed}"
+            );
+        }
+        assert_eq!(server.waiting(), 0, "without {missing}");
+    }
+}
+
+#[test]
+fn without_0009_a_change_that_gives_access_names_it_and_works_once_it_is_applied() {
+    let server = Server::new(&[UNDO_CUTOVER]);
+    for args in GIVING {
         server.names(args, "0009_audit_cutover.sql");
     }
     server.change(CUTOVER);
-    server.succeeds(&["agent", "revoke", "bot"]);
+    server.succeeds(&["agent", "add", "other"]);
+}
+
+#[test]
+fn without_0009_a_passkey_can_be_removed() {
+    let server = Server::new(&[UNDO_CUTOVER]);
+    server.succeeds(REMOVE_PASSKEY);
+    assert_eq!(server.count("SELECT count(*) FROM passkeys"), 0);
+    assert_eq!(server.logged("passkey_removed"), 1);
 }
 
 /// The import comes before 0009, and so does accepting a log when the old one is lost.
 #[test]
 fn without_0009_the_commands_on_the_log_work() {
-    let server = Server::new(UNDO_CUTOVER);
+    let server = Server::new(&[UNDO_CUTOVER]);
     server.succeeds(&["audit", "verify"]);
     server.succeeds(&["audit", "export"]);
     with_database(&server.db(), async |pool| break_audit_log(pool).await);
-    server.succeeds(&["audit", "accept", "--last-entry", "2"]);
+    server.succeeds(&["audit", "accept", "--last-entry", "3"]);
     server.change(CUTOVER);
 
-    let server = Server::new(UNDO_CUTOVER);
+    let server = Server::new(&[UNDO_CUTOVER]);
     server.change("DELETE FROM audit_entries; DELETE FROM audit_head");
     let file = server.dir.path().join("audit.jsonl");
     std::fs::write(&file, OLD_LOG).unwrap();
@@ -105,14 +242,15 @@ fn without_0009_the_commands_on_the_log_work() {
 
 #[test]
 fn without_0008_every_command_that_needs_the_log_names_it() {
-    let server = Server::new("DROP TABLE audit_entries");
+    let server = Server::new(&["DROP TABLE audit_entries"]);
     let on_the_log: [&[&str]; 4] = [
         &["audit", "verify"],
         &["audit", "export"],
         &["audit", "accept"],
         &["audit", "import", "missing.jsonl"],
     ];
-    for args in CHANGES.into_iter().chain(on_the_log) {
+    for args in GIVING.into_iter().chain([REMOVE_PASSKEY]).chain(on_the_log) {
         server.names(args, "0008_audit_entries.sql");
     }
+    assert_eq!(server.count("SELECT count(*) FROM passkeys"), 1);
 }

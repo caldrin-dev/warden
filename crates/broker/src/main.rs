@@ -308,7 +308,16 @@ async fn run(command: Command) -> Result<u8> {
         }
         Command::Agent(command) => agent(command).await?,
         Command::Delegate(command) => {
-            let pool = store::open_migrated(&db_path()?).await?;
+            let path = db_path()?;
+            let pool = match command {
+                // They only read or end access, so no migration may stop them.
+                DelegateCommand::List | DelegateCommand::Revoke { .. } => {
+                    store::open_existing(&path).await?
+                }
+                DelegateCommand::Add { .. } | DelegateCommand::Configure { .. } => {
+                    store::open_migrated(&path).await?
+                }
+            };
             delegate::cli::run(command, &pool).await?;
         }
         Command::Audit(command) => audit_command(command).await?,
@@ -363,8 +372,19 @@ async fn run(command: Command) -> Result<u8> {
     Ok(0)
 }
 
+/// The database for `command`. No migration may stop one that only reads or ends access.
+async fn open_for_agent(command: &AgentCommand) -> Result<PgPool> {
+    let path = db_path()?;
+    match command {
+        AgentCommand::List | AgentCommand::Revoke { .. } => store::open_existing(&path).await,
+        AgentCommand::AddDevice { .. } | AgentCommand::Add { .. } | AgentCommand::SetKey { .. } => {
+            store::open_migrated(&path).await
+        }
+    }
+}
+
 async fn agent(command: AgentCommand) -> Result<()> {
-    let pool = store::open_migrated(&db_path()?).await?;
+    let pool = open_for_agent(&command).await?;
     match command {
         AgentCommand::AddDevice { name, allow_get } => {
             let audit = open_audit(&pool).await?;
@@ -501,7 +521,13 @@ async fn enroll() -> Result<()> {
 }
 
 async fn passkey(command: PasskeyCommand) -> Result<()> {
-    let pool = store::open_migrated(&db_path()?).await?;
+    let path = db_path()?;
+    let pool = match command {
+        PasskeyCommand::List => store::open_existing(&path).await?,
+        // Its removal is committed with its entry, which takes the log of 0008. Nothing
+        // waits, so it can do without 0009.
+        PasskeyCommand::Remove { .. } => store::open_audit_log(&path, false).await?,
+    };
     match command {
         PasskeyCommand::List => {
             for passkey in passkeys::list(&pool).await? {

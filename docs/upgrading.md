@@ -39,8 +39,9 @@ Schedule downtime. From 0.34.0 or 0.35.0:
 6. Start the broker with traffic closed. Run `warden-server doctor`, then open traffic.
 
 Until 0008 and 0009 are applied, the new broker does not start, and says which file is
-missing. The commands that change who has access, `warden-server agent revoke` included,
-refuse in the same way: end access that cannot wait before step 1, with the old release. Keep the old file
+missing. So do the commands that give access or change it, and `passkey remove` while 0008
+is missing. `warden-server agent revoke` and `delegate revoke` still end access: their entry
+waits in the database, [as Migration 0009 says](postgres.md#migration-0009). Keep the old file
 read-only until you no longer need to roll back. To roll back before the first start of
 the new broker, restore the old configuration and the backup. After it, restore the
 PostgreSQL backup and the volume together. An earlier release cannot use a database that

@@ -48,13 +48,21 @@ pub(super) async fn store_waiting(
     keep: Keep,
 ) -> Result<i64, AuditError> {
     if keep == Keep::Always {
-        return insert(conn, event, now, None).await;
+        // Without naming `counted`, which stays NULL: a change that ends access stores its
+        // entry on a database that lacks migration 0009 too.
+        return Ok(sqlx::query_scalar(
+            "INSERT INTO unwritten_audit (event, took_effect_at) VALUES ($1, $2) RETURNING id",
+        )
+        .bind(serde_json::to_string(event)?)
+        .bind(now)
+        .fetch_one(conn)
+        .await?);
     }
     let waiting: i64 = sqlx::query_scalar("SELECT count(*) FROM unwritten_audit WHERE counted = 0")
         .fetch_one(&mut *conn)
         .await?;
     if waiting < MAX_WAITING {
-        return insert(conn, event, now, Some(0)).await;
+        return insert(conn, event, now, 0).await;
     }
     // A summary counts only what came after the entries before it.
     let last = sqlx::query(
@@ -65,7 +73,7 @@ pub(super) async fn store_waiting(
     .await?;
     let counted: i64 = last.try_get("counted")?;
     if counted == 0 {
-        return insert(conn, &summary(1, now, "audit log"), now, Some(1)).await;
+        return insert(conn, &summary(1, now, "audit log"), now, 1).await;
     }
     let (id, since): (i64, i64) = (last.try_get("id")?, last.try_get("took_effect_at")?);
     let count = counted.saturating_add(1);
@@ -83,7 +91,7 @@ async fn insert(
     conn: &mut PgConnection,
     event: &AuditEvent,
     now: i64,
-    counted: Option<i64>,
+    counted: i64,
 ) -> Result<i64, AuditError> {
     Ok(sqlx::query_scalar(
         "INSERT INTO unwritten_audit (event, took_effect_at, counted) VALUES ($1, $2, $3) \

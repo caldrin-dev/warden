@@ -17,8 +17,9 @@ All notable changes to this project are recorded here. The format follows
 - Apply migration 0009 after that import and before you start the new broker, as
   [upgrading](docs/upgrading.md#the-audit-log-moves-to-postgresql) says. It refuses to run
   on a log that was not imported. Without 0008 or 0009 the broker does not start, `doctor`
-  fails, and the commands that change who has access refuse: each names the file to apply. An
-  earlier release cannot use the database afterwards:
+  fails, and the commands that give access or change it refuse: each names the file to
+  apply. Revoking an agent or a delegate still works, and its entry waits for the log.
+  `passkey remove` needs 0008 only. An earlier release cannot use the database afterwards:
   to go back, restore the backup.
 - A change that gives access is committed in one transaction with its audit entries. If
   the log takes no entry, nothing is changed.

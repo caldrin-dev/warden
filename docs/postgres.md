@@ -121,14 +121,20 @@ it themselves. It needs no new grant.
 For an existing installation, apply it once, as the schema owner, with the state schema
 first on the search path, while the broker is stopped. Apply it after 0008 and after the
 [import of the old log](upgrading.md#the-audit-log-moves-to-postgresql), and before you
-start the new broker. Without it, the new broker could not store an entry that has to wait,
-and a change that ends access would fail with the log. So without 0008 or 0009:
+start the new broker. Without it, the new broker could not store or move the entries that
+wait for the log. So without 0008 or 0009:
 
 - `warden-server serve` stops at once, before it serves anything, and `warden-server doctor`
   fails. Both name the file to apply.
-- The commands that change who has access, or list it, such as `warden-server agent revoke`,
-  refuse with the same message and change nothing.
-- `audit import`, `audit accept`, `audit verify` and `audit export` need 0008 only.
+- The commands that give access or change it (`agent add`, `agent add-device`,
+  `agent set-key`, `delegate add`, `delegate configure` and `enroll`) refuse with the same
+  message and change nothing.
+- `agent revoke` and `delegate revoke` still end access. Their entry waits in the database,
+  and the command says that it is not in the audit log and exits with status 1. A broker
+  adds it to the log once both migrations are applied. `agent list`, `delegate list` and
+  `passkey list` work.
+- `passkey remove` needs 0008 only, because a removal is committed with its audit entry.
+  So do `audit import`, `audit accept`, `audit verify` and `audit export`.
 
 It refuses, and changes nothing, unless the last row of `audit_entries` is the last entry
 the database recorded:
