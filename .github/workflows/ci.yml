@@ -420,14 +420,8 @@ jobs:
           cache-from: type=gha,scope=${{ matrix.platform }}
           # Written only from main, like the other caches: pull requests read it.
           cache-to: ${{ github.ref == 'refs/heads/main' && format('type=gha,mode=max,scope={0}', matrix.platform) || '' }}
-      - name: Check the owner and mode of /data in the built image
-        run: |
-          entry=$(tar --numeric-owner --no-recursion -tvf "$RUNNER_TEMP/image.tar" data/)
-          read -r mode owner _ <<< "$entry"
-          if [ "$mode" != "drwx------" ] || [ "$owner" != "65532/65532" ]; then
-            echo "::error::/data is $mode $owner in the image, not drwx------ 65532/65532"
-            exit 1
-          fi
+      - name: Refuse files that warden could write in the built image
+        run: python3 -I .github/scripts/image_files.py "$RUNNER_TEMP/image.tar"
       # The demo's startup banner is in its binary, so this also catches the
       # demo linked into warden-server under another name.
       - name: Refuse the demo in the built image

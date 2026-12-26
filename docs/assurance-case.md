@@ -232,7 +232,8 @@ falls short.
   [deployment assumptions](threat-model.md#deployment-assumptions) say.
 - **Least privilege.** Certificates carry one principal and only `permit-pty`
   ([`ssh_ca.rs`](../crates/broker/src/ssh_ca.rs)). The image runs as a non-root
-  user in a distroless base ([`Dockerfile`](../Dockerfile)), and the
+  user in a distroless base ([`Dockerfile`](../Dockerfile)), with no volume and nothing
+  that user could write, which [CI checks](../.github/scripts/image_files.py), and the
   [systemd unit](../deploy/systemd/warden.service) has its own sandbox. The
   Connect token should be read-only, which warden
   [cannot check](configuration.md#checking-a-setup). Where it falls short: one
