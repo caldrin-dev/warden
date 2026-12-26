@@ -3,6 +3,8 @@
 //! A long poll on a request counts as somebody listening. Once one has listened, the
 //! request ends when nobody has for [`UNHEARD_AFTER`]. One that nobody ever listened to
 //! waits until its deadline.
+//!
+//! Only time in which a client could have been heard counts: see [`Requests::cancel_unheard`].
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -27,6 +29,11 @@ pub const MAX_PENDING_SECS: u32 = 86_400;
 /// How long nobody listens before a request that somebody listened to ends. It covers a
 /// client's retries and a short loss of its network.
 pub const UNHEARD_AFTER: Duration = Duration::from_secs(120);
+
+/// Longest between two checks of who listens. The sweep makes one every 15 seconds. After
+/// more, the sweep or the whole process stood still, and clients may not have been heard. A
+/// gap that is not noticed leaves a client over a minute of [`UNHEARD_AFTER`] to come back.
+const CHECK_WITHIN: Duration = Duration::from_secs(45);
 
 /// Stored as the reason of a request that ended because nobody listened any more.
 const UNHEARD: &str = "the agent stopped waiting";
@@ -55,9 +62,32 @@ impl Heard {
     }
 }
 
-type ById = HashMap<Id, Heard>;
+#[derive(Default)]
+struct All {
+    by_id: HashMap<Id, Heard>,
+    /// When the broker was last found able to hear clients.
+    checked: Option<Instant>,
+}
 
-fn locked(heard: &Mutex<ById>) -> MutexGuard<'_, ById> {
+impl All {
+    /// The time until the last check decides, not the time until now: the process may have
+    /// stood still since.
+    fn is_over(&self, heard: &Heard, after: Duration) -> bool {
+        heard.waiters == 0
+            && self.checked.is_some_and(|checked| {
+                checked.saturating_duration_since(heard.quiet_since) >= after
+            })
+    }
+
+    fn begin_again(&mut self) {
+        let now = Instant::now();
+        for heard in self.by_id.values_mut() {
+            heard.quiet_since = now;
+        }
+    }
+}
+
+fn locked(heard: &Mutex<All>) -> MutexGuard<'_, All> {
     heard.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -65,7 +95,7 @@ fn locked(heard: &Mutex<ById>) -> MutexGuard<'_, ById> {
 #[derive(Clone)]
 pub(super) struct Listening {
     after: Duration,
-    heard: Arc<Mutex<ById>>,
+    heard: Arc<Mutex<All>>,
     /// Set once the requests that were listened to before this start are in `heard`.
     read_back: Arc<OnceCell<()>>,
 }
@@ -82,8 +112,9 @@ impl Default for Listening {
 
 impl Listening {
     fn deciding(&self, id: &Id) -> Arc<tokio::sync::Mutex<()>> {
-        let mut heard = locked(&self.heard);
-        let heard = heard
+        let mut all = locked(&self.heard);
+        let heard = all
+            .by_id
             .entry(id.clone())
             .or_insert_with(|| Heard::quiet(false));
         Arc::clone(&heard.deciding)
@@ -91,8 +122,9 @@ impl Listening {
 
     /// Count one more waiter. Also returns whether the database has that somebody listened.
     fn count(&self, id: &Id) -> (ListenGuard, bool) {
-        let mut heard = locked(&self.heard);
-        let heard = heard
+        let mut all = locked(&self.heard);
+        let heard = all
+            .by_id
             .entry(id.clone())
             .or_insert_with(|| Heard::quiet(false));
         heard.waiters += 1;
@@ -104,50 +136,64 @@ impl Listening {
     }
 
     fn set_stored(&self, id: &Id) {
-        if let Some(heard) = locked(&self.heard).get_mut(id) {
+        if let Some(heard) = locked(&self.heard).by_id.get_mut(id) {
             heard.stored = true;
         }
     }
 
-    fn is_over(&self, heard: &Heard) -> bool {
-        heard.waiters == 0 && heard.quiet_since.elapsed() >= self.after
-    }
-
     fn is_unheard(&self, id: &Id) -> bool {
-        locked(&self.heard)
+        let all = locked(&self.heard);
+        all.by_id
             .get(id)
-            .is_some_and(|heard| self.is_over(heard))
+            .is_some_and(|heard| all.is_over(heard, self.after))
     }
 
     fn unheard(&self) -> Vec<Id> {
-        locked(&self.heard)
+        let all = locked(&self.heard);
+        all.by_id
             .iter()
-            .filter(|(_, heard)| self.is_over(heard))
+            .filter(|(_, heard)| all.is_over(heard, self.after))
             .map(|(id, _)| id.clone())
             .collect()
     }
 
+    /// The broker can hear clients now. If the last time is too long ago, everyone's quiet
+    /// time begins again.
+    fn checked(&self) {
+        let mut all = locked(&self.heard);
+        let now = Instant::now();
+        let last = all.checked.replace(now);
+        if last.is_some_and(|last| now.duration_since(last) > CHECK_WITHIN) {
+            all.begin_again();
+        }
+    }
+
     fn begin_again(&self) {
-        for heard in locked(&self.heard).values_mut() {
+        locked(&self.heard).begin_again();
+    }
+
+    /// Begin the time again for `id`, if somebody listened to it.
+    fn touch(&self, id: &Id) {
+        if let Some(heard) = locked(&self.heard).by_id.get_mut(id) {
             heard.quiet_since = Instant::now();
         }
     }
 
     fn forget(&self, id: &Id) {
-        locked(&self.heard).remove(id);
+        locked(&self.heard).by_id.remove(id);
     }
 }
 
 /// One waiter on a request, until this is dropped.
 #[must_use = "the waiter is gone once this is dropped"]
 pub struct ListenGuard {
-    heard: Arc<Mutex<ById>>,
+    heard: Arc<Mutex<All>>,
     id: Id,
 }
 
 impl Drop for ListenGuard {
     fn drop(&mut self) {
-        if let Some(heard) = locked(&self.heard).get_mut(&self.id) {
+        if let Some(heard) = locked(&self.heard).by_id.get_mut(&self.id) {
             heard.waiters = heard.waiters.saturating_sub(1);
             heard.quiet_since = Instant::now();
         }
@@ -163,7 +209,9 @@ impl Requests {
         self
     }
 
-    /// End a request after nobody listened for `after`, instead of [`UNHEARD_AFTER`].
+    /// End a request after nobody listened for `after`, instead of [`UNHEARD_AFTER`]. Only
+    /// the `testkit` feature builds it, so no configuration reaches it.
+    #[cfg(feature = "testkit")]
     #[must_use]
     pub const fn with_unheard_after(mut self, after: Duration) -> Self {
         self.listening.after = after;
@@ -177,35 +225,51 @@ impl Requests {
 
     /// Count one waiter on the request `id` until the result is dropped. From the first one
     /// on, the request ends once nobody listens: see [`Self::cancel_unheard`].
-    ///
-    /// # Errors
-    /// Storage failures.
-    pub async fn listen(&self, id: &Id) -> Result<ListenGuard, RequestError> {
+    pub async fn listen(&self, id: &Id) -> ListenGuard {
         let (guard, stored) = {
             let _decision = self.listening.deciding(id).lock_owned().await;
             self.listening.count(id)
         };
         if !stored {
-            sqlx::query(
+            let storing = sqlx::query(
                 "UPDATE requests SET listened = true \
                  WHERE id = $1 AND status = 'pending' AND NOT listened",
             )
             .bind(id.as_str())
             .execute(&self.pool)
-            .await?;
-            self.listening.set_stored(id);
+            .await;
+            match storing {
+                Ok(_) => self.listening.set_stored(id),
+                // Only the next start needs it, and the next wait stores it again. Without it
+                // the request waits until its deadline then.
+                Err(e) => tracing::warn!(id = %id, error = %e, "a wait could not be recorded"),
+            }
         }
-        Ok(guard)
+        guard
+    }
+
+    /// A client asked to wait for the request `id` and was refused, as its agent has too many
+    /// waits: it is there all the same. This reads nothing, so it does not check whose request
+    /// it is. Whoever knows the ID can only have the request wait, until its deadline at most.
+    pub(crate) fn refused_wait(&self, id: &Id) {
+        self.listening.touch(id);
     }
 
     /// Cancel the pending requests that somebody listened to and nobody has for
-    /// [`UNHEARD_AFTER`]. Returns how many. The first call after a start begins that time
-    /// again for those listened to before it. So does a failure, for all: while the database
-    /// does not answer, no client can listen.
+    /// [`UNHEARD_AFTER`]. Returns how many. Call it every few seconds: each call first checks
+    /// that a client could be heard now. That time begins again
+    /// - for those listened to before a start, at the first call after it;
+    /// - for all, when a client could not be heard, or when the last check that found it could
+    ///   is over 45 seconds ago: the sweep was stuck, or the process was suspended.
     ///
     /// # Errors
     /// Storage or audit failures.
     pub async fn cancel_unheard(&self) -> Result<usize, RequestError> {
+        // By an unusable clock every signed call is refused.
+        if self.clock.usable_now().is_none() {
+            self.listening.begin_again();
+            return Ok(0);
+        }
         let cancelled = self.cancel_each_unheard().await;
         if cancelled.is_err() {
             self.listening.begin_again();
@@ -214,11 +278,20 @@ impl Requests {
     }
 
     async fn cancel_each_unheard(&self) -> Result<usize, RequestError> {
+        // What a long poll needs of the database: to record its nonce and read its request.
+        // It changes nothing, and a database that only reads refuses it.
+        sqlx::query(
+            "INSERT INTO agent_nonces (agent, nonce, expires_at) \
+             SELECT agent, id, 0 FROM requests WHERE false",
+        )
+        .execute(&self.pool)
+        .await?;
         let read_back = self
             .listening
             .read_back
             .get_or_try_init(|| self.read_back());
         read_back.await?;
+        self.listening.checked();
         let mut cancelled = 0;
         for id in self.listening.unheard() {
             let this = self.clone();
@@ -235,11 +308,11 @@ impl Requests {
         let rows = sqlx::query("SELECT id FROM requests WHERE status = 'pending' AND listened")
             .fetch_all(&self.pool)
             .await?;
-        let mut heard = locked(&self.listening.heard);
+        let mut all = locked(&self.listening.heard);
         for row in &rows {
             // Nobody can wait for one whose id is damaged: it stays until its deadline.
             if let Ok(id) = parse::<Id>(row, "id") {
-                heard.entry(id).or_insert_with(|| Heard::quiet(true));
+                all.by_id.entry(id).or_insert_with(|| Heard::quiet(true));
             }
         }
         Ok(())
@@ -280,3 +353,7 @@ impl Requests {
         Ok(true)
     }
 }
+
+#[cfg(test)]
+#[cfg(feature = "testkit")]
+mod tests;

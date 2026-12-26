@@ -88,14 +88,7 @@ pub(super) async fn approve_begin(
     let choice = body.keep.as_ref();
     let view = match state.requests.pending_with_choice(&token, choice).await {
         Ok(view) => view,
-        Err(e @ RequestError::NotFound) => {
-            return match state.requests.why_not_pending(&token).await {
-                Ok(NotPending::Ended(why)) => ended(&why),
-                Ok(_) => request_error(&e),
-                Err(e) => request_error(&e),
-            };
-        }
-        Err(e) => return request_error(&e),
+        Err(e) => return not_reviewable(&state, &token, &e).await,
     };
     // Of the access that `keep` leaves: a page of a part of the request that does not
     // send it, or sends another one, does not match.
@@ -243,6 +236,22 @@ pub(super) async fn not_approved(
         // The owner's input was fine: what it applies to changed meanwhile.
         RequestError::Rejected(message) => json_error(StatusCode::CONFLICT, message),
         e => request_error(&e),
+    }
+}
+
+/// The answer when reading `token`'s request to review it failed with `error`.
+pub(super) async fn not_reviewable(
+    state: &AppState,
+    token: &str,
+    error: &RequestError,
+) -> Response {
+    if !matches!(error, RequestError::NotFound) {
+        return request_error(error);
+    }
+    match state.requests.why_not_pending(token).await {
+        Ok(NotPending::Ended(why)) => ended(&why),
+        Ok(_) => request_error(error),
+        Err(e) => request_error(&e),
     }
 }
 

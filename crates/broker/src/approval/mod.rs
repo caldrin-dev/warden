@@ -30,7 +30,7 @@ use crate::requests::{
 
 pub(crate) use self::decision::api_scope;
 use self::decision::{
-    approve_begin, approve_finish, check_policy, deny, not_approved, revoke_grant,
+    approve_begin, approve_finish, check_policy, deny, not_approved, not_reviewable, revoke_grant,
 };
 use self::passkeys::PasskeyError;
 

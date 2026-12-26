@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use warden_broker::requests::{RequestError, Requests, sweep_loop};
+use warden_broker::requests::{Clock as _, FAR_FUTURE, RequestError, Requests, sweep_loop};
 use warden_broker::testkit::TestBroker;
 use warden_broker::testkit::wait::within_hang;
 use warden_broker_proto::{CreatedResponse, Id, RequestStatus, Window};
@@ -17,6 +17,20 @@ async fn pass(secs: u64) {
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(secs)).await;
     tokio::time::resume();
+}
+
+/// Have that time pass while the sweep runs every 15 seconds, as in the server. Returns how
+/// many requests it cancelled.
+async fn pass_sweeping(requests: &Requests, secs: u64) -> usize {
+    let mut cancelled = 0;
+    let mut left = secs;
+    while left > 0 {
+        let step = left.min(15);
+        pass(step).await;
+        cancelled += requests.cancel_unheard().await.unwrap();
+        left -= step;
+    }
+    cancelled
 }
 
 async fn pending() -> (TestBroker, CreatedResponse, String) {
@@ -70,18 +84,15 @@ async fn ends_when_the_last_listener_leaves() {
     const WHY: &str = "the agent stopped waiting";
     let (broker, created, token) = pending().await;
     let requests = &broker.state().requests;
-    let first = requests.listen(&created.id).await.unwrap();
-    let second = requests.listen(&created.id).await.unwrap();
+    let first = requests.listen(&created.id).await;
+    let second = requests.listen(&created.id).await;
     drop(first);
-    pass(121).await;
-    assert_eq!(requests.cancel_unheard().await.unwrap(), 0);
+    assert_eq!(pass_sweeping(requests, 121).await, 0);
     assert_eq!(status(requests, &created.id).await, RequestStatus::Pending);
 
     drop(second);
-    pass(119).await;
-    assert_eq!(requests.cancel_unheard().await.unwrap(), 0);
-    pass(1).await;
-    assert_eq!(requests.cancel_unheard().await.unwrap(), 1);
+    assert_eq!(pass_sweeping(requests, 110).await, 0);
+    assert_eq!(pass_sweeping(requests, 10).await, 1);
     assert_eq!(
         status(requests, &created.id).await,
         RequestStatus::Cancelled
@@ -119,17 +130,17 @@ async fn only_a_listener_keeps_a_request_that_was_listened_to() {
     let cases: [(&str, &[Step], RequestStatus); 3] = [
         (
             "a returning listener keeps it",
-            &[ListenAndLeave, Pass(119), ListenAndLeave, Pass(119)],
+            &[ListenAndLeave, Pass(110), ListenAndLeave, Pass(110)],
             RequestStatus::Pending,
         ),
         (
             "a plain status read does not keep it",
-            &[ListenAndLeave, Pass(119), ReadStatus, Pass(1)],
+            &[ListenAndLeave, Pass(110), ReadStatus, Pass(10)],
             RequestStatus::Cancelled,
         ),
         (
             "one never listened to waits until its deadline",
-            &[ReadStatus, Pass(86_400)],
+            &[ReadStatus, Pass(1800)],
             RequestStatus::Pending,
         ),
     ];
@@ -138,14 +149,93 @@ async fn only_a_listener_keeps_a_request_that_was_listened_to() {
         let requests = &broker.state().requests;
         for step in steps {
             match step {
-                ListenAndLeave => drop(requests.listen(&created.id).await.unwrap()),
+                ListenAndLeave => drop(requests.listen(&created.id).await),
                 ReadStatus => drop(status(requests, &created.id).await),
-                Pass(secs) => pass(*secs).await,
+                Pass(secs) => drop(pass_sweeping(requests, *secs).await),
             }
         }
-        requests.cancel_unheard().await.unwrap();
         assert_eq!(status(requests, &created.id).await, expected, "{case}");
     }
+}
+
+/// Why no client could be heard for a while.
+#[derive(Debug, Clone, Copy)]
+enum Deaf {
+    /// The database does not have this table for now.
+    Without(&'static str),
+    /// Every signed call is refused.
+    ClockWrong,
+    /// Nor does the sweep run: it is stuck, or the whole process is suspended.
+    StoodStill,
+}
+
+/// It ends about when the quiet time would, so a client that tried all the time had no
+/// chance to come back.
+#[tokio::test]
+async fn time_in_which_no_client_could_be_heard_is_not_silence() {
+    for deaf in [
+        Deaf::Without("requests"),
+        Deaf::Without("agent_nonces"),
+        Deaf::ClockWrong,
+        Deaf::StoodStill,
+    ] {
+        let (broker, created, _) = pending().await;
+        let requests = &broker.state().requests;
+        let rename = async |from: &str, to: &str| {
+            let sql = format!("ALTER TABLE {from} RENAME TO {to}");
+            let sql = sqlx::AssertSqlSafe(sql);
+            sqlx::raw_sql(sql)
+                .execute(&broker.state().pool)
+                .await
+                .unwrap();
+        };
+        drop(requests.listen(&created.id).await);
+        assert_eq!(requests.cancel_unheard().await.unwrap(), 0);
+        let now = broker.clock.now();
+        match deaf {
+            Deaf::Without(table) => rename(table, "away").await,
+            Deaf::ClockWrong => broker.clock.set(FAR_FUTURE),
+            Deaf::StoodStill => pass(119).await,
+        }
+        if !matches!(deaf, Deaf::StoodStill) {
+            for _ in 0..7 {
+                pass(17).await;
+                let swept = requests.cancel_unheard().await;
+                assert!(!matches!(swept, Ok(1..)), "{deaf:?}: {swept:?}");
+            }
+        }
+        match deaf {
+            Deaf::Without(table) => rename("away", table).await,
+            Deaf::ClockWrong => broker.clock.set(now),
+            Deaf::StoodStill => {}
+        }
+        assert_eq!(pass_sweeping(requests, 1).await, 0, "{deaf:?}");
+        assert_eq!(
+            status(requests, &created.id).await,
+            RequestStatus::Pending,
+            "{deaf:?}"
+        );
+        // All of it counts again from then on.
+        assert_eq!(pass_sweeping(requests, 120).await, 1, "{deaf:?}");
+    }
+}
+
+/// Only the next start needs what could not be stored.
+#[tokio::test]
+async fn a_wait_that_cannot_be_recorded_counts_all_the_same() {
+    let (broker, created, _) = pending().await;
+    let requests = &broker.state().requests;
+    sqlx::raw_sql(
+        "CREATE TRIGGER refuse BEFORE UPDATE ON requests
+         FOR EACH ROW WHEN (NEW.listened) EXECUTE FUNCTION test_refuse()",
+    )
+    .execute(&broker.state().pool)
+    .await
+    .unwrap();
+    let listening = requests.listen(&created.id).await;
+    assert_eq!(pass_sweeping(requests, 135).await, 0);
+    drop(listening);
+    assert_eq!(pass_sweeping(requests, 120).await, 1);
 }
 
 /// As when a client's connection is lost: its call is dropped halfway.
@@ -181,11 +271,15 @@ async fn a_long_poll_listens_until_it_is_dropped_and_the_sweep_ends_the_request(
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let every = Duration::from_millis(10);
     let sweeper = tokio::spawn(sweep_loop(requests.clone(), every, stopped));
-    wait_for(&mut rx, &created.id).await;
-    assert_eq!(
-        status(&requests, &created.id).await,
-        RequestStatus::Cancelled
-    );
+    // The end of the owner's notification is on the bus too, maybe only now.
+    let ended = loop {
+        wait_for(&mut rx, &created.id).await;
+        let status = status(&requests, &created.id).await;
+        if status != RequestStatus::Pending {
+            break status;
+        }
+    };
+    assert_eq!(ended, RequestStatus::Cancelled);
     stop.send(true).unwrap();
     within_hang("the sweeper stopping", sweeper).await.unwrap();
 }
@@ -193,7 +287,7 @@ async fn a_long_poll_listens_until_it_is_dropped_and_the_sweep_ends_the_request(
 #[tokio::test]
 async fn restart_begins_the_period_again() {
     let (broker, created, _) = pending().await;
-    let listening = broker.state().requests.listen(&created.id).await.unwrap();
+    let listening = broker.state().requests.listen(&created.id).await;
     broker.add_agent("other").await;
     let request = TestBroker::pi_request("read the disk usage", Window::M15);
     let (never_listened, _) = broker.create_request("other", request).await;
@@ -203,10 +297,8 @@ async fn restart_begins_the_period_again() {
 
     let requests = &broker.state().requests;
     assert_eq!(requests.cancel_unheard().await.unwrap(), 0);
-    pass(119).await;
-    assert_eq!(requests.cancel_unheard().await.unwrap(), 0);
-    pass(1).await;
-    assert_eq!(requests.cancel_unheard().await.unwrap(), 1);
+    assert_eq!(pass_sweeping(requests, 110).await, 0);
+    assert_eq!(pass_sweeping(requests, 10).await, 1);
     assert_eq!(
         status(requests, &created.id).await,
         RequestStatus::Cancelled
@@ -226,7 +318,7 @@ async fn approval_and_abandonment_have_one_winner() {
         // Past the limit on new requests.
         h.clock.advance(600);
         let (created, token) = create_notified(&h, "bot", pi_request()).await;
-        drop(h.requests.listen(&created.id).await.unwrap());
+        drop(h.requests.listen(&created.id).await);
         let (grant, assertion) = (grant_for(&h, Window::M15), assertion(&h).await);
         let (approved, cancelled) = tokio::join!(
             h.requests
