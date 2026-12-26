@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use warden_broker::testkit::wait::HANG;
 use warden_broker::testkit::{CapturingNotifier, TestBroker};
-use warden_broker_proto::{ApiGrant, Id, RequestStatus, Window};
+use warden_broker_proto::{ApiGrant, Id, RequestStatus, StatusAnswer, Window};
 use zeroize::Zeroizing;
 
 use super::{
@@ -40,7 +40,7 @@ async fn interrupt_after_approval_revokes_the_grant() {
     );
     assert_eq!(
         client.status(&created.id, 0).await,
-        Ok(RequestStatus::Revoked)
+        Ok(answer(RequestStatus::Revoked))
     );
     assert_eq!(
         client.grants().await.unwrap(),
@@ -68,11 +68,19 @@ fn retry_delay_doubles_up_to_15s() {
     assert_eq!(delays, [1, 2, 4, 8, 15, 15, 15]);
 }
 
+/// The broker's answer for a request in `status`, with no cause of its end.
+const fn answer(status: RequestStatus) -> StatusAnswer {
+    StatusAnswer {
+        status,
+        ended: None,
+    }
+}
+
 /// A poll that answers with `script`, in order, then stays pending.
 fn scripted(
     script: Vec<Result<RequestStatus, CallError>>,
 ) -> (
-    impl FnMut() -> std::future::Ready<Result<RequestStatus, CallError>>,
+    impl FnMut() -> std::future::Ready<Result<StatusAnswer, CallError>>,
     std::rc::Rc<std::cell::Cell<usize>>,
 ) {
     let calls = std::rc::Rc::new(std::cell::Cell::new(0));
@@ -80,7 +88,8 @@ fn scripted(
     let mut script = script.into_iter();
     let poll = move || {
         seen.set(seen.get() + 1);
-        std::future::ready(script.next().unwrap_or(Ok(RequestStatus::Pending)))
+        let next = script.next().unwrap_or(Ok(RequestStatus::Pending));
+        std::future::ready(next.map(answer))
     };
     (poll, calls)
 }
@@ -102,7 +111,7 @@ async fn unavailable_broker_is_retried_until_a_decision() {
         Ok(RequestStatus::Denied),
     ]);
     let got = wait_for_decision(poll, soon(), Duration::from_millis(1)).await;
-    assert_eq!(got, Ok(RequestStatus::Denied));
+    assert_eq!(got, Ok(answer(RequestStatus::Denied)));
     assert_eq!(calls.get(), 6);
 }
 

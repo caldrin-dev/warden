@@ -3,7 +3,7 @@
 
 use std::{
     convert::Infallible,
-    sync::{Mutex, PoisonError, atomic::Ordering},
+    sync::{Arc, Mutex, PoisonError, atomic::Ordering},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -17,10 +17,11 @@ use hyper::{
     service::service_fn,
 };
 use hyper_util::rt::TokioIo;
-use warden_broker_proto::launch::{self, Reply, Transport};
+use warden_broker_proto::launch::{self, Reference, Reply, Transport};
 
 use super::{Generation, Step};
-use crate::launch::broker::stream;
+use crate::launch::broker::{Use, stream};
+use crate::launch::caller::{Caller, Gone};
 use tokio::sync::oneshot;
 mod transfer;
 type Body = UnsyncBoxBody<Bytes, Infallible>;
@@ -180,9 +181,77 @@ fn response(reply: Reply) -> Result<Response<Bytes>> {
     Ok(result)
 }
 
+/// Have the broker end `reference`, whose tool has left. It must not be sent any more.
+async fn abandon(generation: &Generation<'_>, reference: &Reference) -> anyhow::Error {
+    let told = generation.broker.abandon(reference).await.is_ok();
+    Gone::Unsent { told }.into()
+}
+
+/// The approved operation for `request`. `previous` says whether the launch made a call before.
+async fn approved(
+    request: &launch::Request,
+    previous: bool,
+    caller: &Caller,
+    generation: &Generation<'_>,
+) -> Result<Reference> {
+    if let Step::Ordinary(Some(approved)) | Step::Plan(approved) = &generation.step {
+        ensure!(!previous, "upfront operation already used");
+        return Ok(approved.clone());
+    }
+    let root = match &generation.step {
+        Step::Run(m) => Some(&m.root),
+        Step::Logs(digest) => Some(*digest),
+        Step::Cleanup(_, digest) if request.method == "GET" => Some(*digest),
+        _ => None,
+    };
+    // Not given up when the tool leaves: nobody could name the request to end it.
+    let proposal = generation.broker.propose(request, root).await?;
+    tokio::select! {
+        biased;
+        () = caller.gone() => Err(abandon(generation, &proposal.reference).await),
+        decided = generation.broker.decision(&proposal) => decided.map(|()| proposal.reference),
+    }
+}
+
+/// The signed request that sends an approved operation.
+enum Signed {
+    Call(Use),
+    Stream(stream::Opening),
+}
+
+/// Send the `signed` call of `caller` and return its answer. It is waited for even if the tool
+/// leaves, so that its outcome is recorded.
+async fn call(
+    signed: Use,
+    caller: &Arc<Caller>,
+    generation: &Generation<'_>,
+) -> Result<Response<Bytes>> {
+    let exchange = generation.broker.execute(signed);
+    tokio::pin!(exchange);
+    let answer = tokio::select! {
+        biased;
+        answer = &mut exchange => {
+            // If that cannot be told, the agent checks once too often, not once too seldom.
+            if caller.left().await.unwrap_or(true) {
+                generation.sent.leave(caller);
+            }
+            answer
+        }
+        () = caller.gone() => {
+            generation.sent.leave(caller);
+            exchange.await
+        }
+    }?;
+    let _ = caller.answered.set(answer.status);
+    let reply = response(answer)?;
+    generation.sent.finish(caller);
+    Ok(reply)
+}
+
 async fn dispatch(
     mut req: Request<Incoming>,
     expected: &str,
+    caller: &Arc<Caller>,
     generation: &Generation<'_>,
     sender: JobSender,
 ) -> Result<Response<Body>> {
@@ -197,6 +266,10 @@ async fn dispatch(
         None
     };
     let request = capture(req, expected, upgrade.is_some(), input.is_some()).await?;
+    // It can be the same call again, which must not be done twice.
+    if generation.sent.look().await {
+        return Err(Gone::Afterwards.into());
+    }
     let streaming =
         upgrade.is_some() || (request.method == "GET" && stream::logs(&request.path_and_query));
     let terminal = match &generation.step {
@@ -249,26 +322,29 @@ async fn dispatch(
         }
         _ => {}
     }
-    let reference = if let Step::Ordinary(Some(approved)) | Step::Plan(approved) = &generation.step
-    {
-        ensure!(!previous, "upfront operation already used");
-        approved.clone()
+    let reference = approved(&request, previous, caller, generation).await?;
+    let body = super::Broker::prepare(reference.clone(), request)?;
+    let signed = if streaming {
+        Signed::Stream(generation.broker.sign_stream(&body).await?)
     } else {
-        let root = match &generation.step {
-            Step::Run(m) => Some(&m.root),
-            Step::Logs(digest) => Some(*digest),
-            Step::Cleanup(_, digest) if request.method == "GET" => Some(*digest),
-            _ => None,
-        };
-        generation.broker.approve(&request, root).await?
+        Signed::Call(generation.broker.sign_use(&body).await?)
     };
-    let body = super::Broker::prepare(reference, request)?;
-    generation.sending.fetch_add(1, Ordering::AcqRel);
-    if streaming {
-        return transfer::open(generation, &body, upgrade, input, sender).await;
+    // The tool can have left while the approval arrived, or while a person confirmed the
+    // signature. Nothing but the send may follow this look.
+    if caller.left().await? {
+        return Err(abandon(generation, &reference).await);
     }
-    let reply = response(generation.broker.execute(&body).await?)?;
-    generation.sending.fetch_sub(1, Ordering::AcqRel);
+    generation.sent.begin(caller);
+    let reply = match signed {
+        Signed::Call(signed) => call(signed, caller, generation).await?,
+        Signed::Stream(opening) => {
+            return tokio::select! {
+                biased;
+                opened = transfer::open(generation, &body, opening, upgrade, input, sender) => opened,
+                () = caller.gone() => Err(anyhow::anyhow!("stream reader disconnected")),
+            };
+        }
+    };
     if !matches!(generation.step, Step::Ordinary(_)) {
         ensure!(
             reply.status().is_success(),
@@ -281,7 +357,11 @@ async fn dispatch(
     Ok(reply.map(|body| Full::new(body).boxed_unsync()))
 }
 
-pub(super) async fn serve(channel: Channel, generation: &Generation<'_>) -> Result<()> {
+pub(super) async fn serve(
+    channel: Channel,
+    caller: &Arc<Caller>,
+    generation: &Generation<'_>,
+) -> Result<()> {
     let (tx, mut rx) = oneshot::channel();
     let sender = Mutex::new(Some(tx));
     // Why a request was refused. The tool learns only that it was.
@@ -290,52 +370,79 @@ pub(super) async fn serve(channel: Channel, generation: &Generation<'_>) -> Resu
         generation.pending.fetch_add(1, Ordering::AcqRel);
         let next = sender.lock().ok().and_then(|mut value| value.take());
         let result = if let Some(tx) = next {
-            dispatch(req, &channel.expected_host, generation, tx).await
+            dispatch(req, &channel.expected_host, caller, generation, tx).await
         } else {
             Err(anyhow::anyhow!("unexpected pipelining"))
         };
         let response = result.unwrap_or_else(|e| {
-            failed
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get_or_insert(e);
             let mut denial = Response::new(Full::new(Bytes::new()).boxed_unsync());
-            *denial.status_mut() = if generation.sending.load(Ordering::Acquire) != 0 {
+            // Many tools repeat a call by themselves after a bad gateway.
+            *denial.status_mut() = if generation.sent.is_open() && !e.is::<Gone>() {
                 StatusCode::BAD_GATEWAY
             } else {
                 StatusCode::FORBIDDEN
             };
+            failed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_or_insert(e);
             denial
         });
         Ok::<_, Infallible>(response)
     });
+    // Hyper would take the end of the tool's stream for the end of the tool, and drop the call
+    // with it. `caller` tells the two apart.
     let server = http1::Builder::new()
         .keep_alive(false)
+        .half_close(true)
         .max_buf_size(32768)
         .serve_connection(TokioIo::new(channel.stream), service)
         .with_upgrades();
     tokio::pin!(server);
-    let (job, finished) = tokio::select! {
-        biased;
-        job=&mut rx=>(job.ok(),false),
-        result=&mut server=>{result?;(rx.try_recv().ok(),true)},
-    };
-    let finish = async {
-        if !finished {
-            server.await?;
+    let mut streamed = false;
+    let result = async {
+        let (job, finished) = tokio::select! {
+            biased;
+            job=&mut rx=>(job.ok(),false),
+            result=&mut server=>{result?;(rx.try_recv().ok(),true)},
+        };
+        let finish = async {
+            if !finished {
+                server.await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        if let Some(job) = job {
+            streamed = true;
+            tokio::try_join!(finish, job.run(caller))?;
+            generation.sent.finish(caller);
+        } else {
+            finish.await?;
         }
         Ok::<_, anyhow::Error>(())
-    };
-    if let Some(job) = job {
-        tokio::try_join!(finish, job.run())?;
-        generation.sending.fetch_sub(1, Ordering::AcqRel);
-    } else {
-        finish.await?;
     }
+    .await;
     let refused = "launch operation refused";
     let failure = failed.lock().unwrap_or_else(PoisonError::into_inner).take();
+    // A tool that gave up on a call that was not sent may go on, and says itself how it ends.
     if let Some(why) = failure {
+        if why.is::<Gone>() || generation.sent.has_left(caller) {
+            generation.leave(why);
+            return Ok(());
+        }
+        // Before `result`: the refusal cannot reach a tool that left, which says less.
         return Err(why.context(refused));
+    }
+    if let Err(why) = result {
+        if !streamed && caller.left().await.unwrap_or(false) {
+            if caller.answered.get().is_some() {
+                generation.sent.leave(caller);
+            } else {
+                generation.leave(why.context("the command left before it had its answer"));
+            }
+            return Ok(());
+        }
+        return Err(why);
     }
     ensure!(sender.lock().is_ok_and(|v| v.is_none()), refused);
     generation.pending.fetch_sub(1, Ordering::AcqRel);

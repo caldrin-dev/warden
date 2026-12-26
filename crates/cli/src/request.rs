@@ -463,13 +463,13 @@ async fn request_grant(
             .await
             .into());
     };
-    let status = match waited {
-        Ok(status) => status,
+    let answer = match waited {
+        Ok(answer) => answer,
         Err(gave_up) => {
             return Err(gave_up_exit(&gave_up, &created, created_at).into());
         }
     };
-    match status {
+    match answer.status {
         RequestStatus::Approved(grant) => {
             exit_on_interrupt(
                 interrupt,
@@ -487,7 +487,8 @@ async fn request_grant(
         }
         other => {
             let code = terminal_exit_code(&other).unwrap_or(EXIT_ERROR);
-            Err(Exit::new(code, guidance::request_ended(&other)).into())
+            let message = guidance::request_ended(&other, answer.ended.as_ref());
+            Err(Exit::new(code, message).into())
         }
     }
 }
@@ -608,7 +609,7 @@ async fn cancel_or_revoke(client: &Client, id: &Id, left: &str) -> String {
         }
         Err(e) => e,
     };
-    match client.status(id, 0).await {
+    match client.status(id, 0).await.map(|answer| answer.status) {
         Ok(RequestStatus::Approved(grant)) => match client.revoke(&grant.grant_id).await {
             Ok(()) => format!(
                 "interrupted; request {id} was approved before it could be cancelled; grant {} revoked",
