@@ -114,6 +114,23 @@ WCAG AA contrast in both modes.
 - **Sensitive note** (`.sensitive-note`): under the permission list, with a 1.5 px `--deny`
   frame, a warning icon and the heading "Sensitive permissions", then one fixed
   line for each: the permission and what it can do. It uses no new colour.
+- **Launcher operation**: a call through `warden launch`. The same note, right under the title,
+  says in one bold line the worst the call can do. A call that only reads has the Read-only
+  badge there instead. The note adds a sentence when a deployment also returns a log. Then what
+  the call targets, as warden reads it (`.target`, 14 px): namespace, region and, for a
+  registration, a plan or a deployment, the job. Then the call, method and path, and for a
+  deployment both of its steps, and then the reason. The agent writes the call and the reason, so
+  neither may push the target off a phone's screen. A bold line under the target says "This call
+  has 648 characters. Scroll to read all of it." whenever a part of the call can be out of sight at
+  320 × 568 under the longest note: from 47 characters on, those of the names in the target
+  included. Names of more than 40 characters in all leave no room for that line above a pinned
+  panel. The decision then follows everything else on the page (`.unpinned`), on every screen.
+  After the reason come the effects and the repository, what the agent gets back,
+  **Approves** ("One call" or "One deployment, up to 5 minutes from approval") and
+  Technical details with the headers and body. The decision panel holds only the fingerprint and
+  the buttons, which leaves room for the target at 320 × 568. Pending and Access repeat the note,
+  and say so when they shorten a long path: the whole path is in the details. A chip on Access says "One call" or "One deployment". A
+  plan sent on its own gets neither the note nor the badge.
 - **Unmerged code**: the same note, with the heading "This code was not merged into the
   default branch", above the line that names the release, because the agent chooses the tag and
   a long one would push the note off a phone's screen. It is on the request, on a rule for it and on its grant. The request's question also asks "to release unmerged code", so that a small
@@ -151,7 +168,7 @@ WCAG AA contrast in both modes.
   disabled: a pending card has Deny alone, across its width, a grant no Renew, and a
   rule only pause and remove. Access adds that certificates and tokens already issued
   work until they end.
-- **Unreadable entry**. A damaged grant, request or rule keeps its place as a card with an
+- **Unreadable entry**. A damaged grant, launcher operation, request or rule keeps its place as a card with an
   Unreadable chip, its agent and id if they can be read, one sentence that says what is not
   known, and only the button that ends it. Without an id, a sentence says what to do instead.
   The approval page of a request held up by such a grant is a finished state that names the
@@ -162,9 +179,13 @@ WCAG AA contrast in both modes.
   grant from which the owner left something out. Always approved lists saved
   rules even when no grant is active. Revoke grant affects one grant.
   Remove rule opens a confirmation naming the scope and explaining that
-  removal also revokes the rule’s grants.
+  removal also revokes the rule’s grants. Approved launcher operations come before the grants,
+  each saying whether it was sent, with Revoke and the sentence that what was already sent may
+  still take effect.
 - **History**. Keep the agent, time, access, goal and outcome on each card. The access is what was
-  asked: Approved in part comes with the "Not granted" line.
+  asked: Approved in part comes with the "Not granted" line. An approved launcher operation says
+  how far it went. An unanswered one is never called failed: its outcome is unknown. One that was
+  answered with an HTTP status from 400 on is never called completed.
   Use disclosures for the request and grant metadata.
 - **Stated session and link**: what the agent says about itself. Always worded as
   stated by the agent, never as checked. A link is `--primary` text at least 44 px

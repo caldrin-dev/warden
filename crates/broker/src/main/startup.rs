@@ -17,6 +17,7 @@ use warden_broker::identity::TailscaleServeIdentity;
 use warden_broker::lease::BrokerLease;
 use warden_broker::notify::{ChannelSettings, Fallback, Notifier};
 use warden_broker::offers_cache::RepositoryOfferCache;
+use warden_broker::operation::Ledger;
 use warden_broker::policy::{LocalBackend, OnePasswordConnect, SecretBackend};
 use warden_broker::relay::host_key::RelayHostKey;
 use warden_broker::relay::{RelayEndpoint, RelayLimits, RelayServer, host_key};
@@ -295,6 +296,8 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
         github,
         repository_offers: Arc::new(RepositoryOfferCache::new()),
     };
+    let ended = Ledger::new(&state).end_lost_calls().await;
+    ended.context("ending the `warden launch` calls of the last run")?;
     let (api, approval) = build_routers(state);
     Ok(App {
         lease,

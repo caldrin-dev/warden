@@ -21,6 +21,19 @@ and nothing else stops you. In a public repository, such a commit can come from 
 - `WARDEN_REQUEST_PENDING_SECS` sets [how long a request
   waits](docs/configuration.md#how-long-a-request-waits), from 60 to 86400 seconds.
 - The answer to `POST /v1/requests` has `expires_at`, when the pending request expires.
+- `GET /v1/requests?operations=true` also lists the agent's operations of `warden launch`.
+- Access lists each approved operation of `warden launch` until it is over, with Revoke, which
+  also stops the steps a deployment has left. What was already sent may still take effect.
+- History says [how far an approved operation went](docs/proxy-operation.md#how-long-a-call-lives):
+  never sent, completed, refused by Nomad, answered with a redirect or an error, or outcome
+  unknown, and for a deployment which step that was and how many reads were answered. It also
+  says who or what revoked one, and when. The agent reads the same words, and the
+  audit log has the HTTP status.
+- The pages of an operation say in red the worst it can do, and mark one that only reads. The
+  approval page then says what the call targets, before the call and the reason, which the agent
+  writes, and says so when the call is too long to fit on a small phone.
+- `POST /v1/launch/register` takes `protocol`, and `GET /v1/info` says in `launch_protocol`
+  which one the broker speaks.
 
 ### Changed
 
@@ -56,9 +69,36 @@ and nothing else stops you. In a public repository, such a commit can come from 
   `warden-server doctor` warns of it. It used to make the App unusable.
 - `warden list` and `GET /v1/offers` say when an agent may ask for any permission that the App
   holds (`any_extra_permission`).
-- **Breaking:** apply migration 0010, which adds a column to `requests` and changes how a rule is
-  tied to an agent's key. Without it the broker does not start, and the commands that give
-  access or change it refuse. See [the upgrade steps](docs/upgrading.md#how-long-a-request-waits).
+- **Breaking:** apply migration 0010, which changes the tables of requests and operations and how
+  a rule is tied to an agent's key. Without it the broker does not start, and the commands that
+  give access or change it refuse. See [the upgrade
+  steps](docs/upgrading.md#how-long-a-request-waits).
+- **Breaking:** an operation of `warden launch` is [an ordinary
+  request](docs/proxy-operation.md#a-call-is-a-request). It is listed in Pending and History,
+  is approved on the same page as the others, and counts against the same limits. `warden
+  status` shows one that waits, and `warden request cancel` withdraws it. Its method, path,
+  namespace and region are stored with it, and never its query, headers or body. The page of
+  its own, at `/operation/`, is gone.
+- **Breaking:** upgrade the broker before the CLI. `warden launch` of the new CLI does not work
+  with an older broker, and says so. An older CLI works with the new broker as before.
+- An operation of `warden launch` [waits for the owner like any other
+  request](docs/proxy-operation.md#how-long-a-call-lives), not five minutes, and must be sent
+  within five minutes of its approval. A deployment has five minutes from its approval. The
+  launch lasts as long as its tool runs, not 15 minutes: the CLI renews it, and the broker ends
+  it 15 minutes after the last renewal.
+- `warden launch` says why an operation was not sent, such as that the owner denied it, and what
+  to do next. `warden request` says what to do after a request was cancelled too.
+- One agent can have at most 40 operations and 12 MiB of the 128 and 16 MiB the broker holds.
+  Those that were answered or cancelled no longer count.
+- `POST /v1/launch/create` and `/v1/launch/deploy` answer before the owner is notified. When
+  no notification can be delivered, the operation ends as `cancelled`, where they answered 503.
+- When the broker starts, it cancels the operations that still wait for the owner, and ends the
+  approved ones that were not sent, had no answer or have steps left.
+- The audit log has [an entry for each approved
+  operation](docs/proxy-operation.md#a-call-is-a-request) that is ended, also when its launch
+  closes or is not renewed, or its agent is revoked. It says `by` whom, and `stopped` instead of
+  `revoked` when the operation may have been sent. An approved operation that its agent cancelled
+  is `revoked` by `agent`, no longer `cancelled`.
 - A request waits for the owner for 30 minutes by default, not 10.
 - A request ends as `cancelled` two minutes after the last client that waited for it with a long
   poll is gone, so that the owner does not approve what nobody waits for. The history, the audit
@@ -86,7 +126,7 @@ and nothing else stops you. In a public repository, such a commit can come from 
   revoked. A revoked agent's rule no longer offers to be edited.
 - **Always approve…** on a new request replaces the rule that needs review for the same access.
 - The approval page says why when it does not offer **Always approve…**: you are approving part
-  of the request, or no passkey is enrolled.
+  of the request, it is an operation of `warden launch`, or no passkey is enrolled.
 - Calls to GitHub reuse open connections.
 - **Check your API secrets:** one whose item sets no `methods` now lets an agent ask for any
   HTTP method except `CONNECT` and `TRACE`, and the owner decides. It allowed only `GET`.
@@ -132,6 +172,11 @@ and nothing else stops you. In a public repository, such a commit can come from 
   the agent's key changed.
 - The review of an automatic approval rule for an API shows its access as one sentence, not one
   word per line.
+
+### Removed
+
+- **Breaking:** saved rules for operations of `warden launch`. Migration 0010 deletes them, and
+  each operation asks the owner.
 
 ## [0.36.0] - 2026-12-26
 

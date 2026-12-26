@@ -1,10 +1,9 @@
 use super::{
-    Ledger, Method, PathAndQuery, Request, Scripted, TEST_ORIGIN, TOKEN, execute, jobs, json,
-    setup, token,
+    Ledger, Method, PathAndQuery, Request, Scripted, TOKEN, approved, execute, jobs, json, setup,
+    token,
 };
 use serde_json::Value;
 use warden_broker::operation::nomad::Reply;
-use webauthn_authenticator_rs::WebauthnAuthenticator as _;
 
 async fn send(method: &Method, route: &str, data: Value) -> Option<Reply> {
     let path: PathAndQuery = format!("/v1/{route}?namespace=build&region=west")
@@ -20,14 +19,8 @@ async fn send(method: &Method, route: &str, data: Value) -> Option<Reply> {
         ..jobs(&path)
     };
     let (_server, upstream, broker, scope, _) = setup(request).await;
-    let mut auth = broker.enroll_soft_passkey().await;
     let ledger = Ledger::new(broker.state());
-    let op = ledger.create(&scope, request).await.unwrap();
-    let (id, options) = ledger.begin(&op).await.unwrap();
-    let assertion = auth
-        .do_authentication(TEST_ORIGIN.parse().unwrap(), options)
-        .unwrap();
-    ledger.approve(&op, &id, &assertion).await.unwrap();
+    let op = approved(&broker, &scope, request).await;
     upstream.script_route(
         "/v1/acl/login",
         Scripted::with_body(200, token().to_string()),

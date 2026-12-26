@@ -1,11 +1,10 @@
 use super::{
-    Ledger, PathAndQuery, Request, Scripted, TEST_ORIGIN, TOKEN, Transport, classify, jobs, setup,
+    Ledger, PathAndQuery, Request, Scripted, TOKEN, Transport, approved, classify, jobs, setup,
     token,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use tokio::sync::mpsc;
 use warden_broker::operation::nomad::{Frame, stream};
-use webauthn_authenticator_rs::WebauthnAuthenticator as _;
 
 const EXEC: &str = "/v1/client/allocation/11111111-1111-4111-8111-111111111111/exec?namespace=build&region=west&task=app&tty=false&command=%5B%22pwd%22%5D";
 const LOGS: &str = "/v1/client/fs/logs/11111111-1111-4111-8111-111111111111?namespace=build&region=west&task=app&type=stdout&follow=true";
@@ -40,12 +39,11 @@ fn stream_approval_pins_command_input_and_task() {
     }
 }
 
-// Share the database and enrollment inside one table only. Every row still
-// needs its own approval, dispatch deadline, and upstream response.
+// Share the database inside one table only. Every row still needs its own
+// approval, dispatch deadline, and upstream response.
 async fn sender(initial: &str) -> impl AsyncFnMut(&str, Scripted, &str) -> (bool, Vec<Frame>) {
     use warden_broker::requests::Clock as _;
     let (server, upstream, broker, base, _) = setup(request(&initial.parse().unwrap())).await;
-    let mut auth = broker.enroll_soft_passkey().await;
     async move |path: &str, reply: Scripted, stdin: &str| {
         let _keep_alive = &server;
         let path: PathAndQuery = path.parse().unwrap();
@@ -65,12 +63,7 @@ async fn sender(initial: &str) -> impl AsyncFnMut(&str, Scripted, &str) -> (bool
         login["CreateTime"] = super::time(elapsed).into();
         login["ExpirationTime"] = super::time(elapsed + 120).into();
         let ledger = Ledger::new(broker.state());
-        let op = ledger.create(&scope, request).await.unwrap();
-        let (id, options) = ledger.begin(&op).await.unwrap();
-        let assertion = auth
-            .do_authentication(TEST_ORIGIN.parse().unwrap(), options)
-            .unwrap();
-        ledger.approve(&op, &id, &assertion).await.unwrap();
+        let op = approved(&broker, &scope, request).await;
         upstream.script_route("/v1/acl/login", Scripted::with_body(200, login.to_string()));
         let revoke_after_head = reply.stall_body;
         upstream.script_route(path.as_str().trim_end_matches("&stdin=true"), reply);

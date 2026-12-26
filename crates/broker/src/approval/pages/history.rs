@@ -95,7 +95,12 @@ pub(in crate::approval) fn filtered(
                                     summary { "Request details" }
                                     (stated_lines(&entry.request, hosts))
                                     div { "Fingerprint " (fingerprint_forms(&entry.fingerprint)) }
-                                    div { "Asked " (entry.request.window) }
+                                    @if let Access::Operation(call) = &entry.request.access {
+                                        (super::operation_details::whole_path(call))
+                                        div { (super::operation_details::extent(call)) }
+                                    } @else {
+                                        div { "Asked " (entry.request.window) }
+                                    }
                                     @if let Some(secs) = entry.granted_secs {
                                         div { "Granted " (secs_label(secs)) }
                                     }
@@ -190,6 +195,14 @@ fn access(access: &Access) -> Html {
                 code { "release " (tag) " of " (repository) }
                 code { (commit) }
             }
+            Access::Operation(call) => {
+                span {
+                    (call.provider.name())
+                    @if call.deployment { " deployment on " } @else { " call on " }
+                    bdi { (call.target) }
+                }
+                (super::operation_details::access(call))
+            }
         }
     }
 }
@@ -257,7 +270,7 @@ fn decision(entry: &HistoryEntry, clock_wrong: bool) -> Html {
                     "error" => "Failed",
                     // Only a request that was approved has something withheld.
                     _ if details.withheld.is_some() => "Approved in part",
-                    "revoked" if details.grant.is_some() => "Approved",
+                    "revoked" if details.grant.is_some() || details.call.is_some() => "Approved",
                     "approved" => "Approved",
                     "pending" => "Pending",
                     "cancelled" => "Cancelled",
@@ -271,6 +284,9 @@ fn decision(entry: &HistoryEntry, clock_wrong: bool) -> Html {
         }
         @if let Some(reason) = details.refused.as_ref().or(details.cancelled.as_ref()) {
             span.detail { (reason) }
+        }
+        @if let (Access::Operation(access), Some(call)) = (&entry.request.access, &details.call) {
+            span { (call.words(access)) }
         }
         @if let Some(ended) = details.revoked_at
             && details.revoked_by.as_deref() == Some(UNUSED) {

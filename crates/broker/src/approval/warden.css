@@ -363,13 +363,20 @@ main.split>.col:last-child{position:sticky;bottom:0;margin:auto -20px -28px;
 .split .btn{min-height:52px}
 }
 @media (max-height:700px){
-.split .fp{margin:8px 0}
+.split .fp{margin:4px 0}
 .split .disclosure{padding:0}
 .split .duration>summary,.split .disclosure>summary,.split .btn{min-height:44px}
 .split .btn{padding:8px 4px;font-size:15px}
 .split .actions{padding-block:8px calc(8px + env(safe-area-inset-bottom));gap:8px}
 .split .reason{margin-block:4px;font-size:16px}
 }
+/* What a call targets. Small, so that it fits above the pinned panel at 320 x 568. */
+.field.target{gap:3px;font-size:14px;line-height:1.35}
+/* Every character as wide as another, so that their number says how many lines they take. */
+.target bdi{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+/* Names too long for that: the decision follows everything else, and nothing is under it. */
+main.split.unpinned{display:flex;max-width:600px;min-height:0}
+main.split.unpinned>.col:last-child{position:static;max-height:none}
 /* Classes standing in for the reference pages' inline style attributes (the CSP forbids those). */
 .field.tight{gap:6px}
 .center{align-self:center}

@@ -3,6 +3,7 @@
 
 use super::Failure;
 mod operation;
+mod reviews;
 use crate::{
     AppState,
     audit::AuditEvent,
@@ -15,17 +16,20 @@ use axum::{
     extract::{FromRequestParts, State},
     http::{StatusCode, request::Parts},
 };
-pub(crate) use operation::Reviews;
 pub(crate) use operation::Step;
 pub(super) use operation::{cancel, create, deploy, execute, status, stream};
+#[cfg(test)]
+pub(crate) use reviews::{Extent, Texts};
+pub(crate) use reviews::{Review, Reviews};
 use sqlx::Row as _;
 use url::Url;
 use warden_broker_proto::{
     Goal,
-    launch::{Close, Register, Registered},
+    launch::{Close, LAUNCH_PROTOCOL, Register, Registered},
     operation::Principal,
 };
 
+/// How long a launch lives from its registration or its last renewal, in seconds.
 const LEASE: i64 = 900;
 
 fn denied() -> Failure {
@@ -94,7 +98,9 @@ pub(super) async fn register(
     body: Result<Json<Register>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<Registered>, Failure> {
     let Json(request) = body.map_err(|_| denied())?;
-    if request.session == request.generation
+    let protocol = request.protocol.unwrap_or(1);
+    if !(1..=LAUNCH_PROTOCOL).contains(&protocol)
+        || request.session == request.generation
         || request.session == request.project
         || request.project == request.generation
         || request
@@ -136,17 +142,17 @@ pub(super) async fn register(
     // Renewal changes only the lease deadline. Never revive a past lease or
     // retarget its generation, even if the previous policy was withdrawn.
     let inserted = sqlx::query(
-        "INSERT INTO proxy_launches AS l (agent,generation,session_id,project,repository,target,goal,revision,origin,started,end_before,confirmed_before)
-         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11
+        "INSERT INTO proxy_launches AS l (agent,generation,session_id,project,repository,target,goal,revision,origin,started,end_before,confirmed_before,protocol)
+         SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11,$13
          WHERE NOT EXISTS (SELECT 1 FROM proxy_closed WHERE principal=$12 AND generation=$2)
          ON CONFLICT(agent,generation) DO UPDATE SET end_before=EXCLUDED.end_before,confirmed_before=EXCLUDED.confirmed_before
-         WHERE (l.session_id,l.project,l.repository,l.target,l.goal,l.revision,l.origin)
-             = (EXCLUDED.session_id,EXCLUDED.project,EXCLUDED.repository,EXCLUDED.target,EXCLUDED.goal,EXCLUDED.revision,EXCLUDED.origin)
+         WHERE (l.session_id,l.project,l.repository,l.target,l.goal,l.revision,l.origin,l.protocol)
+             = (EXCLUDED.session_id,EXCLUDED.project,EXCLUDED.repository,EXCLUDED.target,EXCLUDED.goal,EXCLUDED.revision,EXCLUDED.origin,EXCLUDED.protocol)
            AND l.started <= $10 AND l.confirmed_before > $10 AND l.end_before <= $11")
         .bind(agent).bind(request.generation.as_str()).bind(request.session.as_str())
         .bind(request.project.as_str()).bind(request.repository.as_str()).bind(request.target.as_str())
         .bind(request.goal.as_str()).bind(revision).bind(&origin).bind(now).bind(end_before)
-        .bind(format!("agent:{agent}")).execute(&mut *tx).await.map_err(|_| unavailable())?;
+        .bind(format!("agent:{agent}")).bind(i64::from(protocol)).execute(&mut *tx).await.map_err(|_| unavailable())?;
     if inserted.rows_affected() != 1 {
         return Err(denied());
     }

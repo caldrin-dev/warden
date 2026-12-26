@@ -214,10 +214,6 @@ enum Ceremony {
         digest: String,
         state: PasskeyAuthentication,
     },
-    ProxyOperation {
-        digest: warden_broker_proto::operation::Digest,
-        state: PasskeyAuthentication,
-    },
 }
 
 struct Pending {
@@ -440,29 +436,6 @@ impl Passkeys {
             .await
     }
 
-    pub(crate) async fn begin_operation(
-        &self,
-        digest: warden_broker_proto::operation::Digest,
-    ) -> Result<(Id, RequestChallengeResponse), PasskeyError> {
-        self.begin_authentication(|state| Ceremony::ProxyOperation { digest, state })
-            .await
-    }
-
-    pub(crate) async fn finish_operation(
-        &self,
-        id: &Id,
-        expected: &warden_broker_proto::operation::Digest,
-        credential: &PublicKeyCredential,
-    ) -> Result<Assertion, PasskeyError> {
-        let Ceremony::ProxyOperation { digest, state } = self.take(id)? else {
-            return Err(PasskeyError::WrongCeremony);
-        };
-        if digest != *expected {
-            return Err(PasskeyError::WrongCeremony);
-        }
-        self.finish_authentication(state, credential).await
-    }
-
     pub(super) async fn begin_automatic_rule(
         &self,
         digest: String,
@@ -676,7 +649,7 @@ impl Passkeys {
                     return Err(PasskeyError::Busy);
                 }
             }
-            Ceremony::AutomaticRule { .. } | Ceremony::ProxyOperation { .. } => {
+            Ceremony::AutomaticRule { .. } => {
                 if map.len() - registrations(&map) >= MAX_APPROVAL_CEREMONIES {
                     return Err(PasskeyError::Busy);
                 }

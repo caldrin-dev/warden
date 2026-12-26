@@ -203,7 +203,10 @@ impl Launch {
         let target = digest(&page.body);
         let started = self
             .broker
-            .post_json(&format!("{url}/begin"), &json!({"target":target}))
+            .post_json(
+                &format!("{url}/begin"),
+                &json!({"window":"15m","target":target}),
+            )
             .await;
         assert_eq!(started.status, 200);
         kill_process(
@@ -243,7 +246,10 @@ impl Launch {
         let digest = digest(&page.body);
         let started = self
             .broker
-            .post_json(&format!("{url}/begin"), &json!({"target":digest}))
+            .post_json(
+                &format!("{url}/begin"),
+                &json!({"window":"15m","target":digest}),
+            )
             .await;
         let (ceremony, credential) = TestBroker::sign(&mut self.auth, &started);
         let finished = self
@@ -277,58 +283,6 @@ impl Launch {
             serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
             json!([])
         );
-    }
-
-    async fn saved_rule(&mut self, jobs: &str) {
-        let args = ["--", "curl", "-q", "-fsS", jobs];
-        let child = self
-            .command()
-            .args(args)
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let bell = self.broker.capture.next().await;
-        let url = bell.url.path();
-        let page = self.broker.get(url).await;
-        assert!(page.body.contains(JOBS));
-        let mut choice =
-            json!({"target":digest(&page.body), "duration":900, "uses":5, "advance":false});
-        let started = self
-            .broker
-            .post_json(&format!("{url}/automatic/begin"), &choice)
-            .await;
-        let (ceremony, credential) = TestBroker::sign(&mut self.auth, &started);
-        choice["ceremony"] = json!(ceremony);
-        choice["credential"] = json!(credential);
-        assert_eq!(
-            self.broker
-                .post_json(&format!("{url}/automatic/finish"), &choice)
-                .await
-                .status,
-            200
-        );
-        let first = child.wait_with_output().await.unwrap();
-        assert!(first.status.success());
-        let returned = serde_json::from_slice::<serde_json::Value>(&first.stdout).unwrap();
-        assert!(returned.as_array().is_some_and(Vec::is_empty));
-        let repeated = self.check(&args, &[], false).await;
-        assert!(repeated.stdout.iter().eq(&first.stdout));
-        // Keep several uses available. Only the changed request target
-        // should explain why the next launch needs an owner decision.
-        self.check(
-            &[
-                "--",
-                "curl",
-                "-q",
-                "-fsS",
-                &format!("{jobs}?prefix=changed"),
-            ],
-            &["GET /v1/jobs?prefix=changed"],
-            true,
-        )
-        .await;
-        let listing = self.broker.get("/grants/live").await.json();
-        assert_eq!(listing["proxy_rules"][0]["remaining"], 4);
     }
 
     async fn check(
@@ -517,7 +471,4 @@ async fn exercise(
             .as_array()
             .is_some_and(Vec::is_empty)
     );
-    if !exec {
-        session.saved_rule(&jobs).await;
-    }
 }

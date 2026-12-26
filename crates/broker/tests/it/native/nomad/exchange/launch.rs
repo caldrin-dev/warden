@@ -1,30 +1,46 @@
 //! Full signed launcher → owner listener → local TLS Nomad service.
-use super::{Scripted, jobs, setup, token};
+use super::{Scripted, jobs, setup, token, token_at};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http::{StatusCode, uri::PathAndQuery};
 use serde_json::{Value, json};
 use ssh_key::{Algorithm, PrivateKey};
-use warden_broker::testkit::{HttpsUpstream, TEST_START, TestBroker, TestResponse};
-use warden_broker_proto::{Id, operation::Operation};
+use warden_broker::operation::Ledger;
+use warden_broker::requests::Clock as _;
+use warden_broker::testkit::wait::within_hang;
+use warden_broker::testkit::{
+    CapturingNotifier, HttpsUpstream, TEST_START, TestBroker, TestResponse,
+};
+use warden_broker_proto::{Id, Window, operation::Operation};
 
-mod automatic;
+mod access;
 mod deploy;
 mod device;
+mod endings;
 #[expect(
     clippy::async_yields_async,
     reason = "a change is prepared, then refused something, and only then made"
 )]
 mod recorded;
 mod removed_passkey;
+mod requests;
 mod streaming;
+mod times;
 mod unconfirmed;
 
-struct Fixture {
+/// The operation that a launcher knows as `encoded`.
+fn operation(encoded: &Value) -> Operation {
+    let bytes = STANDARD.decode(encoded.as_str().unwrap()).unwrap();
+    Operation::decode(&bytes).unwrap()
+}
+
+pub(crate) struct Fixture {
     catalog: wiremock::MockServer,
     upstream: HttpsUpstream,
-    broker: TestBroker,
+    pub(crate) broker: TestBroker,
     key: PrivateKey,
     generation: Id,
+    /// What the launch was registered with, and is renewed with.
+    registration: Value,
     /// Whether the launcher is a trusted device, not an agent with a key.
     is_device: bool,
 }
@@ -43,16 +59,20 @@ impl Fixture {
                     .unwrap();
             fixture.is_device = true;
             fixture.generation = Id::random();
-            let registration = json!({"session":Id::random(),"generation":fixture.generation,
-                "project":project,"repository":"example/service","target":"scheduler",
-                "goal":"check status"});
-            let registered = fixture.post("register", &registration).await;
-            assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
+            fixture.registration = json!({"protocol":2,"session":Id::random(),
+                "generation":fixture.generation,"project":project,"repository":"example/service",
+                "target":"scheduler","goal":"check status"});
+            fixture.renew().await;
         }
         fixture
     }
 
-    async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
+        Self::speaking(Some(2)).await
+    }
+
+    /// The launch of an agent with a key whose launcher speaks `protocol`.
+    async fn speaking(protocol: Option<u8>) -> Self {
         let path = PathAndQuery::from_static("/v1/jobs");
         let (catalog, upstream, broker, scope, _) = setup(jobs(&path)).await;
         let key = broker
@@ -61,20 +81,43 @@ impl Fixture {
         sqlx::query("INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
             SELECT name,key_fingerprint,$1,'example/service','scheduler',$2 FROM agents WHERE name='launcher'")
             .bind(scope.project.as_str()).bind(upstream.origin()).execute(&broker.state().pool).await.unwrap();
+        let mut registration = json!({
+            "session":scope.session,"generation":scope.generation,"project":scope.project,
+            "repository":"example/service","target":"scheduler","goal":"check <script> status"
+        });
+        if let Some(protocol) = protocol {
+            registration["protocol"] = json!(protocol);
+        }
         let fixture = Self {
             catalog,
             upstream,
             broker,
             key,
             generation: scope.generation,
+            registration,
             is_device: false,
         };
-        let registered=fixture.post("register",&json!({
-            "session":scope.session,"generation":fixture.generation,"project":scope.project,
-            "repository":"example/service","target":"scheduler","goal":"check <script> status"
-        })).await;
-        assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
+        fixture.renew().await;
         fixture
+    }
+
+    /// Register the launch, or renew its lease.
+    async fn renew(&self) {
+        let registered = self.post("register", &self.registration).await;
+        assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
+    }
+
+    /// The token of a login to the fixture's Nomad now.
+    fn token(&self) -> Value {
+        token_at(self.broker.clock.now() - TEST_START)
+    }
+
+    /// Let `minutes` pass, in which the launcher renews its lease every five.
+    async fn wait(&self, minutes: i64) {
+        for _ in 0..minutes / 5 {
+            self.broker.clock.advance(300);
+            self.renew().await;
+        }
     }
 
     async fn post(&self, action: &str, body: &Value) -> TestResponse {
@@ -92,7 +135,43 @@ impl Fixture {
             .await
     }
 
-    async fn propose(&self) -> (Value, String, String) {
+    /// A signed call of the agent to the rest of the agent API.
+    pub(crate) async fn api(&self, method: &str, path: &str) -> TestResponse {
+        self.broker
+            .api_signed(&self.key, "launcher", method, path, b"")
+            .await
+    }
+
+    /// The ids of the agent's pending requests, calls included.
+    pub(crate) async fn pending(&self) -> Vec<String> {
+        let listed = self.api("GET", "/v1/requests?operations=true").await.json();
+        let requests = listed.as_array().unwrap().iter();
+        requests
+            .map(|request| request["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// Approve the request at `url` as the owner does.
+    async fn approve(&self, url: &str) {
+        let token = url.strip_prefix("/approve/").unwrap();
+        let done = self.broker.approve(token, Window::M15).await;
+        assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    }
+
+    async fn status(&self, reference: &Value) -> String {
+        let answer = self.post("status", reference).await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+        answer.json()["status"].as_str().unwrap().to_owned()
+    }
+
+    async fn revoke(&self, encoded: &Value) {
+        Ledger::new(self.broker.state())
+            .revoke(&operation(encoded))
+            .await
+            .unwrap();
+    }
+
+    pub(crate) async fn propose(&self) -> (Value, String, String) {
         self.propose_request(&request()).await
     }
 
@@ -106,21 +185,14 @@ impl Fixture {
         assert_eq!(created.status, StatusCode::OK, "{}", created.body);
         assert_eq!(created.json()["status"], "pending");
         let encoded = created.json()["operation_b64"].clone();
-        let op = Operation::parse(
-            &STANDARD.decode(encoded.as_str().unwrap()).unwrap(),
-            TEST_START,
-        )
-        .unwrap();
-        assert_eq!(op.scope().end_before, TEST_START + 300);
-        let url = self.broker.capture.next().await.url;
-        assert!(
-            !created
-                .body
-                .contains(url.path().strip_prefix("/operation/").unwrap())
-        );
+        let op = operation(&encoded);
+        // 30 minutes for the owner, and five to send it.
+        assert_eq!(op.scope().end_before - op.scope().issued, 2100);
+        let token = CapturingNotifier::token(&self.broker.capture.next().await);
+        assert!(!created.body.contains(&token));
         (
             json!({"operation_b64":encoded}),
-            url.path().into(),
+            format!("/approve/{token}"),
             op.digest().to_string(),
         )
     }
@@ -153,60 +225,45 @@ async fn concurrent_proposals_share_pending_and_durable_rate_limits() {
             StatusCode::OK
         );
     }
-    f.broker.capture.set_outage(true);
-    for _ in 0..5 {
-        assert_eq!(
-            f.post("create", &body).await.status,
-            StatusCode::SERVICE_UNAVAILABLE
-        );
+    // Each accepted proposal holds a place of the ten, and so does the refused one if it took
+    // its place before the others were stored.
+    let held: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM requests) + (SELECT count(*) FROM automatic_checks)",
+    )
+    .fetch_one(&f.broker.state().pool)
+    .await
+    .unwrap();
+    assert!((5..=6).contains(&held), "{held}");
+    for _ in held..10 {
+        assert_eq!(f.post("create", &body).await.status, StatusCode::OK);
     }
-    f.broker.capture.set_outage(false);
     let before = f.catalog.received_requests().await.unwrap().len();
     assert_eq!(
         f.post("create", &body).await.status,
         StatusCode::TOO_MANY_REQUESTS
     );
     assert_eq!(f.catalog.received_requests().await.unwrap().len(), before);
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM proxy_operations")
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM requests")
         .fetch_one(&f.broker.state().pool)
         .await
         .unwrap();
-    assert_eq!(count, 10);
+    assert_eq!(count, 5 + (10 - held));
 }
 
 #[tokio::test]
-async fn undeliverable_reviews_are_cancelled_and_short_leases_bound_review_lifetime() {
+async fn undeliverable_reviews_are_cancelled() {
     let f = Fixture::new().await;
     let create = json!({"generation": f.generation, "request": request()});
     f.broker.capture.set_outage(true);
-    assert_eq!(
-        f.post("create", &create).await.status,
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-    let phase: String = sqlx::query_scalar("SELECT phase FROM proxy_operations")
-        .fetch_one(&f.broker.state().pool)
+    let mut ended = f.broker.state().requests.bus().subscribe();
+    let untold = f.post("create", &create).await;
+    assert_eq!(untold.status, StatusCode::OK, "{}", untold.body);
+    // The owner is notified after the answer, as for any other request.
+    within_hang("the notification to fail", ended.recv())
         .await
         .unwrap();
-    assert_eq!(phase, "cancelled");
-
-    f.broker.capture.set_outage(false);
-    f.broker.clock.advance(890);
-    let created = f.post("create", &create).await;
-    let encoded = created.json()["operation_b64"].clone();
-    let op = Operation::parse(
-        &STANDARD.decode(encoded.as_str().unwrap()).unwrap(),
-        TEST_START + 890,
-    )
-    .unwrap();
-    assert_eq!(op.scope().dispatch_before, TEST_START + 900);
-    let url = f.broker.capture.next().await.url;
-    f.broker.clock.advance(10);
-    f.broker.state().requests.sweep_expired().await.unwrap();
-    assert_eq!(f.broker.get(url.path()).await.status, StatusCode::NOT_FOUND);
-    assert_eq!(
-        f.post("create", &create).await.status,
-        StatusCode::FORBIDDEN
-    );
+    let reference = json!({"operation_b64": untold.json()["operation_b64"]});
+    assert_eq!(f.status(&reference).await, "cancelled");
 }
 
 #[tokio::test]
@@ -229,14 +286,13 @@ async fn passkey_authorizes_one_signed_request_and_only_the_reviewed_output() {
     let send = json!({"operation_b64":reference["operation_b64"],"request":request()});
     assert_eq!(f.post("use", &send).await.status, StatusCode::FORBIDDEN);
     let begin = format!("{url}/begin");
+    let other = json!({"window":"15m","target":"0".repeat(64)});
     assert_eq!(
-        broker
-            .post_json(&begin, &json!({"target":"0".repeat(64)}))
-            .await
-            .status,
+        broker.post_json(&begin, &other).await.status,
         StatusCode::CONFLICT
     );
-    let started = broker.post_json(&begin, &json!({"target":digest})).await;
+    let choice = json!({"window":"15m","target":digest});
+    let started = broker.post_json(&begin, &choice).await;
     let (ceremony, credential) = TestBroker::sign(&mut auth, &started);
     let finish = broker
         .post_json(
@@ -284,7 +340,10 @@ async fn stale_review_links_cannot_authorize_a_replacement_policy() {
     let (reference, url, digest) = f.propose().await;
     let begin = f
         .broker
-        .post_json(&format!("{url}/begin"), &json!({"target":digest}))
+        .post_json(
+            &format!("{url}/begin"),
+            &json!({"window":"15m","target":digest}),
+        )
         .await;
     let (ceremony, credential) = TestBroker::sign(&mut auth, &begin);
     sqlx::query(
@@ -338,7 +397,7 @@ async fn signer_and_owner_rejections_never_forward_an_operation() {
         .broker
         .add_signing_agent("other", Algorithm::Ed25519)
         .await;
-    for (action, status) in [("deny", "denied"), ("revoke", "revoked")] {
+    for status in ["denied", "revoked"] {
         let (reference, url, _) = f.propose().await;
         let refused = f
             .broker
@@ -351,14 +410,37 @@ async fn signer_and_owner_rejections_never_forward_an_operation() {
             )
             .await;
         assert_eq!(refused.status, StatusCode::FORBIDDEN);
-        assert_eq!(
-            f.broker
-                .post_json(&format!("{url}/{action}"), &json!({}))
-                .await
-                .status,
-            StatusCode::OK
-        );
-        assert_eq!(f.post("status", &reference).await.json()["status"], status);
+        if status == "denied" {
+            let denied = f.broker.post_json(&format!("{url}/deny"), &json!({})).await;
+            assert_eq!(denied.status, StatusCode::OK, "{}", denied.body);
+        } else {
+            f.approve(&url).await;
+            f.revoke(&reference["operation_b64"]).await;
+        }
+        assert_eq!(f.status(&reference).await, status);
     }
     assert!(f.upstream.received().is_empty());
+}
+
+#[tokio::test]
+async fn a_node_probe_returns_only_its_status() {
+    let f = Fixture::new().await;
+    let path = "/v1/node/abcd1234-5678-4e90-8f12-3456789abcde";
+    let mut raw = request();
+    raw["path_and_query"] = json!(path);
+    let (reference, url, _) = f.propose_request(&raw).await;
+    f.approve(&url).await;
+    f.upstream.script_route(
+        "/v1/acl/login",
+        Scripted::with_body(200, token().to_string()),
+    );
+    f.upstream.script_route(
+        path,
+        Scripted::with_body(200, r#"{"HTTPAddr":"192.0.2.1"}"#).header("x-nomad-index", "42"),
+    );
+    let send = json!({"operation_b64":reference["operation_b64"],"request":raw});
+    assert_eq!(
+        f.post("use", &send).await.json(),
+        json!({"status":200,"headers":[],"body_b64":""})
+    );
 }

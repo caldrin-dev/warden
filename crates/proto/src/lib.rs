@@ -173,6 +173,9 @@ pub enum Access {
         /// The commit the tag points at.
         commit: release::CommitId,
     },
+    /// One call through `warden launch`. Only the broker's launch routes make such a
+    /// request.
+    Operation(Box<operation::OperationAccess>),
 }
 
 /// In an offered secret's methods: any method except `CONNECT` and `TRACE` can be asked
@@ -256,7 +259,10 @@ impl CreateRequest {
         match &self.access {
             Access::GithubToken(access) => access.check_new()?,
             Access::Release { tag, .. } => tag.check_new()?,
-            Access::Ssh { .. } | Access::Api { .. } | Access::CommitSigning {} => {}
+            Access::Ssh { .. }
+            | Access::Api { .. }
+            | Access::CommitSigning {}
+            | Access::Operation(_) => {}
         }
         Ok(())
     }
@@ -442,6 +448,10 @@ pub struct InfoResponse {
     /// names either.
     #[serde(default)]
     pub github_token_permissions: bool,
+    /// The newest [`launch::LAUNCH_PROTOCOL`] the broker accepts. 0 from brokers older than
+    /// protocol 2, which refuse a registration that names one.
+    #[serde(default)]
+    pub launch_protocol: u8,
 }
 
 /// Error body returned by the API.

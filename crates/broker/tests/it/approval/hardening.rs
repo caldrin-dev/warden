@@ -24,6 +24,7 @@ fn every_route(token: &str) -> Vec<(&'static str, String)> {
         ("GET", "/grants".to_owned()),
         ("GET", "/grants/live".to_owned()),
         ("POST", format!("/grants/{}/revoke", grant.as_str())),
+        ("POST", format!("/requests/{}/revoke", request.as_str())),
         ("GET", "/history".to_owned()),
         ("GET", "/automatic".to_owned()),
         ("GET", "/automatic/review".to_owned()),

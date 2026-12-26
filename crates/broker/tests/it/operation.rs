@@ -1,14 +1,15 @@
-//! Owner authorization against real PostgreSQL and a software authenticator.
+//! What an approved call may do, against real PostgreSQL. Its approval on the owner's page is
+//! tested with the launcher, in `native::nomad::exchange::launch`.
 use http::{Method, uri::PathAndQuery};
 use warden_broker::{
     operation::{Error, Ledger, Status},
-    testkit::{TEST_ORIGIN, TEST_START, TestBroker},
+    requests::{Clock as _, FAR_FUTURE},
+    testkit::{TEST_START, TestBroker},
 };
 use warden_broker_proto::{
     Id,
     operation::{Operation, Principal, Provider, Request, Scope, Transport},
 };
-use webauthn_authenticator_rs::WebauthnAuthenticator as _;
 
 static POST: Method = Method::POST;
 static PATH: PathAndQuery = PathAndQuery::from_static("/v1/jobs");
@@ -48,57 +49,12 @@ async fn pending() -> (TestBroker, Operation) {
         dispatch_before: TEST_START + 300,
         end_before: TEST_START + 900,
     };
-    let op = Ledger::new(broker.state())
-        .create(&scope, request())
-        .await
-        .unwrap();
+    let op = Operation::bind(&scope, request(), TEST_START).unwrap();
     (broker, op)
 }
 
 async fn approve(broker: &TestBroker, op: &Operation) {
-    let ledger = Ledger::new(broker.state());
-    let mut auth = broker.enroll_soft_passkey().await;
-    let (id, options) = ledger.begin(op).await.unwrap();
-    let credential = auth
-        .do_authentication(TEST_ORIGIN.parse().unwrap(), options)
-        .unwrap();
-    ledger.approve(op, &id, &credential).await.unwrap();
-}
-
-#[tokio::test]
-async fn ceremony_is_consumed_even_on_substitution_and_denial_wins() {
-    let (broker, op) = pending().await;
-    let ledger = Ledger::new(broker.state());
-    let mut auth = broker.enroll_soft_passkey().await;
-    let (id, options) = ledger.begin(&op).await.unwrap();
-    let credential = auth
-        .do_authentication(TEST_ORIGIN.parse().unwrap(), options)
-        .unwrap();
-    let substituted = Operation::bind(
-        op.scope(),
-        Request {
-            body: b"changed",
-            ..request()
-        },
-        TEST_START,
-    )
-    .unwrap();
-    for attempt in [&substituted, &op] {
-        assert!(matches!(
-            ledger.approve(attempt, &id, &credential).await,
-            Err(Error::Authentication(_))
-        ));
-    }
-    let (id, options) = ledger.begin(&op).await.unwrap();
-    let credential = auth
-        .do_authentication(TEST_ORIGIN.parse().unwrap(), options)
-        .unwrap();
-    ledger.deny(&op).await.unwrap();
-    assert!(matches!(
-        ledger.approve(&op, &id, &credential).await,
-        Err(Error::Refused)
-    ));
-    assert_eq!(ledger.status(&op).await.unwrap(), Status::Denied);
+    broker.approve_call(op).await.unwrap();
 }
 
 #[tokio::test]
@@ -134,12 +90,12 @@ async fn only_one_consumer_can_dispatch_the_approved_bytes() {
             || async { Some(scope.clone()) },
             async |guard| {
                 guard.before_send().await.unwrap();
-                Some(42)
+                Some(200)
             },
         )
         .await;
-    assert_eq!(result.unwrap(), 42);
-    assert_eq!(ledger.status(&op).await.unwrap(), Status::Completed);
+    assert_eq!(result.unwrap(), 200);
+    assert_eq!(ledger.status(&op).await.unwrap(), Some(Status::Completed));
     assert!(consume().await.is_err());
     broker.state().requests.flush_waiting_entries().await;
     let events = broker.audit_events("proxy_operation").await;
@@ -148,7 +104,7 @@ async fn only_one_consumer_can_dispatch_the_approved_bytes() {
             .iter()
             .map(|e| e["outcome"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        ["pending", "approved", "consumed", "completed"]
+        ["approved", "consumed", "completed"]
     );
     assert!(
         !serde_json::to_string(&events)
@@ -172,7 +128,7 @@ async fn restart_cannot_repeat_a_write_with_a_lost_reply() {
                 || async { Some(scope.clone()) },
                 async |guard| {
                     guard.before_send().await.unwrap();
-                    None::<()>
+                    None::<u16>
                 }
             )
             .await,
@@ -180,12 +136,130 @@ async fn restart_cannot_repeat_a_write_with_a_lost_reply() {
     ));
     let broker = broker.restart().await;
     let ledger = Ledger::new(broker.state());
-    assert_eq!(ledger.status(&op).await.unwrap(), Status::Uncertain);
+    assert_eq!(ledger.status(&op).await.unwrap(), Some(Status::Uncertain));
     assert!(ledger.consume(&op, scope, request()).await.is_err());
-    assert!(ledger.create(scope, request()).await.is_err());
+    assert!(broker.approve_call(&op).await.is_err());
     let mut again = scope.clone();
     again.operation = Id::random();
-    assert!(ledger.create(&again, request()).await.is_err());
+    let again = Operation::bind(&again, request(), TEST_START).unwrap();
+    assert!(broker.approve_call(&again).await.is_err());
+}
+
+#[tokio::test]
+async fn a_restart_revokes_what_was_approved_and_not_sent() {
+    let (broker, op) = pending().await;
+    approve(&broker, &op).await;
+    let broker = broker.restart().await;
+    let ledger = Ledger::new(broker.state());
+    assert_eq!(ledger.status(&op).await.unwrap(), Some(Status::Revoked));
+    assert!(ledger.consume(&op, op.scope(), request()).await.is_err());
+    let events = broker.audit_events("proxy_operation").await;
+    assert_eq!(events.last().unwrap()["outcome"], "revoked");
+}
+
+/// Its time was over before its launch closed, so it expired. A clock that is then set back
+/// does not make it usable.
+#[tokio::test]
+async fn an_expired_call_of_a_closed_launch_stays_unusable() {
+    let (broker, op) = pending().await;
+    approve(&broker, &op).await;
+    let ledger = Ledger::new(broker.state());
+    let scope = op.scope();
+    broker.clock.advance(900);
+    ledger
+        .close(&scope.principal, &scope.generation)
+        .await
+        .unwrap();
+    assert_eq!(ledger.status(&op).await.unwrap(), Some(Status::Expired));
+    broker.clock.set(TEST_START);
+    assert_eq!(ledger.status(&op).await.unwrap(), Some(Status::Revoked));
+    assert!(ledger.consume(&op, scope, request()).await.is_err());
+}
+
+/// A start with a wrong clock cannot tell which calls expired, so it calls none revoked.
+#[tokio::test]
+async fn a_restart_with_a_wrong_clock_ends_no_call() {
+    let (broker, op) = pending().await;
+    approve(&broker, &op).await;
+    broker.clock.advance(900);
+    let now = broker.clock.now();
+    broker.clock.set(FAR_FUTURE);
+    let broker = broker.restart().await;
+    broker.clock.set(now);
+    let status = Ledger::new(broker.state()).status(&op).await.unwrap();
+    assert_eq!(status, Some(Status::Expired));
+    broker.state().requests.flush_waiting_entries().await;
+    assert_eq!(broker.audit_events("proxy_operation").await.len(), 1);
+}
+
+/// As a grant, a call that was not sent can be revoked whatever the time. One that was sent
+/// and whose time is over is left alone: nothing of it runs.
+#[tokio::test]
+async fn the_owner_revokes_an_unsent_call_whatever_the_time() {
+    for sent in [false, true] {
+        let (broker, op) = pending().await;
+        approve(&broker, &op).await;
+        let ledger = Ledger::new(broker.state());
+        if sent {
+            drop(ledger.consume(&op, op.scope(), request()).await.unwrap());
+        }
+        broker.clock.advance(900);
+        assert!(ledger.cancel(&op).await.is_err());
+        assert_eq!(ledger.revoke(&op).await.is_err(), sent);
+        // The clock was wrong, and is set right.
+        broker.clock.set(TEST_START);
+        let status = if sent {
+            Status::Uncertain
+        } else {
+            Status::Revoked
+        };
+        assert_eq!(ledger.status(&op).await.unwrap(), Some(status));
+        assert!(ledger.consume(&op, op.scope(), request()).await.is_err());
+    }
+}
+
+/// The database refuses a record that says two things about the end of an operation.
+#[tokio::test]
+async fn the_ledger_holds_no_contradiction() {
+    let (broker, op) = pending().await;
+    approve(&broker, &op).await;
+    let pool = &broker.state().pool;
+    let (answered, ended) = ("proxy_operations_answered", "proxy_operations_ended");
+    for (change, constraint) in [
+        ("phase='completed'", answered),
+        ("http_status=200", answered),
+        ("phase='consumed', http_status=200", answered),
+        // A single call is over once it was answered.
+        (
+            "phase='revoked', stopped=true, ended_by='owner', http_status=200",
+            answered,
+        ),
+        // The agent and the end of a launch leave a deployment whose plan was answered.
+        (
+            "deployment=true, phase='revoked', stopped=true, ended_by='agent', http_status=200",
+            answered,
+        ),
+        (
+            "phase='completed', http_status=0",
+            "proxy_operations_http_status_check",
+        ),
+        ("phase='revoked'", ended),
+        ("stopped=true", ended),
+        ("ended_by='owner'", ended),
+        (
+            "stopped=true, ended_by='nobody'",
+            "proxy_operations_ended_by_check",
+        ),
+    ] {
+        let sql = format!("UPDATE proxy_operations SET {change}");
+        let changed = sqlx::query(sqlx::AssertSqlSafe(sql)).execute(pool).await;
+        let error = changed.unwrap_err();
+        let refused = error.as_database_error().unwrap().constraint();
+        assert_eq!(refused, Some(constraint), "{change}: {error}");
+    }
+    let revoked = "UPDATE proxy_operations SET deployment=true, phase='revoked',
+                           stopped=true, ended_by='owner', http_status=200";
+    sqlx::query(revoked).execute(pool).await.unwrap();
 }
 
 #[tokio::test]
@@ -204,21 +278,23 @@ async fn closing_generation_stops_active_stream_and_future_requests() {
                     .close(&scope.principal, &scope.generation)
                     .await
                     .unwrap();
-                std::future::pending::<Option<()>>().await
+                std::future::pending::<Option<u16>>().await
             },
         )
         .await;
     assert!(matches!(result, Err(Error::Uncertain)));
-    assert_eq!(ledger.status(&op).await.unwrap(), Status::Uncertain);
+    assert_eq!(ledger.status(&op).await.unwrap(), Some(Status::Uncertain));
     let mut next = scope.clone();
     next.operation = Id::random();
     next.nonce = Id::random();
-    assert!(ledger.create(&next, request()).await.is_err());
+    let late = Operation::bind(&next, request(), TEST_START).unwrap();
+    assert!(broker.approve_call(&late).await.is_err());
     next.generation = Id::random();
-    let fresh = ledger.create(&next, request()).await.unwrap();
+    let fresh = Operation::bind(&next, request(), TEST_START).unwrap();
+    approve(&broker, &fresh).await;
     ledger.cancel(&fresh).await.unwrap();
-    assert_eq!(ledger.status(&fresh).await.unwrap(), Status::Cancelled);
-    assert!(ledger.begin(&fresh).await.is_err());
+    assert_eq!(ledger.status(&fresh).await.unwrap(), Some(Status::Revoked));
+    assert!(ledger.consume(&fresh, &next, request()).await.is_err());
 }
 
 #[tokio::test]
@@ -229,9 +305,9 @@ async fn delegate_has_no_approval_ceiling_and_revocation_blocks_use() {
     scope.principal = Principal::Delegate("worker".parse().unwrap());
     scope.operation = Id::random();
     scope.nonce = Id::random();
-    assert!(ledger.create(&scope, request()).await.is_err());
+    let op = Operation::bind(&scope, request(), TEST_START).unwrap();
+    assert!(broker.approve_call(&op).await.is_err());
     broker.add_delegate("worker").await;
-    let op = ledger.create(&scope, request()).await.unwrap();
     assert!(ledger.consume(&op, &scope, request()).await.is_err());
     approve(&broker, &op).await;
     broker.revoke_delegate("worker").await;
@@ -247,11 +323,11 @@ async fn delayed_dispatch_checks_deadline() {
     let dispatch = ledger.consume(&op, scope, request()).await.unwrap();
     broker.clock.advance(300);
     let result = dispatch
-        .run(|| async { Some(scope.clone()) }, async |_| Some(()))
+        .run(|| async { Some(scope.clone()) }, async |_| Some(200))
         .await;
     assert!(matches!(result, Err(Error::Refused)));
     ledger.revoke(&op).await.unwrap();
-    assert_eq!(ledger.status(&op).await.unwrap(), Status::Uncertain);
+    assert_eq!(ledger.status(&op).await.unwrap(), Some(Status::Uncertain));
 }
 
 #[tokio::test]
@@ -267,7 +343,7 @@ async fn revocation_during_exchange_prevents_the_application_request() {
             async |guard| {
                 ledger.revoke(&op).await.unwrap();
                 assert!(matches!(guard.before_send().await, Err(Error::Refused)));
-                None::<()>
+                None::<u16>
             },
         )
         .await;
@@ -284,7 +360,7 @@ async fn changed_policy_after_consumption_refuses_dispatch() {
     let mut changed = scope.clone();
     changed.authority = "1".repeat(64).parse().unwrap();
     let result = dispatch
-        .run(|| async { Some(changed.clone()) }, async |_| Some(()))
+        .run(|| async { Some(changed.clone()) }, async |_| Some(200))
         .await;
     assert!(matches!(result, Err(Error::Refused)));
 }
@@ -305,34 +381,6 @@ async fn a_refused_consumption_record_cannot_dispatch() {
         ledger.consume(&op, op.scope(), request()).await,
         Err(Error::Unavailable)
     ));
-}
-
-#[tokio::test]
-async fn an_approval_whose_entry_is_refused_is_not_made_later_either() {
-    let (broker, op) = pending().await;
-    let ledger = Ledger::new(broker.state());
-    let mut auth = broker.enroll_soft_passkey().await;
-    let (id, options) = ledger.begin(&op).await.unwrap();
-    let credential = auth
-        .do_authentication(TEST_ORIGIN.parse().unwrap(), options)
-        .unwrap();
-    hold_audit(&broker).await;
-    let result = ledger.approve(&op, &id, &credential).await;
-    sqlx::raw_sql("DROP TRIGGER hold_it ON audit_entries")
-        .execute(&broker.state().pool)
-        .await
-        .unwrap();
-    assert!(matches!(result, Err(Error::Unavailable)));
-    // Nothing waits that could still say that it was approved, or make it so.
-    let requests = &broker.state().requests;
-    assert_eq!(requests.unwritten_entry_count().await.unwrap(), 0);
-    let log = warden_broker::testkit::audit_text(&broker.state().pool).await;
-    assert!(!log.contains(r#""outcome":"approved""#), "{log}");
-    assert!(matches!(
-        ledger.consume(&op, op.scope(), request()).await,
-        Err(Error::Refused)
-    ));
-    assert!(matches!(ledger.status(&op).await, Ok(Status::Pending)));
 }
 
 #[tokio::test]
@@ -369,7 +417,7 @@ async fn revocation_during_final_launch_check_blocks_send() {
             async |guard| {
                 exchanged.store(true, Ordering::SeqCst);
                 assert!(matches!(guard.before_send().await, Err(Error::Refused)));
-                None::<()>
+                None::<u16>
             },
         )
         .await;
@@ -396,7 +444,7 @@ async fn lost_launch_during_exchange_blocks_application_send() {
             async |guard| {
                 active.store(false, std::sync::atomic::Ordering::SeqCst);
                 assert!(matches!(guard.before_send().await, Err(Error::Refused)));
-                None::<()>
+                None::<u16>
             },
         )
         .await;

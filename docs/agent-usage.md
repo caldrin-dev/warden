@@ -35,9 +35,7 @@ the rule may shorten the window or reuse an equivalent live grant. Revoking
 your grant leaves the owner's rule in place. If the destination changed, the rule stops
 and your request waits for the owner, who can renew the rule from it.
 
-The [standalone launcher](#standalone-launcher) has separate
-[saved proxy rules](proxy-operation.md#saved-proxy-rules) for selected
-Nomad operations. Exec and deletion always require a new decision.
+Each Nomad operation of the [standalone launcher](#standalone-launcher) needs a new decision.
 
 ## One-time setup
 
@@ -365,8 +363,7 @@ On macOS, use the trusted host launcher outside the tool sandbox. The
 host's own approvals still apply. Use the machine's existing
 [device login](trusted-devices.md#use-and-revoke) with `WARDEN_PROFILE`
 unset. Serve authenticates the device. No extra signing key or controller
-is needed. All programs on the device share that identity and its saved
-rules. A goal or session label cannot identify a caller.
+is needed. All programs on the device share that identity. A goal or session label cannot identify a caller.
 
 The broker must separately enroll that identity for the project,
 repository, target and origin. The launcher checks the broker's audience
@@ -375,22 +372,21 @@ profile also works with its own enrollment and pinned audience. A bearer
 or existing API grant cannot authorize a launch. If authentication fails,
 the launcher stops.
 
-An owner can choose **Approve automatically next time** on eligible
-Nomad requests, select limits and confirm **Approve and save rule** with
-a passkey. [Saved rules](proxy-operation.md#saved-proxy-rules) work
-across launches with or without a controller. Start the tool normally
-and give a fresh goal. Host approvals still apply.
+Each operation is a [request](proxy-operation.md#a-call-is-a-request) like any other: the
+owner finds it in **Pending** if the notification was missed. `warden status` shows its ID while
+it waits, and `warden request cancel <id>` withdraws it. It [waits as long as any other
+request](proxy-operation.md#how-long-a-call-lives), 30 minutes by default, and is sent as soon as it
+is approved. The operations that still wait are cancelled when the launch ends or the broker
+restarts. The launch has no time limit of its own: it ends with the tool, or when the launcher
+has not reached the broker for 15 minutes.
 
 For [blocking reads](proxy-operation.md#nomad-blocking-reads), allow
-time for Nomad to respond before the two-minute token expires. A saved
-polling rule can vary a whole-second wait expressed in the same units
-as reviewed, for example from `10000ms` to `60000ms`. A timeout spends
-the use. The launcher never resubmits the request.
+time for Nomad to respond before the two-minute token expires. A timeout spends
+the approval. The launcher never resubmits the request.
 
 Before an exec, the stock Nomad CLI can list allocations by ID prefix,
-read an allocation and check its node. The owner can save each of those
-reads separately. An identical command can then reuse those reads while
-their rules remain active. The node check returns only the HTTP status.
+read an allocation and check its node. Each of those reads asks the owner.
+The node check returns only the HTTP status.
 Each exec still needs a fresh decision, including when the reads match.
 
 The operator puts `launch.toml` next to that profile's `config.toml`,
@@ -760,7 +756,8 @@ the request.
 
 `warden status` shows your pending requests, under `pending requests:`, with the ID,
 the access, the window, the fingerprint, the goal, any session label and link, and
-when each was made and expires. Looking is safe: it does not notify the owner, is not written to the audit log, and
+when each was made and expires. An operation of `warden launch` is listed too, without a
+window. Looking is safe: it does not notify the owner, is not written to the audit log, and
 does not count against your request limits. It never shows the approval link, which goes
 only to the owner.
 

@@ -135,6 +135,11 @@ impl ExactScope {
                     off_default_branch: !facts.on_default_branch,
                 }
             }
+            (Access::Operation(_), ..) => {
+                return Err(refused(
+                    "an operation of `warden launch` is approved one at a time",
+                ));
+            }
             _ => {
                 return Err(refused(
                     "the requested access no longer matches its destination",

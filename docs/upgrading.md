@@ -120,8 +120,15 @@ new broker does not start. From 0.36.0:
 
 4. Start the new broker and run `warden-server doctor`.
 
+The migration deletes the saved rules for operations of `warden launch`, and the records of
+earlier operations. Until a later release has rules for them again, each operation asks the
+owner. Before step 1, let running launches end: an operation in progress is cut off, and may
+have been carried out.
+
 To go back to 0.36.0, restore the backup of step 2 into a new database. The new broker writes
-the audit entry type `request_unheard`, and 0.36.0 refuses a log that holds one.
+the audit entry types `request_unheard` and `operation_lost`, and 0.36.0 refuses a log that
+holds one. Put the CLI back to 0.36.0 too on machines that use `warden launch`: 0.36.0 refuses
+a launch of the new CLI.
 
 From 0.35.0 or earlier, follow [the next section](#the-audit-log-moves-to-postgresql), and apply
 0010 the same way right after 0009, in its step 6.
@@ -136,6 +143,12 @@ up after 11 minutes, so its requests end after about 13 minutes. See
 each needs your review and passkey. An entry of `WARDEN_GITHUB_RULES_FILE` that names such an
 agent could not be enabled before and now can. Read [what a copied key then
 gives](threat-model.md#automatic-approvals) first.
+
+**Upgrade the broker before the CLI on machines that use `warden launch`.** An older broker
+refuses a launch of the new CLI, which then says to upgrade the broker first. An older CLI works
+with the new broker as before: its launch lasts 15 minutes at most, and its operations end with
+it. With the new CLI [an operation waits](proxy-operation.md#how-long-a-call-lives) like any other
+request, and must be sent within five minutes of its approval.
 
 ## The audit log moves to PostgreSQL
 

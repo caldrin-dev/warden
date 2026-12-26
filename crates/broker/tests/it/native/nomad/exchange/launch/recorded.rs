@@ -9,15 +9,13 @@ const APPROVED: &str = "(SELECT operation FROM proxy_operations WHERE phase='app
 
 const PATH: &str = "/v1/jobs?namespace=build&region=west";
 
-/// Sign the ceremony that `begin` starts for `choice`, ready to finish it.
-pub(super) async fn signed(f: &Fixture, begin: &str, choice: &Value) -> Value {
+/// The signed answer that approves the request at `url`, whose page showed `digest`.
+pub(super) async fn signed(f: &Fixture, url: &str, digest: &str) -> Value {
     let mut passkey = f.broker.enroll_soft_passkey().await;
-    let started = f.broker.post_json(begin, choice).await;
+    let choice = json!({"window":"15m","target":digest});
+    let started = f.broker.post_json(&format!("{url}/begin"), &choice).await;
     let (ceremony, credential) = TestBroker::sign(&mut passkey, &started);
-    let mut finish = choice.clone();
-    finish["ceremony"] = json!(ceremony);
-    finish["credential"] = json!(credential);
-    finish
+    json!({"ceremony":ceremony,"credential":credential})
 }
 
 /// Whether the caller of `answer` was told that its operation is approved.
@@ -67,9 +65,9 @@ async fn launch_and_operation(is_device: bool) {
     let f = Fixture::of(is_device).await;
     let creation = Flow {
         name: "operation",
-        commit: (ANY, "proxy_operations"),
-        stored: &["proxy_operations"],
-        entries: &[r#""outcome":"pending""#],
+        commit: (ANY, "requests"),
+        stored: &["requests"],
+        entries: &[r#""type":"request_created""#],
     };
     let body = json!({"generation":f.generation,"request":request()});
     let created = check(&f.broker, creation, async || {
@@ -81,12 +79,12 @@ async fn launch_and_operation(is_device: bool) {
     let (reference, url, digest) = f.propose().await;
     let approval = Flow {
         name: "approval",
+        stored: &["requests", "proxy_operations"],
         entries: &[r#""outcome":"approved""#],
         ..creation
     };
     let decided = check(&f.broker, approval, async || {
-        let finish = signed(&f, &format!("{url}/begin"), &json!({"target":digest})).await;
-        let finish = json!({"ceremony":finish["ceremony"],"credential":finish["credential"]});
+        let finish = signed(&f, &url, &digest).await;
         let (f, url) = (&f, &url);
         Box::pin(async move { told(&f.broker.post_json(&format!("{url}/finish"), &finish).await) })
     });
@@ -94,8 +92,9 @@ async fn launch_and_operation(is_device: bool) {
 
     let consumption = Flow {
         name: "use",
+        commit: (ANY, "proxy_operations"),
+        stored: &["proxy_operations"],
         entries: &[r#""outcome":"consumed""#],
-        ..creation
     };
     let send = json!({"operation_b64":reference["operation_b64"],"request":request()});
     f.upstream.script_route(
@@ -115,47 +114,10 @@ async fn launch_and_operation(is_device: bool) {
 }
 
 #[tokio::test]
-async fn a_rule_for_operations_and_its_use_exist_with_their_entries_or_not_at_all() {
-    let f = Fixture::new().await;
-    let (reference, url, digest) = f.propose().await;
-    let rule = Flow {
-        name: "rule",
-        commit: (ANY, "proxy_rules"),
-        stored: &["proxy_rules", "proxy_operations"],
-        entries: &[r#""outcome":"authorized rule "#],
-    };
-    let choice = json!({"target":digest,"advance":false,"uses":1,"duration":900});
-    let mut wrong = check(&f.broker, rule, async || {
-        let finish = signed(&f, &format!("{url}/automatic/begin"), &choice).await;
-        let (f, url) = (&f, &url);
-        Box::pin(async move {
-            let path = format!("{url}/automatic/finish");
-            told(&f.broker.post_json(&path, &finish).await)
-        })
-    })
-    .await;
-
-    let generation = super::automatic::launch(&f, &reference["operation_b64"]).await;
-    let body = json!({"generation":generation,"request":request()});
-    let automatic = Flow {
-        name: "use of a rule",
-        commit: (ANY, "proxy_rules"),
-        stored: &["proxy_rules", APPROVED],
-        entries: &[r#""outcome":"automatic "#],
-    };
-    let used = check(&f.broker, automatic, async || {
-        Box::pin(async { approved(&f.post("create", &body).await) })
-    });
-    wrong.extend(used.await);
-    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-}
-
-#[tokio::test]
 async fn a_step_of_an_approved_deployment_exists_with_its_entry_or_not_at_all() {
     let step = Flow {
         name: "deployment step",
-        // The step is added in a commit of its own, still pending.
-        commit: ("UPDATE", "proxy_operations"),
+        commit: (ANY, "proxy_operations"),
         stored: &[APPROVED],
         entries: &[r#""outcome":"deployment-approved/"#],
     };

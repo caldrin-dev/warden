@@ -4,7 +4,8 @@ use maud::{Html, html};
 use warden_broker_proto::{Access, Window};
 
 use super::{
-    choose, destination_access, github_token, icon, layout, release, stated_fields, window_words,
+    choose, destination_access, github_token, icon, layout, operation_details, release,
+    stated_fields, window_words,
 };
 use crate::requests::automatic::{ENROLL_COMMAND, Eligibility};
 use crate::requests::{Destination, LinkHosts, PendingView};
@@ -29,6 +30,10 @@ fn question(view: &PendingView) -> Html {
                 Access::CommitSigning {} => " to sign commits",
                 Access::Release { .. } if is_unmerged(view) => " to release unmerged code",
                 Access::Release { .. } => " to publish a release",
+                Access::Operation(call) => {
+                    @if call.deployment { " to make one deployment on " } @else { " to send one call to " }
+                    em { bdi { (call.target) } }
+                }
             }
             span.prompt { "?" }
         }
@@ -56,11 +61,32 @@ pub(in crate::approval) fn for_identity(
 ) -> Html {
     let remaining = (view.expires_at - now).max(0);
     let not_approvable = github_token::not_approvable(view);
+    let call = match (&view.request.access, &view.operation) {
+        (Access::Operation(access), Some(review)) => Some((access, review)),
+        _ => None,
+    };
+    let reason = html! {
+        div.field.reason {
+            span { "Reason from " bdi { (view.agent) } }
+            bdi.said { (view.request.goal) }
+        }
+    };
+    let technical_details = html! {
+        details.disclosure {
+            summary { "Technical details" }
+            (super::connection_details(&view.request, &view.destination))
+            @if let Some((_, review)) = call { (operation_details::details(review)) }
+            span.fp-hex { "In hex " code { (view.fingerprint) } }
+        }
+    };
     // The script sends data-target back when approval begins, binding
     // the decision to the destination shown here, and data-keep with it when
-    // the page shows a part of the request.
+    // the page shows a part of the request. A single call is over before the owner could
+    // find it under Access, so data-single has its receipt lead to History.
     let content = html! {
-        main.split #approval data-target=(view.destination_digest()) data-keep=[choose::keep(view)] {
+        main.split.unpinned[call.is_some_and(|(access, review)| operation_details::unpins(access, review))]
+            #approval data-target=(view.destination_digest()) data-keep=[choose::keep(view)]
+            data-single=[call.filter(|(access, _)| !access.deployment).map(|_| "yes")] {
             div.col {
                 span.expiry {
                     "Request "
@@ -69,19 +95,22 @@ pub(in crate::approval) fn for_identity(
                     }
                 }
                 (question(view))
-                div.field.tight {
-                    @if let (Destination::Api(policy), Some(part)) = (&view.destination, &view.api) {
-                        (super::scope_access(policy, &part.kept))
-                    } @else if let Destination::Release(policy) = &view.destination {
-                        (release::access(&view.request, policy, view.release.as_ref()))
-                    } @else {
-                        (destination_access(&view.agent, &view.request, &view.destination, view.github.as_ref()))
+                @if let Some((access, review)) = call {
+                    (operation_details::request(access, review, &reason))
+                    // Not in the decision panel, which would then cover the call on a small phone.
+                    (technical_details)
+                } @else {
+                    div.field.tight {
+                        @if let (Destination::Api(policy), Some(part)) = (&view.destination, &view.api) {
+                            (super::scope_access(policy, &part.kept))
+                        } @else if let Destination::Release(policy) = &view.destination {
+                            (release::access(&view.request, policy, view.release.as_ref()))
+                        } @else {
+                            (destination_access(&view.agent, &view.request, &view.destination, view.github.as_ref()))
+                        }
                     }
-                }
-                (choose::on_approval(view, token))
-                div.field.reason {
-                    span { "Reason from " bdi { (view.agent) } }
-                    bdi.said { (view.request.goal) }
+                    (choose::on_approval(view, token))
+                    (reason)
                 }
                 @if view.request.session.is_some() || view.request.link.is_some() {
                     details.disclosure {
@@ -96,6 +125,9 @@ pub(in crate::approval) fn for_identity(
             div.col {
                 @if let Some(message) = &not_approvable {
                     (message)
+                } @else if call.is_some() {
+                    // The script sends the window of the request, which says nothing here.
+                    input #grant-window type="hidden" value=(view.request.window);
                 } @else {
                     (window_picker(view))
                 }
@@ -103,11 +135,7 @@ pub(in crate::approval) fn for_identity(
                     span { "Fingerprint · match with the agent" }
                     code.fingerprint { (view.fingerprint.words()) }
                 }
-                details.disclosure {
-                    summary { "Technical details" }
-                    (super::connection_details(&view.request, &view.destination))
-                    span.fp-hex { "In hex " code { (view.fingerprint) } }
-                }
+                @if call.is_none() { (technical_details) }
                 div.actions {
                     div.btns {
                         button.btn.deny #deny type="button" { "Deny" }

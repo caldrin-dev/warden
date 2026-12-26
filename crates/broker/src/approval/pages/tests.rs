@@ -18,9 +18,12 @@ mod github_page;
 mod grants_page;
 mod history_page;
 mod layout;
+mod operation_fixtures;
+mod operation_page;
 mod release_fixtures;
 mod release_page;
 mod self_contained;
+mod signing_fixtures;
 mod stacked_text;
 mod wrong_clock_page;
 
@@ -31,8 +34,8 @@ use http::{HeaderName, Method};
 use maud::Html;
 use url::Url;
 use warden_broker_proto::{
-    Access, AgentName, ApiGrant, CommitSigningGrant, CreateRequest, Fingerprint, Goal, GrantAccess,
-    Id, RelayGrant, SecretName, SshGrant, TargetName, UnixUser, Window,
+    Access, AgentName, ApiGrant, CreateRequest, Fingerprint, Goal, GrantAccess, Id, RelayGrant,
+    SecretName, SshGrant, TargetName, UnixUser, Window,
 };
 
 use super::super::{LiveGrant, LiveProxyCall, LiveRelaySession};
@@ -40,9 +43,7 @@ use super::{
     approve, cancelled, enroll, grants, history, internal_error, not_found, not_pending,
     unavailable, unreadable_grant,
 };
-use crate::policy::{
-    AllowedMethods, ApiSecretPolicy, CommitSigningPolicy, Listing, SshMode, SshTarget, ValueFormat,
-};
+use crate::policy::{AllowedMethods, ApiSecretPolicy, Listing, SshMode, SshTarget, ValueFormat};
 use crate::requests::{
     ActiveGrant, Cancellation, Destination, HistoryEntry, LinkHosts, PendingEntry, PendingView,
 };
@@ -156,36 +157,6 @@ fn any_method_destination() -> Destination {
     destination
 }
 
-fn signing_request() -> CreateRequest {
-    CreateRequest {
-        goal: goal("Sign my commits on the warden repository"),
-        access: Access::CommitSigning {},
-        window: Window::D30,
-        session: None,
-        link: None,
-    }
-}
-
-fn signing_destination() -> Destination {
-    Destination::CommitSigning(CommitSigningPolicy {
-        public_key: "ssh-ed25519 AAAA".to_owned(),
-        key_fingerprint: "SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8".to_owned(),
-    })
-}
-
-fn signing_grants() -> Vec<ActiveGrant> {
-    let mut grant = active(
-        9,
-        signing_request(),
-        GrantAccess::CommitSigning(CommitSigningGrant {
-            key_fingerprint: "SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8".to_owned(),
-            digest: "0".repeat(64),
-        }),
-    );
-    grant.not_after = NOW + 26 * 86_400;
-    vec![grant]
-}
-
 fn pending(agent: AgentName, request: CreateRequest, destination: Destination) -> PendingView {
     PendingView {
         id: id(1),
@@ -197,6 +168,7 @@ fn pending(agent: AgentName, request: CreateRequest, destination: Destination) -
         release: None,
         github: None,
         api: None,
+        operation: None,
     }
 }
 
@@ -458,50 +430,6 @@ fn stated_pages() -> Vec<(&'static str, Html)> {
     ]
 }
 
-/// The pages of a commit signing grant.
-fn commit_signing_pages() -> Vec<(&'static str, Html)> {
-    vec![
-        (
-            "approve-commit-signing",
-            approve(
-                &pending(
-                    agent("build-agent"),
-                    signing_request(),
-                    signing_destination(),
-                ),
-                &LinkHosts::default(),
-                NOW,
-            ),
-        ),
-        (
-            "grants-commit-signing",
-            grants(
-                &signing_grants(),
-                &idle(&signing_grants()),
-                &LinkHosts::default(),
-                NOW,
-                0,
-            ),
-        ),
-        (
-            "history-commit-signing",
-            history(
-                &[HistoryEntry {
-                    id: id(9),
-                    agent: agent("build-agent"),
-                    fingerprint: fingerprint(9),
-                    request: signing_request(),
-                    status: "approved".to_owned(),
-                    created_at: NOW - 600,
-                    granted_secs: Some(2_592_000),
-                    details: crate::requests::history::Details::default(),
-                }],
-                &LinkHosts::default(),
-            ),
-        ),
-    ]
-}
-
 /// Pages showing the longest spelling, five of the longest words: what the
 /// layouts must hold without clipping.
 fn longest_fingerprint_pages() -> Vec<(&'static str, Html)> {
@@ -541,7 +469,7 @@ fn longest_fingerprint_pages() -> Vec<(&'static str, Html)> {
 
 /// The pages of each kind of access added after the first three.
 fn kind_pages() -> impl Iterator<Item = (&'static str, Html)> {
-    commit_signing_pages()
+    signing_fixtures::commit_signing_pages()
         .into_iter()
         .chain(github_fixtures::github_token_pages())
         .chain(github_fixtures::github_extras_pages())
@@ -556,7 +484,7 @@ fn kind_pages() -> impl Iterator<Item = (&'static str, Html)> {
         .chain(wrong_clock_page::wrong_clock_pages())
         .chain([history_page::damaged_page()])
         .chain(damaged_page::damaged_pages())
-        .chain(operation_pages())
+        .chain(operation_fixtures::operation_pages())
         .chain([(
             "unreadable-grant",
             unreadable_grant(
@@ -564,121 +492,6 @@ fn kind_pages() -> impl Iterator<Item = (&'static str, Html)> {
                  Nothing was done. Revoke it on Access first.",
             ),
         )])
-}
-
-fn proxy_saved_page(rule: &str, deploy: &super::operation::View<'_>) -> Html {
-    let saved = super::operation::saved(
-        &[(
-            rule.to_owned(),
-            format!(
-                "Nomad deploy worker · namespace default · region global\nDevice-wide build-agent · cluster · example/service · project {}\nReturns {}\nMatching: fresh positive plan index\nSource: {}",
-                deploy.op.scope().project,
-                deploy.disclosure,
-                deploy.op.digest()
-            ),
-            NOW + 900,
-            5,
-        )],
-        NOW,
-    );
-    super::access(&[], &[], &LinkHosts::default(), NOW, 0, &saved)
-}
-
-fn operation_pages() -> [(&'static str, Html); 7] {
-    let operation = warden_broker_proto::operation::Operation::parse(
-        include_str!("../../../../../fuzz/seeds/proxy_operation/nomad")
-            .trim()
-            .as_bytes(),
-        1_700_000_001,
-    )
-    .unwrap();
-    let review = super::operation::View {
-        rule: None,
-        open: true,
-        deployment_log: None,
-        automatic: Some(false),
-        agent: &agent("build-agent"),
-        device_wide: true,
-        goal: &Goal::try_from("Check the build queue".to_owned()).unwrap(),
-        op: &operation,
-        origin: "https://cluster.example:4646",
-        line: "GET /v1/jobs?namespace=build",
-        details: "accept: application/json\nBody: ",
-        effects: "Read job metadata with management access.",
-        disclosure: "HTTP status, query metadata and workload names.",
-    };
-    let mut scope = operation.scope().clone();
-    scope.deployment = Some("f".repeat(64).parse().unwrap());
-    scope.provider = warden_broker_proto::operation::Provider::Nomad {
-        namespace: "default".into(),
-        region: "global".into(),
-    };
-    let deployment = warden_broker_proto::operation::Operation::bind(
-        &scope,
-        warden_broker_proto::operation::Request {
-            transport: warden_broker_proto::operation::Transport::Http,
-            method: &Method::PUT,
-            path_and_query: &"/v1/job/worker/plan".parse().unwrap(),
-            headers: &[],
-            body: b"{}",
-        },
-        1_700_000_001,
-    )
-    .unwrap();
-    let deploy = super::operation::View {
-        automatic: Some(true),
-        op: &deployment,
-        goal: &Goal::try_from("Deploy the staging service".to_owned()).unwrap(),
-        line: "PUT /v1/job/worker/plan",
-        effects: "Plan job worker, then register this exact job once at modify index 8. Management access can execute code, persist access or replace the broker. Allow up to 24 reads from returned IDs for at most five minutes. This includes two cleanup lookups limited to the registered job ID, namespace and revision. Deletion requires separate approval.",
-        disclosure: "Plan changes and counts, evaluation and deployment status, allocation and task names, IDs, timestamps and indexes.",
-        ..review
-    };
-    let rule = "22222222222222222222222222222222";
-    [
-        ("proxy-saved", proxy_saved_page(rule, &deploy)),
-        (
-            "proxy-approved",
-            super::operation::render(
-                &super::operation::View {
-                    rule: Some(rule),
-                    ..deploy
-                },
-                crate::operation::Status::Approved,
-                1_700_000_001,
-            ),
-        ),
-        (
-            "approve-deployment-log",
-            super::operation::render(
-                &super::operation::View {
-                    deployment_log: Some(&warden_broker_proto::launch::Log {
-                        task: "app".into(),
-                        stream: "stderr".into(),
-                    }),
-                    ..deploy
-                },
-                crate::operation::Status::Pending,
-                1_700_000_001,
-            ),
-        ),
-        (
-            "approve-deployment",
-            super::operation::render(&deploy, crate::operation::Status::Pending, 1_700_000_001),
-        ),
-        (
-            "deployment-active",
-            super::operation::render(&deploy, crate::operation::Status::Completed, 1_700_000_001),
-        ),
-        (
-            "approve-operation",
-            super::operation::render(&review, crate::operation::Status::Pending, 1_700_000_001),
-        ),
-        (
-            "approved-operation",
-            super::operation::render(&review, crate::operation::Status::Approved, 1_700_000_001),
-        ),
-    ]
 }
 
 /// The pages of a link that approves nothing.

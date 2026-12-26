@@ -6,7 +6,9 @@ use super::super::{access_page, automatic, history_filtered, pending_page};
 use super::{NOW, active_grants, history_entries, id, idle, pending_entries};
 use crate::requests::automatic::{UnreadableRule, page_fixture};
 use crate::requests::history::{Filter, Limited};
-use crate::requests::{ActiveGrants, LinkHosts, PendingList, UnreadableGrant, UnreadableRequest};
+use crate::requests::{
+    ActiveGrants, ActiveOperations, LinkHosts, PendingList, UnreadableGrant, UnreadableRequest,
+};
 
 fn bot() -> warden_broker_proto::AgentName {
     "build-agent".parse().unwrap()
@@ -61,7 +63,16 @@ fn access() -> Html {
     };
     let saved = automatic::saved_rules(&[], &rules(), NOW);
     let live = idle(&grants.readable);
-    access_page(&grants, &live, &LinkHosts::default(), NOW, 0, &saved)
+    let calls = ActiveOperations::default();
+    access_page(
+        &calls,
+        &grants,
+        &live,
+        &LinkHosts::default(),
+        NOW,
+        0,
+        &saved,
+    )
 }
 
 fn pending(readable: usize, unreadable: Vec<UnreadableRequest>) -> Html {

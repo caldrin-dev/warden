@@ -168,6 +168,25 @@ async fn renewal_cannot_change_identity_extend_expired_leases_or_reopen_closed_g
 }
 
 #[tokio::test]
+async fn a_renewal_cannot_change_protocol() {
+    // Without the field it is protocol 1.
+    for (first, second) in [(None, Some(2)), (Some(2), None), (Some(2), Some(1))] {
+        let (broker, key, mut body) = fixture().await;
+        for (protocol, status) in [
+            (Some(0), StatusCode::FORBIDDEN),
+            (Some(3), StatusCode::FORBIDDEN),
+            (first, StatusCode::OK),
+            (first, StatusCode::OK),
+            (second, StatusCode::FORBIDDEN),
+        ] {
+            body["protocol"] = json!(protocol);
+            let answer = post(&broker, &key, REGISTER, &body).await;
+            assert_eq!(answer.status, status, "{first:?} {protocol:?}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn replacing_offline_policy_requires_a_new_generation_but_allows_closure() {
     let (broker, key, body) = fixture().await;
     assert_eq!(

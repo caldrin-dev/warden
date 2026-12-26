@@ -8,17 +8,24 @@ use warden_broker::{
         nomad::{classify, execute},
     },
     policy::SecretBackend as _,
-    testkit::{TEST_ORIGIN, TEST_START},
+    requests::Clock as _,
+    testkit::TEST_START,
 };
 use warden_broker_proto::{
     Id,
-    operation::{Principal, Provider, Request, Scope, Transport},
+    operation::{Operation, Principal, Provider, Request, Scope, Transport},
 };
-use webauthn_authenticator_rs::WebauthnAuthenticator as _;
 
 mod disclosure;
-mod launch;
+pub(crate) mod launch;
 mod streams;
+
+/// `request` in `scope`, approved.
+async fn approved(broker: &TestBroker, scope: &Scope, request: Request<'_>) -> Operation {
+    let op = Operation::bind(scope, request, broker.clock.now()).unwrap();
+    broker.approve_call(&op).await.unwrap();
+    op
+}
 
 fn jobs(path: &PathAndQuery) -> Request<'_> {
     Request {
@@ -80,6 +87,9 @@ fn job_scope_includes_body_routing_and_fails_closed_on_conflict() {
         br#"{"Job":{"ID":"service"},"EnforceIndex":true,"JobModifyIndex":91}"#,
     )
     .unwrap();
+    assert_eq!(registration.job.as_deref(), Some("service"));
+    let planned = classify_job(&query, br#"{"Job":{"ID":"demo"}}"#).unwrap();
+    assert_eq!(planned.job.as_deref(), Some("demo"));
     assert!(registration.effects.contains("service"));
     assert!(registration.effects.contains("91"));
     for (path, body) in [
@@ -210,7 +220,12 @@ async fn setup(
 }
 
 fn token() -> serde_json::Value {
-    json!({"Type":"management","Global":false,"SecretID":TOKEN,"CreateTime":time(0),"ExpirationTime":time(120)})
+    token_at(0)
+}
+
+/// The token of a login `seconds` after the start of the test.
+fn token_at(seconds: i64) -> serde_json::Value {
+    json!({"Type":"management","Global":false,"SecretID":TOKEN,"CreateTime":time(seconds),"ExpirationTime":time(seconds + 120)})
 }
 
 #[tokio::test]
@@ -220,14 +235,8 @@ async fn rotated_destination_or_expired_token_stops_final_send() {
     let request = jobs(&path);
     for rotate in [true, false] {
         let (server, upstream, broker, scope, mut item) = setup(request).await;
-        let mut auth = broker.enroll_soft_passkey().await;
         let ledger = Ledger::new(broker.state());
-        let op = ledger.create(&scope, request).await.unwrap();
-        let (id, options) = ledger.begin(&op).await.unwrap();
-        let assertion = auth
-            .do_authentication(TEST_ORIGIN.parse().unwrap(), options)
-            .unwrap();
-        ledger.approve(&op, &id, &assertion).await.unwrap();
+        let op = approved(&broker, &scope, request).await;
         let gate = Gate::new();
         upstream.script_route(
             "/v1/acl/login",
@@ -291,7 +300,6 @@ async fn new_operation_is_status_only_and_cannot_be_substituted_at_send() {
         ..jobs(&path)
     };
     let (_server, upstream, broker, mut scope, _) = setup(request).await;
-    let mut auth = broker.enroll_soft_passkey().await;
     let ledger = Ledger::new(broker.state());
     upstream.script_route(
         "/v1/acl/login",
@@ -304,12 +312,7 @@ async fn new_operation_is_status_only_and_cannot_be_substituted_at_send() {
     for changed in [true, false] {
         scope.operation = Id::random();
         scope.nonce = Id::random();
-        let op = ledger.create(&scope, request).await.unwrap();
-        let (id, options) = ledger.begin(&op).await.unwrap();
-        let assertion = auth
-            .do_authentication(TEST_ORIGIN.parse().unwrap(), options)
-            .unwrap();
-        ledger.approve(&op, &id, &assertion).await.unwrap();
+        let op = approved(&broker, &scope, request).await;
         let dispatch = ledger.consume(&op, &scope, request).await.unwrap();
         let actual = if changed {
             Request {
@@ -341,7 +344,6 @@ async fn owner_bound_login_limits_management_lifetime_and_disclosure() {
     let path = PathAndQuery::from_static("/v1/jobs?namespace=build&region=west");
     let request = jobs(&path);
     let (_server, upstream, broker, mut scope, _) = setup(request).await;
-    let mut auth = broker.enroll_soft_passkey().await;
     let ledger = Ledger::new(broker.state());
     for (field, value) in [
         ("Type", json!("client")),
@@ -356,12 +358,7 @@ async fn owner_bound_login_limits_management_lifetime_and_disclosure() {
     ] {
         scope.operation = Id::random();
         scope.nonce = Id::random();
-        let op = ledger.create(&scope, request).await.unwrap();
-        let (id, options) = ledger.begin(&op).await.unwrap();
-        let assertion = auth
-            .do_authentication(TEST_ORIGIN.parse().unwrap(), options)
-            .unwrap();
-        ledger.approve(&op, &id, &assertion).await.unwrap();
+        let op = approved(&broker, &scope, request).await;
         let mut response = token();
         if !field.is_empty() {
             response[field] = value;

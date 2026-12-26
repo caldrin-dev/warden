@@ -18,6 +18,7 @@ use tokio::process::{Child, Command};
 use tokio::time::timeout;
 
 mod broker;
+mod lease;
 mod supervisor;
 mod tls;
 pub(super) use supervisor::{Options, run};

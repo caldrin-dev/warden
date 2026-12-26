@@ -1,9 +1,12 @@
 //! What the owner decides on: a pending request, or what a choice leaves of it, with the
 //! digest that binds their passkey to it.
 
+use std::sync::Arc;
+
 use warden_broker_proto::{AgentName, CreateRequest, Fingerprint, Id};
 
 use super::{ApiPart, Destination, GithubPending, ReleaseFacts};
+use crate::api::launch::Review;
 
 /// What the approval page shows for a pending request.
 #[derive(Debug, Clone)]
@@ -28,6 +31,8 @@ pub struct PendingView {
     /// What the owner keeps of an API request, when that is not all of it; `None` for all
     /// of it and for other kinds.
     pub api: Option<ApiPart>,
+    /// The call of an operation request, held in memory only; `None` for other kinds.
+    pub(crate) operation: Option<Arc<Review>>,
 }
 
 impl PendingView {
