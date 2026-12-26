@@ -40,6 +40,7 @@ zeroize.workspace = true
 # The agent key lives in the macOS Keychain. Elsewhere only the
 # WARDEN_AGENT_KEY environment variable is supported.
 [target.'cfg(target_os = "macos")'.dependencies]
+nix.workspace = true
 apple-native-keyring-store.workspace = true
 futures-util = { workspace = true, features = ["sink"] }
 rustix = { workspace = true, features = ["event"] }

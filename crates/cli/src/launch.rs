@@ -24,7 +24,8 @@ pub(super) use supervisor::{Options, run};
 
 // Re-exec before the runtime opens descriptors. Running this entry point
 // directly confers no authority. Only the supervisor retains a Child handle.
-pub(super) const CHILD: &str = "--internal-isolated-client";
+const BOOTSTRAP: &str = "--internal-client-bootstrap";
+const CHILD: &str = "--internal-isolated-client";
 const PROFILE: &str = r#"
 (version 1)
 (deny default)
@@ -47,11 +48,49 @@ const PROFILE: &str = r#"
 (allow network-outbound (remote tcp4 (param "RELAY")))
 "#;
 
-pub(super) fn enter() -> ExitCode {
-    if isolate().is_err() {
+pub(super) fn early_entry() -> Option<ExitCode> {
+    let result = match std::env::args_os().nth(1)?.to_str()? {
+        BOOTSTRAP => bootstrap(),
+        CHILD => isolate(),
+        _ => return None,
+    };
+    if result.is_err() {
         crate::tell("warden: cannot isolate client");
     }
-    ExitCode::FAILURE
+    Some(ExitCode::FAILURE)
+}
+
+/// macOS can leave an inheritable socket open after resolving the broker.
+/// Replace only this child, preserving the PID tracked by the supervisor.
+/// The new image still checks every descriptor before starting the client.
+fn bootstrap() -> Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    use nix::libc::{POSIX_SPAWN_CLOEXEC_DEFAULT, POSIX_SPAWN_SETEXEC};
+    use nix::spawn::{PosixSpawnAttr, PosixSpawnFileActions, PosixSpawnFlags, posix_spawn};
+
+    let mut attr = PosixSpawnAttr::init()?;
+    attr.set_flags(PosixSpawnFlags::from_bits_retain(
+        POSIX_SPAWN_SETEXEC | POSIX_SPAWN_CLOEXEC_DEFAULT,
+    ))?;
+    let mut actions = PosixSpawnFileActions::init()?;
+    for fd in 0..=2 {
+        actions.add_dup2(fd, fd)?;
+    }
+    let exe = std::env::current_exe()?;
+    let mut args = vec![
+        CString::new(exe.as_os_str().as_bytes())?,
+        CString::new(CHILD)?,
+    ];
+    for arg in std::env::args_os().skip(2) {
+        args.push(CString::new(arg.as_bytes())?);
+    }
+    let mut input = OsString::from("WARDEN_LAUNCH_INPUT=");
+    input.push(std::env::var_os("WARDEN_LAUNCH_INPUT").context("missing launch input")?);
+    let env = [CString::new(input.as_bytes())?];
+    posix_spawn(exe.as_path(), &actions, &attr, &args, &env)?;
+    anyhow::bail!("client re-exec returned")
 }
 
 fn isolate() -> Result<()> {
@@ -146,7 +185,7 @@ impl Launch {
             .env_clear()
             .env("WARDEN_LAUNCH_INPUT", input)
             .current_dir("/")
-            .arg(CHILD)
+            .arg(BOOTSTRAP)
             .arg(local.port().to_string())
             .arg(tls.certificate())
             .arg(client)
