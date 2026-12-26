@@ -558,6 +558,7 @@ fn kind_pages() -> impl Iterator<Item = (&'static str, Html)> {
         .chain([history_page::damaged_page()])
         .chain(damaged_page::damaged_pages())
         .chain(operation_fixtures::operation_pages())
+        .chain(operation_fixtures::operation_rule_pages())
         .chain([(
             "unreadable-grant",
             unreadable_grant(

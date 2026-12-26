@@ -46,164 +46,173 @@ fn known(line: &str, body: &str) -> Option<(Action, Option<String>)> {
     }
 }
 
+/// Calls, the action of each and what it names. `{id}` stands for [`NODE`].
+const KNOWN: &[(&str, &str, Action, Option<&str>)] = &[
+    ("GET /v1/jobs", "", Action::ListJobs, None),
+    (
+        "GET /v1/jobs?namespace=*&index=4",
+        "",
+        Action::ListJobs,
+        None,
+    ),
+    ("GET /v1/job/web?index=7", "", Action::ReadJob, Some("web")),
+    ("GET /v1/job/web/summary", "", Action::ReadJob, Some("web")),
+    (
+        "PUT /v1/job/web/plan",
+        r#"{"Job":{"ID":"web"},"Diff":true}"#,
+        Action::PlanJob,
+        Some("web"),
+    ),
+    (
+        "PUT /v1/jobs",
+        r#"{"Job":{"ID":"web"}}"#,
+        Action::DeployJob,
+        Some("web"),
+    ),
+    (
+        "POST /v1/job/web",
+        r#"{"job":{"id":"web"}}"#,
+        Action::DeployJob,
+        Some("web"),
+    ),
+    ("DELETE /v1/job/web", "", Action::StopJob, Some("web")),
+    (
+        "DELETE /v1/job/web?purge=false&global=false",
+        "",
+        Action::StopJob,
+        Some("web"),
+    ),
+    (
+        "DELETE /v1/job/web?purge=true",
+        "",
+        Action::PurgeJob,
+        Some("web"),
+    ),
+    (
+        "DELETE /v1/job/web?purge=1",
+        "",
+        Action::PurgeJob,
+        Some("web"),
+    ),
+    (
+        "PUT /v1/job/web/scale",
+        r#"{"Count":2}"#,
+        Action::ScaleJob,
+        Some("web"),
+    ),
+    (
+        "PUT /v1/job/web/dispatch",
+        r#"{"JobID":"web","Payload":""}"#,
+        Action::DispatchJob,
+        Some("web"),
+    ),
+    (
+        "PUT /v1/job/web/dispatch/payload",
+        "any bytes",
+        Action::DispatchJob,
+        Some("web"),
+    ),
+    (
+        "PUT /v1/job/web/periodic/force",
+        "",
+        Action::ForcePeriodic,
+        Some("web"),
+    ),
+    (
+        "PUT /v1/job/web/revert",
+        r#"{"JobID":"web","JobVersion":3}"#,
+        Action::RevertJob,
+        Some("web"),
+    ),
+    (
+        "PUT /v1/job/web/evaluate",
+        r#"{"JobID":"web"}"#,
+        Action::EvaluateJob,
+        Some("web"),
+    ),
+    ("GET /v1/nodes", "", Action::ReadNodes, None),
+    ("GET /v1/node/{id}", "", Action::ReadNodes, None),
+    (
+        "PUT /v1/node/{id}/drain",
+        r#"{"DrainSpec":{}}"#,
+        Action::DrainNode,
+        Some(NODE),
+    ),
+    (
+        "PUT /v1/node/{id}/eligibility",
+        r#"{"Eligibility":"ineligible"}"#,
+        Action::SetNodeEligibility,
+        Some(NODE),
+    ),
+    ("GET /v1/allocations", "", Action::ListAllocations, None),
+    ("GET /v1/allocation/a1", "", Action::ReadAllocation, None),
+    (
+        "PUT /v1/client/allocation/a1/restart",
+        r#"{"TaskName":"web"}"#,
+        Action::RestartAllocation,
+        None,
+    ),
+    (
+        "PUT /v1/client/allocation/a1/signal",
+        r#"{"Signal":"SIGHUP"}"#,
+        Action::SignalAllocation,
+        None,
+    ),
+    (
+        "PUT /v1/allocation/a1/stop",
+        "",
+        Action::StopAllocation,
+        None,
+    ),
+    (
+        "WS /v1/client/allocation/{id}/exec?task=web&command=%5B%22id%22%5D&tty=false",
+        "",
+        Action::Exec,
+        None,
+    ),
+    (
+        "GET /v1/client/fs/logs/{id}?task=web&type=stdout",
+        "",
+        Action::ReadLogs,
+        None,
+    ),
+    ("GET /v1/evaluations", "", Action::ListEvaluations, None),
+    ("GET /v1/evaluation/e1", "", Action::ReadEvaluation, None),
+    ("GET /v1/deployments", "", Action::ListDeployments, None),
+    ("GET /v1/deployment/d1", "", Action::ReadDeployment, None),
+    (
+        "PUT /v1/deployment/promote/d1",
+        r#"{"DeploymentID":"d1","All":true}"#,
+        Action::ChangeDeployment,
+        None,
+    ),
+    ("GET /v1/vars?prefix=app", "", Action::ListVariables, None),
+    (
+        "GET /v1/var/app/web",
+        "",
+        Action::ReadVariable,
+        Some("app/web"),
+    ),
+    (
+        "PUT /v1/var/app/web?cas=3",
+        r#"{"Path":"app/web","Items":{"k":"v"}}"#,
+        Action::WriteVariable,
+        Some("app/web"),
+    ),
+    (
+        "DELETE /v1/var/app/web",
+        "",
+        Action::DeleteVariable,
+        Some("app/web"),
+    ),
+];
+
 #[test]
 fn a_call_needs_the_permission_for_its_action_and_what_it_names() {
-    let exec = format!(
-        "WS /v1/client/allocation/{NODE}/exec?task=web&command=%5B%22id%22%5D&tty=false&namespace=default"
-    );
-    let logs = format!("GET /v1/client/fs/logs/{NODE}?task=web&type=stdout");
-    let node = |end: &str| format!("/v1/node/{NODE}{end}");
-    for (line, body, action, resource) in [
-        ("GET /v1/jobs", "", Action::ListJobs, None),
-        (
-            "GET /v1/jobs?namespace=*&index=4",
-            "",
-            Action::ListJobs,
-            None,
-        ),
-        ("GET /v1/job/web?index=7", "", Action::ReadJob, Some("web")),
-        ("GET /v1/job/web/summary", "", Action::ReadJob, Some("web")),
-        (
-            "PUT /v1/job/web/plan",
-            r#"{"Job":{"ID":"web"},"Diff":true}"#,
-            Action::PlanJob,
-            Some("web"),
-        ),
-        (
-            "PUT /v1/jobs",
-            r#"{"Job":{"ID":"web"}}"#,
-            Action::DeployJob,
-            Some("web"),
-        ),
-        (
-            "POST /v1/job/web",
-            r#"{"job":{"id":"web"}}"#,
-            Action::DeployJob,
-            Some("web"),
-        ),
-        ("DELETE /v1/job/web", "", Action::StopJob, Some("web")),
-        (
-            "DELETE /v1/job/web?purge=false&global=false",
-            "",
-            Action::StopJob,
-            Some("web"),
-        ),
-        (
-            "DELETE /v1/job/web?purge=true",
-            "",
-            Action::PurgeJob,
-            Some("web"),
-        ),
-        (
-            "DELETE /v1/job/web?purge=1",
-            "",
-            Action::PurgeJob,
-            Some("web"),
-        ),
-        (
-            "PUT /v1/job/web/scale",
-            r#"{"Count":2}"#,
-            Action::ScaleJob,
-            Some("web"),
-        ),
-        (
-            "PUT /v1/job/web/dispatch",
-            r#"{"JobID":"web","Payload":""}"#,
-            Action::DispatchJob,
-            Some("web"),
-        ),
-        (
-            "PUT /v1/job/web/dispatch/payload",
-            "any bytes",
-            Action::DispatchJob,
-            Some("web"),
-        ),
-        (
-            "PUT /v1/job/web/periodic/force",
-            "",
-            Action::ForcePeriodic,
-            Some("web"),
-        ),
-        (
-            "PUT /v1/job/web/revert",
-            r#"{"JobID":"web","JobVersion":3}"#,
-            Action::RevertJob,
-            Some("web"),
-        ),
-        (
-            "PUT /v1/job/web/evaluate",
-            r#"{"JobID":"web"}"#,
-            Action::EvaluateJob,
-            Some("web"),
-        ),
-        ("GET /v1/nodes", "", Action::ReadNodes, None),
-        (&format!("GET {}", node("")), "", Action::ReadNodes, None),
-        (
-            &format!("PUT {}", node("/drain")),
-            r#"{"DrainSpec":{}}"#,
-            Action::DrainNode,
-            Some(NODE),
-        ),
-        (
-            &format!("PUT {}", node("/eligibility")),
-            r#"{"Eligibility":"ineligible"}"#,
-            Action::SetNodeEligibility,
-            Some(NODE),
-        ),
-        ("GET /v1/allocations", "", Action::ListAllocations, None),
-        ("GET /v1/allocation/a1", "", Action::ReadAllocation, None),
-        (
-            "PUT /v1/client/allocation/a1/restart",
-            r#"{"TaskName":"web"}"#,
-            Action::RestartAllocation,
-            None,
-        ),
-        (
-            "PUT /v1/client/allocation/a1/signal",
-            r#"{"Signal":"SIGHUP"}"#,
-            Action::SignalAllocation,
-            None,
-        ),
-        (
-            "PUT /v1/allocation/a1/stop",
-            "",
-            Action::StopAllocation,
-            None,
-        ),
-        (&exec, "", Action::Exec, None),
-        (&logs, "", Action::ReadLogs, None),
-        ("GET /v1/evaluations", "", Action::ListEvaluations, None),
-        ("GET /v1/evaluation/e1", "", Action::ReadEvaluation, None),
-        ("GET /v1/deployments", "", Action::ListDeployments, None),
-        ("GET /v1/deployment/d1", "", Action::ReadDeployment, None),
-        (
-            "PUT /v1/deployment/promote/d1",
-            r#"{"DeploymentID":"d1","All":true}"#,
-            Action::ChangeDeployment,
-            None,
-        ),
-        ("GET /v1/vars?prefix=app", "", Action::ListVariables, None),
-        (
-            "GET /v1/var/app/web",
-            "",
-            Action::ReadVariable,
-            Some("app/web"),
-        ),
-        (
-            "PUT /v1/var/app/web?cas=3",
-            r#"{"Path":"app/web","Items":{"k":"v"}}"#,
-            Action::WriteVariable,
-            Some("app/web"),
-        ),
-        (
-            "DELETE /v1/var/app/web",
-            "",
-            Action::DeleteVariable,
-            Some("app/web"),
-        ),
-    ] {
-        let expected = Some((action, resource.map(str::to_owned)));
-        assert_eq!(known(line, body), expected, "{line} {body}");
+    for (line, body, action, resource) in KNOWN {
+        let line = line.replace("{id}", NODE);
+        let expected = Some((action.clone(), resource.map(str::to_owned)));
+        assert_eq!(known(&line, body), expected, "{line} {body}");
     }
 }
 

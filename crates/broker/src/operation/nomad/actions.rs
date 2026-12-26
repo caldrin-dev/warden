@@ -274,8 +274,8 @@ fn known<'a>(request: Request<'a>, job: Option<&'a str>) -> Option<(Action, Opti
 fn read<'a>(parts: &[&'a str], suffix: &'a str) -> Option<(Action, Option<&'a str>)> {
     Some(match parts {
         ["jobs"] => (Action::ListJobs, None),
-        ["job", id] if identity(id) => (Action::ReadJob, Some(*id)),
-        [
+        ["job", id]
+        | [
             "job",
             id,
             "summary" | "versions" | "allocations" | "evaluations" | "deployments" | "deployment"

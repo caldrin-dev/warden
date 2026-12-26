@@ -39,7 +39,7 @@ pub(crate) enum CurrentSettings {
 
 impl CurrentSettings {
     /// The settings of `destination` that a rule for it does not store. `None` for one
-    /// that stores them all, whose settings cannot be shown, or that no rule can be for.
+    /// that stores them all or whose settings cannot be shown.
     pub(super) fn of(destination: &Destination) -> Result<Option<Self>, RequestError> {
         Ok(match destination {
             Destination::Ssh(target) => Some(Self::Ssh {

@@ -344,7 +344,8 @@ already disclosed. Revocation cannot recall them.
 The [proxy operation ledger](proxy-operation.md) accepts trusted broker
 inputs only. [Authenticated launcher routes](agent-protocol.md#launcher-operations)
 create an [ordinary request](proxy-operation.md#a-call-is-a-request). Only the owner listener
-can approve it, on the same page and through the same checks as any other request.
+can approve it, on the same page and through the same checks as any other request, or a
+[rule](#automatic-approvals) that the owner saved there.
 The broker holds the query, headers and body in memory, and sends them to the owner page. It
 forgets them when the request ends without an approval, when the launch closes, or when the
 operation's time is over, at most 5 minutes after it was asked for: one that was carried out,
@@ -1931,6 +1932,25 @@ signing rules can repeatedly authorize signing arbitrary commits. Release
 rules bind the exact repository, tag, commit, policy and release facts.
 No rule allows changing the release version or commit. Revocation cannot
 recall signed objects, issued SSH certificates or issued GitHub tokens.
+
+**A rule for calls of `warden launch` covers a type of call, not one call.** It matches the action,
+the place and the job, node or variable, and never the query values, headers or body. This is
+riskier than approving each call, where the owner sees the exact bytes:
+
+- A rule to deploy a job lets the agent change everything in it: image, commands, mounts and
+  privileges. Where Nomad allows privileged jobs, that can be control of its hosts.
+- A rule to run commands, read logs or restart allocations reaches every job in every namespace that
+  the management token reaches. The broker does not look up the namespace of an ID, so the page says
+  that the rule is not limited to one.
+- A rule for a call that warden does not know allows whatever that method and path can do with
+  any query and body.
+
+The review says each of these in red, and nothing refuses the choice. The agent chooses the bytes
+that decide the type, so a call that Nomad could read in another way than warden is never matched
+to a rule for a known action. That rests on how Nomad 2.1.1 reads a call: check it again before
+Nomad is upgraded. A rule stops for review when the address, the credentials, the TLS
+settings or the launcher policy change. Pausing or removing it stops its calls that are under way,
+which cannot undo what Nomad already received.
 
 A grant cap bounds one grant. Reapplying can also refresh per-grant daily
 budgets. Request rate limits and rule end dates limit repeated issuance.

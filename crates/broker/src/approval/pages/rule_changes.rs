@@ -142,6 +142,19 @@ fn between(old: &RuleScope, new: &RuleScope) -> Changes {
     match (&old.target, &new.target) {
         (RuleTarget::Exact(old), RuleTarget::Exact(new)) => exact(&mut changes, old, new),
         (RuleTarget::Github(old), RuleTarget::Github(new)) => github(&mut changes, old, new),
+        (RuleTarget::Operation(old), RuleTarget::Operation(new)) => {
+            let before = changes.values.len();
+            changes.compare("Address", &old.origin, &new.origin);
+            if old.destination != new.destination {
+                changes.note_hidden(before, "The target's login or TLS settings");
+                changes.hidden = true;
+            }
+            changes.compare(
+                "Version of the launcher policy",
+                old.policy_revision.to_string(),
+                new.policy_revision.to_string(),
+            );
+        }
         (
             RuleTarget::Installation {
                 app_digest: old_app,

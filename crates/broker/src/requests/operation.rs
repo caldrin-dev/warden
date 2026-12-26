@@ -7,24 +7,26 @@ use std::sync::Arc;
 use sqlx::Row as _;
 use warden_broker_proto::operation::{Operation, OperationAccess, Principal};
 use warden_broker_proto::{
-    Access, AgentName, CreateRequest, CreatedResponse, Goal, Id, RequestStatus, Window,
+    Access, AgentName, AutomaticApproval, CreateRequest, CreatedResponse, Goal, Id, RequestStatus,
+    Window, fingerprint,
 };
 
+use super::automatic::{PreparedRules, Rule, RulePlan, store_decision};
 use super::decide::approve_row;
 use super::insert::{Attached, Call};
-use super::limits::Place;
+use super::limits::{self, Place};
 use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
 use super::{
     MAX_PENDING_SECS, RequestError, Requests, Scope, WriteTx, approval_token, begin,
-    commit_recorded, parse, sha256_hex,
+    begin_recorded, commit_recorded, parse, sha256_hex,
 };
 use crate::AppState;
 use crate::api::launch::Review;
 use crate::approval::passkeys::Assertion;
 use crate::audit::{AuditEvent, Log};
 use crate::notify::doorbell;
-use crate::operation::{Ledger, Status, approved_event, status_of_request};
+use crate::operation::{Ledger, Status, approved_by_rule, approved_event, status_of_request};
 
 /// Why the requests of a closed launch are cancelled.
 const LAUNCH_ENDED: &str = "the launch ended";
@@ -65,8 +67,9 @@ fn slot(agent: &AgentName, id: &Id) -> String {
 }
 
 impl Requests {
-    /// Store a request of `agent` for the call in `review`, which `access` describes, and
-    /// notify the owner in the background. `place` was taken before the backend was read.
+    /// Store a request of `agent` for the call in `review`, which `access` describes. The rule
+    /// in `by_rule` approves it at once if it still stands. Else the owner is notified in the
+    /// background. `place` was taken before the backend was read.
     ///
     /// # Errors
     /// [`RequestError::Limited`]; [`RequestError::Rejected`] if the launch ended or has a
@@ -78,6 +81,7 @@ impl Requests {
         goal: &Goal,
         review: Review,
         place: Place,
+        by_rule: Option<(AppState, Rule)>,
     ) -> Result<CreatedResponse, RequestError> {
         let this = self.clone();
         let agent = agent.clone();
@@ -94,9 +98,21 @@ impl Requests {
         detached(&self.background, async move {
             let id = Id::random();
             this.reviews.insert(&id, review)?;
-            let stored = this
-                .store_operation(&agent, &request, &subject, &id, place)
-                .await;
+            let approved = match &by_rule {
+                Some(by_rule) => {
+                    this.approve_by_rule(by_rule, &request, &subject, &id, place)
+                        .await
+                }
+                None => Ok(None),
+            };
+            let stored = match approved {
+                Ok(Some(approved)) => Ok(approved),
+                Ok(None) => {
+                    this.store_operation(&agent, &request, &subject, &id, place)
+                        .await
+                }
+                Err(e) => Err(e),
+            };
             if let Err(e) = &stored {
                 this.reviews.end(&id);
                 if let RequestError::Limited(refusal) = e {
@@ -106,6 +122,82 @@ impl Requests {
             stored
         })
         .await
+    }
+
+    /// Store the request `id` for a held call and approve it by the rule in `by_rule`, in one
+    /// commit with the entries for both, as an approval of the owner does it. `None`, with
+    /// nothing stored, if the rule stands no more.
+    async fn approve_by_rule(
+        &self,
+        by_rule: &(AppState, Rule),
+        request: &CreateRequest,
+        subject: &str,
+        id: &Id,
+        place: Place,
+    ) -> Result<Option<CreatedResponse>, RequestError> {
+        let (state, rule) = by_rule;
+        let agent = &rule.scope.agent;
+        let review = self.held(id)?;
+        let scope = review.op.scope();
+        let slot = slot(agent, &scope.operation);
+        let fp = fingerprint(agent, request);
+        let version = (&rule.id, rule.revision);
+        let events = vec![
+            AuditEvent::RequestCreated {
+                id: id.clone(),
+                agent: agent.clone(),
+                fingerprint: fp.clone(),
+                summary: format!("{subject} once: {}", request.goal),
+                session: None,
+                by: None,
+            },
+            approved_by_rule(&review.op, id, version),
+        ];
+        let _change = self.recorded_change.lock().await;
+        let mut tx = begin_recorded(&self.audit, &self.pool, &events).await?;
+        let now = self.clock.now();
+        let Some(passkey) = rule.standing(&mut tx, now).await? else {
+            return Ok(None);
+        };
+        let asker = limits::Asker::Agent(Some(place));
+        limits::check(&mut tx, &self.limits, agent, asker, &slot, now).await?;
+        limits::give_up(&mut tx, agent, Some(place)).await?;
+        // History tells by this that a rule decided. No link has it as its token.
+        let hash = format!("automatic:{id}");
+        sqlx::query(
+            "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, \
+                                   approval_token_hash, status, created_at, expires_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7, $8)",
+        )
+        .bind(id.as_str())
+        .bind(agent.as_str())
+        .bind(fp.as_str())
+        .bind(&slot)
+        .bind(serde_json::to_string(request)?)
+        .bind(&hash)
+        .bind(now)
+        .bind(self.pending_until(now).min(scope.dispatch_before))
+        .execute(&mut *tx)
+        .await?;
+        approve_row(&mut tx, id, &hash, now).await?;
+        Ledger::new(state)
+            .approve_in(&mut tx, id, &review, &passkey, rule.scope.expires_at)
+            .await?;
+        store_decision(&mut tx, id, version, &scope.operation).await?;
+        commit_recorded(&self.audit, tx, events).await?;
+        Ok(Some(CreatedResponse {
+            id: id.clone(),
+            fingerprint: fp,
+            created: Some(true),
+            automatic: Some(AutomaticApproval::Granted),
+            expires_at: None,
+        }))
+    }
+
+    /// The call that is held for request `id`, which is being stored.
+    fn held(&self, id: &Id) -> Result<Arc<Review>, RequestError> {
+        let review = self.reviews.get(id);
+        review.ok_or(RequestError::Internal("a call was not held"))
     }
 
     async fn store_operation(
@@ -118,10 +210,7 @@ impl Requests {
     ) -> Result<CreatedResponse, RequestError> {
         let token = approval_token()?;
         let link = self.approval_link(&token)?;
-        let review = self
-            .reviews
-            .get(id)
-            .ok_or(RequestError::Internal("a call was not held"))?;
+        let review = self.held(id)?;
         let scope = review.op.scope();
         let attached = Attached {
             place: Some(place),
@@ -216,7 +305,8 @@ impl Requests {
 
     /// Approve the pending request `id` behind `token` for the one call in `review`: the
     /// request, its row in the ledger and the audit entry are one commit, made only if the
-    /// passkey of `assertion` is still enrolled.
+    /// passkey of `assertion` is still enrolled. With `rules` that commit saves its one rule
+    /// too, which then stands behind the call.
     ///
     /// # Errors
     /// Those of [`Requests::mark_approved`]; [`RequestError::Rejected`] if the launch ended
@@ -228,6 +318,7 @@ impl Requests {
         id: &Id,
         review: Arc<Review>,
         assertion: Assertion,
+        rules: Option<RulePlan>,
     ) -> Result<(), RequestError> {
         let (this, state) = (self.clone(), state.clone());
         let (hash, id) = (sha256_hex(token), id.clone());
@@ -238,15 +329,25 @@ impl Requests {
             if found != id {
                 return Err(RequestError::Internal("a token changed its request"));
             }
+            let prepared = rules.as_ref().map(PreparedRules::new).transpose()?;
             let (mut tx, passkey, events) = assertion
                 .begin_recorded(&this.audit, &this.pool, |passkey| {
-                    vec![approved_event(&review.op, &id, passkey)]
+                    let rules = prepared.iter().flat_map(|rules| rules.events(passkey));
+                    std::iter::once(approved_event(&review.op, &id, passkey))
+                        .chain(rules)
+                        .collect()
                 })
                 .await?;
-            approve_row(&mut tx, &id, &hash, this.clock.now()).await?;
+            let now = this.clock.now();
+            approve_row(&mut tx, &id, &hash, now).await?;
             Ledger::new(&state)
-                .approve_in(&mut tx, &id, &review, passkey.id())
+                .approve_in(&mut tx, &id, &review, passkey.id(), None)
                 .await?;
+            if let Some(prepared) = &prepared {
+                prepared.store(&mut tx, &passkey, now).await?;
+                let operation = &review.op.scope().operation;
+                prepared.link_operation(&mut tx, &id, operation).await?;
+            }
             commit_recorded(&this.audit, tx, events).await?;
             this.bus.publish(&id);
             Ok(())

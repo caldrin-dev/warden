@@ -127,6 +127,8 @@ enum EndedBy {
     Agent,
     LaunchClosed,
     BrokerRestarted,
+    /// The automatic approval rule behind it was paused, removed, changed or put in review.
+    Rule,
 }
 
 impl EndedBy {
@@ -136,6 +138,7 @@ impl EndedBy {
             Self::Agent => "agent",
             Self::LaunchClosed => "launch closed",
             Self::BrokerRestarted => "broker restarted",
+            Self::Rule => "automatic approval rule stopped",
         }
     }
 }
@@ -155,6 +158,10 @@ macro_rules! stop_those {
         )
     };
 }
+
+// After the macro, which it uses.
+mod by_rule;
+pub(crate) use by_rule::{approved_by_rule, stop_of_rule};
 
 /// The entry for the operation in `row`, which [`stop_those`] returned. One that was perhaps
 /// sent was stopped, and only one that was not, or a deployment with steps left, was revoked.
@@ -202,6 +209,8 @@ fn entry(
         passkey_id,
         request_id,
         by: by.map(|by| by.as_str().to_owned()),
+        rule_id: None,
+        revision: None,
     }
 }
 
@@ -345,7 +354,8 @@ impl<'a> Ledger<'a> {
     }
 
     /// Record in `tx`, which approves `request`, that the call in `review` may be sent.
-    /// `passkey_id` is of a passkey that `tx` found enrolled.
+    /// `passkey_id` is of a passkey that `tx` found enrolled, or the one that saved the rule
+    /// which approves the call and ends at `rule_ends`, if it ends.
     ///
     /// # Errors
     /// Those of [`Ledger::insert_approved`].
@@ -355,8 +365,10 @@ impl<'a> Ledger<'a> {
         request: &Id,
         review: &Review,
         passkey_id: &str,
+        rule_ends: Option<i64>,
     ) -> Result<(), Error> {
-        let live_until = review.op.scope().end_before;
+        let end = review.op.scope().end_before;
+        let live_until = rule_ends.map_or(end, |rule| rule.min(end));
         let origin = Origin::Request(request);
         self.insert_approved(tx, &review.op, origin, passkey_id, live_until)
             .await

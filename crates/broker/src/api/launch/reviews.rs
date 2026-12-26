@@ -18,7 +18,11 @@ use super::{
     Failure, Identity, Ledger, denied,
     operation::{Launch, Step, Workflow, current},
 };
-use crate::{AppState, requests::RequestError};
+use crate::{
+    AppState,
+    operation::permission::Permission,
+    requests::{RequestError, automatic::OperationScope},
+};
 
 /// Calls that can be held at once.
 const COUNT: usize = 128;
@@ -40,6 +44,8 @@ pub(crate) struct Review {
     pub(super) launch: Launch,
     pub(super) encoded: String,
     pub(crate) op: Operation,
+    /// The type of permission that it needs. A rule covers that, never the call.
+    pub(super) permission: Permission,
     pub(crate) effects: String,
     pub(crate) disclosure: String,
     pub(crate) line: String,
@@ -77,6 +83,7 @@ impl Review {
     /// A call for the fixtures of the pages.
     pub(crate) fn fixture(
         op: Operation,
+        permission: Permission,
         who: (AgentName, Goal, bool),
         texts: &Texts,
         extent: Extent,
@@ -92,6 +99,7 @@ impl Review {
             launch: Launch::fixture(&op, agent, goal, device),
             encoded: String::new(),
             op,
+            permission,
             effects: texts.effects.to_owned(),
             disclosure: texts.disclosure.to_owned(),
             line: texts.line.to_owned(),
@@ -111,6 +119,22 @@ impl Review {
 
     pub(crate) fn deployment(&self) -> bool {
         self.workflow.is_some()
+    }
+
+    /// What a rule for calls such as this one covers.
+    pub(crate) fn rule_scope(&self) -> OperationScope {
+        let scope = self.op.scope();
+        OperationScope {
+            target: scope.target.clone(),
+            project: scope.project.clone(),
+            repository: scope.repository.clone(),
+            provider: scope.provider.clone(),
+            permission: self.permission.clone(),
+            logs: self.deployment_log().is_some(),
+            destination: scope.destination.clone(),
+            origin: self.launch.origin.clone(),
+            policy_revision: self.launch.revision,
+        }
     }
 
     pub(super) fn goal(&self) -> &Goal {

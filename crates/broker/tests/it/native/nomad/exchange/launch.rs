@@ -22,6 +22,7 @@ mod endings;
 mod recorded;
 mod removed_passkey;
 mod requests;
+mod rules;
 mod streaming;
 mod unconfirmed;
 

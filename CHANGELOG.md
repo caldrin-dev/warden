@@ -22,6 +22,10 @@ and nothing else stops you. In a public repository, such a commit can come from 
   for a deployment whether the job was registered and how many reads followed. It also says who
   or what revoked one, and when.
 - The pages of an operation say in red the worst it can do, and mark one that only reads.
+- **Always approve…** on an operation of `warden launch` saves a rule for [that type of
+  call](docs/proxy-operation.md#always-approve-a-type-of-call), such as deploying one job, whatever
+  its arguments. A rule for exec, logs or another call by ID reaches every namespace, and the
+  page says so. Pausing or removing the rule stops its calls.
 
 ### Changed
 
@@ -66,7 +70,7 @@ and nothing else stops you. In a public repository, such a commit can come from 
   revoked. A revoked agent's rule no longer offers to be edited.
 - **Always approve…** on a new request replaces the rule that needs review for the same access.
 - The approval page says why when it does not offer **Always approve…**: you are approving part
-  of the request, it is an operation of `warden launch`, or no passkey is enrolled.
+  of the request, or no passkey is enrolled.
 - With `WARDEN_GITHUB_REQUEST_ALL=1`, a native controller's GitHub or Git
   operation asks GitHub once what the App may do, instead of six to nine
   times. The answer is used for up to a minute. A permission removed at GitHub
@@ -120,8 +124,8 @@ and nothing else stops you. In a public repository, such a commit can come from 
 
 ### Removed
 
-- **Breaking:** saved rules for operations of `warden launch`. Migration 0010 deletes them, and
-  each operation asks the owner.
+- **Breaking:** the earlier saved rules for operations of `warden launch`. Migration 0010
+  deletes them. Save a new rule when the operation next asks you.
 
 ## [0.36.0] - 2026-12-26
 

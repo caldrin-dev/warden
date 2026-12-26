@@ -160,7 +160,7 @@ fn saved_rules_remain_visible_without_a_live_grant() {
     assert!(empty.contains("No active grants."));
     assert!(empty.contains("Always approved"));
     assert!(empty.contains(&format!(r#"data-remove-rule="{}""#, rule.id)));
-    assert!(empty.contains("Remove rule and revoke grants"));
+    assert!(empty.contains("Remove rule and revoke access"));
     let mut active = active_grants();
     active[0].automatic_rule = Some(rule.id);
     assert!(render(&active).contains("Rule linked"));

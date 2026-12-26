@@ -9,6 +9,10 @@ ends access does not wait for the log. The
 check that nothing of a query, header or body is stored, that one decision wins against a
 closure, denial, expiry or cancellation at the same time, and that an approval is sent once.
 
+[Rule tests](../crates/broker/tests/it/native/nomad/exchange/launch/rules.rs) check that a rule
+approves its type of call and asks for any other, that a changed destination or launcher policy
+stops it, that removing it ends a running call, and that it stores no query value or body.
+
 [Deployment tests](../crates/broker/tests/it/native/nomad/exchange/launch/deploy.rs)
 exercise passkey approval, mismatched plans, index enforcement, one-use
 registration, result-linked reads, exact revision filtering for cleanup,

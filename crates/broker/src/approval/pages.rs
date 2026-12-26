@@ -25,6 +25,7 @@ mod grants;
 mod history;
 pub(super) mod operation_access;
 mod operation_details;
+mod operation_rule;
 mod pending;
 mod release;
 mod rule_changes;

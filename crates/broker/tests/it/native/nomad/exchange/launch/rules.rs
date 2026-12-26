@@ -1,0 +1,447 @@
+//! Rules that always approve a type of call.
+
+use base64::Engine as _;
+use warden_broker::testkit::upstream::Gate;
+use warden_broker::testkit::wait::until;
+
+use super::access::history;
+use super::deploy::{execute, propose};
+use super::requests::{PATH, answer};
+use super::{CapturingNotifier, Fixture, Id, STANDARD, Scripted, StatusCode, TEST_START};
+use super::{TestBroker, TestResponse, Value, device, json, request, token};
+
+const NODE: &str = "01234567-89ab-cdef-0123-456789abcdef";
+const ALLOC: &str = "22222222-2222-4222-8222-222222222222";
+const OTHER_ALLOC: &str = "33333333-3333-4333-8333-333333333333";
+
+fn call(method: &str, path: &str, body: &str) -> Value {
+    let mut raw = request();
+    raw["method"] = json!(method);
+    raw["path_and_query"] = json!(path);
+    raw["body_b64"] = json!(STANDARD.encode(body));
+    raw
+}
+
+fn exec(alloc: &str, command: &str) -> Value {
+    let path = format!(
+        "/v1/client/allocation/{alloc}/exec?command=%5B%22{command}%22%5D&task=app&tty=false"
+    );
+    let mut raw = call("GET", &path, "");
+    raw["transport"] = json!("web_socket");
+    raw
+}
+
+fn logs(alloc: &str, stream: &str) -> Value {
+    let path = format!("/v1/client/fs/logs/{alloc}?task=app&type={stream}");
+    call("GET", &path, "")
+}
+
+fn job(id: &str, image: &str) -> Value {
+    let body = json!({"Job":{"ID":id,"Image":image}});
+    call("PUT", "/v1/jobs", &body.to_string())
+}
+
+/// The body of a proposal of `raw`, or of a deployment of `job` with a log if `logs`.
+fn proposal(f: &Fixture, raw: &Value) -> Value {
+    json!({"generation":f.generation,"request":raw})
+}
+
+fn deployment(f: &Fixture, image: &str, logs: bool) -> Value {
+    let spec = json!({"ID":"demo","Name":image,"Namespace":"default","Region":null});
+    let plan = json!({"Job":spec,"Diff":true,"SecretID":"","Region":"","Namespace":""});
+    let run = json!({"Job":spec,"EnforceIndex":true,"JobModifyIndex":8});
+    json!({"generation":f.generation,"cleanup":false,
+        "plan":call("PUT", "/v1/job/demo/plan", &plan.to_string()),
+        "run":call("PUT", "/v1/jobs", &run.to_string()),
+        "logs":logs.then(|| json!({"task":"app","stream":"stdout"}))})
+}
+
+/// Have the owner sign the rule that the review at `path` shows, saved with `input`.
+async fn save(f: &Fixture, path: &str, input: &Value) -> TestResponse {
+    let review = f.broker.get(path).await;
+    assert_eq!(review.status, StatusCode::OK, "{}", review.body);
+    let digest = review.body.split_once("data-digest=\"").unwrap().1;
+    let digest = digest.split_once('"').unwrap().0;
+    let mut passkey = f.broker.enroll_soft_passkey().await;
+    let begin = json!({"input":input,"digest":digest});
+    let started = f.broker.post_json("/automatic/begin", &begin).await;
+    let (ceremony, credential) = TestBroker::sign(&mut passkey, &started);
+    let finish = json!({"input":input,"ceremony":ceremony,"credential":credential});
+    let saved = f.broker.post_json("/automatic/finish", &finish).await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+    review
+}
+
+/// Always approve what `body` proposes to `action`. Returns the rule, the page that the
+/// owner reviewed and the reference to the call, which is approved with it.
+async fn always(f: &Fixture, action: &str, body: &Value) -> (Id, String, Value) {
+    // The page offers a rule only once there is a passkey to sign it with.
+    f.broker.enroll_soft_passkey().await;
+    let asked = f.post(action, body).await;
+    assert_eq!(asked.status, StatusCode::OK, "{}", asked.body);
+    assert_eq!(asked.json()["status"], "pending");
+    let token = CapturingNotifier::token(&f.broker.capture.next().await);
+    let page = f.broker.get(&format!("/approve/{token}")).await.body;
+    assert!(page.contains("Always approve…"), "{page}");
+    let input = json!({"approval":{"token":token,"window":"15m"},"rule":{"agent":"launcher",
+        "repositories":[],"cap":"15m","extras":null,"expires_at":null,"replace":null}});
+    let review = save(f, &format!("/approve/{token}/automatic"), &input).await;
+    let reference = json!({"operation_b64":asked.json()["operation_b64"]});
+    assert_eq!(f.status(&reference).await, "approved");
+    let rule = sqlx::query_scalar::<_, String>("SELECT id FROM automatic_rules")
+        .fetch_one(&f.broker.state().pool)
+        .await
+        .unwrap();
+    (rule.parse().unwrap(), review.body, reference)
+}
+
+/// Enable the saved `rule` again, or change its end. Returns the page of the review.
+async fn enable(f: &Fixture, rule: &Id, expires_at: Option<i64>) -> String {
+    let end = expires_at.map_or_else(String::new, |end| format!("&expires_at={end}"));
+    let path = format!(
+        "/automatic/review?agent=launcher&repositories=&extras=&cap=15m&replace={rule}{end}"
+    );
+    let input = json!({"approval":null,"rule":{"agent":"launcher","repositories":[],
+        "cap":"15m","extras":null,"expires_at":expires_at,"replace":rule}});
+    save(f, &path, &input).await.body
+}
+
+async fn stop(f: &Fixture, rule: &Id, how: &str) {
+    let path = format!("/automatic/{rule}/{how}");
+    let done = f.broker.post_json(&path, &json!({})).await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+}
+
+/// What `body` proposes to `action` comes to at once.
+async fn asked(f: &Fixture, action: &str, body: &Value) -> String {
+    let answer = f.post(action, body).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    answer.json()["status"].as_str().unwrap().to_owned()
+}
+
+async fn state(f: &Fixture) -> String {
+    sqlx::query_scalar("SELECT state FROM automatic_rules")
+        .fetch_one(&f.broker.state().pool)
+        .await
+        .unwrap()
+}
+
+/// Start another launch for `project` and `repository`.
+async fn relaunch(f: &mut Fixture, project: &str, repository: &str) {
+    f.generation = Id::random();
+    let body = json!({"session":Id::random(),"generation":f.generation,"project":project,
+        "repository":repository,"target":"scheduler","goal":"check status"});
+    let registered = f.post("register", &body).await;
+    assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
+}
+
+async fn project(f: &Fixture) -> String {
+    sqlx::query_scalar("SELECT project FROM proxy_launcher_policy WHERE agent = 'launcher'")
+        .fetch_one(&f.broker.state().pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_rule_approves_its_type_of_call_until_it_is_stopped() {
+    let drain = format!("/v1/node/{NODE}/drain");
+    // What the review says, the call it is made from and one with other arguments.
+    let table = [
+        (
+            "list the jobs",
+            request(),
+            call("GET", "/v1/jobs?namespace=build&region=west&index=9", ""),
+        ),
+        (
+            "deploy any version of job",
+            job("web", "one"),
+            job("web", "two"),
+        ),
+        (
+            "stop and delete job",
+            call("DELETE", "/v1/job/web?purge=true", ""),
+            call("DELETE", "/v1/job/web?no_shutdown_delay=true&purge=1", ""),
+        ),
+        (
+            "run any command in any job",
+            exec(ALLOC, "id"),
+            exec(OTHER_ALLOC, "env"),
+        ),
+        (
+            "read the logs of any job",
+            logs(ALLOC, "stdout"),
+            logs(OTHER_ALLOC, "stderr"),
+        ),
+        (
+            "start or stop draining node",
+            call("PUT", &drain, r#"{"DrainSpec":{"Deadline":1}}"#),
+            call("PUT", &drain, r#"{"DrainSpec":null}"#),
+        ),
+        (
+            "write anything to variable",
+            call("PUT", "/v1/var/app/web", r#"{"Items":{"key":"one"}}"#),
+            call("PUT", "/v1/var/app/web?cas=1", r#"{"Items":{"key":"two"}}"#),
+        ),
+        (
+            "Warden does not know what this call does",
+            call("POST", "/v1/acl/token", r#"{"Type":"client"}"#),
+            call("POST", "/v1/acl/token?x=1", r#"{"Type":"management"}"#),
+        ),
+    ];
+    for (says, first, same) in table {
+        let f = Box::pin(Fixture::new()).await;
+        let (rule, review, _) = always(&f, "create", &proposal(&f, &first)).await;
+        assert!(review.contains(says), "{says}: {review}");
+        let rung = f.broker.capture.rung().len();
+
+        let same = proposal(&f, &same);
+        assert_eq!(asked(&f, "create", &same).await, "approved", "{says}");
+        assert_eq!(f.broker.capture.rung().len(), rung, "{says}");
+        assert!(history(&f).await.contains("Automatically approved"));
+        let events = f.broker.audit_events("proxy_operation").await;
+        let approved = events.last().unwrap();
+        assert_eq!(approved["outcome"], "approved", "{says}");
+        assert_eq!(approved["rule_id"], json!(rule), "{says}");
+
+        stop(&f, &rule, "pause").await;
+        assert_eq!(asked(&f, "create", &same).await, "pending", "{says}");
+        enable(&f, &rule, Some(TEST_START + 86_400)).await;
+        assert_eq!(asked(&f, "create", &same).await, "approved", "{says}");
+        stop(&f, &rule, "delete").await;
+        assert_eq!(asked(&f, "create", &same).await, "pending", "{says}");
+    }
+}
+
+#[tokio::test]
+async fn asks_outside_the_context() {
+    let stop = |path: &str| call("DELETE", path, "");
+    let first = stop("/v1/job/web");
+    for (what, other) in [
+        ("another job", stop("/v1/job/db")),
+        ("another namespace", stop("/v1/job/web?namespace=prod")),
+        ("another region", stop("/v1/job/web?region=west")),
+        ("another action", stop("/v1/job/web?purge=true")),
+        ("a stop in every region", stop("/v1/job/web?global=true")),
+        ("an encoded name", stop("/v1/job/w%65b")),
+        ("a trailing slash", stop("/v1/job/web/")),
+    ] {
+        let f = Box::pin(Fixture::new()).await;
+        always(&f, "create", &proposal(&f, &first)).await;
+        let other = proposal(&f, &other);
+        assert_eq!(asked(&f, "create", &other).await, "pending", "{what}");
+        assert_eq!(state(&f).await, "enabled", "{what}");
+    }
+
+    let mut f = Box::pin(Fixture::new()).await;
+    always(&f, "create", &proposal(&f, &first)).await;
+    let pool = f.broker.state().pool.clone();
+    let project = project(&f).await;
+    let other = Id::random();
+    for (project, repository) in [
+        (project.as_str(), "example/another"),
+        (other.as_str(), "example/service"),
+    ] {
+        sqlx::query(
+            "INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
+             SELECT agent,fingerprint,$1,$2,target,origin FROM proxy_launcher_policy
+             WHERE agent='launcher' LIMIT 1",
+        )
+        .bind(project)
+        .bind(repository)
+        .execute(&pool)
+        .await
+        .unwrap();
+        relaunch(&mut f, project, repository).await;
+        let asked = asked(&f, "create", &proposal(&f, &first)).await;
+        assert_eq!(asked, "pending", "{project} {repository}");
+    }
+    // The same call in the same checkout, by another agent.
+    sqlx::query(
+        "DELETE FROM proxy_launcher_policy WHERE repository='example/another' OR project=$1",
+    )
+    .bind(other.as_str())
+    .execute(&pool)
+    .await
+    .unwrap();
+    device::enroll(&f).await;
+    device::allow(&f).await;
+    f.is_device = true;
+    relaunch(&mut f, &project, "example/service").await;
+    assert_eq!(asked(&f, "create", &proposal(&f, &first)).await, "pending");
+}
+
+#[tokio::test]
+async fn a_deployment_with_a_log_needs_a_rule_that_allows_one() {
+    for (allowed, wanted, outcome) in [
+        (false, false, "approved"),
+        (false, true, "pending"),
+        (true, false, "approved"),
+        (true, true, "approved"),
+    ] {
+        let mut f = Box::pin(Fixture::new()).await;
+        always(&f, "deploy", &deployment(&f, "one", allowed)).await;
+        // A launch makes one deployment.
+        let project = project(&f).await;
+        relaunch(&mut f, &project, "example/service").await;
+        let next = deployment(&f, "two", wanted);
+        let asked = asked(&f, "deploy", &next).await;
+        assert_eq!(asked, outcome, "rule {allowed}, deployment {wanted}");
+    }
+}
+
+/// Make the rule say `value` for `field` of what it is bound to, as if that was so when the
+/// owner saved it and changed since.
+async fn saved_with(f: &Fixture, rule: &Id, field: &str, value: Value) {
+    let pool = &f.broker.state().pool;
+    let scope: String = sqlx::query_scalar(
+        "SELECT v.scope FROM automatic_rule_versions v
+         JOIN automatic_rules r ON (r.id, r.revision) = (v.rule_id, v.revision)",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let mut scope: Value = serde_json::from_str(&scope).unwrap();
+    scope["target"]["operation"][field] = value;
+    sqlx::query(
+        "INSERT INTO automatic_rule_versions (rule_id, revision, scope, passkey_id, created_at)
+         SELECT rule_id, revision + 1, $1, passkey_id, created_at FROM automatic_rule_versions
+         WHERE rule_id = $2",
+    )
+    .bind(scope.to_string())
+    .bind(rule.as_str())
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE automatic_rules SET revision = revision + 1")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_changed_destination_needs_review() {
+    for (field, old, shown) in [
+        (
+            "destination",
+            json!("9".repeat(64)),
+            "login or TLS settings changed",
+        ),
+        ("origin", json!("https://old.example:4646"), "Address"),
+        (
+            "policy_revision",
+            json!(0),
+            "Version of the launcher policy",
+        ),
+    ] {
+        let f = Box::pin(Fixture::new()).await;
+        let body = proposal(&f, &request());
+        let (rule, ..) = always(&f, "create", &body).await;
+        saved_with(&f, &rule, field, old).await;
+        assert_eq!(asked(&f, "create", &body).await, "pending", "{field}");
+        assert_eq!(state(&f).await, "needs_review", "{field}");
+
+        let review = enable(&f, &rule, None).await;
+        assert!(review.contains(shown), "{field}: {review}");
+        assert_eq!(asked(&f, "create", &body).await, "approved", "{field}");
+    }
+}
+
+#[tokio::test]
+async fn an_ended_rule_approves_nothing() {
+    let f = Fixture::new().await;
+    let body = proposal(&f, &request());
+    let (rule, ..) = always(&f, "create", &body).await;
+    enable(&f, &rule, Some(TEST_START + 120)).await;
+    // The approval of a call ends with the rule.
+    assert_eq!(asked(&f, "create", &body).await, "approved");
+    let end: i64 = sqlx::query_scalar("SELECT max(live_until) FROM proxy_operations o JOIN requests r ON r.id=o.request_id WHERE r.approval_token_hash LIKE 'automatic:%'")
+        .fetch_one(&f.broker.state().pool)
+        .await
+        .unwrap();
+    assert_eq!(end, TEST_START + 120);
+    f.broker.clock.advance(120);
+    assert_eq!(asked(&f, "create", &body).await, "pending");
+}
+
+#[tokio::test]
+async fn removing_a_rule_stops_its_running_call() {
+    let f = Fixture::new().await;
+    let body = proposal(&f, &request());
+    let (rule, _, first) = always(&f, "create", &body).await;
+    let approved = f.post("create", &body).await.json();
+    assert_eq!(approved["status"], "approved");
+    let call = json!({"operation_b64":approved["operation_b64"],"request":request()});
+    f.upstream.script_route(
+        "/v1/acl/login",
+        Scripted::with_body(200, token().to_string()),
+    );
+    // Never opened: only the removal can end the call.
+    let gate = Gate::new();
+    f.upstream
+        .script_route(PATH, Scripted::with_body(200, "[]").held_by(&gate));
+    let owner = async {
+        until("the call reaches Nomad", || {
+            let received = f.upstream.received();
+            received.iter().any(|call| call.path_and_query == PATH)
+        })
+        .await;
+        stop(&f, &rule, "delete").await;
+    };
+    let (sent, ()) = tokio::join!(f.post("use", &call), owner);
+    assert!(!sent.status.is_success(), "{}", sent.body);
+    // The call that the owner approved with the rule was not sent, and ended with it.
+    assert_eq!(f.status(&first).await, "revoked");
+    let events = f.broker.audit_events("proxy_operation").await;
+    let by = |outcome| {
+        let ended = events.iter().filter(|event| event["outcome"] == outcome);
+        ended.map(|event| &event["by"]).collect::<Vec<_>>()
+    };
+    assert_eq!(by("stopped"), ["automatic approval rule stopped"]);
+    assert_eq!(by("revoked"), ["automatic approval rule stopped"]);
+}
+
+#[tokio::test]
+async fn pausing_a_rule_stops_the_steps_of_its_deployment() {
+    let mut f = Fixture::new().await;
+    let (rule, ..) = always(&f, "deploy", &deployment(&f, "one", false)).await;
+    let project = project(&f).await;
+    relaunch(&mut f, &project, "example/service").await;
+    let body = deployment(&f, "two", false);
+    let root = f.post("deploy", &body).await.json();
+    assert_eq!(root["status"], "approved");
+    let plan =
+        json!({"JobModifyIndex":8,"Diff":{"ID":"demo","Type":"Edited"},"FailedTGAllocs":null});
+    let planned = execute(&f, &root["operation_b64"], &body["plan"], plan).await;
+    assert_eq!(planned, StatusCode::OK);
+    stop(&f, &rule, "pause").await;
+    let reference = json!({"operation_b64":root["operation_b64"]});
+    assert_eq!(f.status(&reference).await, "revoked");
+    let registration = propose(&f, &body["run"]).await;
+    assert_eq!(registration.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn a_completed_call_stays_completed_when_its_rule_is_removed() {
+    let f = Fixture::new().await;
+    let (rule, _, first) = always(&f, "create", &proposal(&f, &request())).await;
+    answer(&f);
+    let call = json!({"operation_b64":first["operation_b64"],"request":request()});
+    assert_eq!(f.post("use", &call).await.status, StatusCode::OK);
+    stop(&f, &rule, "delete").await;
+    assert_eq!(f.status(&first).await, "completed");
+}
+
+#[tokio::test]
+async fn a_rule_holds_nothing_of_its_call_but_the_permission() {
+    let f = Fixture::new().await;
+    let body = json!({"Items":{"key":"marker-in-body"}}).to_string();
+    let raw = call("PUT", "/v1/var/app/web?cas=1&x=marker-in-query", &body);
+    always(&f, "create", &proposal(&f, &raw)).await;
+    assert_eq!(asked(&f, "create", &proposal(&f, &raw)).await, "approved");
+    let stored = super::requests::dump(&f).await;
+    let told = format!("{:?}", f.broker.capture.rung());
+    for page in [&stored, &told, &f.broker.get("/automatic").await.body] {
+        assert!(!page.contains("marker-in-"), "{page}");
+    }
+    assert!(stored.contains("write_variable"), "{stored}");
+}

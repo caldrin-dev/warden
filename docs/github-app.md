@@ -96,6 +96,7 @@ request the access. Use **Approve once** when the reason matters each time.
 | Commit signing | The signing key. The agent can sign arbitrary commits under a grant. |
 | GitHub | The complete repository selection, names and IDs, App installation and exact permissions. Policy still limits extras, including sensitive permissions. |
 | Release | Repository, tag, commit, release policy and facts, including the remaining steps. A different version or commit requires a separate approval. |
+| Call of `warden launch` | The [type of call](proxy-operation.md#always-approve-a-type-of-call): target, project, repository, region, namespace, action and the job, node or variable it names. Any query values, headers and body. |
 
 An agent with a [bearer key](agent-usage.md#with-a-bearer-key) can have rules too. Its key is a
 plain token: whoever copies it gets what the rule allows, without asking you. The review and
@@ -150,7 +151,8 @@ to compare:
 - Release, on a new request: the signing key's fingerprint, the tagger name and email, the
   manifest file pattern and namespace, and the release App's ID.
 - GitHub access: the App ID and the installation ID.
-- Nomad: only which settings it can be about. Check the item before you enable the rule.
+- Nomad: only which settings it can be about. Check the item before you enable the rule. For a
+  call of `warden launch`, also the old and new address and version of the launcher policy.
 
 You can also choose **Always approve…** on a new request: it replaces the rule that needs
 review for the same access. A release rule needs such a new request, because it is for the

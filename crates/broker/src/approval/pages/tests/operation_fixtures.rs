@@ -14,6 +14,8 @@ use super::{
     goal, id, idle, long_goal,
 };
 use crate::api::launch::{Extent, Review, Texts};
+use crate::operation::permission::Permission;
+use crate::requests::automatic::{RuleTarget, page_fixture};
 use crate::requests::history::{CallOutcome, Details, Sent};
 use crate::requests::{
     ActiveGrants, ActiveOperation, ActiveOperations, FAR_FUTURE, OperationState, PendingView,
@@ -141,6 +143,88 @@ fn operation(call: &Call) -> Operation {
     Operation::bind(&scope, request, 1_700_000_001).unwrap()
 }
 
+/// The permission that `call` needs, by its whole line.
+fn permission(call: &Call) -> Permission {
+    let (method, line, body): (_, _, &[u8]) = if call.deployment {
+        ("PUT", "/v1/jobs", br#"{"Job":{"ID":"worker"}}"#)
+    } else {
+        let path = call.texts.line.rsplit(' ').next().unwrap();
+        (call.method, path, b"")
+    };
+    crate::operation::nomad::permission(Request {
+        transport: call.transport,
+        method: &method.parse().unwrap(),
+        path_and_query: &line.parse().unwrap(),
+        headers: &[],
+        body,
+    })
+    .unwrap()
+}
+
+/// The review of a rule for `call`, with and without the request that it is made from, and
+/// the rule that it saves.
+fn rule_pages(call: &Call, log: Option<Log>) -> [Html; 3] {
+    let asked = view(call, goal("Keep the staging service working"), false, log);
+    let (mut rule, mut plan) = page_fixture();
+    let scope = asked.operation.as_ref().unwrap().rule_scope();
+    rule.scope.target = RuleTarget::Operation(Box::new(scope));
+    plan.scopes = vec![rule.scope.clone()];
+    [
+        automatic::review(
+            &plan,
+            "reviewed",
+            "{}",
+            Some((Window::M15, &asked, "fixture")),
+        ),
+        automatic::review(&plan, "reviewed", "{}", None),
+        automatic::page(&[rule], &[], None, NOW, None),
+    ]
+}
+
+/// The review of a rule that stopped as everything it is bound to changed.
+fn changed_rule() -> Html {
+    let asked = view(&DEPLOY, goal(DEPLOY_WHY), false, None);
+    let (mut rule, mut plan) = page_fixture();
+    let mut scope = asked.operation.as_ref().unwrap().rule_scope();
+    rule.scope.target = RuleTarget::Operation(Box::new(scope.clone()));
+    rule.state = "needs_review".to_owned();
+    scope.origin = "https://cluster-02.example:4646".to_owned();
+    scope.destination = "9".repeat(64).parse().unwrap();
+    scope.policy_revision += 1;
+    plan.scopes = vec![rule.scope.clone()];
+    plan.scopes[0].target = RuleTarget::Operation(Box::new(scope));
+    automatic::review(&plan.replacing(rule, None), "reviewed", "{}", None)
+}
+
+/// The pages of rules for calls.
+pub(super) fn operation_rule_pages() -> Vec<(&'static str, Html)> {
+    let log = Log {
+        task: "app".into(),
+        stream: "stderr".into(),
+    };
+    let [deploy, _, deploy_saved] = rule_pages(&DEPLOY, None);
+    let [deploy_log, ..] = rule_pages(&DEPLOY, Some(log));
+    let [exec, _, exec_saved] = rule_pages(&EXEC, None);
+    let [purge, _, purge_saved] = rule_pages(&STOP, None);
+    let [read, read_edited, read_saved] = rule_pages(&READ, None);
+    let [unknown, _, unknown_saved] = rule_pages(&UNKNOWN, None);
+    vec![
+        ("operation-rule-deploy", deploy),
+        ("operation-rule-deploy-saved", deploy_saved),
+        ("operation-rule-deploy-log", deploy_log),
+        ("operation-rule-exec", exec),
+        ("operation-rule-exec-saved", exec_saved),
+        ("operation-rule-purge", purge),
+        ("operation-rule-purge-saved", purge_saved),
+        ("operation-rule-read", read),
+        ("operation-rule-read-edited", read_edited),
+        ("operation-rule-read-saved", read_saved),
+        ("operation-rule-unknown", unknown),
+        ("operation-rule-unknown-saved", unknown_saved),
+        ("operation-rule-changed", changed_rule()),
+    ]
+}
+
 /// What is stored of `call`.
 pub(super) fn stored(call: &Call) -> OperationAccess {
     let op = operation(call);
@@ -190,7 +274,13 @@ pub(super) fn view(call: &Call, why: Goal, device: bool, log: Option<Log>) -> Pe
         release: None,
         github: None,
         api: None,
-        operation: Some(Arc::new(Review::fixture(op, who, &call.texts, extent))),
+        operation: Some(Arc::new(Review::fixture(
+            op,
+            permission(call),
+            who,
+            &call.texts,
+            extent,
+        ))),
     }
 }
 

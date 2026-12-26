@@ -135,7 +135,9 @@ WCAG AA contrast in both modes.
   Grant duration, and a `.warning` when it is above one hour. For an agent with a bearer key,
   a `.danger-note` with the look of the sensitive note says that whoever copies the token gets
   what the rule allows: directly under the review's title, and on the card and the version of
-  a rule while it gives access. A new version of a saved
+  a rule while it gives access. A rule for a launcher operation says in one sentence which type of
+  call it allows, then where. A `.danger-note` says the worst that any such call can do, or the
+  Read-only badge that it only reads. It has no cap to choose. A new version of a saved
   rule lists each old and new value that differs in a card of its own. Where the old
   value was not kept, the card says so and shows the current one under "… now".
 - **Server clock warning** (`.warning`). While the server's clock is wrong, the first

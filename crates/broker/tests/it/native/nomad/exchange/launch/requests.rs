@@ -37,11 +37,11 @@ async fn stored(f: &Fixture) -> (Vec<String>, Vec<String>) {
 }
 
 /// Every row of every table of the broker, as text.
-async fn dump(f: &Fixture) -> String {
+pub(super) async fn dump(f: &Fixture) -> String {
     let pool = &f.broker.state().pool;
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT table_name::text FROM information_schema.tables
-         WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'",
+     WHERE table_schema = current_schema() AND table_type = 'BASE TABLE'",
     )
     .fetch_all(pool)
     .await

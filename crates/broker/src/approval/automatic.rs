@@ -10,6 +10,7 @@ use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{Access, AgentName, Id, Window};
 use webauthn_rs::prelude::PublicKeyCredential;
 
+use super::decision::call_ended;
 use super::passkeys::PasskeyError;
 use super::{
     CeremonyStarted, DESTINATION_CHANGED, check_policy, done, grant, internal_page, json_error,
@@ -265,6 +266,12 @@ fn rule_from_request(view: &PendingView, cap: Window, expires_at: Option<i64>) -
         Access::GithubToken(token) => (token.repositories.clone(), token.extra_permissions.clone()),
         _ => (Vec::new(), None),
     };
+    // Nothing shows one for a call, so none is part of what the owner signs.
+    let cap = if view.operation.is_some() {
+        Window::M15
+    } else {
+        cap
+    };
     RuleInput {
         installation: None,
         scheduled: None,
@@ -400,6 +407,11 @@ async fn prepare(state: &AppState, input: &ReviewInput) -> Result<Review, Reques
                 "window exceeds provider approval".into(),
             ));
         }
+        if view.operation.is_some() && approval.window != view.request.window {
+            return Err(RequestError::Rejected(
+                "a call is approved once, not for a time".to_owned(),
+            ));
+        }
         if input.rule != expected {
             return Err(RequestError::Rejected(DESTINATION_CHANGED.to_owned()));
         }
@@ -448,6 +460,11 @@ pub(super) async fn begin(State(state): State<AppState>, Json(body): Json<Begin>
         };
         return json_error(StatusCode::CONFLICT, changed);
     }
+    if let Some(view) = &reviewed.pending
+        && let Some(refusal) = call_ended(&state, view).await
+    {
+        return refusal;
+    }
     match state.passkeys.begin_automatic_rule(reviewed.digest).await {
         Ok((ceremony, options)) => Json(CeremonyStarted { ceremony, options }).into_response(),
         Err(e) => passkey_error(&e),
@@ -459,10 +476,13 @@ pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finis
         Ok(reviewed) => reviewed,
         Err(e) => return reviewed_error(&state, &body.input, &e).await,
     };
-    if let Some(view) = &reviewed.pending
-        && let Some(refusal) = super::release::recheck(&state, view).await
-    {
-        return refusal;
+    if let Some(view) = &reviewed.pending {
+        if let Some(refusal) = super::release::recheck(&state, view).await {
+            return refusal;
+        }
+        if let Some(refusal) = call_ended(&state, view).await {
+            return refusal;
+        }
     }
     let assertion = match state
         .passkeys
@@ -477,6 +497,17 @@ pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finis
         Err(e) => return passkey_error(&e),
     };
     let result = if let Some((approval, view)) = body.input.approval.zip(reviewed.pending) {
+        if let Some(call) = view.operation {
+            let (token, rules) = (&approval.token, Some(reviewed.plan));
+            let approved = state
+                .requests
+                .approve_operation(&state, token, &view.id, call, assertion, rules)
+                .await;
+            return match approved {
+                Ok(()) => done("Automatic approval enabled."),
+                Err(e) => not_approved(&state, token, view.expires_at, e).await,
+            };
+        }
         let grant =
             match grant::build_grant(&state, &view, approval.window, state.clock.now()).await {
                 Ok(grant) => grant,
@@ -528,12 +559,12 @@ pub(super) async fn delete(State(state): State<AppState>, Path(id): Path<Id>) ->
 
 async fn stop(state: &AppState, id: Id, deleted: bool) -> Response {
     let stopped = if deleted {
-        "Rule deleted and its grants revoked."
+        "Rule deleted and what it approved revoked."
     } else {
-        "Rule paused and its grants revoked."
+        "Rule paused and what it approved revoked."
     };
     let message = format!(
-        "{stopped} Issued GitHub tokens and SSH certificates can remain valid until expiry. Direct SSH sessions may stay open."
+        "{stopped} Issued GitHub tokens and SSH certificates can remain valid until expiry. Direct SSH sessions may stay open. Calls already sent may still take effect."
     );
     match state.requests.stop_automatic_rule(id, deleted).await {
         Ok(AuditOutcome::Recorded) => done(message),

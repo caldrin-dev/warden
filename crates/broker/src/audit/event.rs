@@ -736,6 +736,12 @@ pub enum AuditEvent {
         /// otherwise, and by brokers from before operations were requests.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<String>,
+        /// The automatic approval rule that approved it and the version of that, for such an
+        /// approval. It has no `passkey_id`: the entry for saving the rule has one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rule_id: Option<Id>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<i64>,
     },
     /// Owner removed a saved proxy decision. No longer written: kept to read the logs of
     /// earlier brokers.

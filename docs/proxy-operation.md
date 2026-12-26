@@ -89,8 +89,32 @@ Only the broker process that holds a call can have it approved. A broker that st
 every request for a call that still waits, with the reason `the broker restarted`, and
 revokes every approved call that was not sent.
 
-An approval allows one call, or one deployment, and makes no grant. It cannot be saved as a
-rule: each operation asks the owner.
+An approval allows one call, or one deployment, and makes no grant.
+
+### Always approve a type of call
+
+**Always approve…** on the approval page saves a rule for the type of the call, for example
+"deploy any version of job web in namespace default". Later calls of that type are approved
+without asking the owner, whatever their query values, headers and body. Each is still a
+request of its own that is sent once, and History says which rule approved it.
+
+A rule matches the agent and its key, the target, project, repository, region and namespace, the
+action, and the job, node or variable that the call names. For a deployment it also matches
+whether a log can be returned. It stores nothing else of the call. Anything different asks
+the owner.
+
+- **Calls that name an allocation, evaluation or deployment by its ID** reach it in whatever
+  namespace it is, because Nomad looks it up by ID. That includes exec, logs and restarts. A
+  rule for one of these covers every job of the cluster, and the page says so.
+- **A call that warden does not know, or that could be read in two ways,** is matched by its exact
+  method and path only. Examples are an encoded or empty path part, a wildcard namespace for one
+  job, a stop in every region and a body that names another object than the path. The
+  page warns in red that warden does not know what the call does.
+- **When the target's address, credentials or TLS settings, or the launcher policy, change,** the
+  rule stops and shows **Needs review**, and the call asks the owner.
+- **Pausing or removing the rule, or its end date,** ends what it approved. A call that is waiting for
+  its answer is cut off, and a deployment gets no further step. What was already sent may
+  still take effect.
 
 Until it is over, **Access** lists the approved call with **Revoke**, which works in whatever
 state the audit log and the server's clock are. It stops a call that is not sent yet, ends one
@@ -114,7 +138,8 @@ ended. In the audit log, the `outcome` and `by` of its `proxy_operation` entries
 | Its approval was used and no answer came | Outcome unknown | `error`: it may have been carried out | `consumed`, then `stopped`, `by`, if something ended it |
 | The owner revoked a deployment after its plan was answered | How far it went, and revoked by the owner | `revoked` | `completed` for the plan, then `revoked`, `by` |
 
-`by` is `owner`, `agent`, `launch closed` or `broker restarted`. A call whose approval was used
+`by` is `owner`, `agent`, `launch closed`, `broker restarted` or `automatic approval rule
+stopped`. The `approved` entry of a call that a rule approved has `rule_id` and `revision`. A call whose approval was used
 never reads as revoked, whatever stopped it. One that expired stays expired when its launch
 ends. When the owner revokes a deployment, each step that was under way or allowed has an entry
 of its own.

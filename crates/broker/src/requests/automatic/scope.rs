@@ -7,7 +7,7 @@ use warden_broker_proto::github_token::GrantRepository;
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{Access, AgentName, ApiGrant, CommitSigningGrant, Window};
 
-use super::{ENABLED, NEEDS_REVIEW, Rule, RuleScope, extras_slot, refused};
+use super::{ENABLED, NEEDS_REVIEW, OperationScope, Rule, RuleScope, extras_slot, refused};
 use crate::policy::SshMode;
 use crate::requests::{Destination, ReleaseFacts, RequestError, Requests, sha256_hex};
 
@@ -39,6 +39,8 @@ pub(crate) enum RuleTarget {
     },
     Github(GithubScope),
     Exact(ExactScope),
+    /// Calls through `warden launch`.
+    Operation(Box<OperationScope>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -128,11 +130,6 @@ impl ExactScope {
                     tag_in_place: facts.tag_in_place,
                     off_default_branch: !facts.on_default_branch,
                 }
-            }
-            (Access::Operation(_), ..) => {
-                return Err(refused(
-                    "an operation of `warden launch` is approved one at a time",
-                ));
             }
             _ => {
                 return Err(refused(
@@ -230,6 +227,7 @@ impl RuleTarget {
                 github.extras.as_ref(),
             )),
             Self::Exact(exact) => slot(&exact.access),
+            Self::Operation(scope) => Ok((scope.slot()?, extras_slot(None))),
         }
     }
 }

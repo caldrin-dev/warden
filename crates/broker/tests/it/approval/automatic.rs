@@ -227,7 +227,7 @@ async fn access_keeps_the_rule_visible_without_a_grant_and_removes_it_on_confirm
     assert!(idle.body.contains("No active grants."));
     assert!(idle.body.contains("Always approved"));
     assert!(idle.body.contains(&format!("data-remove-rule=\"{rule}\"")));
-    assert!(idle.body.contains("Remove rule and revoke grants"));
+    assert!(idle.body.contains("Remove rule and revoke access"));
     let edit = broker.get(&format!("/automatic?edit={rule}")).await;
     assert_eq!(edit.status, StatusCode::OK);
     assert!(edit.body.contains("Edit limits"));

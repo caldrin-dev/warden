@@ -38,7 +38,7 @@ pub(super) struct Launch {
     target: TargetName,
     pub(super) goal: Goal,
     pub(super) origin: String,
-    revision: i64,
+    pub(super) revision: i64,
 }
 
 impl Launch {
@@ -346,6 +346,7 @@ async fn propose(
         launch,
         encoded: STANDARD.encode(op.encode()),
         op,
+        permission: policy.permission,
         effects: policy.effects,
         disclosure: policy.disclosure,
         line,
@@ -362,7 +363,7 @@ async fn propose(
     }))
 }
 
-/// Ask the owner for the call in `review`, which `access` describes.
+/// Have a rule approve the call in `review`, which `access` describes, or ask the owner.
 async fn ask(
     state: &AppState,
     agent: &AgentName,
@@ -371,11 +372,21 @@ async fn ask(
     place: Place,
 ) -> Result<launch::Status, Failure> {
     let goal = review.goal().clone();
+    let key = &review.launch.fingerprint;
+    let rule = state
+        .requests
+        .operation_rule(agent, key, review.rule_scope());
+    let rule = Box::pin(rule).await.map_err(not_handed_out)?;
+    let by_rule = rule.map(|rule| (state.clone(), rule));
     let created = state
         .requests
-        .create_operation(agent, access, &goal, review, place);
-    created.await.map_err(not_handed_out)?;
-    Ok(launch::Status::Pending)
+        .create_operation(agent, access, &goal, review, place, by_rule);
+    let created = Box::pin(created).await.map_err(not_handed_out)?;
+    Ok(if created.automatic.is_some() {
+        launch::Status::Approved
+    } else {
+        launch::Status::Pending
+    })
 }
 
 /// What follows from a change to an operation that the launcher never got: nobody can

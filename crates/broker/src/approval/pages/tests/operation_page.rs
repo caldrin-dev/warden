@@ -69,8 +69,9 @@ fn a_call_shows_everything_once_and_in_order() {
         page.contains(&format!("data-target=\"{target}\"")),
         "{page}"
     );
-    // It has no duration to choose, and no rule can be made from it yet.
-    for hidden in ["set-up-rule", "15 minutes", "data-window"] {
+    assert!(page.contains("set-up-rule"), "{page}");
+    // It has no duration to choose.
+    for hidden in ["15 minutes", "data-window"] {
         assert!(!page.contains(hidden), "{hidden}: {page}");
     }
 }
