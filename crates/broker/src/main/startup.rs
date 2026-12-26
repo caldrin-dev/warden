@@ -186,7 +186,14 @@ async fn secret_backend(
 /// The database session that makes this the broker of its deployment is gone, so another one
 /// may start: end now, with whatever is under way.
 fn lease_lost() {
-    tracing::error!(target: TARGET, "lost the database session that owns this deployment");
+    // Whoever reads the log may have stopped, and the next broker does not wait for that. So
+    // another thread writes the line, which gets a moment only.
+    let (written, is_written) = std::sync::mpsc::channel();
+    let _ = std::thread::Builder::new().spawn(move || {
+        tracing::error!(target: TARGET, "lost the database session that owns this deployment");
+        let _ = written.send(());
+    });
+    let _ = is_written.recv_timeout(Duration::from_millis(200));
     std::process::exit(1);
 }
 

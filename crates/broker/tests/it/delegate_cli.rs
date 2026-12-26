@@ -102,9 +102,7 @@ async fn clearing_the_ceiling_survives_an_unavailable_audit_log() {
     };
     let policy = r#"[{"project":"33333333-3333-4333-8333-333333333333","repository":"example/service","permission":{"kind":"commit"}}]"#;
     assert!(configure(policy).status.success());
-    let db = warden_broker::store::open(&server.path("db.sqlite"))
-        .await
-        .unwrap();
+    let db = open_database(&server).await.unwrap();
     break_audit_log(&db).await;
     assert!(!configure("[]").status.success());
     assert!(!configure(policy).status.success());
@@ -122,6 +120,12 @@ async fn clearing_the_ceiling_survives_an_unavailable_audit_log() {
             .len(),
         1
     );
+}
+
+/// The database that the commands of `server` worked on.
+async fn open_database(server: &Server) -> anyhow::Result<sqlx::PgPool> {
+    let deployment = warden_broker::store::fixture::deployment(server.path("db.sqlite"));
+    warden_broker::store::open_existing(&deployment).await
 }
 
 #[test]
@@ -167,9 +171,7 @@ async fn add_enrolls_only_the_supplied_verifier_without_printing_a_credential() 
     let out = server.run_with_input(&args, &format!("{DIGEST}\n"));
     assert!(out.status.success());
     assert_eq!(out.stdout, b"");
-    let db = warden_broker::store::open(&server.path("db.sqlite"))
-        .await
-        .unwrap();
+    let db = open_database(&server).await.unwrap();
     let delegate = warden_broker::delegate::authenticate(&db, TOKEN)
         .await
         .unwrap();
@@ -240,9 +242,7 @@ async fn an_enrolled_digest_cannot_turn_malformed_or_agent_credentials_into_a_co
     ] {
         let added = server.run_with_input(&["delegate", "add", name], digest);
         assert!(added.status.success());
-        let db = warden_broker::store::open(&server.path("db.sqlite"))
-            .await
-            .unwrap();
+        let db = open_database(&server).await.unwrap();
         assert!(matches!(
             warden_broker::delegate::authenticate(&db, malformed).await,
             Err(warden_broker::delegate::DelegateError::Unknown)

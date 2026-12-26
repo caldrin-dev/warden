@@ -561,10 +561,73 @@ fn require_relay_key(relay: &RelayConfig) -> Result<(), ConfigError> {
         return Err(ConfigError::Invalid {
             var: "WARDEN_RELAY_HOST_KEY_FILE",
             reason: "must name the file with the relay's host key while WARDEN_RELAY_PUBLIC_ADDR \
-                     is set; `warden-server relay-key` prints a new key",
+                     is set. An earlier version made that key, in /data/relay_host_ed25519 \
+                     unless WARDEN_RELAY_HOST_KEY_PATH named another file: use it if there is \
+                     one. Only without one, make a key with `warden-server relay-key`: another \
+                     key changes what agents see of the relay and ends the grants pinned to the \
+                     old one",
         });
     }
     Ok(())
+}
+
+fn connect_settings(
+    settings: &Settings<'_>,
+    allowed_plain_http: &AllowedPlainHttp,
+) -> Result<ConnectSettings, ConfigError> {
+    let url = settings
+        .get(CONNECT_URL)
+        .ok_or(ConfigError::Missing(CONNECT_URL))?;
+    Ok(ConnectSettings {
+        revision: settings.get("WARDEN_CATALOG_REVISION"),
+        url: parse_service_url(CONNECT_URL, &url, allowed_plain_http)?,
+        token: settings
+            .with_secret(CONNECT_TOKEN_VARIABLES.0, |token| SecretString::from(token))
+            .ok_or(ConfigError::Missing(CONNECT_TOKEN_VARIABLES.0))?,
+        vault: settings
+            .get("WARDEN_OP_VAULT")
+            .unwrap_or_else(|| "Warden".to_owned()),
+    })
+}
+
+/// What `warden-server stage-catalog` reads. An installation makes its catalog before its
+/// deployment, and the import of an `SQLite` database prints the deployment only after it
+/// checked the catalog. So this asks for no setting that comes later, and does not refuse
+/// those of an earlier version, whose replacements come later too.
+pub struct CatalogConfig {
+    /// Where the credentials are.
+    pub connect: ConnectSettings,
+    /// `WARDEN_DEPLOYMENT`, once it is set.
+    pub deployment: Option<Deployment>,
+}
+
+impl CatalogConfig {
+    /// Read the settings from the process environment. This reads secret files, so it blocks.
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError`] naming the first missing or invalid variable.
+    pub fn from_env() -> Result<Self, ConfigError> {
+        let lookup = |var: &str| std::env::var(var).ok();
+        if wants_local_backend(&lookup)? {
+            return Err(ConfigError::Invalid {
+                var: "WARDEN_SECRET_BACKEND",
+                reason: "must not be local: only 1Password Connect has a catalog",
+            });
+        }
+        let settings = Settings::read(&lookup)?;
+        let allowed_plain_http =
+            AllowedPlainHttp::read(settings.get(ALLOW_PLAIN_HTTP).as_deref(), &|var: &str| {
+                settings.is_set(var)
+            })?;
+        Ok(Self {
+            connect: connect_settings(&settings, &allowed_plain_http)?,
+            deployment: settings
+                .get(DEPLOYMENT)
+                .map(|_| deployment(&settings))
+                .transpose()?,
+        })
+    }
 }
 
 impl Config {
@@ -615,14 +678,7 @@ impl Config {
                 secrets_dir: local_path(LOCAL_SECRETS_DIR, &required(LOCAL_SECRETS_DIR)?)?,
             })
         } else {
-            BackendSettings::OnePassword(ConnectSettings {
-                revision: get("WARDEN_CATALOG_REVISION"),
-                url: parse_service_url(CONNECT_URL, &required(CONNECT_URL)?, &allowed_plain_http)?,
-                token: settings
-                    .with_secret(CONNECT_TOKEN_VARIABLES.0, |token| SecretString::from(token))
-                    .ok_or(ConfigError::Missing(CONNECT_TOKEN_VARIABLES.0))?,
-                vault: get("WARDEN_OP_VAULT").unwrap_or_else(|| "Warden".to_owned()),
-            })
+            BackendSettings::OnePassword(connect_settings(&settings, &allowed_plain_http)?)
         };
         let notify = parse_channels(&settings, &allowed_plain_http)?;
 

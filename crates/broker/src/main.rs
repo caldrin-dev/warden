@@ -230,6 +230,9 @@ fn main() -> Result<ExitCode> {
     let ended = if matches!(cli.command, Command::Serve) {
         run_server(runtime, run(cli.command))
     } else {
+        // `serve` does this for itself.
+        #[cfg(feature = "testkit")]
+        let _sooner = warden_broker::testkit::settle_sooner();
         let ended = runtime.block_on(run(cli.command));
         // Waits for blocking work with no limit: an audit entry a command left behind is
         // still written.
@@ -247,12 +250,15 @@ async fn catalog_command(
     replace: Option<String>,
     extend: Option<String>,
 ) -> Result<u8> {
-    use warden_broker::config::{BackendSettings, Config};
+    use warden_broker::config::CatalogConfig;
     use warden_broker::policy::OnePasswordConnect;
-    let config = Config::from_env()?;
-    let BackendSettings::OnePassword(settings) = config.backend else {
-        bail!("catalog import requires Connect");
+    let config = CatalogConfig::from_env()?;
+    // First: nothing is written to or said of a catalog beside another deployment.
+    let beside = match &config.deployment {
+        Some(deployment) => server_cli::open_if_there(deployment).await?,
+        None => None,
     };
+    let settings = config.connect;
     let client = OnePasswordConnect::new(settings.url, settings.token, settings.vault)?;
     if let Some(revision) = verify {
         let checked = client.with_catalog(&revision).await?;
@@ -264,15 +270,16 @@ async fn catalog_command(
     }
     let (count, digest) = if let Some(file) = from {
         if let Some(pin) = replace.as_ref().or(extend.as_ref()) {
-            let deployment = deployment()?;
-            let pool = store::open_existing(&deployment).await?;
-
+            // A change is of the catalog that a deployment is approved for.
+            let pool = match beside {
+                Some(pool) => pool,
+                None => store::open_existing(&deployment()?).await?,
+            };
             if extend.is_some() {
                 anyhow::ensure!(
                     settings.revision.as_ref() == Some(pin),
                     "extension requires the configured catalog revision"
                 );
-
                 client.extend_catalog(file, &pool, pin, commit).await?
             } else {
                 client

@@ -170,13 +170,10 @@ class Catalog(unittest.TestCase):
             "PGDATABASE": database,
             "PGPORT": str(admin.info.port),
             "PGUSER": admin.info.user,
-            "WARDEN_DEPLOYMENT": "warden:" + "b" * 32,
-            "WARDEN_OWNER_LOGIN": "owner@example.com",
-            "WARDEN_PUBLIC_URL": "https://warden.example.com",
             "WARDEN_OP_CONNECT_URL": f"http://127.0.0.1:{port}",
             "WARDEN_OP_CONNECT_TOKEN": "synthetic-connect",
-            "WARDEN_NOTIFY": "ntfy",
-            "WARDEN_NOTIFY_NTFY_URL": "https://ntfy.example.com/topic",
+            # A build for tests does not wait for an earlier broker to end.
+            "TESTKIT_SETTLE_SOONER": "1",
         }
         with psycopg.connect(dbname=database, autocommit=True) as pg:
             self.assertIsNone(
@@ -286,6 +283,15 @@ class Catalog(unittest.TestCase):
                 ("b" * 32, "a" * 32, revision),
             )
             args = ("--from", file, "--replace", revision)
+            # A change needs the deployment, and once it is named every mode checks it.
+            self.assertNotEqual(invoke(*args).returncode, 0)
+            env["WARDEN_DEPLOYMENT"] = "warden:" + "c" * 32
+            for mode in [("--verify", revision), ("--from", file), args]:
+                refused = invoke(*mode)
+                self.assertNotEqual(refused.returncode, 0, mode)
+                self.assertIn("belongs to another deployment", refused.stderr)
+            env["WARDEN_DEPLOYMENT"] = "warden:" + "b" * 32
+            self.assertEqual(invoke("--verify", revision).returncode, 0)
             file.write_text(
                 file.read_text().replace('"methods":', '"methods":"POST","methods":')
             )
