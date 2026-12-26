@@ -375,7 +375,10 @@ jobs:
   # only wait for jobs of its own workflow.
   critical-path:
     needs: [lint, test, deny, crate-age, binaries, image]
-    if: github.event_name == 'pull_request'
+    # The tag-only archive lookup is a skipped ancestor on pull requests.
+    # Check for failures explicitly so that skip does not suppress the report.
+    if: >-
+      github.event_name == 'pull_request' && !cancelled() && !failure()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
