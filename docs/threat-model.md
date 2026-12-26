@@ -1588,6 +1588,23 @@ The broker fetches public data from fixed paths without credentials.
 Partial data can delay approval. Pausing a rule cannot recall tokens
 already issued.
 
+**A native operation can rely on a minute-old answer from GitHub.** With
+`WARDEN_GITHUB_REQUEST_ALL=1`, the broker keeps what GitHub said the App and
+its installation hold in memory, for at most 60 seconds from before it asked.
+Only the checks of a native controller's operation use it: at the request, the
+approval, the use, the mint and each send. A permission removed, or an
+installation suspended, at GitHub can pass those checks for that long. It gives
+no new token that right: each operation still mints its own token, GitHub
+refuses one the installation no longer covers, and the broker refuses one with
+less than the operation needs. Either refusal ends the kept answer, so the next
+check asks GitHub again. A token minted before the change is GitHub's to
+stop, and the broker may no longer notice the change before it sends with it.
+A kept answer never refuses: the broker asks GitHub again first. Failed lookups
+are not kept, and another App, installation, key or account is asked for
+separately. The item, the operator's scopes and revocations are still read each
+time. Agents' requests, approval pages, renewals and permission discovery ask
+GitHub every time.
+
 **Multiple accounts share one broker and vault.** Every enrolled agent can
 ask about any configured repository. A compromise of the host or vault
 exposes all configured App keys. The broker reads all tagged items to

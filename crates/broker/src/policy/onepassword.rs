@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use ssh_key::PrivateKey;
 use url::Url;
+use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{SecretName, TargetName};
 use zeroize::Zeroizing;
@@ -188,6 +189,17 @@ fn select_app(apps: Vec<GithubAppKey>, owner: Option<&str>) -> Result<GithubAppK
                 .is_none_or(|name| owner.is_some_and(|o| name.eq_ignore_ascii_case(o)))
         })
         .ok_or(PolicyError::NoGithubApp)
+}
+
+/// `app`, offering `extras` in place of the extras its item allows.
+fn with_extras(app: GithubAppKey, extras: PermissionSet) -> GithubAppKey {
+    let mut policy = app.permissions().clone();
+    policy.allowed_extras = extras;
+    app.with_permissions(policy)
+}
+
+fn unverified() -> PolicyError {
+    PolicyError::GithubApp("cannot verify the GitHub installation permissions".into())
 }
 
 /// The permissions the item for `owner` configures, once those of every item parse.
@@ -426,8 +438,9 @@ impl OnePasswordConnect {
         Ok(items)
     }
 
-    /// Opt in to installation-backed requests. Approval and issuance still
-    /// check the current installation separately. Contact just the selected App.
+    /// Opt in to installation-backed requests. Contact just the selected App.
+    /// Agents' requests and approvals check the current installation each time. A native
+    /// operation may go by an answer less than a minute old.
     #[must_use]
     pub fn with_requestable_permissions(
         mut self,
@@ -454,16 +467,13 @@ impl OnePasswordConnect {
         let Some(api) = &self.upstreams.request_all else {
             return Ok(app);
         };
-        let mut policy = app.permissions().clone();
         let now = crate::requests::Clock::now(&crate::requests::SystemClock);
-        policy.allowed_extras = api
+        let extras = api
             .live_permissions(&app, app.owner.as_deref(), now)
             .await
-            .and_then(|held| held.requestable(&policy.allowed_extras))
-            .map_err(|_| {
-                PolicyError::GithubApp("cannot verify the GitHub installation permissions".into())
-            })?;
-        Ok(app.with_permissions(policy))
+            .and_then(|held| held.requestable(&app.permissions().allowed_extras))
+            .map_err(|_| unverified())?;
+        Ok(with_extras(app, extras))
     }
 
     /// The title and decoded body of the one item of `items` tagged `tag`; `what` names
@@ -690,10 +700,7 @@ impl SecretBackend for OnePasswordConnect {
         self.configured_permissions(owner).await
     }
 
-    async fn github_default(
-        &self,
-        owner: &str,
-    ) -> Result<warden_broker_proto::github_permissions::PermissionSet, PolicyError> {
+    async fn github_default(&self, owner: &str) -> Result<PermissionSet, PolicyError> {
         Ok(self.configured_permissions(Some(owner)).await?.default)
     }
 

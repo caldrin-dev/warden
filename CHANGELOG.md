@@ -6,6 +6,15 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- With `WARDEN_GITHUB_REQUEST_ALL=1`, a native controller's GitHub or Git
+  operation asks GitHub once what the App may do, instead of six to nine
+  times. The answer is used for up to a minute. A permission removed at GitHub
+  can pass the broker's own check for that long, but GitHub still refuses the
+  token. See the [threat model](docs/threat-model.md#github-tokens).
+- Calls to GitHub reuse open connections.
+
 ## [0.36.0] - 2026-12-26
 
 **Schedule a stopped upgrade.** The broker keeps no local files any more: its state and

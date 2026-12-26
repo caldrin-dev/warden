@@ -13,7 +13,7 @@ use http::{HeaderMap, Method};
 use secrecy::ExposeSecret as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use warden_broker_proto::{github_permissions::PermissionSet, release::RepoName};
+use warden_broker_proto::release::RepoName;
 use zeroize::Zeroizing;
 
 mod graph;
@@ -144,17 +144,9 @@ pub(super) async fn mint(grant: &Use<'_>) -> Result<InstallationToken, Failure> 
     let i = &grant.entry.intent;
     let (revision, id) = limit::authorized(state, grant.delegate, i).await?;
     let id = id.ok_or(Failure::Denied)?;
-    let app = state.backend.github_app(i.repository.owner()).await?;
-    let limits = app.permissions();
-    let wanted = PermissionSet::parse(limit::github_right(&i.action).ok_or(Failure::Denied)?)
-        .map_err(|_| Failure::Denied)?;
+    let (app, wanted) = limit::app_for(state, i).await?;
     if revision != grant.entry.revision
         || app.policy().destination_digest() != grant.entry.destination
-        || !limits
-            .default
-            .union(&limits.allowed_extras)
-            .covers_all(&wanted)
-        || wanted.sensitive().next().is_some()
     {
         return Err(Failure::Denied);
     }
@@ -169,7 +161,12 @@ pub(super) async fn mint(grant: &Use<'_>) -> Result<InstallationToken, Failure> 
     )
     .await
     .map_err(|_| Failure::Unavailable)?;
-    if minted.granted != wanted || minted.token.expires_at <= state.clock.now() {
+    if minted.granted != wanted {
+        // The installation holds less than was remembered.
+        state.github.forget_permissions(&app);
+        return Err(Failure::Denied);
+    }
+    if minted.token.expires_at <= state.clock.now() {
         return Err(Failure::Denied);
     }
     grant.live().await?;

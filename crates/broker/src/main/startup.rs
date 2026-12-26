@@ -151,10 +151,12 @@ struct App {
 
 /// The configured secret backend. The local one is checked whole first, and
 /// an invalid one stops the server. The local one also returns what holds its
-/// count of errors not yet audited, for the requests to flush.
+/// count of errors not yet audited, for the requests to flush. `github` is the one that
+/// mints: a token GitHub refuses ends what the backend remembers of the App.
 async fn secret_backend(
     config: &Config,
     audit: &Arc<AuditLog>,
+    github: &GithubApi,
 ) -> Result<(Arc<dyn SecretBackend>, Option<Arc<dyn FlushHeld>>)> {
     match &config.backend {
         BackendSettings::OnePassword(connect) => Ok((
@@ -163,7 +165,7 @@ async fn secret_backend(
                     .await
                     .context("cannot load approved PostgreSQL credential catalog")?
                     .with_requestable_permissions(
-                        config.github_request_all.then(GithubApi::public),
+                        config.github_request_all.then(|| github.clone()),
                     ),
             ),
             None,
@@ -231,7 +233,8 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
         .context("could not check the audience and the catalog of this deployment")?;
     let audit = server_cli::open_audit_or_tell(&pool, teller, pause, || began.elapsed()).await;
     let audit = Arc::new(audit);
-    let (backend, backend_throttle) = secret_backend(config, &audit).await?;
+    let github = GithubApi::public();
+    let (backend, backend_throttle) = secret_backend(config, &audit, &github).await?;
     // Bind only after the audit chain was read and the complete credential catalog has passed.
     if let Some(pin) = initial_pin {
         store::pin_catalog(&pool, pin).await?;
@@ -239,7 +242,6 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
     tracing::info!(target: TARGET, %audience, "audience loaded");
 
     let clock = Arc::new(SystemClock);
-    let github = GithubApi::public();
     let requests = Requests::new(
         pool.clone(),
         audit.clone(),

@@ -16,7 +16,7 @@ mod ca;
 mod commit_signing;
 mod connect;
 mod controller;
-mod github_app;
+pub(crate) mod github_app;
 mod listing;
 mod relay;
 mod release;
@@ -101,7 +101,7 @@ async fn mount_item(server: &MockServer, id: &str, body: &Value) {
         .await;
 }
 
-fn backend(server: &MockServer) -> OnePasswordConnect {
+pub(crate) fn backend(server: &MockServer) -> OnePasswordConnect {
     OnePasswordConnect::new(
         Url::parse(&server.uri()).unwrap(),
         SecretString::from(TOKEN.to_owned()),

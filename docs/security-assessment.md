@@ -1,5 +1,15 @@
 # Security assessment
 
+**2026-12-26, remembered GitHub permissions.** With
+`WARDEN_GITHUB_REQUEST_ALL=1`, the checks of a native controller's operation use
+what GitHub said the App holds for up to 60 seconds. A permission removed at
+GitHub is noticed that much later by the broker, unless GitHub refuses a token
+first. It cannot be minted into a new token. The
+[threat model](threat-model.md#github-tokens) lists what is still read each
+time. Calls to GitHub now share one HTTP client, with the same TLS, redirect,
+proxy and time limits, that keeps idle connections for 30 seconds. No rating
+changes.
+
 **2026-12-26, release 0.36.0: no local state.** The audit log moves from a file on
 the private volume to a table in the broker's database. The audience is only in the
 database, the deployment marker is a setting, and the relay's host key is a secret
