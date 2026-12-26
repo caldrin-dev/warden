@@ -135,7 +135,7 @@ pub fn pending_page(list: &PendingList, hosts: &LinkHosts, now: i64) -> Html {
                 text: "Nothing waiting",
             },
             "Pending requests",
-            &html! { "No request is waiting for you. A request shows here until it is decided or expires." },
+            &html! { "No request is waiting for you. A request shows here until it is decided or expires, or its agent stops waiting." },
             None,
         );
         let content = html! {

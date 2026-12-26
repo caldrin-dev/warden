@@ -6,6 +6,28 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `WARDEN_REQUEST_PENDING_SECS` sets [how long a request
+  waits](docs/configuration.md#how-long-a-request-waits), from 60 to 86400 seconds.
+- The answer to `POST /v1/requests` has `expires_at`, when the pending request expires.
+
+### Changed
+
+- **Breaking:** apply migration 0010, which adds a column to `requests`. Without it the broker
+  does not start, and the commands that give access or change it refuse. See
+  [the upgrade steps](docs/upgrading.md#how-long-a-request-waits).
+- A request waits for the owner for 30 minutes by default, not 10.
+- A request ends as `cancelled` two minutes after the last client that waited for it with a long
+  poll is gone, so that the owner does not approve what nobody waits for. The history, the audit
+  log and an open approval page say that the agent stopped waiting. Time in which the broker or
+  its database could not answer does not count. A request that no client ever waited for this way
+  stays until it expires.
+- `warden request`, and the `git` and `gh` helpers that ask for a token, wait until the
+  request's expiry instead of giving up after 11 minutes, and never give up sooner than that.
+  With a broker that sends no expiry they still wait 11 minutes. What they say when they stop,
+  and about a request already pending, gives the broker's expiry.
+
 ## [0.36.0] - 2026-12-26
 
 **Schedule a stopped upgrade.** The broker keeps no local files any more: its state and

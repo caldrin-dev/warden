@@ -349,6 +349,10 @@ pub struct CreatedResponse {
     /// The rule answered immediately, when present. Status returns the grant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automatic: Option<AutomaticApproval>,
+    /// When the request expires if the owner does not answer, Unix seconds. `None` when a
+    /// rule answered it, and from brokers older than the field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
 }
 
 /// How a matching automatic approval rule answered a request.
