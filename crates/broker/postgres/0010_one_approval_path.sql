@@ -16,17 +16,20 @@ ALTER TABLE proxy_operations
         CHECK (phase IN ('approved','consumed','completed','revoked')),
     ADD COLUMN request_id TEXT UNIQUE REFERENCES requests(id),
     ADD COLUMN live_until BIGINT NOT NULL,
+    -- Whether it is the plan of a deployment, whose approval covers the steps after it.
+    ADD COLUMN deployment BOOLEAN NOT NULL,
     -- Whether the provider answered the call. The plan of a deployment stays answered when the
-    -- owner revokes the deployment after it.
+    -- deployment is ended after it.
     ADD COLUMN answered BOOLEAN NOT NULL DEFAULT false,
     ADD CONSTRAINT proxy_operations_answered CHECK (CASE phase
         WHEN 'completed' THEN answered
-        WHEN 'revoked' THEN NOT answered OR ended_by = 'owner'
+        WHEN 'revoked' THEN NOT answered
+            OR (deployment AND ended_by IN ('owner','agent revoked','broker restarted'))
         ELSE NOT answered END),
     -- Who or what stopped it. Nothing changes it after that, so `changed` is then the time.
     ADD COLUMN ended_by TEXT
         CHECK (ended_by IN ('owner','agent','launch closed','launch not renewed',
-                            'broker restarted')),
+                            'agent revoked','broker restarted')),
     ADD CONSTRAINT proxy_operations_ended CHECK (
         stopped = (ended_by IS NOT NULL) AND (stopped OR phase <> 'revoked')),
     -- Only a step that the broker derives from an approved deployment has no request.

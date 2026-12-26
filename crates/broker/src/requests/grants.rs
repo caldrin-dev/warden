@@ -17,6 +17,7 @@ use super::{
 use crate::agents::{self, AgentError};
 use crate::audit::AuditEvent;
 use crate::audit::Log;
+use crate::operation::stop_agent;
 
 /// Recorded as `by` for grants ended by revoking their agent.
 const AGENT_REVOKE: &str = "agent revoke";
@@ -619,6 +620,7 @@ async fn revoke_agent_to(
     let mut events = vec![AuditEvent::AgentRevoked {
         agent: name.clone(),
     }];
+    events.extend(stop_agent(&mut tx, name, now).await?);
     for row in &grants {
         affected.extend(revoke_request_of(&mut tx, row).await?);
         events.push(revoked_entry(row, AGENT_REVOKE, name.as_str()));

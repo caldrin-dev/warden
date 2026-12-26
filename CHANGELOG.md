@@ -50,12 +50,13 @@ and nothing else stops you. In a public repository, such a commit can come from 
   Those that were answered or cancelled no longer count.
 - `POST /v1/launch/create` and `/v1/launch/deploy` answer before the owner is notified. When
   no notification can be delivered, the operation ends as `cancelled`, where they answered 503.
-- When the broker starts, it cancels the operations that still wait for the owner, and revokes
-  the approved ones that were not sent.
+- When the broker starts, it cancels the operations that still wait for the owner, and ends the
+  approved ones that were not sent, had no answer or have steps left.
 - The audit log has [an entry for each approved
   operation](docs/proxy-operation.md#a-call-is-a-request) that is ended, also when its launch
-  closes or is not renewed. It says `by` whom, and `stopped` instead of `revoked` when the operation may have been
-  sent. An operation that its agent cancelled is `revoked` by `agent`, no longer `cancelled`.
+  closes or is not renewed, or its agent is revoked. It says `by` whom, and `stopped` instead of
+  `revoked` when the operation may have been sent. An approved operation that its agent cancelled
+  is `revoked` by `agent`, no longer `cancelled`.
 - A request waits for the owner for 30 minutes by default, not 10.
 - A request ends as `cancelled` two minutes after the last client that waited for it with a long
   poll is gone, so that the owner does not approve what nobody waits for. The history, the audit

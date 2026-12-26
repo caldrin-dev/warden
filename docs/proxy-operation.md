@@ -130,12 +130,18 @@ ended. In the audit log, the `outcome` and `by` of its `proxy_operation` entries
 | It was ended before it was sent | Never sent, revoked, with the time and by whom | `revoked` | `revoked`, `by` |
 | It was sent and answered | Completed | `error`: the provider answered | `completed` |
 | Its approval was used and no answer came | Outcome unknown | `error`: it may have been carried out | `consumed`, then `stopped`, `by`, if something ended it |
-| The owner revoked a deployment after its plan was answered | How far it went, and revoked by the owner | `revoked` | `completed` for the plan, then `revoked`, `by` |
+| The owner revoked a deployment after its plan was answered, its agent was revoked or the broker restarted | How far it went, and revoked, by whom | `revoked` | `completed` for the plan, then `revoked`, `by` |
 
-`by` is `owner`, `agent`, `launch closed`, `launch not renewed` or `broker restarted`. A call whose approval was used
-never reads as revoked, whatever stopped it. One that expired stays expired when its launch
-ends. When the owner revokes a deployment, each step that was under way or allowed has an entry
-of its own.
+`by` is `owner`, `agent`, `launch closed`, `launch not renewed`, `agent revoked` or `broker
+restarted`. A single call whose approval was used never reads as revoked, whatever stopped it. One
+whose time is over ended by that, and nothing that happens later changes its record, except that
+the owner can still revoke one that was not sent. When a deployment is revoked, each step that was
+under way or allowed has an entry of its own.
+
+While the server's clock is wrong, only the owner's **Revoke** and the agent's cancellation change
+the record of an approved operation. The end of its launch, the revocation of its agent and a
+restart still stop it, but the record does not say so, as nobody can tell then which operations had
+ended by themselves.
 
 ### Nomad blocking reads
 

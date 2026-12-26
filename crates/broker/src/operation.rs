@@ -23,7 +23,7 @@ mod dispatch;
 mod ending;
 pub mod nomad;
 pub use dispatch::{Dispatch, Guard};
-pub(crate) use ending::{EndedBy, stop_launch};
+pub(crate) use ending::{EndedBy, stop_agent, stop_launch};
 
 type Tx = crate::requests::WriteTx;
 
@@ -308,8 +308,9 @@ impl<'a> Ledger<'a> {
         };
         let inserted = sqlx::query(concat!(
             "INSERT INTO proxy_operations (operation,nonce,principal,generation,revision,envelope,
-                                           digest,phase,changed,passkey_id,request_id,parent,live_until)
-            SELECT $1,$2,$3,$4,$5,$6,$7,'approved',$8,$9,$10,$11,$12
+                                           digest,phase,changed,passkey_id,request_id,parent,
+                                           live_until,deployment)
+            SELECT $1,$2,$3,$4,$5,$6,$7,'approved',$8,$9,$10,$11,$12,$13
             WHERE NOT EXISTS (SELECT 1 FROM proxy_closed WHERE principal=$3 AND generation=$4)
             AND NOT ",
             lease_over!("$3", "$4", "$8"),
@@ -327,6 +328,7 @@ impl<'a> Ledger<'a> {
         .bind(request)
         .bind(parent)
         .bind(live_until)
+        .bind(request.is_some() && scope.deployment.is_some())
         .execute(&mut **tx)
         .await?;
         if inserted.rows_affected() == 1 {

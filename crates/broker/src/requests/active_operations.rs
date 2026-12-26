@@ -86,16 +86,14 @@ fn state_of(row: &PgRow) -> Result<Option<OperationState>, RequestError> {
     let envelope: Vec<u8> = row.try_get("envelope")?;
     // The ledger compares the whole record before it sends anything, so it refuses the call,
     // and each step after it, if the record is damaged.
-    let Ok(op) = Operation::decode(&envelope) else {
+    if Operation::decode(&envelope).is_err() {
         return Ok(None);
-    };
-    Ok(match row.try_get("phase")? {
-        "approved" => Some(OperationState::Ready),
-        "consumed" => Some(OperationState::Running),
-        // The plan of a deployment, whose approval covers the steps after it.
-        _ if op.scope().deployment.is_some() => Some(OperationState::Running),
-        _ => None,
-    })
+    }
+    Ok(Some(match row.try_get("phase")? {
+        "approved" => OperationState::Ready,
+        // Sent, or the answered plan of a deployment, whose approval covers the steps after it.
+        _ => OperationState::Running,
+    }))
 }
 
 fn read(
@@ -136,10 +134,11 @@ impl Requests {
         let limit = wrong.then_some(i64::from(LISTED_BY_WRONG_CLOCK));
         let mut rows = sqlx::query(concat!(
             "SELECT r.id, r.agent, r.fingerprint, r.body, o.phase, o.envelope, o.live_until
-             FROM proxy_operations o JOIN requests r ON r.id = o.request_id
-             WHERE NOT ",
+         FROM proxy_operations o JOIN requests r ON r.id = o.request_id
+         WHERE NOT ",
             is_over!("$1"),
-            " ORDER BY o.live_until DESC, r.id DESC LIMIT $2",
+            " AND (o.phase <> 'completed' OR o.deployment)
+                     ORDER BY o.live_until DESC, r.id DESC LIMIT $2",
         ))
         .bind(over_by(now))
         .bind(limit)

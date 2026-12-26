@@ -1,18 +1,18 @@
 //! What ends an approved operation before its time: its owner, its agent, the end of its
-//! launch or a restart of the broker. The ledger keeps which, and the audit log has an entry
-//! for each operation that was ended.
+//! launch or of its agent, or a restart of the broker. The ledger keeps which, and the audit
+//! log has an entry for each operation that was ended.
 
 use sqlx::{Row as _, postgres::PgRow};
 use warden_broker_proto::{
-    Id,
+    AgentName, Id,
     operation::{Operation, Principal},
 };
 
-use super::{Error, Ledger, Tx, entry, principal};
+use super::{Error, Ledger, Tx, entry, lease_over, principal};
 use crate::audit::{AuditEvent, Log};
 use crate::requests::launches::Ending;
 use crate::requests::revocation::{commit_ending, end_access};
-use crate::requests::{RequestError, begin, over_by};
+use crate::requests::{RequestError, begin, is_unusable, over_by};
 
 /// Who or what stopped an operation, in the words of the ledger, the audit log and History.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -22,6 +22,7 @@ pub(crate) enum EndedBy {
     LaunchClosed,
     /// Its launcher did not renew the lease of its launch.
     LaunchNotRenewed,
+    AgentRevoked,
     BrokerRestarted,
 }
 
@@ -32,6 +33,7 @@ impl EndedBy {
             Self::Agent => "agent",
             Self::LaunchClosed => "launch closed",
             Self::LaunchNotRenewed => "launch not renewed",
+            Self::AgentRevoked => "agent revoked",
             Self::BrokerRestarted => "broker restarted",
         }
     }
@@ -40,13 +42,22 @@ impl EndedBy {
 /// SQL that stops the operations for which `$which` holds and returns them. `$1` is the time,
 /// `$2` that time as [`over_by`] has it and `$3` an [`EndedBy`].
 ///
-/// One that was not sent before its time was over ended by that, so it is left alone.
+/// One whose time is over ended by that, so it is left alone. Only the owner still ends one
+/// that was not sent, or a deployment with steps left, as a clock set back would make it
+/// usable again. The end of a launch leaves an answered plan as it is.
 macro_rules! stop_those {
     ($which:literal) => {
         concat!(
-            "UPDATE proxy_operations SET stopped=true, changed=$1, ended_by=$3,
+            "UPDATE proxy_operations o SET stopped=true, changed=$1, ended_by=$3,
                 phase=CASE WHEN phase='consumed' THEN phase ELSE 'revoked' END
-             WHERE NOT stopped AND (phase='consumed' OR live_until>$2) AND ",
+             WHERE NOT stopped
+               AND (phase IN ('approved','consumed') OR (phase='completed' AND deployment
+                    AND $3 IN ('owner','agent revoked','broker restarted')
+                    AND NOT EXISTS (SELECT 1 FROM proxy_closed c
+                                    WHERE (c.principal,c.generation)=(o.principal,o.generation))
+                    AND NOT ",
+            lease_over!("o.principal", "o.generation", "$2"),
+            ")) AND (live_until>$2 OR ($3='owner' AND phase<>'consumed')) AND ",
             $which,
             " RETURNING phase,envelope"
         )
@@ -78,6 +89,9 @@ fn stopped_events(rows: &[PgRow], by: EndedBy) -> Result<Vec<AuditEvent>, Reques
 
 /// End in `tx`, at `now`, the approved operations of `who`'s launch `generation`, which
 /// ended. Returns the audit entries for that.
+///
+/// Does nothing while the clock is unusable, as nobody can tell then which ended by
+/// themselves before: the end of the launch refuses all of them for good.
 pub(crate) async fn stop_launch(
     tx: &mut Tx,
     who: &Principal,
@@ -85,16 +99,51 @@ pub(crate) async fn stop_launch(
     by: EndedBy,
     now: i64,
 ) -> Result<Vec<AuditEvent>, RequestError> {
-    let stopped = sqlx::query(stop_those!(
-        "principal=$4 AND generation=$5 AND phase IN ('approved','consumed')"
-    ))
-    .bind(now)
-    .bind(over_by(now))
-    .bind(by.as_str())
-    .bind(principal(who))
-    .bind(generation.as_str())
-    .fetch_all(&mut **tx)
+    if is_unusable(now) {
+        return Ok(Vec::new());
+    }
+    let stopped = sqlx::query(stop_those!("principal=$4 AND generation=$5"))
+        .bind(now)
+        .bind(now)
+        .bind(by.as_str())
+        .bind(principal(who))
+        .bind(generation.as_str())
+        .fetch_all(&mut **tx)
+        .await?;
+    stopped_events(&stopped, by)
+}
+
+/// End in `tx`, at `now`, the approved operations of `agent`, which was revoked, and the steps
+/// its deployments have left. Returns the audit entries for that.
+///
+/// Does nothing while the clock is unusable, as for [`stop_launch`]: nothing of a revoked
+/// agent is sent.
+pub(crate) async fn stop_agent(
+    tx: &mut Tx,
+    agent: &AgentName,
+    now: i64,
+) -> Result<Vec<AuditEvent>, RequestError> {
+    if is_unusable(now) {
+        return Ok(Vec::new());
+    }
+    // An agent can be revoked before migration 0010 is applied, which deletes every operation.
+    let can_say: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attname = 'ended_by' AND NOT attisdropped
+             AND attrelid = to_regclass(quote_ident(current_schema()) || '.proxy_operations'))",
+    )
+    .fetch_one(&mut **tx)
     .await?;
+    if !can_say {
+        return Ok(Vec::new());
+    }
+    let by = EndedBy::AgentRevoked;
+    let stopped = sqlx::query(stop_those!("principal=$4"))
+        .bind(now)
+        .bind(now)
+        .bind(by.as_str())
+        .bind(principal(&Principal::Agent(agent.clone())))
+        .fetch_all(&mut **tx)
+        .await?;
     stopped_events(&stopped, by)
 }
 
@@ -128,22 +177,17 @@ impl Ledger<'_> {
     /// Whether there was something to stop. When the owner revokes a deployment, a completed
     /// plan is stopped too, and with it the steps it allowed.
     async fn stop_once(self, log: Log, op: &Operation, by: EndedBy) -> Result<bool, RequestError> {
-        let steps = by == EndedBy::Owner && op.scope().deployment.is_some();
         let mut tx = begin(&self.0.pool).await?;
         let now = self.0.clock.now();
-        let stopped = sqlx::query(stop_those!(
-            "operation=$4 AND digest=$5 AND envelope=$6
-                AND (phase IN ('approved','consumed') OR ($7 AND phase='completed'))"
-        ))
-        .bind(now)
-        .bind(over_by(now))
-        .bind(by.as_str())
-        .bind(op.scope().operation.as_str())
-        .bind(op.digest().as_str())
-        .bind(op.encode())
-        .bind(steps)
-        .fetch_optional(&mut *tx)
-        .await?;
+        let stopped = sqlx::query(stop_those!("operation=$4 AND digest=$5 AND envelope=$6"))
+            .bind(now)
+            .bind(over_by(now))
+            .bind(by.as_str())
+            .bind(op.scope().operation.as_str())
+            .bind(op.digest().as_str())
+            .bind(op.encode())
+            .fetch_optional(&mut *tx)
+            .await?;
         let Some(stopped) = stopped else {
             return Ok(false);
         };
@@ -151,16 +195,14 @@ impl Ledger<'_> {
         // The same schema write lock protects approve_step and every
         // advance. Either the new child is stopped by this transaction,
         // or it finds a stopped root and is not made.
-        if steps {
-            let stopped = sqlx::query(stop_those!(
-                "parent=$4 AND phase IN ('approved','consumed')"
-            ))
-            .bind(now)
-            .bind(over_by(now))
-            .bind(by.as_str())
-            .bind(op.scope().operation.as_str())
-            .fetch_all(&mut *tx)
-            .await?;
+        if by == EndedBy::Owner {
+            let stopped = sqlx::query(stop_those!("parent=$4"))
+                .bind(now)
+                .bind(over_by(now))
+                .bind(by.as_str())
+                .bind(op.scope().operation.as_str())
+                .fetch_all(&mut *tx)
+                .await?;
             events.extend(stopped_events(&stopped, by)?);
         }
         commit_ending(&log, tx, events, now).await?;
@@ -178,36 +220,41 @@ impl Ledger<'_> {
         Ok(())
     }
 
-    /// End, as the broker starts, the calls that waited or were approved when its last run
-    /// ended: their bytes were in its memory. Requests are cancelled and approved calls
-    /// revoked.
+    /// End, as the broker starts, what its last run left: its bytes and the state of its
+    /// deployments were in memory. Waiting requests are cancelled, and approved calls, calls
+    /// without an answer and deployments with steps left are ended.
     ///
     /// # Errors
     /// Storage failures.
     pub async fn end_lost_calls(self) -> Result<(), RequestError> {
         let cancelled = self.0.requests.cancel_lost_operations().await?;
-        let revoked = end_access(&self.0.audit, |log| self.revoke_unsent_once(log)).await?;
-        if cancelled + revoked > 0 {
-            tracing::info!(cancelled, revoked, "ended the calls of the last run");
+        let ended = end_access(&self.0.audit, |log| self.stop_lost_once(log)).await?;
+        if cancelled + ended > 0 {
+            tracing::info!(cancelled, ended, "ended the calls of the last run");
         }
         Ok(())
     }
 
-    async fn revoke_unsent_once(self, log: Log) -> Result<usize, RequestError> {
-        let mut tx = begin(&self.0.pool).await?;
+    /// Does nothing while the clock is unusable: it would also end every call whose time ran
+    /// out long ago. None can be sent, as no broker holds its bytes.
+    async fn stop_lost_once(self, log: Log) -> Result<usize, RequestError> {
         let now = self.0.clock.now();
+        if is_unusable(now) {
+            return Ok(0);
+        }
+        let mut tx = begin(&self.0.pool).await?;
         let by = EndedBy::BrokerRestarted;
-        let revoked = sqlx::query(stop_those!("phase='approved'"))
+        let stopped = sqlx::query(stop_those!("true"))
             .bind(now)
-            .bind(over_by(now))
+            .bind(now)
             .bind(by.as_str())
             .fetch_all(&mut *tx)
             .await?;
-        if revoked.is_empty() {
+        if stopped.is_empty() {
             return Ok(0);
         }
-        let events = stopped_events(&revoked, by)?;
+        let events = stopped_events(&stopped, by)?;
         commit_ending(&log, tx, events, now).await?;
-        Ok(revoked.len())
+        Ok(stopped.len())
     }
 }
