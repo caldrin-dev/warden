@@ -510,7 +510,7 @@ impl Demo {
             .seq;
         // Only the randomly named schema initialized in this private run is disposable.
         let disposable: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM broker_identity WHERE version=1 AND deployment=$1
+            "SELECT EXISTS (SELECT 1 FROM broker_identity WHERE deployment=$1
                         AND catalog IS NULL AND current_schema() = 'warden_' || deployment)",
         )
         .bind(self.deployment.id().as_str())

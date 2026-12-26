@@ -272,12 +272,8 @@ class Catalog(unittest.TestCase):
             file.write_text(json.dumps(proposal))
 
             pg.execute("CREATE SCHEMA warden; SET search_path=warden,pg_catalog")
-            pg.execute(
-                (
-                    Path(__file__).resolve().parents[1]
-                    / "crates/broker/postgres/0001_state.sql"
-                ).read_text()
-            )
+            steps = Path(__file__).resolve().parents[1] / "crates/broker/postgres"
+            pg.execute((steps / "0001_state.sql").read_text())
             pg.execute(
                 "INSERT INTO broker_identity VALUES (1,%s,%s,%s)",
                 ("b" * 32, "a" * 32, revision),
@@ -326,6 +322,14 @@ class Catalog(unittest.TestCase):
             server.mode = "replaced"
             self.assertNotEqual(invoke("--verify", revision).returncode, 0)
             server.mode = "clean"
+            # Until here the state was as 0.35.0 leaves it, and now it is upgraded.
+            pg.execute((steps / "0008_audit_entries.sql").read_text())
+            self.assertEqual(invoke("--verify", revision).returncode, 0)
+            pg.execute((steps / "0009_audit_cutover.sql").read_text())
+            self.assertEqual(
+                pg.execute("SELECT version FROM broker_identity").fetchall(), [(2,)]
+            )
+            self.assertEqual(invoke("--verify", revision).returncode, 0)
             revision = self.extend(server, pg, env, invoke, revision, file, proposal)
             pg.execute(
                 """UPDATE warden_catalog.entries SET policy = policy || '{"methods":"POST"}'::jsonb"""

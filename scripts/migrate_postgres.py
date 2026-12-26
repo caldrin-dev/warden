@@ -208,7 +208,7 @@ def bind_deployment(target, audience_path, revision):
         raise Refusal("retire outstanding approvals and device reads before cutover")
     deployment = secrets.token_hex(16)
     target.execute(
-        "INSERT INTO broker_identity (version,deployment,audience,catalog) VALUES(1,%s,%s,%s)",
+        "INSERT INTO broker_identity (version,deployment,audience,catalog) VALUES(2,%s,%s,%s)",
         (deployment, audience.decode("ascii"), revision),
     )
     return deployment

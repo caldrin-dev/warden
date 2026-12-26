@@ -110,8 +110,10 @@ async fn connect(deployment: &Deployment, used: For, new: bool) -> Result<PgPool
                 }
                 let exists: bool = sqlx::query_scalar(HAS_IDENTITY)
                     .bind(expected.schema()).fetch_one(&mut *conn).await?;
+                // Migration 0009 makes version 2 of version 1, and some commands run before it.
+                // The table has one row, so only this looks at the version.
                 let ours = exists && sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM broker_identity WHERE version=1 AND deployment=$1)")
+                    "SELECT EXISTS (SELECT 1 FROM broker_identity WHERE version IN (1,2) AND deployment=$1)")
                     .bind(expected.id().as_str()).fetch_one(&mut *conn).await?;
                 if !ours {
                     // An unrecognized connection must never resolve a broker table, even
@@ -192,7 +194,7 @@ pub async fn initialize() -> Result<(PgPool, Deployment)> {
     sqlx::query("INSERT INTO broker_run_time (id,secs) VALUES(1,0)")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("INSERT INTO broker_identity (version,deployment,audience) VALUES(1,$1,$2)")
+    sqlx::query("INSERT INTO broker_identity (version,deployment,audience) VALUES(2,$1,$2)")
         .bind(deployment.id().as_str())
         .bind(Audience::random().as_str())
         .execute(&mut *tx)
@@ -221,11 +223,10 @@ pub(crate) async fn open_read_only(deployment: &Deployment) -> Result<PgPool> {
 /// # Errors
 /// The database has none, or it cannot be read.
 pub async fn audience(pool: &PgPool) -> Result<Audience> {
-    let stored: Option<String> =
-        sqlx::query_scalar("SELECT audience FROM broker_identity WHERE version = 1")
-            .fetch_one(pool)
-            .await
-            .context("reading the broker's audience")?;
+    let stored: Option<String> = sqlx::query_scalar("SELECT audience FROM broker_identity")
+        .fetch_one(pool)
+        .await
+        .context("reading the broker's audience")?;
     let stored = stored.context(
         "the database has no audience, as an earlier version initialized it and never started \
          on it. If there is an audience file, which WARDEN_AUDIENCE_PATH named and which was \
@@ -243,12 +244,11 @@ pub async fn audience(pool: &PgPool) -> Result<Audience> {
 /// # Errors
 /// It was approved for another one, or that cannot be read.
 pub async fn is_catalog_pinned(pool: &PgPool, catalog: &str) -> Result<bool> {
-    let (pinned, imported): (Option<String>, bool) = sqlx::query_as(
-        "SELECT catalog, current_schema() = 'warden' FROM broker_identity WHERE version = 1",
-    )
-    .fetch_one(pool)
-    .await
-    .context("reading the approved catalog")?;
+    let (pinned, imported): (Option<String>, bool) =
+        sqlx::query_as("SELECT catalog, current_schema() = 'warden' FROM broker_identity")
+            .fetch_one(pool)
+            .await
+            .context("reading the approved catalog")?;
     let Some(pinned) = pinned else {
         // The offline importer stores the approved one.
         ensure!(!imported, "the imported database has no approved catalog");
@@ -270,7 +270,7 @@ pub async fn is_catalog_pinned(pool: &PgPool, catalog: &str) -> Result<bool> {
 pub async fn pin_catalog(pool: &PgPool, catalog: &str) -> Result<()> {
     let pinned = sqlx::query(
         "UPDATE broker_identity SET catalog = $1 \
-         WHERE version = 1 AND catalog IS NULL AND current_schema() <> 'warden'",
+         WHERE catalog IS NULL AND current_schema() <> 'warden'",
     )
     .bind(catalog)
     .execute(pool)
