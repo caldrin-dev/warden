@@ -138,12 +138,12 @@ class ConcurrencyTest(unittest.TestCase):
         )
 
 
-class ArchiveCheckTest(unittest.TestCase):
+class MainCheckTest(unittest.TestCase):
     """A tag can reuse only the result of a successful push at that commit."""
 
     def test_only_the_exact_success_skips_duplicate_compilation(self) -> None:
         """Run the decision with a stand-in for the GitHub CLI."""
-        _, steps = jobs((WORKFLOWS / "ci.yml").read_text())["archive-check"]
+        _, steps = jobs((WORKFLOWS / "ci.yml").read_text())["main-ci"]
         command = steps[0].split("run: |\n", 1)[1]
         fake = """
         gh() {
@@ -159,6 +159,7 @@ class ArchiveCheckTest(unittest.TestCase):
             ("abc success", "0", True),
             ("abc failure", "0", False),
             ("abc cancelled", "0", False),
+            ("abc ", "0", False),
             ("def success", "0", False),
             ("", "0", False),
             ("abc success", "1", False),
@@ -178,6 +179,27 @@ class ArchiveCheckTest(unittest.TestCase):
                     capture_output=True,
                 )
                 self.assertEqual(output.read_text(), "checked=true\n" if reuse else "")
+
+    def test_build_and_every_partition_are_required_without_verified_main(self) -> None:
+        """A failed build skips the matrix. Neither failure nor a skip should pass."""
+        _, steps = jobs((WORKFLOWS / "ci.yml").read_text())["test"]
+        command = steps[0].split("run: |\n", 1)[1]
+        for build, parts, reused, passes in [
+            ("success", "success", "false", True),
+            ("failure", "skipped", "false", False),
+            ("success", "skipped", "false", False),
+            ("success", "failure", "false", False),
+            ("success", "cancelled", "false", False),
+            ("skipped", "skipped", "true", True),
+        ]:
+            with self.subTest(build=build, parts=parts, reused=reused):
+                result = subprocess.run(
+                    ["bash", "-eu", "-c", command],
+                    env={"BUILD": build, "RESULT": parts, "REUSED": reused, "GITHUB_SHA": "abc"},
+                    check=False,
+                    capture_output=True,
+                )
+                self.assertEqual(result.returncode == 0, passes)
 
 
 class ReleaseImageTest(unittest.TestCase):
@@ -216,6 +238,8 @@ ACTIONS_WITHOUT_IMAGES = frozenset(
     {
         "Swatinem/rust-cache",
         "actions/attest-build-provenance",
+        "actions/cache/restore",
+        "actions/cache/save",
         "actions/checkout",
         "actions/dependency-review-action",
         "actions/deploy-pages",

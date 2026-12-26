@@ -41,10 +41,11 @@ advisory with no fixed release yet fails no check.
    annotated tag with its release key, which `docs/release-signers` lists for
    `warden-release`. A tag cannot be replaced afterwards, and step 3 refuses one
    from another key. `.github/workflows/release.yml` refuses a tag that
-   does not match the version and reruns CI. It reuses only the result of the
-   native archive checks from a successful push to main at the exact commit.
-   Without that evidence the checks run again. Release builds use no files
-   from those checks. The workflow builds the multi-arch image,
+   does not match the version. It always checks the commit is on main and
+   checks dependency age against the previous release. If the latest push run
+   of `ci.yml` on main for the exact commit succeeded, that result satisfies CI.
+   A missing, unfinished, unreadable or unsuccessful run triggers full CI on
+   the tag. Release builds use no files from CI. The workflow builds the multi-arch image,
    pushes it to `ghcr.io/caldrin-dev/warden`, builds and attests the CLI archives and its
    `.deb` and `.rpm`, then the server's archives, and leaves a draft release for the tag, with the archives attached
    and the changelog section as its notes. If a later step fails, what came before it
