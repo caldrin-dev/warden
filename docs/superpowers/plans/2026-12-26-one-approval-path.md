@@ -265,6 +265,21 @@ Stacked, one per bead, each its own worktree and pull request. Nothing merges un
 - [ ] **Step 4:** `scripts/gate.sh`: all pass.
 - [ ] **Step 5:** Commit: `Remove what one approval path no longer needs (warden-49bn.5)`
 
+### Task 14: Asking ahead (`warden-49bn.17`, after Task 9, before Task 13)
+
+**Files:** Create `crates/proto/src/permissions.rs`, `crates/broker/src/requests/ahead.rs`, `crates/broker/src/api/permissions.rs`, `crates/broker/src/approval/pages/set.rs`, `crates/cli/src/check.rs`. Modify migration 0010 (`requests.set_id TEXT`), `requests/{create,insert,limits,listening}.rs`, `approval/{mod,decision,passkeys}.rs`, `approval/pages/{pending,approve}.rs`, `crates/cli/src/{cli,request}.rs`, prime text, `docs/agent-{usage,protocol}.md`. Delete `docs/design/advance-approval.md` and links to it.
+
+**Interfaces — Produces:**
+- `Need { access: Access, secs: u32 }`; `Access::Permission(OperationPermission { target, project, repository, provider, action, resource, logs })`
+- `Answer { Allowed { until: Option<i64> }, Pending { id }, NeedsApproval, Impossible { reason } }`, one per need, in order
+- `Requests::check_needs(&self, agent, key, &[Need]) -> Result<Vec<Answer>, RequestError>`; `Requests::request_needs(...) -> Result<SetCreated, RequestError>`
+
+**Decisions:** `check_needs` uses the same functions that decide a real request (live grants, rules with their review state, pending slot), never a copy. It covers rule-approved kinds, and reads only the database. A set is stored in one transaction and rings once. The set challenge commits to every request ID, fingerprint, destination digest, duration and choice. Approving is one transaction: all chosen or none. The set has one link; each request also has its own.
+
+- [ ] **Step 1:** Failing tests: `check_agrees_with_the_real_request`, a table over kinds with grant, rule, paused rule, rule in review, ending too soon, pending, nothing; `check_changes_nothing` (rows, audit and notifications before and after); `a_set_rings_once_and_takes_one_place`; `approves_only_the_chosen`; `a_changed_destination_refuses_the_whole_set`; `an_approved_permission_lets_the_nomad_call_through`, and ends at its time; e2e: `warden check` exit codes, then `warden request` from a file, approve, `warden check` is 0.
+- [ ] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS. **Step 5:** Screenshots of the set page.
+- [ ] **Step 6:** Commit: `Let agents ask for permissions before they start (warden-49bn.17)`
+
 ## After the last merge
 
 Release by `docs/releasing.md` with the owner's approval of the grant, upgrade the broker with migration 0010 (`docs/deployment.md#upgrades`), then the CLI. Check `warden-server doctor`, `warden status`, and one real Nomad read: notification, Pending, approve, History, rule, automatic approval.
