@@ -23,6 +23,7 @@ use warden_broker_proto::{
 
 mod dispatch;
 pub mod nomad;
+pub mod permission;
 pub use dispatch::{Dispatch, Guard};
 
 type Tx = crate::requests::WriteTx;

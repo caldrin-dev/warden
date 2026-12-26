@@ -22,7 +22,7 @@ pub(super) enum Projection {
 
 // The stock routing probe names a single canonical node. Do not extend its
 // projection to sibling paths, node lists or query-driven operations.
-fn node_id(id: &str) -> bool {
+pub(super) fn node_id(id: &str) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(i, c)| {
             if matches!(i, 8 | 13 | 18 | 23) {

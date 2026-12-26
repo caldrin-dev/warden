@@ -1,7 +1,7 @@
 //! One supervised allocation stream. The broker owns the upstream socket.
 use super::{
-    Classification, Error, Guard, Method, Projection, Provider, Request, Transport, digest,
-    identity, prepare, remaining,
+    Action, Classification, Error, Guard, Method, Projection, Provider, Request, Transport,
+    actions, digest, identity, prepare, remaining,
 };
 use std::collections::BTreeMap;
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -184,6 +184,10 @@ pub(super) fn classify(request: Request<'_>, provider: Provider) -> Result<Class
             Transport::Http => "Read the logs of a task with management access.",
         },
         disclosure: disclosure.into(),
+        permission: actions::stream(match request.transport {
+            Transport::WebSocket => Action::Exec,
+            Transport::Http => Action::ReadLogs,
+        }),
         projection: Projection::Status,
     })
 }

@@ -1,13 +1,16 @@
 //! A broker-derived Nomad policy bound to one owner decision.
+use super::permission::Permission;
 use super::{Error, Guard};
 use http::{HeaderValue, Method};
 use sha2::{Digest as _, Sha256};
 use std::time::Duration;
 use warden_broker_proto::operation::{Digest, Operation, Provider, Request, Transport};
 
+mod actions;
 mod disclosure;
 mod routing;
 mod streams;
+pub use actions::Action;
 use disclosure::Projection;
 #[cfg(feature = "fuzzing")]
 pub(crate) use streams::fuzz_frame;
@@ -24,6 +27,8 @@ pub struct Classification {
     /// the request.
     pub stored_effects: &'static str,
     pub disclosure: String,
+    /// The type of permission it needs, which a rule can cover.
+    pub permission: Permission,
     projection: Projection,
 }
 
@@ -105,7 +110,7 @@ pub fn classify(request: Request<'_>) -> Result<Classification, Error> {
             return Err(Error::Refused);
         }
     }
-    let job = routing::merge_job_scope(request, &mut namespace, &mut region)?;
+    let body = routing::merge_job_scope(request, &mut namespace, &mut region)?;
     let namespace = namespace.unwrap_or_else(|| "default".into());
     let region = region.unwrap_or_else(|| "global".into());
     if is_stream(request) {
@@ -125,9 +130,11 @@ pub fn classify(request: Request<'_>) -> Result<Classification, Error> {
     } else {
         "Unclassified management operation. May create credentials, grant lasting access, execute code or change the broker."
     };
-    let effects = format!("{stored_effects}{job}");
+    let effects = format!("{stored_effects}{}", body.note);
     let disclosure = projection.description();
+    let permission = actions::permission(request, &namespace, &region, body.job.as_deref());
     Ok(Classification {
+        permission,
         provider: Provider::Nomad { namespace, region },
         authority: digest(&format!("nomad-management-v1/{effects}"))?,
         output: digest(&format!("nomad-response-v2/{projection:?}/{disclosure}"))?,
@@ -136,6 +143,14 @@ pub fn classify(request: Request<'_>) -> Result<Classification, Error> {
         disclosure: disclosure.into(),
         projection,
     })
+}
+
+/// The type of permission that `request` needs.
+///
+/// # Errors
+/// Those of [`classify`].
+pub fn permission(request: Request<'_>) -> Result<Permission, Error> {
+    classify(request).map(|policy| policy.permission)
 }
 
 /// Rebuild the operation from actual bytes and trusted catalog state. Any
