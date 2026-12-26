@@ -8,10 +8,11 @@ use super::super::approve;
 use super::super::approve::{TOKEN, for_identity};
 use super::choose_page::{part, part_of_api};
 use super::github_fixtures::{REPO, access, github_view, replaces_view_with, resolved, scoped};
+use super::operation_fixtures::{self, READ};
 use super::release_fixtures::{release_facts, release_view};
+use super::signing_fixtures::{signing_destination, signing_request};
 use super::{
-    NOW, agent, api_destination, api_request, goal, pending, signing_destination, signing_request,
-    ssh_destination, ssh_request,
+    NOW, agent, api_destination, api_request, goal, pending, ssh_destination, ssh_request,
 };
 use crate::policy::SshMode;
 use crate::requests::automatic::Eligibility;
@@ -86,8 +87,15 @@ fn every_kind_offers_a_rule_or_says_why_not() {
         (true, Some("whole request")),
         (false, Some("whole request")),
     ];
+    let single = [
+        (true, Some("one at a time")),
+        (false, Some("one at a time")),
+    ];
+    let call = operation_fixtures::view(&READ, goal("Look at the jobs"), true, None);
+    let operation = ("operation", call);
     let kinds = wholes.iter().map(|kind| (kind, whole));
-    for ((kind, view), cases) in kinds.chain(parts.iter().map(|kind| (kind, partial))) {
+    let kinds = kinds.chain(parts.iter().map(|kind| (kind, partial)));
+    for ((kind, view), cases) in kinds.chain([(&operation, single)]) {
         for (has_passkey, why) in cases {
             let html = offered(view, has_passkey).into_string();
             let line = html

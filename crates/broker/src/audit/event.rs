@@ -162,6 +162,12 @@ pub enum AuditEvent {
         /// Request id.
         id: Id,
     },
+    /// A request for a call through `warden launch` was cancelled as the broker started,
+    /// because it no longer held the bytes of the call.
+    OperationLost {
+        /// Request id.
+        id: Id,
+    },
     /// The owner opened a pending request from the pending screen: it has a new
     /// approval link, and the one before it stopped working. The token itself is
     /// never recorded.
@@ -722,8 +728,22 @@ pub enum AuditEvent {
         digest: warden_broker_proto::operation::Digest,
         outcome: String,
         passkey_id: Option<String>,
+        /// The request that asked for it, for the owner's approval. Left out otherwise, and
+        /// by brokers from before operations were requests.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request_id: Option<Id>,
+        /// Who or what ended it, for the outcomes `revoked` and `stopped`. Left out
+        /// otherwise, and by brokers from before operations were requests.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+        /// The HTTP status that the provider answered, for the outcome `completed`: from 400
+        /// on the provider refused the call or failed. Left out otherwise, and by brokers from
+        /// before operations were requests.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        http_status: Option<u16>,
     },
-    /// Owner removed a saved proxy decision and all remaining authority.
+    /// Owner removed a saved proxy decision. No longer written: kept to read the logs of
+    /// earlier brokers.
     ProxyRuleStopped { rule: Id },
     /// Signed launcher registration. Excludes the declared goal and checkout path.
     ProxyLaunchRegistered {
@@ -734,7 +754,8 @@ pub enum AuditEvent {
         revision: i64,
         end_before: i64,
     },
-    /// A launch was closed, including any operations still in flight.
+    /// A launch ended, including any operations still in flight: its launcher closed it, or
+    /// its lease was over.
     ProxyLaunchClosed {
         principal: warden_broker_proto::operation::Principal,
         generation: Id,

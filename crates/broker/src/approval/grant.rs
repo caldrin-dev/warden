@@ -84,6 +84,8 @@ pub(crate) fn checked_grant(
         }
         Destination::GithubToken(policy) => github_token::grant(view, policy, window, now),
         Destination::Release(policy) => release::grant(view, policy, window, now),
+        // Its approval makes a row in the ledger instead.
+        Destination::Operation(_) => Err(("a call", "a call gives no grant".to_owned())),
     }
 }
 

@@ -6,7 +6,9 @@ use super::super::{access, access_page, automatic, clock_wrong, history_filtered
 use super::{NOW, active_grants, history_entries, id, idle, pending_entries};
 use crate::requests::automatic::{Rule, page_fixture};
 use crate::requests::history::{Details, Filter};
-use crate::requests::{ActiveGrants, FAR_FUTURE, HistoryEntry, LinkHosts, UnreadableGrant};
+use crate::requests::{
+    ActiveGrants, ActiveOperations, FAR_FUTURE, HistoryEntry, LinkHosts, UnreadableGrant,
+};
 
 /// A rule with an end date, which such a clock takes to be past.
 fn rule() -> Rule {
@@ -69,6 +71,7 @@ pub(super) fn wrong_clock_pages() -> Vec<(&'static str, Html)> {
         (
             "grants-clock-wrong",
             access_page(
+                &ActiveOperations::default(),
                 &grants,
                 &idle(&grants.readable),
                 &hosts,

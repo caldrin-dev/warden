@@ -329,10 +329,11 @@ An [enrolled launcher](postgres.md#trusted-launchers) registers a project,
 repository, target and origin under offline policy. With a signed agent,
 trust the key holder to verify the process and checkout. Keep its key
 outside the sandbox. With a [trusted device](trusted-devices.md), every
-process sharing the Serve capability can register these labels directly
-and use matching saved rules. The broker cannot verify a remote checkout
+process sharing the Serve capability can register these labels directly. The broker cannot verify a remote checkout
 or process. The owner sees device-wide scope before deciding.
-The lease conveys no authority to approve a provider operation.
+The lease conveys no authority to approve a provider operation. A launcher renews it for as long
+as its tool runs, so a launch has no fixed end. An operation is sent only while the lease is
+live: when renewals stop, everything the launch asked for ends within 15 minutes.
 
 A [launcher stream](agent-protocol.md#launcher-streams) requires an
 empty authenticated GET bound to the exact opening message. Each upgraded
@@ -344,18 +345,26 @@ already disclosed. Revocation cannot recall them.
 
 The [proxy operation ledger](proxy-operation.md) accepts trusted broker
 inputs only. [Authenticated launcher routes](agent-protocol.md#launcher-operations)
-create a review. Only the owner listener can accept a new scope. Review links
-carry random tokens, stored only as hashes in the broker. The notification
-provider sees the link but cannot use it without the owner identity.
-The broker holds escaped request details in memory until the review
-expires and sends them to the owner page. Keep secrets out of requests.
+create an [ordinary request](proxy-operation.md#a-call-is-a-request). Only the owner listener
+can approve it, on the same page and through the same checks as any other request.
+The broker holds the query, headers and body in memory, and sends them to the owner page. It
+forgets them when the request ends without an approval, when the operation was answered or
+cancelled, when the launch or its agent ends, or 5 minutes after the approval. They are never in
+the database, the logs, the audit log or a notification. Keep secrets out of requests.
+What became riskier: the method, the path without its query, the namespace, the region and
+broker text about the effects are now stored with the request, in the database and its
+backups, and shown in Pending, in History and to the agent that asked. The HTTP status of the
+answer is stored too, in the audit log as well, and nothing else of the answer. The notification
+names the method and the path too. A path can hold a job name or an allocation ID.
+An operation can also be approved as long as any other request waits, 30 minutes by default,
+where it was five minutes, so the bytes are in memory for longer and the cluster can have changed
+more since the agent asked. The approval itself is worth no more than before: one exact call,
+sent at most once, within five minutes. One agent can hold at most 40 of the 128 calls the
+broker has room for, and 12 of the 16 MiB, so several agents together can still use up the room,
+and operations are then refused.
 The goal is untrusted. Effects and permitted output come from broker policy.
-A proxy passkey challenge is
-bound in memory to the full operation digest. A separate
-[saved decision](proxy-operation.md#saved-proxy-rules) binds the same
-digest and repeat limits. Matching launches can spend the remaining
-budget without another ceremony, even for a different stated goal.
-Only enable this for trusted launchers. The adapter
+The passkey challenge is
+bound in memory to the full operation digest, which commits to every byte of the call. The adapter
 must establish the launch and current policy, show the exact effects and
 disclosures to the owner, and supervise the entire upstream exchange.
 The ledger cannot verify a remote process or undo a dispatched write.
@@ -1112,7 +1121,11 @@ These were recorded during implementation and are accepted for this release.
     not end such a grant or refuse its use: a clock that is behind for a moment, as after a start
     without network time, looks the same and would cut off access that the owner approved. An agent
     cannot move that clock. The Access page shows when each grant ends, so revoke one that ends
-    too late.
+    too late. The same holds for an approved call of `warden launch`, which has five minutes on
+    that clock: warden refuses it only when the clock reads earlier than when the call was asked
+    for, which can be 30 minutes before the approval by default. So a clock set back can leave
+    such a call about 35 minutes to be sent and answered. It is still sent once at most, and only
+    while its launch is live.
 - **Certificate logins are not audited.** They go straight to the target. warden
   records the approval and the certificate, and the target's `sshd` logs the login
   with the certificate's key id. Ship those logs if you need that trail. The

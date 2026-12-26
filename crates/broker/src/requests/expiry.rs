@@ -154,16 +154,17 @@ impl Requests {
         let entries = commit_ending(&log, tx, events, now).await?;
         self.settle_entries(&entries).await;
         for id in &ids {
-            self.bus.publish(id);
+            self.publish_ended(id);
         }
         Ok(rows.len())
     }
 }
 
-/// Expire due pending requests, cancel those nobody waits for any more, forget expired
-/// nonces, record held-back limit refusals, end the GitHub grants nobody uses, send the
-/// owner's notices that are due and check the audit log every `every` until `shutdown`
-/// changes (or its sender is dropped). Failures are logged and never end the loop.
+/// Expire due pending requests, end launches that were not renewed, cancel requests nobody
+/// waits for any more, forget expired nonces, record held-back limit refusals, end the GitHub
+/// grants nobody uses, send the owner's notices that are due and check the audit log every
+/// `every` until `shutdown` changes (or its sender is dropped). Failures are logged and never
+/// end the loop.
 pub async fn sweep_loop(
     requests: Requests,
     every: Duration,
@@ -213,6 +214,12 @@ pub(super) async fn sweep_with_clock(
                     Ok(0) => {}
                     Ok(n) => tracing::info!(expired = n, "expired pending requests"),
                     Err(e) => tracing::error!(error = %e, "expiry sweep failed"),
+                }
+                sweep.moved();
+                match requests.sweep_launches().await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!(ended = n, "ended launches whose lease is over"),
+                    Err(e) => tracing::error!(error = %e, "ending launches whose lease is over failed"),
                 }
                 sweep.moved();
                 match requests.cancel_unheard().await {

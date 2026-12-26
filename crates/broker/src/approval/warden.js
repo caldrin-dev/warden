@@ -116,19 +116,6 @@
   // --- approval page ------------------------------------------------------------
 
   const setupApproval = () => {
-    const stop = document.getElementById('stop-operation');
-    stop?.addEventListener('click', async () => {
-      busy([stop], true);
-      try {
-        const done = await post(window.location.pathname + '/revoke', {});
-        document.querySelector('#approval .expiry').textContent = 'Further steps stopped';
-        show(done.message, true);
-        stop.remove();
-      } catch (error) {
-        show(error.message, false);
-        busy([stop], false);
-      }
-    });
     const approve = document.getElementById('approve');
     const deny = document.getElementById('deny');
     const approval = document.getElementById('approval');
@@ -138,9 +125,7 @@
     const duration = document.getElementById('grant-window');
     const presets = approval.querySelectorAll('button[data-window]');
     const setupRule = document.getElementById('set-up-rule');
-    const save = document.getElementById('save-proxy-rule');
-    const options = approval.querySelectorAll('#rule-duration, #rule-uses, #rule-advance');
-    const controls = [approve, deny, duration, setupRule, save, ...options, ...presets];
+    const controls = [approve, deny, duration, setupRule, ...presets];
     if (duration) {
       wirePresets(presets, duration);
       duration.addEventListener('input', () => {
@@ -153,10 +138,6 @@
     const complete = (done, approved) => {
       if (!done.message) throw new Error('Decision unknown. Check Access before retrying.');
       window.clearTimeout(timer);
-      if (approval.dataset.operation) {
-        window.location.reload();
-        return;
-      }
       const status = el('p', 'receipt-status', done.message);
       status.tabIndex = -1;
       approval.querySelector('.expiry').replaceWith(status);
@@ -168,10 +149,13 @@
       approval.querySelector('.choice-links')?.remove();
       approval.querySelector('.already-held')?.remove();
       if (!approved) approval.querySelector('.left-out')?.remove();
+      // What approving would allow: the decision is made, and a denial allows nothing.
+      approval.querySelector('.receipt-row')?.remove();
 
       const panel = approval.lastElementChild;
+      // A call of `warden launch` has its details in the other column, where they stay.
       const details = panel.querySelector('.disclosure');
-      details.open = false;
+      if (details) details.open = false;
       const actions = el('div', 'actions');
       const link = (href, label, style) => {
         const anchor = el('a', 'btn ' + style, label);
@@ -186,10 +170,12 @@
             end.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))));
         }
         panel.append(el('p', 'receipt-row', 'Automatic approval', el('strong', '', 'No rule added')));
-        link('/grants', 'View access', 'approve');
+        if (approval.dataset.single) link('/history', 'View history', 'approve');
+        else link('/grants', 'View access', 'approve');
       }
       link('/pending', 'Back to requests', approved ? 'ghost' : 'approve');
-      panel.append(details, actions);
+      if (details) panel.append(details);
+      panel.append(actions);
       panel.scrollTop = 0;
       status.focus();
       window.scrollTo(0, 0);
@@ -198,26 +184,6 @@
     setupRule?.addEventListener('click', () => {
       const params = new URLSearchParams({ window: duration.value.trim() });
       window.location.assign(`${base}/automatic?${params}`);
-    });
-
-    save?.addEventListener('click', async () => {
-      busy(controls, true);
-      try {
-        const choice = {
-          target: approval.dataset.target,
-          duration: Number(document.getElementById('rule-duration').value),
-          uses: Number(document.getElementById('rule-uses').value),
-          advance: document.getElementById('rule-advance')?.checked ?? false,
-        };
-        const begun = await post(base + '/automatic/begin', choice);
-        show('Confirm the rule with your passkey…', true);
-        const credential = await getAssertion(begun.options);
-        await post(base + '/automatic/finish', { ...choice, ceremony: begun.ceremony, credential });
-        window.location.assign('/grants');
-      } catch (error) {
-        show(error.message, false);
-        busy(controls, expired);
-      }
     });
 
     approve?.addEventListener('click', async () => {
@@ -381,11 +347,13 @@
   // --- grants page --------------------------------------------------------------
 
   const setupGrants = () => {
-    for (const button of document.querySelectorAll('button.revoke[data-grant]')) {
+    for (const button of document.querySelectorAll('button.revoke')) {
+      const { grant, request } = button.dataset;
+      const what = grant ? `/grants/${encodeURIComponent(grant)}` : `/requests/${encodeURIComponent(request)}`;
       button.addEventListener('click', async () => {
         button.disabled = true;
         try {
-          const done = await post(`/grants/${encodeURIComponent(button.dataset.grant)}/revoke`, {});
+          const done = await post(`${what}/revoke`, {});
           show(done.message, true);
           window.location.reload();
         } catch (error) {
@@ -864,7 +832,19 @@
     });
   };
 
-  /** Session storage key: the grants a reload was last made to show. */
+  /** Says how far an approved call is, in the words of the server. */
+  const renderCall = (area, call) => {
+    const said = area.querySelector('p');
+    if (said.textContent === call.state) return;
+    said.textContent = call.state;
+    said.className = call.running ? 'live' : 'detail';
+  };
+
+  /** The live areas of the cards that a poll can end, and the grant or request of each. */
+  const FOLLOWED = '.live-area:is([data-grant], [data-request])';
+  const followedId = (area) => area.dataset.grant || area.dataset.request;
+
+  /** Session storage key: the grants and calls a reload was last made to show. */
   const RELOADED_FOR = 'warden.live.reloadedFor';
 
   /** Removes the grant cards `cards`. Focus inside one of them moves to
@@ -891,7 +871,7 @@
     if (target) target.focus();
   };
 
-  /** Whether to reload to show the grants `ids`, which have no card: once
+  /** Whether to reload to show the grants and calls `ids`, which have no card: once
    *  for a given set, so a page that still lacks them cannot loop. Without
    *  session storage there is no such guard, so no reload. */
   const reloadOnceFor = (ids) => {
@@ -943,24 +923,20 @@
         window.location.reload();
         return;
       }
-      const rules = new Map((data.proxy_rules || []).map((rule) => [rule.id, rule]));
-      for (const card of document.querySelectorAll('[data-proxy-rule]')) {
-        const rule = rules.get(card.dataset.proxyRule);
-        if (!rule) {
-          card.remove();
-          continue;
-        }
-        rules.delete(rule.id);
-        const expiry = rule.expires_in === null ? '' : ' · expires in ' + Math.ceil(rule.expires_in / 60) + ' minutes';
-        card.querySelector('[data-rule-balance]').textContent = rule.remaining + ' additional uses left' + expiry;
-      }
-      const byGrant = new Map((data.grants || []).map((live) => [live.grant_id, live]));
+      const byId = new Map([
+        ...(data.operations || []).map((call) => [call.request, call]),
+        ...(data.grants || []).map((live) => [live.grant_id, live]),
+      ]);
       const ended = [];
-      for (const area of document.querySelectorAll('.live-area[data-grant]')) {
-        const live = byGrant.get(area.dataset.grant);
+      for (const area of document.querySelectorAll(FOLLOWED)) {
+        const live = byId.get(followedId(area));
         if (!live) {
           // Revoked or expired: never show its last activity as live.
           ended.push(area.closest('section.grant'));
+          continue;
+        }
+        if (area.dataset.request) {
+          renderCall(area, live);
           continue;
         }
         // Nothing live to show on these: the note the server wrote stays.
@@ -976,17 +952,15 @@
       removeCards(ended);
       // Keep polling when only saved rules remain. A matching request
       // can start a grant without the owner leaving this page.
-      if (ended.length && !document.querySelector('.live-area[data-grant]')) {
+      if (ended.length && !document.querySelector(FOLLOWED)) {
         stop();
         window.location.reload();
         return;
       }
-      // A grant approved since the page loaded: reload to show its card,
+      // A grant or call approved since the page loaded: reload to show its card,
       // but never under a revoke in progress (that one reloads itself).
-      const onPage = new Set(
-        [...document.querySelectorAll('.live-area[data-grant]')].map((area) => area.dataset.grant));
-      const added = [...byGrant.keys()].filter((id) => !onPage.has(id));
-      for (const id of rules.keys()) added.push('proxy-' + id);
+      const onPage = new Set([...document.querySelectorAll(FOLLOWED)].map(followedId));
+      const added = [...byId.keys()].filter((id) => !onPage.has(id));
       if (added.length && !document.querySelector('button.revoke:disabled') && reloadOnceFor(added)) {
         stop();
         window.location.reload();

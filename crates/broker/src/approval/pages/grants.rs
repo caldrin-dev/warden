@@ -8,10 +8,11 @@ use super::format::{bytes, idle_label};
 use super::stated::stated_lines;
 use super::{
     Nav, clock, commit_signing, ends, fingerprint_forms, github_token, grant_access, layout,
-    release, server_clock, unreadable,
+    operation_access, release, server_clock, unreadable,
 };
 use crate::requests::{
-    ActiveGrant, ActiveGrants, LISTED_BY_WRONG_CLOCK, LinkHosts, is_unusable, renewable,
+    ActiveGrant, ActiveGrants, ActiveOperations, LISTED_BY_WRONG_CLOCK, LinkHosts, is_unusable,
+    renewable,
 };
 
 /// What warden can see of a grant's use, by its kind.
@@ -148,13 +149,15 @@ fn unwritten_warning(unwritten: i64, now: i64) -> Html {
     }
 }
 
-/// The heading above `listed` grants. An unusable clock cannot tell which have run out.
-fn heading(listed: usize, now: i64) -> Html {
+/// The heading above the calls and grants listed, how many of each. An unusable clock
+/// cannot tell which have run out.
+fn heading(calls: usize, grants: usize, now: i64) -> Html {
     let most = usize::try_from(LISTED_BY_WRONG_CLOCK).unwrap_or(usize::MAX);
+    let none = calls + grants == 0;
     html! {
-        @if !is_unusable(now) || listed == 0 {
+        @if !is_unusable(now) || none {
             h2 { "Active now" }
-            @if listed == 0 {
+            @if none {
                 p.lead { "No active grants." }
             }
         } @else {
@@ -162,7 +165,7 @@ fn heading(listed: usize, now: i64) -> Html {
             p.lead {
                 "warden cannot tell which of these have already ended: compare the end of each \
                  with the real time."
-                @if listed >= most {
+                @if calls.max(grants) >= most {
                     " Only the " (most) " that end last are listed; revoking some shows others."
                 }
             }
@@ -213,11 +216,14 @@ pub(in crate::approval) fn access(
         readable: grants.to_vec(),
         unreadable: Vec::new(),
     };
-    access_page(&grants, live, hosts, now, unwritten, rules)
+    let calls = ActiveOperations::default();
+    access_page(&calls, &grants, live, hosts, now, unwritten, rules)
 }
 
-/// A saved rule can grant access again even when its last grant has ended.
+/// The approved calls come first, as they end within minutes. A saved rule can grant access
+/// again even when its last grant has ended.
 pub(in crate::approval) fn access_page(
+    calls: &ActiveOperations,
     grants: &ActiveGrants,
     live: &[LiveGrant<'_>],
     hosts: &LinkHosts,
@@ -231,7 +237,9 @@ pub(in crate::approval) fn access_page(
             (server_clock::warning(now, "You can still revoke grants, and pause or remove rules. \
                 SSH certificates and GitHub tokens already issued work until they end."))
             (unwritten_warning(unwritten, now))
-            (heading(grants.count(), now))
+            (heading(calls.count(), grants.count(), now))
+            @for call in &calls.readable { (operation_access::card(call, now)) }
+            @for call in &calls.unreadable { (unreadable::operation(call, now)) }
             @for grant in &grants.readable {
                 (grant_card(grant, live.iter().find(|l| l.grant_id == grant.grant_id), hosts, now))
             }

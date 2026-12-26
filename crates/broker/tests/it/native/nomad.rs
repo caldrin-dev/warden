@@ -8,7 +8,7 @@ use warden_broker::testkit::{HttpsUpstream, TestBroker, upstream::Scripted};
 
 const TOKEN: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
 
-mod exchange;
+pub(crate) mod exchange;
 mod management;
 
 async fn fixture() -> (HttpsUpstream, Value) {

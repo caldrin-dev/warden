@@ -91,26 +91,21 @@ stable API for other clients. The code is in
 
 | Route | Body | What it does |
 |---|---|---|
-| `GET /operation/{token}` | | Shows the proposed operation, effective scope, effects, output and decision state. |
-| `POST /operation/{token}/begin` | `{"target"}` | Starts a passkey challenge bound to the displayed full operation digest. |
-| `POST /operation/{token}/finish` | `{"ceremony","credential"}` | Confirms one use after checking the live launch and destination. |
-| `POST /operation/{token}/{deny,revoke}` | `{}` | Denies a pending operation or stops remaining access. |
-| `POST /operation/{token}/automatic/{begin,finish}` | `target`, `duration` in seconds, `uses`, `advance`, plus `ceremony` and `credential` on finish | Approves and saves a [bounded rule](proxy-operation.md#saved-proxy-rules). |
-| `POST /proxy-rules/{id}/delete` | `{}` | Removes a saved proxy decision and revokes remaining access. |
 | `GET /approve/{token}` | | The approval page for a pending request. With `?trim=1&r=<repository id>&p=<name:level>`, `r` and `p` once for each item to keep, the page of that part of a GitHub token request. For an API request it is `?trim=1&m=<method>`, `m` once for each method to keep. 400 if those are malformed, name anything that was not asked for, or keep too little: no repository, no permission besides `metadata:read`, or no method. For a GitHub token request, 409 while a live grant of its agent cannot be read: the page then names the grant and can only deny. |
 | `GET /approve/{token}/choose` | | The page to choose what to keep of a GitHub token or API request, a plain form that leads to the page above. Approves nothing. 400 if the request has nothing to choose from. |
 | `POST /approve/{token}/begin` | `{"window","target","keep"}`: the chosen window, and the destination digest the page showed. `keep` is optional and only for a GitHub token or API request: `{"repositories","permissions"}`, the ids and the `name:level` entries to grant, or for an API request those two empty and `methods`, when that is less than was asked | Starts a passkey ceremony bound to the request and the duration the owner chose. An invalid duration outside `1m` through `365d` returns 400. A changed destination returns 409, and so does a `keep` other than the page's. One that names anything the request did not ask for, or keeps too little, returns 400. |
-| `POST /approve/{token}/finish` | `{"ceremony","credential"}` | Verifies the assertion and makes the grant. Returns the confirmation message and the grant expiry as `not_after` (Unix seconds). |
+| `POST /approve/{token}/finish` | `{"ceremony","credential"}` | Verifies the assertion and makes the grant. Returns the confirmation message and the grant expiry as `not_after` (Unix seconds). For a [launcher operation](proxy-operation.md#a-call-is-a-request) the `target` is its full digest, the approval allows one use after checking the live launch and destination, and there is no `not_after`. |
 | `POST /approve/{token}/deny` | `{}` | Denies the request. Takes no passkey. |
 | `GET /pending` | | The pending requests, each with Approve… and Deny buttons. |
 | `GET /pending/live` | | The pending requests' ids and seconds left, as JSON, for the page to refresh. Changes nothing. |
 | `POST /pending/{id}/open` | `{}` | Gives a pending request a new approval link, returned as `{"link"}`; the old link stops working. Approves nothing. 404 if the request is no longer pending. |
 | `POST /pending/{id}/deny` | `{}` | Denies a pending request, as `POST /approve/{token}/deny` does. Takes no passkey. 404 if the request is no longer pending. |
-| `GET /grants` | | Access page with live grants, automatic approval status and saved rules, including rules with no active grants. |
-| `GET /grants/live` | | Live grants and optional `proxy_rules` with each rule's ID, remaining uses and seconds to expiry (null if the clock is unusable). |
+| `GET /grants` | | Access page with live grants, approved launcher operations, automatic approval status and saved rules, including rules with no active grants. |
+| `GET /grants/live` | | Live grants and approved launcher operations, as JSON, for the page to refresh. |
 | `POST /grants/{id}/revoke` | `{}` | Revokes a grant. Takes no passkey. |
+| `POST /requests/{id}/revoke` | `{}` | Revokes the [launcher operation](proxy-operation.md#a-call-is-a-request) approved by that request, with the steps a deployment has left. Takes no passkey. 404 if none was approved, 409 if it is over already. |
 | `POST /grants/{id}/renew` | `{}` | For an active commit signing or GitHub token grant: makes a request of its agent for the same length (for a GitHub grant, for the same repositories, noting a rename as `<new> (approved as <old>)`), and returns its approval link as `{"link"}`. If that agent already has a request of that kind waiting, gives that one a new link instead. Approves nothing and takes no passkey: the grant keeps working until the owner approves the renewal on its page. The owner can edit the duration there. 404 for any other grant, or one that has ended. |
-| `GET /history` | | Up to 100 requests per page, with filters by agent, repository, outcome and rule. Each request shows the decision and the grant's state. |
+| `GET /history` | | Up to 100 requests per page, with filters by agent, repository, outcome and rule. Each request shows the decision and the grant's state, or how far a launcher operation went. |
 | `GET /automatic`, `GET /automatic/review`, `GET /approve/{token}/automatic` | | Rule settings and the review of a new or edited rule, optionally with approval of the pending request. |
 | `GET /automatic/github-permissions?owner=…` | One GitHub owner | Owner-only permission catalogue and revision. The picker sends the revision to review. See [native controllers](native-controller.md#inspect-github-permissions) for the separate, scoped controller endpoint. |
 | `POST /automatic/begin`, `POST /automatic/finish` | Reviewed rule input and digest at begin, input and passkey assertion at finish | Bind a single-use passkey ceremony to the exact review and check it again before enabling any rule. |

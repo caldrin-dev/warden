@@ -39,6 +39,12 @@ impl TestBroker {
         &self.api_load
     }
 
+    /// Whether the broker holds the bytes of any call through `warden launch`.
+    #[must_use]
+    pub fn holds_calls(&self) -> bool {
+        !self.state.requests.reviews.agents().is_empty()
+    }
+
     /// The bytes `(to the target, from the target)` of each live relay
     /// session, oldest first.
     #[must_use]

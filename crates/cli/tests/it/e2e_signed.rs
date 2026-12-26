@@ -23,6 +23,7 @@ use warden_broker_proto::{TargetName, UnixUser, Window};
 
 #[cfg(target_os = "macos")]
 mod launch;
+mod operations;
 mod profiles;
 
 const SECRET_NAME: &str = "svc";

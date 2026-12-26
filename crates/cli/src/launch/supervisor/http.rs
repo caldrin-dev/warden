@@ -3,7 +3,7 @@
 
 use std::{
     convert::Infallible,
-    sync::{Mutex, atomic::Ordering},
+    sync::{Mutex, PoisonError, atomic::Ordering},
 };
 
 use anyhow::{Context, Result, ensure};
@@ -260,10 +260,7 @@ async fn dispatch(
             Step::Cleanup(_, digest) if request.method == "GET" => Some(*digest),
             _ => None,
         };
-        generation
-            .broker
-            .approve(&request, generation.end, root)
-            .await?
+        generation.broker.approve(&request, root).await?
     };
     let body = super::Broker::prepare(reference, request)?;
     generation.sending.fetch_add(1, Ordering::AcqRel);
@@ -287,7 +284,8 @@ async fn dispatch(
 pub(super) async fn serve(channel: Channel, generation: &Generation<'_>) -> Result<()> {
     let (tx, mut rx) = oneshot::channel();
     let sender = Mutex::new(Some(tx));
-    let failed = std::sync::atomic::AtomicBool::new(false);
+    // Why a request was refused. The tool learns only that it was.
+    let failed = Mutex::new(None);
     let service = service_fn(|req| async {
         generation.pending.fetch_add(1, Ordering::AcqRel);
         let next = sender.lock().ok().and_then(|mut value| value.take());
@@ -296,8 +294,11 @@ pub(super) async fn serve(channel: Channel, generation: &Generation<'_>) -> Resu
         } else {
             Err(anyhow::anyhow!("unexpected pipelining"))
         };
-        let response = result.unwrap_or_else(|_| {
-            failed.store(true, Ordering::Release);
+        let response = result.unwrap_or_else(|e| {
+            failed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get_or_insert(e);
             let mut denial = Response::new(Full::new(Bytes::new()).boxed_unsync());
             *denial.status_mut() = if generation.sending.load(Ordering::Acquire) != 0 {
                 StatusCode::BAD_GATEWAY
@@ -331,10 +332,12 @@ pub(super) async fn serve(channel: Channel, generation: &Generation<'_>) -> Resu
     } else {
         finish.await?;
     }
-    ensure!(
-        !failed.load(Ordering::Acquire) && sender.lock().is_ok_and(|v| v.is_none()),
-        "launch operation refused"
-    );
+    let refused = "launch operation refused";
+    let failure = failed.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(why) = failure {
+        return Err(why.context(refused));
+    }
+    ensure!(sender.lock().is_ok_and(|v| v.is_none()), refused);
     generation.pending.fetch_sub(1, Ordering::AcqRel);
     Ok(())
 }

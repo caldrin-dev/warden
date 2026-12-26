@@ -12,7 +12,6 @@ const DECIDED: &str = "SELECT concat_ws(' ',
     (SELECT json_agg(t ORDER BY t.id) FROM grants t),
     (SELECT json_agg(t ORDER BY t.id) FROM automatic_rules t),
     (SELECT json_agg(t ORDER BY t.rule_id, t.revision) FROM automatic_rule_versions t),
-    (SELECT json_agg(t ORDER BY t.id) FROM proxy_rules t),
     (SELECT json_agg(t ORDER BY t.operation) FROM proxy_operations t))";
 
 /// The one passkey that is enrolled.

@@ -1,5 +1,19 @@
 # Security assessment
 
+**2026-12-26, operations are ordinary requests.** An operation of `warden launch` now goes
+through the same request, limits, approval page and passkey check as any other access, and the
+second approval system with its saved rules is gone. That is less code that gives access, and
+the owner sees every operation in Pending and History. What moved the other way: the method,
+the path without its query, the namespace and the region of each operation are stored in the
+database and its backups, and a path can hold a job name. So is the HTTP status that the
+provider answered, which the audit log has too. The query, headers and body still
+stay in memory only. A broker that starts cancels what waited and revokes what was approved
+and not sent. An operation now also waits as long as any other request, not five minutes, and
+its launch lasts for as long as the launcher renews it, so the bytes are in memory for longer
+and an old operation can still be approved. An approval is still for one exact call, which must
+be sent within five minutes, and ends with the launch, the agent or the broker's run. Each agent
+has a share of the calls the broker holds, so one cannot keep out the others. No rating changes.
+
 **2026-12-26, automatic approvals for bearer keys.** The owner can now enable a rule for an
 agent that uses a bearer key. Before, only a signing key or a trusted device could have one.
 Risk 9 increases within the scope of such a rule: whoever copies the key, and calls from a
@@ -134,11 +148,11 @@ Ending a stream does not reverse effects or guarantee process termination.
 A separately enrolled launcher key can
 register generations within offline bindings and learn a target origin.
 The launcher must isolate its signer and verify the local checkout.
-An owner may approve one operation, a bounded deployment or a
-[saved rule](proxy-operation.md#saved-proxy-rules) spanning future
-launches. An accepted rule can repeat a deployment over newer job
-changes if the owner permits fresh indexes. That decision can authorize
+An owner may approve one operation or a bounded deployment, on the approval page of
+[an ordinary request](proxy-operation.md#a-call-is-a-request). A deployment can authorize
 a registration with lasting effects and disclose selected task logs.
+The database, its backups and History now hold the method, path, namespace and region of each
+operation: a job name in a path is visible there. Queries, headers and bodies are not stored.
 Cleanup lookups are limited to the registered revision. Deletion
 requires independent approval and can race a job replacement. The
 owner can see the exact request, including its untrusted payload. A

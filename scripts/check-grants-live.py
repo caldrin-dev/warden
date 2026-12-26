@@ -19,8 +19,13 @@ Usage: scripts/playwright-run.sh scripts/check-grants-live.py <out-dir>
     keeps what it says about its certificate;
   - a poll that changes only the idle time updates that text in place.
 
-  Also check Duo layouts and the receipt after a simulated approval or denial, and that
-  approving part of a GitHub token request sends what the page keeps.
+  And the "grants-operations" fixture: an approved call follows the answer, loses its card
+  when it is over, brings a reload when it is new, and is revoked by its own route.
+
+  Also check that a phone shows what an operation targets without scrolling, and all of the
+  call or a line saying that it goes on, and check Duo layouts and the receipt after a
+  simulated approval or denial, and that approving part of a GitHub token request sends what
+  the page keeps.
 
   And the "pending" and "pending-empty" fixtures, with a mocked GET /pending/live
   and GET /pending:
@@ -452,6 +457,7 @@ def run():
         try:
             run_checks(browser, mock, origin, url, out, listed, with_new, empty, check)
             check_decisions(browser, origin, check)
+            check_calls(browser, mock, origin, check)
             check_wrong_clock(browser, mock, origin, url, out, listed, check)
         finally:
             browser.close()
@@ -478,18 +484,48 @@ def check_decisions(browser, origin, check):
     operation = origin + "/approve-operation.html"
     page.goto(operation)
     target = page.locator("#approval").get_attribute("data-target")
-    with page.expect_request("**/begin") as begun, page.expect_response(operation):
+    with page.expect_request("**/begin") as begun:
         page.locator("#approve").click()
-    check("one use binds the reviewed digest and refreshes the operation",
-          begun.value.post_data_json.get("target") == target and len(target) == 64,
-          str(begun.value.post_data_json))
-    page.wait_for_load_state()
-    page.route("**/revoke", lambda route: route.fulfill(json={"message": "Stopped."}))
-    page.goto(origin + "/approved-operation.html")
-    page.locator("#stop-operation").click()
-    page.locator("#result.ok").wait_for()
-    check("successful revocation retires the action",
-          not page.locator("#stop-operation, #approve").count(), page.locator("main").inner_text())
+    sent = begun.value.post_data_json
+    check("an approval of a call binds the reviewed digest",
+          sent.get("target") == target and len(target) == 64 and sent.get("window") == "15m",
+          str(sent))
+    page.locator(".receipt-status").wait_for()
+    check("the receipt of a call leads to History and promises no grant",
+          page.locator('a[href="/history"].btn').count() == 1
+          and not page.locator('a[href="/grants"].btn').count()
+          and "One call" not in page.locator("main").inner_text()
+          and page.locator(".disclosure").count() == 1,
+          page.locator("main").inner_text())
+    # The agent writes the call, the names in it and the reason: none may push what the call
+    # targets off a phone, or hide a part of the call without the line that says so.
+    for name, scrolls in [("approve-operation", False), ("approve-operation-exec", True),
+                          ("approve-operation-unknown", False),
+                          ("approve-operation-long-path", True),
+                          ("approve-operation-long-query", True),
+                          ("approve-operation-longer-query", True),
+                          ("approve-operation-long-names", True),
+                          ("approve-deployment", True), ("approve-deployment-log", True)]:
+        for width, height in [(320, 568), (390, 844)]:
+            page.set_viewport_size({"width": width, "height": height})
+            page.goto(f"{origin}/{name}.html")
+            column = page.locator("#approval > .col").first
+            target = column.locator(":scope > .target")
+            call = column.locator(":scope > .field.tight").first
+            boxes = [box.bounding_box() for box in
+                     (target, call, page.locator("#approval > .col").last)]
+            target_end, call_end = (box["y"] + box["height"] for box in boxes[:2])
+            panel = min(boxes[2]["y"], height)
+            check(f"{name} shows the target above the decision at {width}x{height}",
+                  boxes[0]["y"] >= 0 and target_end <= panel
+                  and target.get_by_text("Namespace").count() == 1
+                  and target.get_by_text("Scroll to read").count() == scrolls
+                  and (scrolls or call_end <= panel), str(boxes))
+    page.goto(origin + "/approve-deployment.html")
+    page.locator("#approve").click()
+    page.locator(".receipt-status").wait_for()
+    check("the receipt of a deployment leads to Access, where it can be revoked",
+          page.locator('a[href="/grants"].btn').count() == 1, page.locator("main").inner_text())
     url = origin + "/approve-ssh-cert.html"
     page.goto(url)
     for width, height, paired in [(466, 678, False), (669, 951, False),
@@ -564,6 +600,48 @@ def check_decisions(browser, origin, check):
     page.close()
 
 
+def check_calls(browser, mock, origin, check):
+    """The cards of approved calls follow GET /grants/live, as those of grants do."""
+    path = "/grants-operations.html"
+    # The two calls and the unreadable one of the fixture.
+    deployment, ready, damaged = (f"{n:032x}" for n in (11, 12, 13))
+    page = browser.new_page()
+    page.goto(origin + path)
+    grants = page.locator(".live-area[data-grant]").evaluate_all(
+        "(areas) => areas.map((area) => area.dataset.grant)")
+    page.close()
+
+    def answer(*calls):
+        listed = [{"request": call, "running": True, "state": "Mocked state"} for call in calls]
+        return json.dumps({**json.loads(live_body(*grants)), "operations": listed}).encode()
+
+    def shown(dom):
+        return re.findall(r'class="live-area" data-request="([0-9a-f]+)"', dom)
+
+    mock.set(200, answer(ready, damaged))
+    dom = load_dom(browser, origin + path, 12_000)
+    check("a call that is over loses its card", shown(dom) == [ready, damaged], shown(dom))
+    check("a call's state follows the answer",
+          dom.count('<p class="live">Mocked state</p>') == 2, "not shown")
+    check("the grants beside the calls stay", cards(dom) == grants and grants, cards(dom))
+    loads = mock.count(path)
+    check("matching calls do not reload", loads == 1, f"{loads} page loads")
+
+    mock.set(200, answer(deployment, ready, damaged, NEW_REQUEST))
+    load_dom(browser, origin + path, 30_000)
+    loads = mock.count(path)
+    check("a new call reloads the page once", loads == 2, f"{loads} page loads")
+
+    mock.set(200, answer(deployment, ready, damaged))
+    page = browser.new_page()
+    page.goto(origin + path)
+    with page.expect_request(lambda request: request.method == "POST") as posted:
+        page.locator(f'button.revoke[data-request="{deployment}"]').click()
+    check("Revoke on a call ends that call",
+          posted.value.url == f"{origin}/requests/{deployment}/revoke", posted.value.url)
+    page.close()
+
+
 def check_wrong_clock(browser, mock, origin, url, out, listed, check):
     """The server's clock goes wrong, or is set right, while a page is open."""
     load = partial(load_dom, browser)
@@ -621,8 +699,12 @@ def check_wrong_clock(browser, mock, origin, url, out, listed, check):
     page.goto(origin + PENDING_PAGE)
     page.locator("section.pending button.deny").first.focus()
     page.locator('main[data-clock="wrong"]').wait_for()
-    check("pending: focus moves to the title when its request is gone",
-          page.evaluate("document.activeElement.tagName") == "H1",
+    try:
+        page.wait_for_function("document.activeElement.tagName === 'H1'", timeout=5000)
+        focused = True
+    except PlaywrightTimeout:
+        focused = False
+    check("pending: focus moves to the title when its request is gone", focused,
           page.evaluate("document.activeElement.outerHTML.slice(0, 80)"))
     page.close()
 
@@ -681,18 +763,6 @@ def run_checks(browser, mock, origin, url, out, listed, with_new, empty, check):
     load(url, 12_000)
     loads = mock.count(PAGE)
     check("matching grants do not reload", loads == 1, f"{loads} page loads")
-
-    saved = f"{origin}/proxy-saved.html"
-    mock.set(200, b'{"grants":[],"proxy_rules":[{"id":"22222222222222222222222222222222",'
-                  b'"remaining":3,"expires_in":480}]}')
-    dom = load(saved, 12_000)
-    balance = re.search(r'data-rule-balance="">([^<]*)<', dom)
-    check("a saved proxy rule refreshes its budget and expiry",
-          balance and re.findall(r"\d+", balance.group(1)) == ["3", "8"], "stale balance")
-    mock.set(200, live_body())
-    dom = load(saved, 12_000)
-    check("an expired proxy rule loses its card",
-          'data-proxy-rule=' not in dom and 'class="access"' in dom, "stale card")
 
     mock.set(200, live_body(RELAY, API, CERT, idle_secs=3660))
     dom = load(url, 12_000)

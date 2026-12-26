@@ -67,14 +67,12 @@ enum Cleanup {
     Purge,
 }
 
-pub(super) struct Workflow {
-    pub(super) variable_run: Option<Digest>,
+pub(in crate::api::launch) struct Workflow {
     descriptor: Digest,
-    pub(super) run: Digest,
-    pub(super) job: String,
+    run: Digest,
+    job: String,
     index: u64,
-    pub(super) log: Option<launch::Log>,
-    pub(super) cleanup_requested: bool,
+    pub(in crate::api::launch) log: Option<launch::Log>,
     state: Mutex<State>,
 }
 
@@ -113,6 +111,19 @@ fn uuid(value: &str) -> bool {
 }
 
 impl Workflow {
+    /// The deployment that `op` plans, for the fixtures of the pages.
+    #[cfg(test)]
+    pub(in crate::api::launch) fn fixture(op: &Operation, log: Option<launch::Log>) -> Self {
+        Self {
+            descriptor: op.digest(),
+            run: op.digest(),
+            job: "worker".to_owned(),
+            index: 8,
+            log,
+            state: Mutex::default(),
+        }
+    }
+
     // Only the separately approved stop can leave the deployment path.
     pub(super) fn purge(&self, request: Request<'_>) -> Result<bool, Failure> {
         if request.method != Method::DELETE {
@@ -185,25 +196,7 @@ impl Workflow {
             return Err(denied());
         }
         let index = submit.job_modify_index;
-        // Locate precisely the validated positive number, retaining every
-        // other byte, including submission, job, framing and whitespace.
-        let variable_run = if index > 0 {
-            let fields: std::collections::BTreeMap<String, &RawValue> =
-                serde_json::from_slice(run.body).map_err(|_| denied())?;
-            let number = fields.get("JobModifyIndex").ok_or_else(denied)?.get();
-            let start = (number.as_ptr() as usize)
-                .checked_sub(run.body.as_ptr() as usize)
-                .ok_or_else(denied)?;
-            let mut body = Zeroizing::new(run.body.to_vec());
-            body.splice(start..start + number.len(), *b"0");
-            Some(
-                Request { body: &body, ..run }
-                    .digest()
-                    .map_err(|_| denied())?,
-            )
-        } else {
-            None
-        };
+        policy.stored_effects = "Plan this job, then register it once. Management access can execute code, persist access or replace the broker. Allow reads of what the registration started.";
         policy.effects = format!(
             "Plan job {job}, then register this exact job once at modify index {index}. Management access can execute code, persist access or replace the broker. Allow up to 24 reads from returned IDs for at most five minutes."
         );
@@ -219,13 +212,11 @@ impl Workflow {
         details.push_str("\n\nRegistration PUT /v1/jobs\n");
         details.push_str(&run_bytes.details());
         Ok(Self {
-            variable_run,
             descriptor: deploy.digest().map_err(|_| denied())?,
             run: run.digest().map_err(|_| denied())?,
             job: job.into(),
             index,
             log: deploy.logs.clone(),
-            cleanup_requested: deploy.cleanup,
             state: Mutex::new(State {
                 cleanup: deploy.cleanup.then_some(Cleanup::List),
                 ..State::default()

@@ -55,6 +55,16 @@ pub enum Provider {
     Nomad { namespace: String, region: String },
 }
 
+impl Provider {
+    /// The name that people know it by.
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Nomad { .. } => "Nomad",
+        }
+    }
+}
+
 /// Inputs from authenticated launch state, the broker clock and policy.
 /// No part of this structure is a caller's claim to authority.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,6 +99,15 @@ pub struct Scope {
 
 impl Scope {
     fn check(&self, now: i64) -> Result<(), ParseError> {
+        self.check_form()?;
+        if now < self.issued || now >= self.dispatch_before {
+            return Err(invalid("outside dispatch window"));
+        }
+        Ok(())
+    }
+
+    /// What holds for a scope at any time.
+    fn check_form(&self) -> Result<(), ParseError> {
         let ids = [
             &self.session,
             &self.generation,
@@ -104,8 +123,7 @@ impl Scope {
             return Err(invalid("identifiers must be distinct"));
         }
         if self.issued <= 0
-            || now < self.issued
-            || now >= self.dispatch_before
+            || self.issued >= self.dispatch_before
             || self.dispatch_before > self.end_before
         {
             return Err(invalid("outside dispatch window"));
@@ -131,9 +149,67 @@ impl Scope {
     }
 }
 
+/// One call an agent asks to make through `warden launch`, as its request stores it. It
+/// holds nothing of the query except the provider's scope, and nothing of the headers or
+/// the body: those can hold secrets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OperationAccess {
+    pub provider: Provider,
+    pub target: TargetName,
+    pub repository: RepoName,
+    pub project: Id,
+    pub transport: Transport,
+    pub method: String,
+    /// Without the query.
+    pub path: String,
+    /// What the call can do, in the broker's words.
+    pub effects: String,
+    /// Commits to every byte of the call and to its launch.
+    pub digest: Digest,
+    /// The launch it belongs to.
+    pub generation: Id,
+    /// Whether it is the plan of a deployment, whose approval covers the steps after it.
+    pub deployment: bool,
+}
+
+/// Longest path that is shown whole in one line or in a list, in bytes. It is ASCII.
+const SHOWN_PATH: usize = 120;
+
+impl OperationAccess {
+    /// The start of the path, if the path is too long to be shown whole in one line or in a
+    /// list. Whoever shows it says that it is shortened.
+    #[must_use]
+    pub fn shortened_path(&self) -> Option<&str> {
+        self.path
+            .get(..SHOWN_PATH)
+            .filter(|start| start.len() < self.path.len())
+    }
+
+    /// The call in one line.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        let what = if self.deployment {
+            "deployment"
+        } else {
+            "call"
+        };
+        let (path, more) = self
+            .shortened_path()
+            .map_or((self.path.as_str(), ""), |start| (start, "... (shortened)"));
+        format!(
+            "{} {what} on {}: {} {path}{more}",
+            self.provider.name(),
+            self.target,
+            self.method
+        )
+    }
+}
+
 /// The broker recreates the WebSocket handshake instead of forwarding
 /// connection-specific header fields.
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Transport {
     Http,
     WebSocket,
@@ -253,6 +329,16 @@ impl Operation {
     /// # Errors
     /// Rejects malformed, noncanonical, unknown or expired envelopes.
     pub fn parse(bytes: &[u8], now: i64) -> Result<Self, ParseError> {
+        let value = Self::decode(bytes)?;
+        value.scope().check(now)?;
+        Ok(value)
+    }
+
+    /// Read a canonical operation whatever the time, to look up what became of it.
+    ///
+    /// # Errors
+    /// Rejects malformed, noncanonical or unknown envelopes.
+    pub fn decode(bytes: &[u8]) -> Result<Self, ParseError> {
         if bytes.len() > 4096 {
             return Err(invalid("oversized envelope"));
         }
@@ -261,7 +347,7 @@ impl Operation {
         if wire.version != 1 {
             return Err(invalid("unsupported version"));
         }
-        wire.scope.check(now)?;
+        wire.scope.check_form()?;
         let value = Self(wire);
         if value.encode() != bytes {
             return Err(invalid("noncanonical envelope"));

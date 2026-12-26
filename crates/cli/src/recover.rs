@@ -171,6 +171,7 @@ fn access_summary(access: &Access) -> String {
             tag,
             commit,
         } => format!("release {tag} of {repository} --commit {commit}"),
+        Access::Operation(call) => sanitize(&call.summary()),
     }
 }
 
@@ -185,10 +186,14 @@ fn pending_line(request: &PendingRequest) -> String {
         .link
         .as_ref()
         .map_or_else(String::new, |link| format!("  link: {link}"));
+    let window = match request.access {
+        // It is approved for one use: its window has no meaning.
+        Access::Operation(_) => String::new(),
+        _ => format!(" for {}", request.window),
+    };
     sanitize(&format!(
-        "  {} for {}  request {}  fingerprint {} ({})  made {}  expires {}{session}{link}  goal: {}",
+        "  {}{window}  request {}  fingerprint {} ({})  made {}  expires {}{session}{link}  goal: {}",
         access_summary(&request.access),
-        request.window,
         request.id,
         request.fingerprint.words(),
         request.fingerprint,

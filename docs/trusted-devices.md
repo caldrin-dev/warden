@@ -8,8 +8,7 @@ needed. The machine still holds its Tailscale identity.
 
 To use this identity for Nomad, the operator must also
 [enroll a launcher policy](postgres.md#trusted-launchers). Every process
-on the machine can supply the enrolled project and repository labels and
-use matching saved rules. Device GET permissions do not authorize launches.
+on the machine can supply the enrolled project and repository labels. Device GET permissions do not authorize launches.
 
 ## Before enabling
 
@@ -105,7 +104,8 @@ path. Broader requests follow the normal approval path. The daily limit is
 per grant and resets with a new grant. Enforce any aggregate quota upstream.
 Only grant access to responses that are safe even under repeated requests.
 
-**Always approve** can remember any requested permission for this device.
+**Always approve** can remember any requested permission for this device, but not an
+[operation of `warden launch`](proxy-operation.md#a-call-is-a-request): each one asks you.
 Every process on the device shares it. The Access page lists operator-approved
 GETs separately. A matching operator GET takes precedence and keeps its exact
 URL restrictions. Removing a passkey rule leaves those GETs in place.

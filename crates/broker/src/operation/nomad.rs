@@ -1,5 +1,5 @@
 //! A broker-derived Nomad policy bound to one owner decision.
-use super::{Error, Guard};
+use super::{Answer, Error, Guard};
 use http::{HeaderValue, Method};
 use sha2::{Digest as _, Sha256};
 use std::time::Duration;
@@ -16,19 +16,17 @@ pub use streams::{Frame, is_stream, stream};
 /// The owner reviews these effects and disclosures alongside the exact request.
 pub struct Classification {
     pub provider: Provider,
+    /// The job that a registration or a plan names, which its path may not.
+    pub job: Option<String>,
     pub authority: Digest,
     pub output: Digest,
+    /// Can quote the query and the body, so it is held in memory only.
     pub effects: String,
+    /// The part of `effects` that is stored: text of the broker's own, and so nothing of
+    /// the request.
+    pub stored_effects: &'static str,
     pub disclosure: String,
     projection: Projection,
-}
-
-impl Classification {
-    pub(crate) fn repeatable(&self, request: Request<'_>) -> bool {
-        request.method != Method::DELETE
-            && !is_stream(request)
-            && !matches!(self.projection, Projection::Status | Projection::Write)
-    }
 }
 
 /// Only the permitted projection ever leaves the broker.
@@ -36,6 +34,27 @@ pub struct Reply {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+impl Answer for Reply {
+    fn http_status(&self) -> u16 {
+        self.status
+    }
+}
+
+const CHECK_NODE: &str = "Check one Nomad node's HTTP status with management access.";
+const READ_METADATA: &str = "Read workload metadata with management access.";
+const PLAN: &str = "Plan a job with management access. Planning can disclose cluster capacity.";
+
+/// Whether a call with these stored effects changes nothing and returns no task output.
+/// Any other text, such as that of another version, says no.
+pub(crate) fn only_reads(stored_effects: &str) -> bool {
+    [CHECK_NODE, READ_METADATA].contains(&stored_effects)
+}
+
+/// Whether a call with these stored effects only plans a job.
+pub(crate) fn only_plans(stored_effects: &str) -> bool {
+    stored_effects == PLAN
 }
 
 fn identity(name: &str) -> bool {
@@ -94,31 +113,35 @@ pub fn classify(request: Request<'_>) -> Result<Classification, Error> {
             return Err(Error::Refused);
         }
     }
-    let job = routing::merge_job_scope(request, &mut namespace, &mut region)?;
+    let registered = routing::merge_job_scope(request, &mut namespace, &mut region)?;
     let namespace = namespace.unwrap_or_else(|| "default".into());
     let region = region.unwrap_or_else(|| "global".into());
     if is_stream(request) {
         return streams::classify(request, Provider::Nomad { namespace, region });
     }
     let projection = Projection::for_request(request);
-    let effects = if projection == Projection::NodeStatus {
-        "Check one Nomad node's HTTP status with management access."
+    let stored_effects = if projection == Projection::NodeStatus {
+        CHECK_NODE
     } else if request.method == Method::GET && projection != Projection::Status {
-        "Read workload metadata with management access."
+        READ_METADATA
     } else if projection == Projection::Plan {
-        "Plan a job with management access. Planning can disclose cluster capacity."
+        PLAN
+    } else if request.method == Method::DELETE && path.starts_with("/v1/job/") {
+        "Management access. A job change can execute code, persist access or replace the broker. Nomad cannot compare the job index on stop. A concurrent replacement can be deleted."
     } else if path.starts_with("/v1/job") {
         "Management access. A job change can execute code, persist access or replace the broker."
     } else {
         "Unclassified management operation. May create credentials, grant lasting access, execute code or change the broker."
     };
-    let effects = format!("{effects}{job}");
+    let effects = format!("{stored_effects}{}", registered.effects);
     let disclosure = projection.description();
     Ok(Classification {
         provider: Provider::Nomad { namespace, region },
+        job: registered.job,
         authority: digest(&format!("nomad-management-v1/{effects}"))?,
         output: digest(&format!("nomad-response-v2/{projection:?}/{disclosure}"))?,
         effects,
+        stored_effects,
         disclosure: disclosure.into(),
         projection,
     })

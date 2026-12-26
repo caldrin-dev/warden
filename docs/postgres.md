@@ -77,7 +77,6 @@ GRANT USAGE ON SCHEMA warden TO run_warden;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA warden TO run_warden;
 REVOKE UPDATE, DELETE, TRUNCATE, TRIGGER ON warden.audit_entries FROM run_warden;
 REVOKE DELETE ON warden.proxy_operations FROM run_warden;
-REVOKE DELETE ON warden.proxy_rules FROM run_warden;
 REVOKE UPDATE, DELETE ON warden.proxy_closed FROM run_warden;
 REVOKE INSERT, UPDATE, DELETE ON warden.proxy_launcher_policy FROM run_warden;
 REVOKE DELETE, UPDATE ON warden.proxy_launches FROM run_warden;
@@ -179,7 +178,14 @@ PostgreSQL that you made before the upgrade into a new database, as
 
 [0010_one_approval_path.sql](../crates/broker/postgres/0010_one_approval_path.sql) adds the
 column `listened` to the table `requests`. It records that a client waited for the request, so
-that the broker can cancel the request when nobody waits any more. It also adds the column
+that the broker can cancel the request when nobody waits any more. It also makes each
+[operation of `warden launch`](proxy-operation.md#a-call-is-a-request) an ordinary request:
+it drops the table `proxy_rules`, with every saved rule for operations, and empties
+`proxy_operations`, whose rows now belong to requests. Each row has the HTTP status that the
+provider answered (`http_status`, empty without an answer) and who or what ended the operation
+(`ended_by`, at the time in `changed`), and the table refuses a row that contradicts itself. The audit log keeps what
+became of the earlier operations. The column `protocol` of `proxy_launches` records which
+launch protocol a launcher speaks. Last, the migration adds the column
 `rule_identity` to the view `agent_identities`, which ties an automatic approval rule to an
 agent's present key, and makes the trigger that stops an agent's rules notice a changed bearer
 key too. Fresh installations and
@@ -207,8 +213,11 @@ INSERT and UPDATE on `proxy_operations` and SELECT and INSERT on
 `proxy_closed`. Verify access through the service role before enabling
 traffic. Missing tables or privileges prevent operations.
 
-Keep both tables during a rollback. Do not clear closed generations,
-operation IDs or nonce history. After restoring an older backup, keep
+Keep both tables during a rollback, and never clear `proxy_closed`: a closed launch must stay
+closed. [Migration 0010](#migration-0010) deletes the rows of `proxy_operations`, with their
+operation IDs and nonces. That lets no earlier operation be sent again: the broker sends only
+what it holds in memory, which a restart empties. Delete no row of it otherwise. After
+restoring an older backup, keep
 launches offline, retire old generations and reconcile uncertain writes
 against the upstream before authorizing further work.
 
@@ -221,17 +230,16 @@ and SELECT, INSERT and UPDATE of only the two deadline columns on
 `proxy_launches`. Also apply [0005_review_limits.sql](../crates/broker/postgres/0005_review_limits.sql)
 then [0006_workflows.sql](../crates/broker/postgres/0006_workflows.sql)
 and [0007_proxy_rules.sql](../crates/broker/postgres/0007_proxy_rules.sql)
-in that schema before starting the broker. Grant SELECT, INSERT and
-UPDATE on `proxy_rules` to the service. When restoring old state, stop
-all saved proxy rules before allowing traffic. A backup may omit a
-revocation or restore a spent use. The service's existing access
-to `automatic_checks` covers the new columns. New installations use the grants above.
+in that schema before starting the broker. [Migration 0010](#migration-0010) removes the
+table of saved rules that 0007 adds. A restored backup may omit a revocation or a spent
+approval: the broker revokes every approved operation that was not sent when it starts.
+New installations use the grants above.
 
 The offline operator selects an active identity from `agent_identities`
 with `revoked_at IS NULL`. For a [trusted device](trusted-devices.md),
 verify the Serve capability assignment and use `auth_kind = 'device'`.
 The fingerprint is `device:` followed by the enrolled name. Every process
-on that machine shares the binding and any matching saved rules.
+on that machine shares the binding.
 For a [signing key](agent-protocol.md#2-enrollment), use `auth_kind = 'ssh-key'`
 and check the SHA-256 fingerprint through an independent channel.
 Bearer agents are ineligible. Insert a `proxy_launcher_policy`

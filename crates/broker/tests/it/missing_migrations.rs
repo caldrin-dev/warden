@@ -15,7 +15,39 @@ use crate::audit_cutover::UNDO_CUTOVER;
 
 const CUTOVER: &str = include_str!("../../postgres/0009_audit_cutover.sql");
 const ONE_PATH: &str = include_str!("../../postgres/0010_one_approval_path.sql");
-const UNDO_ONE_PATH: &str = "ALTER TABLE requests DROP COLUMN listened";
+/// Back to what the earlier migrations made, but for what 0007 adds, which is applied again
+/// after this.
+const UNDO_ONE_PATH: &str = "ALTER TABLE requests DROP COLUMN listened; \
+     DROP INDEX proxy_operations_running; ALTER TABLE proxy_launches DROP COLUMN protocol; \
+     ALTER TABLE automatic_checks ADD COLUMN proxy_operation TEXT, ADD COLUMN proxy_deadline BIGINT; \
+     CREATE INDEX automatic_checks_proxy_pending ON automatic_checks(agent, proxy_deadline) \
+         WHERE proxy_deadline IS NOT NULL; \
+     ALTER TABLE proxy_operations DROP COLUMN request_id, DROP COLUMN live_until, \
+         DROP COLUMN deployment, DROP COLUMN http_status,DROP COLUMN ended_by, \
+         ALTER COLUMN passkey_id DROP NOT NULL, \
+         DROP CONSTRAINT proxy_operations_phase_check, \
+         ADD CONSTRAINT proxy_operations_phase_check CHECK (phase IN ('pending','approving', \
+             'approved','consumed','completed','cancelled','denied','revoked')), \
+         ADD CONSTRAINT proxy_operations_check CHECK (phase NOT IN \
+             ('approving','approved','consumed','completed') OR passkey_id IS NOT NULL); \
+     CREATE OR REPLACE VIEW request_repository_names AS \
+         SELECT id AS request_id, \
+             jsonb_array_elements_text(body::jsonb #> '{access,repositories}') AS repository \
+         FROM requests WHERE body::jsonb #>> '{access,kind}' = 'github_token' \
+         UNION ALL \
+         SELECT id, body::jsonb #>> '{access,repository}' FROM requests \
+         WHERE body::jsonb #>> '{access,kind}' = 'release'; \
+     DROP VIEW agent_identities; \
+     CREATE VIEW agent_identities AS SELECT name, created_at, revoked_at, \
+         CASE WHEN key_hash = 'device:' || name THEN 'device' ELSE auth_kind END AS auth_kind, \
+         CASE WHEN key_hash = 'device:' || name THEN key_hash ELSE key_fingerprint END \
+             AS key_fingerprint \
+         FROM agents; \
+     DROP TRIGGER automatic_agent_key_changed ON agents; \
+     CREATE TRIGGER automatic_agent_key_changed AFTER UPDATE OF key_fingerprint ON agents \
+         FOR EACH ROW WHEN (OLD.key_fingerprint IS DISTINCT FROM NEW.key_fingerprint) \
+         EXECUTE FUNCTION invalidate_agent_rules()";
+const PROXY_RULES: &str = include_str!("../../postgres/0007_proxy_rules.sql");
 const OLD_LOG: &str = include_str!("../fixtures/audit-0.34.0.jsonl");
 
 /// As if 0008 had not been applied. The entries are kept, to stand for their import.
@@ -245,7 +277,7 @@ fn without_0009_the_commands_on_the_log_work() {
 
 #[test]
 fn without_0010_a_change_that_gives_access_names_it_and_the_others_work() {
-    let server = Server::new(&[UNDO_ONE_PATH]);
+    let server = Server::new(&[UNDO_ONE_PATH, PROXY_RULES]);
     for args in GIVING {
         server.names(args, "0010_one_approval_path.sql");
     }

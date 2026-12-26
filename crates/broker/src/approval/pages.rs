@@ -23,7 +23,8 @@ mod github_also_live;
 mod github_token;
 mod grants;
 mod history;
-pub(super) mod operation;
+pub(super) mod operation_access;
+mod operation_details;
 mod pending;
 mod release;
 mod rule_changes;
@@ -171,6 +172,7 @@ fn access_line(request: &CreateRequest, host: &str, port: u16) -> String {
         Access::Release {
             repository, tag, ..
         } => format!("release {tag} of {repository}"),
+        Access::Operation(call) => call.summary(),
     }
 }
 
@@ -252,7 +254,7 @@ fn connection_details(request: &CreateRequest, destination: &Destination) -> Htm
             Destination::GithubToken(policy) => div {
                 "Mints tokens for " (github_token::app(&policy.app_id, policy.installation_id))
             },
-            Destination::CommitSigning(_) | Destination::Release(_) => {},
+            Destination::CommitSigning(_) | Destination::Release(_) | Destination::Operation(_) => {},
         }
     }
 }
@@ -292,6 +294,12 @@ fn destination_access(
             }
         }
         Destination::Release(policy) => release::access(request, policy, None),
+        Destination::Operation(_) => html! {
+            @if let Access::Operation(call) = &request.access {
+                (operation_details::warning(call, false))
+                (operation_details::access(call))
+            }
+        },
     }
 }
 

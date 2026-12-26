@@ -74,14 +74,22 @@ fn merge(slot: &mut Option<String>, value: Option<String>) -> Result<(), Error> 
     Ok(())
 }
 
+/// What the body of a registration or a plan says of its job.
+#[derive(Default)]
+pub(super) struct Registered {
+    pub(super) job: Option<String>,
+    /// What to add to the effects of the call.
+    pub(super) effects: String,
+}
+
 pub(super) fn merge_job_scope(
     request: Request<'_>,
     namespace: &mut Option<String>,
     region: &mut Option<String>,
-) -> Result<String, Error> {
+) -> Result<Registered, Error> {
     let path = request.path_and_query.path();
     if request.body.is_empty() {
-        return Ok(String::new());
+        return Ok(Registered::default());
     }
     // No encoded route aliases or dot segments on a body-bearing call.
     if path.contains('%') || path.contains("//") || path.split('/').any(|s| matches!(s, "." | ".."))
@@ -89,11 +97,11 @@ pub(super) fn merge_job_scope(
         return Err(Error::Refused);
     }
     if !matches!(*request.method, http::Method::PUT | http::Method::POST) {
-        return Ok(String::new());
+        return Ok(Registered::default());
     }
     let job_path = path.strip_prefix("/v1/job/");
     if !matches!(path, "/v1/jobs" | "/v1/validate/job") && job_path.is_none() {
-        return Ok(String::new());
+        return Ok(Registered::default());
     }
     // Nomad 2.1.1 dispatch/payload reads arbitrary bytes. Scale, tag and
     // periodic force also construct their write scope from the URL alone.
@@ -102,7 +110,7 @@ pub(super) fn merge_job_scope(
             .iter()
             .any(|end| suffix.ends_with(end))
     }) {
-        return Ok(String::new());
+        return Ok(Registered::default());
     }
     let fields: Fields = serde_json::from_slice(request.body).map_err(|_| Error::Refused)?;
     // Validation takes the namespace from the job and the region from the
@@ -118,7 +126,7 @@ pub(super) fn merge_job_scope(
             ),
         )?;
         merge(region, fields.region)?;
-        return Ok(String::new());
+        return Ok(Registered::default());
     }
     merge(namespace, fields.namespace)?;
     merge(region, fields.region)?;
@@ -127,7 +135,7 @@ pub(super) fn merge_job_scope(
             .iter()
             .any(|end| suffix.ends_with(end))
     }) {
-        return Ok(String::new());
+        return Ok(Registered::default());
     }
     if let Some(job) = fields.job {
         if job.job.is_some() {
@@ -142,13 +150,18 @@ pub(super) fn merge_job_scope(
                 if !identity(&id) || plan.or(job_path).is_some_and(|target| target != id) {
                     return Err(Error::Refused);
                 }
-                if registration && fields.enforce_index == Some(true) {
+                let effects = if registration && fields.enforce_index == Some(true) {
                     let index = fields.job_modify_index.unwrap_or_default();
-                    return Ok(format!(" Job ID {id}. Requires modify index {index}."));
-                }
-                return Ok(format!(" Job ID {id}."));
+                    format!(" Job ID {id}. Requires modify index {index}.")
+                } else {
+                    format!(" Job ID {id}.")
+                };
+                return Ok(Registered {
+                    job: Some(id),
+                    effects,
+                });
             }
         }
     }
-    Ok(String::new())
+    Ok(Registered::default())
 }
