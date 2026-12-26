@@ -1,5 +1,6 @@
 //! What the pages say of a call through `warden launch`.
 
+use warden_broker_proto::Access;
 use warden_broker_proto::launch::Log;
 use warden_broker_proto::operation::{OperationAccess, Provider};
 
@@ -148,6 +149,39 @@ fn a_call_that_can_be_out_of_sight_says_so_above_it() {
         approval(&deployment, None)
             .contains("These calls have 112 characters. Scroll to read all of them.")
     );
+}
+
+/// The note that Nomad does not check the namespace takes room that the names and the call then
+/// do not have.
+#[test]
+fn a_call_by_id_has_less_room_above_the_decision() {
+    let page = |namespace: usize, line: &'static str| {
+        let call = Call {
+            method: "PUT",
+            path: "/v1/allocation/a1/stop",
+            texts: Texts {
+                line,
+                ..UNKNOWN.texts
+            },
+            ..UNKNOWN
+        };
+        let mut view = view(&call, goal("the reason"), false, None);
+        let Access::Operation(access) = &mut view.request.access else {
+            panic!("it asks for a call")
+        };
+        access.provider = Provider::Nomad {
+            namespace: "n".repeat(namespace),
+            region: "global".to_owned(),
+        };
+        approve(&view, &LinkHosts::default(), NOW).into_string()
+    };
+    // 32 characters with the region, then 33. After that, names of 26 characters, then 27.
+    let short = "PUT /v1/allocation/a1/stop";
+    assert!(page(0, short).contains("does not check this namespace"));
+    assert!(!page(0, short).contains("Scroll to read"));
+    assert!(page(1, short).contains("Scroll to read"));
+    assert!(!page(20, short).contains("unpinned"));
+    assert!(page(21, short).contains("unpinned"));
 }
 
 /// Names that leave no room above a pinned panel unpin it.

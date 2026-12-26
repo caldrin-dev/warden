@@ -62,15 +62,14 @@ fn place(call: &OperationAccess) -> Html {
 }
 
 /// What does not limit a call although [`place`] names it.
-fn unchecked(call: &OperationAccess) -> Html {
-    let said = match reach(call.transport, &call.method, &call.path) {
-        Reach::ById => "Nomad finds it by ID and does not check this namespace.",
+fn unchecked(call: &OperationAccess) -> Option<&'static str> {
+    match reach(call.transport, &call.method, &call.path) {
+        Reach::ById => Some("Nomad finds it by ID and does not check this namespace."),
         Reach::ByIdInAnyRegion => {
-            "Nomad finds it by ID and does not check this namespace, nor always the region."
+            Some("Nomad finds it by ID and does not check this namespace, nor always the region.")
         }
-        Reach::Namespace | Reach::Cluster | Reach::Unknown => return Html::default(),
-    };
-    html! { span.detail { (said) } }
+        Reach::Namespace | Reach::Cluster | Reach::Unknown => None,
+    }
 }
 
 /// Characters of the names in [`target`] and of the call that surely fit above the decision
@@ -84,14 +83,17 @@ const SEEN_NAMES: usize = 40;
 /// The method and path of the registration that follows the plan of a deployment.
 const REGISTRATION: &str = "PUT /v1/jobs";
 
-/// Characters of the names that the agent chose for [`target`].
+/// Characters by which both limits are lower when [`unchecked`] adds its lines to [`target`].
+const UNCHECKED: usize = 14;
+
+/// Characters of the names that the agent chose for [`target`], with the room that the note of
+/// [`unchecked`] takes there.
 fn names(access: &OperationAccess, review: &Review) -> usize {
     let Provider::Nomad { namespace, region } = &access.provider;
     let job = review.job.as_deref().unwrap_or_default();
-    [namespace, region, job]
-        .map(|name| name.chars().count())
-        .iter()
-        .sum()
+    let note = unchecked(access).map_or(0, |_| UNCHECKED);
+    let names = [namespace, region, job].map(|name| name.chars().count());
+    names.iter().sum::<usize>() + note
 }
 
 /// Whether the names are so long that a pinned decision panel could cover them, or the line
@@ -138,7 +140,7 @@ fn target(access: &OperationAccess, review: &Review) -> Html {
                 (place(access))
                 @if let Some(job) = &review.job { " · job " bdi { (job) } }
             }
-            (unchecked(access))
+            @if let Some(said) = unchecked(access) { span.detail { (said) } }
             @if names(access, review) + length > SEEN_WHOLE {
                 strong {
                     @if review.deployment() { "These calls have " } @else { "This call has " }
@@ -154,7 +156,7 @@ fn target(access: &OperationAccess, review: &Review) -> Html {
 fn scope(call: &OperationAccess) -> Html {
     html! {
         span.detail { (place(call)) " · repo " bdi { (call.repository) } }
-        (unchecked(call))
+        @if let Some(said) = unchecked(call) { span.detail { (said) } }
     }
 }
 

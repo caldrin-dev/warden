@@ -114,6 +114,8 @@ WCAG AA contrast in both modes.
   320 × 568 under the longest note: from 47 characters on, those of the names in the target
   included. Names of more than 40 characters in all leave no room for that line above a pinned
   panel. The decision then follows everything else on the page (`.unpinned`), on every screen.
+  When Nomad finds what the call names by its ID, a line under the names says that it does not
+  check the namespace, and both limits are 14 characters lower.
   After the reason come the effects and the repository, what the agent gets back,
   **Approves** ("One call" or "One deployment, up to 5 minutes from approval") and
   Technical details with the headers and body. The decision panel holds only the fingerprint and
