@@ -142,9 +142,15 @@ const CHANGES: [(&str, Expected); 13] = [
 /// A log opened on what a change leaves adds nothing to it.
 #[tokio::test]
 async fn a_changed_log_is_refused_and_takes_no_entry() {
+    let (_dir, pool, _log) = three_entries().await;
+    let whole = audit_text(&pool).await;
+    change(
+        &pool,
+        "CREATE TABLE clean_entries AS TABLE audit_entries;
+         CREATE TABLE clean_head AS TABLE audit_head",
+    )
+    .await;
     for (sql, is_expected) in CHANGES {
-        let (_dir, pool, _log) = three_entries().await;
-        let whole = audit_text(&pool).await;
         change(&pool, sql).await;
         let left = audit_text(&pool).await;
         let found = verify(&pool).await.unwrap_err();
@@ -155,6 +161,13 @@ async fn a_changed_log_is_refused_and_takes_no_entry() {
         let refused = reopened.append(denied()).await.unwrap_err();
         assert!(refused.is_refusal(), "{sql}: {refused:?}");
         assert_eq!(audit_text(&pool).await, left, "{sql}");
+        change(
+            &pool,
+            "DELETE FROM audit_entries; INSERT INTO audit_entries TABLE clean_entries;
+             DELETE FROM audit_head; INSERT INTO audit_head TABLE clean_head",
+        )
+        .await;
+        assert_eq!(verify(&pool).await.unwrap().seq, 3, "{sql}");
     }
 }
 

@@ -20,8 +20,9 @@ half of the tests each, and `test` passes only if both do. Their p95 is not meas
 | ci | `test part (*)`, which `test` (required) waits for | 8 | 5.7, before the split |
 | ci | `test` (required) | 5 | not measured, it only reads the result of the parts |
 | ci | `image (*)` (required) | 9 | 5.4 |
-| ci | `cli (*)` (required), `demo (*)`, `server (*)` | 11 (`demo (macos-arm64)`, the slowest, runs on main and releases only) | 2.9, 6.5, 5.6 |
-| ci | `coverage` | 9 | 6.8 |
+| ci | `cli (*)` (required), `server (*)` | 11 | 2.9, 5.6 |
+| coverage | `coverage` (manual dispatch only) | 9 | 6.8 |
+| ci | `archive-check` (tags only) | 5 | One read of the main run status |
 | ci | `deny`, `crate-age` (required) | 5 | 1.5, 0.2 |
 | ci | `critical-path` | 5 | 0.2 |
 | dco, zizmor, dependency-review | each job (required) | 5 | 0.3 or less, measured before #289 |

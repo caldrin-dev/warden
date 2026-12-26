@@ -40,14 +40,18 @@ pub(super) fn error(response: &TestResponse) -> String {
 
 /// A publish-only release of a tag already in place, with its draft.
 pub(super) async fn ready(h: &Harness) -> u64 {
+    ready_tag(h, TAG).await
+}
+
+async fn ready_tag(h: &Harness, tag: &str) -> u64 {
     h.annotate(
-        TAG,
-        &signed_tag_object(&h.key, "git", TAG, HEAD, 1_794_000_000),
+        tag,
+        &signed_tag_object(&h.key, "git", tag, HEAD, 1_794_000_000),
     );
-    let _release = approved(h).await;
+    let _release = super::approved_tag(h, tag).await;
     h.upstream
         .github_release()
-        .add_release(&repo(REPO), TAG, true)
+        .add_release(&repo(REPO), tag, true)
 }
 
 pub(super) async fn recorded(h: &Harness, event: &str) -> usize {
@@ -206,6 +210,9 @@ async fn a_publish_that_cannot_be_read_back_is_recorded_and_the_owner_told() {
 /// read, were not published: no notice, and the agent learns that the step is used.
 #[tokio::test]
 async fn a_release_that_is_still_a_draft_was_not_published() {
+    // Share the broker, but give every status its own tag, grant and draft.
+    let h = harness(Shape::PublishOnly).await;
+    let github = h.upstream.github_release();
     // Only the first four are GitHub's decision not to publish.
     for (status, reads) in [
         (401, 1),
@@ -217,11 +224,15 @@ async fn a_release_that_is_still_a_draft_was_not_published() {
         (409, 5),
         (500, 5),
     ] {
-        let h = harness(Shape::PublishOnly).await;
-        let draft = ready(&h).await;
-        let github = h.upstream.github_release();
+        let tag = format!("v1.2.{status}");
+        let draft = ready_tag(&h, &tag).await;
+        let body = json!({"repository": REPO, "tag": tag});
+        let publish = || {
+            h.broker
+                .api_post_json(&h.agent_key, "/v1/release/publish", &body)
+        };
         github.refuse_next_publish_with(&repo(REPO), Scripted::status(status));
-        let response = step(&h, "publish").await;
+        let response = publish().await;
         assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.body);
         let said = error(&response);
         assert!(
@@ -238,7 +249,7 @@ async fn a_release_that_is_still_a_draft_was_not_published() {
         assert_eq!(read, reads, "{status}");
         assert_eq!(recorded(&h, UNCONFIRMED).await, 0);
         assert_eq!(recorded(&h, "release_published").await, 0);
-        let again = step(&h, "publish").await;
+        let again = publish().await;
         assert_eq!(again.status, StatusCode::CONFLICT);
         assert_eq!(error(&again), STEP_USED);
     }

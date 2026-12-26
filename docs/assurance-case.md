@@ -585,7 +585,7 @@ It too applies to new logins only.
   once the checks pass. A release also needs the owner's approval, within the limits of R11
   [above](#1-security-requirements). A change to a workflow, a script or a test's
   configuration needs the closest reading.
-- **Releases**: the image, the CLI's packages and the CLI, server and demo binaries have build-provenance attestations
+- **Releases**: the image, the CLI's packages and the CLI and server binaries have build-provenance attestations
   ([`release.yml`](../.github/workflows/release.yml)). The Homebrew tap's formula
   is bumped from the release's signed manifest, and the tap's required checks verify
   it against that manifest before it merges

@@ -65,13 +65,10 @@ def job_text(workflow: str, job: str) -> str:
 class Names(unittest.TestCase):
     """The archive names, which the signing script and the docs also use."""
 
-    def test_names_the_cli_and_the_demo(self) -> None:
-        """Only the demo's archive has the demo's name."""
+    def test_names_the_cli(self) -> None:
+        """The CLI keeps the original unqualified name."""
         self.assertEqual(
             archive_name("cli", VERSION, "linux-amd64"), "warden-1.2.3-linux-amd64.tar.gz"
-        )
-        self.assertEqual(
-            archive_name("demo", VERSION, "macos-arm64"), "warden-demo-1.2.3-macos-arm64.tar.gz"
         )
 
     def test_names_the_clis_packages(self) -> None:
@@ -105,9 +102,9 @@ class CheckArchive(unittest.TestCase):
         self.dir = Path(temporary.name)
 
     def refuses(self, path: Path, reason: str) -> None:
-        """Check that the demo archive for linux-amd64 is refused, for this reason."""
+        """Check the server archive for linux-amd64."""
         with self.assertRaisesRegex(ArchiveError, reason):
-            check_archive(path, "demo", VERSION, "linux-amd64")
+            check_archive(path, "server", VERSION, "linux-amd64")
 
     def test_accepts_each_product(self) -> None:
         """Correct archives pass."""
@@ -115,13 +112,6 @@ class CheckArchive(unittest.TestCase):
             check_archive(
                 good_archive(self.dir, product, "linux-amd64"), product, VERSION, "linux-amd64"
             )
-
-    def test_refuses_a_demo_archive_without_its_notice(self) -> None:
-        """The notice is what labels the demo for someone who only sees the download."""
-        path = self.dir / "warden-demo-1.2.3-linux-amd64.tar.gz"
-        names = [name for name in files_of("demo") if name != "NOT-FOR-REAL-USE.txt"]
-        write_archive(path, "warden-demo-1.2.3-linux-amd64", names)
-        self.refuses(path, "should hold")
 
     def test_refuses_a_cli_archive_without_a_plugin_file(self) -> None:
         """Homebrew would install a plugin that does not load, or that has no hooks."""
@@ -135,32 +125,32 @@ class CheckArchive(unittest.TestCase):
 
     def test_refuses_an_extra_file(self) -> None:
         """Publishing an archive would ship anything else in it."""
-        path = self.dir / "warden-demo-1.2.3-linux-amd64.tar.gz"
-        write_archive(path, "warden-demo-1.2.3-linux-amd64", [*files_of("demo"), "warden"])
+        path = self.dir / "warden-server-1.2.3-linux-amd64.tar.gz"
+        write_archive(path, "warden-server-1.2.3-linux-amd64", [*files_of("server"), "warden-demo"])
         self.refuses(path, "should hold")
 
     def test_refuses_another_top_directory(self) -> None:
-        """A demo cannot unpack under the CLI's directory."""
-        path = self.dir / "warden-demo-1.2.3-linux-amd64.tar.gz"
-        write_archive(path, "warden-1.2.3-linux-amd64", files_of("demo"))
+        """The server cannot unpack under the CLI's directory."""
+        path = self.dir / "warden-server-1.2.3-linux-amd64.tar.gz"
+        write_archive(path, "warden-1.2.3-linux-amd64", files_of("server"))
         self.refuses(path, "one directory")
 
     def test_refuses_a_file_named_for_another_product(self) -> None:
-        """The CLI's archive name does not pass as the demo's."""
+        """Reject a CLI archive offered as a server."""
         self.refuses(good_archive(self.dir, "cli", "linux-amd64"), "should be named")
 
     def test_refuses_a_link_in_place_of_a_file(self) -> None:
         """A link could point anywhere when unpacked."""
-        path = self.dir / "warden-demo-1.2.3-linux-amd64.tar.gz"
-        root = "warden-demo-1.2.3-linux-amd64"
-        write_archive(path, root, [name for name in files_of("demo") if name != "warden-demo"])
+        root = "warden-server-1.2.3-linux-amd64"
+        path = self.dir / f"{root}.tar.gz"
+        write_archive(path, root, list(collect_archives.LICENSES))
         with tarfile.open(path, mode="r:gz") as tar:
             members = [(member, tar.extractfile(member)) for member in tar.getmembers()]
             contents = [(member, data.read() if data else None) for member, data in members]
         with tarfile.open(path, mode="w:gz") as tar:
             for member, data in contents:
                 tar.addfile(member, io.BytesIO(data) if data is not None else None)
-            link = tarfile.TarInfo(f"{root}/warden-demo")
+            link = tarfile.TarInfo(f"{root}/warden-server")
             link.type = tarfile.SYMTYPE
             link.linkname = "/bin/sh"
             tar.addfile(link)
@@ -168,7 +158,7 @@ class CheckArchive(unittest.TestCase):
 
     def test_refuses_a_file_that_is_not_an_archive(self) -> None:
         """Damage is an error, not an empty list."""
-        path = self.dir / "warden-demo-1.2.3-linux-amd64.tar.gz"
+        path = self.dir / "warden-server-1.2.3-linux-amd64.tar.gz"
         path.write_text("not an archive")
         self.refuses(path, "cannot be read")
 
@@ -218,40 +208,29 @@ class Collect(unittest.TestCase):
     """One job's upload must not be able to replace another job's file."""
 
     def setUp(self) -> None:
-        """Lay out correct demo artifacts, as the download action unpacks them."""
+        """Lay out the CLI artifacts as downloaded by the attestation job."""
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.artifacts = Path(temporary.name) / "artifacts"
         self.out = Path(temporary.name) / "dist"
         for platform in PLATFORMS:
-            artifact = self.artifacts / f"archive-demo-{platform}"
+            artifact = self.artifacts / f"archive-cli-{platform}"
             artifact.mkdir(parents=True)
-            good_archive(artifact, "demo", platform)
+            good_archive(artifact, "cli", platform)
 
     def refuses(self, reason: str) -> None:
-        """Check that nothing is collected, for this reason."""
+        """Check that a failed collection leaves no output to attest."""
         with self.assertRaisesRegex(ArchiveError, reason):
-            collect("demo", self.artifacts, self.out, VERSION)
+            collect("cli", self.artifacts, self.out, VERSION)
         self.assertFalse(self.out.exists())
 
     def test_collects_each_archive_from_its_own_artifact(self) -> None:
         """Each collected file has the bytes of the artifact that may produce it."""
-        collected = collect("demo", self.artifacts, self.out, VERSION)
-        self.assertEqual(len(collected), len(PLATFORMS))
+        collected = collect("cli", self.artifacts, self.out, VERSION)
         for path, platform in zip(sorted(collected), sorted(PLATFORMS), strict=True):
-            self.assertEqual(path.name, archive_name("demo", VERSION, platform))
-            source = self.artifacts / f"archive-demo-{platform}" / path.name
+            self.assertEqual(path.name, archive_name("cli", VERSION, platform))
+            source = self.artifacts / f"archive-cli-{platform}" / path.name
             self.assertEqual(path.read_bytes(), source.read_bytes())
-
-    def test_collects_only_the_cli_for_the_cli(self) -> None:
-        """The CLI's attestation holds no other product's file."""
-        artifacts = self.artifacts.parent / "cli-artifacts"
-        for platform in PLATFORMS:
-            artifact = artifacts / f"archive-cli-{platform}"
-            artifact.mkdir(parents=True)
-            good_archive(artifact, "cli", platform)
-        names = {path.name for path in collect("cli", artifacts, self.out, VERSION)}
-        self.assertEqual(names, {archive_name("cli", VERSION, p) for p in PLATFORMS})
 
     def test_collects_the_two_server_archives(self) -> None:
         """The server has no macOS archive, and its absence is not a refusal."""
@@ -280,57 +259,49 @@ class Collect(unittest.TestCase):
             artifact = artifacts / f"archive-server-{platform}"
             artifact.mkdir(parents=True)
             good_archive(artifact, "server", platform)
-        good_archive(artifacts / "archive-server-linux-amd64", "demo", "linux-amd64")
+        (artifacts / "archive-server-linux-amd64" / "warden-demo-1.2.3-linux-amd64.tar.gz").touch()
         with self.assertRaisesRegex(ArchiveError, "should hold only"):
             collect("server", artifacts, self.out, VERSION)
 
-    def test_refuses_a_demo_job_planting_the_cli_archive(self) -> None:
-        """The demo's build scripts may not supply the file named for the CLI."""
-        good_archive(self.artifacts / "archive-demo-linux-amd64", "cli", "linux-amd64")
-        self.refuses("should hold only")
-
-    def test_refuses_a_job_planting_another_platform(self) -> None:
-        """A job for one platform may not supply another's file."""
-        good_archive(self.artifacts / "archive-demo-linux-amd64", "demo", "macos-arm64")
-        self.refuses("should hold only")
-
-    def test_refuses_an_artifact_holding_only_another_jobs_file(self) -> None:
-        """Replacing the file rather than adding one changes nothing."""
-        artifact = self.artifacts / "archive-demo-linux-amd64"
-        (artifact / "warden-demo-1.2.3-linux-amd64.tar.gz").unlink()
-        good_archive(artifact, "cli", "linux-amd64")
+    def test_refuses_unexpected_archive_contents(self) -> None:
+        """Allow neither an additional file nor a substitution by another job."""
+        artifact = self.artifacts / "archive-cli-linux-amd64"
+        original = artifact / "warden-1.2.3-linux-amd64.tar.gz"
+        for product, platform in (("server", "linux-amd64"), ("cli", "macos-arm64")):
+            extra = good_archive(artifact, product, platform)
+            self.refuses("should hold only")
+            extra.unlink()
+        original.unlink()
+        good_archive(artifact, "server", "linux-amd64")
         self.refuses("should hold only")
 
     def test_refuses_a_missing_artifact(self) -> None:
-        """A release lacking a platform stops here."""
-        artifact = self.artifacts / "archive-demo-macos-arm64"
-        (artifact / "warden-demo-1.2.3-macos-arm64.tar.gz").unlink()
+        """Every advertised platform is mandatory."""
+        artifact = self.artifacts / "archive-cli-macos-arm64"
+        (artifact / "warden-1.2.3-macos-arm64.tar.gz").unlink()
         artifact.rmdir()
         self.refuses("missing")
 
-    def test_refuses_another_products_artifact(self) -> None:
-        """A demo attestation carries nothing from the CLI's artifacts."""
-        artifact = self.artifacts / "archive-cli-linux-amd64"
-        artifact.mkdir()
-        good_archive(artifact, "cli", "linux-amd64")
-        self.refuses("extra")
-
-    def test_refuses_an_unknown_artifact(self) -> None:
-        """Nothing else is carried along."""
-        (self.artifacts / "archive-demo-windows-amd64").mkdir()
-        self.refuses("extra")
+    def test_refuses_extra_artifacts(self) -> None:
+        """Reject another product and an unsupported platform."""
+        for name in ("archive-server-linux-amd64", "archive-cli-windows-amd64"):
+            extra = self.artifacts / name
+            extra.mkdir()
+            self.refuses("extra")
+            extra.rmdir()
 
     def test_refuses_a_link_in_place_of_the_archive(self) -> None:
-        """A link is not the file the job built."""
-        path = self.artifacts / "archive-demo-linux-amd64" / "warden-demo-1.2.3-linux-amd64.tar.gz"
+        """A link cannot supply another artifact's bytes."""
+        path = self.artifacts / "archive-cli-linux-amd64" / "warden-1.2.3-linux-amd64.tar.gz"
         path.unlink()
-        path.symlink_to(self.artifacts / "archive-demo-linux-arm64" / path.name)
+        target = self.artifacts / "archive-cli-linux-arm64" / "warden-1.2.3-linux-arm64.tar.gz"
+        path.symlink_to(target)
         self.refuses("regular file")
 
     def test_refuses_good_names_with_bad_contents(self) -> None:
-        """Contents are checked before anything is copied."""
-        path = self.artifacts / "archive-demo-linux-arm64" / "warden-demo-1.2.3-linux-arm64.tar.gz"
-        path.write_text("not an archive")
+        """Collection checks the contents before copying."""
+        path = self.artifacts / "archive-cli-linux-arm64" / "warden-1.2.3-linux-arm64.tar.gz"
+        path.write_text("invalid")
         self.refuses("cannot be read")
 
 
@@ -341,10 +312,10 @@ class CommandLine(unittest.TestCase):
         """The name comes from Cargo.toml, as the workflows expect."""
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            status = collect_archives.main(["name", "demo", "linux-arm64"])
+            status = collect_archives.main(["name", "server", "linux-arm64"])
         self.assertEqual(status, 0)
         version = collect_archives.workspace_version()
-        self.assertEqual(output.getvalue().strip(), f"warden-demo-{version}-linux-arm64.tar.gz")
+        self.assertEqual(output.getvalue().strip(), f"warden-server-{version}-linux-arm64.tar.gz")
 
     def test_a_refusal_is_a_failed_exit(self) -> None:
         """A refusal must stop the workflow's step."""
@@ -373,16 +344,11 @@ class Workflows(unittest.TestCase):
         self.assertNotIn("id-token", job)
         self.assertNotIn("write", job.split("upload-artifact", 1)[0].split("steps:", 1)[0])
 
-    def test_the_demo_builds_only_after_the_cli_and_image_are_attested(self) -> None:
-        """A file replaced after the attestations is then unattested, and refused."""
-        demo = self.needs("demo")
-        self.assertIn("merge", demo)
-        self.assertIn("attest-cli", demo)
-        self.assertIn("attest-server", demo)
+    def test_cli_is_attested_before_the_image_is_published(self) -> None:
+        """Only merge the image after the CLI archives are attested."""
         self.assertIn("attest-cli", self.needs("merge"))
         self.assertIn("needs: cli", self.needs("attest-cli"))
         self.assertIn("product: cli", job_text("release.yml", "cli"))
-        self.assertIn("product: demo", demo)
 
     def test_packages_come_from_the_attested_cli_and_are_attested_in_turn(self) -> None:
         """Packages are made from what was attested, and checked against it again."""
@@ -430,19 +396,15 @@ class Workflows(unittest.TestCase):
         self.assertIn("needs: server", self.needs("attest-server"))
 
     def test_each_product_is_checked_and_attested_alone(self) -> None:
-        """Only demo-named files can get the demo job's attestation."""
+        """Each attestation covers exactly one product's checked archives."""
         cli = job_text("release.yml", "attest-cli")
         self.assertIn("pattern: archive-cli-*", cli)
         self.assertIn("collect_archives.py collect cli", cli)
-        demo = job_text("release.yml", "attest-demo")
-        self.assertIn("pattern: archive-demo-*", demo)
-        self.assertIn("collect_archives.py collect demo", demo)
-        self.assertIn("subject-path: dist/warden-demo-*.tar.gz", demo)
         server = job_text("release.yml", "attest-server")
         self.assertIn("pattern: archive-server-*", server)
         self.assertIn("collect_archives.py collect server", server)
         self.assertIn("subject-path: dist/warden-server-*.tar.gz", server)
-        for job in (cli, server, demo):
+        for job in (cli, server):
             self.assertNotIn("merge-multiple", job)
             # One download only: nothing may replace a file between check and attestation.
             self.assertEqual(job.count("download-artifact"), 1)
@@ -455,7 +417,6 @@ class Workflows(unittest.TestCase):
         self.assertNotIn("archive-", job.split("Take the release notes", 1)[0])
         self.assertIn("needs.attest-cli.outputs.sums", job)
         self.assertIn("needs.attest-server.outputs.sums", job)
-        self.assertIn("needs.attest-demo.outputs.sums", job)
         self.assertLess(job.index("Refuse anything but"), job.index("gh release upload"))
 
     def test_a_failure_says_how_far_the_release_got(self) -> None:
@@ -469,8 +430,6 @@ class Workflows(unittest.TestCase):
             "attest-packages",
             "server",
             "attest-server",
-            "demo",
-            "attest-demo",
             "draft-release",
         ):
             self.assertIn(needed, job.split("steps:", 1)[0])
@@ -483,7 +442,7 @@ class Workflows(unittest.TestCase):
         self.assertLess(job.index("collect_archives.py name"), job.index("package-binary.sh"))
 
     def test_ci_checks_what_each_build_produced(self) -> None:
-        """A dropped notice fails on the pull request, not on a release tag."""
+        """An incomplete archive must fail on the pull request."""
         self.assertIn("collect_archives.py check", job_text("ci.yml", "binaries"))
 
     def test_ci_builds_and_installs_the_packages(self) -> None:
