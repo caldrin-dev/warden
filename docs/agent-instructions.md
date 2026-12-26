@@ -212,8 +212,9 @@ warden request github <owner/name> --goal "<which agent, and what it pushes or o
 
 A grant has the owner's default permissions, enough to push, open pull requests and
 comment. Ask for more only when the task needs it, such as reading CI results, with
-`--extra-permissions name:level,…` (`warden list` shows which the owner allows), and say why
-in the goal. With a sensitive extra such as `workflows` or `secrets`, the request defaults to
+`--extra-permissions name:level,…` (any that the GitHub App holds, unless `warden list` shows
+the owner's limit), and say why in the goal. Once approved, every session of this agent has the
+extra, in a plain `git push` too. With a sensitive extra such as `workflows` or `secrets`, the request defaults to
 `15m`. A token minted during the grant lives for up to an hour, even past the grant's end. Do not ask for one
 to get around a refusal. Ask once, with every extra the task needs: a request with other extras
 waits beside the first one as a separate request, and each needs its own approval.
@@ -226,20 +227,21 @@ When a task needs less than the grant, such as a read-only check, mint a narrowe
 token must be minted again (for example after the owner changed the App's permissions, or a
 token was revoked).
 
-A plain `git push` or `gh` call gets the default set, never an extra permission. Name the extra
-on the command that needs it. For git, the variable takes the same syntax as `--permissions`
-and narrows the same way, so a push that changes a workflow names `contents:write` as well:
+A plain `git push` or `gh` call has everything its grant holds. To rerun a workflow with
+`gh run rerun`, ask for the extra `actions:write` first. If the person approved `workflows:write` and
+GitHub still refuses a push ``without `workflows` permission``, another grant was used: run
+`WARDEN_GITHUB_PERMISSIONS=contents:write,workflows:write git push`. To give one command less,
+narrow its token. For git, the variable takes the same syntax as `--permissions`:
 
 ```sh
-WARDEN_GITHUB_PERMISSIONS=contents:write,workflows:write git push
-token=$(warden github token --repo owner/name --permissions actions:write) && GH_TOKEN=$token gh run rerun …
+WARDEN_GITHUB_PERMISSIONS=contents:write git push
+token=$(warden github token --repo owner/name --permissions actions:read) && GH_TOKEN=$token gh run list
 ```
 
 Keep the `&&`: if warden refuses, an empty `GH_TOKEN` would leave `gh` with the person's own login.
 
-The second line, which reruns a workflow, works only if `warden list` offers `actions:write`
-and your grant was requested with it. If it is not offered, you cannot rerun workflows through
-warden: tell the person.
+If warden says that the App lacks a permission, or that it is not allowed, you cannot get it
+through warden: tell the person.
 
 A value that is empty or invalid makes the helper print an error and no token, so git fails
 without a terminal (`GIT_TERMINAL_PROMPT=0`) instead of pushing with another one. Each set of

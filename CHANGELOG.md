@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+**Agents can ask for more GitHub permissions.** Without `extra_permissions` on the GitHub App's
+item, an agent may request anything that the App holds. Your saved Allow all rules do not grow
+until you review them again.
+[Set a limit before the upgrade](docs/upgrading.md#you-decide-which-github-permissions-an-agent-gets)
+if you want one.
+
 **A release can be of code that was never merged.** You decide which commit and tag name are
 released. The broker no longer refuses a commit off the default branch: the page warns you in red,
 and nothing else stops you. In a public repository, such a commit can come from anyone's fork.
@@ -38,6 +44,38 @@ and nothing else stops you. In a public repository, such a commit can come from 
 
 ### Changed
 
+- **Breaking:** a GitHub App item without `extra_permissions` sets no limit: an agent may request
+  any permission that the App's installation holds, and you decide on the approval page. It used
+  to mean no extras. A field that is set limits as before. A permission that the installation
+  lacks is refused by name before you are asked.
+- **Breaking:** `WARDEN_GITHUB_REQUEST_ALL` is gone, and the server and `doctor` refuse to run
+  while it is set. Leaving out `extra_permissions` replaces it.
+- **Breaking:** a GitHub token request that names no permissions gets everything its grant holds,
+  so a plain `git push` has the extras you approved, in every session of that agent. The approval
+  page says so. With several grants, one that another exceeds is not used; of the others, one that
+  can push comes first, then one from which you left nothing out, then the newest. Narrowing
+  `default_permissions` no longer narrows the tokens of live grants.
+- **Breaking:** an Allow all or Selected only rule for a whole installation, saved before this
+  version, keeps to the default permissions that are not sensitive and the extras that the GitHub
+  App's item lists. Its card leads to a review of the wider access, which your passkey approves. If
+  you ran with `WARDEN_GITHUB_REQUEST_ALL=1`, such rules cover less until then.
+- After you take a permission from the GitHub App, a token request that names no permissions gets
+  what is left of its grant. It used to be refused. One that names the missing permission still is.
+  The answer lists what is lost (`lost`), and `git` and `gh` warn when a push will fail for want of
+  `contents:write`.
+- The approval page and the review of a rule name the sensitive permissions in red directly under
+  the heading, before the repositories, and the notification names them in its first line. A long
+  request could push them out of view. Both count them when there is more than one, and name
+  `admin` and `write` before `read`.
+- When an agent has an Allow all rule and a Selected only rule for one installation, a request uses
+  the one that covers it. A rule for a repository that has reached its end date no longer keeps a
+  request from the rule for the whole installation.
+- The approval page says when this version of warden does not know a GitHub permission, in place of
+  a general description.
+- `default_permissions` may hold a sensitive permission. The approval page marks it in red, and
+  `warden-server doctor` warns of it. It used to make the App unusable.
+- `warden list` and `GET /v1/offers` say when an agent may ask for any permission that the App
+  holds (`any_extra_permission`).
 - **Breaking:** apply migration 0010, which changes the tables of requests and operations and how
   a rule is tied to an agent's key. Without it the broker does not start, and the commands that
   give access or change it refuse. See [the upgrade
@@ -80,6 +118,10 @@ and nothing else stops you. In a public repository, such a commit can come from 
   request's expiry instead of giving up after 11 minutes, and never give up sooner than that.
   With a broker that sends no expiry they still wait 11 minutes. What they say when they stop,
   and about a request already pending, gives the broker's expiry.
+- A [native controller](docs/native-controller.md)'s GitHub or Git operation no longer asks GitHub
+  what the App may do before it asks for the token. With `WARDEN_GITHUB_REQUEST_ALL=1` it did so
+  six to nine times. When the App lacks the permission, GitHub refuses the token and the operation
+  answers `denied`, not `unavailable`.
 - An [automatic approval rule](docs/github-app.md#automatic-approvals) can give grants of more
   than one hour. The review page warns. The default stays 15 minutes, and the operator's limit
   on a secret still applies.
@@ -93,11 +135,6 @@ and nothing else stops you. In a public repository, such a commit can come from 
 - **Always approve…** on a new request replaces the rule that needs review for the same access.
 - The approval page says why when it does not offer **Always approve…**: you are approving part
   of the request, it is an operation of `warden launch`, or no passkey is enrolled.
-- With `WARDEN_GITHUB_REQUEST_ALL=1`, a native controller's GitHub or Git
-  operation asks GitHub once what the App may do, instead of six to nine
-  times. The answer is used for up to a minute. A permission removed at GitHub
-  can pass the broker's own check for that long, but GitHub still refuses the
-  token. See the [threat model](docs/threat-model.md#github-tokens).
 - Calls to GitHub reuse open connections.
 - **Check your API secrets:** one whose item sets no `methods` now lets an agent ask for any
   HTTP method except `CONNECT` and `TRACE`, and the owner decides. It allowed only `GET`.

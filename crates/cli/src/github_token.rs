@@ -43,6 +43,9 @@ use cache::{Cache, Entry};
 /// A cached token is served only while it has at least this long left, in seconds.
 pub(crate) const MIN_REMAINING_SECS: i64 = 300;
 
+/// The permission that GitHub asks for a push.
+const PUSH: &str = "contents:write";
+
 /// Which program wants the token, for the goal of a request made on its behalf.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Caller {
@@ -176,6 +179,18 @@ fn checked_entry(
     Ok(entry)
 }
 
+/// Why a push with the token of `response` fails, when GitHub did not give what a push
+/// needs: GitHub's own answer to the push does not say.
+fn cannot_push(response: &GithubTokenResponse, repository: &RepoName) -> Option<String> {
+    response.lost.iter().any(|p| p == PUSH).then(|| {
+        format!(
+            "a push to {repository} will fail: GitHub did not give {PUSH}; the GitHub App may \
+             no longer hold it. Do not retry: ask the owner to check the App's permissions on \
+             GitHub"
+        )
+    })
+}
+
 /// The cached token for `repository` asked for `asked`, or a new one from the
 /// broker of `config` when the cache holds no good one for it, or `fresh` is set. A
 /// new one is minted only from a broker that scopes GitHub grants to repositories,
@@ -196,7 +211,11 @@ pub(crate) async fn cached_or_mint(
             AskedSet::Default => require_scoped(&config.server).await?,
             AskedSet::Exactly(_) => require_permissions(&config.server).await?,
         }
-        Ok(client.github_token(repository, asked, fresh).await?)
+        let response = client.github_token(repository, asked, fresh).await?;
+        if let Some(hint) = cannot_push(&response, repository) {
+            eprintln!("warden: warning: {hint}");
+        }
+        Ok(response)
     };
     if config.device {
         return Ok(checked_entry(mint().await?, repository, asked)?

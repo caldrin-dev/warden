@@ -9,10 +9,7 @@ use std::ffi::OsString;
 use std::fmt;
 
 use super::sources::Settings;
-use super::{
-    ALLOW_PLAIN_HTTP, GITHUB_REQUEST_ALL, LOCAL_POLICY_FILE, LOCAL_SECRETS_DIR,
-    ONE_PASSWORD_VARIABLES,
-};
+use super::{ALLOW_PLAIN_HTTP, LOCAL_POLICY_FILE, LOCAL_SECRETS_DIR, ONE_PASSWORD_VARIABLES};
 use crate::notify::ChannelKind;
 use crate::store::DEPLOYMENT;
 
@@ -39,9 +36,8 @@ const LIMITS: [&str; 12] = [
 ];
 
 /// The server's settings that are in no other list.
-const OTHER_SETTINGS: [&str; 15] = [
+const OTHER_SETTINGS: [&str; 14] = [
     ALLOW_PLAIN_HTTP,
-    GITHUB_REQUEST_ALL,
     LOCAL_POLICY_FILE,
     LOCAL_SECRETS_DIR,
     DEPLOYMENT,

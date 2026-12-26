@@ -11,8 +11,8 @@ use zeroize::Zeroizing;
 use super::vault::{NamedVault, Vault};
 use super::{CA_TAG, OnePasswordConnect, TARGET_TAG};
 use crate::policy::{
-    CommitSigningProbe, GithubAppProbe, PolicyError, ReleaseAppProbe, ReleaseSigningProbe,
-    SecretBackend, SshMode, check_separate_from_other_keys,
+    AccountProbe, CommitSigningProbe, GithubAppProbe, PolicyError, ReleaseAppProbe,
+    ReleaseSigningProbe, SecretBackend, SshMode, check_separate_from_other_keys,
 };
 
 /// What Connect says about the configured token and vault.
@@ -155,7 +155,13 @@ impl OnePasswordConnect {
             }
             Ok(apps) => GithubAppProbe::Accounts(
                 apps.into_iter()
-                    .filter_map(|app| app.owner.clone().map(|name| (name, app.policy())))
+                    .filter_map(|app| {
+                        Some(AccountProbe {
+                            owner: app.owner.clone()?,
+                            policy: app.policy(),
+                            sensitive_defaults: app.permissions().default.sensitive().collect(),
+                        })
+                    })
                     .collect(),
             ),
             Err(error) => GithubAppProbe::of(Err(error)),

@@ -14,6 +14,7 @@ use warden_broker_proto::{Access, AgentName};
 
 use super::github_also_live::also_live;
 use super::{icon, warning_icon};
+use crate::notify::sensitive_heading;
 use crate::policy::GithubTokenPolicy;
 use crate::requests::{GithubPending, InstallationCheck, PendingView, ReplacedGrant, Resolution};
 
@@ -83,8 +84,8 @@ pub(super) fn not_approvable(view: &PendingView) -> Option<Html> {
 }
 
 /// A permission as the page writes it: `name: level`. One in `extras` is marked
-/// as an extra, a write one more strongly than a read one; a sensitive one, which
-/// is always an extra, is in the danger colour instead of either.
+/// as an extra, a write one more strongly than a read one; a sensitive one, extra or
+/// not, is in the danger colour instead.
 pub(super) fn permission(permission: &Permission, extras: &[Permission]) -> Html {
     let class = if permission.is_sensitive() {
         "perm sensitive"
@@ -98,10 +99,25 @@ pub(super) fn permission(permission: &Permission, extras: &[Permission]) -> Html
     html! { code class=(class) { (permission.name()) ": " (permission.level().as_str()) } }
 }
 
-/// What each sensitive permission among `extras` allows, one fixed line each, under
+/// The names of the sensitive permissions in `set`, in red, for directly under the heading
+/// of a page that gives them. The agent chooses how many repositories, extras and grants
+/// the page lists, so what follows can be longer than the screen.
+pub(super) fn sensitive_line(set: &PermissionSet) -> Html {
+    let sensitive = set.sensitive_strongest_first();
+    html! {
+        @if !sensitive.is_empty() {
+            p.sensitive-line {
+                (icon(14, "2.4", &warning_icon()))
+                span { (sensitive_heading(sensitive.len())) ": " (listed(sensitive.into_iter(), &[])) }
+            }
+        }
+    }
+}
+
+/// What each sensitive permission in `set` allows, one fixed line each, under
 /// the list: the owner decides on these as much as on the repositories.
-fn sensitive_note(extras: &[Permission]) -> Html {
-    let sensitive: Vec<&Permission> = extras.iter().filter(|p| p.is_sensitive()).collect();
+fn sensitive_note(set: &PermissionSet) -> Html {
+    let sensitive: Vec<Permission> = set.sensitive().collect();
     html! {
         @if !sensitive.is_empty() {
             div.sensitive-note {
@@ -110,11 +126,8 @@ fn sensitive_note(extras: &[Permission]) -> Html {
                     span { "Sensitive permissions" }
                 }
                 ul {
-                    @for item in sensitive {
-                        li {
-                            (permission(item, extras)) " can "
-                            (sensitive_meaning(item)) "."
-                        }
+                    @for item in &sensitive {
+                        li { (permission(item, &[])) " " (allows(item)) }
                     }
                 }
             }
@@ -122,9 +135,33 @@ fn sensitive_note(extras: &[Permission]) -> Html {
     }
 }
 
+/// What the sensitive `permission` allows, as the end of a sentence about it. GitHub can
+/// offer one that this version does not know: the owner is told that, not a guess.
+pub(super) fn allows(permission: &Permission) -> Html {
+    html! {
+        @if let Some(meaning) = sensitive_meaning(permission) {
+            "can " (meaning) "."
+        } @else {
+            "is not known to this version of warden, which cannot say what it allows. Look it \
+             up on GitHub."
+        }
+    }
+}
+
 /// The permissions a token has: the whole set with its extras marked, how many
 /// there are beyond what `beyond` says (`what`), and what the sensitive ones allow.
 pub(super) fn permissions(set: &PermissionSet, extras: &[Permission], beyond: &str) -> Html {
+    permissions_for(set, extras, beyond, None)
+}
+
+/// As [`permissions`]. With the `agent` that asks, also whose tokens get the extras, above
+/// what the sensitive ones allow: that list can be longer than the screen.
+fn permissions_for(
+    set: &PermissionSet,
+    extras: &[Permission],
+    beyond: &str,
+    agent: Option<&AgentName>,
+) -> Html {
     html! {
         span.detail {
             "Permissions: "
@@ -132,8 +169,19 @@ pub(super) fn permissions(set: &PermissionSet, extras: &[Permission], beyond: &s
         }
         @if !extras.is_empty() {
             span.detail { (extras.len()) " " (beyond) }
+            @if let Some(agent) = agent { (reaches_every_session(agent)) }
         }
-        (sensitive_note(extras))
+        (sensitive_note(set))
+    }
+}
+
+/// Whose tokens get the extras: a grant is the agent's, not one session's.
+fn reaches_every_session(agent: &AgentName) -> Html {
+    html! {
+        span.detail {
+            "Every session of " bdi { (agent) } " gets what is beyond the default too, in each \
+             token that does not ask for less, such as for a plain " code { "git push" } "."
+        }
     }
 }
 
@@ -166,9 +214,10 @@ fn left_out_before(permissions: &[Permission]) -> Html {
     }
 }
 
-/// The permissions of `set`, comma separated.
+/// The permissions of `set`, comma separated, the sensitive ones first.
 pub(super) fn permission_list(set: &PermissionSet, extras: &[Permission]) -> Html {
-    listed(set.iter(), extras)
+    let ordinary = set.iter().filter(|p| !p.is_sensitive());
+    listed(set.sensitive().chain(ordinary), extras)
 }
 
 /// `permissions`, comma separated, those in `extras` marked.
@@ -372,6 +421,7 @@ pub(super) fn access(
     let left_out = pending.map_or(0, |pending| pending.left_out.repositories.len());
     let fewer = pending.is_some_and(|pending| !pending.left_out.permissions.is_empty());
     html! {
+        @if let Some(pending) = pending { (sensitive_line(&pending.permissions.full)) }
         @if left_out > 0 {
             p.notice-count {
                 (repos.len()) " of the " (repos.len() + left_out) " repositories asked for"
@@ -400,7 +450,7 @@ pub(super) fn access(
         }
         // The pending list has no stored set to show, only the approval page does.
         @if let Some(pending) = pending {
-            (permissions(&pending.permissions.full, &pending.permissions.beyond_default, "beyond the default"))
+            (permissions_for(&pending.permissions.full, &pending.permissions.beyond_default, "beyond the default", Some(agent)))
             (was(&pending.permissions.full, &pending.replaces))
             (left_out_before(&pending.permissions.left_out_before))
         }

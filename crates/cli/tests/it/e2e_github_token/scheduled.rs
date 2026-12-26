@@ -37,10 +37,9 @@ async fn device_reader_prints_only_an_exact_token_and_never_prompts() {
     ];
     let policy = warden_broker::policy::GithubPermissionPolicy {
         default: warden_broker_proto::github_permissions::PermissionSet::legacy(),
-        allowed_extras: warden_broker_proto::github_permissions::PermissionSet::parse(
-            "checks:read",
-        )
-        .unwrap(),
+        allowed_extras: Some(
+            warden_broker_proto::github_permissions::PermissionSet::parse("checks:read").unwrap(),
+        ),
     };
     s.broker.backend.set_github_app(Some(
         warden_broker::testkit::github_app::app_with_permissions(policy),

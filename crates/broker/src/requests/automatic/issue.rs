@@ -68,7 +68,10 @@ impl Requests {
         // Finding the rule for this owner can read the App, so it counts whatever the
         // rule turns out to cover.
         let place = self.reserve_mint(agent).await?;
-        let Some(rule) = self.installation_rule(agent, key, repo.owner()).await? else {
+        let Some(rule) = self
+            .installation_rule(agent, key, repo.owner(), wanted)
+            .await?
+        else {
             return Ok(false);
         };
         let RuleTarget::Installation { permissions, .. } = &rule.scope.target else {
@@ -102,14 +105,22 @@ impl Requests {
         request: &CreateRequest,
         checked: &Checked,
     ) -> Result<Option<CreatedResponse>, RequestError> {
-        let rule = if let Some(rule) = self.matching_rule(agent, &request.access).await? {
+        // One that has ended does not stand in the way of a rule for the installation.
+        let exact = self
+            .matching_rule(agent, &request.access)
+            .await?
+            .filter(|rule| rule.scope.is_usable(key, self.clock.now()));
+        let rule = if let Some(rule) = exact {
             rule
-        } else if let Access::GithubToken(access) = &request.access {
+        } else if let (Access::GithubToken(access), Some(permissions)) =
+            (&request.access, &checked.permissions)
+        {
             let Some(rule) = self
                 .installation_rule(
                     agent,
                     key,
                     crate::requests::github_scope::owner(&access.repositories)?,
+                    &permissions.full,
                 )
                 .await?
             else {
@@ -252,11 +263,10 @@ impl Requests {
             RuleTarget::Installation {
                 app_digest,
                 installation_id,
-                permissions: allowed,
                 ..
             } if *app_digest == digest
                 && *installation_id == app.installation_id()
-                && allowed.permits(&permissions.full) => {}
+                && target.reaches(&permissions.full, app.permissions()) => {}
             _ => return Ok(None),
         }
         let resolution = resolution_of(
@@ -278,11 +288,7 @@ impl Requests {
             _ => return Ok(None),
         };
         if matches!(target, RuleTarget::Installation { .. })
-            && !app
-                .permissions()
-                .default
-                .union(&app.permissions().allowed_extras)
-                .covers_all(&permissions.full)
+            && !app.permissions().permits_all(&permissions.full)
         {
             return Ok(None);
         }
@@ -519,11 +525,7 @@ fn checks_changed(snapshot: &GithubScope, app: &crate::policy::GithubAppKey) -> 
     if let Some(profile) = snapshot.scheduled {
         return snapshot.extras.is_some()
             || profile.permissions().as_ref().ok() != Some(&snapshot.permissions)
-            || !app
-                .permissions()
-                .default
-                .union(&app.permissions().allowed_extras)
-                .covers_all(&snapshot.permissions);
+            || !app.permissions().permits_all(&snapshot.permissions);
     }
     snapshot
         .extras

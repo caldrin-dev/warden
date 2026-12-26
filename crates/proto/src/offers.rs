@@ -111,6 +111,10 @@ pub struct GithubOffer {
     /// [`is_sensitive`](crate::github_permissions::is_sensitive).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extra_permissions: Option<GrantedPermissions>,
+    /// Whether the owner set no limit: an agent may then ask for any permission that the
+    /// GitHub App's installation holds, and `extra_permissions` is absent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub any_extra_permission: bool,
 }
 
 /// Whether a capability exists on this broker.

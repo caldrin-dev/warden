@@ -18,11 +18,10 @@ use crate::github_http::{self, Failure, Payload};
 use crate::policy::GithubAppKey;
 
 /// Where GitHub's API and its uploads host are, and whom to trust there. Clones share
-/// the HTTP client and what is remembered of GitHub's answers.
+/// the HTTP client.
 #[derive(Debug, Clone)]
 pub struct GithubApi {
     reference: std::sync::Arc<tokio::sync::Mutex<reference::Cache>>,
-    memory: std::sync::Arc<memory::Memory>,
     /// Built at the first call.
     client: std::sync::Arc<std::sync::OnceLock<Client>>,
     base: Url,
@@ -91,7 +90,6 @@ impl GithubApi {
     pub fn public() -> Self {
         Self {
             reference: std::sync::Arc::default(),
-            memory: std::sync::Arc::default(),
             client: std::sync::Arc::default(),
             #[expect(clippy::expect_used, reason = "a constant URL that parses")]
             base: Url::parse("https://api.github.com").expect("constant URL"),
@@ -122,7 +120,6 @@ impl GithubApi {
     pub fn pinned(base: Url, uploads: Url, ca_pem: Vec<u8>) -> Self {
         Self {
             reference: std::sync::Arc::default(),
-            memory: std::sync::Arc::default(),
             client: std::sync::Arc::default(),
             base,
             uploads,
@@ -166,7 +163,6 @@ impl GithubApi {
 mod answer;
 pub(crate) mod catalogue;
 mod installation;
-mod memory;
 mod reference;
 
 pub use self::installation::{InstallationPermissions, installation_permissions};
@@ -245,23 +241,8 @@ fn permissions_body(permissions: &PermissionSet) -> serde_json::Value {
 }
 
 /// Ask GitHub for a token with `body` and parse the answer. Nothing is checked
-/// beyond the shape, the token and its expiry: the callers check the scope. A failure
-/// can mean that the App lost a permission or its installation, so it ends what is
-/// remembered of them.
+/// beyond the shape, the token and its expiry: the callers check the scope.
 async fn request(
-    api: &GithubApi,
-    key: &GithubAppKey,
-    body: &serde_json::Value,
-    now: i64,
-) -> Result<Answer, MintError> {
-    let answer = ask_for_token(api, key, body, now).await;
-    if answer.is_err() {
-        api.forget_permissions(key);
-    }
-    answer
-}
-
-async fn ask_for_token(
     api: &GithubApi,
     key: &GithubAppKey,
     body: &serde_json::Value,

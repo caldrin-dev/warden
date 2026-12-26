@@ -1,6 +1,6 @@
 //! Which grant a token comes from when an agent holds several on one repository, and
-//! with which permissions: an extra permission reaches a token only when the request
-//! names it.
+//! with which permissions: a request that names none gets all that its grant holds, one
+//! that names some gets those alone.
 
 use std::sync::Arc;
 
@@ -21,6 +21,19 @@ const TOKEN: &str = "ghs_test_0123456789";
 
 /// The owner's default in these tests.
 const DEFAULT: &str = "contents:write,pull_requests:write";
+
+/// All that the grant of [`with_actions`] holds.
+const WITH_ACTIONS: [(&str, &str); 4] = [
+    ("actions", "write"),
+    ("contents", "write"),
+    ("metadata", "read"),
+    ("pull_requests", "write"),
+];
+
+/// [`WITH_ACTIONS`] as a mint call asks for it.
+fn with_actions_asked() -> Value {
+    WITH_ACTIONS.into_iter().collect()
+}
 
 /// A broker whose agent `bot` holds one grant for `REPO` with the default
 /// [`DEFAULT`] and the extra `actions:write`. Returns the grant.
@@ -137,59 +150,35 @@ async fn new_permission_reaches_only_the_exact_approved_mint() {
 }
 
 #[tokio::test]
-async fn plain_request_gets_the_default_set() {
+async fn plain_request_gets_everything_its_grant_holds() {
     let (broker, key, upstream, grant) = with_actions().await;
-    let default = [
-        ("contents", "write"),
-        ("metadata", "read"),
-        ("pull_requests", "write"),
-    ];
-    upstream.script_github_token(answer(&broker, &default));
+    upstream.script_github_token(answer(&broker, &WITH_ACTIONS));
     let resp = mint(&broker, &key, None).await;
     assert_eq!(resp.status, StatusCode::OK, "{}", resp.body);
-    assert_eq!(
-        asked(&upstream),
-        json!({"contents": "write", "metadata": "read", "pull_requests": "write"}),
-        "the grant's `actions:write` is not asked for"
-    );
+    assert_eq!(asked(&upstream), with_actions_asked());
     assert_eq!(
         resp.json()["permissions"],
-        "contents:write,metadata:read,pull_requests:write"
+        "actions:write,contents:write,metadata:read,pull_requests:write"
     );
     assert_eq!(resp.json()["grant_id"], grant);
 }
 
+/// What the owner approved is what the grant gives, until it ends or is revoked: a later
+/// default is for later requests, a sensitive one too.
 #[tokio::test]
-async fn changed_default_narrows_a_plain_token_and_never_widens_it() {
+async fn a_changed_default_changes_no_plain_token_of_a_live_grant() {
     let (broker, key, upstream, _) = with_actions().await;
-    // Narrowed: the token follows the owner's current default.
-    set_default(&broker, "contents:read");
-    upstream.script_github_token(answer(
-        &broker,
-        &[("contents", "read"), ("metadata", "read")],
-    ));
-    let resp = mint(&broker, &key, None).await;
-    assert_eq!(resp.status, StatusCode::OK, "{}", resp.body);
-    assert_eq!(
-        asked(&upstream),
-        json!({"contents": "read", "metadata": "read"})
-    );
-    // Widened: limited to what the grant holds.
-    set_default(&broker, "contents:write,issues:write,pull_requests:write");
-    upstream.script_github_token(answer(
-        &broker,
-        &[
-            ("contents", "write"),
-            ("metadata", "read"),
-            ("pull_requests", "write"),
-        ],
-    ));
-    let resp = mint(&broker, &key, None).await;
-    assert_eq!(resp.status, StatusCode::OK, "{}", resp.body);
-    assert_eq!(
-        asked(&upstream),
-        json!({"contents": "write", "metadata": "read", "pull_requests": "write"})
-    );
+    for default in [
+        "contents:read",
+        "contents:write,issues:write,pull_requests:write",
+        "administration:write,contents:write,pull_requests:write,workflows:write",
+    ] {
+        set_default(&broker, default);
+        upstream.script_github_token(answer(&broker, &WITH_ACTIONS));
+        let resp = mint(&broker, &key, None).await;
+        assert_eq!(resp.status, StatusCode::OK, "{default}: {}", resp.body);
+        assert_eq!(asked(&upstream), with_actions_asked(), "{default}");
+    }
 }
 
 #[tokio::test]
@@ -224,7 +213,7 @@ async fn named_sensitive_uses_the_sensitive_grant() {
     assert_eq!(resp.status, StatusCode::OK, "{}", resp.body);
     assert_eq!(resp.json()["grant_id"], sensitive);
 
-    // Naming only what the everyday grant holds, or nothing, uses the everyday grant.
+    // Naming only what the everyday grant holds uses the everyday grant.
     upstream.script_github_token(answer(
         &broker,
         &[("contents", "write"), ("metadata", "read")],
@@ -232,27 +221,31 @@ async fn named_sensitive_uses_the_sensitive_grant() {
     let resp = mint(&broker, &key, Some("contents:write")).await;
     assert_eq!(resp.status, StatusCode::OK, "{}", resp.body);
     assert_eq!(resp.json()["grant_id"], everyday);
+
+    // Naming nothing uses the one that holds the extra the owner approved, as `git push`
+    // must have it.
     upstream.script_github_token(answer(
         &broker,
         &[
             ("contents", "write"),
             ("metadata", "read"),
             ("pull_requests", "write"),
+            ("workflows", "write"),
         ],
     ));
     let resp = mint(&broker, &key, None).await;
     assert_eq!(resp.status, StatusCode::OK, "{}", resp.body);
-    assert_eq!(resp.json()["grant_id"], everyday);
+    assert_eq!(resp.json()["grant_id"], sensitive);
     assert_eq!(
         asked(&upstream),
-        json!({"contents": "write", "metadata": "read", "pull_requests": "write"})
+        json!({"contents": "write", "metadata": "read", "pull_requests": "write", "workflows": "write"})
     );
 
     let minted = entries(&broker, "github_token_minted").await;
     let from: Vec<&Value> = minted.iter().map(|entry| &entry["grant_id"]).collect();
     assert_eq!(
         from,
-        [&json!(sensitive), &json!(everyday), &json!(everyday)]
+        [&json!(sensitive), &json!(everyday), &json!(sensitive)]
     );
 }
 
@@ -338,7 +331,7 @@ async fn less_privileged_grant_approved_during_mint_withholds_the_token() {
     let call = tokio::spawn({
         let broker = broker.clone();
         let key = key.clone();
-        async move { mint(&broker, &key, None).await }
+        async move { mint(&broker, &key, Some(DEFAULT)).await }
     });
     upstream.wait_for_github_token_calls(expected).await;
     // A grant without extras is less privileged, and other extras leave `held` live.
@@ -362,21 +355,58 @@ async fn less_privileged_grant_approved_during_mint_withholds_the_token() {
     assert_eq!(revoked_at, None, "the first grant was not revoked");
 }
 
+/// The owner approves another extra while a plain `git push` waits for GitHub: the newer
+/// grant serves such calls from then on, so the token of the older one is withheld.
+#[tokio::test]
+async fn newer_grant_approved_during_a_plain_mint_withholds_the_token() {
+    let (broker, key, upstream, held) = with_actions().await;
+    allow(&broker, DEFAULT, "actions:write,checks:read");
+    broker.clock.advance(60);
+    let gate = Gate::new();
+    upstream.script_github_token(answer(&broker, &WITH_ACTIONS).held_by(&gate));
+    let expected = github_calls(&upstream).len() as u64 + 1;
+    let call = tokio::spawn({
+        let broker = broker.clone();
+        let key = key.clone();
+        async move { mint(&broker, &key, None).await }
+    });
+    upstream.wait_for_github_token_calls(expected).await;
+    let newer = approve_with_extras(
+        &broker,
+        &upstream,
+        Window::D7,
+        "checks:read",
+        &[("actions", "write"), ("checks", "read")],
+    )
+    .await;
+    assert_ne!(newer, held);
+    gate.open();
+
+    let resp = call.await.unwrap();
+    assert_eq!(resp.status, StatusCode::CONFLICT, "{}", resp.body);
+    assert!(resp.body.contains(OTHER_GRANT_APPLIES), "{}", resp.body);
+    assert!(!resp.body.contains("ghs_"), "{}", resp.body);
+    let refused = entries(&broker, "github_token_refused").await;
+    assert_eq!(refused.last().unwrap()["grant_id"], held.as_str());
+
+    // The call made again gets the newer grant's token.
+    let checks = [
+        ("checks", "read"),
+        ("contents", "write"),
+        ("metadata", "read"),
+        ("pull_requests", "write"),
+    ];
+    upstream.script_github_token(answer(&broker, &checks));
+    let again = mint(&broker, &key, None).await;
+    assert_eq!(again.status, StatusCode::OK, "{}", again.body);
+    assert_eq!(again.json()["grant_id"], newer);
+}
+
 #[tokio::test]
 async fn mint_rechecks_the_app_without_another_separate_permissions_lookup() {
     let (broker, key, upstream, grant) = with_actions().await;
     let gate = Gate::new();
-    upstream.script_github_token(
-        answer(
-            &broker,
-            &[
-                ("contents", "write"),
-                ("metadata", "read"),
-                ("pull_requests", "write"),
-            ],
-        )
-        .held_by(&gate),
-    );
+    upstream.script_github_token(answer(&broker, &WITH_ACTIONS).held_by(&gate));
     let expected = github_calls(&upstream).len() as u64 + 1;
     let call = tokio::spawn({
         let broker = broker.clone();

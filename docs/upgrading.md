@@ -15,6 +15,51 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
+## You decide which GitHub permissions an agent gets
+
+**If your GitHub App's item has no `extra_permissions`, agents can ask for more after this
+upgrade.** Until now they could ask for nothing beyond the default. From the release that
+removes `WARDEN_GITHUB_REQUEST_ALL`, they can ask for any permission that the App's
+installation holds, administration included. You still approve each request.
+
+**Before you upgrade:**
+
+1. To keep agents to the default, set `extra_permissions` to `metadata:read` on the
+   `warden:github-app` item. The old version reads it the same way. With several items, check each.
+2. Remove `WARDEN_GITHUB_REQUEST_ALL`. The server and `doctor` refuse to run while it has a
+   value. A missing `extra_permissions` replaces it. If you had the variable and the field, the
+   variable went beyond the field, and now the field limits: remove the field, or add to it what
+   agents need. The variable left out admin levels, and a missing field does not.
+3. Check the ceiling of each [controller](native-controller.md). Without `extra_permissions`, the
+   item no longer limits it. A controller still never gets a sensitive permission.
+4. Look at the live GitHub grants on Access. Revoke one whose extra permissions should not be in
+   each of the agent's tokens.
+
+**What changes at the upgrade:**
+
+- A token request that names no permissions, such as a plain `git push`, gets everything its grant
+  holds. This is also so for the grants you have: an extra that you approved before is from then on
+  in the tokens of every session of that agent. No grant holds more than you approved.
+- When several grants fit such a request, one that another grant exceeds is never used. Of the
+  others, one that can push comes first, then one from which you left nothing out, then the newest.
+- When you take a permission from the App, such a request gets what is left of its grant. It used to
+  be refused.
+- **Your saved rules for a whole installation do not grow**, from the web or from a permission
+  file. **Allow all** and **Selected only** keep to the default permissions that are not sensitive
+  and the extras that the item lists, and other requests wait for you. The rule's card on Automatic
+  approvals says so. To let a rule cover everything that the App holds, or everything you selected,
+  choose **Review wider access**, read the review and save it with your passkey. Any other edit of
+  the rule widens it too, and its review says so.
+- If you ran with `WARDEN_GITHUB_REQUEST_ALL=1`, these rules cover less after the upgrade, until you
+  save them again.
+- An earlier version cannot read a rule saved by the new one. To go back, restore the backup from
+  before the upgrade.
+- Narrowing `default_permissions` no longer narrows the tokens of live grants. Revoke the grant.
+- `default_permissions` may hold a sensitive permission. The approval page marks it in red, and
+  `doctor` warns.
+- Rules for exact repositories and permissions mean what they meant. After you change
+  `default_permissions`, such a rule stops until you review it, as before.
+
 ## Releases of any commit and tag name
 
 **A release approval can now cover more.** An agent can ask to release a commit that is not on the
@@ -651,8 +696,9 @@ older version, also read the sections for the versions in between.
    [Why now](#the-audit-logs-last-entry).
 3. Turn off `logrotate` or any other tool that moves or empties `audit.jsonl`. The new version
    refuses a log that was rotated.
-4. If `WARDEN_GITHUB_REQUEST_ALL` is set, it must be `1`. Remove
-   [any other value](#warden_github_request_all): it stops the server.
+4. If `WARDEN_GITHUB_REQUEST_ALL` is set, it must be `1`. Remove any other value, such as `true` or
+   `0`: it never turned the setting on, and it stops the server. Later versions have
+   [no such setting](#you-decide-which-github-permissions-an-agent-gets).
 5. Check the owner and mode of [each directory](#directories-of-wardens-files) that holds warden's
    files. A wrong one stops the server.
 6. With 1Password, check [your vault and signing keys](#1password-items-and-signing-keys): only one
@@ -958,12 +1004,6 @@ names the directory, and `warden-server doctor` of the new version reports it.
 If the owner shown inside the container is wrong or cannot be changed, as on some
 shared mounts, use a named volume.
 
-## WARDEN_GITHUB_REQUEST_ALL
-
-From 0.28.0, the server does not start if `WARDEN_GITHUB_REQUEST_ALL` is set to anything but `1`.
-Leave it out, or leave it empty, to keep it off. Remove any other value, such as `true` or `0`: it
-never turned the setting on.
-
 ## A database that cannot be opened
 
 From 0.28.0, a server that cannot open its database, for example because the disk is full, no longer
@@ -1167,6 +1207,9 @@ token. The GitHub App must also hold the Variables permission: see
 [Permissions](github-app.md#permissions).
 
 ## Extra GitHub permissions only when named (0.17.0, breaking)
+
+Later versions [undo this](#you-decide-which-github-permissions-an-agent-gets): a token that names
+nothing has everything its grant holds again.
 
 **A GitHub token now carries an extra permission only when the request names it.** Until
 now, a mint that named no permissions got the grant's whole set, extras included. After

@@ -237,7 +237,11 @@ impl Requests {
                         this.record_refusal(&agent, *refusal).await;
                     }
                     let created = created?;
-                    this.spawn_notify(created.id.clone(), doorbell(&agent, &subject, &req, link));
+                    let mut notice = doorbell(&agent, &subject, &req, link);
+                    if let Some(permissions) = &permissions {
+                        notice = notice.naming_sensitive(&permissions.full);
+                    }
+                    this.spawn_notify(created.id.clone(), notice);
                     Ok(created)
                 })
                 .await
@@ -478,8 +482,10 @@ impl Requests {
                 "commit signing".to_owned()
             }
             Access::GithubToken(github) => {
-                // Does not read the key: any enrolled agent can get this far. No App is
-                // refused as not configured, an unusable one as unavailable.
+                // Any enrolled agent can get this far. Extras on an item without a limit read
+                // the App's key, sign a JWT and ask GitHub what the installation holds: the
+                // agent's `place` bounds how often. Anything else does not read the key. No
+                // App is refused as not configured, an unusable one as unavailable.
                 // The refusals of a request for more than the owner allows are audited:
                 // an agent that probes for permissions it was not offered is what the
                 // owner reads the log for. They hold fixed texts and known permission

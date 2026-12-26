@@ -18,7 +18,6 @@
 
 use axum::Json;
 use axum::extract::State;
-use warden_broker_proto::github_permissions::GrantedPermissions;
 use warden_broker_proto::offers::{
     ApiSecretOffer, Availability, Destination, GithubOffer, OfferPart, Offers, SshModeName,
     SshTargetOffer,
@@ -106,14 +105,7 @@ async fn read(backend: &dyn SecretBackend) -> Result<Offers, String> {
         grant_window_max: Some(warden_broker_proto::Window::MAX),
         ssh_targets: ssh_targets.unwrap_or_default(),
         api_secrets: api_secrets.unwrap_or_default(),
-        github: GithubOffer {
-            configured,
-            max_window: configured.then_some(warden_broker_proto::Window::D30),
-            default_permissions: github_permissions
-                .as_ref()
-                .map(|(default, _)| default.clone()),
-            extra_permissions: github_permissions.and_then(|(_, extras)| extras),
-        },
+        github: github_offer(configured, github_permissions.as_ref()),
         commit_signing: Availability {
             available: signing.unwrap_or(false),
         },
@@ -145,18 +137,29 @@ impl Reads {
     }
 }
 
-/// The default permissions and the allowed extras GitHub grants offer, or `None`
-/// when no App is configured or a field cannot be read: then GitHub is listed as
-/// unavailable, as any other part that cannot be read, once.
+/// What is offered of GitHub tokens under `policy`, `None` when it is not known.
+fn github_offer(configured: bool, policy: Option<&GithubPermissionPolicy>) -> GithubOffer {
+    let limit = policy.and_then(|policy| policy.allowed_extras.as_ref());
+    GithubOffer {
+        configured,
+        max_window: configured.then_some(warden_broker_proto::Window::D30),
+        default_permissions: policy.map(|policy| policy.default.clone().into()),
+        extra_permissions: limit
+            .filter(|limit| !limit.is_only_metadata())
+            .map(|limit| limit.clone().into()),
+        any_extra_permission: policy.is_some_and(|policy| policy.allowed_extras.is_none()),
+    }
+}
+
+/// The permission fields of the App, or `None` when no App is configured or a field
+/// cannot be read: then GitHub is listed as unavailable, as any other part that cannot
+/// be read, once.
 fn github_permission_offer(
     read: &mut Reads,
     outcome: Result<GithubPermissionPolicy, PolicyError>,
-) -> Option<(GrantedPermissions, Option<GrantedPermissions>)> {
+) -> Option<GithubPermissionPolicy> {
     match outcome {
-        Ok(policy) => Some((
-            policy.default.into(),
-            (!policy.allowed_extras.is_only_metadata()).then(|| policy.allowed_extras.into()),
-        )),
+        Ok(policy) => Some(policy),
         Err(PolicyError::NoGithubApp) => None,
         Err(e) => {
             if !read.unavailable.contains(&OfferPart::Github) {

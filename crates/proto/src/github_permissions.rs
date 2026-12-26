@@ -8,9 +8,9 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 /// Names eligible for ordinary treatment under existing grants. This is a
-/// compatibility boundary for defaults and prompting, never a catalogue.
-/// All other names are requestable as sensitive extras. Never add a name
-/// here just to support a new GitHub permission.
+/// compatibility boundary for prompting, never a catalogue. All other names
+/// are requestable and marked as sensitive. Never add a name here just to
+/// support a new GitHub permission.
 const ORDINARY_RISK: &[&str] = &[
     "actions",
     "artifact_metadata",
@@ -67,7 +67,7 @@ pub const SENSITIVE: &[&str] = &[
     "workflows",
 ];
 
-/// Is separate, explicit approval needed outside the default set?
+/// Whether the owner is warned about the permission wherever it is shown.
 #[must_use]
 pub fn is_sensitive(name: &str) -> bool {
     !ORDINARY_RISK.contains(&name)
@@ -226,25 +226,23 @@ const MEANINGS: &[(&str, Option<&str>, Option<&str>)] = &[
 ];
 
 /// What `permission` allows, as one fixed phrase that completes "can ...", true at
-/// the level it names. A permission that is not sensitive gets a general phrase, so
-/// a caller never shows nothing.
+/// the level it names. `None` for a permission or a level that this version does not
+/// know: a caller says so, as a guess would read as a fact.
 #[must_use]
-pub fn sensitive_meaning(permission: &Permission) -> &'static str {
-    const GENERAL: &str = "reach beyond the repository's code";
-    if permission.level == Level::Admin {
-        return "administer the named resource, including changing its settings";
-    }
-    MEANINGS
+pub fn sensitive_meaning(permission: &Permission) -> Option<&'static str> {
+    let known = MEANINGS
         .iter()
-        .find(|(known, _, _)| *known == permission.name)
-        .map_or(GENERAL, |(_, read, write)| {
-            match permission.level {
-                Level::Read => read,
-                Level::Write => write,
-                Level::Admin => &None,
-            }
-            .unwrap_or(GENERAL)
-        })
+        .find(|(known, _, _)| *known == permission.name);
+    if permission.level == Level::Admin {
+        let is_known = known.is_some() || !is_sensitive(&permission.name);
+        return is_known
+            .then_some("administer the named resource, including changing its settings");
+    }
+    known.and_then(|(_, read, write)| match permission.level {
+        Level::Read => *read,
+        Level::Write => *write,
+        Level::Admin => None,
+    })
 }
 
 /// GitHub installation levels, in ascending order.
@@ -292,9 +290,6 @@ impl fmt::Display for Level {
 /// Fixed errors never quote untrusted policy or request fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum PermissionError {
-    /// A sensitive permission in the default set, where none is allowed.
-    #[error("sensitive permissions are allowed only as explicit extras, never in the default")]
-    SensitiveInDefault,
     /// Invalid format, size, duplicate or metadata level.
     #[error("expected unique name:level permissions joined with commas, with metadata read-only")]
     Malformed,
@@ -335,7 +330,8 @@ impl Permission {
         self.level
     }
 
-    /// Sensitive extras never enter default or delegated access.
+    /// Whether the owner is warned about it wherever it is shown. A controller
+    /// never gets one.
     #[must_use]
     pub fn is_sensitive(&self) -> bool {
         self.level == Level::Admin || is_sensitive(&self.name)
@@ -438,14 +434,21 @@ impl PermissionSet {
     /// (`write` covers `read`). `metadata:read`, in every set, stays.
     #[must_use]
     pub fn intersection(&self, other: &Self) -> Self {
+        self.capped(|name| other.0.get(name).copied())
+    }
+
+    /// This set with each permission at most at the level that `limit` gives for its name,
+    /// and without those for which it gives none. `metadata:read` stays.
+    #[must_use]
+    pub fn capped(&self, limit: impl Fn(&str) -> Option<Level>) -> Self {
         Self(
             self.0
                 .iter()
                 .filter_map(|(name, level)| {
-                    other
-                        .0
-                        .get(name)
-                        .map(|theirs| (name.clone(), (*level).min(*theirs)))
+                    if name == "metadata" {
+                        return Some((name.clone(), *level));
+                    }
+                    limit(name).map(|most| (name.clone(), (*level).min(most)))
                 })
                 .collect(),
         )
@@ -480,6 +483,17 @@ impl PermissionSet {
     /// The sensitive entries, in name order.
     pub fn sensitive(&self) -> impl Iterator<Item = Permission> + '_ {
         self.iter().filter(Permission::is_sensitive)
+    }
+
+    /// The sensitive entries by what they allow, `admin` first, then `write`, then `read`,
+    /// and by name within each. A list that is cut off, or longer than a screen, then hides
+    /// only the weakest.
+    #[must_use]
+    pub fn sensitive_strongest_first(&self) -> Vec<Permission> {
+        let mut sensitive: Vec<Permission> = self.sensitive().collect();
+        // Stable, so the name order of `sensitive` holds within a level.
+        sensitive.sort_by_key(|permission| std::cmp::Reverse(permission.level));
+        sensitive
     }
 
     /// Whether `metadata:read` is all it holds.

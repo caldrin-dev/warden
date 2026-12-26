@@ -6,7 +6,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row as _};
 use warden_broker_proto::github_permissions::{Permission, PermissionSet};
 use warden_broker_proto::github_token::{
-    EXTRA_NOT_ALLOWED, INSTALLATION_LACKS, INSTALLATION_UNREADABLE,
+    EXTRA_NOT_ALLOWED, GithubTokenGrant, INSTALLATION_LACKS, INSTALLATION_UNREADABLE,
 };
 use warden_broker_proto::{Access, GrantAccess, Id};
 
@@ -47,14 +47,15 @@ impl StoredPermissions {
 }
 
 /// The extras, in name order, that the owner's allowlist does not hold at the level
-/// asked or higher. `metadata:read`, which every set has, is never one.
+/// asked or higher; none without an allowlist. `metadata:read`, which every set has, is
+/// never one.
 pub(super) fn refused_extras(
     extras: &PermissionSet,
     policy: &GithubPermissionPolicy,
 ) -> Vec<Permission> {
     extras
         .iter()
-        .filter(|p| p.name() != "metadata" && !policy.allowed_extras.covers(p))
+        .filter(|p| p.name() != "metadata" && !policy.allows_extra(p))
         .collect()
 }
 
@@ -80,6 +81,7 @@ pub(super) fn not_allowed_text(refused: &Permission, policy: &GithubPermissionPo
     let held = policy
         .allowed_extras
         .iter()
+        .flat_map(PermissionSet::iter)
         .find(|p| p.name() == refused.name());
     match held {
         Some(held) => format!(
@@ -130,6 +132,25 @@ pub(super) fn validate_snapshot(row: &PgRow) -> Result<(), RequestError> {
         return Err(super::choice::differs());
     }
     Ok(())
+}
+
+/// Whether `grant`, which the owner's list shows, has the permissions that were approved:
+/// `row` has them as `approved_permissions`. The list must not say that a changed grant
+/// gives what no mint would. Unlike [`validate_snapshot`], it reads no JSON in the query, so
+/// a damaged request does not hide the other grants.
+///
+/// # Errors
+/// [`RequestError::Corrupt`] when they differ.
+pub(super) fn check_listed(row: &PgRow, grant: &GithubTokenGrant) -> Result<(), RequestError> {
+    let same = match row.try_get::<Option<String>, _>("approved_permissions")? {
+        Some(approved) => approved == grant.permissions.as_str(),
+        None => super::github_permissions_of(grant)? == PermissionSet::legacy(),
+    };
+    if same {
+        Ok(())
+    } else {
+        Err(super::choice::differs())
+    }
 }
 
 /// The original GitHub extras for renewal, read only after verifying the
@@ -299,9 +320,7 @@ fn parse_stored(
         return Err(corrupt(id, "the set is not in its written form"));
     }
     let beyond_default = parse_list(beyond)
-        .filter(|list| {
-            list.iter().all(|p| set.covers(p)) && set.sensitive().all(|p| list.contains(&p))
-        })
+        .filter(|list| list.iter().all(|p| set.covers(p)))
         .ok_or_else(|| corrupt(id, "the extras are not in the set's written form"))?;
     let left_out_before = parse_left_out(left_out, &set)
         .ok_or_else(|| corrupt(id, "what is left out is not in its written form"))?;
@@ -355,25 +374,36 @@ impl Requests {
         parse_stored(id, &full, &beyond, &left_out)
     }
 
-    /// The permissions a new GitHub token request gets, read through the backend
-    /// call that leaves the App's private key unread: the owner's default, and the
-    /// extras the agent named.
+    /// The permissions a new GitHub token request gets: the owner's default, and the
+    /// extras the agent named. Reads the App's private key and asks GitHub only for
+    /// extras that no allowlist limits: what the installation lacks is then refused
+    /// before the owner is asked.
     ///
     /// # Errors
     /// What the backend says, as [`RequestError`]: a request is refused when the
     /// App or its permission fields cannot be used. [`RequestError::Rejected`], with
-    /// a fixed text and the permission's name, for an extra the owner's allowlist
-    /// does not hold: the owner is not asked.
+    /// a fixed text and the permission's name, for an extra that the owner's allowlist
+    /// or, without one, the installation does not hold: the owner is not asked.
+    /// [`RequestError::GithubUnavailable`] when GitHub cannot say what it holds.
     pub(super) async fn new_github_permissions(
         &self,
         owner: &str,
         extras: Option<&PermissionSet>,
     ) -> Result<StoredPermissions, RequestError> {
         let policy = self.backend.github_permissions(Some(owner)).await?;
-        if let Some(extras) = extras
-            && let Err(refused) = check_extras(extras, &policy)
-        {
-            return Err(RequestError::Rejected(not_allowed_text(&refused, &policy)));
+        if let Some(extras) = extras {
+            check_extras(extras, &policy)
+                .map_err(|refused| RequestError::Rejected(not_allowed_text(&refused, &policy)))?;
+            if policy.allowed_extras.is_none() && !policy.default.covers_all(extras) {
+                let app = self.backend.github_app(owner).await?;
+                let check = self.installation_check(&app, extras).await?;
+                if check == InstallationCheck::Unreadable {
+                    return Err(RequestError::GithubUnavailable);
+                }
+                if let Some(refusal) = check.refusal() {
+                    return Err(RequestError::Rejected(refusal));
+                }
+            }
         }
         full_set(&policy.default, extras)
     }
@@ -586,7 +616,7 @@ mod tests {
     fn policy(default: &str, allowed: &str) -> GithubPermissionPolicy {
         GithubPermissionPolicy {
             default: PermissionSet::parse(default).unwrap(),
-            allowed_extras: PermissionSet::parse(allowed).unwrap(),
+            allowed_extras: Some(PermissionSet::parse(allowed).unwrap()),
         }
     }
 

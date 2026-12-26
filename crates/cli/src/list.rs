@@ -9,8 +9,8 @@ use serde_json::json;
 use warden_broker_proto::ANY_METHOD;
 use warden_broker_proto::github_permissions::{GrantedPermissions, Permission};
 use warden_broker_proto::offers::{
-    ApiSecretOffer, GithubTokenStatus, OfferPart, Offers, ReleaseStatus, RepositoryOffer,
-    SshModeName, SshTargetOffer,
+    ApiSecretOffer, GithubOffer, GithubTokenStatus, OfferPart, Offers, ReleaseStatus,
+    RepositoryOffer, SshModeName, SshTargetOffer,
 };
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{doctor::sanitize, is_hidden_char};
@@ -186,20 +186,7 @@ pub(crate) fn render(offers: &Offers, repo: Option<&Repository>) -> String {
         if let Some(default) = &policy.default_permissions {
             let _ = writeln!(out, "  Default permissions: {}", sanitize(default.as_str()));
         }
-        if let Some(extras) = policy
-            .extra_permissions
-            .as_ref()
-            .and_then(GrantedPermissions::without_metadata)
-        {
-            let _ = writeln!(
-                out,
-                "  Extra permissions you may ask for (`warden request github --extra-permissions`): {}",
-                extras_text(&extras)
-            );
-            if legacy && extras.split(',').any(is_sensitive_entry) {
-                out.push_str("  A sensitive extra permission is granted for 15m, 30m or 1h only\n");
-            }
-        }
+        extras_lines(&mut out, policy, legacy);
     }
     if unreadable(OfferPart::CommitSigning) {
         out.push_str("Commit signing: could not be read\n");
@@ -239,6 +226,28 @@ pub(crate) fn render(offers: &Offers, repo: Option<&Repository>) -> String {
         out.push('\n');
     }
     out
+}
+
+/// Add which extra permissions `policy` lets an agent ask for, if any. `legacy` is for a
+/// broker that grants a sensitive one for a short time only.
+fn extras_lines(out: &mut String, policy: &GithubOffer, legacy: bool) {
+    const ASK: &str =
+        "  Extra permissions you may ask for (`warden request github --extra-permissions`):";
+    if policy.any_extra_permission {
+        let _ = writeln!(out, "{ASK} any that the GitHub App holds");
+        return;
+    }
+    let Some(extras) = policy
+        .extra_permissions
+        .as_ref()
+        .and_then(GrantedPermissions::without_metadata)
+    else {
+        return;
+    };
+    let _ = writeln!(out, "{ASK} {}", extras_text(&extras));
+    if legacy && extras.split(',').any(is_sensitive_entry) {
+        out.push_str("  A sensitive extra permission is granted for 15m, 30m or 1h only\n");
+    }
 }
 
 /// Whether `entry`, a `name:level` of a set, names a sensitive permission.
