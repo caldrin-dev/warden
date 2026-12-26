@@ -4,7 +4,7 @@
 use serde::Serialize;
 
 use super::refused;
-use crate::policy::GithubTokenPolicy;
+use crate::policy::{AllowedMethods, GithubTokenPolicy, methods_label};
 use crate::requests::{Destination, ReleaseSettings, RequestError};
 
 /// The current values of what a rule's digest covers. Part of the plan's digest, as
@@ -17,7 +17,7 @@ pub(crate) enum CurrentSettings {
         /// The header with the placeholder where the secret goes, never the secret.
         header: String,
         /// What the secret's item allows, which can be more than the rule covers.
-        methods: Vec<String>,
+        methods: String,
         path_prefix: String,
         /// The SHA-256 fingerprints of the pinned CA certificates, if any is pinned.
         pinned_ca: Vec<String>,
@@ -47,11 +47,10 @@ impl CurrentSettings {
             }),
             Destination::Api(policy) if !policy.is_provider() => Some(Self::Api {
                 header: format!("{}: {}", policy.header, policy.format.template()),
-                methods: policy
-                    .methods
-                    .iter()
-                    .map(|method| method.as_str().to_owned())
-                    .collect(),
+                methods: match &policy.methods {
+                    AllowedMethods::Any => "any except CONNECT and TRACE".to_owned(),
+                    listed @ AllowedMethods::Listed(_) => methods_label(&listed.offered()),
+                },
                 path_prefix: policy.path_prefix.clone(),
                 pinned_ca: policy
                     .ca_pem

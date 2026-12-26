@@ -3,6 +3,7 @@
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
+use warden_broker::policy::AllowedMethods;
 use warden_broker::proxy::ProxyLimits;
 use warden_broker::testkit::TestBroker;
 use warden_broker_proto::{Id, Window};
@@ -84,7 +85,8 @@ async fn ssh_grant_cannot_proxy() {
 #[tokio::test]
 async fn read_only_grant_by_default() {
     let s = setup_with(ProxyLimits::default(), |p| {
-        p.methods.push(http::Method::HEAD);
+        p.methods =
+            AllowedMethods::Listed(["GET", "POST", "HEAD"].map(|m| m.parse().unwrap()).to_vec());
     })
     .await;
     let resp = get(&s, "/v1/hello").await;

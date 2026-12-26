@@ -14,7 +14,8 @@ The broker’s rendered pages are the visual reference. Generate them with the
 - **The decision comes first.** Ask a plain-language question naming the
   agent and permission. Keep the scope, effects and agent’s reason visible.
   Use disclosures for addresses, identifiers and extra context. Give Deny and
-  Approve once equal space. Always approve… opens a separate review.
+  Approve once equal space. Always approve… opens a separate review. Where warden cannot make a
+  rule of the request, a muted line (`.detail`) in its place says why.
 - **Colourful but calm.** One colour family (cobalt) with one accent
   (sunflower) used sparingly: the mascot's plume and keyhole, live indicators.
   The accent never carries text.

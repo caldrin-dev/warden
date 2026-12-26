@@ -303,6 +303,7 @@ out, and the passkey approves exactly what it shows. Nothing is approved while y
 - **What you leave out stays out of renewals**, also a permission of your default. The renewal's page
   names the permissions. To give one back, approve a new request of the agent.
 - **Always approve…** is not offered for part of a request, because a rule matches a whole one.
+  The page says so where the button would be.
 
 The agent is told what it did not get. Access and History show **Approved in part** with the
 list, and the audit log holds what was asked and what was granted.

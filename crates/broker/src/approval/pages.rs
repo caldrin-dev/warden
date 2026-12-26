@@ -10,7 +10,7 @@
 use maud::{DOCTYPE, Html, html};
 use warden_broker_proto::{Access, AgentName, ApiGrant, CreateRequest, Fingerprint, GrantAccess};
 
-use crate::policy::{ApiScope, ApiSecretPolicy, SshMode};
+use crate::policy::{ApiScope, ApiSecretPolicy, SshMode, methods_label};
 use crate::requests::{ActiveGrant, Destination, GithubPending};
 
 mod approve;
@@ -179,7 +179,7 @@ fn access_line(request: &CreateRequest, host: &str, port: u16) -> String {
 fn api_access(grant: &ApiGrant) -> Html {
     html! {
         "use secret " code { bdi { (grant.secret) } }
-        " for " code { bdi { (grant.methods.join(", ")) } }
+        " for " code { bdi { (methods_label(&grant.methods)) } }
         " on " code { bdi { (grant.origin) (grant.path_prefix) } }
         " (header " code { bdi { (grant.header) } } ")"
     }
@@ -188,11 +188,9 @@ fn api_access(grant: &ApiGrant) -> Html {
 /// Whether `scope` can change anything upstream: a **Read-only** badge, or a
 /// warning naming every method that can modify.
 fn modify_line(scope: &ApiScope) -> Html {
-    let modifying = scope.modifying_methods();
-    if modifying.is_empty() {
-        read_only_badge()
-    } else {
-        can_modify_badge(&modifying.join(", "))
+    match scope.modify_warning() {
+        None => read_only_badge(),
+        Some(warning) => can_modify_badge(&warning),
     }
 }
 

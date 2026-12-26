@@ -648,9 +648,11 @@ warden request api home-api --for 15m \
   --goal "read the thermostat state to find why automation 12 did not fire"
 ```
 
-A request without `--methods` is **read-only**: `GET` and `HEAD`. Ask for
-write access only when the task needs it, and name just the methods you will
-use, optionally under a narrower path:
+A request without `--methods` is **read-only**: the `GET` and `HEAD` that the
+secret allows, or `GET` for a secret that sets no methods, which `warden list`
+shows as `any method except CONNECT and TRACE`. Ask for write access only when
+the task needs it, and name just the methods you will use, optionally under a
+narrower path:
 
 ```sh
 warden request api home-api --methods POST --path /api/services/climate/ --for 15m \

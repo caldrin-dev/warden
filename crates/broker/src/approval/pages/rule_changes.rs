@@ -7,7 +7,7 @@
 use maud::{Html, html};
 
 use super::{utc_parts, window_words};
-use crate::policy::ManifestSpec;
+use crate::policy::{ManifestSpec, methods_label};
 use crate::requests::automatic::{
     CurrentSettings, ExactDetails, ExactScope, GithubScope, InstallationPermissions, RuleScope,
     RuleTarget,
@@ -98,7 +98,7 @@ fn settings(current: &CurrentSettings) -> Vec<(&'static str, Vec<String>)> {
             pinned_ca,
         } => vec![
             ("Header format", vec![header.clone()]),
-            ("Methods the secret allows", vec![methods.join(", ")]),
+            ("Methods the secret allows", vec![methods.clone()]),
             ("Path the secret allows", vec![path_prefix.clone()]),
             (
                 "Pinned CA (SHA-256)",
@@ -202,7 +202,11 @@ fn exact(changes: &mut Changes, old: &ExactScope, new: &ExactScope) {
         }
         (ExactDetails::Api(old), ExactDetails::Api(new)) => {
             changes.compare("Address", &old.origin, &new.origin);
-            changes.compare("Methods", old.methods.join(", "), new.methods.join(", "));
+            changes.compare(
+                "Methods",
+                methods_label(&old.methods),
+                methods_label(&new.methods),
+            );
             changes.compare("Path", &old.path_prefix, &new.path_prefix);
             changes.compare("Header", &old.header, &new.header);
             // Only a provider has a limit, and its digest covers other settings.

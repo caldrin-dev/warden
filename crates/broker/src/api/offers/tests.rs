@@ -254,7 +254,7 @@ async fn full_name_hidden_invalid() {
     assert_eq!(destination.host, "192.0.2.10");
     assert_eq!(destination.port, 22);
     assert_eq!(full.mode, SshModeName::Cert);
-    assert_eq!(full.max_window, Window::H1);
+    assert_eq!(full.max_window, Window::H4);
     assert_eq!(full.users.len(), 2);
     assert!(by_name("name").destination.is_none());
 
@@ -269,7 +269,7 @@ async fn full_name_hidden_invalid() {
     assert_eq!(full.origin.as_deref(), Some("https://api.example.com"));
     assert_eq!(full.methods, ["GET"]);
     assert_eq!(full.path_prefix, "/");
-    assert_eq!(full.max_window, Window::H1);
+    assert_eq!(full.max_window, Window::H4);
     assert!(secret_named("name").origin.is_none());
     assert_eq!(got.unavailable.len(), 0);
 }

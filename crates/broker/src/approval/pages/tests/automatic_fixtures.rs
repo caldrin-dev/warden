@@ -206,7 +206,7 @@ fn changed_api(plan: &RulePlan, stopped: &Rule) -> Html {
     }
     let current = CurrentSettings::Api {
         header: "authorization: Token {{secret}}".to_owned(),
-        methods: vec!["GET".to_owned(), "POST".to_owned()],
+        methods: "GET, POST".to_owned(),
         path_prefix: "/v1/".to_owned(),
         pinned_ca: vec![["A1"; 32].join(":")],
     };

@@ -3,6 +3,7 @@
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
+use warden_broker::policy::AllowedMethods;
 use warden_broker::testkit::{
     FakeBackend, HttpsUpstream, SoftAuthenticator, TestBroker, TestResponse,
 };
@@ -49,9 +50,11 @@ impl Asked {
         let broker = TestBroker::new().await;
         let upstream = HttpsUpstream::start().await;
         let mut policy = upstream.policy("svc");
-        policy.methods = ["GET", "HEAD", "POST", "DELETE"]
-            .map(|m| m.parse().unwrap())
-            .to_vec();
+        policy.methods = AllowedMethods::Listed(
+            ["GET", "HEAD", "POST", "DELETE"]
+                .map(|m| m.parse().unwrap())
+                .to_vec(),
+        );
         broker.backend.set_api_secret(policy, SECRET);
         let key = broker.add_agent("bot").await;
         let mut request = TestBroker::api_request("svc", "tidy up", Window::M30);
