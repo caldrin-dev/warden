@@ -68,11 +68,17 @@ jobs:
       - name: Run the lint checks
         run: scripts/gate.sh lint
 
-  test:
+  test-part:
+    # Half of the tests each: a run with no cache on a slow runner has to fit too.
+    name: test part (${{ matrix.part }})
     runs-on: ubuntu-latest
     # The budgets are listed in docs/ci-budgets.md: a change that needs more raises
     # them there, with the owner's agreement. This job and lint run in parallel.
     timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ["1/2", "2/2"]
     env:
       # No test reads debug info, nor does the place of a panic come from it, and
       # building without it is faster. A run with no cache has to fit the limit too:
@@ -129,7 +135,23 @@ jobs:
         # Overlap database and network waits on the four-core hosted runner.
         env:
           NEXTEST_TEST_THREADS: "10"
+          WARDEN_TEST_PART: "slice:${{ matrix.part }}"
         run: scripts/gate.sh test
+
+  # The required check for all the parts. It has to run when a part fails: a job that is
+  # skipped counts as passed.
+  test:
+    needs: test-part
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every part
+        env:
+          RESULT: ${{ needs.test-part.result }}
+        run: |
+          echo "the parts together: $RESULT"
+          [[ "$RESULT" == success ]]
 
   coverage:
     # A report for finding untested code, with no target to meet. On pull requests

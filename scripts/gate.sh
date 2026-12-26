@@ -21,6 +21,9 @@
 # WARDEN_DENY_IMAGE names an image built from cargo-deny-action, for `deny` and
 # `advisories` to use in place of an installed cargo-deny. CI sets it.
 #
+# WARDEN_TEST_PART is the part of the tests that `nextest` runs, such as "slice:1/2". CI
+# sets it, to split them over jobs. Without it, all of them run.
+#
 # AGENTS.md ("Before you push") says which tools and test variables this needs.
 set -euo pipefail
 
@@ -95,7 +98,10 @@ run() {
     doc-private) RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps --locked --document-private-items ;;
     # nextest runs the test binaries in parallel and lists every failure
     # (.config/nextest.toml: no fail-fast, no retries); it does not run doctests.
-    nextest) bash scripts/postgres-test.sh cargo nextest run --workspace --all-features --locked ;;
+    nextest)
+      bash scripts/postgres-test.sh cargo nextest run --workspace --all-features --locked \
+        ${WARDEN_TEST_PART:+--partition "$WARDEN_TEST_PART"}
+      ;;
     doctest) cargo test --doc --workspace --all-features --locked ;;
     deny) run_deny ;;
     advisories) run_cargo_deny --manifest-path Cargo.toml --all-features --locked check advisories ;;

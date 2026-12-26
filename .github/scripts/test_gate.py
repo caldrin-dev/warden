@@ -165,6 +165,14 @@ class GateTest(unittest.TestCase):
                 status, calls, _ = self.gate(*args)
                 self.assertEqual((status, calls), (0, expected))
 
+    def test_a_part_of_the_tests(self) -> None:
+        """The part goes to nextest alone: it does not run doctests."""
+        status, calls, _ = self.gate("test", WARDEN_TEST_PART="slice:1/2")
+        nextest = "cargo nextest run --workspace --all-features --locked"
+        expected = [f"{c} --partition slice:1/2" if c == nextest else c for c in TEST]
+        self.assertNotEqual(expected, TEST)
+        self.assertEqual((status, calls), (0, expected))
+
     def test_deny_runs_from_the_image_ci_built(self) -> None:
         """Both manifests are checked with the same arguments as a local run."""
         status, calls, _ = self.gate("deny", WARDEN_DENY_IMAGE="built")
@@ -211,7 +219,7 @@ class WorkflowTest(unittest.TestCase):
         jobs = dict(re.findall(blocks, text, re.MULTILINE | re.DOTALL))
         for job, args in (
             ("lint", "lint"),
-            ("test", "test"),
+            ("test-part", "test"),
             ("deny", "deny"),
             ("crate-age", "scripts"),
             ("crate-age", "--base HEAD^1 crate-age"),
@@ -220,6 +228,25 @@ class WorkflowTest(unittest.TestCase):
                 self.assertRegex(
                     jobs[job], rf"(?m)^ +(- )?run: scripts/gate\.sh {re.escape(args)}$"
                 )
+
+    def test_the_required_test_check_needs_every_part(self) -> None:
+        """All parts are there, and a part that failed or never ran fails `test`."""
+        text = (ROOT / ".github/workflows/ci.yml").read_text()
+        parts = re.search(r"(?m)^ +part: \[(.*)\]$", text)
+        self.assertIsNotNone(parts)
+        listed = re.findall(r'"(\d+)/(\d+)"', parts.group(1))
+        count = len(listed)
+        self.assertEqual(listed, [(str(n), str(count)) for n in range(1, count + 1)])
+        self.assertIn('WARDEN_TEST_PART: "slice:${{ matrix.part }}"\n', text)
+        self.assertIn("\n  test:\n    needs: test-part\n    if: always()\n", text)
+        script = re.search(r'(?m)^ +(\[\[ "\$RESULT" == success \]\])$', text)
+        self.assertIsNotNone(script)
+        for result, status in (("success", 0), ("failure", 1), ("cancelled", 1), ("skipped", 1)):
+            with self.subTest(result=result):
+                run = subprocess.run(
+                    ["bash", "-e", "-c", script.group(1)], env={"RESULT": result}, check=False
+                )
+                self.assertEqual(run.returncode, status)
 
 
 if __name__ == "__main__":
