@@ -5,7 +5,7 @@ use super::*;
 use crate::requests::FAR_FUTURE;
 use crate::store;
 
-mod dead_connection;
+pub(crate) mod dead_connection;
 mod ended;
 
 /// Verify the JSON lines `text`.

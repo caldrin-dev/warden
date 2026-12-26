@@ -88,10 +88,11 @@ async fn send(path: &str, reply: Scripted, stdin: &str) -> (bool, Vec<Frame>) {
 async fn revocation_stops_stalled_log_stream() {
     let mut response = Scripted::status(200);
     response.stall_body = true;
-    let (ok, frames) =
-        tokio::time::timeout(warden_broker::test_wait::HANG, send(LOGS, response, ""))
-            .await
-            .unwrap();
+    // Boxed, as it is large.
+    let sending = Box::pin(send(LOGS, response, ""));
+    let (ok, frames) = tokio::time::timeout(warden_broker::test_wait::HANG, sending)
+        .await
+        .unwrap();
     assert!(!ok);
     assert!(matches!(
         frames.as_slice(),

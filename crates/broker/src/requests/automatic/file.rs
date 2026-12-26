@@ -265,10 +265,13 @@ impl Requests {
                 }
             };
             match cut {
-                Ok(Some(entries)) => cuts.push(Cut {
-                    what: format!("{how} automatic approval rule {}", rule.id),
-                    entries,
-                }),
+                Ok(Some(entries)) => {
+                    self.moved();
+                    cuts.push(Cut {
+                        what: format!("{how} automatic approval rule {}", rule.id),
+                        entries,
+                    });
+                }
                 Ok(None) => {}
                 Err(error) => {
                     tracing::error!(rule = %rule.id, %error, "could not cut a rule to the GitHub permission file");

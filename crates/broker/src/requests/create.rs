@@ -1,8 +1,6 @@
 //! Creating a request: the repeat and policy checks, and the owner's
 //! notification. Storing it is in [`insert`](super::insert).
 
-use std::sync::Arc;
-
 use sqlx::Row as _;
 use url::Url;
 use warden_broker_proto::{
@@ -183,7 +181,7 @@ impl Requests {
         for _ in 0..INSERT_ATTEMPTS {
             // A stale pending row past its expiry must not hold the slot.
             self.expire_due(Scope::Dedupe(dedupe_key.clone())).await?;
-            let change = Arc::clone(&self.recorded_change).lock_owned().await;
+            let change = self.recorded_change.lock().await;
             // Checked here so a request that stores nothing writes nothing; the
             // transaction that stores one checks again.
             if let Access::Ssh {

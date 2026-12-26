@@ -440,6 +440,11 @@ pub(super) async fn serve() -> Result<()> {
         SWEEP_EVERY,
         stop_rx.clone(),
     ));
+    let (watched, stop_watching) = (requests.clone(), stop_rx.clone());
+    // As when the lease is lost, the supervisor starts the broker again.
+    tokio::spawn(async move {
+        watched.watch(stop_watching, || std::process::exit(1)).await;
+    });
     let relay_done = async {
         if let Some(relay) = relay {
             // The relay returns once stopped and its sessions are recorded.

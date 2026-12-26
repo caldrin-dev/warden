@@ -36,6 +36,11 @@ All notable changes to this project are recorded here. The format follows
   as a refusal: a server that fails during a commit may have made it.
 - Writes have time limits. The database ends a statement of an append after 2 s, another
   statement of a change after 10 s, and a change that sends nothing for 10 s.
+- The server exits with an error when a request, an approval, the periodic sweep or the
+  writing of waiting audit entries has made no progress for about 3 minutes, as when one
+  connection to the database died silently. Before, that lasted until a restart by hand.
+  Run warden under a [supervisor that starts it again](docs/deployment.md#what-restarts-warden),
+  as the Compose file and the systemd unit do.
 
 ## [0.35.0] - 2026-12-25
 
