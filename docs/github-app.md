@@ -568,18 +568,20 @@ gives you for this. The steps below read the tag from the signed object instead.
    id=$(cat)
    ```
 
-3. Read the signed tag. This changes nothing. It prints the tag's name after `refs/tags/`, with `\"` for a
-   quote, and the id. If it prints an empty line, the id is not one that GitHub has as a tag: go back to
-   step 2.
+3. Read the signed tag. This changes nothing. It prints the commit, then the tag's name after
+   `refs/tags/` and the id. In the name, `\"` stands for a quote, and `\u0026`, `\u003c` and `\u003e` for
+   `&`, `<` and `>`. If it prints only an empty line, the id is not one that GitHub has as a tag: go back
+   to step 2.
 
    ```sh
    repo=example-owner/example-repo
    [[ $id =~ ^[0-9a-f]{40}$ ]] && ref=$(gh api "repos/$repo/git/tags/$id" \
      --jq '{ref: ("refs/tags/" + .tag), sha: .sha}') || ref=
+   [[ -n $ref ]] && gh api "repos/$repo/git/tags/$id" --jq '.object.sha'
    printf '%s\n' "$ref"
    ```
 
-4. If that is the tag you approved, put it in place:
+4. If those are the commit and the tag you approved, put the tag in place:
 
    ```sh
    [[ -n $ref ]] && printf '%s\n' "$ref" | gh api "repos/$repo/git/refs" --method POST --input -
