@@ -10,8 +10,6 @@
 #   cli   warden-<version>-<platform>.tar.gz, the `warden` command, and in
 #         claude-plugin/ the Claude Code plugin's marketplace, which the Homebrew
 #         formula installs
-#   demo  warden-demo-<version>-<platform>.tar.gz, the local demo, which is not
-#         secure for real use and says so in its name, its files and its output
 #   server  warden-server-<version>-<platform>.tar.gz, Linux only
 #
 # Run it on a machine of the target's architecture: it runs the binary it built.
@@ -26,7 +24,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 if [ "$#" -ne 4 ] && ! [[ $# == 5 && $5 == --inside-builder ]]; then
-  echo "usage: $0 <cli|demo|server> <rust-target> <platform> <out-dir>" >&2
+  echo "usage: $0 <cli|server> <rust-target> <platform> <out-dir>" >&2
   exit 2
 fi
 product=$1
@@ -34,9 +32,6 @@ target=$2
 platform=$3
 out_dir=$4
 
-# The demo's archive name and notice file label it for someone who only sees
-# the download.
-extra_file=
 plugin_files=()
 case "$product" in
   cli)
@@ -52,12 +47,6 @@ case "$product" in
       plugins/warden/README.md
       plugins/warden/hooks/hooks.json
     )
-    ;;
-  demo)
-    build_args=(-p warden-demo)
-    bin=warden-demo
-    prefix=warden-demo
-    extra_file=crates/demo/NOT-FOR-REAL-USE.txt
     ;;
   server)
     case "$target" in
@@ -153,15 +142,12 @@ case "$target" in
     ;;
 esac
 
-# The demo's startup banner is in its binary. Only the demo may hold it, and the
-# demo must, so a mix-up in the table above cannot ship under the wrong name.
+# Even a renamed demo must never enter a release archive.
 if grep -q 'WARDEN DEMO' "$binary"; then
-  if [ "$product" != demo ]; then
-    echo "error: $binary contains the demo" >&2
-    exit 1
-  fi
-elif [ "$product" = demo ]; then
-  echo "error: $binary does not say that it is a demo" >&2
+  echo "error: $binary contains the demo" >&2
+  exit 1
+elif [ "$?" -ne 1 ]; then
+  echo "error: could not check $binary for the demo" >&2
   exit 1
 fi
 
@@ -181,7 +167,7 @@ mkdir -p "$out_dir"
 # In Python rather than with tar, whose flags for a fixed order, owner and time
 # differ between GNU tar on Linux and bsdtar on macOS. The gzip header holds no
 # time or file name.
-python3 -I - "$out_dir/$name.tar.gz" "$name" "$epoch" "$binary" "$extra_file" \
+python3 -I - "$out_dir/$name.tar.gz" "$name" "$epoch" "$binary" \
   ${plugin_files[@]+"${plugin_files[@]}"} <<'PACK'
 import gzip
 import io
@@ -189,7 +175,7 @@ import os
 import sys
 import tarfile
 
-archive, name, epoch, binary, extra_file, *plugin_files = sys.argv[1:]
+archive, name, epoch, binary, *plugin_files = sys.argv[1:]
 epoch = int(epoch)
 
 
@@ -213,8 +199,6 @@ with tarfile.open(fileobj=buffer, mode="w", format=tarfile.PAX_FORMAT) as tar:
     add(tar, f"{name}/LICENSE-MIT", 0o644, "LICENSE-MIT")
     add(tar, f"{name}/NOTICE", 0o644, "NOTICE")
     add(tar, f"{name}/{os.path.basename(binary)}", 0o755, binary)
-    if extra_file:
-        add(tar, f"{name}/{os.path.basename(extra_file)}", 0o644, extra_file)
     for file in plugin_files:
         add(tar, f"{name}/claude-plugin/{file}", 0o644, file)
 with open(archive, "wb") as out:

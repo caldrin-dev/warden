@@ -220,23 +220,14 @@ async fn release_token_scope_ignores_ascii_case() {
 async fn release_token_refuses_an_expiry_that_is_not_credible() {
     let (upstream, api) = github().await;
     let exact = json!({"contents": "write", "metadata": "read"});
-    for expires_at in ["2026-11-08T12:00:00Z", "2026-11-08T14:00:01Z", "soon"] {
-        upstream
-            .github_release()
-            .answer_everything_with(token_answer(&exact, expires_at));
-        let err = release_token(&api, &app(), INSTALLATION_ID, &repo(), NOW)
-            .await
-            .unwrap_err();
-        assert_eq!(err, GithubError::Unreadable, "{expires_at}");
-    }
+    // The shared token validation tests own the full expiry table.
     upstream
         .github_release()
-        .answer_everything_with(token_answer(&exact, "2026-11-08T14:00:00Z"));
-    assert!(
-        release_token(&api, &app(), INSTALLATION_ID, &repo(), NOW)
-            .await
-            .is_ok()
-    );
+        .answer_everything_with(token_answer(&exact, "2026-11-08T14:00:01Z"));
+    let err = release_token(&api, &app(), INSTALLATION_ID, &repo(), NOW)
+        .await
+        .unwrap_err();
+    assert_eq!(err, GithubError::Unreadable);
 }
 
 #[tokio::test]

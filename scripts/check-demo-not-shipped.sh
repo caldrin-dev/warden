@@ -2,8 +2,7 @@
 # Fail if the local demo (crates/demo) could reach a real deployment.
 #
 # warden-demo treats every local caller as the owner and serves plain HTTP, so
-# it must stay out of warden-server, the warden CLI and the image. A release
-# attaches it only as its own archive, named as a demo. Each check below reads
+# it must stay out of every released binary and image. Each check reads
 # what is actually resolved or built, and fails if what it inspects is missing,
 # so that a renamed package or a rewritten Dockerfile cannot make it pass by
 # matching nothing.
@@ -102,10 +101,7 @@ for path in crates/demo/src crates/demo/tests; do
   grep -qx "$path" .dockerignore || fail ".dockerignore does not exclude $path"
 done
 
-# 5. The release workflow builds binaries in one place only, the script, which
-#    builds each product by itself, so the demo's archive holds the demo and no
-#    other archive does. The script refuses a binary whose banner does not match
-#    its product. The image's jobs use the Dockerfile, checked above.
+# 5. Only the CLI and server may be packaged. The script also checks the banner.
 workflow=.github/workflows/release.yml
 builder=.github/workflows/build-archives.yml
 script=scripts/package-binary.sh
@@ -115,12 +111,9 @@ for file in "$workflow" "$builder" "$script"; do
     fail "$file could build the demo into something else: $offending"
   fi
 done
-# The one mention of the demo's name allowed is the line that limits its attestation.
 for file in "$workflow" "$builder"; do
-  if offending="$(grep -v '^ *#' "$file" \
-    | grep -vx ' *subject-path: dist/warden-demo-\*\.tar\.gz' \
-    | grep -nE "$cargo_word|warden-demo|crates/demo")"; then
-    fail "$file must leave building the demo to $script: $offending"
+  if offending="$(grep -v '^ *#' "$file" | grep -nE "$cargo_word|demo")"; then
+    fail "$file must not build or attest a demo: $offending"
   fi
 done
 [ "$(grep -c "$script" "$builder")" -eq 1 ] \
@@ -130,7 +123,6 @@ if grep -n "$script" "$workflow"; then
 fi
 builds="$(grep -E '^ *build_args=' "$script")"
 expected_builds='    build_args=(-p warden-broker-cli)
-    build_args=(-p warden-demo)
     build_args=(-p warden-broker)'
 [ "$builds" = "$expected_builds" ] \
   || fail "$script builds something unexpected: $builds"
@@ -144,17 +136,14 @@ fi
 # shellcheck disable=SC2016 # The literal text of the script's line, not an expansion.
 grep -Fq 'check cli "$platform" "$archive"' scripts/package-linux.sh \
   || fail "scripts/package-linux.sh does not check that it was given the CLI's archive"
-grep -qx ' *prefix=warden-demo' "$script" || fail "the demo's archive is not named as a demo"
-[ -s crates/demo/NOT-FOR-REAL-USE.txt ] || fail "the demo's notice file is missing"
-grep -qx ' *extra_file=crates/demo/NOT-FOR-REAL-USE.txt' "$script" \
-  || fail "$script does not put the notice in the demo's archive"
-# CI runs this on each archive, and the release workflow before attesting anything,
-# so a notice dropped from the archive itself fails there.
-grep -Fq 'extra_files=("NOT-FOR-REAL-USE.txt",)' .github/scripts/collect_archives.py \
-  || fail "the release's archive check does not require the demo's notice"
+if grep -nE 'warden-demo|crates/demo' "$script" .github/scripts/collect_archives.py; then
+  fail "release archives must exclude the demo"
+elif [ "$?" -ne 1 ]; then
+  fail "could not check the release archive definitions"
+fi
 grep -q "'WARDEN DEMO'" "$script" || fail "$script does not check binaries for the demo"
 
 # 6. The demo cannot be published to a registry.
 grep -qx 'publish = false' crates/demo/Cargo.toml || fail "warden-demo is publishable"
 
-echo "ok: the demo is not in warden-server, warden or the image, and ships only as its own archive"
+echo "ok: the demo stays out of released binaries, archives and images"

@@ -3,7 +3,7 @@
 # .github/workflows/ci.yml call this script for the same checks, so there is one
 # list, here, and a check added to a group below runs in CI too. CI runs `dco` and
 # `zizmor` in workflows of their own, and also what only its runners can do: the
-# release binaries, the image and coverage.
+# release binaries and the image. Coverage runs only on manual dispatch.
 #
 # Usage: scripts/gate.sh [--base <rev>] [<check or group>...]
 #   With no check named, runs them all, and stops at the first that fails.
