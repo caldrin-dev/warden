@@ -23,6 +23,8 @@
 #
 # WARDEN_TEST_PART is the part of the tests that `nextest` runs, such as "slice:1/2". CI
 # sets it, to split them over jobs. Without it, all of them run.
+# CI sets WARDEN_TEST_ARCHIVE to a verified nextest archive from the same run.
+# Extract into the checkout so compile-time CARGO_BIN_EXE paths still work.
 #
 # AGENTS.md ("Before you push") says which tools and test variables this needs.
 set -euo pipefail
@@ -100,7 +102,12 @@ run() {
     # (.config/nextest.toml: no fail-fast, no retries); it does not run doctests.
     nextest)
       [ -z "${WARDEN_TEST_PART:-}" ] || echo "WARDEN_TEST_PART: only $WARDEN_TEST_PART of the tests run"
-      bash scripts/postgres-test.sh cargo nextest run --workspace --all-features --locked \
+      if [[ -n ${WARDEN_TEST_ARCHIVE:-} ]]; then
+        tests=(--archive-file "$WARDEN_TEST_ARCHIVE" --extract-to "$PWD" --workspace-remap "$PWD")
+      else
+        tests=(--workspace --all-features --locked)
+      fi
+      bash scripts/postgres-test.sh cargo nextest run "${tests[@]}" \
         ${WARDEN_TEST_PART:+--partition "$WARDEN_TEST_PART"}
       ;;
     doctest) cargo test --doc --workspace --all-features --locked ;;

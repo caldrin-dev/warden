@@ -172,6 +172,14 @@ class GateTest(unittest.TestCase):
         expected = [f"{c} --partition slice:1/2" if c == nextest else c for c in TEST]
         self.assertNotEqual(expected, TEST)
         self.assertEqual((status, calls), (0, expected))
+        status, calls, _ = self.gate(
+            "nextest", WARDEN_TEST_ARCHIVE="tests.tar.zst", WARDEN_TEST_PART="slice:2/2"
+        )
+        run = (
+            f"cargo nextest run --archive-file tests.tar.zst --extract-to {self.root} "
+            f"--workspace-remap {self.root} --partition slice:2/2"
+        )
+        self.assertEqual((status, calls), (0, [*TEST[:4], run]))
 
     def test_deny_runs_from_the_image_ci_built(self) -> None:
         """Both manifests are checked with the same arguments as a local run."""
@@ -219,7 +227,8 @@ class WorkflowTest(unittest.TestCase):
         jobs = dict(re.findall(blocks, text, re.MULTILINE | re.DOTALL))
         for job, args in (
             ("lint", "lint"),
-            ("test-part", "test"),
+            ("test-build", "doctest"),
+            ("test-part", "nextest"),
             ("deny", "deny"),
             ("crate-age", "scripts"),
             ("crate-age", "--base HEAD^1 crate-age"),
@@ -238,16 +247,13 @@ class WorkflowTest(unittest.TestCase):
         count = len(listed)
         self.assertEqual(listed, [(str(n), str(count)) for n in range(1, count + 1)])
         self.assertIn('WARDEN_TEST_PART: "slice:${{ matrix.part }}"\n', text)
-        self.assertIn("\n  test:\n    needs: test-part\n    if: always()\n", text)
+        self.assertIn("needs: [main-ci, test-build, test-part]\n    if: always()\n", text)
         self.assertIn("RESULT: ${{ needs.test-part.result }}\n", text)
-        script = re.search(r'(?m)^ +(\[\[ "\$RESULT" == success \]\])$', text)
-        self.assertIsNotNone(script)
-        for result, status in (("success", 0), ("failure", 1), ("cancelled", 1), ("skipped", 1)):
-            with self.subTest(result=result):
-                run = subprocess.run(
-                    ["bash", "-e", "-c", script.group(1)], env={"RESULT": result}, check=False
-                )
-                self.assertEqual(run.returncode, status)
+        self.assertIn("BUILD: ${{ needs.test-build.result }}\n", text)
+        self.assertIn(
+            "REUSED: ${{ github.ref_type == 'tag' && needs.main-ci.outputs.checked == 'true' }}",
+            text,
+        )
 
 
 if __name__ == "__main__":

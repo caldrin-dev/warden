@@ -89,7 +89,7 @@ if [[ $target == *-linux-musl && $# == 4 ]]; then
     .claude-plugin plugins \
     scripts/package-binary.sh scripts/retry.sh scripts/rustup-retry.sh LICENSE-APACHE LICENSE-MIT NOTICE |
     COPYFILE_DISABLE=1 tar -cf - --null -T - |
-    docker run --rm -i --workdir "/build$PWD" --env "SOURCE_DATE_EPOCH=$epoch" --env GITHUB_ACTIONS \
+    docker run --rm -i --workdir "/build$PWD" --env "SOURCE_DATE_EPOCH=$epoch" --env GITHUB_ACTIONS --env WARDEN_CI_DEPS \
       --mount "type=bind,src=$output,dst=/out" "$builder" bash -euc '
         tar -xf -
         musl="musl=1.2.3-1 musl-dev=1.2.3-1 musl-tools=1.2.3-1"
@@ -119,11 +119,18 @@ esac
 #
 # Use the same build paths for native dependencies across checkouts. /tmp is
 # shared, so refuse a directory another user made first.
-build_dir=/tmp/warden-package-build
-[ -e "$build_dir" ] || mkdir -m 0700 "$build_dir"
-if [ ! -O "$build_dir" ] || [ -L "$build_dir" ]; then
-  echo "error: $build_dir is not this user's own directory" >&2
-  exit 1
+if [[ ${WARDEN_CI_DEPS:-} == true && ${GITHUB_ACTIONS:-} == true ]]; then
+  # The CI job mounts only the output directory into the Linux builder.
+  # Keep Cargo intermediates beside the archive, never inside it.
+  mkdir -p "$out_dir"
+  build_dir="$(cd "$out_dir" && pwd -P)/.ci-deps"
+else
+  build_dir=/tmp/warden-package-build
+  [ -e "$build_dir" ] || mkdir -m 0700 "$build_dir"
+  if [ ! -O "$build_dir" ] || [ -L "$build_dir" ]; then
+    echo "error: $build_dir is not this user's own directory" >&2
+    exit 1
+  fi
 fi
 RUSTFLAGS="--remap-path-prefix=$source_dir=/warden --remap-path-prefix=$cargo_home=/cargo" \
   cargo build --config "build.build-dir='$build_dir'" \
@@ -205,4 +212,8 @@ with open(archive, "wb") as out:
     with gzip.GzipFile(filename="", mode="wb", fileobj=out, mtime=0) as packed:
         packed.write(buffer.getvalue())
 PACK
+if [[ ${WARDEN_CI_DEPS:-} == true && ${GITHUB_ACTIONS:-} == true ]]; then
+  # A later checkout must always compile its own workspace sources.
+  cargo clean --config "build.build-dir='$build_dir'" --release --target "$target" -p warden-broker -p warden-broker-cli -p warden-broker-proto -p warden-agent-hook
+fi
 echo "$out_dir/$name.tar.gz"
