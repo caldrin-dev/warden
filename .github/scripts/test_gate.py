@@ -101,7 +101,7 @@ class GateTest(unittest.TestCase):
         """Make a checkout holding the script and recording stand-ins for its tools."""
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name)
+        self.root = Path(directory.name).resolve()
         (self.root / "scripts").mkdir()
         shutil.copy(ROOT / "scripts/gate.sh", self.root / "scripts/gate.sh")
         shutil.copy(ROOT / "scripts/postgres-test.sh", self.root / "scripts/postgres-test.sh")
