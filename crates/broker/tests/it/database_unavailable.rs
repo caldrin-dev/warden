@@ -13,7 +13,7 @@ use warden_broker::config::Config;
 use warden_broker::requests::Teller;
 use warden_broker::server_cli::{Wait, open_database_or_tell};
 use warden_broker::store::{self, Deployment};
-use warden_broker::testkit::{CapturingNotifier, ManualClock};
+use warden_broker::testkit::{CapturingNotifier, ManualClock, hold_all};
 
 const HOUR: u64 = 3_600;
 const DAY: u64 = 24 * HOUR;
@@ -274,16 +274,10 @@ async fn a_connection_made_after_the_start_finds_no_table_of_another_deployment(
     let start = Start::new().await;
     let pool = start.run_at_once().await.unwrap();
     assert_restored(&pool).await;
+    let mut old = hold_all(&pool).await;
     start
         .change("UPDATE $SCHEMA.broker_identity SET deployment=repeat('0',32)")
         .await;
-    // All that the start made are held, so the next one is new.
-    let made = pool.size();
-
-    let mut old = Vec::new();
-    for _ in 0..made {
-        old.push(pool.acquire().await.unwrap());
-    }
     let mut new = pool.acquire().await.unwrap();
     let count = "SELECT COUNT(*) FROM agents";
     let known: i64 = sqlx::query_scalar(count)

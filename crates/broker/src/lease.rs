@@ -147,8 +147,8 @@ async fn watch(mut session: impl Session, mut held_at: Instant) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testkit::new_database;
     use crate::testkit::wait::within_hang;
+    use crate::testkit::{hold_all, new_database};
 
     /// A session that the database ends at `ended`, without the broker being told. An
     /// answer takes `delay` to arrive.
@@ -265,22 +265,12 @@ mod tests {
         // looks at.
         let named = crate::store::fixture::deployment(dir.path().join("warden.db"));
         let opened = crate::store::open_serving(&named).await.unwrap();
+        let checked = hold_all(&opened).await;
+        assert!(!checked.is_empty());
         sqlx::query("UPDATE broker_identity SET deployment = repeat('0', 32)")
             .execute(&pool)
             .await
             .unwrap();
-        let mut checked = Vec::new();
-        loop {
-            let mut connection = opened.acquire().await.unwrap();
-            let schema: String = sqlx::query_scalar("SELECT current_schema()::text")
-                .fetch_one(&mut *connection)
-                .await
-                .unwrap();
-            if schema == "pg_catalog" {
-                break;
-            }
-            checked.push(connection);
-        }
         let refused = take_lock(&opened).await.unwrap_err();
         assert!(refused.to_string().contains("no longer finds"), "{refused}");
         drop(checked);
