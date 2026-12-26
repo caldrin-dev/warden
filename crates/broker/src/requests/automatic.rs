@@ -21,8 +21,10 @@ use crate::approval::passkeys::{Assertion, Enrolled};
 use crate::audit::AuditEvent;
 use crate::audit::Log;
 
+mod eligible;
 mod file;
 mod issue;
+pub(crate) use eligible::Eligibility;
 pub(crate) use file::FileEntry;
 mod listed;
 mod prepare;
@@ -169,6 +171,7 @@ fn refused(message: &str) -> RequestError {
     RequestError::Rejected(message.to_owned())
 }
 
+/// Only an identity bound to a signing key or trusted device can own a rule.
 async fn enrolled_key(
     conn: &mut PgConnection,
     agent: &AgentName,
@@ -183,13 +186,6 @@ async fn enrolled_key(
 }
 
 impl Requests {
-    /// Only an identity bound to a signing key or trusted device can own a rule.
-    pub(crate) async fn can_remember(&self, agent: &AgentName) -> Result<bool, RequestError> {
-        Ok(enrolled_key(&mut *self.pool.acquire().await?, agent)
-            .await?
-            .is_some())
-    }
-
     pub(crate) async fn automatic_grant_key_matches(
         &self,
         grant: &Id,

@@ -28,6 +28,8 @@ All notable changes to this project are recorded here. The format follows
   request's expiry instead of giving up after 11 minutes, and never give up sooner than that.
   With a broker that sends no expiry they still wait 11 minutes. What they say when they stop,
   and about a request already pending, gives the broker's expiry.
+- The approval page says why when it does not offer **Always approve…**: the agent uses a plain
+  token, you are approving part of the request, or no passkey is enrolled.
 - **Check your API secrets:** one whose item sets no `methods` now lets an agent ask for any
   HTTP method except `CONNECT` and `TRACE`, and the owner decides. It allowed only `GET`.
   Set `methods` to keep a secret read-only. Grants and rules made before keep their methods,

@@ -527,6 +527,8 @@ async fn request_and_rule_share_one_bound_approval() {
 #[tokio::test]
 async fn an_approval_with_a_rule_says_that_the_agent_stopped_waiting() {
     let (broker, upstream, key) = start().await;
+    // Without a passkey the page offers no rule to review.
+    broker.enroll_soft_passkey().await;
     let request = TestBroker::github_token_request("Push the fix", Window::M15, &[REPO]);
     let created = parsed(&create(&broker, &key, &request).await);
     let token = warden_broker::testkit::CapturingNotifier::token(&broker.capture.next().await);

@@ -184,6 +184,7 @@ fn a_renewal_that_leaves_something_out_offers_no_rule() {
     github.permissions.left_out_before = vec!["issues:write".parse().unwrap()];
     let html = page(&view);
     assert!(!html.contains(r#"id="set-up-rule""#), "{html}");
+    assert!(html.contains(r#"id="no-rule""#), "{html}");
     assert!(html.contains(r#"id="approve""#), "{html}");
 }
 
