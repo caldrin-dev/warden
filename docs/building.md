@@ -55,7 +55,7 @@ Use the nextest filter `test(automatic::file)` to exercise installation
 file changes during passkey verification and token issuance.
 
 The GitHub installation tests use a local HTTPS fixture and a software
-passkey. Run them with `cargo nextest run -p warden-broker --all-features --locked -E 'test(installation_approval) | test(request_all)'`.
+passkey. Run them with `cargo nextest run -p warden-broker --all-features --locked -E 'test(installation_approval)'`.
 
 The trusted device tests use simulated Serve headers and a local HTTPS
 fixture. Run `cargo nextest run --workspace --all-features --locked -E 'test(device)'`

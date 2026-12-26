@@ -116,16 +116,21 @@ async fn prior_github_usage_limits_http_fetch_and_push_until_the_hour_boundary()
     );
 }
 
+/// Give `broker` an App with the legacy default whose owner limits extras to `extras`.
+fn limit_extras(broker: &TestBroker, extras: &str) {
+    let mut policy = warden_broker::policy::GithubPermissionPolicy::legacy();
+    policy.allowed_extras =
+        Some(warden_broker_proto::github_permissions::PermissionSet::parse(extras).unwrap());
+    broker.backend.set_github_app(Some(
+        warden_broker::testkit::github_app::app_with_permissions(policy),
+    ));
+}
+
 #[tokio::test]
 async fn compound_rights_cannot_be_assembled_across_launches() {
     let s = Setup::new(&[]).await;
     let b = &s.b;
-    let mut app = warden_broker::policy::GithubPermissionPolicy::legacy();
-    app.allowed_extras =
-        warden_broker_proto::github_permissions::PermissionSet::parse("checks:read").unwrap();
-    b.backend.set_github_app(Some(
-        warden_broker::testkit::github_app::app_with_permissions(app),
-    ));
+    limit_extras(b, "checks:read");
     let action = json!({"kind":"github","method":"GET","path":"/repos/example/service","right":"checks:read,pull_requests:read"});
     let envelope = intent(b, 41, action, b"");
     let scope = |name: &str| json!({"project":PROJECT,"repository":REPO,"repository_id":1001,"permission":right(name),"session":envelope["session"],"generation":envelope["generation"]});
@@ -216,20 +221,14 @@ async fn classifies_only_repository_bound_cli_operations_without_network_access(
         right("statuses:read"),
     ])
     .await;
-    // The legacy App lacks checks and statuses. Isolate both policy layers.
+    // This App's limit lacks checks and statuses. Isolate both policy layers.
+    limit_extras(&full.b, "metadata:read");
     assert_eq!(
         full.b.api_post_json(&full.key, CREATE, &i).await.status,
         403
     );
     for setup in [&s, &full] {
-        let mut policy = warden_broker::policy::GithubPermissionPolicy::legacy();
-        policy.allowed_extras = warden_broker_proto::github_permissions::PermissionSet::parse(
-            "checks:read,statuses:read",
-        )
-        .unwrap();
-        setup.b.backend.set_github_app(Some(
-            warden_broker::testkit::github_app::app_with_permissions(policy),
-        ));
+        limit_extras(&setup.b, "checks:read,statuses:read");
     }
     let partial = intent(
         &s.b,
@@ -539,7 +538,7 @@ async fn a_policy_cut_during_mint_stops_the_next_repository_request() {
         s.b.backend
             .set_github_permissions(Some(GithubPermissionPolicy {
                 default: PermissionSet::metadata_only(),
-                allowed_extras: PermissionSet::metadata_only(),
+                allowed_extras: Some(PermissionSet::metadata_only()),
             }));
         gate.open();
     };

@@ -13,7 +13,6 @@ fn scope() -> Scope {
             name: "example-owner/example-repo".to_owned().try_into().unwrap(),
             id: 1001,
         },
-        default: true,
         permissions: PermissionSet::legacy(),
     }
 }

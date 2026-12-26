@@ -38,6 +38,7 @@ fn empty() -> Offers {
             max_window: None,
             default_permissions: None,
             extra_permissions: None,
+            any_extra_permission: false,
         },
         commit_signing: Availability { available: false },
         releases: Availability { available: false },
@@ -171,6 +172,7 @@ async fn prime_includes_repository_answer_in_github_checkout() {
         max_window: None,
         default_permissions: None,
         extra_permissions: None,
+        any_extra_permission: false,
     };
     let fake = broker(Some(&offers), Some(&repository())).await;
     let checkout = github_checkout();
@@ -241,6 +243,7 @@ async fn brief_is_short() {
         max_window: Some(Window::D30),
         default_permissions: None,
         extra_permissions: None,
+        any_extra_permission: false,
     };
     let fake = broker(Some(&offers), None).await;
     let text = prime(ready(&fake.url), None, true).await;

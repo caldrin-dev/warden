@@ -24,10 +24,6 @@ pub use plain_http::{ALLOW_PLAIN_HTTP, AllowedPlainHttp, UrlTransport, parse_ser
 pub(crate) use sources::Settings;
 pub use warnings::SettingWarning;
 
-/// Whether agents may request every read and write permission the GitHub App
-/// holds.
-const GITHUB_REQUEST_ALL: &str = "WARDEN_GITHUB_REQUEST_ALL";
-
 /// Largest value accepted for `WARDEN_RELAY_MAX_SESSIONS`: each session
 /// holds two SSH connections and their buffers.
 const MAX_RELAY_SESSIONS_CAP: usize = 1024;
@@ -334,10 +330,6 @@ pub struct Config {
     /// `WARDEN_REQUEST_LINK_HOSTS`: the hosts a request may link to. Unset, no
     /// request may carry a link.
     pub link_hosts: LinkHosts,
-    /// `WARDEN_GITHUB_REQUEST_ALL`, on only for `1`: with the 1Password
-    /// backend, agents may request every read and write permission that the
-    /// GitHub App and its installation hold.
-    pub github_request_all: bool,
     /// What is set and has no effect. Unknown names are found only by
     /// [`Config::from_env`].
     pub warnings: Vec<SettingWarning>,
@@ -532,19 +524,6 @@ fn daily_use_limits(
     Ok((calls, sessions))
 }
 
-/// Whether `WARDEN_GITHUB_REQUEST_ALL` is on. Anything but `1` is refused, so
-/// that `true` is not taken for off, nor `0` for on.
-fn github_request_all(settings: &Settings<'_>) -> Result<bool, ConfigError> {
-    match settings.get(GITHUB_REQUEST_ALL).as_deref() {
-        None => Ok(false),
-        Some("1") => Ok(true),
-        Some(_) => Err(ConfigError::Invalid {
-            var: GITHUB_REQUEST_ALL,
-            reason: "must be 1, or unset to leave it off",
-        }),
-    }
-}
-
 fn deployment(settings: &Settings<'_>) -> Result<Deployment, ConfigError> {
     let value = settings
         .get(DEPLOYMENT)
@@ -666,7 +645,6 @@ impl Config {
                 })
         };
 
-        let github_request_all = github_request_all(&settings)?;
         let allowed_plain_http =
             AllowedPlainHttp::read(get(ALLOW_PLAIN_HTTP).as_deref(), &|var: &str| {
                 settings.is_set(var)
@@ -739,7 +717,6 @@ impl Config {
             relay_max_sessions_per_day,
             github_unused_days,
             link_hosts,
-            github_request_all,
             warnings: warnings::blank_limits(&settings),
             relay,
             body_read_timeout: BodyReadTimeout::default(),

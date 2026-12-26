@@ -130,12 +130,7 @@ impl Requests {
             let reads = profile
                 .permissions()
                 .map_err(|_| refused("unknown scheduled permissions"))?;
-            if !app
-                .permissions()
-                .default
-                .union(&app.permissions().allowed_extras)
-                .covers_all(&reads)
-            {
+            if !app.permissions().permits_all(&reads) {
                 return Err(refused(
                     "GitHub policy does not cover these scheduled reads",
                 ));

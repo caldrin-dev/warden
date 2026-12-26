@@ -1187,10 +1187,8 @@ bind a dedicated directory read-only into the container, for example
 readable by the broker user. Mounting the directory lets atomic file
 replacements reach the running container.
 
-Keep `WARDEN_GITHUB_REQUEST_ALL` unset to retain existing agent App limits.
-Set it to `1` only when agents may ask for all read and write levels held
-by the App and installation, including new ones. Admin requires an
-explicit item extra. Review the [installation rule risks](github-app.md#installation-rules)
+Agents may ask for whatever the App and its installation hold, unless the
+App's item sets [`extra_permissions`](github-app.md#permissions). Review the [installation rule risks](github-app.md#installation-rules)
 before authorizing any broad rule. The picker uses the same
 `api.github.com` destination for its public references. Allow room for
 a 2 MiB permission matrix and a 32 MiB schema. Incomplete public data

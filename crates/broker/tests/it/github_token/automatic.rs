@@ -3,6 +3,7 @@ mod file;
 mod mint_limit;
 mod stale;
 mod trimmed;
+mod wider_default;
 
 use super::active_for;
 use axum::http::StatusCode;
@@ -716,7 +717,7 @@ async fn automatic_rule_for_a_set_requires_the_whole_set() {
     let app = warden_broker::testkit::github_app::app_with_permissions(
         warden_broker::policy::GithubPermissionPolicy {
             default: super::permissions::set(super::extras::LEGACY),
-            allowed_extras: super::permissions::set("checks:write"),
+            allowed_extras: Some(super::permissions::set("checks:write")),
         },
     );
     broker.backend.set_github_app(Some(app));

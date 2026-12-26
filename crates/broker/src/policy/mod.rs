@@ -39,7 +39,9 @@ pub use commit_signing_key::{
     CA_UNREADABLE, CommitSigningKey, CommitSigningPolicy, CommitSigningProbe, RELEASE_UNREADABLE,
     SAME_AS_CA, SAME_AS_RELEASE, check_separate_from_other_keys,
 };
-pub use github_app::{GithubAppKey, GithubAppProbe, GithubPermissionPolicy, GithubTokenPolicy};
+pub use github_app::{
+    AccountProbe, GithubAppKey, GithubAppProbe, GithubPermissionPolicy, GithubTokenPolicy,
+};
 pub use listing::Listing;
 pub use local::{LocalBackend, LocalProbe};
 pub use onepassword::{AwsKey, AwsTarget, CaProbe, ItemsProbe, OnePasswordConnect, VaultProbe};
@@ -414,8 +416,8 @@ pub trait SecretBackend: Send + Sync + 'static {
     /// [`PolicyError::GithubApp`] or [`PolicyError::Unavailable`].
     async fn github_app(&self, owner: &str) -> Result<GithubAppKey, PolicyError>;
 
-    /// Read defaults and requestable extras. With no owner, report only
-    /// a global policy. A request-all policy needs live GitHub verification.
+    /// Read the default and the owner's limit on extras. With no owner, report only
+    /// a global policy.
     ///
     /// # Errors
     /// [`PolicyError::NoGithubApp`] if none is configured,
@@ -425,17 +427,6 @@ pub trait SecretBackend: Send + Sync + 'static {
         &self,
         owner: Option<&str>,
     ) -> Result<GithubPermissionPolicy, PolicyError>;
-
-    /// Read the current default for a cache lookup without contacting GitHub.
-    ///
-    /// # Errors
-    /// Returns the same errors as an unreadable GitHub policy.
-    async fn github_default(
-        &self,
-        owner: &str,
-    ) -> Result<warden_broker_proto::github_permissions::PermissionSet, PolicyError> {
-        Ok(self.github_permissions(Some(owner)).await?.default)
-    }
 
     /// Load the App for `owner`, or `None` if `accept` refuses the permissions
     /// [`SecretBackend::github_permissions`] gives for it. A backend that has a list of

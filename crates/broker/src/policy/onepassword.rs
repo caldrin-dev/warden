@@ -232,20 +232,15 @@ fn titled_among(
     }
 }
 
-#[derive(Default)]
-struct Upstreams {
-    request_all: Option<crate::github_app::GithubApi>,
-    #[cfg(feature = "testkit")]
-    aws_fixture: Option<(String, String)>,
-}
-
 /// Reads policy from a 1Password Connect server. Items are fetched on every
 /// call; only the vault id is cached, for a minute (five while Connect cannot look it
 /// up), and it is resolved again sooner when Connect stops knowing it (the vault was
 /// recreated).
 pub struct OnePasswordConnect {
     catalog: Option<Box<catalog::Catalog>>,
-    upstreams: Box<Upstreams>,
+    /// The origin and CA of the server that stands in for AWS.
+    #[cfg(feature = "testkit")]
+    aws_fixture: Option<Box<(String, String)>>,
     client: reqwest::Client,
     base: Url,
     token: SecretString,
@@ -258,7 +253,7 @@ impl OnePasswordConnect {
     #[cfg(feature = "testkit")]
     #[must_use]
     pub fn with_aws_fixture(mut self, server: &crate::testkit::HttpsUpstream) -> Self {
-        self.upstreams.aws_fixture = Some((server.origin(), server.ca_pem().to_owned()));
+        self.aws_fixture = Some(Box::new((server.origin(), server.ca_pem().to_owned())));
         self
     }
     /// Create a client for `vault` on the Connect server at `url`.
@@ -277,7 +272,8 @@ impl OnePasswordConnect {
             .build()?;
         Ok(Self {
             catalog: None,
-            upstreams: Box::default(),
+            #[cfg(feature = "testkit")]
+            aws_fixture: None,
             client,
             base: url,
             token,
@@ -426,17 +422,6 @@ impl OnePasswordConnect {
         Ok(items)
     }
 
-    /// Opt in to installation-backed requests. Approval and issuance still
-    /// check the current installation separately. Contact just the selected App.
-    #[must_use]
-    pub fn with_requestable_permissions(
-        mut self,
-        api: Option<crate::github_app::GithubApi>,
-    ) -> Self {
-        self.upstreams.request_all = api;
-        self
-    }
-
     /// Every agents' App, all of them checked.
     pub(crate) async fn github_apps(&self) -> Result<Vec<GithubAppKey>, PolicyError> {
         apps_among(self.github_items().await?)
@@ -450,20 +435,7 @@ impl OnePasswordConnect {
     }
 
     async fn selected_app(&self, owner: Option<&str>) -> Result<GithubAppKey, PolicyError> {
-        let app = select_app(self.github_apps().await?, owner)?;
-        let Some(api) = &self.upstreams.request_all else {
-            return Ok(app);
-        };
-        let mut policy = app.permissions().clone();
-        let now = crate::requests::Clock::now(&crate::requests::SystemClock);
-        policy.allowed_extras = api
-            .live_permissions(&app, app.owner.as_deref(), now)
-            .await
-            .and_then(|held| held.requestable(&policy.allowed_extras))
-            .map_err(|_| {
-                PolicyError::GithubApp("cannot verify the GitHub installation permissions".into())
-            })?;
-        Ok(app.with_permissions(policy))
+        select_app(self.github_apps().await?, owner)
     }
 
     /// The title and decoded body of the one item of `items` tagged `tag`; `what` names
@@ -684,17 +656,7 @@ impl SecretBackend for OnePasswordConnect {
         &self,
         owner: Option<&str>,
     ) -> Result<GithubPermissionPolicy, PolicyError> {
-        if self.upstreams.request_all.is_some() {
-            return Ok(self.selected_app(owner).await?.permissions().clone());
-        }
         self.configured_permissions(owner).await
-    }
-
-    async fn github_default(
-        &self,
-        owner: &str,
-    ) -> Result<warden_broker_proto::github_permissions::PermissionSet, PolicyError> {
-        Ok(self.configured_permissions(Some(owner)).await?.default)
     }
 
     async fn has_github_app(&self) -> Result<bool, PolicyError> {

@@ -17,8 +17,27 @@ all of it, and a restored older copy brings back an older log and access that wa
 since. warden reports neither. [Export the log](docs/deployment.md#archive-the-audit-log)
 regularly to somewhere those administrators cannot change.
 
+**Agents can ask for more GitHub permissions.** Without `extra_permissions` on the GitHub App's
+item, an agent may request anything that the App holds, and a saved Allow all rule gives it.
+[Set a limit before the upgrade](docs/upgrading.md#you-decide-which-github-permissions-an-agent-gets)
+if you want one.
+
 ### Changed
 
+- **Breaking:** a GitHub App item without `extra_permissions` sets no limit: an agent may request
+  any permission that the App's installation holds, and you decide on the approval page. It used
+  to mean no extras. A field that is set limits as before. A permission that the installation
+  lacks is refused by name before you are asked.
+- **Breaking:** `WARDEN_GITHUB_REQUEST_ALL` is gone, and the server and `doctor` refuse to run
+  while it is set. Leaving out `extra_permissions` replaces it.
+- **Breaking:** a GitHub token request that names no permissions gets everything its grant holds,
+  so a plain `git push` has the extras you approved, in every session of that agent. The approval
+  page says so. With several grants, the newest is used, unless another one holds all of its
+  permissions and more. Narrowing `default_permissions` no longer narrows the tokens of live grants.
+- `default_permissions` may hold a sensitive permission. The approval page marks it in red, and
+  `warden-server doctor` warns of it. It used to make the App unusable.
+- `warden list` and `GET /v1/offers` say when an agent may ask for any permission that the App
+  holds (`any_extra_permission`).
 - **Breaking:** the server and `doctor` refuse to run while `WARDEN_DB_PATH`,
   `WARDEN_AUDIT_PATH`, `WARDEN_AUDIENCE_PATH` or `WARDEN_RELAY_HOST_KEY_PATH` is set, and
   name [what replaces it](docs/configuration.md#settings-that-are-gone).

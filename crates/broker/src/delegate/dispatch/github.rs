@@ -150,10 +150,7 @@ pub(super) async fn mint(grant: &Use<'_>) -> Result<InstallationToken, Failure> 
         .map_err(|_| Failure::Denied)?;
     if revision != grant.entry.revision
         || app.policy().destination_digest() != grant.entry.destination
-        || !limits
-            .default
-            .union(&limits.allowed_extras)
-            .covers_all(&wanted)
+        || !limits.permits_all(&wanted)
         || wanted.sensitive().next().is_some()
     {
         return Err(Failure::Denied);

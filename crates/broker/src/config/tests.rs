@@ -57,6 +57,7 @@ fn a_removed_setting_stops_the_server_unless_it_is_blank() {
         "WARDEN_AUDIT_PATH",
         "WARDEN_AUDIENCE_PATH",
         "WARDEN_RELAY_HOST_KEY_PATH",
+        "WARDEN_GITHUB_REQUEST_ALL",
     ] {
         let read = |value| {
             Config::from_lookup(lookup(&[("WARDEN_OP_CONNECT_TOKEN", SECRET), (var, value)]))
@@ -742,22 +743,6 @@ fn the_local_backend_refuses_the_opt_in_for_connect() {
         ),
         "{err}"
     );
-}
-
-#[test]
-fn request_all_is_on_only_for_1_and_refuses_what_it_does_not_know() {
-    const VAR: &str = "WARDEN_GITHUB_REQUEST_ALL";
-    let with =
-        |value| Config::from_lookup(lookup(&[("WARDEN_OP_CONNECT_TOKEN", SECRET), (VAR, value)]));
-    for bad in ["true", "yes", "0", "on", "11"] {
-        let err = with(bad).unwrap_err();
-        assert!(
-            matches!(err, ConfigError::Invalid { var: VAR, .. }),
-            "{bad}: {err}"
-        );
-    }
-    assert!(with("1").unwrap().github_request_all);
-    assert!(!with(" ").unwrap().github_request_all);
 }
 
 #[test]

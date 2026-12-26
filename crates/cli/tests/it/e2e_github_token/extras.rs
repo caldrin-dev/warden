@@ -30,7 +30,7 @@ fn allow(s: &Setup, extras: &str, held: &[(&str, &str)]) {
         .backend
         .set_github_permissions(Some(GithubPermissionPolicy {
             default: set(LEGACY),
-            allowed_extras: set(extras),
+            allowed_extras: Some(set(extras)),
         }));
     let mut all = vec![
         ("contents", "write"),

@@ -237,9 +237,8 @@ pub(crate) enum GithubCmd {
         repo: Option<RepoName>,
         /// Give the token only these permissions, as `name:level` joined with
         /// commas, such as `checks:read`: they must be within the grant's set, and
-        /// the token is cached apart from the default-set one. Without it, the token
-        /// has the owner's default set, limited to what the grant holds: an extra
-        /// permission must be named.
+        /// the token is cached apart from the plain one. Without it, the token has
+        /// everything the grant holds, the extras the owner approved too.
         #[arg(long, value_parser = parse_permissions)]
         permissions: Option<PermissionSet>,
         /// Mint a new token instead of serving the cached one, and cache it in its
@@ -391,9 +390,10 @@ pub(crate) enum RequestKind {
         #[arg(long = "for")]
         window: Option<Window>,
         /// Permissions to ask for beyond the owner's default, as `name:level`
-        /// joined with commas, such as `checks:read,actions:read`: only what the
-        /// owner allows, which `warden list` shows. The owner sees them marked on
-        /// the approval page.
+        /// joined with commas, such as `checks:read,actions:read`: any that the GitHub
+        /// App holds, unless the owner set a limit, which `warden list` shows. The
+        /// owner sees them marked on the approval page. Once approved, every session
+        /// of this agent has them.
         #[arg(long, value_parser = parse_permissions)]
         extra_permissions: Option<PermissionSet>,
         /// What the access is for, shown to the owner.

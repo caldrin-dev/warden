@@ -34,11 +34,14 @@ fn page_marks_read_and_write_extras_apart() {
 fn page_counts_extras_beyond_default() {
     let html = page(&extras_view(READ_AND_WRITE));
     assert!(html.contains("3 beyond the default"), "{html}");
+    // Whose tokens get them, said only when there are some.
+    assert!(html.contains("Every session of "), "{html}");
     let none = page(&github_view(
         GithubTokenAccess::new(vec![name(REPO)], None, None).unwrap(),
         Some(resolved(vec![scoped(1001, REPO, None)])),
     ));
     assert!(!none.contains("beyond the default"), "{none}");
+    assert!(!none.contains("Every session of "), "{none}");
 }
 
 #[test]

@@ -348,20 +348,21 @@ async fn github_offers_the_default_and_the_extras() {
     assert!(none.github.extra_permissions.is_none());
 
     broker.backend.set_github_app(Some(github_app_key().0));
-    // No extras listed: the default only.
+    // No limit set: any extra.
     let got = offers(&broker, &key).await.github;
     assert_eq!(
         got.default_permissions.unwrap().as_str(),
         "contents:write,issues:write,metadata:read,pull_requests:write"
     );
     assert!(got.extra_permissions.is_none());
+    assert!(got.any_extra_permission);
 
     let set = |text: &str| PermissionSet::parse(text).unwrap();
     broker
         .backend
         .set_github_permissions(Some(GithubPermissionPolicy {
             default: set("contents:read"),
-            allowed_extras: set("actions:read,workflows:write"),
+            allowed_extras: Some(set("actions:read,workflows:write")),
         }));
     let got = offers(&broker, &key).await.github;
     assert_eq!(
@@ -372,6 +373,18 @@ async fn github_offers_the_default_and_the_extras() {
         got.extra_permissions.unwrap().as_str(),
         "actions:read,metadata:read,workflows:write"
     );
+    assert!(!got.any_extra_permission);
+
+    // A limit that allows no extras.
+    broker
+        .backend
+        .set_github_permissions(Some(GithubPermissionPolicy {
+            default: set("contents:read"),
+            allowed_extras: Some(PermissionSet::metadata_only()),
+        }));
+    let got = offers(&broker, &key).await.github;
+    assert!(got.extra_permissions.is_none());
+    assert!(!got.any_extra_permission);
 }
 
 #[tokio::test]

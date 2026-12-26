@@ -44,7 +44,7 @@ const MAX_TOKEN_BYTES: usize = 1024;
 /// The version of the file's shape.
 const VERSION: u8 = 4;
 
-/// What an entry's `asked` is when no permissions were named: the default set.
+/// What an entry's `asked` is when no permissions were named: all that the grant holds.
 const DEFAULT: &str = "default";
 
 /// Bytes of an entry besides its token, repository name and `asked`, with room to
@@ -58,7 +58,7 @@ const FILE_OVERHEAD: usize = 1024;
 /// what GitHub answered, so that asking again for the same finds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum AskedSet {
-    /// The default set: no `permissions` on the wire.
+    /// All that the grant holds: no `permissions` on the wire.
     Default,
     /// Exactly these, which the grant must hold.
     Exactly(PermissionSet),

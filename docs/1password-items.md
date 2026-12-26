@@ -312,10 +312,11 @@ of `name:level` pairs. Levels are `read`, `write` or `admin` where offered.
 A set holds at most 128 unique names including `metadata:read`.
 `default_permissions` applies to ordinary requests. If missing, it means
 `contents:write,issues:write,metadata:read,pull_requests:write`.
-`extra_permissions` lets an agent ask for more. If missing, it adds nothing
-unless the operator enables `WARDEN_GITHUB_REQUEST_ALL`. Sensitive or new
-rights and admin levels belong only in extras. An empty, repeated or
-malformed field or a sensitive default disables tokens for that App.
+`extra_permissions` limits what an agent may ask for beyond that. **If missing,
+there is no limit**: an agent may ask for anything that the App's installation
+holds, and you decide on each request. Set it to `metadata:read` to allow no
+extras. Both fields take sensitive permissions, and `doctor` warns of one in
+the default. An empty, repeated or malformed field disables tokens for that App.
 `warden-server doctor` checks the field structure. The broker checks
 availability with GitHub when the rights are used. See
 [Permissions](github-app.md#permissions) and [Sensitive permissions](github-app.md#sensitive-permissions). warden

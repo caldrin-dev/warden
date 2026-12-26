@@ -26,7 +26,6 @@ pub(crate) struct Scope {
     pub grant: Id,
     pub destination: String,
     pub repository: GrantRepository,
-    pub default: bool,
     pub permissions: PermissionSet,
 }
 

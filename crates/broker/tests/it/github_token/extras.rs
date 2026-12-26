@@ -25,7 +25,7 @@ pub(super) fn allow(broker: &TestBroker, default: &str, allowed: &str) {
         .backend
         .set_github_permissions(Some(GithubPermissionPolicy {
             default: set(default),
-            allowed_extras: set(allowed),
+            allowed_extras: Some(set(allowed)),
         }));
 }
 
@@ -116,6 +116,7 @@ async fn pending_count(broker: &TestBroker) -> usize {
 #[tokio::test]
 async fn extra_outside_allowlist_refused() {
     let (broker, key, _upstream) = configured_on_fake().await;
+    allow(&broker, LEGACY, "metadata:read");
     let (status, body) = post(&broker, &key, &with_extras(Window::D7, "checks:read")).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert!(
@@ -140,6 +141,7 @@ async fn extra_outside_allowlist_refused() {
 async fn a_refusal_kept_for_history_counts_towards_the_limit_and_is_logged_once() {
     let logs = Logs::capture();
     let (broker, key, _upstream) = configured_on_fake().await;
+    allow(&broker, LEGACY, "metadata:read");
     let pool = &broker.state().pool;
     break_audit_log(pool).await;
     let (status, body) = post(&broker, &key, &with_extras(Window::D7, "checks:read")).await;
@@ -395,14 +397,12 @@ async fn extra_permissions_are_local_to_the_selected_owner() {
     let allowed =
         warden_broker::testkit::github_app::app_with_permissions(GithubPermissionPolicy {
             default: set("contents:read"),
-            allowed_extras: set("checks:write"),
+            allowed_extras: Some(set("checks:write")),
         });
-    let other = warden_broker::policy::GithubAppKey::new(
-        "987654".into(),
-        super::INSTALLATION_ID + 1,
-        warden_broker::testkit::github_app::RSA2048_PKCS8,
-    )
-    .unwrap();
+    let other = warden_broker::testkit::github_app::app_with_permissions(GithubPermissionPolicy {
+        default: set(LEGACY),
+        allowed_extras: Some(set("metadata:read")),
+    });
     broker
         .backend
         .set_github_accounts(vec![("example-owner", allowed), ("example-org", other)]);

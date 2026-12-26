@@ -501,6 +501,18 @@ pub(super) fn github_extras_pages() -> Vec<(&'static str, Html)> {
             ),
         ),
         (
+            "approve-github-token-sensitive-default",
+            approve(
+                &permissions_view(
+                    PermissionSet::parse("contents:write,pull_requests:write,workflows:write")
+                        .unwrap(),
+                    InstallationCheck::Holds,
+                ),
+                &lnk,
+                NOW,
+            ),
+        ),
+        (
             "approve-github-token-extra-not-allowed",
             approve(&not_allowed_view(), &lnk, NOW),
         ),

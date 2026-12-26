@@ -277,11 +277,7 @@ impl Requests {
             _ => return Ok(None),
         };
         if matches!(target, RuleTarget::Installation { .. })
-            && !app
-                .permissions()
-                .default
-                .union(&app.permissions().allowed_extras)
-                .covers_all(&permissions.full)
+            && !app.permissions().permits_all(&permissions.full)
         {
             return Ok(None);
         }
@@ -517,11 +513,7 @@ fn checks_changed(snapshot: &GithubScope, app: &crate::policy::GithubAppKey) -> 
     if let Some(profile) = snapshot.scheduled {
         return snapshot.extras.is_some()
             || profile.permissions().as_ref().ok() != Some(&snapshot.permissions)
-            || !app
-                .permissions()
-                .default
-                .union(&app.permissions().allowed_extras)
-                .covers_all(&snapshot.permissions);
+            || !app.permissions().permits_all(&snapshot.permissions);
     }
     snapshot
         .extras

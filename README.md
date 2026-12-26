@@ -361,9 +361,10 @@ token already minted**, which can work for up to an hour past the grant's end. W
 and the rules you set there. Use **Choose GitHub permissions** in
 [automatic approvals](docs/github-app.md#installation-rules) to see what
 the App requests, what its installation has and which levels your policy
-allows. The picker refreshes while open. Agents can ask for approved
-extras with `--extra-permissions`. Check sensitive extras such as
-`workflows` carefully. Before you approve, **Choose what to allow** lets you leave out
+allows. The picker refreshes while open. Agents can ask for any other permission
+that the App holds with `--extra-permissions`, unless you [set a
+limit](docs/github-app.md#permissions), and you approve each. Check sensitive ones such as
+`workflows` carefully: what you approve reaches every session of that agent. Before you approve, **Choose what to allow** lets you leave out
 repositories or permissions: [Approve only part](docs/github-app.md#approve-only-part-of-a-request).
 See [GitHub tokens for agents](docs/github-app.md)
 and the [threat model](docs/threat-model.md#github-tokens).

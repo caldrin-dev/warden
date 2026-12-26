@@ -47,11 +47,6 @@ impl OnePasswordConnect {
         owner: &str,
         accept: &(dyn Fn(&GithubPermissionPolicy) -> bool + Sync),
     ) -> Result<Option<GithubAppKey>, PolicyError> {
-        // The permissions then come with the App, from GitHub.
-        if self.upstreams.request_all.is_some() {
-            let app = self.selected_app(Some(owner)).await?;
-            return Ok(accept(app.permissions()).then_some(app));
-        }
         let items = self.github_items().await?;
         // The permission fields first: what they do not allow is refused as that, also
         // when the App's key cannot be used.

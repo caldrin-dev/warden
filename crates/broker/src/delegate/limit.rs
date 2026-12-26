@@ -527,11 +527,7 @@ pub(super) async fn destination(state: &AppState, intent: &Intent) -> Result<Str
             let right = github_right(github).ok_or(Failure::Denied)?;
             let wanted = PermissionSet::parse(right).map_err(|_| Failure::Denied)?;
             let allowed = |limits: &GithubPermissionPolicy| {
-                limits
-                    .default
-                    .union(&limits.allowed_extras)
-                    .covers_all(&wanted)
-                    && wanted.sensitive().next().is_none()
+                limits.permits_all(&wanted) && wanted.sensitive().next().is_none()
             };
             let app = backend.github_app_if(owner, &allowed).await?;
             Ok(app.ok_or(Failure::Denied)?.policy().destination_digest())

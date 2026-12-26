@@ -869,18 +869,18 @@ warden request github example-owner/example-repo --extra-permissions checks:read
 ```
 
 Ask only for what the task needs and explain why. The owner sees each
-extra. Check `warden list` for the current limits. Use comma-separated
+extra. You may ask for any permission that the GitHub App holds, unless
+the owner set a limit: `warden list` shows it. A permission that the App
+lacks is refused by name, and only the owner can add it, on GitHub. Use comma-separated
 `name:level` pairs with `read`, `write` or `admin` where offered. Malformed
-input is a usage error (exit 64). The broker checks both App and
-installation. A new name receives a sensitive warning. Admin still
-requires an explicit extra in the App item. Renewing a grant keeps its
-extras. A request for the same repositories
+input is a usage error (exit 64). A name new to warden is shown to the owner as
+sensitive. Renewing a grant keeps its extras. A request for the same repositories
 with other extras waits beside the others: an agent has one pending request per repositories
 and set of extras, and asking again with the same extras returns the pending one. The
 automatic request of `git` and `gh` never has extras. After the owner approves, `warden
 request github` drops the cached tokens of those repositories, so the next token comes from
-the grants as they are now; a plain token still holds the default set, and the extras reach a
-token only when named (see below).
+the grants as they are now: a plain `git push` then has the extras. **So does every other session
+of the same agent**, and the approval page says so.
 
 **The owner can approve only part of the request**, and leave out repositories or permissions. The
 command still exits 0, because you can use the grant for the rest:
@@ -906,10 +906,11 @@ needed and for which change.
 the repositories (`+checks:read`), and the owner sees them in red on the approval page.
 Other GitHub requests default to `30d`.
 
-A token can be narrower than its grant. `warden github token --repo owner/name` mints the owner's
-default set, limited to what the grant holds, and `--permissions` gives the token exactly the set
-it names: an extra the grant holds, or only some of the default, such as a read-only check. With
-several grants on the repository, the broker mints from the least privileged one holding that set:
+A token can be narrower than its grant. `warden github token --repo owner/name` mints one with
+everything the grant holds, and `--permissions` gives the token exactly the set it names, such as
+a read-only check. With several grants on the repository, the broker mints from the least
+privileged one holding the named set, or, when none is named, from the newest one that no other
+grant exceeds:
 
 ```sh
 warden github token --repo example-owner/example-repo --permissions checks:read
@@ -923,19 +924,16 @@ cached one, or `--fresh`) the CLI refuses a broker that does not announce
 `github_token_permissions`. With no active grant, `--permissions` first files the usual request
 for the default set; a set that names an extra the grant does not hold is then refused, so
 ask with `warden request github --extra-permissions` first. The CLI caches a narrowed token apart from the
-default-set one, and `--fresh` mints a new token instead of serving the cached one.
+plain one, and `--fresh` mints a new token instead of serving the cached one.
 
-Rerunning a workflow, the second example below, works only if `warden list` offers `actions:write`
-and the grant was requested with it. Otherwise tell the owner.
-
-A plain `git push` or `gh` call gets the default set, never an extra permission: name the extra on
-the command that needs it. For git, the credential helper reads `WARDEN_GITHUB_PERMISSIONS`, in the
-same syntax as `--permissions`. It narrows the same way, so a push that changes a workflow names
-`contents:write` as well:
+A plain `git push` or `gh` call has everything the grant holds, so a push that changes a workflow
+or `gh run rerun` needs nothing more once the owner approved `workflows:write` or
+`actions:write`. To give one command less, narrow its token. For git, the credential helper reads
+`WARDEN_GITHUB_PERMISSIONS`, in the same syntax as `--permissions`:
 
 ```sh
-WARDEN_GITHUB_PERMISSIONS=contents:write,workflows:write git push
-token=$(warden github token --repo owner/name --permissions actions:write) && GH_TOKEN=$token gh run rerun …
+WARDEN_GITHUB_PERMISSIONS=contents:write git push
+token=$(warden github token --repo owner/name --permissions actions:read) && GH_TOKEN=$token gh run list
 ```
 
 Keep the `&&`: if warden refuses, an empty `GH_TOKEN` would leave `gh` with its own login.

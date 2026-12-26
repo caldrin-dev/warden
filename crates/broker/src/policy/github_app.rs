@@ -13,7 +13,7 @@ use rustls_pki_types::PrivateKeyDer;
 use rustls_pki_types::pem::PemObject as _;
 use sha2::{Digest as _, Sha256};
 use warden_broker_proto::GithubTokenGrant;
-use warden_broker_proto::github_permissions::{PermissionError, PermissionSet};
+use warden_broker_proto::github_permissions::{Permission, PermissionError, PermissionSet};
 use warden_broker_proto::github_token::GrantScope;
 use zeroize::Zeroizing;
 
@@ -42,25 +42,47 @@ const PERMISSION_LABELS: [&str; 2] = [DEFAULT_PERMISSIONS_FIELD, EXTRA_PERMISSIO
 pub struct GithubPermissionPolicy {
     /// The set every new grant gets.
     pub default: PermissionSet,
-    /// The permissions a request may add, each at most at the level held. It holds
-    /// what the owner wrote; `metadata:read` in it is ignored, being always present.
-    pub allowed_extras: PermissionSet,
+    /// The permissions a request may add, each at most at the level held: the owner's
+    /// limit, as written. `metadata:read` in it is ignored, being always present. `None`
+    /// when the owner set no limit: a request may add whatever the App's installation holds.
+    pub allowed_extras: Option<PermissionSet>,
 }
 
 impl GithubPermissionPolicy {
     /// What an item with neither field means: today's four permissions as the
-    /// default, and no extras.
+    /// default, and no limit on the extras.
     #[must_use]
     pub fn legacy() -> Self {
         Self {
             default: PermissionSet::legacy(),
-            allowed_extras: PermissionSet::metadata_only(),
+            allowed_extras: None,
         }
+    }
+
+    /// Whether the owner's limit lets a request add `permission`. What the installation
+    /// holds is another question, asked of GitHub.
+    #[must_use]
+    pub fn allows_extra(&self, permission: &Permission) -> bool {
+        self.allowed_extras
+            .as_ref()
+            .is_none_or(|limit| limit.covers(permission))
+    }
+
+    /// Whether `permission` is in the default or may be added to it.
+    #[must_use]
+    pub fn permits(&self, permission: &Permission) -> bool {
+        self.default.covers(permission) || self.allows_extra(permission)
+    }
+
+    /// Whether the item [permits](Self::permits) all of `set`.
+    #[must_use]
+    pub fn permits_all(&self, set: &PermissionSet) -> bool {
+        set.iter().all(|permission| self.permits(&permission))
     }
 }
 
 /// Read the optional permission fields of the App item, matched by label. A missing
-/// `default_permissions` means the legacy set, a missing `extra_permissions` no extras.
+/// `default_permissions` means the legacy set, a missing `extra_permissions` no limit.
 /// A field that is repeated, present but empty, or refused by [`PermissionSet::parse`]
 /// is an error naming the field with a fixed reason: no reason quotes a value.
 ///
@@ -75,29 +97,24 @@ pub(super) fn parse_permission_fields(
             "item \"{title}\": field \"{label}\" appears more than once"
         ))
     })?;
-    let read = |label: &str, absent: PermissionSet| -> Result<PermissionSet, PolicyError> {
+    let read = |label: &str| -> Result<Option<PermissionSet>, PolicyError> {
         let Some(value) = by_label.get(label).map(|v| v.trim()) else {
-            return Ok(absent);
+            return Ok(None);
         };
         if value.is_empty() {
             return Err(PolicyError::GithubApp(format!(
                 "item \"{title}\": field \"{label}\" is present but empty"
             )));
         }
-        let set = PermissionSet::parse(value).map_err(|e: PermissionError| {
-            PolicyError::GithubApp(format!("item \"{title}\": field \"{label}\": {e}"))
-        })?;
-        if label == DEFAULT_PERMISSIONS_FIELD && set.sensitive().next().is_some() {
-            return Err(PolicyError::GithubApp(format!(
-                "item \"{title}\": field \"{label}\": {}",
-                PermissionError::SensitiveInDefault
-            )));
-        }
-        Ok(set)
+        PermissionSet::parse(value)
+            .map(Some)
+            .map_err(|e: PermissionError| {
+                PolicyError::GithubApp(format!("item \"{title}\": field \"{label}\": {e}"))
+            })
     };
     Ok(GithubPermissionPolicy {
-        default: read(DEFAULT_PERMISSIONS_FIELD, PermissionSet::legacy())?,
-        allowed_extras: read(EXTRA_PERMISSIONS_FIELD, PermissionSet::metadata_only())?,
+        default: read(DEFAULT_PERMISSIONS_FIELD)?.unwrap_or_else(PermissionSet::legacy),
+        allowed_extras: read(EXTRA_PERMISSIONS_FIELD)?,
     })
 }
 
@@ -340,17 +357,30 @@ impl GithubTokenPolicy {
     }
 }
 
+/// What doctor found about the App of one account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountProbe {
+    /// The account.
+    pub owner: String,
+    /// The App and installation.
+    pub policy: GithubTokenPolicy,
+    /// The sensitive permissions in its default set.
+    pub sensitive_defaults: Vec<Permission>,
+}
+
 /// What doctor found about the GitHub App.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GithubAppProbe {
     /// Explicit owner mappings, without key material.
-    Accounts(Vec<(String, GithubTokenPolicy)>),
+    Accounts(Vec<AccountProbe>),
     /// It loads.
     Loaded {
         /// The App's id.
         app_id: String,
         /// The installation tokens are minted for.
         installation_id: u64,
+        /// The sensitive permissions in its default set.
+        sensitive_defaults: Vec<Permission>,
     },
     /// None is configured, which is fine unless GitHub tokens are wanted.
     NotConfigured,
@@ -366,6 +396,7 @@ impl GithubAppProbe {
     pub fn of(read: Result<GithubAppKey, PolicyError>) -> Self {
         match read {
             Ok(key) => Self::Loaded {
+                sensitive_defaults: key.permissions.default.sensitive().collect(),
                 app_id: key.app_id,
                 installation_id: key.installation_id,
             },
@@ -485,7 +516,8 @@ mod tests {
             GithubAppProbe::of(load(RSA2048_PKCS8)),
             GithubAppProbe::Loaded {
                 app_id: APP_ID.to_owned(),
-                installation_id: INSTALLATION_ID
+                installation_id: INSTALLATION_ID,
+                sensitive_defaults: Vec::new(),
             }
         );
         assert_eq!(

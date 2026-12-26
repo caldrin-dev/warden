@@ -83,8 +83,8 @@ pub(super) fn not_approvable(view: &PendingView) -> Option<Html> {
 }
 
 /// A permission as the page writes it: `name: level`. One in `extras` is marked
-/// as an extra, a write one more strongly than a read one; a sensitive one, which
-/// is always an extra, is in the danger colour instead of either.
+/// as an extra, a write one more strongly than a read one; a sensitive one, extra or
+/// not, is in the danger colour instead.
 pub(super) fn permission(permission: &Permission, extras: &[Permission]) -> Html {
     let class = if permission.is_sensitive() {
         "perm sensitive"
@@ -98,10 +98,10 @@ pub(super) fn permission(permission: &Permission, extras: &[Permission]) -> Html
     html! { code class=(class) { (permission.name()) ": " (permission.level().as_str()) } }
 }
 
-/// What each sensitive permission among `extras` allows, one fixed line each, under
+/// What each sensitive permission in `set` allows, one fixed line each, under
 /// the list: the owner decides on these as much as on the repositories.
-fn sensitive_note(extras: &[Permission]) -> Html {
-    let sensitive: Vec<&Permission> = extras.iter().filter(|p| p.is_sensitive()).collect();
+fn sensitive_note(set: &PermissionSet) -> Html {
+    let sensitive: Vec<Permission> = set.sensitive().collect();
     html! {
         @if !sensitive.is_empty() {
             div.sensitive-note {
@@ -110,9 +110,9 @@ fn sensitive_note(extras: &[Permission]) -> Html {
                     span { "Sensitive permissions" }
                 }
                 ul {
-                    @for item in sensitive {
+                    @for item in &sensitive {
                         li {
-                            (permission(item, extras)) " can "
+                            (permission(item, &[])) " can "
                             (sensitive_meaning(item)) "."
                         }
                     }
@@ -133,7 +133,17 @@ pub(super) fn permissions(set: &PermissionSet, extras: &[Permission], beyond: &s
         @if !extras.is_empty() {
             span.detail { (extras.len()) " " (beyond) }
         }
-        (sensitive_note(extras))
+        (sensitive_note(set))
+    }
+}
+
+/// Whose tokens get the extras: a grant is the agent's, not one session's.
+fn reaches_every_session(agent: &AgentName) -> Html {
+    html! {
+        span.detail {
+            "Every session of " bdi { (agent) } " gets what is beyond the default too, in each \
+             token that does not ask for less, such as for a plain " code { "git push" } "."
+        }
     }
 }
 
@@ -401,6 +411,9 @@ pub(super) fn access(
         // The pending list has no stored set to show, only the approval page does.
         @if let Some(pending) = pending {
             (permissions(&pending.permissions.full, &pending.permissions.beyond_default, "beyond the default"))
+            @if !pending.permissions.beyond_default.is_empty() {
+                (reaches_every_session(agent))
+            }
             (was(&pending.permissions.full, &pending.replaces))
             (left_out_before(&pending.permissions.left_out_before))
         }

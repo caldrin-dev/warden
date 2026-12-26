@@ -97,8 +97,10 @@ WCAG AA contrast in both modes.
   grant holds beyond the owner's default are marked in the permission list, never
   by colour alone. A read extra (`.extra-read`) has a dotted underline, a write
   extra (`.extra-write`) is bold with a solid underline, and the count ("N beyond
-  the default") follows the list. A sensitive permission (`.sensitive`) is in
+  the default") follows the list. A sensitive permission (`.sensitive`), of the default
+  or an extra, is in
   `--deny`, bold, with a double underline, and wins over the read and write marks.
+  When a request holds extras, one sentence says that every session of the agent gets them.
   The sensitive note (`.sensitive-note`) under the list has a 1.5 px `--deny`
   frame, a warning icon and the heading "Sensitive permissions", then one fixed
   line for each: the permission and what it can do. It uses no new colour.

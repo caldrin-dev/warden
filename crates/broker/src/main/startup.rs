@@ -161,10 +161,7 @@ async fn secret_backend(
             Arc::new(
                 OnePasswordConnect::configured(connect)
                     .await
-                    .context("cannot load approved PostgreSQL credential catalog")?
-                    .with_requestable_permissions(
-                        config.github_request_all.then(GithubApi::public),
-                    ),
+                    .context("cannot load approved PostgreSQL credential catalog")?,
             ),
             None,
         )),

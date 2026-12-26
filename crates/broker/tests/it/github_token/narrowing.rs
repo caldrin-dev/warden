@@ -88,22 +88,23 @@ async fn narrowed_mint_asks_for_the_subset() {
 }
 
 #[tokio::test]
-async fn absent_permissions_mean_the_default_set() {
+async fn absent_permissions_mean_the_whole_grant() {
     let (broker, key, upstream) = granted().await;
-    // The grant's extra `checks:read` is not asked for: it was not named.
-    let default = [
+    // The grant's extra `checks:read` too.
+    let whole = [
+        ("checks", "read"),
         ("contents", "write"),
         ("issues", "write"),
         ("metadata", "read"),
         ("pull_requests", "write"),
     ];
-    upstream.script_github_token(answer(&broker, &default));
+    upstream.script_github_token(answer(&broker, &whole));
     let resp = mint_with(&broker, &key, json!({"repository": REPO})).await;
     assert_eq!(resp.status, StatusCode::OK, "{}", resp.body);
     assert_eq!(
         asked_permissions(&upstream),
         json!({
-            "contents": "write", "issues": "write",
+            "checks": "read", "contents": "write", "issues": "write",
             "metadata": "read", "pull_requests": "write"
         })
     );

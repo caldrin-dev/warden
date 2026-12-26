@@ -14,7 +14,6 @@ use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{AgentName, GithubTokenGrant, GrantAccess, Id};
 
 use super::github_pick::{Candidate, Pick, pick};
-use super::trimmed::never_granted;
 use super::{LimitRefusal, RequestError, Requests, parse};
 use crate::audit::{AuditEvent, bounded_text};
 use crate::per_agent::AgentPeriods;
@@ -33,8 +32,8 @@ pub struct ActiveGithubToken {
     /// `not_before` and `not_after` columns and its view say, so that a row changed
     /// since approval in any one of them cannot shorten it.
     pub window_secs: u64,
-    /// What the grant's tokens may have, read strictly. What a token gets is
-    /// [`Requests::github_mint_set`].
+    /// What the grant's tokens may have, read strictly. A token gets all of it unless
+    /// its call names less.
     pub permissions: PermissionSet,
     /// Whether its unused time is being counted, so that a use must start it again.
     pub(crate) is_counted_unused: bool,
@@ -79,11 +78,10 @@ pub(super) struct StoredGithubGrant {
     grant: GithubTokenGrant,
     /// See [`ActiveGithubToken::window_secs`].
     window_secs: u64,
+    not_before: i64,
     not_after: i64,
     /// Whether an installation rule made it, for the permissions that one call named.
     is_narrow: bool,
-    /// Whether the owner left a permission out of it or of a grant it renews.
-    trimmed: bool,
     is_counted_unused: bool,
 }
 
@@ -131,9 +129,9 @@ impl StoredGithubGrant {
             grant_id: parse(row, "id")?,
             grant,
             window_secs,
+            not_before,
             not_after,
             is_narrow,
-            trimmed: !never_granted(row)?.is_empty(),
             is_counted_unused: row.try_get("counted_unused")?,
         })
     }
@@ -207,8 +205,7 @@ impl Requests {
 
     /// The GitHub token grant `agent` may mint with now for `repository`, matched
     /// by name in any case, for a request that names `wanted` (see `github_pick` for
-    /// the rule). It reads storage only: what the token gets is
-    /// [`Requests::github_mint_set`]. Read for every mint, so that a revocation
+    /// the rule). It reads storage only, for every mint, so that a revocation
     /// or the end of the window stops the next one. A grant stored before scoping
     /// covers nothing. A grant that holds the repository's id under another name is
     /// a candidate too. Two candidates approved with the same extras are
@@ -279,10 +276,9 @@ impl Requests {
                 held.grant,
                 found,
                 held.window_secs,
-                held.not_after,
+                (held.not_before, held.not_after),
             )?;
             candidate.narrow = held.is_narrow;
-            candidate.trimmed = held.trimmed;
             candidate.is_counted_unused = held.is_counted_unused;
             candidates.push(candidate);
         }

@@ -1131,6 +1131,9 @@ is. There is no limit on how often an agent asks, so this call is never answered
   leniently by a client (an unknown name is text). Both are left out when no GitHub App is
   configured, and when the owner's fields cannot be read, which marks `github` unavailable;
   `extra_permissions` is also left out when the owner listed none beyond `metadata`. The CLI shows a sensitive extra marked.
+- `github.any_extra_permission` is `true` when the owner set no limit: an agent may then ask for
+  any permission that the App's installation holds, and `extra_permissions` is left out. It is
+  absent otherwise, and in the answers of older brokers.
 - When `grant_window_max` is present, it applies to every grant kind. The per-offer
   `max_window` fields are compatibility metadata. `github.max_window` is present only
   when a GitHub App is configured. Repositories are checked individually.
@@ -1323,8 +1326,7 @@ Mint a GitHub App installation token for one repository, under one of the agent'
 GitHub token grants that cover it, read anew for each call; the grant id is not sent. Signed.
 The body names the repository, as `owner/name`, and optionally `permissions`, and nothing else:
 any other field is refused. A token has the permissions the body names, or, when it names none,
-the owner's default set; it never has more than the grant holds. **An extra permission reaches
-a token only when the body names it.**
+**everything the grant holds, the approved extras too**. It never has more than the grant.
 
 ```json
 {"repository":"example-owner/example-repo"}
@@ -1345,13 +1347,10 @@ Which grant a token comes from, when several cover the repository (one per set o
   only which grant `grant_id` and the audit log name, and which revoke stops it. When no grant
   holds them all, the same order picks among every covering grant. The
   broker reports the missing level or withholds an unapproved name.
-- Without `permissions`, the least privileged covering grant in the same order, but one from
-  which the owner left a permission out, of the default or an extra, when approving it or a
-  grant it renews, only when every covering grant is such a one. The token gets the owner's
-  current `default_permissions`, limited to what that grant holds (per name, the lower
-  level). A default narrowed since the approval narrows the token; a widened one
-  never widens it past the grant. If the default cannot be read, the mint fails like any
-  storage failure.
+- Without `permissions`, the grant approved last, then the smallest grant id. A grant is passed
+  over when another covering one holds all of its permissions and more. The token gets everything
+  that the chosen grant holds. The owner's current `default_permissions` do not matter: a later
+  change neither narrows nor widens the token.
 - Two covering grants with the same extras are the `409` ambiguous answer below: approving
   never leaves two.
 - A covering grant whose stored permissions this version cannot read fails the mint with a
@@ -1364,7 +1363,7 @@ Which grant a token comes from, when several cover the repository (one per set o
 - `200`: `{"token":"ghs_…","expires_at":1793095212,"grant_id":"5e1c…","repository":"example-owner/example-repo","repository_id":1001,"permissions":"contents:write,issues:write,metadata:read,pull_requests:write"}`.
   `expires_at` is when GitHub ends the token, in Unix seconds, an hour after it was minted.
   The token is scoped to that repository's id and has the `permissions` the body asked for,
-  or the owner's default limited to the grant's, and nothing else. `permissions` is what GitHub says the token holds: `name:level` pairs sorted by
+  or all of the grant's, and nothing else. `permissions` is what GitHub says the token holds: `name:level` pairs sorted by
   name, joined with commas, and fewer than the grant's where GitHub gave fewer. If the owner
   removed a permission from the App after the grant was approved, GitHub may instead refuse
   the token, which is the `409` repository-unreachable answer below. A name the client does
@@ -1849,11 +1848,16 @@ text for a name it does not know.
 `"extra_permissions":"checks:read,actions:read"` inside `access`.
 The [set](github-app.md#permissions) must contain a permission beyond
 `metadata:read` and cannot accompany `automatic`. Malformed names return
-`400`. Only a level within the owner's current policy may be requested.
-The broker checks the policy at request time and during approval. It
+`400`. When the owner set a limit, only a level within it may be requested.
+The broker checks the limit at request time and during approval. It
 verifies live App and installation support before approval. The grant
-contains the defaults and the approved extras. For an extra outside policy
-the broker returns `400` with the following detail.
+contains the defaults and the approved extras.
+
+When the owner set no limit, the broker asks GitHub at request time whether
+the installation holds the extras beyond the default. If it lacks one, the
+answer is a `400` that names it (`INSTALLATION_LACKS`), and the owner is not
+asked. If GitHub cannot say, no request is made: try again later. For an extra
+outside the limit the broker returns `400` with the following detail.
 
 - `this broker does not allow that extra GitHub permission: ` and the permission
   (`EXTRA_NOT_ALLOWED`), or `<name>:<level> (only <level> is allowed)` when a lower level
@@ -1890,8 +1894,8 @@ the owner set another), which the approval page showed, plus the `extra_permissi
 made before this setting existed holds those four. It cannot reach another repository
 the App is installed on, though GitHub still lets it open a new issue on a public repository
 the App is installed on, and to be assumed, open issues and comment on any public repository,
-installed or not. A client chooses the repository, and gets an extra permission only by naming it
-in `permissions`; it can never widen the grant's. Unlike the other kinds, this grant gives the agent a credential that outlives
+installed or not. A client chooses the repository, and may narrow the token with
+`permissions`; it can never widen the grant's. Unlike the other kinds, this grant gives the agent a credential that outlives
 the grant: tokens last an hour, and neither revoking the grant nor its expiry recalls one,
 so a token can work for up to an hour past the grant's end. A client should keep the
 token only in memory or in a file only its user can read, mint another when less than 5

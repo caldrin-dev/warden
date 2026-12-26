@@ -15,8 +15,19 @@ fn id(n: u8) -> Id {
     format!("{n:032x}").parse().unwrap()
 }
 
-/// A candidate `n` holding `permissions` with `extras`, ending at `not_after`.
+/// A candidate `n` holding `permissions` with `extras`, ending at `not_after`. All were
+/// approved together.
 fn candidate(n: u8, permissions: &str, extras: Option<&str>, not_after: i64) -> Candidate {
+    approved_at(0, n, permissions, extras, not_after)
+}
+
+fn approved_at(
+    not_before: i64,
+    n: u8,
+    permissions: &str,
+    extras: Option<&str>,
+    not_after: i64,
+) -> Candidate {
     let repository = GrantRepository {
         name: "example-owner/example-repo".to_owned().try_into().unwrap(),
         id: 1001,
@@ -30,7 +41,7 @@ fn candidate(n: u8, permissions: &str, extras: Option<&str>, not_after: i64) -> 
         permissions: GrantedPermissions::from(&set(permissions)),
         extra_permissions: extras.map(|e| GrantedPermissions::from(&set(e))),
     };
-    Candidate::new(id(n), grant, repository, 86_400, not_after).unwrap()
+    Candidate::new(id(n), grant, repository, 86_400, (not_before, not_after)).unwrap()
 }
 
 fn picked(found: &Pick<'_>) -> Id {
@@ -48,33 +59,33 @@ fn no_candidate_is_none() {
 }
 
 #[test]
-fn no_wanted_picks_the_least_privileged() {
-    let candidates = [
-        candidate(
-            1,
-            "actions:write,contents:write",
-            Some("actions:write"),
-            100,
-        ),
-        candidate(2, "contents:write", None, 200),
-    ];
-    assert_eq!(picked(&pick(&candidates, None)), id(2));
+fn no_wanted_picks_a_grant_that_holds_all_of_another_even_an_older_one() {
+    for (wide_at, everyday_at) in [(10, 20), (20, 10)] {
+        let candidates = [
+            approved_at(everyday_at, 1, EVERYDAY, None, 900),
+            approved_at(wide_at, 2, SENSITIVE, Some("workflows:write"), 100),
+        ];
+        assert_eq!(picked(&pick(&candidates, None)), id(2));
+    }
 }
 
 #[test]
-fn a_trimmed_grant_is_last_when_nothing_is_wanted() {
-    let mut part = candidate(1, "contents:write", None, 100);
-    part.trimmed = true;
-    // Even after a sensitive one, whose extra no plain token gets.
-    let full = candidate(2, SENSITIVE, Some("workflows:write"), 200);
-    let both = [part.clone(), full];
-    assert_eq!(picked(&pick(&both, None)), id(2));
-    assert_eq!(picked(&pick(&both, Some(&set("contents:write")))), id(1));
-    // Alone it serves, and among several such the order is the usual one.
-    assert_eq!(picked(&pick(&both[..1], None)), id(1));
-    let mut wider = candidate(3, EVERYDAY, Some("pull_requests:write"), 50);
-    wider.trimmed = true;
-    assert_eq!(picked(&pick(&[wider, part], None)), id(1));
+fn no_wanted_picks_the_newest_of_grants_that_each_hold_something_else() {
+    let checks = "checks:read,contents:write,pull_requests:write";
+    for (sensitive_at, checks_at, newest) in [(10, 20, 2), (20, 10, 1), (10, 10, 1)] {
+        let candidates = [
+            approved_at(checks_at, 2, checks, Some("checks:read"), 100),
+            approved_at(sensitive_at, 1, SENSITIVE, Some("workflows:write"), 100),
+            approved_at(30, 3, EVERYDAY, None, 100),
+        ];
+        assert_eq!(picked(&pick(&candidates, None)), id(newest));
+    }
+    // The same permissions with other extras, as after a wider default: the newest too.
+    let same = [
+        approved_at(20, 1, SENSITIVE, None, 100),
+        approved_at(10, 2, SENSITIVE, Some("workflows:write"), 100),
+    ];
+    assert_eq!(picked(&pick(&same, None)), id(1));
 }
 
 #[test]
@@ -84,7 +95,6 @@ fn sensitive_grant_only_when_wanted_needs_it() {
         candidate(1, SENSITIVE, Some("workflows:write"), 100),
         candidate(2, EVERYDAY, None, 200),
     ];
-    assert_eq!(picked(&pick(&candidates, None)), id(2));
     assert_eq!(
         picked(&pick(&candidates, Some(&set("contents:write")))),
         id(2)
@@ -109,7 +119,8 @@ fn no_sensitive_comes_before_fewer_permissions() {
             100,
         ),
     ];
-    assert_eq!(picked(&pick(&candidates, None)), id(2));
+    let metadata = PermissionSet::metadata_only();
+    assert_eq!(picked(&pick(&candidates, Some(&metadata))), id(2));
 }
 
 #[test]
