@@ -17,10 +17,13 @@ use self::answer::Answer;
 use crate::github_http::{self, Failure, Payload};
 use crate::policy::GithubAppKey;
 
-/// Where GitHub's API and its uploads host are, and whom to trust there.
+/// Where GitHub's API and its uploads host are, and whom to trust there. Clones share
+/// the HTTP client.
 #[derive(Debug, Clone)]
 pub struct GithubApi {
     reference: std::sync::Arc<tokio::sync::Mutex<reference::Cache>>,
+    /// Built at the first call.
+    client: std::sync::Arc<std::sync::OnceLock<Client>>,
     base: Url,
     uploads: Url,
     ca_pem: Option<Vec<u8>>,
@@ -87,6 +90,7 @@ impl GithubApi {
     pub fn public() -> Self {
         Self {
             reference: std::sync::Arc::default(),
+            client: std::sync::Arc::default(),
             #[expect(clippy::expect_used, reason = "a constant URL that parses")]
             base: Url::parse("https://api.github.com").expect("constant URL"),
             #[expect(clippy::expect_used, reason = "a constant URL that parses")]
@@ -116,6 +120,7 @@ impl GithubApi {
     pub fn pinned(base: Url, uploads: Url, ca_pem: Vec<u8>) -> Self {
         Self {
             reference: std::sync::Arc::default(),
+            client: std::sync::Arc::default(),
             base,
             uploads,
             ca_pem: Some(ca_pem),
@@ -143,8 +148,15 @@ impl GithubApi {
         &self.uploads
     }
 
+    /// The one client of every call, which keeps connections open for the next. It
+    /// holds no credential: each request carries its own.
     pub(crate) fn client(&self) -> Result<Client, Failure> {
-        github_http::client(self.ca_pem.as_deref())
+        if let Some(client) = self.client.get() {
+            return Ok(client.clone());
+        }
+        // A failure is not kept, and two first calls at once keep one client.
+        let client = github_http::client(self.ca_pem.as_deref())?;
+        Ok(self.client.get_or_init(|| client).clone())
     }
 }
 

@@ -1,5 +1,9 @@
 # Security assessment
 
+**2026-12-26, one GitHub client.** Calls to GitHub share one HTTP client, with the same
+TLS, redirect, proxy and time limits, that keeps idle connections for 30 seconds. It holds
+no credential: each request carries its own. No rating changes.
+
 **2026-12-26, the owner decides GitHub permissions.** warden no longer keeps sensitive
 permissions out of the default, nor asks for an operator's setting before agents may request
 them. Risks 1 and 2 grow. When the App's item has no `extra_permissions`, an agent can

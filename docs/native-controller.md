@@ -307,6 +307,10 @@ operation separately.
    with the session UUID, generation UUID and broker fingerprint.
    Consumption is atomic and precedes dispatch. A consumed request may
    already have changed upstream state. Never replay it after response loss.
+   The broker learns whether the GitHub App holds a right only here, when it
+   asks GitHub for the token. If the App lacks the right or cannot reach the
+   repository, the answer is 403 `denied` and nothing was sent to the
+   repository. Add the right to the App, then send a new request.
 6. Withdraw active calls with `revoke`. On termination send
    `POST /native/close/{generation}`, verify the returned `closed` UUID
    and retry uncertain cleanup. A closed launch remains fenced across

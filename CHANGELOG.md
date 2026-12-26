@@ -66,6 +66,11 @@ if you want one.
   request's expiry instead of giving up after 11 minutes, and never give up sooner than that.
   With a broker that sends no expiry they still wait 11 minutes. What they say when they stop,
   and about a request already pending, gives the broker's expiry.
+- A [native controller](docs/native-controller.md)'s GitHub or Git operation no longer asks GitHub
+  what the App may do before it asks for the token. With `WARDEN_GITHUB_REQUEST_ALL=1` it did so
+  six to nine times. When the App lacks the permission, GitHub refuses the token and the operation
+  answers `denied`, not `unavailable`.
+- Calls to GitHub reuse open connections.
 - An [automatic approval rule](docs/github-app.md#automatic-approvals) can give grants of more
   than one hour. The review page warns. The default stays 15 minutes, and the operator's limit
   on a secret still applies.

@@ -4,7 +4,7 @@
 use super::super::{intent, limit};
 use super::{Action, Failure, Use, requests};
 use crate::{
-    github_app::{self, InstallationToken},
+    github_app::{self, InstallationToken, MintError},
     github_http::{self, Payload},
     proxy,
 };
@@ -13,7 +13,7 @@ use http::{HeaderMap, Method};
 use secrecy::ExposeSecret as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use warden_broker_proto::{github_permissions::PermissionSet, release::RepoName};
+use warden_broker_proto::release::RepoName;
 use zeroize::Zeroizing;
 
 mod graph;
@@ -144,14 +144,9 @@ pub(super) async fn mint(grant: &Use<'_>) -> Result<InstallationToken, Failure> 
     let i = &grant.entry.intent;
     let (revision, id) = limit::authorized(state, grant.delegate, i).await?;
     let id = id.ok_or(Failure::Denied)?;
-    let app = state.backend.github_app(i.repository.owner()).await?;
-    let limits = app.permissions();
-    let wanted = PermissionSet::parse(limit::github_right(&i.action).ok_or(Failure::Denied)?)
-        .map_err(|_| Failure::Denied)?;
+    let (app, wanted) = limit::app_for(state, i).await?;
     if revision != grant.entry.revision
         || app.policy().destination_digest() != grant.entry.destination
-        || !limits.permits_all(&wanted)
-        || wanted.sensitive().next().is_some()
     {
         return Err(Failure::Denied);
     }
@@ -165,7 +160,15 @@ pub(super) async fn mint(grant: &Use<'_>) -> Result<InstallationToken, Failure> 
         state.clock.now(),
     )
     .await
-    .map_err(|_| Failure::Unavailable)?;
+    .map_err(|error| {
+        tracing::warn!(delegate = %grant.delegate, %error, "minting a GitHub token for a controller failed");
+        match error {
+            // The installation lacks a permission or the repository. Nothing was sent, and
+            // a retry gets the same answer.
+            MintError::NotAccessible => Failure::Denied,
+            _ => Failure::Unavailable,
+        }
+    })?;
     if minted.granted != wanted || minted.token.expires_at <= state.clock.now() {
         return Err(Failure::Denied);
     }

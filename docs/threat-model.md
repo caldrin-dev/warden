@@ -1615,6 +1615,14 @@ The broker fetches public data from fixed paths without credentials.
 Partial data can delay approval. Pausing a rule cannot recall tokens
 already issued.
 
+**For a native controller's operation, only GitHub says what the App holds.** The
+broker checks the operator's scopes and the App's item at each step, and does not
+ask GitHub before it mints. Each operation mints its own token. GitHub refuses one
+with a permission that the installation lacks, and the broker refuses one with less
+than the operation needs, before anything is sent to the repository. A permission
+that you take from the App therefore stops the next token. A token minted before
+the change is GitHub's to stop.
+
 **Multiple accounts share one broker and vault.** Every enrolled agent can
 ask about any configured repository. A compromise of the host or vault
 exposes all configured App keys. The broker reads all tagged items to
