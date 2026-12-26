@@ -1347,9 +1347,10 @@ Which grant a token comes from, when several cover the repository (one per set o
   only which grant `grant_id` and the audit log name, and which revoke stops it. When no grant
   holds them all, the same order picks among every covering grant. The
   broker reports the missing level or withholds an unapproved name.
-- Without `permissions`, the grant approved last, then the smallest grant id. A grant is passed
-  over when another covering one holds all of its permissions and more. The token gets everything
-  that the chosen grant holds. The owner's current `default_permissions` do not matter: a later
+- Without `permissions`, a grant is passed over when another covering one holds all of its
+  permissions and more. Of the others: one that holds `contents:write` first, then one from which
+  the owner left nothing out, then the one approved last, then the smallest grant id. The token
+  gets everything that the chosen grant holds and the App's installation still does. The owner's current `default_permissions` do not matter: a later
   change neither narrows nor widens the token.
 - Two covering grants with the same extras are the `409` ambiguous answer below: approving
   never leaves two.
@@ -1406,8 +1407,10 @@ Which grant a token comes from, when several cover the repository (one per set o
 - `409` `{"error":"GitHub would not issue a token with this grant's permissions: the App's
   installation no longer holds contents:write,issues:write"}` (`INSTALLATION_LOST`; the
   missing permissions follow the fixed text, joined with `,`): GitHub refused the token and the
-  installation lacks permissions the grant was approved with. Do not retry: the owner gives
-  them back to the App on GitHub. It costs the hourly budget too.
+  installation lacks permissions that the call named. Do not retry: the owner gives
+  them back to the App on GitHub. It costs the hourly budget too. A call that names no
+  permissions gets a token with those of the grant that are left, listed in `permissions`, and
+  this answer only when nothing but `metadata` is left.
 - `409` `{"error":"the GitHub App changed; request a new grant"}`: the App or installation
   is no longer the one the owner approved.
 - `409` `{"error":"grant revoked during the call"}` or `{"error":"grant expired during the

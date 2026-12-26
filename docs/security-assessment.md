@@ -6,11 +6,13 @@ them. Risks 1 and 2 grow. When the App's item has no `extra_permissions`, an age
 ask for anything the App holds, administration included, and only the App's permissions on
 GitHub and the owner's reading of the page stand in the way. A sensitive default is in every
 new grant. An approved extra is in every token of every session of that agent, where a
-session used to have to name it. A saved Allow all rule reaches everything the App holds when
-the item sets no limit. What limits this: the page marks each sensitive permission in red and
-says what it can do and that every session gets it, `doctor` warns of a sensitive default, a
-limit that the owner set is enforced as before, and live grants and saved rules for exact
-permissions do not widen. See the [threat model](threat-model.md#github-tokens).
+session used to have to name it. An Allow all rule saved from now on reaches everything the App
+holds when the item sets no limit. Ordinary pushes keep a grant with a sensitive extra in use, so
+its end after 3 unused days seldom comes. What limits this: the page marks each sensitive
+permission in red and says what it can do and that every session gets it, `doctor` warns of a
+sensitive default, a limit that the owner set is enforced as before, and no live grant or saved
+rule widens: one for a whole installation keeps its earlier reach until the owner approves a
+review that shows the wider one. See the [threat model](threat-model.md#github-tokens).
 
 **2026-12-26, release 0.36.0: no local state.** The audit log moves from a file on
 the private volume to a table in the broker's database. The audience is only in the

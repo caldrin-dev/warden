@@ -7,7 +7,8 @@ All notable changes to this project are recorded here. The format follows
 ## [Unreleased]
 
 **Agents can ask for more GitHub permissions.** Without `extra_permissions` on the GitHub App's
-item, an agent may request anything that the App holds, and a saved Allow all rule gives it.
+item, an agent may request anything that the App holds. Your saved Allow all rules do not grow
+until you review them again.
 [Set a limit before the upgrade](docs/upgrading.md#you-decide-which-github-permissions-an-agent-gets)
 if you want one.
 
@@ -21,8 +22,17 @@ if you want one.
   while it is set. Leaving out `extra_permissions` replaces it.
 - **Breaking:** a GitHub token request that names no permissions gets everything its grant holds,
   so a plain `git push` has the extras you approved, in every session of that agent. The approval
-  page says so. With several grants, the newest is used, unless another one holds all of its
-  permissions and more. Narrowing `default_permissions` no longer narrows the tokens of live grants.
+  page says so. With several grants, one that another exceeds is not used; of the others, one that
+  can push comes first, then one from which you left nothing out, then the newest. Narrowing
+  `default_permissions` no longer narrows the tokens of live grants.
+- **Breaking:** an Allow all or Selected only rule for a whole installation, saved before this
+  version, keeps to the default permissions that are not sensitive and the extras that the GitHub
+  App's item lists. Its card leads to a review of the wider access, which your passkey approves. If
+  you ran with `WARDEN_GITHUB_REQUEST_ALL=1`, such rules cover less until then.
+- After you take a permission from the GitHub App, a token request that names no permissions gets
+  what is left of its grant. It used to be refused. One that names the missing permission still is.
+- The approval page says when this version of warden does not know a GitHub permission, in place of
+  a general description.
 - `default_permissions` may hold a sensitive permission. The approval page marks it in red, and
   `warden-server doctor` warns of it. It used to make the App unusable.
 - `warden list` and `GET /v1/offers` say when an agent may ask for any permission that the App

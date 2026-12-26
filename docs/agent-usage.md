@@ -909,8 +909,8 @@ Other GitHub requests default to `30d`.
 A token can be narrower than its grant. `warden github token --repo owner/name` mints one with
 everything the grant holds, and `--permissions` gives the token exactly the set it names, such as
 a read-only check. With several grants on the repository, the broker mints from the least
-privileged one holding the named set, or, when none is named, from the newest one that no other
-grant exceeds:
+privileged one holding the named set. When none is named, it passes over a grant that another one
+exceeds, and prefers one that can push, then one approved whole, then the newest:
 
 ```sh
 warden github token --repo example-owner/example-repo --permissions checks:read

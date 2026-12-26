@@ -163,6 +163,12 @@ A limit in the App item's `extra_permissions` applies to these rules too.
 **Without that field, Allow all gives whatever the App and its installation
 hold**, administration and admin levels included.
 
+A rule saved by 0.36.0 or earlier keeps the reach it had: the default
+permissions that are not sensitive, and the extras that the item lists. Other
+requests wait for you. Its card says so, and **Review wider access** opens the
+review, which shows what the rule will cover from then on. Any new version of
+the rule, also one that changes only its limits, has the wider reach.
+
 ## File-managed approvals
 
 Set `WARDEN_GITHUB_RULES_FILE` to an absolute path on the broker. This
@@ -303,7 +309,8 @@ App holds it as the repository permission Variables, which GitHub's API names `a
 
 Every admin level and every name new to warden counts as sensitive too. You can allow all
 of them, as extras or in `default_permissions`, but not delegate them to a controller. The
-approval page shows them in red and says what each can do. Check that before approving one.
+approval page shows them in red and says what each can do, or that this version of warden does
+not know the name. Check that before approving one.
 **In the default, a sensitive permission is part of every new request**, and
 `warden-server doctor` warns of it. The CLI asks for 15 minutes by default when an extra is
 sensitive, and for 30 days otherwise, also when the default is. A token minted near the end
@@ -326,9 +333,11 @@ extras too. An agent can ask for less, with `warden github token --permissions <
 git, `WARDEN_GITHUB_PERMISSIONS`. Nothing can mint more than the grant.
 
 When an agent holds several grants on a repository, a request that names permissions uses the
-least privileged grant that holds them. One that names none uses the newest grant, but never
-one whose permissions another grant holds too, with more. So a plain `git push` has the extra
-you just approved. The audit log names the grant that was used.
+least privileged grant that holds them. One that names none never uses a grant whose
+permissions another grant holds too, with more. Among the others it takes one that can push
+(`contents:write`) first, then one from which you left nothing out, then the newest. So a plain
+`git push` has the extra you just approved, unless you left out part of that request. The audit
+log names the grant that was used.
 
 **The App and installation must both hold what you set.** The approval
 page checks both on display and at the beginning and end of approval.
@@ -337,8 +346,10 @@ Give the App those permissions on GitHub first
 approved with, so its tokens never hold more than that set. A changed default reaches only new
 requests and renewals: **to take a permission back from a live grant, revoke it.** If you remove a permission from the App after a grant was approved with
 it, GitHub may refuse to mint the grant's tokens. The broker then reads what the installation
-holds, and the agent gets `409` naming the permissions of the grant that are missing. Give
-them back to the App, or have the agent ask for a new grant. If the broker cannot read the
+holds. A token request that names no permissions gets those of the grant that are left, and the
+audit entry lists them. One that names a missing permission, or a grant with nothing but
+`metadata` left, gets `409` naming what is missing. Give it back to the App, or have the agent
+ask for a new grant. If the broker cannot read the
 installation, the agent gets the repository-unreachable error instead, and you should check
 the App's permissions on GitHub against the grant's set, which the grants page lists. Where GitHub instead grants a token less than
 the grant holds, the token is served with what GitHub granted, and the response and the audit
@@ -530,6 +541,10 @@ with [`WARDEN_GITHUB_UNUSED_DAYS`](configuration.md), or `0` to turn this off.
   broker's memory or GitHub then fails. A call for a permission the grant lacks does not count.
   Neither does a token that the CLI kept on the agent's machine, so the count can start up to an
   hour early.
+- **With several grants, only the one that gives the token is used.** Each plain `git push` counts
+  for the wider grant, so a sensitive extra that you approved for long does not end after 3 days
+  while the agent pushes. The everyday grant beside it goes unused and can end first, and when the
+  wider one ends too, the next push asks you again. Give a sensitive extra a short window.
 - **How days are counted:** only while the server runs, never by its clock. A server that is
   often stopped ends a grant later, not earlier. The grant still ends at the time you approved.
 - **What puts the end off:** a request of the same agent that waits for you, until it is decided

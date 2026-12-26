@@ -30,11 +30,8 @@ installation holds, administration included. You still approve each request.
    value. A missing `extra_permissions` replaces it. If you had the variable and the field, the
    variable went beyond the field, and now the field limits: remove the field, or add to it what
    agents need. The variable left out admin levels, and a missing field does not.
-3. Look at your **Allow all** rules on Automatic approvals. They say that they allow all
-   permissions, administration included, but the item's limit applied to them too. Without
-   `extra_permissions`, such a rule now gives everything the App holds, without asking you.
-   Set the field, or remove the rule. The same holds for a [controller's](native-controller.md)
-   ceiling, except that a controller still never gets a sensitive permission.
+3. Check the ceiling of each [controller](native-controller.md). Without `extra_permissions`, the
+   item no longer limits it. A controller still never gets a sensitive permission.
 4. Look at the live GitHub grants on Access. Revoke one whose extra permissions should not be in
    each of the agent's tokens.
 
@@ -43,8 +40,20 @@ installation holds, administration included. You still approve each request.
 - A token request that names no permissions, such as a plain `git push`, gets everything its grant
   holds. This is also so for the grants you have: an extra that you approved before is from then on
   in the tokens of every session of that agent. No grant holds more than you approved.
-- When several grants fit such a request, the newest one is used, but never one that another
-  grant exceeds.
+- When several grants fit such a request, one that another grant exceeds is never used. Of the
+  others, one that can push comes first, then one from which you left nothing out, then the newest.
+- When you take a permission from the App, such a request gets what is left of its grant. It used to
+  be refused.
+- **Your saved rules for a whole installation do not grow**, from the web or from a permission
+  file. **Allow all** and **Selected only** keep to the default permissions that are not sensitive
+  and the extras that the item lists, and other requests wait for you. The rule's card on Automatic
+  approvals says so. To let a rule cover everything that the App holds, or everything you selected,
+  choose **Review wider access**, read the review and save it with your passkey. Any other edit of
+  the rule widens it too, and its review says so.
+- If you ran with `WARDEN_GITHUB_REQUEST_ALL=1`, these rules cover less after the upgrade, until you
+  save them again.
+- An earlier version cannot read a rule saved by the new one. To go back, restore the backup from
+  before the upgrade.
 - Narrowing `default_permissions` no longer narrows the tokens of live grants. Revoke the grant.
 - `default_permissions` may hold a sensitive permission. The approval page marks it in red, and
   `doctor` warns.

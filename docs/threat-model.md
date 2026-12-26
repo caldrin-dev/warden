@@ -1582,7 +1582,10 @@ them without a second prompt. Selected mode checks the whole requested set.
 Each grant still binds resolved repository IDs, the App and the agent key.
 When the App's item sets no `extra_permissions`, Allow all covers every level
 that the App and its installation hold, admin and future names included. Set
-that field to bound it. Public GitHub documentation can
+that field to bound it. A rule saved by 0.36.0 or earlier does not grow by
+itself: it keeps to the default permissions that are not sensitive and the
+extras that the item lists, until a passkey approves a review that shows the
+wider reach. Loading a permission file is no such approval. Public GitHub documentation can
 affect which levels appear, but cannot increase either live ceiling.
 The broker fetches public data from fixed paths without credentials.
 Partial data can delay approval. Pausing a rule cannot recall tokens
@@ -1677,8 +1680,8 @@ What an attacker gets, and what stops it:
 - **Without `extra_permissions`, an agent can ask for anything the App holds.** That includes
   sensitive permissions such as `administration`, `workflows`, `secrets` and `organization_*`.
   **The controls are then the App's own permissions on GitHub and the owner's reading of the
-  approval page**, which marks each sensitive permission in red and says what it can do. An
-  agent with a prompt-injected goal can ask for the most harmful one and give a good reason. To
+  approval page**, which marks each sensitive permission in red and says what it can do, or that
+  this version does not know the name. An agent with a prompt-injected goal can ask for the most harmful one and give a good reason. To
   bound that, give the App only what agents may need, or set `extra_permissions`: the broker
   refuses anything outside it before the owner is asked, and again at each view, begin and
   finish of the page. Narrowing it does not end a live grant.
@@ -1702,8 +1705,10 @@ What an attacker gets, and what stops it:
 - **Which grant a token comes from** decides what a plain token can do, and which revoke stops
   it. A mint that names permissions uses the least privileged grant that holds them (no
   sensitive permission first, then the fewest permissions, then the soonest end). One that
-  names none uses the newest, passing over a grant when another holds all of its permissions and
-  more. The audit log names the grant. The check after GitHub answers repeats that choice for the
+  names none passes over a grant when another holds all of its permissions and more, then prefers
+  one with `contents:write`, then one from which the owner left nothing out, then the newest. If
+  the installation no longer holds all of that grant, such a mint gets what is left, never more
+  than was approved, and the audit entry lists it. The audit log names the grant. The check after GitHub answers repeats that choice for the
   same request and withholds the token unless it finds the same grant still active, so
   revoking the grant during a mint gives that mint nothing.
 - While any live grant of the agent cannot be read, whatever its kind, the mint is
@@ -1792,7 +1797,9 @@ What holds:
 - **A grant that its agent leaves unused ends**, after 14 days, or 3 with a sensitive
   permission ([how it is counted](github-app.md#grants-that-nobody-uses)). This removes
   forgotten access, not hostile access: whoever holds the agent's key keeps a grant open with one
-  call now and then, until the end you approved. Whatever is unclear, such as a damaged count, a
+  call now and then, until the end you approved. Ordinary pushes do so too: a plain token comes
+  from the widest grant, so one with a sensitive extra stays in use although nobody needs the
+  extra. Only its window ends it then. Whatever is unclear, such as a damaged count, a
   damaged grant of the agent or a time when the check cannot run, makes a grant end later, never
   earlier. That gives no access by itself, as each use is still checked. The exception is a call
   refused before a grant is chosen and checked, as when the server's clock or the agent's is wrong by
