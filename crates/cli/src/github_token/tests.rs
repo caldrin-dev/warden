@@ -10,7 +10,10 @@ use warden_broker_proto::github_token::GithubTokenResponse;
 use warden_broker_proto::release::RepoName;
 
 use super::cache::{AskedSet, Cache, Entry, well_formed};
-use super::{Caller, Identity, MIN_REMAINING_SECS, explain, goal_for, repository_for, serve_from};
+use super::{
+    Caller, Identity, MIN_REMAINING_SECS, cannot_push, explain, goal_for, repository_for,
+    serve_from,
+};
 use crate::client::CallError;
 use crate::{EXIT_ERROR, EXIT_NO_GRANT, Exit};
 
@@ -50,7 +53,23 @@ fn response(token: &str, expires_at: i64, repository: &str, id: u64) -> GithubTo
         repository: repo(repository),
         repository_id: id,
         permissions: None,
+        lost: Vec::new(),
     }
+}
+
+/// A token that lost what a push needs is worth a word; one that lost anything else is not.
+#[test]
+fn a_token_that_cannot_push_says_why() {
+    let mut answer = response(FRESH, NOW + 3600, REPO, 1001);
+    assert_eq!(cannot_push(&answer, &repo(REPO)), None);
+    answer.lost = vec!["issues:write".to_owned()];
+    assert_eq!(cannot_push(&answer, &repo(REPO)), None);
+    answer.lost.push("contents:write".to_owned());
+    let hint = cannot_push(&answer, &repo(REPO)).unwrap();
+    for says in [REPO, "will fail", "contents:write", "ask the owner"] {
+        assert!(hint.contains(says), "{says}: {hint}");
+    }
+    assert!(!hint.contains(FRESH), "{hint}");
 }
 
 fn entry(token: &str, expires_at: i64, repository: &str, id: u64) -> Entry {

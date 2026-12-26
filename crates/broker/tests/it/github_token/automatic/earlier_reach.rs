@@ -65,6 +65,12 @@ async fn with_rule(selected: Option<&str>) -> (TestBroker, HttpsUpstream, Privat
         ("checks", "read"),
         ("workflows", "write"),
     ])));
+    let rule = save_rule(&broker, selected).await;
+    (broker, upstream, key, rule)
+}
+
+/// Save a rule for the whole installation: for all permissions, or for `selected`.
+async fn save_rule(broker: &TestBroker, selected: Option<&str>) -> Id {
     let mut form = input();
     form["rule"]["repositories"] = json!([]);
     form["rule"]["installation"] = json!("example-owner");
@@ -78,8 +84,7 @@ async fn with_rule(selected: Option<&str>) -> (TestBroker, HttpsUpstream, Privat
              &extras={extras}&cap=15m&scheduled={mode}"
         ))
         .await;
-    let rule = enable_review(&broker, None, form, &review).await;
-    (broker, upstream, key, rule)
+    enable_review(broker, None, form, &review).await
 }
 
 /// Ask for `REPO` with `extras`. What was not approved is withdrawn again.
@@ -149,6 +154,49 @@ async fn a_rule_saved_now_covers_what_the_app_holds() {
         let minted = named_mint(&broker, &key, "checks:read").await;
         assert_eq!(minted.status, StatusCode::OK, "{}", minted.body);
     }
+}
+
+/// Two rules for one installation: what the earlier Allow all rule does not cover, the newer
+/// Selected one does, for a request and for a mint that names its permissions.
+#[tokio::test]
+async fn an_earlier_allow_all_rule_does_not_hide_a_newer_selected_one() {
+    let (broker, upstream, key, _) = with_rule(None).await;
+    age_rules(&broker).await;
+    ask(&broker, &upstream, &key, Some("checks:read"), false).await;
+    save_rule(&broker, Some(SELECTED)).await;
+
+    resolved(&broker, &upstream, 1001);
+    upstream.script_github_token(super::super::token_answer(
+        "ghs_test_0123456789",
+        broker.clock.now() + 3600,
+        &[(1001, REPO)],
+        &[("checks", "read"), ("metadata", "read")],
+        "selected",
+    ));
+    let minted = named_mint(&broker, &key, "checks:read").await;
+    assert_eq!(minted.status, StatusCode::OK, "{}", minted.body);
+    ask(&broker, &upstream, &key, Some("administration:write"), true).await;
+    // Neither covers this one.
+    ask(&broker, &upstream, &key, Some("workflows:write"), false).await;
+}
+
+/// A rule for one repository that has ended gives nothing, so it hides none either.
+#[tokio::test]
+async fn an_ended_rule_for_a_repository_does_not_hide_one_for_the_installation() {
+    let (broker, upstream, key, _) = with_rule(None).await;
+    let end = broker.clock.now() + 3600;
+    resolved(&broker, &upstream, 1001);
+    let review = broker
+        .get(&format!(
+            "/automatic/review?agent={AGENT}&repositories=example-owner%2Fexample-repo\
+             &extras=&cap=15m&expires_at={end}"
+        ))
+        .await;
+    let mut form = input();
+    form["rule"]["expires_at"] = json!(end);
+    enable_review(&broker, Some(&upstream), form, &review).await;
+    broker.clock.advance(3600);
+    ask(&broker, &upstream, &key, None, true).await;
 }
 
 /// A sensitive default made the App unusable when the rule was saved, so the owner never

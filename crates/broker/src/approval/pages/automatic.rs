@@ -308,6 +308,7 @@ pub(in crate::approval) fn review(
         main.review {
             @let managed = plan.scopes.iter().any(|s| matches!(s.target, RuleTarget::Installation { file_owner: Some(_), .. }));
             h1 { @if managed { (managed_heading(&plan.scopes[0])) } @else { "Always approve this access?" } }
+            (super::github_token::sensitive_line(&named_permissions(&plan.scopes)))
             @if let Some(replaced) = plan.replaced() { (wider_reach(replaced, &plan.scopes)) }
             @for scope in &plan.scopes {
                 section.card.rule-review {
@@ -379,6 +380,22 @@ pub(in crate::approval) fn review(
         true,
         &content,
     )
+}
+
+/// Every GitHub permission that `scopes` name. A rule that allows all names none: its
+/// first sentence says that it includes administration.
+fn named_permissions(scopes: &[RuleScope]) -> PermissionSet {
+    scopes
+        .iter()
+        .filter_map(|scope| match &scope.target {
+            RuleTarget::Github(github) => Some(&github.permissions),
+            RuleTarget::Installation {
+                permissions: InstallationPermissions::Selected(set),
+                ..
+            } => Some(set),
+            RuleTarget::Installation { .. } | RuleTarget::Exact(_) => None,
+        })
+        .fold(PermissionSet::metadata_only(), |all, set| all.union(set))
 }
 
 /// What an installation rule covers while it keeps its earlier reach.

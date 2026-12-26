@@ -98,6 +98,21 @@ pub(super) fn permission(permission: &Permission, extras: &[Permission]) -> Html
     html! { code class=(class) { (permission.name()) ": " (permission.level().as_str()) } }
 }
 
+/// The names of the sensitive permissions in `set`, in red, for directly under the heading
+/// of a page that gives them. The agent chooses how many repositories, extras and grants
+/// the page lists, so what follows can be longer than the screen.
+pub(super) fn sensitive_line(set: &PermissionSet) -> Html {
+    let sensitive: Vec<Permission> = set.sensitive().collect();
+    html! {
+        @if !sensitive.is_empty() {
+            p.sensitive-line {
+                (icon(14, "2.4", &warning_icon()))
+                span { "Sensitive: " (listed(sensitive.into_iter(), &[])) }
+            }
+        }
+    }
+}
+
 /// What each sensitive permission in `set` allows, one fixed line each, under
 /// the list: the owner decides on these as much as on the repositories.
 fn sensitive_note(set: &PermissionSet) -> Html {
@@ -198,9 +213,10 @@ fn left_out_before(permissions: &[Permission]) -> Html {
     }
 }
 
-/// The permissions of `set`, comma separated.
+/// The permissions of `set`, comma separated, the sensitive ones first.
 pub(super) fn permission_list(set: &PermissionSet, extras: &[Permission]) -> Html {
-    listed(set.iter(), extras)
+    let ordinary = set.iter().filter(|p| !p.is_sensitive());
+    listed(set.sensitive().chain(ordinary), extras)
 }
 
 /// `permissions`, comma separated, those in `extras` marked.
@@ -404,6 +420,7 @@ pub(super) fn access(
     let left_out = pending.map_or(0, |pending| pending.left_out.repositories.len());
     let fewer = pending.is_some_and(|pending| !pending.left_out.permissions.is_empty());
     html! {
+        @if let Some(pending) = pending { (sensitive_line(&pending.permissions.full)) }
         @if left_out > 0 {
             p.notice-count {
                 (repos.len()) " of the " (repos.len() + left_out) " repositories asked for"

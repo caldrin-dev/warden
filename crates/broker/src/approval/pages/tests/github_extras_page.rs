@@ -7,6 +7,7 @@ use warden_broker_proto::github_token::GrantScope;
 
 use super::github_fixtures::{
     REPO, extras_view, github_view, grant_with_extras, name, page, resolved, scope_of, scoped,
+    sensitive_many_review, sensitive_many_view,
 };
 use crate::approval::pages::grants;
 use crate::requests::LinkHosts;
@@ -84,6 +85,57 @@ fn whose_tokens_get_the_extras_is_said_before_what_the_sensitive_ones_allow() {
     let at = |text: &str| html.find(text).unwrap_or_else(|| panic!("{text}: {html}"));
     assert!(at("3 beyond the default") < at("Every session of "));
     assert!(at("Every session of ") < at("Sensitive permissions"));
+}
+
+/// The agent chooses how many repositories, extras and replaced grants the page lists, so
+/// none of them comes before the red line, on the approval page and the review of a rule.
+#[test]
+fn the_sensitive_names_come_before_all_that_the_agent_can_lengthen() {
+    const LINE: &str = r#"<p class="sensitive-line">"#;
+    const NAMED: &str = r#"Sensitive: <code class="perm sensitive">workflows: write</code></span>"#;
+    let approval = page(&sensitive_many_view());
+    let review = sensitive_many_review().into_string();
+    for (html, order) in [
+        (
+            &approval,
+            &[
+                "</h1>",
+                LINE,
+                NAMED,
+                "This request covers 10 repositories",
+                "example-owner/service-0",
+                "example-owner/service-9",
+                "Can push and merge",
+                "Approving also ends",
+                "Permissions: <code class=\"perm sensitive\">workflows: write</code>",
+                "actions: read",
+                "5 beyond the default",
+                "Every session of ",
+                "Sensitive permissions",
+            ][..],
+        ),
+        (
+            &review,
+            &[
+                "</h1><p class=\"sensitive-line\">",
+                NAMED,
+                "example-owner/service-0",
+                "Permissions: <code class=\"perm sensitive\">workflows: write</code>",
+                "Sensitive permissions",
+            ][..],
+        ),
+    ] {
+        let mut from = 0;
+        for text in order {
+            let at = html[from..].find(text);
+            from += at.unwrap_or_else(|| panic!("{text} is missing or too early: {html}"));
+        }
+        let before = html.split(LINE).next().unwrap();
+        assert!(!before.contains("service-"), "{before}");
+    }
+    // Without a sensitive permission there is no line.
+    let plain = page(&extras_view(READ_AND_WRITE));
+    assert!(!plain.contains("Sensitive: "), "{plain}");
 }
 
 /// GitHub can offer a permission that this version does not know: the page guesses nothing.

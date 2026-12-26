@@ -1,7 +1,7 @@
 //! Out-of-band notifications that tell the owner a request needs approval.
 //!
-//! Notifications carry the agent, target, the session label the agent stated, a
-//! truncated goal and the approval link, never secrets, and never the link a
+//! Notifications carry the agent, target, the sensitive GitHub permissions asked for, the
+//! session label the agent stated, a truncated goal and the approval link, never secrets, and never the link a
 //! request states: a notifier could preview it, fetching a page the agent chose. [`Fallback`] tries the configured channels in order
 //! and stops at the first that accepts; the channels are chosen by
 //! [`ChannelSettings`].
@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use url::Url;
+use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::{AgentName, CreateRequest};
 
 mod channels;
@@ -24,6 +25,9 @@ pub use ntfy::Ntfy;
 
 /// Longest goal, in characters, sent in a notification.
 const GOAL_LIMIT: usize = 200;
+
+/// Most sensitive permissions that a notification names; it counts the others.
+const SENSITIVE_LIMIT: usize = 5;
 
 /// How long [`Fallback`] waits for each notifier.
 const NOTIFY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -40,6 +44,25 @@ pub struct Doorbell {
     pub message: String,
     /// Approval page the owner should open.
     pub url: Url,
+}
+
+impl Doorbell {
+    /// This notification with the sensitive permissions of `set` named first in its body.
+    /// The title names them last, after the repositories, and a phone cuts it short: how
+    /// many repositories a request names is the agent's choice.
+    #[must_use]
+    pub fn naming_sensitive(mut self, set: &PermissionSet) -> Self {
+        let names: Vec<String> = set.sensitive().map(|p| p.to_string()).collect();
+        let shown = names.len().min(SENSITIVE_LIMIT);
+        if shown > 0 {
+            let mut line = format!("Sensitive: {}", names[..shown].join(", "));
+            if names.len() > shown {
+                line = format!("{line} and {} more", names.len() - shown);
+            }
+            self.message = format!("{line}\n{}", self.message);
+        }
+        self
+    }
 }
 
 /// Why a notification could not be delivered. Never contains a URL, so secret

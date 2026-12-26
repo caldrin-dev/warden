@@ -12,6 +12,7 @@ use warden_broker::notify::{
 };
 use warden_broker::testkit::ClosedPort;
 use warden_broker::testkit::wait::HANG;
+use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::{Access, AgentName, CreateRequest, Goal, TargetName, UnixUser, Window};
 use wiremock::matchers::{body_json, header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -208,6 +209,37 @@ fn doorbell_truncates_goal_at_200_chars() {
     let long = "é".repeat(201);
     let d = doorbell(&agent, "ssh root@pi", &request(&long), url);
     assert_eq!(d.message, format!("{}…", "é".repeat(200)));
+}
+
+/// The body names the sensitive permissions before anything the agent wrote, and counts
+/// those that it leaves out.
+#[test]
+fn doorbell_names_sensitive_permissions_first() {
+    let agent = AgentName::try_from("bot".to_owned()).unwrap();
+    let url = Url::parse("https://warden.example/approve/abc").unwrap();
+    let mut asked = request("Push the fix");
+    asked.session = Some("release-work".parse().unwrap());
+    let naming = |set: &str| {
+        doorbell(&agent, "github token", &asked, url.clone())
+            .naming_sensitive(&PermissionSet::parse(set).unwrap())
+            .message
+    };
+    let rest = "Session stated by the agent: release-work\nPush the fix";
+    assert_eq!(naming("checks:read,contents:write"), rest);
+    assert_eq!(
+        naming("checks:read,secrets:read,workflows:write"),
+        format!("Sensitive: secrets:read, workflows:write\n{rest}")
+    );
+    assert_eq!(
+        naming(
+            "actions_variables:read,administration:write,dependabot_secrets:read,\
+             environments:write,repository_hooks:write,secrets:read,workflows:write"
+        ),
+        format!(
+            "Sensitive: actions_variables:read, administration:write, dependabot_secrets:read, \
+             environments:write, repository_hooks:write and 2 more\n{rest}"
+        )
+    );
 }
 
 #[tokio::test]

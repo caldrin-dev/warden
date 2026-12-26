@@ -106,6 +106,7 @@ impl Entry {
             repository,
             repository_id,
             permissions: _,
+            lost: _,
         } = response;
         Self {
             repository,

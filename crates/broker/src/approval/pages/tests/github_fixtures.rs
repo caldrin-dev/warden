@@ -11,6 +11,7 @@ use warden_broker_proto::{Access, CreateRequest, GrantAccess, Window};
 
 use super::{NOW, active, agent, approve, fingerprint, goal, grants, history, id, idle, pending};
 use crate::policy::GithubTokenPolicy;
+use crate::requests::automatic::{GithubScope, RuleTarget};
 use crate::requests::{
     Destination, GithubPending, HistoryEntry, InstallationCheck, LinkHosts, PendingEntry,
     ReplacedGrant, Resolution, ScopedRepository, StoredPermissions, Unused,
@@ -261,6 +262,43 @@ pub(super) fn extras_view(extras: &str) -> crate::requests::PendingView {
     view
 }
 
+/// The longest request an agent can file for a sensitive permission: ten repositories, and
+/// ordinary extras that sort before it. It also ends a grant.
+pub(super) fn sensitive_many_view() -> crate::requests::PendingView {
+    let mut view =
+        extras_view("actions:read,checks:read,deployments:write,packages:write,workflows:write");
+    let repositories: Vec<_> = (0..10)
+        .map(|n| scoped(2001 + n, &format!("example-owner/service-{n}"), None))
+        .collect();
+    let Access::GithubToken(asked) = &mut view.request.access else {
+        panic!("expected a GitHub request");
+    };
+    asked.repositories = repositories.iter().map(|r| r.name.clone()).collect();
+    let github = view.github.as_mut().unwrap();
+    github.replaces = vec![replaced(11, &[(2001, "example-owner/service-0")])];
+    github.resolution = Resolution::Resolved(repositories);
+    view
+}
+
+/// The review of the rule that approves [`sensitive_many_view`] from now on.
+pub(super) fn sensitive_many_review() -> Html {
+    let view = sensitive_many_view();
+    let github = view.github.as_ref().unwrap();
+    let Access::GithubToken(asked) = &view.request.access else {
+        panic!("expected a GitHub request");
+    };
+    let (_, mut plan) = crate::requests::automatic::page_fixture();
+    plan.scopes[0].target = RuleTarget::Github(GithubScope {
+        scheduled: None,
+        repositories: github.resolution.scope().unwrap().list().to_vec(),
+        app_digest: "1".repeat(64),
+        permissions: github.permissions.full.clone(),
+        extras: asked.extra_permissions.clone(),
+    });
+    let approval = Some((Window::M30, &view, "example-approval-token"));
+    super::super::automatic::review(&plan, "reviewed", "{}", approval)
+}
+
 /// A request for an extra the owner's allowlist no longer holds.
 fn not_allowed_view() -> crate::requests::PendingView {
     let mut view = extras_view("checks:read,metadata:read");
@@ -500,6 +538,11 @@ pub(super) fn github_extras_pages() -> Vec<(&'static str, Html)> {
                 NOW,
             ),
         ),
+        (
+            "approve-github-token-sensitive-many",
+            approve(&sensitive_many_view(), &lnk, NOW),
+        ),
+        ("automatic-review-sensitive-many", sensitive_many_review()),
         (
             "approve-github-token-unknown",
             approve(

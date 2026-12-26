@@ -132,6 +132,62 @@ async fn a_plain_token_goes_on_without_what_the_app_lost() {
     assert!(refused.body.contains(&why), "{}", refused.body);
 }
 
+/// The token is of use for the rest, but GitHub would refuse a push with nobody told why.
+#[tokio::test]
+async fn a_plain_token_names_what_the_app_lost() {
+    let (broker, key, upstream) = unlimited(LEGACY).await;
+    let request = TestBroker::github_token_request("Push the fix", Window::H1, &[REPO]);
+    let (_, token) = broker.create_request("bot", request).await;
+    upstream.script_github_token(resolved(&broker, &[(1001, REPO)]));
+    let approved = broker.approve(&token, Window::H1).await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+
+    let held = |contents: &'static str| {
+        [
+            ("contents", contents),
+            ("issues", "write"),
+            ("metadata", "read"),
+            ("pull_requests", "write"),
+        ]
+    };
+    for (contents, lost) in [("read", json!(["contents:write"])), ("write", Value::Null)] {
+        let held = held(contents);
+        upstream.answer_github_installation(Some(installation(&held)));
+        if !lost.is_null() {
+            upstream.script_github_token(Scripted::with_body(422, "{}"));
+        }
+        upstream.script_github_token(token_answer(
+            "ghs_test_0123456789",
+            broker.clock.now() + 3600,
+            &[(1001, REPO)],
+            &held,
+            "selected",
+        ));
+        let plain = json!({"repository": REPO});
+        let minted = broker.api_post_json(&key, "/v1/github-token", &plain).await;
+        assert_eq!(minted.status, StatusCode::OK, "{}", minted.body);
+        assert_eq!(minted.json()["lost"], lost, "{}", minted.body);
+    }
+}
+
+/// The notification names them first too, a sensitive default included: its title ends with
+/// the extras, after as many repositories as the agent named.
+#[tokio::test]
+async fn the_notification_names_the_sensitive_permissions_first() {
+    let (broker, key, upstream) = unlimited("contents:write,workflows:write").await;
+    let more = [("administration", "write"), ("workflows", "write")];
+    upstream.answer_github_installation(Some(installation_with(&more)));
+    let asked = ask(&broker, &key, "administration:write").await;
+    assert_eq!(asked.status, StatusCode::CREATED, "{}", asked.body);
+    let bell = broker.capture.next().await;
+    assert!(
+        bell.message
+            .starts_with("Sensitive: administration:write, workflows:write\n"),
+        "{}",
+        bell.message
+    );
+}
+
 /// Nothing useful is left: a token that reads metadata alone would fail at GitHub, with
 /// nobody told why.
 #[tokio::test]

@@ -27,6 +27,9 @@ pub(crate) struct Scope {
     pub destination: String,
     pub repository: GrantRepository,
     pub permissions: PermissionSet,
+    /// Whether the call named no permissions. Such a token can have less than
+    /// `permissions`, once the App lost some, where a call that names them all is refused.
+    pub names_nothing: bool,
 }
 
 /// What an agent was told when its mint was refused. Holds nothing the agent's own

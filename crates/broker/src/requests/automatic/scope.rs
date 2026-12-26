@@ -8,7 +8,7 @@ use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{Access, AgentName, ApiGrant, CommitSigningGrant, Window};
 
 use super::{ENABLED, NEEDS_REVIEW, Rule, RuleScope, extras_slot, refused};
-use crate::policy::SshMode;
+use crate::policy::{GithubPermissionPolicy, SshMode};
 use crate::requests::{Destination, ReleaseFacts, RequestError, Requests, sha256_hex};
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -210,6 +210,16 @@ impl RuleTarget {
         )
     }
 
+    /// Whether this is an installation rule that covers all of `wanted`, for an App whose
+    /// item says `policy`. The item's own limit on a request is checked apart.
+    pub(super) fn reaches(&self, wanted: &PermissionSet, policy: &GithubPermissionPolicy) -> bool {
+        matches!(
+            self,
+            Self::Installation { permissions, full_reach, .. }
+                if permissions.permits(wanted) && (*full_reach || policy.permits_earlier(wanted))
+        )
+    }
+
     /// This target in the plan of a new version, whose review shows its full reach.
     pub(super) fn reviewed(mut self) -> Self {
         if let Self::Installation { full_reach, .. } = &mut self {
@@ -268,13 +278,15 @@ impl Requests {
             .bind(agent.as_str()).fetch_one(&self.pool).await?)
     }
 
-    /// The installation rule of `agent` for `owner`. Can read the owner's App, so the
-    /// caller holds a [`Place`](crate::requests::limits::Place).
+    /// The installation rule of `agent` for `owner` that covers `wanted`; one from the
+    /// configuration file is the only one, whatever it covers. Can read the owner's App, so
+    /// the caller holds a [`Place`](crate::requests::limits::Place).
     pub(super) async fn installation_rule(
         &self,
         agent: &AgentName,
         key: &str,
         owner: &str,
+        wanted: &PermissionSet,
     ) -> Result<Option<Rule>, RequestError> {
         if self.github_rules.get().is_some() {
             self.sync_github_file().await?;
@@ -291,21 +303,15 @@ impl Requests {
         if !self.has_installation_rule(agent).await? {
             return Ok(None);
         }
-        let digest = self
-            .backend
-            .github_app(owner)
-            .await?
-            .policy()
-            .destination_digest();
+        let app = self.backend.github_app(owner).await?;
+        let digest = app.policy().destination_digest();
+        // An Allow all rule with its earlier reach can cover less than a newer Selected one.
         for mode in ["all", "selected"] {
             if let Some(rule) = self
                 .rule_in_slot(agent, (format!("installation:{digest}"), mode.to_owned()))
                 .await?
-                && rule.scope.key_fingerprint == key
-                && rule
-                    .scope
-                    .window_at(Window::M15, self.clock.now())
-                    .is_some()
+                && rule.scope.is_usable(key, self.clock.now())
+                && rule.scope.target.reaches(wanted, app.permissions())
             {
                 return Ok(Some(rule));
             }

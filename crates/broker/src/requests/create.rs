@@ -231,7 +231,11 @@ impl Requests {
                         this.record_refusal(&agent, *refusal).await;
                     }
                     let created = created?;
-                    this.spawn_notify(created.id.clone(), doorbell(&agent, &subject, &req, link));
+                    let mut notice = doorbell(&agent, &subject, &req, link);
+                    if let Some(permissions) = &permissions {
+                        notice = notice.naming_sensitive(&permissions.full);
+                    }
+                    this.spawn_notify(created.id.clone(), notice);
                     Ok(created)
                 })
                 .await

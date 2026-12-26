@@ -312,6 +312,7 @@ async fn attempt(
             destination: active.grant.digest.clone(),
             repository: active.repository.clone(),
             permissions: permissions.clone(),
+            names_nothing: wanted.is_none(),
         };
         let cache = &state.requests.device_tokens;
         let refresh = mode == Mode::Refresh;
@@ -337,6 +338,8 @@ async fn attempt(
             }
         }
     };
+    // Only a call that names nothing gets a token with less than it was approved.
+    let lost = permissions.missing_from(&minted.granted);
     let ActiveGithubToken {
         grant_id,
         repository,
@@ -354,6 +357,7 @@ async fn attempt(
         repository: repository.name,
         repository_id: repository.id,
         permissions: Some(minted.granted.clone().into()),
+        lost: lost.iter().map(ToString::to_string).collect(),
     })
 }
 

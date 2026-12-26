@@ -14,6 +14,7 @@ fn scope() -> Scope {
             id: 1001,
         },
         permissions: PermissionSet::legacy(),
+        names_nothing: true,
     }
 }
 
