@@ -524,6 +524,32 @@ async fn request_and_rule_share_one_bound_approval() {
     assert_eq!(broker.audit_events("automatic_rule_enabled").await.len(), 1);
 }
 
+#[tokio::test]
+async fn an_approval_with_a_rule_says_that_the_agent_stopped_waiting() {
+    let (broker, upstream, key) = start().await;
+    let request = TestBroker::github_token_request("Push the fix", Window::M15, &[REPO]);
+    let created = parsed(&create(&broker, &key, &request).await);
+    let token = warden_broker::testkit::CapturingNotifier::token(&broker.capture.next().await);
+    resolved(&broker, &upstream, 1001);
+    resolved(&broker, &upstream, 1001);
+    let review = broker.get(&format!("/approve/{token}/automatic")).await;
+    let requests = broker.state().requests.clone();
+    let requests = requests.with_unheard_after(Duration::ZERO);
+    drop(requests.listen(&created.id).await);
+    assert_eq!(requests.cancel_unheard().await.unwrap(), 1);
+
+    let mut combined = input();
+    combined["approval"] = json!({"token": token, "window": "15m"});
+    let begin = json!({"input":combined,"digest":digest(&review)});
+    for answer in [
+        broker.get(&format!("/approve/{token}/automatic")).await,
+        broker.post_json("/automatic/begin", &begin).await,
+    ] {
+        assert_eq!(answer.status, StatusCode::CONFLICT, "{}", answer.body);
+        assert!(answer.body.contains("stopped waiting"), "{}", answer.body);
+    }
+}
+
 /// The grant to end is revoked once the approval is recorded, so what the
 /// transaction finds is not what the owner reviewed.
 #[tokio::test]

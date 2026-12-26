@@ -269,7 +269,7 @@ fn decision(entry: &HistoryEntry, clock_wrong: bool) -> Html {
         @if let Some(withheld) = &details.withheld {
             (super::choose::not_granted(withheld))
         }
-        @if let Some(reason) = &details.refused {
+        @if let Some(reason) = details.refused.as_ref().or(details.cancelled.as_ref()) {
             span.detail { (reason) }
         }
         @if let Some(ended) = details.revoked_at

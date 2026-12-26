@@ -1,4 +1,4 @@
-//! What the commands do on a database on which migration 0008 or 0009 was not applied, the
+//! What the commands do on a database on which migration 0008, 0009 or 0010 was not applied, the
 //! real binary. That the server does not start is in `database_unavailable.rs`.
 
 use std::io::Write as _;
@@ -14,6 +14,8 @@ use warden_broker::testkit::{audit_text, break_audit_log, create_database, with_
 use crate::audit_cutover::UNDO_CUTOVER;
 
 const CUTOVER: &str = include_str!("../../postgres/0009_audit_cutover.sql");
+const ONE_PATH: &str = include_str!("../../postgres/0010_one_approval_path.sql");
+const UNDO_ONE_PATH: &str = "ALTER TABLE requests DROP COLUMN listened";
 const OLD_LOG: &str = include_str!("../fixtures/audit-0.34.0.jsonl");
 
 /// As if 0008 had not been applied. The entries are kept, to stand for their import.
@@ -239,6 +241,20 @@ fn without_0009_the_commands_on_the_log_work() {
     std::fs::write(&file, OLD_LOG).unwrap();
     server.succeeds(&["audit", "import", file.to_str().unwrap()]);
     server.change(CUTOVER);
+}
+
+#[test]
+fn without_0010_a_change_that_gives_access_names_it_and_the_others_work() {
+    let server = Server::new(&[UNDO_ONE_PATH]);
+    for args in GIVING {
+        server.names(args, "0010_one_approval_path.sql");
+    }
+    server.succeeds(&["audit", "verify"]);
+    server.succeeds(REMOVE_PASSKEY);
+    server.succeeds(&["agent", "revoke", "bot"]);
+    assert_eq!(server.logged("agent_revoked"), 1);
+    server.change(ONE_PATH);
+    server.succeeds(&["agent", "add", "other"]);
 }
 
 #[test]

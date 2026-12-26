@@ -65,12 +65,14 @@ when you approve it.
 
 ## If you miss a notification
 
-A request stays pending for 10 minutes whether or not the notification was seen,
-and an agent asking again gets the same request back with no new notification. So
-open the **Pending** page of the approval UI (`/pending`) instead. It lists every
-pending request, with the same details to judge it by, and it keeps itself current
-while it is open, so you can wait on it. It says so if it stops updating. A request
-that ends meanwhile stays dimmed where it is, so that nothing moves under your finger,
+A request stays pending whether or not the notification was seen: for 30 minutes
+[by default](configuration.md#how-long-a-request-waits), or until about two minutes after
+the agent that waited for it stops waiting. An agent that asks again meanwhile
+gets the same request back with no new notification. So open the **Pending**
+page of the approval UI (`/pending`) instead. It lists every pending request, with the
+same details to judge it by, and it keeps itself current while it is open,
+so you can wait on it. It says so if it stops updating. A request that ends
+meanwhile stays dimmed where it is, so that nothing moves under your finger,
 until you leave the page.
 
 - **Deny** decides there and then.
