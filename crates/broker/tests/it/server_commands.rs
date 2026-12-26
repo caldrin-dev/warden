@@ -36,7 +36,10 @@ impl Server {
         let mut command = Command::new(env!("CARGO_BIN_EXE_warden-server"));
         command
             .args(args)
-            .env("WARDEN_DB_PATH", self.path("db.sqlite"))
+            .env(
+                "WARDEN_DEPLOYMENT",
+                store::fixture::setting(self.path("db.sqlite")),
+            )
             .env_remove("WARDEN_PUBLIC_URL");
         command
     }
@@ -480,10 +483,11 @@ async fn closed_output_ends_a_listing_quietly_and_fails_a_lost_key_or_code() {
     assert_eq!(server.audited("agent_revoked"), 1);
 }
 
-/// Only a starting server creates a database. A new one has no agents, passkeys or
+/// Only `init-database` creates a database. A new one has no agents, passkeys or
 /// grants, and a server that waits for its own would open it.
 #[test]
-fn only_a_starting_server_creates_a_database() {
+fn no_command_creates_a_missing_database() {
+    let server = Server::new();
     let commands: &[&[&str]] = &[
         &["agent", "add", "build-agent"],
         &["agent", "add", "build-agent", "--public-key", PUBLIC_KEY],
@@ -501,37 +505,43 @@ fn only_a_starting_server_creates_a_database() {
         &["passkey", "list"],
         &["passkey", "remove", "passkey-1"],
     ];
-    // A missing file, a missing directory and an empty file.
-    for database in ["db.sqlite", "not-mounted/db.sqlite", "empty"] {
+    // No schema, and one without tables, as at the beginning of a restore.
+
+    for empty in [false, true] {
         for &args in commands {
-            let dir = tempfile::tempdir().unwrap();
-            let path = dir.path().join(database);
-            let empty = database == "empty";
+            let missing = store::fixture::deployment("no file");
             if empty {
-                std::fs::write(&path, "").unwrap();
+                with_database(&server.path("db.sqlite"), async |pool| {
+                    let sql = format!("CREATE SCHEMA {}", missing.schema());
+                    sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+                        .execute(pool)
+                        .await
+                        .unwrap();
+                });
             }
             let output = Command::new(env!("CARGO_BIN_EXE_warden-server"))
                 .args(args)
-                .env("WARDEN_DB_PATH", &path)
+                .env("WARDEN_DEPLOYMENT", missing.to_string())
                 .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
                 .stdin(Stdio::null())
                 .output()
                 .unwrap();
             let said = stderr(&output);
-            let case = format!("{database} {args:?}: {said}");
+            let case = format!("{empty} {args:?}: {said}");
             assert!(!output.status.success(), "{case}");
-            let wanted = format!("there is no database at {}", path.display());
+            let wanted = format!("has no deployment {missing}");
             assert!(said.contains(&wanted), "{case}");
-            let left: Vec<_> = std::fs::read_dir(dir.path())
+            let relations = with_database(&server.path("db.sqlite"), async |pool| {
+                sqlx::query_scalar::<_, i64>(
+                    "SELECT (SELECT COUNT(*) FROM pg_class WHERE relnamespace = n.oid) \
+                         FROM pg_namespace n WHERE nspname = $1",
+                )
+                .bind(missing.schema())
+                .fetch_optional(pool)
+                .await
                 .unwrap()
-                .map(|entry| entry.unwrap().file_name())
-                .collect();
-            if empty {
-                assert_eq!(left, ["empty"], "{case}");
-                assert_eq!(std::fs::metadata(&path).unwrap().len(), 0, "{case}");
-            } else {
-                assert!(left.is_empty(), "{case}: {left:?}");
-            }
+            });
+            assert_eq!(relations, empty.then_some(0), "{case}");
         }
     }
 }
@@ -556,7 +566,6 @@ fn a_server_whose_log_cannot_be_written_still_stops_cleanly() {
     let mut filler = stdout.try_clone().unwrap();
     let child = server
         .command(&["serve"])
-        .env("WARDEN_AUDIENCE_PATH", server.path("audience"))
         .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
         .env("WARDEN_OWNER_LOGIN", "owner@example.com")
         .env("WARDEN_SECRET_BACKEND", "local")

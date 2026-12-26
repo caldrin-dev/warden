@@ -500,11 +500,11 @@ impl TestBroker {
         let audit = Arc::new(audit.await.expect("open audit log"));
         audit.set_clock(clock.clone());
         let host_key_path = db_path.with_file_name("relay_host_ed25519");
-        let audience_path = db_path.with_file_name("audience");
+        let deployment = store::fixture::setting(&db_path);
         let mut config = Config::from_lookup(|var| match var {
             "WARDEN_RELAY_PUBLIC_ADDR" => relay.clone(),
             "WARDEN_RELAY_HOST_KEY_PATH" => Some(host_key_path.display().to_string()),
-            "WARDEN_AUDIENCE_PATH" => Some(audience_path.display().to_string()),
+            "WARDEN_DEPLOYMENT" => Some(deployment.clone()),
             other => test_env(other),
         })
         .expect("test configuration");
@@ -520,9 +520,7 @@ impl TestBroker {
             }
             None => None,
         };
-        let audience = crate::audience::load_or_create(config.audience_path.clone())
-            .await
-            .expect("audience");
+        let audience = store::audience(&pool).await.expect("audience");
         let capture = Arc::new(CapturingNotifier::new());
         let requests = Requests::new(
             pool.clone(),
@@ -592,8 +590,6 @@ impl TestBroker {
 
 fn test_env(var: &str) -> Option<String> {
     let value = match var {
-        "WARDEN_DB_PATH" => "/nonexistent/warden.db",
-
         "WARDEN_PUBLIC_URL" => TEST_ORIGIN,
         "WARDEN_OWNER_LOGIN" => TEST_OWNER,
         "WARDEN_OP_CONNECT_URL" => "https://connect.invalid:8080",

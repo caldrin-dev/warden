@@ -266,7 +266,6 @@ impl OnePasswordConnect {
         file: PathBuf,
         pool: &PgPool,
         pin: &str,
-        audience: &str,
         commit: bool,
     ) -> Result<(usize, String)> {
         let next = tokio::task::spawn_blocking(move || read(file)).await??;
@@ -281,15 +280,12 @@ impl OnePasswordConnect {
             let mut tx = pool.begin().await?;
             let old = locked(&mut tx, pin).await?;
             let (id, entry) = addition(&old, next)?;
-            let updated = sqlx::query(
-                "UPDATE broker_identity SET catalog=$1
-                 WHERE version=1 AND catalog=$2 AND audience=$3",
-            )
-            .bind(&digest)
-            .bind(pin)
-            .bind(audience)
-            .execute(&mut *tx)
-            .await?;
+            let updated =
+                sqlx::query("UPDATE broker_identity SET catalog=$1 WHERE version=1 AND catalog=$2")
+                    .bind(&digest)
+                    .bind(pin)
+                    .execute(&mut *tx)
+                    .await?;
             ensure!(updated.rows_affected() == 1, "deployment binding mismatch");
             let versions = self.nomad_versions(next).await?;
             self.validate_catalog().await?;

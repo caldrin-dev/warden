@@ -40,7 +40,7 @@ proxy is not supported for these connections.
 
 | Variable | Meaning |
 |----------|---------|
-| `WARDEN_DB_PATH` | Private deployment marker, for example `/data/warden.marker`. Create it with `init-database` or the [offline importer](postgres.md). |
+| `WARDEN_DEPLOYMENT` | The deployment's schema and id, `<schema>:<id>`, as `init-database` or the [offline importer](postgres.md) printed it. Not secret. warden works only on a database that holds this id, and never creates one by itself. From an earlier version, it is the content of the file that <code>WARDEN_DB_PATH</code> named: see [Settings that are gone](#settings-that-are-gone). |
 | `PGHOST`, `PGDATABASE`, `PGUSER` | PostgreSQL DNS name or absolute private socket directory, database and login. Set these on the broker and its administrative commands. |
 | `PGSSLROOTCERT` | Absolute CA bundle path required for network connections. See [managed PostgreSQL](postgres.md) for TLS trust and client authentication. |
 | `WARDEN_CATALOG_REVISION` | Required for Connect. Approved SHA-256 digest printed by `stage-catalog`. |
@@ -56,7 +56,6 @@ proxy is not supported for these connections.
 |----------|---------|---------|
 | `WARDEN_API_LISTEN` | `127.0.0.1:8080` | The agent API listener (`ip:port`). |
 | `WARDEN_APPROVAL_LISTEN` | `127.0.0.1:8081` | The approval UI listener (`ip:port`). |
-| `WARDEN_AUDIENCE_PATH` | `/data/audience` | The file holding the broker's audience id, created on first start and never changed. Keep it on the data volume. |
 | `WARDEN_OP_VAULT` | `Warden` | The 1Password vault to read. Refused with `WARDEN_SECRET_BACKEND=local`. |
 | `WARDEN_SECRET_BACKEND` | `1password` | Where targets, API secrets and the SSH CA key come from: `1password`, recommended, or `local`, [files on this host](local-backend.md), where a compromised host gets every secret. |
 | `WARDEN_LOCAL_POLICY_FILE` | | Required with `WARDEN_SECRET_BACKEND=local`, and refused without it: the [policy file](local-backend.md#the-policy-file), an absolute path. |
@@ -206,25 +205,26 @@ systemd service, see [Server commands](deployment-systemd.md#7-server-commands)
 there.
 
 The commands that list or change agents, controllers or passkeys, `enroll` and `audit accept`
-need an initialized PostgreSQL deployment and its marker.
+need an initialized PostgreSQL deployment.
 
 | Command | What it does | Needs |
 |---------|--------------|-------|
+| `init-database` | Makes a new schema with an audience of its own, and prints the `WARDEN_DEPLOYMENT` that names it, alone on stdout. Keep that line. | The `PG*` variables, as a role that may create a schema |
 | `serve` | Runs the agent API, the approval UI and, when configured, the SSH relay. | All of the above. |
 | `doctor [--send-test-notification] [--check-github] [--strict]` | Checks the configuration and says what to fix. With `--check-github`, also asks GitHub about the Apps and the release repositories. See [Checking a setup](#checking-a-setup). | The same environment as `serve`. |
-| `enroll` | Prints a one-time code (single use, valid 10 minutes) and the URL of the enrollment page, where the owner creates a passkey. | `WARDEN_DB_PATH`, `WARDEN_PUBLIC_URL` |
-| `passkey list` | Lists enrolled passkeys: id, label, creation time. | `WARDEN_DB_PATH` |
-| `passkey remove <id>` | Removes a passkey. Refused, with the reason, while the audit log cannot be written or the server's clock is wrong. | `WARDEN_DB_PATH` |
-| `agent add <name>` | Creates a bearer-key agent and prints its key once, alone on stdout. On stderr, what to run on the agent's machine; `--server <url>` gives the agent API's URL to use there. | `WARDEN_DB_PATH` |
-| `agent add-device <name> [--allow-get SECRET=HTTPS_URL]…` | Enrol one [trusted device](trusted-devices.md). Optional exact GETs are standing authorizations. Revoke the device to remove them. | `WARDEN_DB_PATH` |
+| `enroll` | Prints a one-time code (single use, valid 10 minutes) and the URL of the enrollment page, where the owner creates a passkey. | `WARDEN_DEPLOYMENT`, `WARDEN_PUBLIC_URL` |
+| `passkey list` | Lists enrolled passkeys: id, label, creation time. | `WARDEN_DEPLOYMENT` |
+| `passkey remove <id>` | Removes a passkey. Refused, with the reason, while the audit log cannot be written or the server's clock is wrong. | `WARDEN_DEPLOYMENT` |
+| `agent add <name>` | Creates a bearer-key agent and prints its key once, alone on stdout. On stderr, what to run on the agent's machine; `--server <url>` gives the agent API's URL to use there. | `WARDEN_DEPLOYMENT` |
+| `agent add-device <name> [--allow-get SECRET=HTTPS_URL]…` | Enrol one [trusted device](trusted-devices.md). Optional exact GETs are standing authorizations. Revoke the device to remove them. | `WARDEN_DEPLOYMENT` |
 | `agent add <name> --public-key '<line>'` | Creates a key-signed agent, with the public key line of its signing key (`ssh-ed25519` or `ecdsa-sha2-nistp256`). No bearer key is made. On stderr, the `warden login` command for the agent's machine, with `--server <url>` as above (`https`, or `http` on loopback; the root of the origin) and the audience from `WARDEN_AUDIENCE_PATH` once the server has created it. | same, and `WARDEN_AUDIENCE_PATH` (optional) |
 | `agent set-key <name> '<line>'` | Switches a non-device agent to key-signed requests, or replaces its signing key. Its bearer key or previous key stops working at once. | same as `agent add <name>` |
-| `agent list` | Lists agents: name, creation time, `active` or `revoked@<time>`, the authentication kind and its identity (`device:<name>`, an SSH fingerprint or `-` for a bearer key). | `WARDEN_DB_PATH` |
-| `agent revoke <name>` | Disables the agent, ends its pending requests and grants, and ends its relay sessions. A running server notices within about 30 seconds for waiting clients and within seconds for relay sessions. It revokes even if the audit log cannot be used, then prints the entries that could not be written and exits with an error; a running server writes them once the log works. | `WARDEN_DB_PATH` |
-| `audit verify [--from <file>]` | Checks the audit log's hash chain, and that it ends with the last entry warden recorded. Prints how many entries it has and the hash of the last. With `--from`, checks a file instead: an export, or the log of an earlier version. | `WARDEN_DB_PATH`, except with `--from` |
-| `audit export` | Writes the log to standard output as JSON lines, verifying it on the way. | `WARDEN_DB_PATH` |
-| `audit import <file>` | Moves the log that an earlier version kept in a file into the database, which must have none. Stop warden first. Run it as the schema owner. The file is not changed. | `WARDEN_DB_PATH` |
-| `audit accept [--last-entry <number>]` | Starts a new log in place of one that does not verify, which is kept in a table of its own. Stop warden first. Run it as the schema owner. Without `--last-entry` it changes nothing, says what is wrong and exits with an error. With the number it showed, the new log starts with an `audit_log_accepted` entry naming the missing one. | `WARDEN_DB_PATH` |
+| `agent list` | Lists agents: name, creation time, `active` or `revoked@<time>`, the authentication kind and its identity (`device:<name>`, an SSH fingerprint or `-` for a bearer key). | `WARDEN_DEPLOYMENT` |
+| `agent revoke <name>` | Disables the agent, ends its pending requests and grants, and ends its relay sessions. A running server notices within about 30 seconds for waiting clients and within seconds for relay sessions. It revokes even if the audit log cannot be used, then prints the entries that could not be written and exits with an error; a running server writes them once the log works. | `WARDEN_DEPLOYMENT` |
+| `audit verify [--from <file>]` | Checks the audit log's hash chain, and that it ends with the last entry warden recorded. Prints how many entries it has and the hash of the last. With `--from`, checks a file instead: an export, or the log of an earlier version. | `WARDEN_DEPLOYMENT`, except with `--from` |
+| `audit export` | Writes the log to standard output as JSON lines, verifying it on the way. | `WARDEN_DEPLOYMENT` |
+| `audit import <file>` | Moves the log that an earlier version kept in a file into the database, which must have none. Stop warden first. Run it as the schema owner. The file is not changed. | `WARDEN_DEPLOYMENT` |
+| `audit accept [--last-entry <number>]` | Starts a new log in place of one that does not verify, which is kept in a table of its own. Stop warden first. Run it as the schema owner. Without `--last-entry` it changes nothing, says what is wrong and exits with an error. With the number it showed, the new log starts with an `audit_log_accepted` entry naming the missing one. | `WARDEN_DEPLOYMENT` |
 | `healthcheck` | Requests `/healthz` on `WARDEN_API_LISTEN` (loopback when it is `0.0.0.0`); exits 0 when healthy, 1 otherwise. For container health checks. | `WARDEN_API_LISTEN` (optional) |
 
 Agent names match `^[a-z0-9][a-z0-9-]{0,31}$`. A key belongs to one agent,
@@ -359,46 +359,42 @@ on a private network. Any other scheme is refused.
 
 | Path (default) | Holds |
 |----------------|-------|
-| PostgreSQL and `WARDEN_DB_PATH` | All broker tables, including the credential catalog and the audit log: one JSON object per entry, each with the hash of the previous one. Every entry is also logged on stdout. The marker identifies the deployment. |
-| `/data/audience` | The audience id. |
-| `/data/relay_host_ed25519` | The relay's host key. |
+| PostgreSQL | All broker tables, including the credential catalog, the audience id, and the audit log: one JSON object per entry, each with the hash of the previous one. Every entry is also logged on stdout. `WARDEN_DEPLOYMENT` identifies the deployment. |
+| `/data/relay_host_ed25519` | The relay's host key, only with the relay on. |
 
 See [Backups and upgrades](deployment.md#9-backups-and-upgrades). To replace a
 key or token, see [Replacing credentials](assurance-case.md#7-replacing-credentials).
 
-### The files
+### The audience and the approved catalog
 
-warden keeps its files private to its user. It creates the database and its
-companion files and the audience 0600. At start, it corrects any it
-finds with group or other permissions. It refuses to start, with a message naming the
-file, if a file cannot be corrected, for example because another user owns it or it
-is on a read-only mount, or if a symbolic link is in its place. A file that is already
-private needs no change, so it can be on a read-only mount, though warden has to write
-to the database. The relay's host key is refused rather than
-corrected.
+The audience is a random id that signed agents pin at login, so it never changes.
+`init-database` stores it, and an imported deployment keeps the one it had. The first
+start stores the catalog that the deployment is approved for: `WARDEN_CATALOG_REVISION`,
+or the files of the local backend. A later start with another one is refused.
 
-### The data directory
+### The relay's host key
 
-The data directory is the one holding `WARDEN_DB_PATH`. **warden sets it to 0700 only
-when warden's non-root user owns it and nothing but warden's own files is in it.** So
-`/data`, in a new volume or one warden has been using, is corrected, and `$HOME` holding
-a database is not. warden's own files are those in the table above and its temporary
-files for them.
+warden never changes the directory of this file. With the relay on, it refuses to start if
+others can write to that directory, if it belongs to a user other than warden's and root,
+or if it does not exist: whoever can write to it can replace the file, whatever the file's
+mode. A host key that others can read is refused too. Doctor checks the same.
 
-If warden leaves a directory with group or other permissions alone:
+### Settings that are gone
 
-| Others can | warden | Why |
-|---|---|---|
-| Write to it, or it belongs to a user other than warden's and root | Refuses to start, and says why | They could replace the files in it, whatever the files' modes. |
-| Only read it | Logs a warning, and starts | They can see the files' names, sizes and times, not their contents. |
+The server and `doctor` refuse to run while one of these is set, so that a move into the
+database that was not finished cannot go unnoticed. The other commands ignore them.
 
-`warden-server doctor` fails `data.directory` in both cases. To fix it, give warden a
-directory of its own, or change this one's mode yourself: warden will not.
+| Setting | Before you remove it |
+|---|---|
+| <code>WARDEN_DB_PATH</code> | Set `WARDEN_DEPLOYMENT` to the content of the file it names. |
+| <code>WARDEN_AUDIT_PATH</code> | Move the log it names with `warden-server audit import`. |
+| <code>WARDEN_AUDIENCE_PATH</code> | Check that `broker_identity.audience` is the content of the file it names. |
 
-If the audience or, with the relay on, its host key is in another
-directory, warden never changes that directory. It refuses to start in the first case
-above, or if the directory does not exist, and says nothing in the second. Doctor
-checks each such directory for the same.
+A deployment that an earlier version initialized and never started has no audience in its
+database, and does not start. If it has an audience file, apply migration 0009, then, as the
+owner of the schema, set `audience` to the file's content where it is null:
+`UPDATE broker_identity SET audience = '<content>' WHERE audience IS NULL`. Otherwise run
+`init-database` again and use the new deployment.
 
 ## Server endpoints
 

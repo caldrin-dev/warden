@@ -16,7 +16,9 @@ const OLD_LOG: &str = include_str!("../fixtures/audit-0.34.0.jsonl");
 
 /// `unwritten_audit` as 0.35.0 has it.
 const UNDO_CUTOVER: &str = "ALTER TABLE unwritten_audit DROP COLUMN counted, \
-     ADD COLUMN claim TEXT, ADD COLUMN claimed_at BIGINT";
+     ADD COLUMN claim TEXT, ADD COLUMN claimed_at BIGINT; \
+     ALTER TABLE broker_identity ADD CONSTRAINT broker_identity_check \
+     CHECK ((audience IS NULL) = (catalog IS NULL)) NOT VALID";
 
 /// As if 0008 had not been applied. The entries are kept, to stand for their import.
 const UNDO_LOG: &str = "ALTER TABLE audit_entries RENAME TO audit_entries_away";
@@ -76,7 +78,10 @@ impl Server {
     fn run(&self, args: &[&str]) -> Output {
         let mut child = Command::new(env!("CARGO_BIN_EXE_warden-server"))
             .args(args)
-            .env("WARDEN_DB_PATH", self.db())
+            .env(
+                "WARDEN_DEPLOYMENT",
+                warden_broker::store::fixture::setting(self.db()),
+            )
             .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

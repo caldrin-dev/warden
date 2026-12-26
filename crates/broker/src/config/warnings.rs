@@ -14,6 +14,7 @@ use super::{
     ONE_PASSWORD_VARIABLES,
 };
 use crate::notify::ChannelKind;
+use crate::store::DEPLOYMENT;
 
 /// What every setting's name starts with.
 const PREFIX: &str = "WARDEN_";
@@ -37,15 +38,14 @@ const LIMITS: [&str; 11] = [
 ];
 
 /// The server's settings that are in no other list.
-const OTHER_SETTINGS: [&str; 16] = [
+const OTHER_SETTINGS: [&str; 15] = [
     ALLOW_PLAIN_HTTP,
     GITHUB_REQUEST_ALL,
     LOCAL_POLICY_FILE,
     LOCAL_SECRETS_DIR,
+    DEPLOYMENT,
     "WARDEN_API_LISTEN",
     "WARDEN_APPROVAL_LISTEN",
-    "WARDEN_AUDIENCE_PATH",
-    "WARDEN_DB_PATH",
     "WARDEN_GITHUB_RULES_FILE",
     "WARDEN_OWNER_LOGIN",
     "WARDEN_PUBLIC_URL",

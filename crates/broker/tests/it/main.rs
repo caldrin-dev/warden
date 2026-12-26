@@ -43,6 +43,8 @@ mod delegate_auth;
 #[cfg(test)]
 mod delegate_cli;
 #[cfg(test)]
+mod deployment_setting;
+#[cfg(test)]
 mod doc_client;
 #[cfg(test)]
 mod doctor;

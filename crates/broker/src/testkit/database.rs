@@ -2,12 +2,12 @@
 use sqlx::PgPool;
 use std::path::Path;
 
-/// Create a private test schema and its deployment marker.
+/// Create a private test schema, and the file at `path` that names its deployment.
 ///
 /// # Panics
 /// If initialization fails.
 pub async fn new_database(path: &Path) -> PgPool {
-    let pool = crate::store::initialize(path)
+    let pool = crate::store::fixture::initialize(path)
         .await
         .expect("initialize test database");
     sqlx::raw_sql("CREATE FUNCTION json_set(body text, path text, replacement text) RETURNS text LANGUAGE sql AS $$

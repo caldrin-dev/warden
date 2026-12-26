@@ -42,7 +42,10 @@ impl Server {
     fn run_with_input(&self, args: &[&str], input: &str) -> Output {
         let mut child = Command::new(env!("CARGO_BIN_EXE_warden-server"))
             .args(args)
-            .env("WARDEN_DB_PATH", self.path("db.sqlite"))
+            .env(
+                "WARDEN_DEPLOYMENT",
+                warden_broker::store::fixture::setting(self.path("db.sqlite")),
+            )
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -81,7 +84,10 @@ async fn clearing_the_ceiling_survives_an_unavailable_audit_log() {
     let configure = |input: &str| {
         let mut child = Command::new(env!("CARGO_BIN_EXE_warden-server"))
             .args(["delegate", "configure", "controller"])
-            .env("WARDEN_DB_PATH", server.path("db.sqlite"))
+            .env(
+                "WARDEN_DEPLOYMENT",
+                warden_broker::store::fixture::setting(server.path("db.sqlite")),
+            )
             .stdin(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
@@ -96,7 +102,7 @@ async fn clearing_the_ceiling_survives_an_unavailable_audit_log() {
     };
     let policy = r#"[{"project":"33333333-3333-4333-8333-333333333333","repository":"example/service","permission":{"kind":"commit"}}]"#;
     assert!(configure(policy).status.success());
-    let db = warden_broker::store::open_existing(&server.path("db.sqlite"))
+    let db = warden_broker::store::open(&server.path("db.sqlite"))
         .await
         .unwrap();
     break_audit_log(&db).await;
@@ -161,7 +167,7 @@ async fn add_enrolls_only_the_supplied_verifier_without_printing_a_credential() 
     let out = server.run_with_input(&args, &format!("{DIGEST}\n"));
     assert!(out.status.success());
     assert_eq!(out.stdout, b"");
-    let db = warden_broker::store::open_existing(&server.path("db.sqlite"))
+    let db = warden_broker::store::open(&server.path("db.sqlite"))
         .await
         .unwrap();
     let delegate = warden_broker::delegate::authenticate(&db, TOKEN)
@@ -234,7 +240,7 @@ async fn an_enrolled_digest_cannot_turn_malformed_or_agent_credentials_into_a_co
     ] {
         let added = server.run_with_input(&["delegate", "add", name], digest);
         assert!(added.status.success());
-        let db = warden_broker::store::open_existing(&server.path("db.sqlite"))
+        let db = warden_broker::store::open(&server.path("db.sqlite"))
             .await
             .unwrap();
         assert!(matches!(

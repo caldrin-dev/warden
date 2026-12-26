@@ -44,7 +44,7 @@ class Migration(unittest.TestCase):
         self.addCleanup(self.pg.close)
 
     def test_dry_run_and_restored_behaviour(self):
-        self.assertEqual(migration.run(self.path, False)["requests"], 1)
+        self.assertEqual(migration.run(self.path, False)[0]["requests"], 1)
         self.assertIsNone(
             self.pg.execute("SELECT to_regnamespace('warden')").fetchone()[0]
         )
@@ -116,6 +116,27 @@ class Migration(unittest.TestCase):
         self.assertEqual(
             self.pg.execute("SELECT audience,catalog FROM broker_identity").fetchone(),
             ("a" * 32, "local"),
+        )
+
+    def test_a_committed_copy_returns_its_deployment_and_keeps_the_audience(self):
+        audience = self.path.with_name("audience")
+        audience.write_text("a" * 32 + "\n")
+        self.source.execute("UPDATE automatic_rules SET state='needs_review'")
+        self.source.commit()
+        self.addCleanup(self.pg.rollback)
+        self.addCleanup(
+            lambda: (
+                self.pg.execute("DROP SCHEMA IF EXISTS warden CASCADE"),
+                self.pg.commit(),
+            )
+        )
+        counts, deployment = migration.run(self.path, True, audience, "local")
+        self.assertEqual(counts["requests"], 1)
+        self.assertEqual(
+            self.pg.execute(
+                "SELECT deployment,audience,catalog FROM warden.broker_identity"
+            ).fetchall(),
+            [(deployment, "a" * 32, "local")],
         )
 
     def test_failed_copy_leaves_no_schema(self):

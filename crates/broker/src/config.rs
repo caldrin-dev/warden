@@ -13,8 +13,10 @@ use crate::policy::onepassword::parse_host_port;
 use crate::proxy::ProxyLimits;
 use crate::requests::{LinkHosts, RequestLimits};
 use crate::signed::BodyReadTimeout;
+use crate::store::{DEPLOYMENT, Deployment};
 
 mod plain_http;
+mod removed;
 mod sources;
 mod warnings;
 
@@ -118,7 +120,7 @@ pub enum ConfigError {
     /// `WARDEN_NOTIFY` names a channel twice.
     #[error("WARDEN_NOTIFY lists channel {0} twice")]
     DuplicateChannel(&'static str),
-    /// A variable of the removed fixed notifier wiring is set.
+    /// A setting of an earlier version is still set.
     #[error("{var} is no longer supported: {replacement}")]
     Removed {
         /// The removed variable.
@@ -158,9 +160,6 @@ impl fmt::Display for SecretUrl {
         f.write_str("<redacted>")
     }
 }
-
-/// Where the audience file is when `WARDEN_AUDIENCE_PATH` is not set.
-pub const DEFAULT_AUDIENCE_PATH: &str = "/data/audience";
 
 /// Parse a `WARDEN_PUBLIC_URL` value: a bare https origin with a domain
 /// name, since it is the `WebAuthn` relying party and the approval UI is served
@@ -277,16 +276,24 @@ impl BackendSettings {
             Self::Local(_) => LOCAL_BACKEND,
         }
     }
+
+    /// The catalog that a deployment is approved for, if one is configured. The files of the
+    /// local backend count as one.
+    #[must_use]
+    pub fn catalog(&self) -> Option<&str> {
+        match self {
+            Self::OnePassword(settings) => settings.revision.as_deref(),
+            Self::Local(_) => Some("local"),
+        }
+    }
 }
 
 /// Full server configuration.
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// `WARDEN_DB_PATH`.
-    pub db_path: PathBuf,
-    /// `WARDEN_AUDIENCE_PATH`, default `/data/audience`: the file holding
-    /// the broker's audience id, created on first start and never changed.
-    pub audience_path: PathBuf,
+    /// `WARDEN_DEPLOYMENT`: the database, and the id that it must hold.
+    pub deployment: Deployment,
+
     /// `WARDEN_API_LISTEN`, default `127.0.0.1:8080`.
     pub api_listen: SocketAddr,
     /// `WARDEN_APPROVAL_LISTEN`, default `127.0.0.1:8081`.
@@ -538,6 +545,16 @@ fn github_request_all(settings: &Settings<'_>) -> Result<bool, ConfigError> {
     }
 }
 
+fn deployment(settings: &Settings<'_>) -> Result<Deployment, ConfigError> {
+    let value = settings
+        .get(DEPLOYMENT)
+        .ok_or(ConfigError::Missing(DEPLOYMENT))?;
+    Deployment::parse(&value).map_err(|reason| ConfigError::Invalid {
+        var: DEPLOYMENT,
+        reason,
+    })
+}
+
 impl Config {
     /// Read the configuration from the process environment.
     ///
@@ -559,6 +576,7 @@ impl Config {
     /// [`ConfigError`] naming the first missing or invalid variable.
     pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Result<Self, ConfigError> {
         // First, so that a refused combination reads no secret file.
+        removed::refuse(&lookup)?;
         let local_backend = wants_local_backend(&lookup)?;
         let settings = Settings::read(&lookup)?;
         let get = |var: &'static str| settings.get(var);
@@ -640,10 +658,8 @@ impl Config {
         };
 
         Ok(Self {
-            db_path: required("WARDEN_DB_PATH")?.into(),
-            audience_path: get("WARDEN_AUDIENCE_PATH")
-                .unwrap_or_else(|| DEFAULT_AUDIENCE_PATH.to_owned())
-                .into(),
+            deployment: deployment(&settings)?,
+
             api_listen: addr("WARDEN_API_LISTEN", "127.0.0.1:8080")?,
             approval_listen: addr("WARDEN_APPROVAL_LISTEN", "127.0.0.1:8081")?,
             public_url,

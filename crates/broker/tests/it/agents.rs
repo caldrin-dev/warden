@@ -18,7 +18,7 @@ fn name(s: &str) -> AgentName {
 
 fn env(var: &str) -> Option<String> {
     let value = match var {
-        "WARDEN_DB_PATH" => "/tmp/w.db",
+        "WARDEN_DEPLOYMENT" => "warden:40ad20029e94984d193159667b296d8a",
 
         "WARDEN_PUBLIC_URL" => "https://warden.example.ts.net",
         "WARDEN_OWNER_LOGIN" => "owner@example.com",
@@ -47,7 +47,7 @@ async fn add_returns_wdn_key_and_stores_only_hash() {
         .get("key_hash");
     assert_eq!(stored, hex::encode(Sha256::digest(text.as_bytes())));
 
-    // Inspect every persisted field, plus the private deployment marker.
+    // Inspect every persisted field.
     let record: String =
         sqlx::query_scalar("SELECT row_to_json(a)::text FROM agents a WHERE name='bot'")
             .fetch_one(&pool)
@@ -336,18 +336,6 @@ fn config_relay_max_sessions() {
             "{bad}: {err}"
         );
     }
-}
-
-#[test]
-fn config_audience_path_defaults_next_to_the_data() {
-    let cfg = Config::from_lookup(env).unwrap();
-    assert_eq!(cfg.audience_path, std::path::Path::new("/data/audience"));
-    let cfg = Config::from_lookup(|v| match v {
-        "WARDEN_AUDIENCE_PATH" => Some("/keys/aud".to_owned()),
-        other => env(other),
-    })
-    .unwrap();
-    assert_eq!(cfg.audience_path, std::path::Path::new("/keys/aud"));
 }
 
 #[tokio::test]

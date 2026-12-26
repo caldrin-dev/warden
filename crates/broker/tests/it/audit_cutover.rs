@@ -19,7 +19,9 @@ async fn claim_columns(pool: &PgPool) -> i64 {
 async fn before_the_cutover(pool: &PgPool) {
     sqlx::raw_sql(
         "ALTER TABLE unwritten_audit ADD COLUMN claim TEXT, ADD COLUMN claimed_at BIGINT, \
-         DROP COLUMN counted",
+                 DROP COLUMN counted; \
+                 ALTER TABLE broker_identity ADD CONSTRAINT broker_identity_check \
+                 CHECK ((audience IS NULL) = (catalog IS NULL)) NOT VALID",
     )
     .execute(pool)
     .await

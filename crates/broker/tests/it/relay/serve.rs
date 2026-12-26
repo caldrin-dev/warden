@@ -68,7 +68,10 @@ impl Server {
             .env_clear()
             .envs(warden_broker::testkit::postgres_env())
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file)))
-            .env("WARDEN_DB_PATH", dir.join("warden.db"))
+            .env(
+                "WARDEN_DEPLOYMENT",
+                warden_broker::store::fixture::setting(dir.join("warden.db")),
+            )
             .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
             .env("WARDEN_OWNER_LOGIN", "alice@example.com")
             .env("WARDEN_SECRET_BACKEND", "local")
@@ -80,7 +83,6 @@ impl Server {
             .env("WARDEN_APPROVAL_LISTEN", "127.0.0.1:0")
             .env("WARDEN_RELAY_LISTEN", "127.0.0.1:0")
             .env("WARDEN_RELAY_HOST_KEY_PATH", host_key(dir))
-            .env("WARDEN_AUDIENCE_PATH", dir.join("audience"))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

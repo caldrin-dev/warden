@@ -1,123 +1,97 @@
-//! The owner and mode of the data directory and of the files warden keeps.
+//! The owner and mode of the one file warden keeps, the relay's host key, and of its
+//! directory: the server refuses to start on a directory this fails.
 
 use std::io;
 use std::path::Path;
 
 use warden_broker_proto::doctor::Check;
 
-use super::{Environment, PathFacts, directories};
+use super::{Environment, PathFacts};
 use crate::config::Config;
-use crate::private_files;
+use crate::private_files::{directory_of, others_can_replace_files, owner_can_replace_files};
 
-/// Which bits a path must not have, and what it holds.
-struct PathRule<'a> {
-    name: &'a str,
-    path: &'a Path,
-    is_dir: bool,
-    forbidden_mode: u32,
-    /// Whether starting the server removes those bits.
-    server_corrects: bool,
-}
+/// The bits the host key's file must not have.
+const FORBIDDEN_MODE: u32 = 0o077;
 
 pub(super) async fn data_checks(config: &Config, env: &dyn Environment, checks: &mut Vec<Check>) {
-    // These are what the server creates and keeps: everything private to its
-    // user. Doctor changes nothing, so it reports a loose mode the server would
-    // correct at its next start, and a directory the server could not correct.
-    directories::checks(config, env, checks).await;
-    let mut rules = vec![PathRule {
-        name: "data.directory",
-        path: private_files::directory_of(&config.db_path),
-        is_dir: true,
-        forbidden_mode: 0o077,
-        server_corrects: true,
-    }];
-    let files = [
-        ("data.database", config.db_path.as_path()),
-        ("data.audience", config.audience_path.as_path()),
-    ];
-    for (name, path) in files {
-        rules.push(PathRule {
-            name,
-            path,
-            is_dir: false,
-            forbidden_mode: 0o077,
-            server_corrects: true,
-        });
+    if config.relay.public_addr.is_none() {
+        return;
     }
-    if config.relay.public_addr.is_some() {
-        rules.push(PathRule {
-            name: "data.relay-host-key",
-            path: &config.relay.host_key_path,
-            is_dir: false,
-            forbidden_mode: 0o077,
-            server_corrects: false,
-        });
-    }
-    for rule in rules {
-        let facts = env.path_facts(rule.path).await;
-        checks.push(path_check(&rule, facts, env.euid()));
-    }
-    // These come and go with the database, so only one that exists is checked.
-    for (name, suffix) in [("data.database-wal", "-wal"), ("data.database-shm", "-shm")] {
-        let mut path = config.db_path.clone().into_os_string();
-        path.push(suffix);
-        let path = Path::new(&path);
-        let facts = env.path_facts(path).await;
-        if matches!(&facts, Err(e) if e.kind() == io::ErrorKind::NotFound) {
-            continue;
-        }
-        let rule = PathRule {
-            name,
-            path,
-            is_dir: false,
-            forbidden_mode: 0o077,
-            server_corrects: true,
-        };
-        checks.push(path_check(&rule, facts, env.euid()));
-    }
+    let file = config.relay.host_key_path.as_path();
+    let directory = directory_of(file);
+    // The final dot follows a link to a directory, as the server does.
+    let facts = env.path_facts(&directory.join(".")).await;
+    checks.push(directory_check(directory, facts, env.euid()));
+    checks.push(file_check(file, env.path_facts(file).await, env.euid()));
 }
 
-fn path_check(rule: &PathRule<'_>, facts: io::Result<PathFacts>, euid: u32) -> Check {
-    let shown = rule.path.display();
-    let name = rule.name;
+fn directory_check(directory: &Path, facts: io::Result<PathFacts>, euid: u32) -> Check {
+    const NAME: &str = "data.relay-host-key-directory";
+    let shown = directory.display();
     let facts = match facts {
         Ok(facts) => facts,
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             return Check::fail(
-                name,
+                NAME,
                 format!("{shown} does not exist."),
-                "Create the data directory (section 5 of docs/deployment.md) and start the \
-                 server, which creates the files. Doctor creates nothing.",
+                "Create it, owned by the broker's user with mode 0700.",
             );
         }
-        Err(e) => {
-            return Check::could_not_check(
-                name,
-                format!("Cannot read {shown}: {e}"),
-                "Run doctor as the broker's user, inside its container.",
-            );
-        }
+        Err(e) => return unreadable(NAME, directory, &e),
     };
-    let right_kind = if rule.is_dir {
-        facts.is_dir
-    } else {
-        facts.is_file
-    };
-    if !right_kind {
-        let wanted = if rule.is_dir {
-            "a directory"
-        } else {
-            "a regular file (not a symbolic link)"
-        };
+    let mode = facts.mode & 0o7777;
+    if owner_can_replace_files(facts.uid, euid) {
         return Check::fail(
-            name,
-            format!("{shown} is not {wanted}."),
-            format!("Replace it with {wanted}."),
+            NAME,
+            format!(
+                "{shown} belongs to uid {}, who can replace warden's files in it, and doctor \
+                 runs as uid {euid}. The server refuses to start.",
+                facts.uid
+            ),
+            "Run doctor as the broker's user. If that is who ran it, chown the directory to that \
+             user.",
+        );
+    }
+    if others_can_replace_files(mode) {
+        return Check::fail(
+            NAME,
+            format!(
+                "{shown} has mode {mode:04o}, so others can replace warden's files in it. The \
+                 server refuses to start."
+            ),
+            "Use a directory only the broker's user can write to: mode 0700, owned by that user.",
+        );
+    }
+    Check::pass(
+        NAME,
+        format!("{shown}: only the broker's user and root can replace its files."),
+    )
+}
+
+fn file_check(file: &Path, facts: io::Result<PathFacts>, euid: u32) -> Check {
+    const NAME: &str = "data.relay-host-key";
+    let shown = file.display();
+    let facts = match facts {
+        Ok(facts) => facts,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Check::fail(
+                NAME,
+                format!("{shown} does not exist."),
+                "Start the server, which creates it. Doctor creates nothing.",
+            );
+        }
+        Err(e) => return unreadable(NAME, file, &e),
+    };
+    if !facts.is_file {
+        return Check::fail(
+            NAME,
+            format!("{shown} is not a regular file (not a symbolic link)."),
+            "Replace it with a regular file (not a symbolic link).",
         );
     }
     if facts.uid != euid {
         return Check::fail(
-            name,
+            NAME,
             format!(
                 "{shown} belongs to uid {}, and doctor runs as uid {euid}.",
                 facts.uid
@@ -126,24 +100,24 @@ fn path_check(rule: &PathRule<'_>, facts: io::Result<PathFacts>, euid: u32) -> C
         );
     }
     let mode = facts.mode & 0o777;
-    let extra = mode & rule.forbidden_mode;
+    let extra = mode & FORBIDDEN_MODE;
     if extra != 0 {
         return Check::fail(
-            name,
+            NAME,
             format!("{shown} has mode {mode:04o}; the bits {extra:03o} must be off."),
-            if rule.server_corrects {
-                format!(
-                    "Start the server, which corrects this when it can, or run chmod {:04o} on \
-                     the path as its owner.",
-                    mode & !rule.forbidden_mode
-                )
-            } else {
-                format!("chmod {:04o} {shown}", mode & !rule.forbidden_mode)
-            },
+            format!("chmod {:04o} {shown}", mode & !FORBIDDEN_MODE),
         );
     }
     Check::pass(
-        name,
+        NAME,
         format!("{shown}: owner and mode {mode:04o} are right."),
+    )
+}
+
+fn unreadable(name: &str, path: &Path, e: &io::Error) -> Check {
+    Check::could_not_check(
+        name,
+        format!("Cannot read {}: {e}", path.display()),
+        "Run doctor as the broker's user, inside its container.",
     )
 }

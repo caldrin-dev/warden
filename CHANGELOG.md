@@ -21,6 +21,15 @@ All notable changes to this project are recorded here. The format follows
   apply. Revoking an agent or a delegate still works, and its entry waits for the log.
   `passkey remove` needs 0008 only. An earlier release cannot use the database afterwards:
   to go back, restore the backup.
+- `WARDEN_DEPLOYMENT` replaces `WARDEN_DB_PATH` and the marker file: its value is that file's
+  content. `warden-server init-database` prints it, and so does the offline importer, which
+  has no `--marker` any more.
+- The audience is only in the database, and `WARDEN_AUDIENCE_PATH` is gone. An existing
+  deployment keeps the one it has.
+- The server and `doctor` refuse to run while `WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH` or
+  `WARDEN_AUDIENCE_PATH` is set, and name [what replaces it](docs/configuration.md#settings-that-are-gone).
+- warden no longer checks or changes a data directory. It still checks the directory of
+  the relay's host key when the relay is on.
 - A change that gives access is committed in one transaction with its audit entries. If
   the log takes no entry, nothing is changed.
 - A change that ends access is committed even when the log takes no entry: the entry

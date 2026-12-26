@@ -22,7 +22,8 @@ use warden_broker::relay::{RelayEndpoint, RelayLimits, RelayServer, host_key};
 use warden_broker::requests::{self, Requests, SystemClock, Teller};
 use warden_broker::serve::{self as listen, ServeLimits};
 use warden_broker::shutdown::serve_until;
-use warden_broker::{AppState, audience, build_routers, server_cli};
+use warden_broker::{AppState, build_routers, server_cli, store};
+use warden_broker_proto::signing::Audience;
 
 /// The log target of these events: the binary's name, not this module's path.
 const TARGET: &str = "warden_server";
@@ -181,7 +182,6 @@ async fn secret_backend(
 /// A broken session cannot be replaced while in-flight calls still exist.
 struct BrokerLease {
     monitor: tokio::task::JoinHandle<()>,
-    _marker: std::fs::File,
 }
 
 impl Drop for BrokerLease {
@@ -191,12 +191,9 @@ impl Drop for BrokerLease {
 }
 
 impl BrokerLease {
-    async fn claim(pool: &sqlx::PgPool, config: &Config) -> Result<Self> {
+    async fn claim(pool: &sqlx::PgPool) -> Result<Self> {
         use sqlx::Connection as _;
-        let marker = std::fs::File::open(&config.db_path)?;
-        marker
-            .try_lock()
-            .context("another broker owns this deployment")?;
+
         let mut conn = pool.acquire().await?.detach();
         let held: bool = sqlx::query_scalar(
             "SELECT pg_try_advisory_lock(hashtextextended(current_schema(), 1))",
@@ -205,7 +202,6 @@ impl BrokerLease {
         .await?;
         anyhow::ensure!(held, "another broker owns this deployment");
         Ok(Self {
-            _marker: marker,
             monitor: tokio::spawn(async move {
                 loop {
                     tokio::time::sleep(Duration::from_secs(1)).await;
@@ -222,33 +218,18 @@ impl BrokerLease {
     }
 }
 
+/// The broker's audience, and the catalog to pin if this is the deployment's first start.
 async fn check_binding<'a>(
     config: &'a Config,
     pool: &sqlx::PgPool,
-) -> Result<(warden_broker_proto::signing::Audience, Option<&'a str>)> {
-    let catalog = match &config.backend {
-        BackendSettings::Local(_) => "local",
-        BackendSettings::OnePassword(settings) => settings
-            .revision
-            .as_deref()
-            .context("missing WARDEN_CATALOG_REVISION")?,
-    };
-    let initialized: bool = sqlx::query_scalar(
-        "SELECT audience IS NOT NULL OR current_schema()='warden' FROM broker_identity WHERE version=1"
-    ).fetch_one(pool).await?;
-    let audience = if initialized {
-        audience::read_existing(config.audience_path.clone()).await?
-    } else {
-        audience::load_or_create(config.audience_path.clone()).await?
-    };
-    let bound: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM broker_identity WHERE version=1 AND audience=$1 AND catalog=$2)"
-    ).bind(audience.to_string()).bind(catalog).fetch_one(pool).await?;
-    anyhow::ensure!(
-        bound || !initialized,
-        "unapproved audience or catalog revision"
-    );
-    Ok((audience, (!initialized).then_some(catalog)))
+) -> Result<(Audience, Option<&'a str>)> {
+    let catalog = config
+        .backend
+        .catalog()
+        .context("missing WARDEN_CATALOG_REVISION")?;
+    let audience = store::audience(pool).await?;
+    let pinned = store::is_catalog_pinned(pool, catalog).await?;
+    Ok((audience, (!pinned).then_some(catalog)))
 }
 
 async fn build_app(config: &Arc<Config>) -> Result<App> {
@@ -261,20 +242,14 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
     };
     let pause = |wait: server_cli::Wait| tokio::time::sleep(wait.duration());
     let pool = server_cli::open_database_or_tell(config, teller, pause, || began.elapsed()).await?;
-    let lease = BrokerLease::claim(&pool, config).await?;
+    let lease = BrokerLease::claim(&pool).await?;
     let (audience, initial_pin) = check_binding(config, &pool).await?;
     let audit = server_cli::open_audit_or_tell(&pool, teller, pause, || began.elapsed()).await;
     let audit = Arc::new(audit);
     let (backend, backend_throttle) = secret_backend(config, &audit).await?;
     // Bind only after the audit chain was read and the complete credential catalog has passed.
     if let Some(pin) = initial_pin {
-        let updated = sqlx::query(
-            "UPDATE broker_identity SET audience=$1, catalog=$2 WHERE version=1 AND audience IS NULL AND current_schema() <> 'warden'"
-        ).bind(audience.to_string()).bind(pin).execute(&pool).await?;
-        anyhow::ensure!(
-            updated.rows_affected() == 1,
-            "deployment changed during initialization"
-        );
+        store::pin_catalog(&pool, pin).await?;
     }
     tracing::info!(target: TARGET, %audience, "audience loaded");
     let (relay, relay_key) = relay_endpoint(config).await?.unzip();

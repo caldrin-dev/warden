@@ -17,5 +17,8 @@ BEGIN
     END IF;
     ALTER TABLE unwritten_audit DROP COLUMN claim, DROP COLUMN claimed_at,
         ADD COLUMN counted BIGINT CHECK (counted >= 0);
+    -- The audience is stored when the database is made, and the catalog at the first start.
+    -- Neither value changes here: signed agents pin the audience.
+    ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_check;
 END;
 $$;

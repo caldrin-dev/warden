@@ -332,10 +332,7 @@ impl Server {
             .unwrap()
             .close()
             .await;
-        let (file, contents) = ("audience", "0123456789abcdef0123456789abcdef");
-        let path = files.root.join(file);
-        fs::write(&path, contents).unwrap();
-        chmod(&path, 0o600);
+
         Self {
             files,
             api: TcpListener::bind("127.0.0.1:0").unwrap(),
@@ -353,8 +350,10 @@ impl Server {
             .env("WARDEN_SECRET_BACKEND", "local")
             .env("WARDEN_LOCAL_POLICY_FILE", &self.files.settings.policy_file)
             .env("WARDEN_LOCAL_SECRETS_DIR", &self.files.settings.secrets_dir)
-            .env("WARDEN_DB_PATH", path("warden.db"))
-            .env("WARDEN_AUDIENCE_PATH", path("audience"))
+            .env(
+                "WARDEN_DEPLOYMENT",
+                store::fixture::setting(path("warden.db")),
+            )
             .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
             .env("WARDEN_OWNER_LOGIN", "owner@example.com")
             .env("WARDEN_NOTIFY", "ntfy")
@@ -512,8 +511,7 @@ async fn the_startup_line_names_the_vault_or_the_local_backend() {
     let server = Server::new().await;
     server.files.policy(API_ONLY);
     server.files.secret("svc-token", CREDENTIAL);
-    // Doctor's fixture is an empty file; the server creates its own.
-    fs::remove_file(server.files.root.join("audience")).unwrap();
+
     let mut local = server.command(&["serve"]);
     local
         .env("WARDEN_API_LISTEN", "127.0.0.1:0")
@@ -557,7 +555,7 @@ async fn the_server_warns_at_startup_about_allowed_remote_plain_http() {
     let server = Server::new().await;
     server.files.policy(API_ONLY);
     server.files.secret("svc-token", CREDENTIAL);
-    fs::remove_file(server.files.root.join("audience")).unwrap();
+
     let mut child = server
         .command(&["serve"])
         .env(

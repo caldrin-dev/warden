@@ -45,8 +45,10 @@ impl Server {
             .envs(warden_broker::testkit::postgres_env())
             // Only `cargo llvm-cov` sets this: without it, this process reports no coverage.
             .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file)))
-            .env("WARDEN_DB_PATH", dir.join("warden.db"))
-            .env("WARDEN_AUDIENCE_PATH", dir.join("audience"))
+            .env(
+                "WARDEN_DEPLOYMENT",
+                warden_broker::store::fixture::setting(dir.join("warden.db")),
+            )
             .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
             .env("WARDEN_OWNER_LOGIN", "alice@example.com")
             .env("WARDEN_SECRET_BACKEND", "local")
@@ -265,7 +267,7 @@ async fn a_server_that_cannot_start_does_not_report_a_cut_publish() {
     tells_of_the_cut_publish(&broker, &grant, &ntfy, start("127.0.0.1:0")).await;
 }
 
-/// The deployment marker must still identify the same database after a clean stop.
+/// The setting must still name the same database after a clean stop.
 #[tokio::test]
 async fn a_stopped_server_leaves_the_deployment_reopenable() {
     // On a machine whose disk stalls for longer than a stop may take, the server gives up
@@ -282,7 +284,7 @@ async fn stopped_with_its_database_closed() -> bool {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("warden.db");
     warden_broker::testkit::create_database(&path);
-    let marker = std::fs::read(&path).unwrap();
+
     let mut server = Server::spawn(dir.path(), "http://127.0.0.1:9/warden");
     server.log_to("warden-server listening").await;
     server.terminate();
@@ -292,8 +294,8 @@ async fn stopped_with_its_database_closed() -> bool {
     if log.contains("the database was not closed in time") {
         return false;
     }
-    assert_eq!(std::fs::read(&path).unwrap(), marker);
-    warden_broker::store::open_existing(&path)
+
+    warden_broker::store::open(&path)
         .await
         .unwrap()
         .close()

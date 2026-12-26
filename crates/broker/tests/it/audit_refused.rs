@@ -689,8 +689,10 @@ async fn the_server_runs_on_a_log_that_was_cut_and_tells_the_owner() {
         .envs(warden_broker::testkit::postgres_env())
         // Only `cargo llvm-cov` sets this: without it, this process reports no coverage.
         .envs(std::env::var_os("LLVM_PROFILE_FILE").map(|file| ("LLVM_PROFILE_FILE", file)))
-        .env("WARDEN_DB_PATH", dir.path().join("warden.db"))
-        .env("WARDEN_AUDIENCE_PATH", dir.path().join("audience"))
+        .env(
+            "WARDEN_DEPLOYMENT",
+            store::fixture::setting(dir.path().join("warden.db")),
+        )
         .env("WARDEN_PUBLIC_URL", "https://warden.example.ts.net")
         .env("WARDEN_OWNER_LOGIN", "owner@example.com")
         .env("WARDEN_SECRET_BACKEND", "local")

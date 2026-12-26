@@ -1,6 +1,5 @@
 """Exercise the built server with synthetic Connect data and an isolated PostgreSQL socket."""
 
-import fcntl
 import json
 import os
 import subprocess
@@ -171,7 +170,7 @@ class Catalog(unittest.TestCase):
             "PGDATABASE": database,
             "PGPORT": str(admin.info.port),
             "PGUSER": admin.info.user,
-            "WARDEN_DB_PATH": "/unused",
+            "WARDEN_DEPLOYMENT": "warden:" + "b" * 32,
             "WARDEN_OWNER_LOGIN": "owner@example.com",
             "WARDEN_PUBLIC_URL": "https://warden.example.com",
             "WARDEN_OP_CONNECT_URL": f"http://127.0.0.1:{port}",
@@ -274,9 +273,7 @@ class Catalog(unittest.TestCase):
             del policy["credential"]
             policy["methods"] = "GET"
             file.write_text(json.dumps(proposal))
-            marker = Path(folder.name) / "deployment"
-            env["WARDEN_DB_PATH"] = str(marker)
-            marker.write_text("warden:" + "b" * 32)
+
             pg.execute("CREATE SCHEMA warden; SET search_path=warden,pg_catalog")
             pg.execute(
                 (
@@ -297,9 +294,7 @@ class Catalog(unittest.TestCase):
             pg.execute("SELECT pg_advisory_lock(hashtextextended(current_schema(),1))")
             self.assertNotEqual(invoke(*args, "--commit").returncode, 0)
             pg.execute("SELECT pg_advisory_unlock_all()")
-            with marker.open("rb") as locked:
-                fcntl.flock(locked, fcntl.LOCK_EX)
-                self.assertNotEqual(invoke(*args, "--commit").returncode, 0)
+
             pg.execute(
                 "INSERT INTO agents(name,key_hash,created_at) VALUES('agent','h',1)"
             )
@@ -333,10 +328,8 @@ class Catalog(unittest.TestCase):
 
     def extend(self, server, pg, env, invoke, revision, file, proposal):
         # warden-2s62: one isolated management identity, no authority churn.
-        audience = file.with_name("audience")
-        audience.write_text("a" * 32)
-        audience.chmod(0o600)
-        env.update(WARDEN_CATALOG_REVISION=revision, WARDEN_AUDIENCE_PATH=str(audience))
+
+        env.update(WARDEN_CATALOG_REVISION=revision)
         pg.execute("UPDATE automatic_rules SET state='enabled'")
         pg.execute("""INSERT INTO requests(id,agent,fingerprint,dedupe_key,body,approval_token_hash,status,created_at,expires_at)
             VALUES('request','agent','f','d','{}','t','approved',1,4102444800)""")
@@ -418,9 +411,10 @@ class Catalog(unittest.TestCase):
         env["WARDEN_CATALOG_REVISION"] = "f" * 64
         self.assertNotEqual(invoke(*args, "--commit").returncode, 0)
         env["WARDEN_CATALOG_REVISION"] = revision
-        audience.write_text("c" * 32)
+
+        env["WARDEN_DEPLOYMENT"] = "warden:" + "c" * 32
         self.assertNotEqual(invoke(*args, "--commit").returncode, 0)
-        audience.write_text("a" * 32)
+        env["WARDEN_DEPLOYMENT"] = "warden:" + "b" * 32
         server.mode = "drift"
         self.assertNotEqual(invoke(*args, "--commit").returncode, 0)
         self.assertEqual(state(), original)
