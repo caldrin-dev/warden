@@ -43,8 +43,8 @@ Usage: scripts/playwright-run.sh scripts/check-grants-live.py <out-dir>
     refresh had failed, having said it was not updating;
   - the overlaid message takes the tap on it and clears, and a plain one fades;
   - an unchanged note about updating is not written again;
-  - a request that ends says why over its buttons, moves nothing, and the last one goes
-    with the next poll.
+  - a request that ends says why over its buttons, moves nothing, and stays until the page
+    is hidden, also the last one.
 
   And open approval pages, which ask GET /pending/live about their request: one that ends
   says why in place of the buttons and changes nothing else, also under a passkey prompt,
@@ -88,7 +88,7 @@ PENDING_IDS = [f"{n:032x}" for n in (2, 5, 8, 9)]
 NEW_REQUEST = f"{10:032x}"
 # How the mocked answers say that a request ended.
 ENDED_TITLE = "Caller timeout"
-ENDED_TEXT = "The command stopped waiting before you answered."
+ENDED_TEXT = "The command stopped waiting, or lost contact with warden, before you answered."
 ENDED_SAYS = f"{ENDED_TITLE}. {ENDED_TEXT}"
 FOCUS_PAGE = "/focus.html"
 DENY_PAGE = "/deny.html"
@@ -762,8 +762,19 @@ def poll(page):
         page.clock.run_for(5000)
 
 
+def poll_twice(page, mock):
+    """Let the time of two polls pass on `page`. The second starts only once the page applied
+    the answer to the first."""
+    end = mock.count("/pending/live") + 2
+    for _ in range(1000):
+        if mock.count("/pending/live") >= end:
+            return
+        page.clock.run_for(5000)
+    raise CheckError("the page does not poll twice")
+
+
 def check_ended_cards(browser, mock, origin, empty, check):
-    """A card says why its request ended, and only then goes."""
+    """A card says why its request ended, and stays until the page is hidden."""
     page = browser.new_page(viewport={"width": 320, "height": 568})
     page.clock.install()
     last = PENDING_IDS[0]
@@ -781,13 +792,21 @@ def check_ended_cards(browser, mock, origin, empty, check):
           why.inner_text() == ENDED_SAYS and card.bounding_box() == size
           and not card.locator(".btn").first.is_visible()
           and mock.count("/pending") == 0, (why.inner_text(), size, card.bounding_box()))
-    longest = "Cancelled. Its launch was not renewed, so it ended before you answered."
-    check("pending: the longest cause fits over the buttons at 320", why.evaluate(fits, longest),
+    # No other cause is longer.
+    check("pending: the longest cause fits over the buttons at 320", why.evaluate(fits, ENDED_SAYS),
           why.bounding_box())
-    poll(page)
+    poll_twice(page, mock)
+    check("pending: it stays while the page is shown, and no poll asks about it again",
+          card.count() == 1 and mock.count("/pending") == 0
+          and mock.asked[0] == [last] and not any(mock.asked[1:]), mock.asked)
+    show = """(state) => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }"""
+    page.evaluate(show, "hidden")
+    check("pending: it goes when the page is hidden", not card.count(), card.count())
+    page.evaluate(show, "visible")
     page.locator('main[data-pending="empty"]').wait_for()
-    check("pending: it goes with the next poll, which asks no more about it",
-          not card.count() and mock.asked == [[last], []], mock.asked)
     page.close()
 
 
@@ -827,10 +846,10 @@ def check_ended_approval(browser, mock, origin, check):
                  "approve-github-token-many"]:
         request = opened(name, waits=True)
         before = page.evaluate(asked_for)
-        poll(page)
+        poll_twice(page, mock)
         check(f"{name}: a request that waits changes nothing",
               page.evaluate(asked_for) == before and page.locator("#approve").is_enabled()
-              and result.inner_text() == "" and mock.asked == [[request]], mock.asked)
+              and result.inner_text() == "" and mock.asked == [[request]] * 2, mock.asked)
         mock.set(200, pending_body(ended=[request]))
         poll(page)
         ended = said()

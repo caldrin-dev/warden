@@ -18,15 +18,22 @@ pub(crate) struct Ended {
     pub answer_secs: i64,
 }
 
-/// `secs` as people say it, in whole minutes or hours: `30 minutes`.
+/// `secs` as people say it, and exactly: `30 minutes`, `90 seconds`, `14 minutes and 59 seconds`.
 fn span(secs: i64) -> String {
-    let (count, unit) = match secs {
-        ..60 => (secs.max(0), "second"),
-        3600.. if secs % 3600 == 0 => (secs / 3600, "hour"),
-        _ => (secs / 60, "minute"),
+    let said = |count: i64, unit: &str| {
+        let s = if count == 1 { "" } else { "s" };
+        format!("{count} {unit}{s}")
     };
-    let s = if count == 1 { "" } else { "s" };
-    format!("{count} {unit}{s}")
+    match secs {
+        3600.. if secs % 3600 == 0 => said(secs / 3600, "hour"),
+        60.. if secs % 60 == 0 => said(secs / 60, "minute"),
+        120.. => format!(
+            "{} and {}",
+            said(secs / 60, "minute"),
+            said(secs % 60, "second")
+        ),
+        _ => said(secs.max(0), "second"),
+    }
 }
 
 impl Ended {
@@ -67,7 +74,10 @@ impl Ended {
         let said = match self.by {
             EndedBy::Owner => "You denied it.",
             EndedBy::Agent => "Cancelled by the agent.",
-            EndedBy::CallerTimeout => "The command stopped waiting before you answered.",
+            // The broker can only tell that it no longer heard the command wait.
+            EndedBy::CallerTimeout => {
+                "The command stopped waiting, or lost contact with warden, before you answered."
+            }
             EndedBy::LaunchClosed => "Its launch ended before you answered.",
             EndedBy::LaunchNotRenewed => {
                 "Its launch was not renewed, so it ended before you answered."
@@ -107,7 +117,7 @@ impl Ended {
 /// The clause for what can end a request that waits as well as an approved call.
 const fn happened(by: EndedBy) -> &'static str {
     match by {
-        EndedBy::CallerTimeout => "the command stopped waiting",
+        EndedBy::CallerTimeout => "the command stopped waiting, or lost contact with warden,",
         EndedBy::LaunchClosed => "its launch ended",
         EndedBy::LaunchNotRenewed => "its launch was not renewed, so it ended",
         EndedBy::BrokerRestarted => "the broker restarted",
@@ -150,7 +160,18 @@ pub(crate) enum NotPending {
     /// It ended without the owner.
     Ended(Ended),
     /// The owner decided it, or a rule did.
-    Decided,
+    Decided(Decided),
+}
+
+/// What became of a request that was decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Decided {
+    Denied,
+    Approved,
+    /// What it gave was revoked since.
+    ApprovedThenRevoked,
+    /// It gave nothing, for a reason that History has.
+    Failed,
 }
 
 impl NotPending {
@@ -158,10 +179,17 @@ impl NotPending {
     pub(crate) fn told_page(self) -> (&'static str, String) {
         match self {
             Self::Ended(how) => (how.title(), how.told_owner()),
-            Self::Decided => (
-                "Already decided",
-                "It was approved or denied, and History says which.".to_owned(),
-            ),
+            Self::Decided(what) => {
+                let (title, text) = match what {
+                    Decided::Denied => ("Denied", "You denied it."),
+                    Decided::Approved => ("Approved", "It was approved."),
+                    Decided::ApprovedThenRevoked => {
+                        ("Revoked", "It was approved, and then revoked.")
+                    }
+                    Decided::Failed => ("Failed", "It failed, and History says why."),
+                };
+                (title, text.to_owned())
+            }
             Self::Unknown => ("Ended", "It no longer waits for you.".to_owned()),
         }
     }
@@ -169,7 +197,8 @@ impl NotPending {
 
 /// Why the request in `row`, read with `select_ended`, cannot be decided any more.
 fn reason_in(row: &PgRow) -> Result<NotPending, RequestError> {
-    if row.try_get::<&str, _>("status")? == "pending" {
+    let status: &str = row.try_get("status")?;
+    if status == "pending" {
         let by = if row.try_get("agent_active")? {
             // Past its expiry, and not swept yet.
             EndedBy::NoAnswer
@@ -178,13 +207,22 @@ fn reason_in(row: &PgRow) -> Result<NotPending, RequestError> {
         };
         return Ok(NotPending::Ended(Ended::by(by, row)?));
     }
-    Ok(match Ended::read(row)? {
-        None
-        | Some(Ended {
-            by: EndedBy::Owner, ..
-        }) => NotPending::Decided,
-        Some(ended) => NotPending::Ended(ended),
-    })
+    if let Some(ended) = Ended::read(row)?
+        && ended.by != EndedBy::Owner
+    {
+        return Ok(NotPending::Ended(ended));
+    }
+    Ok(NotPending::Decided(match status {
+        "denied" => Decided::Denied,
+        "approved" => Decided::Approved,
+        "revoked" => Decided::ApprovedThenRevoked,
+        "error" => Decided::Failed,
+        _ => {
+            return Err(RequestError::Corrupt(
+                "unknown state of a request".to_owned(),
+            ));
+        }
+    }))
 }
 
 macro_rules! select_ended {
@@ -284,7 +322,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_time_is_said_in_whole_units() {
+    fn a_time_is_said_exactly() {
         for (secs, said) in [
             (1800, "30 minutes"),
             (60, "1 minute"),
@@ -292,6 +330,12 @@ mod tests {
             (5400, "90 minutes"),
             (86_400, "24 hours"),
             (45, "45 seconds"),
+            (90, "90 seconds"),
+            (900, "15 minutes"),
+            (899, "14 minutes and 59 seconds"),
+            (121, "2 minutes and 1 second"),
+            (3601, "60 minutes and 1 second"),
+            (-1, "0 seconds"),
         ] {
             assert_eq!(span(secs), said);
         }

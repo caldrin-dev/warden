@@ -16,7 +16,7 @@ use warden_broker_proto::Id;
 
 use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
-use super::{RequestError, Requests, begin, parse};
+use super::{RequestError, Requests, begin, over_by, parse};
 use crate::audit::{AuditEvent, Log};
 use crate::operation::EndedBy;
 
@@ -338,17 +338,19 @@ impl Requests {
         Ok(cancelled)
     }
 
+    /// One whose time is over is left to expire.
     async fn cancel_unheard_once(&self, log: Log, id: &Id) -> Result<bool, RequestError> {
         let by = EndedBy::CallerTimeout.as_str();
         let now = self.clock.now();
         let mut tx = begin(&self.pool).await?;
         let cancelled = sqlx::query(
             "UPDATE requests SET status = 'cancelled', ended_by = $1, decided_at = $2 \
-             WHERE id = $3 AND status = 'pending'",
+             WHERE id = $3 AND status = 'pending' AND expires_at > $4",
         )
         .bind(by)
         .bind(now)
         .bind(id.as_str())
+        .bind(over_by(now))
         .execute(&mut *tx)
         .await?;
         if cancelled.rows_affected() == 0 {

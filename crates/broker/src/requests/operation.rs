@@ -17,8 +17,8 @@ use super::limits::Place;
 use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
 use super::{
-    MAX_PENDING_SECS, RequestError, Requests, Scope, approval_token, begin, commit_recorded, parse,
-    sha256_hex,
+    MAX_PENDING_SECS, RequestError, Requests, Scope, approval_token, begin, commit_recorded,
+    over_by, parse, sha256_hex,
 };
 use crate::AppState;
 use crate::api::launch::Review;
@@ -321,12 +321,13 @@ impl Requests {
         let mut tx = begin(&self.pool).await?;
         let rows = sqlx::query(concat!(
             "UPDATE requests SET status = 'cancelled', ended_by = $1, decided_at = $2 \
-             WHERE status = 'pending' AND ",
+             WHERE status = 'pending' AND expires_at > $3 AND ",
             is_operation!(),
             " RETURNING id"
         ))
         .bind(by)
         .bind(now)
+        .bind(over_by(now))
         .fetch_all(&mut *tx)
         .await?;
         if rows.is_empty() {

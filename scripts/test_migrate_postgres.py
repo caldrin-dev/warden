@@ -77,6 +77,18 @@ class Migration(unittest.TestCase):
         with self.assertRaises(psycopg.errors.DuplicateSchema), self.pg.transaction():
             migration.stage(self.source, self.pg)
 
+    def test_the_copied_requests_get_what_ended_them(self):
+        self.source.executescript("""
+            INSERT INTO requests(id,agent,fingerprint,dedupe_key,body,approval_token_hash,status,created_at,expires_at,decided_at)
+            VALUES ('denied','builder','f','d1','{"access":{"kind":"ssh"}}','h1','denied',1,3,2),
+                   ('expired','builder','f','d2','{"access":{"kind":"ssh"}}','h2','expired',1,3,3);
+        """)
+        self.assertEqual(migration.stage(self.source, self.pg)["requests"], 3)
+        self.assertEqual(
+            self.pg.execute("SELECT id,ended_by FROM requests ORDER BY id").fetchall(),
+            [("denied", "owner"), ("expired", "no answer"), ("r", None)],
+        )
+
     def test_a_waiting_audit_entry_is_copied_without_its_claim(self):
         self.source.execute(
             "INSERT INTO unwritten_audit(id,event,took_effect_at,claim,claimed_at)"

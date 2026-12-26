@@ -75,6 +75,24 @@ async fn startup_on_an_unusable_clock_ends_unscoped_grants_too() {
     assert_eq!(requests.end_unscoped_github().await.unwrap(), 0);
 }
 
+/// The owner had their time and did not answer.
+#[tokio::test]
+async fn startup_leaves_an_unscoped_request_whose_time_was_over_to_expire() {
+    let broker = TestBroker::new().await;
+    broker.add_agent("bot").await;
+    let id = broker.insert_legacy_github_request("bot").await;
+    broker.clock.advance(86_400);
+    let requests = &broker.state().requests;
+    assert_eq!(requests.end_unscoped_github().await.unwrap(), 0);
+    assert_eq!(requests.sweep_expired().await.unwrap(), 1);
+    let by: String = sqlx::query_scalar("SELECT ended_by FROM requests WHERE id = $1")
+        .bind(id.as_str())
+        .fetch_one(&broker.state().pool)
+        .await
+        .unwrap();
+    assert_eq!(by, "no answer");
+}
+
 /// The database is damaged: the step changes nothing and says which grant or request
 /// it is and what to do, without what is stored there.
 #[tokio::test]
@@ -106,7 +124,10 @@ async fn startup_names_a_grant_or_request_that_is_not_json_and_ends_nothing() {
             Vec::<serde_json::Value>::new()
         );
 
-        // What the error says to do is enough for the next start.
+        // What the error says to do is enough for the next start, also once the time of the
+        // request is over.
+        broker.clock.advance(86_400);
+        assert!(requests.end_unscoped_github().await.is_err(), "{what}");
         let now = broker.clock.now();
         warden_broker::requests::revoke_agent(pool, &"bot".parse().unwrap(), now)
             .await

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use super::recorded::signed;
 use super::{Algorithm, Fixture, request};
 
-const SAID: &str = "The command stopped waiting before you answered.";
+const SAID: &str = "The command stopped waiting, or lost contact with warden, before you answered.";
 
 async fn abandon(f: &Fixture, reference: &Value) -> Value {
     let answer = f.post("abandon", reference).await;
@@ -23,7 +23,7 @@ async fn a_waiting_call_ends_as_a_caller_timeout() {
     assert_eq!(ended["status"], "cancelled");
     let cause = json!({
         "by": "caller timeout",
-        "reason": "the command stopped waiting before the owner decided",
+        "reason": "the command stopped waiting, or lost contact with warden, before the owner decided",
     });
     assert_eq!(ended["ended"], cause);
     assert!(!f.broker.holds_calls());
@@ -102,7 +102,7 @@ async fn an_approved_call_that_was_not_sent_ends() {
     assert_eq!(ended["status"], "revoked");
     let cause = json!({
         "by": "caller timeout",
-        "reason": "the command stopped waiting after the owner approved it",
+        "reason": "the command stopped waiting, or lost contact with warden, after the owner approved it",
     });
     assert_eq!(ended["ended"], cause);
     let send = json!({"operation_b64":reference["operation_b64"],"request":request()});

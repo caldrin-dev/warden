@@ -272,7 +272,9 @@ async fn closing_a_launch_cancels_its_requests() {
         page.body
     );
     assert_eq!(f.status(&reference).await, "cancelled");
-    assert_eq!(f.broker.audit_events("request_ended").await.len(), 2);
+    let events = f.broker.audit_events("request_ended").await;
+    let causes: Vec<_> = events.iter().map(|event| &event["by"]).collect();
+    assert_eq!(causes, ["launch closed", "launch closed"]);
     let late = json!({"generation":f.generation,"request":request()});
     assert_eq!(f.post("create", &late).await.status, StatusCode::FORBIDDEN);
 }
@@ -292,7 +294,9 @@ async fn restart_cancels_waiting_operations() {
         page.body
     );
     assert_eq!(f.status(&reference).await, "cancelled");
-    assert_eq!(f.broker.audit_events("request_ended").await.len(), 1);
+    let events = f.broker.audit_events("request_ended").await;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["by"], "broker restarted");
     // The next start finds nothing to cancel.
     f.broker = f.broker.restart().await;
     assert_eq!(f.broker.audit_events("request_ended").await.len(), 1);

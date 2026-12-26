@@ -23,6 +23,8 @@ enum Then {
     ExpiredThenClosed,
     RevokedByOwner,
     CancelledByAgent,
+    /// Its launcher said that the command stopped waiting.
+    Abandoned,
     LaunchClosed,
     /// Its launcher stopped renewing the lease, and the sweep ended the launch.
     LaunchLapsed,
@@ -148,6 +150,12 @@ const fn said(then: Then) -> Said {
         Then::CancelledByAgent => Said {
             revoked_by: Some("agent"),
             audit: &["approved", "revoked by agent"],
+            ..NEVER_SENT
+        },
+        Then::Abandoned => Said {
+            revoked_by: Some("caller timeout"),
+            found_by: &["approved", "revoked", "caller_timeout"],
+            audit: &["approved", "revoked by caller timeout"],
             ..NEVER_SENT
         },
         Then::LaunchClosed => Said {
@@ -469,6 +477,10 @@ async fn after(then: Then) -> Fixture {
             let cancelled = f.post("cancel", &reference).await;
             assert_eq!(cancelled.status, StatusCode::OK, "{}", cancelled.body);
         }
+        Then::Abandoned => {
+            let abandoned = f.post("abandon", &reference).await;
+            assert_eq!(abandoned.status, StatusCode::OK, "{}", abandoned.body);
+        }
         Then::LaunchLapsed => {
             f.broker.clock.advance(60);
             let swept = f.broker.state().requests.sweep_launches().await;
@@ -576,6 +588,7 @@ async fn assert_all_say_the_same(then: Then) {
     for by in [
         "owner",
         "agent",
+        "caller timeout",
         "launch closed",
         "launch not renewed",
         "agent revoked",
@@ -617,6 +630,7 @@ async fn the_agent_history_and_the_audit_log_say_the_same_of_each_ending() {
         Then::ExpiredThenClosed,
         Then::RevokedByOwner,
         Then::CancelledByAgent,
+        Then::Abandoned,
         Then::LaunchClosed,
         Then::LaunchLapsed,
         Then::ClosedAtWrongTimeThenRestarted,

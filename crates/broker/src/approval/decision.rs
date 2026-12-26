@@ -335,7 +335,7 @@ async fn undecidable(state: &AppState, token: &str, expires_at: i64) -> Response
             ),
             _ => ended(how),
         },
-        Ok(NotPending::Decided) => request_error(&RequestError::AlreadyDecided),
+        Ok(NotPending::Decided(_)) => request_error(&RequestError::AlreadyDecided),
         Err(e) => request_error(&e),
     }
 }
@@ -357,7 +357,7 @@ pub(super) async fn deny(State(state): State<AppState>, Path(token): Path<String
                     ),
                     _ => ended(how),
                 },
-                Ok(NotPending::Unknown | NotPending::Decided) => request_error(&e),
+                Ok(NotPending::Unknown | NotPending::Decided(_)) => request_error(&e),
                 Err(e) => request_error(&e),
             }
         }

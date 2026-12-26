@@ -53,8 +53,8 @@ const CAUSES: [Told; 9] = [
         "caller timeout",
         "cancelled",
         "Caller timeout",
-        "The command stopped waiting before you answered.",
-        "the command stopped waiting before the owner decided",
+        "The command stopped waiting, or lost contact with warden, before you answered.",
+        "the command stopped waiting, or lost contact with warden, before the owner decided",
         "caller_timeout",
     ),
     (
@@ -173,8 +173,7 @@ async fn an_open_page_is_told_how_its_requests_ended_and_no_more() {
         json!({
             "requests": [{"id": waiting.id, "remaining": 1800}],
             "ended": [
-                {"id": denied, "title": "Already decided",
-                 "text": "It was approved or denied, and History says which."},
+                {"id": denied, "title": "Denied", "text": "You denied it."},
                 {"id": unknown, "title": "Ended", "text": "It no longer waits for you."},
             ],
         })
@@ -183,6 +182,35 @@ async fn an_open_page_is_told_how_its_requests_ended_and_no_more() {
     assert_eq!(not_asked.get("ended"), None, "{not_asked}");
     let malformed = live(&broker, "not-an-id").await;
     assert_eq!(malformed.status, StatusCode::BAD_REQUEST);
+}
+
+/// The owner decided on another device. The link, which can be seen by others, does not say how.
+#[tokio::test]
+async fn an_open_page_is_told_what_was_decided() {
+    let (broker, _, id, token) = pending().await;
+    for (status, title, text) in [
+        ("denied", "Denied", "You denied it."),
+        ("approved", "Approved", "It was approved."),
+        ("revoked", "Revoked", "It was approved, and then revoked."),
+        ("error", "Failed", "It failed, and History says why."),
+    ] {
+        sqlx::query(
+            "UPDATE requests SET status = $1,
+                    ended_by = CASE WHEN $1 = 'denied' THEN 'owner' END",
+        )
+        .bind(status)
+        .execute(&broker.state().pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            ended(&broker, &id).await,
+            json!([{"id": id, "title": title, "text": text}]),
+            "{status}"
+        );
+        let link = broker.get(&format!("/approve/{token}")).await;
+        assert_eq!(link.status, StatusCode::NOT_FOUND, "{status}");
+        assert!(!link.body.contains(text), "{status}: {}", link.body);
+    }
 }
 
 /// One damaged record does not keep the page from hearing of the others.

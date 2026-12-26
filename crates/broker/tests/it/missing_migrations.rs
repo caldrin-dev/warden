@@ -296,20 +296,24 @@ fn applying_0010_says_what_ended_the_earlier_requests() {
     // The id of each is the cause it should get, after a number.
     server.change(
         "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, approval_token_hash,
-                               status, error, created_at, expires_at)
-         SELECT id, 'bot', '', id, body, id, status, error, 1, 2 FROM (VALUES
-            ('1:owner', 'denied', '{}', NULL),
-            ('2:agent', 'cancelled', '{}', NULL),
-            ('3:no answer', 'expired', '{\"access\":{\"kind\":\"ssh\"}}', NULL),
+                               status, error, created_at, expires_at, decided_at)
+         SELECT id, 'bot', '', id, body, id, status, error, 1, 3, decided_at FROM (VALUES
+            ('1:owner', 'denied', '{}', NULL, 2),
+            ('2:agent', 'cancelled', '{}', NULL, 2),
+            ('3:no answer', 'expired', '{\"access\":{\"kind\":\"ssh\"}}', NULL, 3),
             ('4:no answer', 'expired',
-             '{\"access\":{\"kind\":\"github_token\",\"repositories\":[\"example/service\"]}}', NULL),
-            ('5:no repositories named', 'expired', '{\"access\":{\"kind\":\"github_token\"}}', NULL),
-            ('6:agent revoked', 'revoked', '{}', NULL),
-            ('7:', 'revoked', '{}', NULL),
-            ('8:not notified', 'error', '{}', 'could not notify the owner: offline'),
-            ('9:', 'error', '{}', 'another failure'),
-            ('10:', 'approved', '{}', NULL),
-            ('11:', 'pending', '{}', NULL)) AS old (id, status, body, error);
+             '{\"access\":{\"kind\":\"github_token\",\"repositories\":[\"example/service\"]}}', NULL, 3),
+            ('5:no repositories named', 'expired', '{\"access\":{\"kind\":\"github_token\"}}', NULL, 2),
+            ('6:agent revoked', 'revoked', '{}', NULL, 2),
+            ('7:', 'revoked', '{}', NULL, 2),
+            ('8:not notified', 'error', '{}', 'could not notify the owner: offline', 2),
+            ('9:', 'error', '{}', 'another failure', 2),
+            ('10:', 'approved', '{}', NULL, 2),
+            ('11:', 'pending', '{}', NULL, NULL),
+            -- Its time ran out before a broker that needs a repository started.
+            ('12:no answer', 'expired', '{\"access\":{\"kind\":\"github_token\"}}', NULL, 3),
+            ('13:no answer', 'expired', '{\"access\":{\"kind\":\"github_token\"}}', NULL, 4)
+            ) AS old (id, status, body, error, decided_at);
          INSERT INTO grants (id, request_id, agent, window_secs, not_before, not_after, view)
          VALUES ('grant', '7:', 'bot', 1, 1, 2, '{}')",
     );
@@ -317,7 +321,7 @@ fn applying_0010_says_what_ended_the_earlier_requests() {
     let wrong = "SELECT count(*) FROM requests
                  WHERE COALESCE(ended_by, '') <> split_part(id, ':', 2)";
     assert_eq!(server.count(wrong), 0);
-    assert_eq!(server.count("SELECT count(*) FROM requests"), 11);
+    assert_eq!(server.count("SELECT count(*) FROM requests"), 13);
 }
 
 #[test]

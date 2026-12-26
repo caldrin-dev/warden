@@ -520,7 +520,7 @@ impl Requests {
     async fn not_pending(&self, hash: &str) -> RequestError {
         match self.not_pending_reason(hash).await {
             Ok(NotPending::Unknown) => RequestError::NotFound,
-            Ok(NotPending::Ended(_) | NotPending::Decided) => RequestError::AlreadyDecided,
+            Ok(NotPending::Ended(_) | NotPending::Decided(_)) => RequestError::AlreadyDecided,
             Err(e) => e,
         }
     }

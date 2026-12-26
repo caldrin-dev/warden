@@ -78,6 +78,45 @@ async fn a_late_approval_is_worth_nothing_once_its_launch_or_agent_ends() {
     }
 }
 
+/// The owner had their time and did not answer, whatever else happened before the sweep.
+#[tokio::test]
+async fn a_request_whose_time_was_over_expired_whatever_ends_it() {
+    for end in [End::Closed, End::Lapsed, End::AgentRevoked, End::Restarted] {
+        let mut f = Fixture::new().await;
+        let (_, url, _) = f.propose().await;
+        f.broker.clock.advance(1800);
+        let requests = f.broker.state().requests.clone();
+        match end {
+            End::Closed => {
+                let closed = f.post("close", &json!({"generation":f.generation})).await;
+                assert!(closed.status.is_success(), "{}", closed.body);
+            }
+            End::Lapsed => assert_eq!(requests.sweep_launches().await.unwrap(), 1),
+            End::AgentRevoked => {
+                let agent = "launcher".parse().unwrap();
+                requests.revoke_agent(&agent).await.unwrap();
+            }
+            End::Restarted => f.broker = f.broker.restart().await,
+        }
+        let ended_at_once = matches!(end, End::AgentRevoked | End::Restarted);
+        let swept = f.broker.state().requests.sweep_expired().await.unwrap();
+        assert_eq!(swept, u64::from(!ended_at_once), "{end:?}");
+
+        let stored: (String, String) = sqlx::query_as("SELECT status, ended_by FROM requests")
+            .fetch_one(&f.broker.state().pool)
+            .await
+            .unwrap();
+        assert_eq!(stored, ("expired".into(), "no answer".into()), "{end:?}");
+        let page = f.broker.get(&url).await;
+        let said = "You did not answer within 30 minutes.";
+        assert!(page.body.contains(said), "{end:?}: {}", page.body);
+        f.broker.state().requests.flush_waiting_entries().await;
+        assert_eq!(f.broker.audit_events("expired").await.len(), 1, "{end:?}");
+        let others = f.broker.audit_events("request_ended").await;
+        assert!(others.is_empty(), "{end:?}: {others:?}");
+    }
+}
+
 #[tokio::test]
 async fn a_lapsed_lease_ends_waiting_and_approved_operations() {
     let f = Fixture::new().await;
@@ -100,7 +139,9 @@ async fn a_lapsed_lease_ends_waiting_and_approved_operations() {
     assert_eq!(requests.sweep_launches().await.unwrap(), 1);
     assert_eq!(f.status(&waiting).await, "cancelled");
     assert_eq!(f.status(&approved).await, "revoked");
-    assert_eq!(f.broker.audit_events("request_ended").await.len(), 1);
+    let events = f.broker.audit_events("request_ended").await;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["by"], "launch not renewed");
     assert_eq!(f.broker.audit_events("proxy_launch_closed").await.len(), 1);
     assert_eq!(requests.sweep_launches().await.unwrap(), 0);
 }

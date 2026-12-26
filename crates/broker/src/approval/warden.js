@@ -566,6 +566,10 @@
       card.querySelector('.why').textContent = `${title}. ${text}`;
     };
 
+    /** Whether the empty state can take over: no button is live, and no card says how its
+     *  request ended. That stays for the owner to read until the page is hidden or left. */
+    const bare = () => !cards().some((card) => live(card) || card.querySelector('.why').textContent);
+
     const setRemaining = (card, seconds) => {
       deadlines.set(card, Date.now() + seconds * 1000);
     };
@@ -676,7 +680,7 @@
         if (!incoming.length) {
           // Nothing is waiting on the server. With live buttons here the next poll
           // decides about them first.
-          if (shown.dataset.pending === 'list' && !cards().some(live)) swapMain(shown, fresh);
+          if (shown.dataset.pending === 'list' && bare()) swapMain(shown, fresh);
         } else if (!cards().length) {
           // No card here to put them after: the empty state, or a list whose ended
           // cards went while the page was hidden.
@@ -711,10 +715,10 @@
       if (!text) cards().forEach(arm);
     };
 
-    /** With no live button left, and each card saying how it ended, the server's empty state
-     *  can take over. */
+    /** Brings in the server's empty state after the owner's own denial of the last request.
+     *  A card that is still to say how it ended waits for the next poll. */
     const settle = () => {
-      if (cards().every((card) => !live(card) && card.dataset.told)) refresh().catch(() => reportLive('failing'));
+      if (bare() && cards().every((card) => card.dataset.told)) refresh().catch(() => reportLive('failing'));
     };
 
     const wireCard = (card, armed) => {
@@ -774,17 +778,12 @@
     const apply = async (data) => {
       const waiting = new Map((data.requests || []).map((r) => [r.id, r.remaining]));
       const why = new Map((data.ended || []).map((how) => [how.id, how]));
-      // A card that has just said how it ended stays until the next poll at least.
-      let said = false;
       for (const card of cards()) {
         const id = card.dataset.request;
         if (!waiting.has(id)) {
           if (!over.has(id)) finish(card, card.dataset.byClock ? 'expired' : 'ended');
           // A denial on its way says itself what it did.
-          if (why.has(id) && !card.dataset.told && !card.dataset.acting) {
-            tell(card, why.get(id));
-            said = true;
-          }
+          if (why.has(id) && !card.dataset.told && !card.dataset.acting) tell(card, why.get(id));
         } else if (!over.has(id)) {
           // No time left is given for an expiry that the server cannot read either.
           if (data.clock_wrong || waiting.get(id) === null) deadlines.delete(card);
@@ -800,10 +799,10 @@
       const onPage = new Set(cards().map((card) => card.dataset.request));
       const added = [...waiting.keys()].some((id) => !onPage.has(id) && !over.has(id));
       const shown = document.querySelector('main[data-pending]');
-      const bare = shown && shown.dataset.pending === 'list' && !cards().some(live) && !said;
+      const emptied = shown && shown.dataset.pending === 'list' && bare();
       const turned = shown && Boolean(data.clock_wrong) !== (shown.dataset.clock === 'wrong');
       // A failure here reaches the poller, which reports it.
-      if (added || bare || turned) await refresh();
+      if (added || emptied || turned) await refresh();
     };
 
     // Back from the approval page must not show this page as it was left: the

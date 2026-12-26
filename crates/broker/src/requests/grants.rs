@@ -563,8 +563,8 @@ pub struct AgentRevoked {
 }
 
 /// Revoke agent `name` at `now` in one transaction: its key stops working,
-/// its pending requests end as revoked, and its active grants are revoked
-/// (their requests too).
+/// its pending requests end as revoked, or as expired if their time was over,
+/// and its active grants are revoked (their requests too).
 ///
 /// This does not touch the audit log: the entries wait in the database, and the
 /// caller then writes them with [`write_entries`](crate::requests::write_entries) and reports what it could not.
@@ -600,21 +600,35 @@ async fn revoke_agent_to(
             AgentError::Db(e) => RequestError::Db(e),
             other => RequestError::Agent(other),
         })?;
-    let mut affected = sqlx::query(if keeps_causes(&mut tx).await? {
-        "UPDATE requests SET status = 'revoked', ended_by = 'agent revoked', decided_at = $1 \
-                 WHERE agent = $2 AND status = 'pending' RETURNING id"
+    let mut events = vec![AuditEvent::AgentRevoked {
+        agent: name.clone(),
+    }];
+    let mut affected = Vec::new();
+    for row in sqlx::query(if keeps_causes(&mut tx).await? {
+        "UPDATE requests SET decided_at = $1, \
+                    status = CASE WHEN expires_at > $3 THEN 'revoked' ELSE 'expired' END, \
+                    ended_by = CASE WHEN expires_at > $3 THEN 'agent revoked' ELSE 'no answer' END \
+                 WHERE agent = $2 AND status = 'pending' RETURNING id, status"
     } else {
-        "UPDATE requests SET status = 'revoked', decided_at = $1 \
-                 WHERE agent = $2 AND status = 'pending' RETURNING id"
+        "UPDATE requests SET decided_at = $1, \
+                    status = CASE WHEN expires_at > $3 THEN 'revoked' ELSE 'expired' END \
+                 WHERE agent = $2 AND status = 'pending' RETURNING id, status"
     })
     .bind(now)
     .bind(name.as_str())
+    .bind(over_by(now))
     .fetch_all(&mut *tx)
     .await?
-    .iter()
-    // Nobody waits for a request whose id is damaged.
-    .filter_map(|row| parse(row, "id").ok())
-    .collect::<Vec<Id>>();
+    {
+        // Nobody waits for a request whose id is damaged.
+        let Ok(id) = parse::<Id>(&row, "id") else {
+            continue;
+        };
+        if row.try_get::<&str, _>("status")? == "expired" {
+            events.push(AuditEvent::Expired { id: id.clone() });
+        }
+        affected.push(id);
+    }
     let grants = sqlx::query(
         "UPDATE grants SET revoked_at = $1, revoked_by = 'agent revoked' \
                  WHERE agent = $2 AND revoked_at IS NULL AND not_after > $3 \
@@ -625,9 +639,6 @@ async fn revoke_agent_to(
     .bind(over_by(now))
     .fetch_all(&mut *tx)
     .await?;
-    let mut events = vec![AuditEvent::AgentRevoked {
-        agent: name.clone(),
-    }];
     events.extend(stop_agent(&mut tx, name, now).await?);
     for row in &grants {
         affected.extend(revoke_request_of(&mut tx, row).await?);

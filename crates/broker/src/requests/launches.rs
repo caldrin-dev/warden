@@ -9,7 +9,7 @@ use warden_broker_proto::{AgentName, Id};
 use super::operation::is_operation;
 use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
-use super::{RequestError, Requests, WriteTx, begin, parse};
+use super::{RequestError, Requests, WriteTx, begin, over_by, parse};
 use crate::audit::{AuditEvent, Log};
 use crate::operation::{EndedBy, lease_over, principal, stop_launch};
 
@@ -230,7 +230,7 @@ impl Requests {
 }
 
 /// Cancel in `tx` the pending requests of `agent`'s launch `generation`, which `by` ended.
-/// Returns them.
+/// Returns them. One whose time is over is left to expire.
 async fn cancel_requests(
     tx: &mut WriteTx,
     agent: &AgentName,
@@ -244,12 +244,13 @@ async fn cancel_requests(
         is_operation!(),
         " AND ",
         super::grants::access_field!("body", "generation"),
-        " = $4 RETURNING id"
+        " = $4 AND expires_at > $5 RETURNING id"
     ))
     .bind(by)
     .bind(now)
     .bind(agent.as_str())
     .bind(generation.as_str())
+    .bind(over_by(now))
     .fetch_all(&mut **tx)
     .await?;
     // Nobody waits for a request whose id is damaged.

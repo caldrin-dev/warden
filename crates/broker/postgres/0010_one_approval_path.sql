@@ -4,7 +4,7 @@ ALTER TABLE requests ADD COLUMN listened BOOLEAN NOT NULL DEFAULT false;
 
 -- What ended a request that was not approved, in the words of `EndedBy`, which are also those of
 -- `proxy_operations.ended_by`. Earlier brokers ended a request in one way for each status, but
--- for one that names no repositories.
+-- for one that names no repositories, unless its time was over: then nobody had answered it.
 ALTER TABLE requests ADD COLUMN ended_by TEXT;
 UPDATE requests SET ended_by = CASE status
         WHEN 'denied' THEN 'owner'
@@ -13,6 +13,7 @@ UPDATE requests SET ended_by = CASE status
             WHEN NOT json_valid(body) THEN 'no answer'
             WHEN json_extract(body, '$.access.kind') = 'github_token'
              AND COALESCE(json_array_length(body, '$.access.repositories'), 0) = 0
+             AND decided_at < expires_at
             THEN 'no repositories named' ELSE 'no answer' END
         WHEN 'revoked' THEN 'agent revoked'
         WHEN 'error' THEN 'not notified' END
