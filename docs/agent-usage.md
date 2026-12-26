@@ -28,11 +28,15 @@ Contents:
 [Examples](agent-examples.md) walks through an SSH deployment and an API call,
 end to end.
 
-An owner can [remember any kind of permission](github-app.md#automatic-approvals)
+An owner can [save a recurring grant](github-app.md#automatic-approvals)
 for a key-signed agent or trusted device. Ask normally and give the current goal each time.
 A matching request can finish immediately. Use the reported expiry, since
 the rule may shorten the window or reuse an equivalent live grant. Revoking
 your grant leaves the owner's rule in place.
+
+The [standalone launcher](#standalone-launcher) has separate
+[saved proxy rules](proxy-operation.md#saved-proxy-rules) for selected
+Nomad operations. Exec and deletion always require a new decision.
 
 ## One-time setup
 
@@ -91,7 +95,7 @@ Set `version` to the release you picked. `platform` is `linux-amd64`, `linux-arm
 need `publisher=pecheriere`.
 
 ```sh
-version=0.33.0
+version=0.34.0
 publisher=caldrin-dev
 platform=linux-amd64
 file="warden-$version-$platform.tar.gz"
@@ -118,7 +122,7 @@ repository, so install the next release's package yourself. The file is
 Releases up to 0.22.0 need `publisher=pecheriere`.
 
 ```sh
-version=0.33.0
+version=0.34.0
 publisher=caldrin-dev
 file="warden_${version}_amd64.deb"
 curl -fLO "https://github.com/caldrin-dev/warden/releases/download/v$version/$file"
@@ -134,7 +138,7 @@ The packages hold only the CLI. They are not signed with a package key, so
 On another platform, build the CLI from source with Rust 1.100 or later:
 
 ```sh
-cargo install --locked --git https://github.com/caldrin-dev/warden --tag v0.33.0 warden-broker-cli
+cargo install --locked --git https://github.com/caldrin-dev/warden --tag v0.34.0 warden-broker-cli
 ```
 
 For an older release without binaries, substitute that release's tag.

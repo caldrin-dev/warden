@@ -1,24 +1,31 @@
 # Security assessment
 
-**2026-12-25, unreleased.** An offline catalog operator can add one
+**2026-12-25, release 0.34.0.** Reviewed the new PostgreSQL authority
+records, launcher bindings, saved decisions and Nomad management
+exchange. A restored database can lose revocations or restore spent
+uses. Keep launches disabled during recovery. Preserve closed
+generations and reconcile the latest audit trail and upstream results
+before resuming approval.
+
+An offline catalog operator can add one
 Nomad management identity while existing approvals remain valid.
 This requires the pinned deployment and unchanged prior entries.
 Freeze Connect edits during maintenance. Database locks cannot prevent
 external credential rotation after the final version check.
 
-**2026-12-25, unreleased.** A saved Nomad node check can reveal whether
+A saved Nomad node check can reveal whether
 the server knows a specific node ID during the rule's lifetime. The check
 does not establish whether the node is reachable. Only a bodyless GET
 for that exact UUID with no query qualifies. The broker discloses no node
 address or other response data beyond the HTTP status. Exec remains a
 separate owner decision.
 
-**2026-12-25, unreleased.** Nomad logs and exec output can contain workload
+Nomad logs and exec output can contain workload
 secrets. Interactive input can issue commands beyond the initial command.
 Only approve access to trusted workloads with that disclosure in mind.
 Ending a stream does not reverse effects or guarantee process termination.
 
-**2026-12-25, unreleased.** A separately enrolled launcher key can
+A separately enrolled launcher key can
 register generations within offline bindings and learn a target origin.
 The launcher must isolate its signer and verify the local checkout.
 An owner may approve one operation, a bounded deployment or a
@@ -37,7 +44,7 @@ limits. The initial request digest cannot describe future input. Approve
 interactive input only when the operator and workload are trusted. A
 disconnect stops the broker stream and cannot undo commands already sent.
 
-**2026-12-25, unreleased.** A management identity requires a dedicated
+A management identity requires a dedicated
 Nomad signer and mTLS key. At each lookup the broker compares management
 keys with the active Nomad peers it can read, including when the requested
 identity is a client. This detects reuse after rotation on the next lookup.
@@ -52,7 +59,7 @@ disclose operational metadata, including names and placement counts.
 The cluster must keep credentials and sensitive text out of these fields.
 Filtered plans omit warnings and changed field values.
 
-**2026-12-25, unreleased.** The standalone launcher trusts an enrolled
+The standalone launcher trusts an enrolled
 host supervisor and dedicated signing socket. Isolate both from the tool
 and from untrusted same-user programs. The local HTTPS trust root is
 temporary and scoped to one tool invocation. The broker still determines

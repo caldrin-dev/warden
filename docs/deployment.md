@@ -550,8 +550,8 @@ original publisher when verifying those images.
 Verify it, and pin the digest you verified:
 
 ```sh
-gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.33.0 --owner caldrin-dev
-docker buildx imagetools inspect ghcr.io/caldrin-dev/warden:0.33.0
+gh attestation verify oci://ghcr.io/caldrin-dev/warden:0.34.0 --owner caldrin-dev
+docker buildx imagetools inspect ghcr.io/caldrin-dev/warden:0.34.0
 ```
 
 The second command prints the digest.
@@ -605,7 +605,7 @@ name: warden
 
 services:
   warden:
-    image: ghcr.io/caldrin-dev/warden:0.33.0@sha256:<digest>
+    image: ghcr.io/caldrin-dev/warden:0.34.0@sha256:<digest>
     restart: unless-stopped
     read_only: true
     cap_drop: [ALL]
@@ -1139,12 +1139,11 @@ Never roll back an entire shared cluster for one app.
 
 ### Upgrades
 
-Existing PostgreSQL installations need the [proxy operation
-tables](postgres.md#proxy-operation-records) before using launch-bound
-operations. Apply the schema change while the broker is stopped.
-In the same window apply the [trusted launcher tables](postgres.md#trusted-launchers)
-including the saved proxy rules table and grants before enabling launch
-registration. Existing launcher installations also need this upgrade.
+For [0.34.0](upgrading.md#upgrading-to-0340), stop the broker and apply
+PostgreSQL migrations 0003 through 0007 and their grants before starting
+the new binary. Follow the [operation](postgres.md#proxy-operation-records)
+and [launcher](postgres.md#trusted-launchers) instructions in order.
+Launcher enrollment is optional.
 
 For [file-managed GitHub approvals](github-app.md#file-managed-approvals),
 bind a dedicated directory read-only into the container, for example
@@ -1298,7 +1297,7 @@ services:
         ipv4_address: 172.31.251.10
 
   warden:
-    image: ghcr.io/caldrin-dev/warden:0.33.0@sha256:<digest>
+    image: ghcr.io/caldrin-dev/warden:0.34.0@sha256:<digest>
     restart: unless-stopped
     # warden's network is the sidecar's: no networks of its own, and the
     # listeners stay on their loopback defaults (127.0.0.1:8080, :8081,
