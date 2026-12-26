@@ -404,14 +404,18 @@ the changes it records, so a change and its entries are committed together.
   committed in one transaction with their entries. If the log does not take an entry,
   nothing is changed and the caller gets an error. If the database does not confirm the
   commit, the change and its entries are both there or both absent, and the caller is told
-  to look. If the network to the database drops silently in the middle of an approval, warden
-  can wait on that connection until it is restarted: it sets no limit of its own on most
-  statements. Until then, further requests and approvals wait. Revocations do not take that
-  lock, and the database lets go of its own after 10 s. The periodic sweep can stop in the
-  same way, on a statement of its own. That delays marking requests as expired, ending GitHub
-  grants that nobody uses, writing the entries that wait, and the checks of the log. It
-  prolongs no grant: each use compares the end of the grant with the clock, and the relay ends
-  its sessions by itself. What happens outside the database cannot
+  to look. If one connection to the database dies silently in the middle of an approval, warden
+  can wait on it: the limits on its statements are PostgreSQL's, whose answer is lost too.
+  Further requests and approvals then wait too, for about 10 minutes: the server then writes an
+  error that says what is stuck and exits, which cuts the calls and relay sessions under way, and its
+  [supervisor](deployment.md#what-restarts-warden) starts it again. Without one, warden stays
+  down. Revocations do not take that lock, and the database lets go of its own after 10 s. The
+  same limit covers each step of the periodic sweep and the writing of the entries that wait.
+  Until then, marking requests as expired, ending GitHub grants that nobody uses, those
+  entries and the checks of the log are delayed. That prolongs no grant: each use compares the
+  end of the grant with the clock, and the relay ends its sessions by itself. Any other call
+  that waits on such a connection holds up only itself, and is not ended. When the whole
+  database is lost, the server exits after about 4 s. What happens outside the database cannot
   be part of that, so its start is recorded first: a proxied call and a relay session before
   anything reaches the target, and a release step (`release_step_started`) once it has
   claimed the step and, for the tag and the manifest, once the release key has signed,
@@ -502,7 +506,8 @@ the changes it records, so a change and its entries are committed together.
         stores it to wait, but does not confirm that, the server also keeps it in memory,
         and both are written later. An entry whose commit to the log itself was not confirmed is
         looked up first, and is not written again.
-    - A server that is stopped tries once more, for 2 s at most. What is still in memory
+    - A server that is stopped tries once more, for 2 s at most, and so does one that exits
+        because its work is stuck. What is still in memory
         then, or at a crash, is only in the server log. A session's end is missing after a
         crash too; its `relay_session_started` is still there.
     - The answer of a proxied call is withheld if its end is neither in the log nor in the

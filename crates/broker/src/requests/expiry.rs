@@ -189,7 +189,7 @@ pub async fn sweep_with_step(
     .await;
 }
 
-async fn sweep_with_clock(
+pub(super) async fn sweep_with_clock(
     requests: Requests,
     every: Duration,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
@@ -202,21 +202,27 @@ async fn sweep_with_clock(
     loop {
         tokio::select! {
             _ = ticker.tick() => {
+                // Say after each step that it is over: see `Requests::watch`.
+                let sweep = requests.sweeping.begin_or_break_off();
                 requests.device_tokens.sweep(requests.clock.now()).await;
                 if let Err(e) = requests.sync_github_file().await {
                     tracing::error!(error = %e, "GitHub file reconciliation failed");
                 }
+                sweep.moved();
                 match requests.sweep_expired().await {
                     Ok(0) => {}
                     Ok(n) => tracing::info!(expired = n, "expired pending requests"),
                     Err(e) => tracing::error!(error = %e, "expiry sweep failed"),
                 }
+                sweep.moved();
                 if let Err(e) = requests.sweep_nonces().await {
                     tracing::error!(error = %e, "nonce sweep failed");
                 }
+                sweep.moved();
                 let this_tick = now();
                 requests.sweep_unused(&mut run_time, this_tick - last_tick).await;
                 last_tick = this_tick;
+                sweep.moved();
                 requests.flush_waiting_entries().await;
                 // On its own task: it writes the log, which may have stalled, and
                 // must not hold up expiry or the waiting entries.

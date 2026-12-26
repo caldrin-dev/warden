@@ -1067,6 +1067,26 @@ shows the container as running and then unhealthy, and systemd shows the service
 restarts whatever fails its health check cuts the wait short: have it wait longer than an
 hour, or only alert you.
 
+### What restarts warden
+
+Run warden under a supervisor that starts it again when it exits with an error: the Compose
+file has `restart: unless-stopped`, and the systemd unit has `Restart=on-failure`. warden
+relies on it. It exits with status 1 when it loses the database session that makes it the
+only broker of the deployment, after about 4 s. It also does when a request, an approval, the
+periodic sweep or the writing of waiting audit entries has made no progress for about 10
+minutes, as when one connection to the database died without an error. The server's
+log then says `no progress for 600 s` and what was `stuck`. Before it exits, the server tries
+for 3 s at most to write the audit entries and refusal counts that it holds in memory. If that
+comes back, look at the network between warden and PostgreSQL, and for a synchronous standby
+that does not answer: PostgreSQL sets no limit on a commit that waits for one.
+
+A lock or a slow statement in the database is an error instead: PostgreSQL ends a statement of
+the server after 30 s and its wait for a lock after 10 s, and what needed it fails. The
+`warden-server` commands have no such limits.
+
+The start is not watched. If a connection dies without an error before the start is over, the
+server stays up and serves nothing, and only a restart helps.
+
 ### If the database cannot be opened
 
 Keep traffic closed. Check the PostgreSQL primary, role, client certificate,

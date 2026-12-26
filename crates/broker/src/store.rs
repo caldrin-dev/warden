@@ -6,10 +6,35 @@ use sqlx::{ConnectOptions as _, PgPool};
 use std::path::Path;
 use warden_broker_proto::Id;
 
+use crate::limit::Limit;
 use crate::private_files;
 
 #[cfg(test)]
 mod legacy;
+#[cfg(test)]
+#[cfg(feature = "testkit")]
+mod tests;
+
+/// Longest a statement of the server waits for a lock, in milliseconds. Twice what a write
+/// transaction waits (`requests::LOCK_WAIT`), so that a change under way ends first, and
+/// far less than the watchdog allows.
+static SERVING_LOCK_MS: Limit = Limit::new(10_000);
+
+/// Longest a statement of the server runs, in milliseconds: as long as warden waits for a
+/// short read of the audit log. The slowest is a page of the history, which takes far less.
+static SERVING_STATEMENT_MS: Limit = Limit::new(30_000);
+
+/// Who uses the connections of a pool.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum For {
+    /// A command that changes nothing.
+    Reading,
+    /// A command, which may take as long as it needs.
+    Command,
+    /// The server: a database that is alive answers it within [`SERVING_STATEMENT_MS`], so
+    /// only a connection that died stays silent.
+    Serving,
+}
 
 const BASELINE: &str = include_str!("../postgres/0001_state.sql");
 
@@ -44,7 +69,7 @@ pub(crate) async fn connection_options() -> Result<PgConnectOptions> {
         .ssl_mode(PgSslMode::VerifyFull))
 }
 
-async fn connect(schema: &str, read_only: bool, expected: Option<String>) -> Result<PgPool> {
+async fn connect(schema: &str, used: For, expected: Option<String>) -> Result<PgPool> {
     let options = connection_options().await?;
     let search_path = format!("{schema},pg_catalog,pg_temp");
     let pool = PgPoolOptions::new().max_connections(8)
@@ -53,7 +78,12 @@ async fn connect(schema: &str, read_only: bool, expected: Option<String>) -> Res
             let deployment = expected.clone();
             Box::pin(async move {
                 sqlx::query("SELECT pg_catalog.set_config('search_path',$1,false), pg_catalog.set_config('default_transaction_read_only',$2,false), pg_catalog.set_config('default_transaction_isolation','read committed',false)")
-                    .bind(path).bind(if read_only {"on"} else {"off"}).execute(&mut *conn).await?;
+                    .bind(path).bind(if used == For::Reading {"on"} else {"off"}).execute(&mut *conn).await?;
+                if used == For::Serving {
+                    sqlx::query("SELECT pg_catalog.set_config('statement_timeout',$1,false), pg_catalog.set_config('lock_timeout',$2,false)")
+                        .bind(SERVING_STATEMENT_MS.get().to_string()).bind(SERVING_LOCK_MS.get().to_string())
+                        .execute(&mut *conn).await?;
+                }
                 // What a commit allows happens after it, so it has to be on disk by then.
                 // A stricter setting of the server stays.
                 sqlx::query("SELECT pg_catalog.set_config('synchronous_commit','on',false)
@@ -73,10 +103,10 @@ async fn connect(schema: &str, read_only: bool, expected: Option<String>) -> Res
     Ok(pool)
 }
 
-async fn existing(path: &Path, read_only: bool) -> Result<PgPool> {
+async fn existing(path: &Path, used: For) -> Result<PgPool> {
     let file = path.to_owned();
     let marker = tokio::task::spawn_blocking(move || -> Result<String> {
-        if !read_only {
+        if used != For::Reading {
             private_files::prepare_existing_database(&file)?;
         }
         let info = std::fs::symlink_metadata(&file)?;
@@ -96,7 +126,7 @@ async fn existing(path: &Path, read_only: bool) -> Result<PgPool> {
         schema == "warden" || schema == format!("warden_{id}"),
         "invalid database schema"
     );
-    let pool = connect(schema, read_only, Some(id.to_string())).await?;
+    let pool = connect(schema, used, Some(id.to_string())).await?;
     let identity: String =
         sqlx::query_scalar("SELECT deployment FROM broker_identity WHERE version = 1")
             .fetch_one(&pool)
@@ -114,7 +144,7 @@ pub async fn initialize(path: &Path) -> Result<PgPool> {
     use std::os::unix::fs::OpenOptionsExt as _;
     let id = Id::random();
     let schema = format!("warden_{id}");
-    let pool = connect(&schema, false, None).await?;
+    let pool = connect(&schema, For::Command, None).await?;
     let mut tx = pool.begin().await?;
     // The identifier consists only of a fixed prefix and 32 random lowercase hex digits.
     sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
@@ -188,11 +218,11 @@ pub async fn open(path: &Path) -> Result<PgPool> {
 /// # Errors
 /// The marker must identify an existing initialized database.
 pub async fn open_existing(path: &Path) -> Result<PgPool> {
-    existing(path, false).await
+    existing(path, For::Command).await
 }
 
 pub(crate) async fn open_read_only(path: &Path) -> Result<PgPool> {
-    existing(path, true).await
+    existing(path, For::Reading).await
 }
 
 /// A migration that the owner of the schema has not applied. Only those that existing
@@ -237,14 +267,24 @@ pub(crate) async fn missing_migration(
     })
 }
 
-/// [`open_existing`], for the server and the commands that give access or change it. A
-/// command that only reads or ends access uses [`open_existing`], so that no migration can
-/// stop it.
+/// [`open_existing`], for the commands that give access or change it. A command that only
+/// reads or ends access uses [`open_existing`], so that no migration can stop it.
 ///
 /// # Errors
 /// Also [`MissingMigration`].
 pub async fn open_migrated(path: &Path) -> Result<PgPool> {
-    let pool = open_existing(path).await?;
+    migrated(open_existing(path).await?).await
+}
+
+/// [`open_migrated`], for the server: its statements have the limits of [`For::Serving`].
+///
+/// # Errors
+/// As for [`open_migrated`].
+pub(crate) async fn open_serving(path: &Path) -> Result<PgPool> {
+    migrated(existing(path, For::Serving).await?).await
+}
+
+async fn migrated(pool: PgPool) -> Result<PgPool> {
     match missing_migration(&pool).await? {
         None => Ok(pool),
         Some(missing) => Err(missing.into()),
@@ -258,7 +298,12 @@ pub async fn open_migrated(path: &Path) -> Result<PgPool> {
 /// # Errors
 /// Also [`MissingMigration::AuditEntries`].
 pub async fn open_audit_log(path: &Path, read_only: bool) -> Result<PgPool> {
-    let pool = existing(path, read_only).await?;
+    let used = if read_only {
+        For::Reading
+    } else {
+        For::Command
+    };
+    let pool = existing(path, used).await?;
     match missing_migration(&pool).await? {
         Some(missing @ MissingMigration::AuditEntries) => Err(missing.into()),
         None | Some(MissingMigration::AuditCutover) => Ok(pool),

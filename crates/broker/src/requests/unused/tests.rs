@@ -276,6 +276,16 @@ async fn a_pending_request_or_a_change_under_way_puts_the_end_off() {
     assert_eq!(requests.end_unused_after(CHECK_EVERY).await.unwrap(), 1);
 }
 
+#[tokio::test]
+async fn each_agent_that_was_checked_is_progress_of_the_sweep() {
+    let (broker, requests, _) = counted().await;
+    let _sweep = requests.sweeping.begin();
+    let before = requests.sweeping.step();
+    let now = broker.clock.now();
+    requests.agents_able_to_mint(now).await.unwrap();
+    assert_ne!(requests.sweeping.step(), before);
+}
+
 async fn shown(requests: &Requests, grant: &Id) -> Option<Unused> {
     requests.unused_grants().await.get(grant).copied()
 }
