@@ -45,7 +45,6 @@ EnvironmentFile=/etc/warden/warden.conf
 # The data files. warden's default for the audience is under /data, which does
 # not exist here.
 Environment=WARDEN_DB_PATH=/var/lib/warden/warden.db
-Environment=WARDEN_AUDIT_PATH=/var/lib/warden/audit.jsonl
 Environment=WARDEN_AUDIENCE_PATH=/var/lib/warden/audience
 
 # Secrets. Never use Environment= for one: `systemctl show` prints it to every

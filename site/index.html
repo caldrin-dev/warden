@@ -276,7 +276,7 @@
           <li><strong>A misleading goal you approve.</strong> warden shows the goal, the scope and a fingerprint. It cannot judge whether the goal is honest.</li>
           <li><strong>What happens during the window.</strong> An approved shell or API scope can do anything it permits until the grant ends.</li>
           <li><strong>Instant revocation everywhere.</strong> Issued certificates last until they expire, open logins to those hosts continue after that, and stopping an API call in flight does not undo what the API already did.</li>
-          <li><strong>An audit log rewritten whole.</strong> Whoever can rewrite the whole file can rewrite the chain, so ship the log somewhere the server cannot modify.</li>
+          <li><strong>An audit log rewritten whole.</strong> Whoever can rewrite the whole table can rewrite the chain, so ship the log somewhere the server cannot modify.</li>
         </ul>
       </div>
     </div>
@@ -316,11 +316,10 @@ target/debug/warden-demo</code></pre>
 target/debug/warden request api demo-api --for 15m \
   --goal "try the warden demo"</code></pre>
         </figure>
-        <p>The first terminal prints an approval link. Open it, check the fingerprint and approve with your passkey. Then call the API and read the log:</p>
+        <p>The first terminal prints an approval link. Open it, check the fingerprint and approve with your passkey. Then call the API:</p>
         <figure class="cmd">
           <figcaption>Second terminal</figcaption>
-<pre><code>target/debug/warden http demo-api GET https://127.0.0.1:&lt;port&gt;/v1/hello
-cat "$WARDEN_DEMO_DIR/audit.jsonl"</code></pre>
+<pre><code>target/debug/warden http demo-api GET https://127.0.0.1:&lt;port&gt;/v1/hello</code></pre>
         </figure>
         <p>The answer shows <code>"authorization_received": "[REDACTED]"</code>: the demo API received the token and echoed it, and warden removed it before the agent could see it. Ctrl-C in the first terminal verifies the audit chain and deletes the temporary directory. The passkey stays in your authenticator, so delete it afterwards. Close the second terminal too, because the demo's settings stay in its environment.</p>
       </div>

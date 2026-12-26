@@ -107,11 +107,7 @@ Copy each command from the demo's output, which has the real ports and paths.
     received the token and echoed it, and the broker removed it. A `POST`, or any
     call without an approved grant, is refused.
 
-4. **Read the audit log** in the second terminal, before stopping the demo:
-
-    ```sh
-    cat "$WARDEN_DEMO_DIR/audit.jsonl"
-    ```
+4. **See what happened** on the approval UI's `/history` page, before stopping the demo.
 
 5. **Stop.** Press Ctrl-C in the first terminal: it verifies the audit log and
    deletes its data. Close the second terminal, and delete the `localhost` passkey

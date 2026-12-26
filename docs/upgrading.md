@@ -14,6 +14,30 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
+## The audit log moves to PostgreSQL
+
+The release after 0.34.0 keeps the audit log in the table `audit_entries`, not in a file.
+Schedule downtime. From 0.34.0:
+
+1. While the old broker runs, check that `warden-server doctor` passes `audit.waiting`:
+   no entry may be waiting to be written.
+2. Stop the broker and all other writers. Back up PostgreSQL and the volume together. Run
+   the old `warden-server audit verify`, and note the number of entries and the last hash.
+3. As the schema owner, apply migration 0008 and its grants, as
+   [Audit log](postgres.md#audit-log) says.
+4. Still as the schema owner, with the new release, run
+   `warden-server audit import FILE`, where `FILE` is the old log. It runs in one
+   transaction. It refuses a table that has entries, a waiting entry, a file that does not
+   verify, and a file without the last entry the database recorded. It does not change
+   the file. The count and hash it prints must match step 2.
+5. Remove `WARDEN_AUDIT_PATH` from the configuration.
+6. Start the broker with traffic closed. Run `warden-server doctor`, then open traffic.
+
+Until the import is done, warden refuses whatever gives access. Keep the old file
+read-only until you no longer need to roll back. To roll back before the first start of
+the new broker, restore the old configuration and the backup. After it, restore the
+PostgreSQL backup and the volume together.
+
 ## Upgrading to 0.34.0
 
 **Schedule downtime for PostgreSQL migrations 0003 through 0007.**
@@ -414,9 +438,9 @@ until the log is put back or you accept another one.
   it after it opened and migrated the database, no longer before, so that it can tell you. A
   start that stops there has already migrated the database: correct the directory and start
   the new version again, or restore the backup to go back.
-- If a tool such as `logrotate` handles `audit.jsonl`, turn that off before upgrading and
-  [archive the log](deployment.md#archive-the-audit-log) with warden stopped. That now takes
-  one more step, `warden-server audit accept`.
+- If a tool such as `logrotate` handles `audit.jsonl`, turn that off before upgrading. To
+  archive the log in this version, stop warden, move the file, and run
+  `warden-server audit accept`.
 - To go back to an older version, restore the whole data directory from the backup made before the
   upgrade, as [Audit entries](#audit-entries) says.
 

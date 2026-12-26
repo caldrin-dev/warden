@@ -477,7 +477,6 @@ host:
 warden_admin() {
   sudo -u warden sh -c 'umask 077; set -a; . /etc/warden/warden.conf
     WARDEN_DB_PATH=/var/lib/warden/warden.db
-    WARDEN_AUDIT_PATH=/var/lib/warden/audit.jsonl
     WARDEN_AUDIENCE_PATH=/var/lib/warden/audience
     exec /usr/local/bin/warden-server "$@"' warden-admin "$@"
 }
@@ -500,7 +499,6 @@ unit and drop-in. Remove the lines of the secrets you do not use:
 warden_doctor() {
   sudo -u warden sh -c 'umask 077; set -a; . /etc/warden/warden.conf
     WARDEN_DB_PATH=/var/lib/warden/warden.db
-    WARDEN_AUDIT_PATH=/var/lib/warden/audit.jsonl
     WARDEN_AUDIENCE_PATH=/var/lib/warden/audience
     WARDEN_OP_CONNECT_TOKEN_FILE=/run/credentials/warden.service/op-connect-token
     WARDEN_NOTIFY_HOMEASSISTANT_WEBHOOK_URL_FILE=/run/credentials/warden.service/ha-webhook-url

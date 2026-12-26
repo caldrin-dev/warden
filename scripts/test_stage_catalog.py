@@ -172,7 +172,6 @@ class Catalog(unittest.TestCase):
             "PGPORT": str(admin.info.port),
             "PGUSER": admin.info.user,
             "WARDEN_DB_PATH": "/unused",
-            "WARDEN_AUDIT_PATH": "/unused",
             "WARDEN_OWNER_LOGIN": "owner@example.com",
             "WARDEN_PUBLIC_URL": "https://warden.example.com",
             "WARDEN_OP_CONNECT_URL": f"http://127.0.0.1:{port}",

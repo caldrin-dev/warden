@@ -1,11 +1,10 @@
-//! How a state change is made: on its own task, and never with the audit log in
-//! the middle of a database write. Writing the log can take as long as its disk
-//! does, and a write transaction blocks every other writer, a revocation included.
+//! How a state change is made: on its own task, in a write transaction that
+//! [`begin`] opens.
 //!
-//! So a change that must not happen without its entry writes the entry first, with
-//! [`record`], and only then opens its transaction. If it then cannot apply,
-//! [`note_if_not_applied`] says so on the record. A change that ends access does not
-//! wait for the log at all: see [`super::revocation`].
+//! A change that must not happen without its entry commits the entry first, with
+//! [`record`], in a transaction of its own, and only then opens the change's. If it
+//! then cannot apply, [`note_if_not_applied`] says so on the record. A change that
+//! ends access does not depend on the log: see [`super::revocation`].
 
 use std::fmt::Display;
 

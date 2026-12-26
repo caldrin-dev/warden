@@ -197,7 +197,7 @@ refused at startup, with the name of the replacement.
 The [controller commands](native-controller.md#operator-setup) add, list,
 configure and revoke a separate principal. The operator supplies the
 whole permission ceiling on standard input. Clearing it stops existing
-operations, including when the audit volume is unavailable.
+operations, including when the audit log takes no entry.
 
 Run them in the container, for example
 `docker compose exec warden /warden-server <command>`. They use the same
@@ -223,8 +223,8 @@ need an initialized PostgreSQL deployment and its marker.
 | `agent revoke <name>` | Disables the agent, ends its pending requests and grants, and ends its relay sessions. A running server notices within about 30 seconds for waiting clients and within seconds for relay sessions. It revokes even if the audit log cannot be used, then prints the entries that could not be written and exits with an error; a running server writes them once the log works. | `WARDEN_DB_PATH` |
 | `audit verify [--from <file>]` | Checks the audit log's hash chain, and that it ends with the last entry warden recorded. Prints how many entries it has and the hash of the last. With `--from`, checks a file instead: an export, or the log of an earlier version. | `WARDEN_DB_PATH`, except with `--from` |
 | `audit export` | Writes the log to standard output as JSON lines, verifying it on the way. | `WARDEN_DB_PATH` |
-| `audit import <file>` | Moves the log that an earlier version kept in a file into the database, which must have none. Stop warden first. The file is not changed. | `WARDEN_DB_PATH` |
-| `audit accept [--last-entry <number>]` | Starts a new log in place of one that does not verify, which is kept in a table of its own. Stop warden first. Without `--last-entry` it changes nothing, says what is wrong and exits with an error. With the number it showed, the new log starts with an `audit_log_accepted` entry naming the missing one. | `WARDEN_DB_PATH` |
+| `audit import <file>` | Moves the log that an earlier version kept in a file into the database, which must have none. Stop warden first. Run it as the schema owner. The file is not changed. | `WARDEN_DB_PATH` |
+| `audit accept [--last-entry <number>]` | Starts a new log in place of one that does not verify, which is kept in a table of its own. Stop warden first. Run it as the schema owner. Without `--last-entry` it changes nothing, says what is wrong and exits with an error. With the number it showed, the new log starts with an `audit_log_accepted` entry naming the missing one. | `WARDEN_DB_PATH` |
 | `healthcheck` | Requests `/healthz` on `WARDEN_API_LISTEN` (loopback when it is `0.0.0.0`); exits 0 when healthy, 1 otherwise. For container health checks. | `WARDEN_API_LISTEN` (optional) |
 
 Agent names match `^[a-z0-9][a-z0-9-]{0,31}$`. A key belongs to one agent,
@@ -288,11 +288,11 @@ deployment exits 7 with `--strict`.
 | `notify.delivery` | Never. | With the flag: warden sees that a channel accepted the message, not that it reached the phone. Confirm that it did. |
 | `passkey` | At least one passkey is enrolled. | The database exists but cannot be read. |
 | `audit.waiting` | No audit log entries are waiting in the database. They wait there when the log could not take them; a running server writes them once it can. | The database exists but cannot be read. |
-| `audit.log` | The audit log verifies and holds the last entry the database knows, or neither has an entry yet. It fails if warden refuses the log, also for a symbolic link or a directory in its place, and [says what to do](deployment.md#if-the-audit-log-was-cut-or-replaced). It also fails if the running server refused the file it has open, if the server [could not check or write the log](deployment.md#if-the-audit-log-cannot-be-written) when it last looked, or if its disk has less than 1 MiB free. It reads the whole log. | The log or the database cannot be read, or the log ends with part of an entry, which may be one being written. |
+| `audit.log` | The audit log verifies and holds the last entry the database knows, or neither has an entry yet. It fails if warden refuses the log, and [says what to do](deployment.md#if-the-audit-log-was-cut-or-replaced). It also fails if the running server refused the log, or [could not check or write it](deployment.md#if-the-audit-log-cannot-be-written), when it last looked. It reads the whole log. | The database cannot be read. |
 | `listener.api`, `listener.approval`, `listener.relay` | A process accepts TCP connections on the address, and the address is not `0.0.0.0` or `::`. This does not prove the process is warden. The relay is checked only when it is on. | The connection neither succeeds nor is refused. |
 | `data.directory` | The database's directory belongs to doctor's user, with no group or other permissions (0700). | The path cannot be read. |
-| `data.audit-log-directory`, `data.audience-directory`, `data.relay-host-key-directory` | Only for a file in another directory than the ones before it: that directory belongs to doctor's user or root, and neither its group nor others can write to it. The server refuses to start otherwise. The relay's only when the relay is on. | The path cannot be read. |
-| `data.database`, `data.audit-log`, `data.audience` | Each is a regular file (not a symbolic link) of doctor's user, with no group or other permissions (0600). The server corrects the permissions when it starts, or refuses to start if it cannot. | The path cannot be read. |
+| `data.audience-directory`, `data.relay-host-key-directory` | Only for a file in another directory than the ones before it: that directory belongs to doctor's user or root, and neither its group nor others can write to it. The server refuses to start otherwise. The relay's only when the relay is on. | The path cannot be read. |
+| `data.database`, `data.audience` | Each is a regular file (not a symbolic link) of doctor's user, with no group or other permissions (0600). The server corrects the permissions when it starts, or refuses to start if it cannot. | The path cannot be read. |
 | `data.database-wal`, `data.database-shm` | The same, for each that exists. | The path cannot be read. |
 | `data.relay-host-key` | The same, and the server refuses to start rather than correct it. Only when the relay is on. | The path cannot be read. |
 | `tailscale.funnel-off`, `tailscale.serve` | Never. | Always: from inside its container warden cannot see Tailscale's configuration. The output says what to run on the host. |
@@ -369,12 +369,12 @@ key or token, see [Replacing credentials](assurance-case.md#7-replacing-credenti
 ### The files
 
 warden keeps its files private to its user. It creates the database and its
-companion files, the audit log and the audience 0600. At start, it corrects any it
+companion files and the audience 0600. At start, it corrects any it
 finds with group or other permissions. It refuses to start, with a message naming the
 file, if a file cannot be corrected, for example because another user owns it or it
 is on a read-only mount, or if a symbolic link is in its place. A file that is already
 private needs no change, so it can be on a read-only mount, though warden has to write
-to the database and the audit log. The relay's host key is refused rather than
+to the database. The relay's host key is refused rather than
 corrected.
 
 ### The data directory
@@ -395,7 +395,7 @@ If warden leaves a directory with group or other permissions alone:
 `warden-server doctor` fails `data.directory` in both cases. To fix it, give warden a
 directory of its own, or change this one's mode yourself: warden will not.
 
-If the audit log, the audience or, with the relay on, its host key is in another
+If the audience or, with the relay on, its host key is in another
 directory, warden never changes that directory. It refuses to start in the first case
 above, or if the directory does not exist, and says nothing in the second. Doctor
 checks each such directory for the same.

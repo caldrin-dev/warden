@@ -1,4 +1,4 @@
-//! A change that ends access does not wait for the audit log: stopping access
+//! A change that ends access does not depend on the audit log: stopping access
 //! matters more than recording it.
 //!
 //! Revoking, denying, cancelling and expiring store their audit entries in
@@ -6,9 +6,9 @@
 //! proxied call stopped because its grant ended is stored there too, and so is how a
 //! claimed release step ended, with what became of the owner's notice about it
 //! (`release_outcome`): GitHub was changed by then. The entries
-//! are then written to the log and removed from that table. So the log cannot delay
-//! the change, and an entry it could not take is not lost: it waits in the
-//! database, and every sweep tries again. The grants page warns the owner for as
+//! are then added to the log and removed from that table. So a log that takes no
+//! entry does not stop the change, and an entry it could not take is not lost: it
+//! waits in the database, and every sweep tries again. The grants page warns the owner for as
 //! long as any is waiting. A writer claims a row before writing it, so two
 //! processes do not both write it; a crash after an entry is written and before it
 //! is removed writes it twice, which overstates nothing.
