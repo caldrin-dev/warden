@@ -31,6 +31,7 @@ pub(in crate::approval) fn render(view: &View<'_>, status: Status, now: i64) -> 
         main.split #approval data-operation="once" data-target=(view.op.digest()) {
             div.col {
                 span.expiry {
+                    @if view.device_wide { "Device-wide · " }
                     @match status {
                         Status::Pending => {
                             "Request "
@@ -71,16 +72,7 @@ pub(in crate::approval) fn render(view: &View<'_>, status: Status, now: i64) -> 
                     div { (view.effects) }
                     div.detail { "Returns " (view.disclosure) }
                 }
-                @if view.device_wide {
-                    div.field.tight {
-                        strong { "Device-wide access" }
-                        div { "Any process on this device can request access and use matching saved rules. The project and repository are labels supplied by the caller." }
-                    }
-                }
-                div.field.reason {
-                    span { "Reason from " bdi { (view.agent) } }
-                    bdi.said { (view.goal) }
-                }
+                (caller(view))
             }
             div.col {
                 div.field {
@@ -126,6 +118,21 @@ pub(in crate::approval) fn render(view: &View<'_>, status: Status, now: i64) -> 
         }
     };
     super::layout("Review operation", None, true, &content)
+}
+
+fn caller(view: &View<'_>) -> Html {
+    html! {
+        @if view.device_wide {
+            div.field.tight {
+                strong { "Any process on this device can request access and use matching saved rules." }
+                div.detail { "The caller supplies the project and repository labels." }
+            }
+        }
+        div.field.reason {
+            span { "Reason from " bdi { (view.agent) } }
+            bdi.said { (view.goal) }
+        }
+    }
 }
 
 fn automatic(view: &View<'_>) -> Html {

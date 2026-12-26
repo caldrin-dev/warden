@@ -554,7 +554,7 @@ fn proxy_saved_page(rule: &str, deploy: &super::operation::View<'_>) -> Html {
         &[(
             rule.to_owned(),
             format!(
-                "Nomad deploy worker · namespace default · region global\nbuild-agent · cluster · example/service · project {}\nReturns {}\nMatching: fresh positive plan index\nSource: {}",
+                "Nomad deploy worker · namespace default · region global\nDevice-wide build-agent · cluster · example/service · project {}\nReturns {}\nMatching: fresh positive plan index\nSource: {}",
                 deploy.op.scope().project,
                 deploy.disclosure,
                 deploy.op.digest()

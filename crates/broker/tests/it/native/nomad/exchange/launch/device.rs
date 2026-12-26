@@ -96,6 +96,7 @@ async fn device_needs_both_serve_and_policy_and_cannot_borrow_signed_rules() {
     let url = broker.capture.next().await.url;
     assert!(broker.get(url.path()).await.body.contains("Device-wide"));
     automatic::save(&f, url.path(), &op.digest().to_string(), false).await;
+    assert!(broker.get("/grants").await.body.contains("Device-wide"));
     registration["generation"] = json!(Id::random());
     registration["session"] = json!(Id::random());
     assert_eq!(
