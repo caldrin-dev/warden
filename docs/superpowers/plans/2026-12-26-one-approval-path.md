@@ -43,7 +43,7 @@ Stacked, one per bead, each its own worktree and pull request. Nothing merges un
 1. The owner approves in the same second as the agent disappears: exactly one wins, and the page says which. (Task 1)
 2. The broker restarts while requests wait: ordinary ones survive, operations end as cancelled with the reason. (Tasks 1, 3)
 3. An approval arrives 25 minutes after the operation was proposed: the call is still sent, within five minutes of the approval. (Task 5)
-4. Two rules fit one call, one exact and one variable: the exact one decides, and the other is not charged. (Task 6)
+4. The same action arrives for another job, or a job whose body names another namespace than its query: the rule does not match. (Task 6)
 5. An operation path or job name with control characters, bidirectional marks or HTML: Pending, the page, History and Access show it escaped. (Task 4)
 
 ---
@@ -100,7 +100,7 @@ Stacked, one per bead, each its own worktree and pull request. Nothing merges un
 **Files:**
 - Modify: `crates/proto/src/{lib,operation,launch}.rs`, `crates/broker/src/operation.rs`, `operation/dispatch.rs`, `api/launch/operation.rs`, `api/launch/operation/workflow.rs`, `requests/{create,insert,limits,decide,expiry,pending,history}.rs`, `approval/{mod,decision,pending}.rs`, `approval/pages/approve.rs`, `api.rs`, migration 0010
 - Create: `crates/broker/src/api/launch/reviews.rs` (`Review`, `Reviews`), `crates/broker/src/requests/operation.rs`
-- Delete: `crates/broker/src/operation/rules.rs`, `api/launch/operation/repeat.rs` label and signature code not used by Task 6 (keep `polling` and the variable run digest, moved to `operation/identity.rs`), `approval/operation.rs`, `approval/pages/operation.rs`, their routes, JavaScript, fixtures and tests, `ring_operation`, `reserve_review`
+- Delete: `crates/broker/src/operation/rules.rs`, `api/launch/operation/repeat.rs` and the variable run digest in `workflow.rs`, `approval/operation.rs`, `approval/pages/operation.rs`, their routes, JavaScript, fixtures and tests, `ring_operation`, `reserve_review`
 - Test: `crates/broker/tests/it/native/nomad/exchange/launch/*`, `crates/broker/tests/it/requests/kinds.rs`
 
 **Interfaces — Produces:**
@@ -164,24 +164,30 @@ Stacked, one per bead, each its own worktree and pull request. Nothing merges un
 - [ ] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** broker, proto and cli tests: PASS.
 - [ ] **Step 5:** Commit: `Let Nomad operations wait as long as other requests (warden-49bn.1)`
 
-### Task 6: Operations in the ordinary rules
+### Task 6: Operations in the ordinary rules, by type of permission
 
-**Files:** Modify `crates/broker/src/requests/automatic{.rs,/scope.rs,/issue.rs,/prepare.rs,/listed.rs}`, `requests/{history,operation}.rs`, `operation/identity.rs`, `approval/automatic.rs`, `approval/pages/{automatic,history}.rs`, `approval/warden.js`, `audit/event.rs`, migration 0010. Split `automatic.rs` if it would pass 800 lines.
+**Files:** Create `crates/broker/src/operation/permission.rs`, `crates/broker/src/operation/nomad/actions.rs`. Modify `operation/nomad.rs`, `operation/nomad/routing.rs`, `crates/broker/src/requests/automatic{.rs,/scope.rs,/issue.rs,/prepare.rs,/listed.rs}`, `requests/{history,operation}.rs`, `approval/automatic.rs`, `approval/pages/{automatic,history}.rs`, `approval/warden.js`, `audit/event.rs`, migration 0010. Split `automatic.rs` if it would pass 800 lines.
 
-**Interfaces — Produces:** `RuleTarget::Operation(OperationScope)`; `OperationScope { target, project, repository, provider, identity: Digest, variable: bool, destination: Digest, origin, policy_revision: i64, authority: Digest, output: Digest, effects, label, deployment: bool, warning: Warning }`; `enum Warning { None, Write, Delete, Exec, Logs, Unclassified }`; `OperationScope::slot(&self) -> String`.
+**Interfaces — Produces:**
+- `Permission { action: Action, resource: Option<String> }` and `Action` (provider-neutral: a stable `id`, words for the page, and `Warning`); `nomad::permission(request: Request<'_>) -> Result<Permission, Error>`, also returned in `Classification`
+- `enum Warning { None, Write, Delete, Exec, Logs, Unclassified }`
+- `RuleTarget::Operation(OperationScope)`; `OperationScope { target, project, repository, provider, permission: Permission, logs: bool, destination: Digest, origin, policy_revision: i64 }`; `OperationScope::slot(&self) -> String`
 
 **Decisions:**
-- `slot` is the SHA-256 of target, project, repository, provider, identity and `variable`. Agent and key are the engine's own columns.
-- Lookup tries the exact slot, then the variable one, reading only the database. Paused, ended or `needs_review`: ordinary request.
-- Destination, origin, policy revision, authority or output differ: mark `needs_review`, ordinary request.
+- A rule matches the action and the context: agent, target, namespace, region, project, repository, resource. Never the body, headers, query values, polling position or IDs.
+- Nomad actions: read jobs (list), read job, plan job, deploy job, stop job, scale job, dispatch job, force a periodic run, revert job, evaluate job, read nodes, drain node, set node eligibility, read allocations, restart allocation, signal allocation, stop allocation, exec, read logs, read evaluations, read deployments, change deployment, list variables, read variable, write variable, delete variable. Resource: the job for job actions, the node for node changes, the variable path for one variable. Any other method and path is `Unclassified`, with the method and full path (no query) as its action.
+- The job comes from the path and, for a registration or plan, from the body; `routing.rs` already refuses when they disagree. A purge is a different action from a stop.
+- A deployment (`deploy`) and a direct registration are both "deploy job". `logs` is true only if the reviewed deployment had a log; a deployment with a log needs a rule with `logs`.
+- `slot` is the SHA-256 of target, project, repository, provider, permission and `logs`. Agent and key are the engine's own columns. Lookup reads only the database. Paused, ended or `needs_review`: ordinary request.
+- Destination, origin or policy revision differ: mark `needs_review`, ordinary request.
 - `automatic_decisions.grant_id` becomes nullable, plus `operation TEXT REFERENCES proxy_operations(operation)`, with a CHECK for exactly one.
-- Every operation can have a rule: writes, deletes, exec, streams, status-only and unclassified. Delete `Classification::repeatable`.
-- The review page shows **Exact call** or, when it exists, **Any polling position** / **Any new plan index**; the end date; no cap and no use count. The `Warning` text is red and says what repeating can do; exec says "The agent can type any command each time."
+- Delete `Classification::repeatable`. Every operation can have a rule.
+- The review page has one sentence that says what the rule allows, "{agent} can deploy any version of job {job} in namespace {namespace}", then the context, the end date, and the warning in red. Deploy: "The agent can change everything in this job: image, commands, mounts and privileges." Exec: "The agent can run any command, in any job of this namespace." No exact or variable choice, no cap, no use count.
 - Pausing or removing a rule revokes its approved and running operations.
 
-- [ ] **Step 1:** Failing tests: a table over read, write, delete, exec, log stream, status-only, unclassified and deployment: save, next identical call approved without a notification, paused, enabled, edited, removed; `the_exact_rule_wins`; `one_changed_byte_asks`; `a_changed_destination_needs_review` (rows: destination, origin, policy revision); `removing_a_rule_stops_its_running_call`; rule scope and label hold no query value.
+- [ ] **Step 1:** Failing tests: `permission` table over every action above, plus unknown paths, encoded names and a trailing slash; a table over read, deploy, purge, exec, log stream, node drain, variable write and unclassified: save, then the same action with other arguments is approved without a notification, then paused, enabled, edited, removed; `asks_outside_the_context` (rows: another job, namespace, region, target, repository, project, agent, action, a log the rule lacks); `a_changed_destination_needs_review` (rows: destination, origin, policy revision); `removing_a_rule_stops_its_running_call`; the rule holds no query value.
 - [ ] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS for the broker crate. **Step 5:** Screenshots of the rule pages.
-- [ ] **Step 6:** Commit: `Approve operations with the ordinary rules (warden-49bn.2)`
+- [ ] **Step 6:** Commit: `Approve types of operations with the ordinary rules (warden-49bn.2)`
 
 ### Task 7: Review and enable reads the destination again; no fixed cap
 
@@ -258,6 +264,21 @@ Stacked, one per bead, each its own worktree and pull request. Nothing merges un
 - [ ] **Step 3:** Read `docs/{threat-model,security-assessment,assurance-case,design,interfaces,proxy-operation,agent-protocol,agent-usage}.md`, README and `site/index.html` against the code; fix each statement the epic made untrue.
 - [ ] **Step 4:** `scripts/gate.sh`: all pass.
 - [ ] **Step 5:** Commit: `Remove what one approval path no longer needs (warden-49bn.5)`
+
+### Task 14: Asking ahead (`warden-49bn.17`, after Task 9, before Task 13)
+
+**Files:** Create `crates/proto/src/permissions.rs`, `crates/broker/src/requests/ahead.rs`, `crates/broker/src/api/permissions.rs`, `crates/broker/src/approval/pages/set.rs`, `crates/cli/src/check.rs`. Modify migration 0010 (`requests.set_id TEXT`), `requests/{create,insert,limits,listening}.rs`, `approval/{mod,decision,passkeys}.rs`, `approval/pages/{pending,approve}.rs`, `crates/cli/src/{cli,request}.rs`, prime text, `docs/agent-{usage,protocol}.md`. Delete `docs/design/advance-approval.md` and links to it.
+
+**Interfaces — Produces:**
+- `Need { access: Access, secs: u32 }`; `Access::Permission(OperationPermission { target, project, repository, provider, action, resource, logs })`
+- `Answer { Allowed { until: Option<i64> }, Pending { id }, NeedsApproval, Impossible { reason } }`, one per need, in order
+- `Requests::check_needs(&self, agent, key, &[Need]) -> Result<Vec<Answer>, RequestError>`; `Requests::request_needs(...) -> Result<SetCreated, RequestError>`
+
+**Decisions:** `check_needs` uses the same functions that decide a real request (live grants, rules with their review state, pending slot), never a copy. It covers rule-approved kinds, and reads only the database. A set is stored in one transaction and rings once. The set challenge commits to every request ID, fingerprint, destination digest, duration and choice. Approving is one transaction: all chosen or none. The set has one link; each request also has its own.
+
+- [ ] **Step 1:** Failing tests: `check_agrees_with_the_real_request`, a table over kinds with grant, rule, paused rule, rule in review, ending too soon, pending, nothing; `check_changes_nothing` (rows, audit and notifications before and after); `a_set_rings_once_and_takes_one_place`; `approves_only_the_chosen`; `a_changed_destination_refuses_the_whole_set`; `an_approved_permission_lets_the_nomad_call_through`, and ends at its time; e2e: `warden check` exit codes, then `warden request` from a file, approve, `warden check` is 0.
+- [ ] **Step 2:** FAIL. **Step 3:** Implement. **Step 4:** PASS. **Step 5:** Screenshots of the set page.
+- [ ] **Step 6:** Commit: `Let agents ask for permissions before they start (warden-49bn.17)`
 
 ## After the last merge
 
