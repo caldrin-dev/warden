@@ -719,7 +719,10 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
 - `POST /v1/launch/status` and `POST /v1/launch/cancel` take only
   `operation_b64` and return the same envelope and current status. Only
   `approved` permits an attempt. Poll only while `pending`. A cancellation
-  cannot undo a request already sent.
+  cannot undo a request already sent. `revoked` means that an approved operation was ended
+  before it was sent, by the agent, the owner, the end of its launch or a restart, or that the
+  owner ended a deployment after its plan was answered. `uncertain` means that the approval was
+  used and no answer is on record, and it stays so when the operation is cancelled or revoked.
 - `POST /v1/launch/use` takes `operation_b64` and the same `request`.
   The reply contains numeric HTTP `status`, projected `headers` in the
   same pair format, and `body_b64`. An uncertain outcome, including
@@ -1056,13 +1059,21 @@ between: a request that you waited for ends
 An [operation of `warden launch`](#launcher-operations) gives no grant, so it is never
 `approved` here. Once the owner approved it, the state is:
 
-- `error` while the launch can still use the approval, and once the operation was sent.
-  Nothing failed: `message` says that the owner approved it, and whether it was sent and
-  answered. If it was sent and its outcome is not known, it may have been carried out.
-- `revoked`: the approval ended before the operation was sent, because it was cancelled or
-  revoked, its launch ended or the broker restarted. A deployment is also `revoked` when that
-  happens after its plan was sent.
-- `expired`: its time ran out before it was sent.
+- `error` while the launch can still use the approval, and once it used it. This does not mean
+  that anything failed: `message` says that the owner approved the operation, and which of
+  these holds. The launch can still use the approval; or it used it and the provider answered;
+  or it used it and the outcome is not known. In the last case the operation may have been
+  carried out, whatever ended it since: check with a separate read, and never repeat it blindly.
+- `revoked`: the approval ended before the launch used it, because the agent cancelled it, the
+  owner revoked it, its launch ended or the broker restarted. Nothing was sent.
+  A deployment is also `revoked` if the owner revokes it after its plan was answered. The
+  broker then refuses every step it has left, but its registration may have been sent before:
+  `POST /v1/launch/status` with the registration's own `operation_b64` says so. If its launch
+  ends after the plan was answered, the deployment stays an answered `error`.
+- `expired`: its time ran out before the launch used it. Nothing was sent, and the end of the
+  launch does not change this status.
+
+An agent whose operation is `revoked` can ask again, which asks the owner anew.
 
 These add no status value, so an earlier client can read them. The launcher reads
 `POST /v1/launch/status`, which has a word for each.

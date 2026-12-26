@@ -75,8 +75,8 @@ pub(crate) struct Details {
     pub permissions: Option<String>,
     /// When the grant ends, or an approved call that was not sent.
     pub grant_expires: Option<i64>,
-    /// When the grant was revoked, or the approved call. One that was sent never is, whatever
-    /// stopped it: its outcome is unknown.
+    /// When the grant was revoked, or the approved call. One that was perhaps sent never is,
+    /// whatever stopped it: its outcome is unknown.
     pub revoked_at: Option<i64>,
     pub revoked_by: Option<String>,
     /// How long the grant was unused, in seconds, if it ended for that.
@@ -104,7 +104,8 @@ pub(crate) struct CallOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Sent {
     No,
-    /// Sent. No answer is on record, so it may or may not have taken effect.
+    /// Its approval was used, which comes just before the call is sent. No answer is on
+    /// record, so it may or may not have been sent and have taken effect.
     Unanswered,
     Answered,
 }
@@ -135,8 +136,14 @@ impl CallOutcome {
             Some(_) => Sent::Answered,
         };
         let steps_sent: i64 = row.try_get("steps_sent")?;
+        // A deployment that was revoked after its plan was answered keeps that.
+        let sent = if row.try_get("answered")? {
+            Sent::Answered
+        } else {
+            Sent::of(phase)?
+        };
         Ok(Some(Self {
-            sent: Sent::of(phase)?,
+            sent,
             over: row.try_get("call_over")?,
             registration,
             reads: (steps_sent - 1).max(0),
@@ -170,11 +177,11 @@ const SELECT_HISTORY: &str = "
            d.revision, d.reused=1 AS reused, f.reason, g.id AS grant_id, g.request_id AS grant_request, g.window_secs,
            COALESCE(g.not_after, CASE WHEN o.phase = 'approved' THEN o.live_until END) AS not_after,
            COALESCE(g.revoked_at, CASE WHEN o.phase = 'revoked' THEN o.changed END) AS revoked_at,
-           COALESCE(g.revoked_by, CASE WHEN o.phase = 'revoked' THEN r.error END) AS revoked_by, g.unused_secs,
+           COALESCE(g.revoked_by, CASE WHEN o.phase = 'revoked' THEN o.ended_by END) AS revoked_by, g.unused_secs,
            CASE WHEN json_valid(g.view) THEN json_extract(g.view, '$.access.permissions') END
                AS permissions,
            NOT json_valid(g.view) AS view_damaged, t.withheld,
-           o.phase AS call_phase, s.steps, s.steps_sent, s.last_step,
+           o.phase AS call_phase, o.answered, s.steps, s.steps_sent, s.last_step,
            o.stopped OR o.live_until <= $6
                OR EXISTS (SELECT 1 FROM proxy_closed c
                           WHERE (c.principal, c.generation) = (o.principal, o.generation)) AS call_over

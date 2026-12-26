@@ -156,6 +156,60 @@ async fn a_restart_revokes_what_was_approved_and_not_sent() {
     assert_eq!(events.last().unwrap()["outcome"], "revoked");
 }
 
+/// Its time was over before its launch closed, so it expired. A clock that is then set back
+/// does not make it usable.
+#[tokio::test]
+async fn an_expired_call_of_a_closed_launch_stays_unusable() {
+    let (broker, op) = pending().await;
+    approve(&broker, &op).await;
+    let ledger = Ledger::new(broker.state());
+    let scope = op.scope();
+    broker.clock.advance(900);
+    ledger
+        .close(&scope.principal, &scope.generation)
+        .await
+        .unwrap();
+    assert_eq!(ledger.status(&op).await.unwrap(), Some(Status::Expired));
+    broker.clock.set(TEST_START);
+    assert_eq!(ledger.status(&op).await.unwrap(), Some(Status::Revoked));
+    assert!(ledger.consume(&op, scope, request()).await.is_err());
+}
+
+/// The database refuses a record that says two things about the end of an operation.
+#[tokio::test]
+async fn the_ledger_holds_no_contradiction() {
+    let (broker, op) = pending().await;
+    approve(&broker, &op).await;
+    let pool = &broker.state().pool;
+    let (answered, ended) = ("proxy_operations_answered", "proxy_operations_ended");
+    for (change, constraint) in [
+        ("phase='completed'", answered),
+        ("answered=true", answered),
+        ("phase='consumed', answered=true", answered),
+        // Only the owner ends a deployment whose plan was answered.
+        (
+            "phase='revoked', stopped=true, ended_by='agent', answered=true",
+            answered,
+        ),
+        ("phase='revoked'", ended),
+        ("stopped=true", ended),
+        ("ended_by='owner'", ended),
+        (
+            "stopped=true, ended_by='nobody'",
+            "proxy_operations_ended_by_check",
+        ),
+    ] {
+        let sql = format!("UPDATE proxy_operations SET {change}");
+        let changed = sqlx::query(sqlx::AssertSqlSafe(sql)).execute(pool).await;
+        let error = changed.unwrap_err();
+        let refused = error.as_database_error().unwrap().constraint();
+        assert_eq!(refused, Some(constraint), "{change}: {error}");
+    }
+    let revoked = "UPDATE proxy_operations
+                   SET phase='revoked', stopped=true, ended_by='owner', answered=true";
+    sqlx::query(revoked).execute(pool).await.unwrap();
+}
+
 #[tokio::test]
 async fn closing_generation_stops_active_stream_and_future_requests() {
     let (broker, op) = pending().await;

@@ -292,6 +292,11 @@ fn history_page() -> Html {
     );
     revoked.details.revoked_at = Some(NOW - 500);
     revoked.details.revoked_by = Some("owner".to_owned());
+    let mut planned = past(stored(&DEPLOY), DEPLOY_WHY, "revoked", Some(ANSWERED));
+    planned.details = Details {
+        call: planned.details.call,
+        ..revoked.details.clone()
+    };
     let mut expired = past(stored(&LOGS), EXEC_WHY, "expired", Some(unsent));
     expired.details.grant_expires = Some(NOW - 300);
     expired.details.grant_expired = true;
@@ -299,6 +304,7 @@ fn history_page() -> Html {
         past(stored(&DEPLOY), DEPLOY_WHY, "approved", Some(deployed)),
         past(stored(&EXEC), EXEC_WHY, "approved", Some(unanswered)),
         revoked,
+        planned,
         expired,
         past(stored(&READ), READ_WHY, "approved", Some(ANSWERED)),
         past(stored(&UNKNOWN), "Set up a token", "denied", None),

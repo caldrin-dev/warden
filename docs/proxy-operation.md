@@ -97,13 +97,27 @@ state the audit log and the server's clock are. It stops a call that is not sent
 that is waiting for its answer, and refuses every step a deployment has left. It cannot undo
 what was already sent, which may still take effect.
 
-**History** then says how far the call went: never sent, sent with its outcome unknown, or
-completed. For a deployment it says whether the job was registered and how many reads followed.
-An unknown outcome means that no answer is on record: look at Nomad before you repeat the call.
-A call that was sent never reads as revoked, whatever stopped it. One that was not sent reads
-as expired once its time is over, or as revoked, with the time and what revoked it: the owner,
-the agent, the end of its launch or a restart of the broker. A deployment that the owner revoked
-after its registration was sent shows both.
+**History** then says how far the call went: never sent, outcome unknown, or completed. For a
+deployment it says whether it was planned, whether the job was registered and how many reads
+followed. An unknown outcome means that the approval was used and no answer is on record, so
+the call may have been carried out: look at Nomad before you repeat it.
+
+History, the [status that the agent
+reads](agent-protocol.md#get-v1requestsid-long-poll) and the audit log agree on how a call
+ended. In the audit log, the `outcome` and `by` of its `proxy_operation` entries say it:
+
+| What happened | History | Agent | Audit log |
+|---|---|---|---|
+| Its time was over before it was sent | Expired, never sent | `expired` | `approved` alone |
+| It was ended before it was sent | Never sent, revoked, with the time and by whom | `revoked` | `revoked`, `by` |
+| It was sent and answered | Completed | `error`: the provider answered | `completed` |
+| Its approval was used and no answer came | Outcome unknown | `error`: it may have been carried out | `consumed`, then `stopped`, `by`, if something ended it |
+| The owner revoked a deployment after its plan was answered | How far it went, and revoked by the owner | `revoked` | `completed` for the plan, then `revoked`, `by` |
+
+`by` is `owner`, `agent`, `launch closed` or `broker restarted`. A call whose approval was used
+never reads as revoked, whatever stopped it. One that expired stays expired when its launch
+ends. When the owner revokes a deployment, each step that was under way or allowed has an entry
+of its own.
 
 ### Nomad blocking reads
 

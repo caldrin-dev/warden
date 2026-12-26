@@ -732,6 +732,10 @@ pub enum AuditEvent {
         /// by brokers from before operations were requests.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<Id>,
+        /// Who or what ended it, for the outcomes `revoked` and `stopped`. Left out
+        /// otherwise, and by brokers from before operations were requests.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
     },
     /// Owner removed a saved proxy decision. No longer written: kept to read the logs of
     /// earlier brokers.

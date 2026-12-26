@@ -41,9 +41,10 @@ const NOT_HELD: &str = "the broker does not hold this call any more, so it canno
 const APPROVED: &str = "the owner approved this call, which gives no grant: only the \
                         `warden launch` that asked for it can use the approval";
 
-/// What an agent is told of a call that is being sent, or whose reply never came.
-const SENT: &str = "the owner approved this call and it was sent, but its outcome is not known: \
-                    it may have been carried out. It gave no grant";
+/// What an agent is told of a call whose approval was used, which comes just before it is
+/// sent, and that has no answer: it is under way, never left the broker or lost its reply.
+const UNKNOWN: &str = "the owner approved this call and `warden launch` used the approval, but \
+                       its outcome is not known: it may have been carried out. It gave no grant";
 
 /// What an agent is told of a call that the provider answered.
 const ANSWERED: &str = "the owner approved this call, it was sent and the provider answered the \
@@ -254,9 +255,10 @@ impl Requests {
     }
 
     /// The state of request `id` for a call, which the owner approved, as its agent is told
-    /// it. A call that was not sent and can no longer be is `expired` or `revoked`. The rest
-    /// is an `error` whose message says it: `approved` has a grant, and an earlier client
-    /// knows no other word.
+    /// it. A call that was not sent and can no longer be is `expired` or `revoked`. A deployment
+    /// that the owner revoked after its plan was answered is `revoked` too. The rest is an
+    /// `error` whose message says it: `approved` has a grant, and an earlier client knows no
+    /// other word.
     ///
     /// # Errors
     /// Storage failures, and [`RequestError::Corrupt`] if the approval has no record.
@@ -266,7 +268,7 @@ impl Requests {
         };
         match status_of_request(&self.pool, &*self.clock, id).await? {
             Some(Status::Approved) => Ok(says(APPROVED)),
-            Some(Status::Uncertain) => Ok(says(SENT)),
+            Some(Status::Uncertain) => Ok(says(UNKNOWN)),
             Some(Status::Completed) => Ok(says(ANSWERED)),
             Some(Status::Expired) => Ok(RequestStatus::Expired),
             Some(Status::Revoked) => Ok(RequestStatus::Revoked),

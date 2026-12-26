@@ -16,6 +16,18 @@ ALTER TABLE proxy_operations
         CHECK (phase IN ('approved','consumed','completed','revoked')),
     ADD COLUMN request_id TEXT UNIQUE REFERENCES requests(id),
     ADD COLUMN live_until BIGINT NOT NULL,
+    -- Whether the provider answered the call. The plan of a deployment stays answered when the
+    -- owner revokes the deployment after it.
+    ADD COLUMN answered BOOLEAN NOT NULL DEFAULT false,
+    ADD CONSTRAINT proxy_operations_answered CHECK (CASE phase
+        WHEN 'completed' THEN answered
+        WHEN 'revoked' THEN NOT answered OR ended_by = 'owner'
+        ELSE NOT answered END),
+    -- Who or what stopped it. Nothing changes it after that, so `changed` is then the time.
+    ADD COLUMN ended_by TEXT
+        CHECK (ended_by IN ('owner','agent','launch closed','broker restarted')),
+    ADD CONSTRAINT proxy_operations_ended CHECK (
+        stopped = (ended_by IS NOT NULL) AND (stopped OR phase <> 'revoked')),
     -- Only a step that the broker derives from an approved deployment has no request.
     ADD CONSTRAINT proxy_operations_origin CHECK ((request_id IS NULL) = (parent IS NOT NULL));
 -- Its index goes with it. An operation counts against the limits as its request does.

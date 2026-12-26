@@ -15,7 +15,8 @@ All notable changes to this project are recorded here. The format follows
 - Access lists each approved operation of `warden launch` until it is over, with Revoke, which
   also stops the steps a deployment has left. What was already sent may still take effect.
 - History says how far an approved operation went: never sent, completed or outcome unknown, and
-  for a deployment whether the job was registered and how many reads followed.
+  for a deployment whether the job was registered and how many reads followed. It also says who
+  or what revoked one, and when.
 - The pages of an operation say in red the worst it can do, and mark one that only reads.
 
 ### Changed
@@ -33,6 +34,10 @@ All notable changes to this project are recorded here. The format follows
   no notification can be delivered, the operation ends as `cancelled`, where they answered 503.
 - When the broker starts, it cancels the operations that still wait for the owner, and revokes
   the approved ones that were not sent.
+- The audit log has [an entry for each approved
+  operation](docs/proxy-operation.md#a-call-is-a-request) that is ended, also when its launch
+  closes. It says `by` whom, and `stopped` instead of `revoked` when the operation may have been
+  sent. An operation that its agent cancelled is `revoked` by `agent`, no longer `cancelled`.
 - A request waits for the owner for 30 minutes by default, not 10.
 - A request ends as `cancelled` two minutes after the last client that waited for it with a long
   poll is gone, so that the owner does not approve what nobody waits for. The history, the audit

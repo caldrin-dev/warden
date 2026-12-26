@@ -19,6 +19,7 @@ const ONE_PATH: &str = include_str!("../../postgres/0010_one_approval_path.sql")
 const UNDO_ONE_PATH: &str = "ALTER TABLE requests DROP COLUMN listened; \
      ALTER TABLE automatic_checks ADD COLUMN proxy_operation TEXT, ADD COLUMN proxy_deadline BIGINT; \
      ALTER TABLE proxy_operations DROP COLUMN request_id, DROP COLUMN live_until, \
+         DROP COLUMN answered, DROP COLUMN ended_by, \
          ALTER COLUMN passkey_id DROP NOT NULL, \
          ADD CONSTRAINT proxy_operations_check CHECK (phase = 'pending' OR passkey_id IS NOT NULL)";
 const PROXY_RULES: &str = include_str!("../../postgres/0007_proxy_rules.sql");

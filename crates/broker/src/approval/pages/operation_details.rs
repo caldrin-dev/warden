@@ -82,9 +82,9 @@ pub(super) fn extent(call: &OperationAccess) -> &'static str {
 /// it took effect once nothing more can happen to it.
 pub(super) fn outcome(call: &CallOutcome, deployment: bool) -> Html {
     let unanswered = if call.over {
-        "sent, outcome unknown"
+        "outcome unknown: it may have been carried out"
     } else {
-        "sent, no answer yet"
+        "started, no answer yet"
     };
     let said = match (call.sent, call.registration) {
         (_, Sent::Unanswered) => format!("Registration {unanswered}"),
@@ -92,13 +92,17 @@ pub(super) fn outcome(call: &CallOutcome, deployment: bool) -> Html {
             let unit = if call.reads == 1 { "read" } else { "reads" };
             format!("Registration completed, then {} {unit}", call.reads)
         }
-        // The ledger does not keep whether a plan that was stopped had been answered. A plan
-        // changes nothing, so that the job was not registered is what counts.
-        (_, Sent::No) if deployment && call.over => "Job never registered".to_owned(),
         (Sent::No, _) if call.over => "Never sent".to_owned(),
         (Sent::No, _) => "Not sent yet".to_owned(),
+        // Only an answered plan allows the registration. A plan itself changes nothing.
+        (Sent::Unanswered, _) if deployment && call.over => {
+            "Plan outcome unknown, job never registered".to_owned()
+        }
         (Sent::Unanswered, _) if deployment => format!("Plan {unanswered}"),
         (Sent::Unanswered, _) => format!("Call {unanswered}"),
+        (Sent::Answered, _) if deployment && call.over => {
+            "Planned, job never registered".to_owned()
+        }
         (Sent::Answered, _) if deployment => "Planned, not registered yet".to_owned(),
         (Sent::Answered, _) => "Completed".to_owned(),
     };

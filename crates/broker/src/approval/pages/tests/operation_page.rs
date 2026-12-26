@@ -189,19 +189,27 @@ fn history_says_what_became_of_a_call() {
     };
     for (call, outcome, said) in [
         (READ, ANSWERED, "Completed"),
-        (READ, unanswered, "Call sent, outcome unknown"),
-        (READ, live(unanswered), "Call sent, no answer yet"),
+        (
+            READ,
+            unanswered,
+            "Call outcome unknown: it may have been carried out",
+        ),
+        (READ, live(unanswered), "Call started, no answer yet"),
         (READ, unsent, "Never sent"),
         (READ, live(unsent), "Not sent yet"),
-        (DEPLOY, live(unanswered), "Plan sent, no answer yet"),
-        (DEPLOY, unanswered, "Job never registered"),
-        (DEPLOY, unsent, "Job never registered"),
-        (DEPLOY, ANSWERED, "Job never registered"),
+        (DEPLOY, live(unanswered), "Plan started, no answer yet"),
+        (
+            DEPLOY,
+            unanswered,
+            "Plan outcome unknown, job never registered",
+        ),
+        (DEPLOY, unsent, "Never sent"),
+        (DEPLOY, ANSWERED, "Planned, job never registered"),
         (DEPLOY, live(ANSWERED), "Planned, not registered yet"),
         (
             DEPLOY,
             registered(Sent::Unanswered, 0),
-            "Registration sent, outcome unknown",
+            "Registration outcome unknown: it may have been carried out",
         ),
         (
             DEPLOY,
