@@ -82,8 +82,9 @@ class Migration(unittest.TestCase):
         )
         self.assertEqual(migration.stage(self.source, self.pg)["unwritten_audit"], 1)
         query = self.pg.execute
+        # `counted` is NULL, which has the broker keep the entry whatever else waits.
         self.assertEqual(
-            query("SELECT * FROM unwritten_audit").fetchall(), [(50, "{}", 7)]
+            query("SELECT * FROM unwritten_audit").fetchall(), [(50, "{}", 7, None)]
         )
         # The last entry recorded has no log until it is imported.
         cutover = migration.BROKER / "postgres" / "0009_audit_cutover.sql"
