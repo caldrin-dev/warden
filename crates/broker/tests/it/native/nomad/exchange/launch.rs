@@ -9,6 +9,7 @@ use warden_broker_proto::{Id, operation::Operation};
 
 mod automatic;
 mod deploy;
+mod recorded;
 mod streaming;
 
 struct Fixture {

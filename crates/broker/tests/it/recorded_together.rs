@@ -1,18 +1,27 @@
 //! A change that gives access and its audit entries exist together or not at all: whether
 //! the log refuses an entry, or the database refuses the commit.
+//!
+//! The rows for a controller's operations are in `native/recorded.rs`, and those for a
+//! launch and its operations in `native/nomad/exchange/launch/recorded.rs`, each beside
+//! the fixture it needs.
 
 use std::pin::Pin;
 
-use sqlx::{AssertSqlSafe, PgPool};
+use axum::http::StatusCode;
+use serde_json::json;
+use ssh_key::Algorithm;
 use warden_broker::agents::{self, AgentPublicKey, DeviceRead};
 use warden_broker::approval::passkeys;
 use warden_broker::requests::Clock as _;
 use warden_broker::testkit::{FakeBackend, TEST_ORIGIN, TestBroker};
 use warden_broker_proto::{
-    AgentName, DelegateName, GrantAccess, GrantView, Id, SshGrant, UnixUser, Window,
+    AgentName, DelegateName, GrantAccess, GrantView, Id, RequestStatus, SshGrant, UnixUser, Window,
 };
 use webauthn_authenticator_rs::WebauthnAuthenticator as _;
 use webauthn_authenticator_rs::softpasskey::SoftPasskey;
+
+use crate::common::automatic;
+use crate::common::together::{self, ANY, check, told};
 
 const KEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOh0zJ+xlPfFH6uwtZmJ2O9GrkMxjqMwPQTsBVmbbBrE new@host";
@@ -34,27 +43,63 @@ enum Flow {
     DelegateAdded,
 }
 
-/// Each flow, the table its change is in and the types of its entries.
-const FLOWS: [(Flow, &str, &[&str]); 11] = [
-    (Flow::RequestCreated, "requests", &["request_created"]),
-    (Flow::LinkReplaced, "requests", &["approval_link_replaced"]),
-    (Flow::Approved, "grants", &["approved", "cert_issued"]),
-    (Flow::BearerAgent, "agents", &["agent_added"]),
-    (Flow::KeyAgent, "agents", &["agent_added", "agent_key_set"]),
-    (Flow::Device, "device_reads", &["device_added"]),
-    (Flow::KeyChanged, "agents", &["agent_key_set"]),
+/// Each flow, the tables its change is in and the types of its entries.
+const FLOWS: [(Flow, &[&str], &[&str]); 11] = [
+    (
+        Flow::RequestCreated,
+        &["requests"],
+        &[r#""type":"request_created""#],
+    ),
+    (
+        Flow::LinkReplaced,
+        &["requests"],
+        &[r#""type":"approval_link_replaced""#],
+    ),
+    (
+        Flow::Approved,
+        &["grants", "requests"],
+        &[r#""type":"approved""#, r#""type":"cert_issued""#],
+    ),
+    (Flow::BearerAgent, &["agents"], &[r#""type":"agent_added""#]),
+    (
+        Flow::KeyAgent,
+        &["agents"],
+        &[r#""type":"agent_added""#, r#""type":"agent_key_set""#],
+    ),
+    (
+        Flow::Device,
+        &["device_reads"],
+        &[r#""type":"device_added""#],
+    ),
+    (
+        Flow::KeyChanged,
+        &["agents"],
+        &[r#""type":"agent_key_set""#],
+    ),
     (
         Flow::EnrollmentCode,
-        "enrollment_codes",
-        &["enrollment_code_created"],
+        &["enrollment_codes"],
+        &[r#""type":"enrollment_code_created""#],
     ),
-    (Flow::PasskeyEnrolled, "passkeys", &["passkey_enrolled"]),
-    (Flow::PasskeyRemoved, "passkeys", &["passkey_removed"]),
-    (Flow::DelegateAdded, "delegates", &["delegate_added"]),
+    (
+        Flow::PasskeyEnrolled,
+        &["passkeys"],
+        &[r#""type":"passkey_enrolled""#],
+    ),
+    (
+        Flow::PasskeyRemoved,
+        &["passkeys"],
+        &[r#""type":"passkey_removed""#],
+    ),
+    (
+        Flow::DelegateAdded,
+        &["delegates"],
+        &[r#""type":"delegate_added""#],
+    ),
 ];
 
-/// The change, ready to be made: whether it was.
-type Change = Pin<Box<dyn Future<Output = Result<(), String>> + Send>>;
+/// The change, ready to be made: whether its caller was told that it was.
+type Change = Pin<Box<dyn Future<Output = Result<(), String>>>>;
 
 struct Fixture {
     broker: TestBroker,
@@ -186,91 +231,141 @@ impl Fixture {
             }),
         }
     }
-
-    /// What `table` holds, and how many entries of each of `kinds` there are, written or
-    /// waiting.
-    async fn stored(&self, table: &str, kinds: &[&str]) -> (Vec<String>, Vec<usize>) {
-        let pool = &self.broker.state().pool;
-        let rows = format!("SELECT t::text FROM {table} t ORDER BY 1");
-        let rows = sqlx::query_scalar(AssertSqlSafe(rows))
-            .fetch_all(pool)
-            .await
-            .unwrap();
-        let waiting: Vec<String> = sqlx::query_scalar("SELECT event FROM unwritten_audit")
-            .fetch_all(pool)
-            .await
-            .unwrap();
-        let mut entries = Vec::new();
-        for kind in kinds {
-            let named = format!(r#""type":"{kind}""#);
-            let waiting = waiting
-                .iter()
-                .filter(|event| event.contains(&named))
-                .count();
-            entries.push(self.broker.audit_events(kind).await.len() + waiting);
-        }
-        (rows, entries)
-    }
-}
-
-async fn run(pool: &PgPool, sql: String) {
-    sqlx::raw_sql(AssertSqlSafe(sql))
-        .execute(pool)
-        .await
-        .unwrap();
 }
 
 #[tokio::test]
 async fn a_change_that_gives_access_and_its_entries_exist_together_or_not_at_all() {
     let fixture = Fixture::new().await;
-    let pool = &fixture.broker.state().pool;
     let mut wrong = Vec::new();
-    for (flow, table, kinds) in FLOWS {
-        for (what, on, trigger) in [
-            (
-                "a refused append",
-                "audit_entries",
-                "CREATE TRIGGER refuse_it BEFORE INSERT",
-            ),
-            (
-                "a refused commit",
-                table,
-                "CREATE CONSTRAINT TRIGGER refuse_it AFTER INSERT OR UPDATE OR DELETE",
-            ),
-        ] {
-            let change = fixture.prepare(flow).await;
-            let before = fixture.stored(table, kinds).await;
-            let deferred = if on == table {
-                "DEFERRABLE INITIALLY DEFERRED"
-            } else {
-                ""
-            };
-            run(
-                pool,
-                format!("{trigger} ON {on} {deferred} FOR EACH ROW EXECUTE FUNCTION test_refuse()"),
-            )
-            .await;
-            let made = change.await;
-            run(pool, format!("DROP TRIGGER refuse_it ON {on}")).await;
-            if made.is_ok() {
-                wrong.push(format!("{flow:?}: {what} was not an error"));
-            }
-            let after = fixture.stored(table, kinds).await;
-            if after != before {
-                wrong.push(format!("{flow:?}: {what} left {before:?} as {after:?}"));
-            }
-        }
-        let change = fixture.prepare(flow).await;
-        let before = fixture.stored(table, kinds).await;
-        if let Err(e) = change.await {
-            wrong.push(format!("{flow:?}: refused: {e}"));
-        }
-        let after = fixture.stored(table, kinds).await;
-        let more: Vec<usize> = before.1.iter().map(|count| count + 1).collect();
-        if after.0 == before.0 || after.1 != more {
-            wrong.push(format!("{flow:?}: made, {before:?} became {after:?}"));
-        }
+    for (flow, stored, entries) in FLOWS {
+        let named = together::Flow {
+            name: &format!("{flow:?}"),
+            commit: (ANY, stored[0]),
+            stored,
+            entries,
+        };
+        wrong.extend(check(&fixture.broker, named, async || fixture.prepare(flow).await).await);
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
-    warden_broker::audit::verify(pool).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_rule_and_what_it_approves_exist_together_with_their_entries_or_not_at_all() {
+    let broker = TestBroker::new().await;
+    let key = broker
+        .add_signing_agent(automatic::AGENT, Algorithm::Ed25519)
+        .await;
+    let request = TestBroker::pi_request("Check backups", Window::M15);
+    let (first, rule) = automatic::enable(&broker, &key, &request).await;
+    let bot = agent(automatic::AGENT);
+    let requests = &broker.state().requests;
+    let status = requests.status(&bot, &first, std::time::Duration::ZERO);
+    let RequestStatus::Approved(view) = status.await.unwrap() else {
+        panic!("expected approval")
+    };
+    automatic::revoke(&broker, &key, &view.grant_id).await;
+
+    let approval = together::Flow {
+        name: "automatic approval",
+        commit: (ANY, "grants"),
+        stored: &["grants", "requests", "automatic_decisions"],
+        entries: &[
+            r#""type":"request_created""#,
+            r#""type":"automatically_approved""#,
+            r#""type":"cert_issued""#,
+        ],
+    };
+    let mut wrong = check(&broker, approval, async || {
+        Box::pin(async { told(&automatic::submit(&broker, &key, &request).await) })
+    })
+    .await;
+
+    // Saving the rule again also ends what the rule has approved.
+    let mut passkey = broker.enroll_soft_passkey().await;
+    let review = format!(
+        "/automatic/review?agent={}&repositories=&extras=&cap=10m&replace={rule}",
+        automatic::AGENT
+    );
+    let input = json!({"rule": {"agent": automatic::AGENT, "repositories": [], "cap": "10m",
+        "extras": null, "expires_at": null, "replace": rule}, "approval": null});
+    let saved = together::Flow {
+        name: "saved rule",
+        commit: (ANY, "automatic_rules"),
+        stored: &["automatic_rules", "automatic_rule_versions", "grants"],
+        entries: &[
+            r#""type":"automatic_rule_enabled""#,
+            r#""type":"grant_revoked""#,
+        ],
+    };
+    let save = check(&broker, saved, async || {
+        let page = broker.get(&review).await;
+        let digest = page.body.split_once("data-digest=\"").unwrap().1;
+        let digest = digest.split_once('"').unwrap().0;
+        let begin = json!({"input": input, "digest": digest});
+        let begun = broker.post_json("/automatic/begin", &begin).await;
+        let (ceremony, credential) = TestBroker::sign(&mut passkey, &begun);
+        let finish = json!({"input": input, "ceremony": ceremony, "credential": credential});
+        let broker = &broker;
+        Box::pin(async move { told(&broker.post_json("/automatic/finish", &finish).await) })
+    });
+    wrong.extend(save.await);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[tokio::test]
+async fn a_device_read_and_its_entries_exist_together_or_not_at_all() {
+    let broker = TestBroker::new().await;
+    broker
+        .backend
+        .set_api_secret(FakeBackend::example_api_secret(), "not-a-real-secret");
+    let state = broker.state();
+    let read: DeviceRead = "github=https://api.example.com/v1/x".parse().unwrap();
+    agents::add_device_with_reads(&state.pool, &state.audit, &agent("build-agent"), &[read])
+        .await
+        .unwrap();
+    let request = TestBroker::api_request("github", "Check status", Window::M15);
+    let mut request = serde_json::to_value(request).unwrap();
+    request["access"]["path_prefix"] = json!("/v1/x");
+    request["access"]["methods"] = json!(["GET"]);
+    let flow = together::Flow {
+        name: "device read",
+        commit: (ANY, "grants"),
+        stored: &["grants", "requests"],
+        entries: &[
+            r#""type":"request_created""#,
+            r#""type":"device_read_approved""#,
+        ],
+    };
+    let wrong = check(&broker, flow, async || {
+        Box::pin(async {
+            told(&crate::proxy::device_post(&broker, "/v1/requests", &request).await)
+        })
+    })
+    .await;
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[tokio::test]
+async fn what_github_resolved_and_its_entry_exist_together_or_not_at_all() {
+    let (broker, _, upstream) = crate::github_token::configured_on_fake().await;
+    let repo = "example-owner/example-repo";
+    let request = TestBroker::github_token_request("Push the fix", Window::M15, &[repo]);
+    let (_, token) = broker.create_request("bot", request).await;
+    let flow = together::Flow {
+        name: "GitHub scope",
+        commit: (ANY, "github_repositories"),
+        stored: &["github_repositories"],
+        entries: &[r#""type":"github_repositories_resolved""#],
+    };
+    let wrong = check(&broker, flow, async || {
+        upstream.script_github_token(crate::github_token::resolved(&broker, &[(1001, repo)]));
+        Box::pin(async {
+            let page = broker.get(&format!("/approve/{token}")).await;
+            // Only a page that shows what is approved can lead to an approval.
+            assert_eq!(page.body.contains(repo), page.status == StatusCode::OK);
+            told(&page)
+        })
+    })
+    .await;
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

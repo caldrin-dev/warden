@@ -227,7 +227,7 @@ async fn proxy_calls(broker: &TestBroker) -> Vec<Value> {
     audit_events(broker, &["proxy_call"]).await
 }
 
-async fn device_post(broker: &TestBroker, path: &str, body: &Value) -> TestResponse {
+pub(crate) async fn device_post(broker: &TestBroker, path: &str, body: &Value) -> TestResponse {
     broker
         .api_send(
             http::Request::post(path)

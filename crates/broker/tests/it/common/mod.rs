@@ -2,3 +2,4 @@
 
 pub(crate) mod automatic;
 pub(crate) mod logs;
+pub(crate) mod together;
