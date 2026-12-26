@@ -276,7 +276,7 @@
           <li><strong>A misleading goal you approve.</strong> warden shows the goal, the scope and a fingerprint. It cannot judge whether the goal is honest.</li>
           <li><strong>What happens during the window.</strong> An approved shell or API scope can do anything it permits until the grant ends.</li>
           <li><strong>Instant revocation everywhere.</strong> Issued certificates last until they expire, open logins to those hosts continue after that, and stopping an API call in flight does not undo what the API already did.</li>
-          <li><strong>An audit log rewritten whole.</strong> Whoever can rewrite the whole table can rewrite the chain, so ship the log somewhere the server cannot modify.</li>
+          <li><strong>An audit log rewritten whole.</strong> A database administrator can rewrite the whole chain, and a restored older database brings back an older log. warden reports neither, so export the log to somewhere they cannot modify.</li>
         </ul>
       </div>
     </div>

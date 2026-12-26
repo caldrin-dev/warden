@@ -21,9 +21,40 @@ as well as the configured CA bundle. The offline importer uses that bundle
 alone. Restrict the managed endpoint at the network boundary.
 The external digest checks
 policy content on startup. A database administrator can still modify grants,
-passkeys and the audit log. Keep audit exports and backups out of that
-administrator's reach, and verify the database and the private volume before
-service resumes. Only the legacy importer uses
+passkeys, the audience and the audit log.
+
+**The audit log has no witness outside the database.** All of the broker's state is
+there, and warden keeps no local file to compare it with. This gives up what a log file
+on the warden host gave:
+
+- A database administrator can rewrite the whole log, with the last entry recorded, and
+  needs no access to the warden host. warden then verifies the new log and reports nothing.
+- A restored older copy takes the log back with it. It verifies, and nothing reports the
+  missing entries. Grants, rules, agents and passkeys that were ended since are live again,
+  and spent uses can be spent again. A failover to a replica that lagged loses the last
+  commits in the same way.
+- Whoever has a copy of the database can start a broker on it with that authority, if they
+  also have its credentials for the secrets. `WARDEN_DEPLOYMENT` is not secret, and the lock
+  against a second broker does not reach from one copy to another.
+
+Only an `audit export`, a backup or the server's log, kept where neither the warden host nor
+the database's administrators can change it, shows such a change, and only if someone
+compares them. warden does not. Compare them before service resumes after a restore
+([the steps](deployment.md#restoring-an-older-backup)).
+
+**One broker runs per deployment**, because a session of the database holds a lock. A broker
+that loses that session ends within about 4 s, and the next one waits 5 s before it serves.
+Two cases are not covered:
+
+- **A failover that leaves the old primary running.** A broker that still reaches it keeps its
+  lock there, and the new primary does not know that lock. Two brokers can then act, with no
+  time limit, and what is ended on one stays live on the other. The operator must
+  [fence the old primary](deployment.md#after-a-database-failover).
+- **A machine that is paused together with its clock**, as in some pauses of a virtual machine.
+  Its broker does not see that time has passed. Once the machine goes on, that broker can act
+  for up to about 4 s beside the new one.
+
+Only the legacy importer uses
 vault metadata. Connect remains trusted for the values of bound credentials.
 
 This describes what warden protects, who it trusts, what it must never allow,
@@ -618,18 +649,15 @@ the changes it records, so a change and its entries are committed together.
   restart forgets it until the next entry fails, and can then repeat the notice after an hour. A
   server that cannot read the log when it starts stays up, tries again every 15 s and counts the
   5 minutes by itself, so something that restarts it meanwhile starts them again. Not covered: a
-  data directory that others can write to, or a database that does not answer when it is
-  opened, which stops or holds the server before it looks at the log, and a wrong clock, which
-  also stops new entries.
+  database that cannot be opened, which holds the server before it looks at the log, and a
+  wrong clock, which also stops new entries.
 - **The owner is also told when the server cannot open its database** for 5 minutes, and once a
   day while it lasts. That server has nowhere to store when it told them, so it stays up, serves
   nothing and tries again every 15 s, instead of exiting and being started over. Something that
-  stops and starts it meanwhile starts the 5 minutes again. Each try checks the directories as a
-  start does, and only the first one can create a database, so that a file that was moved away or a
-  volume that is mounted late does not leave the server with a new, empty one. A new start can still
-  create one. What waiting does not help ends the server at once, and the owner is not told: a
-  database that cannot be migrated, as after a downgrade, a path that is not a file, or a directory
-  that others can write to.
+  stops and starts it meanwhile starts the 5 minutes again. The server never creates a database, so
+  one that is missing or not restored yet does not leave it with a new, empty one. What waiting does
+  not help ends the server at once, and the owner is not told: a database that holds another
+  deployment, that lacks a migration or that refuses warden's login.
 - **These changes are still accepted**, and only a copy of the log outside the database, such as
   an `audit export` or the server's log, shows them:
     - One made with a matching change to the last entry recorded. Whoever can write both
@@ -2297,31 +2325,28 @@ yield a new CA. `ssh-keygen` does it in one command.
 
 ## warden's files on disk
 
-warden keeps its files private to its user. The database and its `-wal`, `-shm` and
-`-journal` files, the audience and the relay's host key are mode 0600.
-warden creates them that way, corrects a loose file when it opens it, and refuses to
-start if it cannot, or if a symbolic link is in the file's place. The relay's host key
-is refused rather than corrected. warden also refuses to start if others can write to
-the data directory and warden cannot call it its own, or to another directory holding
-the audience or the relay's host key, and if one of these directories
-belongs to a user other than warden's and root: they could replace the files in it.
-The directories above those are not checked. [The data directory](configuration.md#the-data-directory) has the rules.
+The broker writes no file. It only reads those that the operator gives it, such as [secrets in
+files](configuration.md#secrets-in-files), [the relay's host
+key](configuration.md#the-relays-host-key), the files for the connection to PostgreSQL and those of
+[the local backend](#the-local-secret-backend), which has stricter rules of its own.
+
+It refuses to start with a secret file or a relay key that other users can access. The relay's key
+must also belong to root or to warden's user, and its group must not be able to write it: whoever
+replaces it can pose as the relay. It may be reached through a symbolic link, as Kubernetes mounts
+secrets. The checks are of the file that is opened. The links and directories on the way to it are
+not checked.
 
 This does not cover:
 
 - **Anyone with warden's uid or with root.** That includes root on the host, and any
-  other container running as uid 65532 with the same volume mounted. The default user
-  of many distroless images has that uid, so do not share the volume.
+  other container running as uid 65532 with the same files mounted. The default user
+  of many distroless images has that uid, so do not share the files.
 - **Encryption.** The files are in clear on disk. Protecting a stolen disk or backup
   is the host's job.
 - **Copies.** A backup is as private as where it is put and how it is made.
-- **Changes while warden runs.** Modes are corrected when a file is opened, at start
-  and by server commands that change data. `warden-server doctor` and `audit verify`
-  only read, and change no mode. A file loosened afterwards stays so until the next
-  start; `warden-server doctor` reports it.
-- **Names and sizes in a directory warden leaves alone.** If others can read the data
-  directory, warden warns and starts: they can see the files' names, sizes and times,
-  not their contents.
+- **Changes while warden runs.** A secret file and the relay's key are read once, at start. warden
+  does not notice that one was loosened afterwards. `warden-server doctor` reports it, and the next
+  start is refused.
 - **A file system that misreports modes or owners.** warden relies on the mode and
   owner the file system reports. A network or shared file system that reports one and
   enforces another is outside what warden can see.
@@ -2454,8 +2479,7 @@ warden's guarantees depend on its environment being set up as follows.
   compromised Connect could otherwise forge `Tailscale-User-Login`). Its
   egress is limited to the account's 1Password servers.
 - **Hardened container.** Run as the image's non-root user, with all
-  capabilities dropped, a read-only root filesystem and a writable `/data`
-  volume for the deployment marker, the audience and the relay host key. No port is
+  capabilities dropped, a read-only root filesystem and no data volume. No port is
   published. Egress is limited to what warden needs: Connect, the notifiers, the origins of the
   API secrets (proxy mode) and the addresses of the relay targets (relay
   mode). The image is pinned by a digest whose build attestation was
@@ -2476,12 +2500,14 @@ warden's guarantees depend on its environment being set up as follows.
   listed another target's principal, would accept certificates approved for
   other targets. A target that cannot be set up this way is outside this
   release.
-- **Backups.** PostgreSQL holds the broker's state and the audit log. The deployment marker, the
-  audience and the relay host key live on `/data` (`/var/lib/warden` for the systemd service). Losing the database loses requests, grants,
-  enrolled passkeys and agents, which are all enrolled again; losing the
-  audience makes key-signed agents log in again. Migrations are one-way, so
-  PostgreSQL and `/data` are backed up together (with warden stopped) before every
-  upgrade. The audit log is a hash chain; `warden-server audit verify` detects an edited,
+- **Backups.** PostgreSQL holds the broker's whole state, the audience and the audit log.
+  Losing the database loses the history, requests, grants, enrolled passkeys and agents.
+  Passkeys and agents are enrolled again, and key-signed agents log in again, because the new
+  database has a new audience. Migrations are one-way, so PostgreSQL is backed up (with warden
+  stopped) before every upgrade. The relay's host key is in the operator's secret store.
+- **One primary.** After a failover, the old primary is stopped or cut off before a broker
+  uses the new one ([how to make sure](deployment.md#after-a-database-failover)).
+- **A copy of the audit log elsewhere.** The audit log is a hash chain; `warden-server audit verify` detects an edited,
   reordered or removed entry, but whoever can rewrite its tables, such as an
   administrator of the database, can rewrite the chain and the last entry recorded. Only
   a backup or an export shows that, so keep them somewhere the server and the database's

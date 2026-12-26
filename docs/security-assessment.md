@@ -1,13 +1,24 @@
 # Security assessment
 
-**2026-12-25, the audit log in PostgreSQL.** The audit log moves from a file on
-the private volume to a table in the broker's database. The deployment marker,
-the audience and the relay host key stay on the volume. The documented grants let
-the broker's own role add entries, not change or remove them. An administrator of
-the database can now rewrite the log and the last entry recorded together,
-without access to the warden host, and a restored older database brings back an
-older log. Only a backup or an `audit export` kept elsewhere shows either, so risk
-15 now names the database too. An entry and the record of the last one are now
+**2026-12-25, no local state.** The audit log moves from a file on the private
+volume to a table in the broker's database. The audience is only in the database,
+the deployment marker is a setting, and the relay's host key is a secret that the
+operator provides. The broker writes no file, so a compromised process has no
+volume to change. The documented grants let the broker's own role add entries, not
+change or remove them.
+
+What is lost is the log's independence from the database. An administrator of the
+database can now rewrite the log and the last entry recorded together, without
+access to the warden host. A restored older database brings back an older log, which
+verifies, and with it access that was ended since. warden reports neither. Only a
+backup or an `audit export` kept elsewhere shows them, to someone who compares, so
+risk 15 now names the database too. The maintainer accepted this without an outside
+witness for the log. Whoever can read the operator's secret store can pose as the
+relay to agents, as whoever could read the volume could before. The lock that keeps a
+second broker out is in the database alone, so a failover must [fence the old
+primary](deployment.md#after-a-database-failover), or two brokers can act.
+
+An entry and the record of the last one are now
 stored in one transaction. The log depends on the database for room, locks and
 time: risk 14 names them. A log that is refused no longer stops the server, which
 then gives no access and still ends it. A change that gives access and its entries

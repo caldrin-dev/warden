@@ -218,13 +218,13 @@ need an initialized PostgreSQL deployment.
 | `passkey remove <id>` | Removes a passkey. Refused, with the reason, while the audit log cannot be written or the server's clock is wrong. | `WARDEN_DEPLOYMENT` |
 | `agent add <name>` | Creates a bearer-key agent and prints its key once, alone on stdout. On stderr, what to run on the agent's machine; `--server <url>` gives the agent API's URL to use there. | `WARDEN_DEPLOYMENT` |
 | `agent add-device <name> [--allow-get SECRET=HTTPS_URL]…` | Enrol one [trusted device](trusted-devices.md). Optional exact GETs are standing authorizations. Revoke the device to remove them. | `WARDEN_DEPLOYMENT` |
-| `agent add <name> --public-key '<line>'` | Creates a key-signed agent, with the public key line of its signing key (`ssh-ed25519` or `ecdsa-sha2-nistp256`). No bearer key is made. On stderr, the `warden login` command for the agent's machine, with `--server <url>` as above (`https`, or `http` on loopback; the root of the origin) and the audience from `WARDEN_AUDIENCE_PATH` once the server has created it. | same, and `WARDEN_AUDIENCE_PATH` (optional) |
+| `agent add <name> --public-key '<line>'` | Creates a key-signed agent, with the public key line of its signing key (`ssh-ed25519` or `ecdsa-sha2-nistp256`). No bearer key is made. On stderr, the `warden login` command for the agent's machine, with `--server <url>` as above (`https`, or `http` on loopback; the root of the origin) and the broker's audience. | same as `agent add <name>` |
 | `agent set-key <name> '<line>'` | Switches a non-device agent to key-signed requests, or replaces its signing key. Its bearer key or previous key stops working at once. | same as `agent add <name>` |
 | `agent list` | Lists agents: name, creation time, `active` or `revoked@<time>`, the authentication kind and its identity (`device:<name>`, an SSH fingerprint or `-` for a bearer key). | `WARDEN_DEPLOYMENT` |
 | `agent revoke <name>` | Disables the agent, ends its pending requests and grants, and ends its relay sessions. A running server notices within about 30 seconds for waiting clients and within seconds for relay sessions. It revokes even if the audit log cannot be used, then prints the entries that could not be written and exits with an error; a running server writes them once the log works. | `WARDEN_DEPLOYMENT` |
 | `audit verify [--from <file>]` | Checks the audit log's hash chain, and that it ends with the last entry warden recorded. Prints how many entries it has and the hash of the last. With `--from`, checks a file instead: an export, or the log of an earlier version. | `WARDEN_DEPLOYMENT`, except with `--from` |
 | `audit export` | Writes the log to standard output as JSON lines, verifying it on the way. | `WARDEN_DEPLOYMENT` |
-| `audit import <file>` | Moves the log that an earlier version kept in a file into the database, which must have none. Stop warden first. Run it as the schema owner. The file is not changed. | `WARDEN_DEPLOYMENT` |
+| `audit import <file>` | Moves the log that an earlier version kept in a file into the database, which must have none. Stop warden first. It waits 5 seconds, as `serve` does. Run it as the schema owner. The file is not changed. | `WARDEN_DEPLOYMENT` |
 | `audit accept [--last-entry <number>]` | Starts a new log in place of one that does not verify, which is kept in a table of its own. Stop warden first. Run it as the schema owner. Without `--last-entry` it changes nothing, says what is wrong and exits with an error. With the number it showed, the new log starts with an `audit_log_accepted` entry naming the missing one. | `WARDEN_DEPLOYMENT` |
 | `healthcheck` | Requests `/healthz` on `WARDEN_API_LISTEN` (loopback when it is `0.0.0.0`); exits 0 when healthy, 1 otherwise. For container health checks. | `WARDEN_API_LISTEN` (optional) |
 
@@ -291,7 +291,7 @@ deployment exits 7 with `--strict`.
 | `audit.waiting` | No audit log entries are waiting in the database. They wait there when the log could not take them; a running server writes them once it can. | The database exists but cannot be read. |
 | `audit.log` | The audit log verifies and holds the last entry the database knows, or neither has an entry yet. It fails if warden refuses the log, and [says what to do](deployment.md#if-the-audit-log-was-cut-or-replaced). It also fails if the running server refused the log, or [could not check or write it](deployment.md#if-the-audit-log-cannot-be-written), when it last looked. It reads the whole log. | The database cannot be read. |
 | `listener.api`, `listener.approval`, `listener.relay` | A process accepts TCP connections on the address, and the address is not `0.0.0.0` or `::`. This does not prove the process is warden. The relay is checked only when it is on. | The connection neither succeeds nor is refused. |
-| `relay.host-key` | The server would take the [relay's host key](#the-relays-host-key). It shows the key's fingerprint. Only when the relay is on. | Doctor's user may not read the file. |
+| `relay.host-key` | The server would take the [relay's host key](#the-relays-host-key). It shows the key's fingerprint. Only when the relay is on. A file that doctor's user may not read is a failure: run doctor as the server's user. | Never. |
 | `tailscale.funnel-off`, `tailscale.serve` | Never. | Always: from inside its container warden cannot see Tailscale's configuration. The output says what to run on the host. |
 
 What doctor does and does not do:
@@ -380,13 +380,13 @@ With the relay on, the server reads the file once, when it starts, and refuses t
 the file:
 
 - is missing or unreadable, or is not a regular file;
-- is itself a symbolic link. Links in the directories that lead to it are followed. In a
-  Kubernetes secret volume, where each file is a link, name the file through `..data`, such as
-  `/run/secrets/relay/..data/key`, or mount it with `subPath`;
 - belongs to a user other than warden's and root;
 - can be written by its group, or accessed in any way by other users. Mode 0400 fits, and
   so does 0440 for a file that warden reads through its group;
 - holds anything but such a key.
+
+The file may be reached through a symbolic link, as in a Kubernetes secret volume. These rules
+are then for the file that the link leads to.
 
 ### Settings that are gone
 
@@ -399,6 +399,10 @@ database that was not finished cannot go unnoticed. The other commands ignore th
 | <code>WARDEN_AUDIT_PATH</code> | Move the log it names with `warden-server audit import`. |
 | <code>WARDEN_AUDIENCE_PATH</code> | Check that `broker_identity.audience` is the content of the file it names. |
 | <code>WARDEN_RELAY_HOST_KEY_PATH</code> | Store the key it names as a secret file, and set `WARDEN_RELAY_HOST_KEY_FILE` to that file. |
+
+The last two had a default. Where they were never set, the audience is in `/data/audience` and
+the relay's host key in `/data/relay_host_ed25519`. Reuse that key: a new one ends the grants
+that are pinned to the old one.
 
 A deployment that an earlier version initialized and never started has no audience in its
 database, and does not start. If it has an audience file, apply migration 0009, then, as the

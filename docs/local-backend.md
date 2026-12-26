@@ -305,7 +305,6 @@ them:
 
 ```yaml
     volumes:
-      - warden-data:/data
       - /etc/warden/policy:/policy:ro
       - /etc/warden/secrets:/secrets:ro
     environment:
@@ -344,11 +343,10 @@ Environment=WARDEN_LOCAL_SECRETS_DIR=/var/lib/warden/secrets
 
 Keep `/etc/warden/policy.toml` owned by root, mode `0644` or `0640` with warden's
 group: then warden cannot change it, and the unit's `ProtectSystem=strict` makes that
-hold twice. `/var/lib/warden` is the one path warden can write, so a compromised
-warden process could change files in the secrets directory there.
+hold twice. It also makes the secrets directory read-only for the service, although
+warden's user owns it.
 
-Systemd credentials avoid that, and keep the secrets out of the process's writable
-paths and in memory that does not swap:
+Systemd credentials also keep the secrets in memory that does not swap:
 
 ```ini
 LoadCredential=home-api:/etc/warden/credentials/home-api

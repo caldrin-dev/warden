@@ -6,38 +6,54 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+**Schedule a stopped upgrade.** The broker keeps no local files any more: its state and
+audit log are in PostgreSQL, and its data volume goes. Back up the database and the volume
+together, then follow the [upgrade
+steps](docs/upgrading.md#the-audit-log-moves-to-postgresql) in order. An earlier release
+cannot use the database afterwards: to go back, restore the backup.
+
+**The audit log has no witness outside the database.** A database administrator can rewrite
+all of it, and a restored older copy brings back an older log and access that was ended
+since. warden reports neither. [Export the log](docs/deployment.md#archive-the-audit-log)
+regularly to somewhere those administrators cannot change.
+
 ### Changed
 
-- The audit log is in PostgreSQL, one row per entry, and `WARDEN_AUDIT_PATH` is gone.
-  Apply migration 0008, then move an existing log with `warden-server audit import FILE`.
-  A log that does not verify no longer stops the
-  server, which then only serves what ends access and tells the owner.
-  `warden-server audit export` writes the log as JSON lines, and `audit verify --from
-  FILE` checks such a file.
-- Apply migration 0009 after that import and before you start the new broker, as
-  [upgrading](docs/upgrading.md#the-audit-log-moves-to-postgresql) says. It refuses to run
-  on a log that was not imported. Without 0008 or 0009 the broker does not start, `doctor`
-  fails, and the commands that give access or change it refuse: each names the file to
-  apply. Revoking an agent or a delegate still works, and its entry waits for the log.
-  `passkey remove` needs 0008 only. An earlier release cannot use the database afterwards:
-  to go back, restore the backup.
-- `WARDEN_DEPLOYMENT` replaces `WARDEN_DB_PATH` and the marker file: its value is that file's
-  content. `warden-server init-database` prints it, and so does the offline importer, which
-  has no `--marker` any more.
-- The audience is only in the database, and `WARDEN_AUDIENCE_PATH` is gone. An existing
-  deployment keeps the one it has.
-- `WARDEN_RELAY_HOST_KEY_FILE` replaces `WARDEN_RELAY_HOST_KEY_PATH`: a [secret
+- **Breaking:** the server and `doctor` refuse to run while `WARDEN_DB_PATH`,
+  `WARDEN_AUDIT_PATH`, `WARDEN_AUDIENCE_PATH` or `WARDEN_RELAY_HOST_KEY_PATH` is set, and
+  name [what replaces it](docs/configuration.md#settings-that-are-gone).
+- **Breaking:** the audit log is in PostgreSQL, one row per entry. Apply migration 0008, move
+  the old log with `warden-server audit import FILE`, then apply migration 0009, which
+  refuses to run on a log that was not imported. Without 0008 or 0009 the broker does not
+  start, `doctor` fails, and the commands that give access or change it refuse: each names
+  the file to apply. Revoking an agent or a delegate still works, and its entry waits for the
+  log. `passkey remove` needs 0008 only.
+- **Breaking:** `WARDEN_DEPLOYMENT` replaces `WARDEN_DB_PATH` and the marker file: its value
+  is that file's content. `warden-server init-database` prints it, and so does the offline
+  importer, which has no `--marker` any more.
+- **Breaking:** `WARDEN_RELAY_HOST_KEY_FILE` replaces `WARDEN_RELAY_HOST_KEY_PATH`: a [secret
   file](docs/configuration.md#the-relays-host-key) that warden only reads, required when the
-  relay is on. Keep your existing key. warden no longer makes one: `warden-server relay-key`
-  prints a new key and its fingerprint.
-- The server and `doctor` refuse to run while `WARDEN_DB_PATH`, `WARDEN_AUDIT_PATH`,
-  `WARDEN_AUDIENCE_PATH` or `WARDEN_RELAY_HOST_KEY_PATH` is set, and name [what replaces
-  it](docs/configuration.md#settings-that-are-gone).
+  relay is on. Its mode is 0400, or 0440 for a group: a file that others can read is refused.
+  It may be a symbolic link, as in Kubernetes. Keep your existing key, which is in
+  `/data/relay_host_ed25519` if you never set the old variable: a new one ends the grants that
+  are pinned to the old one. warden no longer makes a key: `warden-server relay-key` prints a
+  new one and its fingerprint.
+- **Breaking:** the systemd unit has no state directory and no longer sets any path. Put
+  `WARDEN_DEPLOYMENT` in `warden.conf`.
+- The audience is only in the database. An existing deployment keeps the one it has.
 - warden no longer writes any file, nor checks or changes a data directory. Doctor's
   `data.*` checks are gone, and `relay.host-key` checks the relay's key.
+- A log that does not verify no longer stops the server, which then only serves what ends
+  access and tells the owner. `warden-server audit export` writes the log as JSON lines, and
+  `audit verify --from FILE` checks such a file.
 - A server waits 5 seconds before it serves, so that an earlier one that lost its database
   connection has ended. That one now ends at most 4 seconds after the last answer it got was
   asked for. A second server for the same deployment is still refused at once.
+  `audit import` and `stage-catalog` with `--replace` or `--extend` wait as long.
+- `warden-server stage-catalog` refuses a database that holds another deployment than
+  `WARDEN_DEPLOYMENT` names. The first import does not need that setting.
+- After a database failover, [the old primary must be stopped or cut
+  off](docs/deployment.md#after-a-database-failover): a broker that still reaches it goes on.
 - A change that gives access is committed in one transaction with its audit entries. If
   the log takes no entry, nothing is changed.
 - A change that ends access is committed even when the log takes no entry: the entry
