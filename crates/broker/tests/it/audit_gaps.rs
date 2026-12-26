@@ -178,7 +178,7 @@ async fn denying_takes_effect_and_says_so_when_the_log_cannot_be_written() {
 #[tokio::test]
 async fn a_request_expires_when_the_log_cannot_be_written() {
     let (broker, _auth, created, _token) = pending(Window::M15).await;
-    broker.clock.advance(601);
+    broker.clock.advance(1801);
     break_audit_log(&broker.state().pool).await;
     assert_eq!(status(&broker, &created).await, RequestStatus::Expired);
     repair_audit_log(&broker.state().pool).await;
@@ -791,7 +791,7 @@ async fn the_sweep_goes_on_expiring_while_the_log_has_stalled() {
     let holder = broker.state().audit.stall_appends(|_| true);
 
     // Those refusals are due, and the request past its time.
-    broker.clock.advance(601);
+    broker.clock.advance(1801);
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let sweeper = tokio::spawn(warden_broker::requests::sweep_loop(
         broker.state().requests.clone(),

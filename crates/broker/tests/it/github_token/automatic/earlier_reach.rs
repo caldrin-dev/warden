@@ -14,6 +14,7 @@ use warden_broker_proto::{AutomaticApproval, CreatedResponse, Id, Window};
 use super::super::extras::{LEGACY, installation_with, with_extras};
 use super::super::permissions::set;
 use super::{AGENT, REPO, create, enable_review, input, parsed, resolved, start};
+use crate::common::automatic::change_agent_key;
 
 const WIDENS: &str = "Saving this rule lets it cover more.";
 const SELECTED: &str =
@@ -41,6 +42,16 @@ async fn age_rules(broker: &TestBroker) {
     .await
     .unwrap();
     assert_eq!(aged.rows_affected(), 1);
+}
+
+/// How many stored versions of rules have the marker of the full reach.
+async fn with_full_reach(broker: &TestBroker) -> i64 {
+    sqlx::query_scalar(
+        "SELECT COUNT(*) FROM automatic_rule_versions WHERE scope LIKE '%\"full_reach\":true%'",
+    )
+    .fetch_one(&broker.state().pool)
+    .await
+    .unwrap()
 }
 
 /// A broker whose App holds `administration`, `checks` and `workflows` beyond the default,
@@ -181,6 +192,34 @@ async fn editing_the_limits_shows_and_then_gives_the_wider_reach() {
     ask(&broker, &upstream, &key, Some("checks:read"), true).await;
     let again = broker.get(&link).await;
     assert!(!again.body.contains(WIDENS), "{}", again.body);
+}
+
+/// The review of a rule that a new agent key stopped keeps the saved access, but not the
+/// earlier reach: it shows the wider one, and what the owner reviewed is what is saved.
+#[tokio::test]
+async fn the_review_of_a_stopped_earlier_rule_shows_and_then_gives_the_wider_reach() {
+    for selected in [None, Some(SELECTED)] {
+        let (broker, upstream, _, rule) = with_rule(selected).await;
+        age_rules(&broker).await;
+        let key = change_agent_key(&broker, AGENT).await;
+        let link =
+            format!("/automatic/review?agent={AGENT}&repositories=&extras=&cap=15m&replace={rule}");
+        let review = broker.get(&link).await;
+        assert_eq!(review.status, StatusCode::OK, "{}", review.body);
+        for says in ["not read again", WIDENS, "<bdi>Reach</bdi>"] {
+            assert!(review.body.contains(says), "{says}: {}", review.body);
+        }
+        // Without a passkey nothing changes.
+        assert_eq!(with_full_reach(&broker).await, 0);
+        ask(&broker, &upstream, &key, Some("checks:read"), false).await;
+
+        let mut form = input();
+        form["rule"]["repositories"] = json!([]);
+        form["rule"]["replace"] = json!(rule);
+        enable_review(&broker, None, form, &review).await;
+        assert_eq!(with_full_reach(&broker).await, 1);
+        ask(&broker, &upstream, &key, Some("checks:read"), true).await;
+    }
 }
 
 /// The file proposes the same as before, and loading it is no approval.

@@ -13,7 +13,7 @@ use webauthn_rs::prelude::PublicKeyCredential;
 use super::passkeys::PasskeyError;
 use super::{
     CeremonyStarted, DESTINATION_CHANGED, check_policy, done, grant, internal_page, json_error,
-    not_approved, pages, passkey_error, request_error,
+    not_approved, not_reviewable, pages, passkey_error, request_error,
 };
 use crate::AppState;
 use crate::requests::automatic::{REVIEWED_RULE_CHANGED, RuleInput, RuleList, RulePlan};
@@ -243,7 +243,7 @@ pub(super) async fn for_request(
     }
     let view = match state.requests.pending_for_token(&token).await {
         Ok(view) => view,
-        Err(e) => return request_error(&e),
+        Err(e) => return not_reviewable(&state, &token, &e).await,
     };
     let window = form.window.unwrap_or(view.request.window);
     let rule = rule_from_request(&view, form.cap.unwrap_or(Window::M15), form.expires_at);
@@ -289,11 +289,19 @@ fn edits_missing_rule(input: &ReviewInput, error: &RequestError) -> bool {
 }
 
 /// The answer to an owner who reviewed `input`, when it can no longer be prepared.
-fn reviewed_error(input: &ReviewInput, error: &RequestError) -> Response {
+async fn reviewed_error(state: &AppState, input: &ReviewInput, error: &RequestError) -> Response {
     if edits_missing_rule(input, error) {
         json_error(StatusCode::CONFLICT, REVIEWED_RULE_CHANGED)
     } else {
-        request_error(error)
+        not_prepared(state, input, error).await
+    }
+}
+
+/// The answer when [`prepare`] of `input` failed with `error`.
+async fn not_prepared(state: &AppState, input: &ReviewInput, error: &RequestError) -> Response {
+    match &input.approval {
+        Some(approval) => not_reviewable(state, &approval.token, error).await,
+        None => request_error(error),
     }
 }
 
@@ -301,7 +309,7 @@ async fn render_review(state: &AppState, input: ReviewInput) -> Response {
     let reviewed = match prepare(state, &input).await {
         Ok(reviewed) => reviewed,
         Err(e) if edits_missing_rule(&input, &e) => return rule_gone(),
-        Err(e) => return request_error(&e),
+        Err(e) => return not_prepared(state, &input, &e).await,
     };
     let json = match serde_json::to_string(&input) {
         Ok(json) => json,
@@ -378,6 +386,9 @@ async fn prepare(state: &AppState, input: &ReviewInput) -> Result<Review, Reques
     }
     let pending = if let Some(approval) = &input.approval {
         let view = state.requests.pending_for_token(&approval.token).await?;
+        if let Some(reason) = state.requests.rule_eligibility(&view).await?.reason() {
+            return Err(RequestError::Rejected(reason));
+        }
         let expected = rule_from_request(&view, input.rule.cap, input.rule.expires_at);
         if view
             .provider_window()
@@ -425,7 +436,7 @@ async fn prepare(state: &AppState, input: &ReviewInput) -> Result<Review, Reques
 pub(super) async fn begin(State(state): State<AppState>, Json(body): Json<Begin>) -> Response {
     let reviewed = match prepare(&state, &body.input).await {
         Ok(reviewed) => reviewed,
-        Err(e) => return reviewed_error(&body.input, &e),
+        Err(e) => return reviewed_error(&state, &body.input, &e).await,
     };
     if reviewed.digest != body.digest {
         let changed = if reviewed.pending.is_some() {
@@ -444,7 +455,7 @@ pub(super) async fn begin(State(state): State<AppState>, Json(body): Json<Begin>
 pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finish>) -> Response {
     let reviewed = match prepare(&state, &body.input).await {
         Ok(reviewed) => reviewed,
-        Err(e) => return reviewed_error(&body.input, &e),
+        Err(e) => return reviewed_error(&state, &body.input, &e).await,
     };
     if let Some(view) = &reviewed.pending
         && let Some(refusal) = super::release::recheck(&state, view).await

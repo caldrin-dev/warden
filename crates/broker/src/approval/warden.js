@@ -98,6 +98,21 @@
     for (const button of buttons) if (button) button.disabled = on;
   };
 
+  // The buttons that fill in the duration `field`. The one that matches it is marked.
+  const wirePresets = (presets, field) => {
+    for (const preset of presets) {
+      preset.addEventListener('click', () => {
+        field.value = preset.dataset.window;
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    }
+    field.addEventListener('input', () => {
+      for (const preset of presets) {
+        preset.setAttribute('aria-pressed', String(preset.dataset.window === field.value.trim()));
+      }
+    });
+  };
+
   // --- approval page ------------------------------------------------------------
 
   const setupApproval = () => {
@@ -126,20 +141,13 @@
     const save = document.getElementById('save-proxy-rule');
     const options = approval.querySelectorAll('#rule-duration, #rule-uses, #rule-advance');
     const controls = [approve, deny, duration, setupRule, save, ...options, ...presets];
-    const updatePresets = () => {
-      const value = document.getElementById('window-value');
-      if (value) value.textContent = duration.value.trim() || 'Choose duration';
-      for (const preset of presets) {
-        preset.setAttribute('aria-pressed', String(preset.dataset.window === duration.value.trim()));
-      }
-    };
-    for (const preset of presets) {
-      preset.addEventListener('click', () => {
-        duration.value = preset.dataset.window;
-        updatePresets();
+    if (duration) {
+      wirePresets(presets, duration);
+      duration.addEventListener('input', () => {
+        const value = document.getElementById('window-value');
+        if (value) value.textContent = duration.value.trim() || 'Choose duration';
       });
     }
-    duration?.addEventListener('input', updatePresets);
     let expired = false;
     let timer;
     const complete = (done, approved) => {
@@ -309,6 +317,8 @@
         enable.disabled = true;
         show('Review the new limits before saving.', false);
       });
+      const cap = form.querySelector('#rule-cap');
+      if (cap) wirePresets(form.querySelectorAll('button[data-window]'), cap);
       const date = form.querySelector('#rule-end');
       const seconds = form.querySelector('[name="expires_at"]');
       if (!date || !seconds) continue;

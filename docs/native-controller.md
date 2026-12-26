@@ -74,7 +74,7 @@ catalogue excludes session-specific entries.
 | `{"kind":"github","right":"pull_requests:read"}` | One exact right. Each right in a compound operation needs its own entry. |
 | `{"kind":"fetch"}` | Git upload-pack discovery and version 2 reads. |
 | `{"kind":"push","prefix":"topic/"}` | One non-deleting branch update below this prefix, including discovery. No tags, default branch, protected branches, branch rules or push options. |
-| `{"kind":"api","secret":"monitor","method":"GET","prefix":"/v1/status"}` | An HTTPS secret already configured for that method and path. Prefix matching requires a segment boundary. |
+| `{"kind":"api","secret":"monitor","method":"GET","prefix":"/v1/status"}` | An HTTPS secret whose item allows that method and path. An item without `methods` allows any method but `CONNECT` and `TRACE`, and no one is prompted: this entry is then the only limit. Prefix matching requires a segment boundary. |
 | `{"kind":"ssh","target":"build","user":"builder"}` | An exec command as the named non-root user on an existing pinned target. Use a restricted target account. |
 | `{"kind":"commit"}` | An SSH signature on a parsed Git commit. No tag, release or arbitrary signing. |
 

@@ -1,13 +1,14 @@
 //! Target and API secret entries, checked by the validators shared with 1Password items.
 
 use http::Method;
-use warden_broker_proto::Window;
 
 use super::{
     API_ENTRY, CREDENTIAL, PASSWORD, Setup, assert_invalid, cert_entry, ed25519_pem, host_key,
     secret, target,
 };
-use crate::policy::{Listing, PolicyError, RelayCredential, SecretBackend, SshMode};
+use crate::policy::{
+    AllowedMethods, Listing, PolicyError, RelayCredential, SecretBackend, SshMode,
+};
 
 #[tokio::test]
 async fn reads_a_certificate_target() {
@@ -17,7 +18,6 @@ async fn reads_a_certificate_target() {
     assert_eq!(found.port, 2222);
     assert_eq!(found.mode, SshMode::Cert);
     assert_eq!(found.users.len(), 2);
-    assert_eq!(found.max_window, Window::H1);
     assert_eq!(found.host_keys.len(), 1);
 }
 
@@ -28,7 +28,10 @@ async fn reads_an_api_secret_and_its_value_without_a_line_ending() {
     let (policy, value) = setup.backend.api_secret_with_value(&name).await.unwrap();
     assert_eq!(value.expose(), CREDENTIAL);
     assert_eq!(policy.path_prefix, "/api/");
-    assert_eq!(policy.methods, [Method::GET, Method::POST]);
+    assert_eq!(
+        policy.methods,
+        AllowedMethods::Listed(vec![Method::GET, Method::POST])
+    );
     assert_eq!(
         policy.origin.ascii_serialization(),
         "https://home.example.com"
@@ -44,11 +47,11 @@ async fn api_defaults_match_a_1password_item() {
 [api_secrets.home-api]
 website = "https://home.example.com"
 credential_file = "home-api"
-max_window = "15m"
+max_window = 15
 "#,
     );
     let policy = setup.backend.api_secret(&secret("home-api")).await.unwrap();
-    assert_eq!(policy.methods, [Method::GET]);
+    assert_eq!(policy.methods, AllowedMethods::Any);
     assert_eq!(policy.path_prefix, "/");
     assert_eq!(policy.header, http::header::AUTHORIZATION);
 }
@@ -148,7 +151,6 @@ async fn invalid_fields_are_refused_by_the_shared_validators() {
         ("mode", "mode = \"open\""),
         ("users", "users = []"),
         ("users", "users = [\"Not A User\"]"),
-        ("max_window", "max_window = \"5h\""),
         ("host_keys", "host_keys = []"),
         ("host_keys", "host_keys = [\"not a key\"]"),
     ];

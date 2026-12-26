@@ -8,6 +8,7 @@ use super::format::secs_label;
 use super::server_clock::{timestamp, warning};
 use super::stated::stated_lines;
 use super::{Chip, Nav, empty_icon, fingerprint_forms, layout, utc_parts};
+use crate::policy::methods_label;
 use crate::requests::history::{Filter, ListedLimited, OUTCOMES};
 use crate::requests::{HistoryEntry, LinkHosts, UNUSED, is_unusable};
 
@@ -175,7 +176,7 @@ fn access(access: &Access) -> Html {
             Access::Api { secret, methods, path_prefix } => {
                 code { "api:" (secret) }
                 @if let Some(methods) = methods {
-                    span.detail { (methods.join(", ")) }
+                    span.detail { bdi { (methods_label(methods)) } }
                 } @else {
                     span.detail { "Default read-only methods" }
                 }
@@ -268,7 +269,7 @@ fn decision(entry: &HistoryEntry, clock_wrong: bool) -> Html {
         @if let Some(withheld) = &details.withheld {
             (super::choose::not_granted(withheld))
         }
-        @if let Some(reason) = &details.refused {
+        @if let Some(reason) = details.refused.as_ref().or(details.cancelled.as_ref()) {
             span.detail { (reason) }
         }
         @if let Some(ended) = details.revoked_at

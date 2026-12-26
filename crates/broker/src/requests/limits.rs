@@ -37,7 +37,7 @@ use sqlx::{PgConnection, Row as _};
 use url::Url;
 use warden_broker_proto::AgentName;
 
-use super::{PENDING_TTL_SECS, RequestError, Requests};
+use super::{MAX_PENDING_SECS, RequestError, Requests};
 use crate::audit::{AuditEvent, bounded_text};
 use crate::notify::Doorbell;
 
@@ -263,7 +263,7 @@ async fn check_pending(
 ) -> Result<(), RequestError> {
     let pending = sqlx::query(PENDING_AT_LIMIT)
         .bind(agent.as_str())
-        .bind(now - PENDING_TTL_SECS)
+        .bind(now - i64::from(MAX_PENDING_SECS))
         .bind(now)
         .bind(i64::from(limits.max_pending) - 1)
         .fetch_one(&mut *conn)

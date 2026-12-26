@@ -181,7 +181,7 @@ other value stops the server from starting, like any other bad setting, and
 
 The name follows the same pattern. `website` and `credential_file` are required.
 Optional fields include `header`, `format`, `methods` (a list), `path_prefix`,
-`ca_pem` and `list`. The old `max_window` field is optional compatibility metadata. See [API secret](1password-items.md#api-secret).
+`ca_pem` and `list`. A `max_window` setting is ignored. See [API secret](1password-items.md#api-secret).
 
 An optional setting you leave out takes its default. **One you set blank is
 refused**, unlike a blank field of a 1Password item, so that `path_prefix = ""`

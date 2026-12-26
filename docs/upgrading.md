@@ -60,6 +60,57 @@ installation holds, administration included. You still approve each request.
 - Rules for exact repositories and permissions mean what they meant. After you change
   `default_permissions`, such a rule stops until you review it, as before.
 
+## API secrets without `methods` take any method
+
+**From the release after 0.36.0, check your API secrets before you upgrade.** An item,
+or a local entry, without `methods` allowed only `GET`. It now allows a request for any
+method except `CONNECT` and `TRACE`, and you decide on the approval page. To keep a
+secret from ever writing, set `methods` to `GET`.
+
+**If you run [native controllers](native-controller.md), also check their ceilings.** A
+controller approves its own requests inside its ceiling: there is no approval page, no
+passkey and no prompt. In your copy of each controller's policy, look for entries of
+`"kind":"api"` whose `method` is not `GET` and whose secret's item sets no `methods`.
+Before, warden refused what such an entry asked for. After the upgrade it sends those
+calls. For each one, either remove the entry, or keep it if the controller should make
+that call unprompted. To refuse it for every requester, set `methods` on the item; you can
+do that before the upgrade.
+
+Live grants and saved rules keep the methods you approved, and none of them needs a new
+review. A request that names no methods still gets only `GET` on such a secret.
+
+`max_window` on SSH targets and API secrets, which had no effect, is no longer read: you
+can remove it.
+
+## How long a request waits
+
+**The release after 0.36.0 needs [migration 0010](postgres.md#migration-0010).** Without it the
+new broker does not start. From 0.36.0:
+
+1. Stop the broker, and everything that starts it again or runs `warden-server` commands.
+2. Back up PostgreSQL.
+3. Get `0010_one_approval_path.sql` from `crates/broker/postgres` at the tag of the new release,
+   and apply it as the schema owner, with `schema` set to the state schema:
+
+    ```sh
+    psql -X -v ON_ERROR_STOP=1 --single-transaction \
+      -c "SET search_path TO $schema" -f 0010_one_approval_path.sql
+    ```
+
+4. Start the new broker and run `warden-server doctor`.
+
+To go back to 0.36.0, restore the backup of step 2 into a new database. The new broker writes
+the audit entry type `request_unheard`, and 0.36.0 refuses a log that holds one.
+
+From 0.35.0 or earlier, follow [the next section](#the-audit-log-moves-to-postgresql), and apply
+0010 the same way right after 0009, in its step 6.
+
+A request now waits for 30 minutes instead of 10. To keep 10 minutes, set
+`WARDEN_REQUEST_PENDING_SECS=600`. Whatever the setting, the broker now cancels a request two
+minutes after the agent that waited for it stops waiting. A CLI from before this release gives
+up after 11 minutes, so its requests end after about 13 minutes. See
+[How long a request waits](configuration.md#how-long-a-request-waits).
+
 ## The audit log moves to PostgreSQL
 
 **0.36.0 keeps no local files.** The audit log and the audience are in

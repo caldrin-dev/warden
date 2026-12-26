@@ -33,9 +33,7 @@ pub struct PendingView {
 impl PendingView {
     pub(crate) fn provider_window(&self) -> Option<warden_broker_proto::Window> {
         match &self.destination {
-            Destination::Api(policy) if policy.is_provider() => {
-                Some(self.request.window.min(policy.max_window))
-            }
+            Destination::Api(policy) => policy.provider_max.map(|max| self.request.window.min(max)),
             _ => None,
         }
     }

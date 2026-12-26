@@ -59,7 +59,7 @@ async fn the_sweep_applies_the_file_and_expires_while_an_approval_waits_for_the_
             TestBroker::api_request("github", "list issues", Window::M15),
         )
         .await;
-    broker.clock.advance(300);
+    broker.clock.advance(1500);
     let request = TestBroker::github_token_request("Write code", Window::M15, &[REPO]);
     resolved(&broker, &upstream, 1001);
     let automatic = parsed(&create(&broker, &key, &request).await);

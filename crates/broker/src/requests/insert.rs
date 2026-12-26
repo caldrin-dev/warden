@@ -10,7 +10,7 @@ use super::github_permissions::{self, StoredPermissions};
 use super::github_scope::{Resolution, resolution_event};
 use super::limits::{self, Asker, Place};
 use super::{
-    PENDING_TTL_SECS, ReleaseFacts, RequestError, Requests, begin_recorded, commit_recorded, parse,
+    MAX_PENDING_SECS, ReleaseFacts, RequestError, Requests, begin_recorded, commit_recorded, parse,
     sha256_hex,
 };
 use crate::audit::AuditEvent;
@@ -115,6 +115,7 @@ impl Requests {
         // Also in the write transaction, so concurrent creates are counted.
         limits::check(&mut tx, &self.limits, agent, asker, dedupe_key, now).await?;
         limits::give_up(&mut tx, agent, place).await?;
+        let expires_at = self.pending_until(now);
         let inserted = sqlx::query(
             "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, \
                              approval_token_hash, status, created_at, expires_at, accepts_partial) \
@@ -128,7 +129,7 @@ impl Requests {
         .bind(&body)
         .bind(sha256_hex(token))
         .bind(now)
-        .bind(now + PENDING_TTL_SECS)
+        .bind(expires_at)
         .bind(i64::from(accepts_partial))
         .bind(agent.as_str())
         .execute(&mut *tx)
@@ -165,6 +166,7 @@ impl Requests {
             fingerprint: fp,
             created: Some(true),
             automatic: None,
+            expires_at: Some(expires_at),
         })
     }
 
@@ -173,7 +175,8 @@ impl Requests {
         dedupe_key: &str,
     ) -> Result<Option<CreatedResponse>, RequestError> {
         let row = sqlx::query(
-            "SELECT id, fingerprint FROM requests WHERE dedupe_key = $1 AND status = 'pending'",
+            "SELECT id, fingerprint, expires_at FROM requests \
+             WHERE dedupe_key = $1 AND status = 'pending'",
         )
         .bind(dedupe_key)
         .fetch_optional(&self.pool)
@@ -182,23 +185,23 @@ impl Requests {
     }
 }
 
-/// The answer to a request that repeats the pending one in `row` (`id` and
-/// `fingerprint`).
+/// The answer to a request that repeats the pending one in `row` (`id`, `fingerprint` and
+/// `expires_at`).
 pub(super) fn existing_request(row: &PgRow) -> Result<CreatedResponse, RequestError> {
     Ok(CreatedResponse {
         id: parse(row, "id")?,
         fingerprint: parse(row, "fingerprint")?,
         created: Some(false),
         automatic: None,
+        expires_at: Some(row.try_get("expires_at")?),
     })
 }
 
 /// The bound key of every live SSH access: pending requests not past their
 /// deadline (`pending` = 1), and requests whose grant is neither revoked nor
-/// expired (`pending` = 0). `?1` is now, `?2` now minus the pending TTL. Both
-/// halves read through an index (pending requests are at most
-/// [`PENDING_TTL_SECS`] old; grants are found by `not_after`), so the check
-/// never scans the whole history.
+/// expired (`pending` = 0). `$1` is now, `$2` now minus [`MAX_PENDING_SECS`]. Both
+/// halves read through an index (no pending request is older than that; grants are
+/// found by `not_after`), so the check never scans the whole history.
 pub(super) const LIVE_SSH_KEYS: &str = concat!(
     "SELECT r.id, r.agent, r.body, true AS pending FROM requests r \
          WHERE r.created_at > $2 AND r.status = 'pending' AND r.expires_at > $1 AND ",
@@ -247,7 +250,7 @@ pub(super) async fn check_key_unbound(
     })?;
     let rows = sqlx::query(LIVE_SSH_KEYS)
         .bind(now)
-        .bind(now - PENDING_TTL_SECS)
+        .bind(now - i64::from(MAX_PENDING_SECS))
         .fetch_all(&mut *conn)
         .await?;
     for row in &rows {

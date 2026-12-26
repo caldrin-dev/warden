@@ -14,6 +14,32 @@ sensitive default, a limit that the owner set is enforced as before, and no live
 rule widens: one for a whole installation keeps its earlier reach until the owner approves a
 review that shows the wider one. See the [threat model](threat-model.md#github-tokens).
 
+**2026-12-26, longer automatic approvals.** A rule can give grants of more than one hour,
+by the owner's choice. Risk 2 increases within the scope of such a rule: a compromised
+agent machine keeps a live grant for longer. The default stays 15 minutes, the review page
+warns above one hour, and pausing the rule ends its grants. A rule that stopped because its
+destination changed can be enabled again for the new destination, after a review of what
+changed and a passkey. See [the threat model](threat-model.md#automatic-approvals).
+
+**2026-12-26, API methods.** An API secret whose item sets no `methods` allowed
+only `GET`. It now lets an agent ask for any method except `CONNECT` and `TRACE`,
+and the owner decides. This widens risk 1 for such secrets: an approval the owner
+should not give can now write or delete. The page warns and names the methods, a
+request that names none is still read-only, existing grants and rules gain nothing,
+and a `methods` field still limits the secret. A native controller prompts no one: a
+ceiling entry that names a writing method on such a secret was refused, and now lets
+the call through.
+
+**2026-12-26, how long a request waits.** A pending request now expires after 30 minutes by
+default instead of 10, and the operator can choose from one minute to a day. An approval
+link therefore works for longer, but it still approves nothing without the owner's passkey.
+In return, the broker cancels a request two minutes after the last client that waited for it
+with a long poll is gone, so the owner is less likely to approve what nobody waits for. A
+request that no client ever waited for that way stays until it expires. Risk 1 names this and
+its rating stays. An agent at the limit on pending requests can wait longer for a free place,
+which holds back only that agent: risk 13 keeps its rating. What remains is in [the threat
+model](threat-model.md#accepted-residual-risks).
+
 **2026-12-26, release 0.36.0: no local state.** The audit log moves from a file on
 the private volume to a table in the broker's database. The audience is only in the
 database, the deployment marker is a setting, and the relay's host key is a secret
@@ -565,7 +591,7 @@ and no incident history to learn from.
 
 | # | Problem | Likelihood | Damage | What limits it | What you can do |
 |---|---|---|---|---|---|
-| 1 | **The owner approves something they should not**: a persuasive goal from a prompt-injected agent, or a reflex tap after many requests. | High | High: whatever the grant allows for the duration the owner approves, up to 365 days. A GitHub token covers one repository of its grant, which the owner approves by name, with the permissions the owner configured (the four write and read ones unless changed) and any extras the agent asked for and the owner approved: whatever the App holds, administration and workflows included, unless the owner set `extra_permissions`. It can still open issues (and, to be assumed, comment) on public repositories, installed or not (F22, F24). A release grant lets the broker sign and create one tag at one commit, sign a manifest of whatever the agent hashed, and publish a draft, all as the owner approved them on the phone | The scope is shown, read-only is the default, and the page shows the requested duration and lets the owner edit it before approving. A session label and a link are shown as the agent's claim, and a link only to hosts the owner listed. The fingerprint is shown as words, easier to compare, with the same 48 bits. warden cannot judge a goal. | Read the scope. Choose short durations and least-privileged accounts. Deny what you did not expect. |
+| 1 | **The owner approves something they should not**: a persuasive goal from a prompt-injected agent, or a reflex tap after many requests. | High | High: whatever the grant allows for the duration the owner approves, up to 365 days. A GitHub token covers one repository of its grant, which the owner approves by name, with the permissions the owner configured (the four write and read ones unless changed) and any extras the agent asked for and the owner approved: whatever the App holds, administration and workflows included, unless the owner set `extra_permissions`. It can still open issues (and, to be assumed, comment) on public repositories, installed or not (F22, F24). A release grant lets the broker sign and create one tag at one commit, sign a manifest of whatever the agent hashed, and publish a draft, all as the owner approved them on the phone | The scope is shown, read-only is the default, and the page shows the requested duration and lets the owner edit it before approving. A session label and a link are shown as the agent's claim, and a link only to hosts the owner listed. The fingerprint is shown as words, easier to compare, with the same 48 bits. A request that its agent stopped waiting for is cancelled after two minutes. warden cannot judge a goal. | Read the scope. Choose short durations and least-privileged accounts. Deny what you did not expect. |
 | 2 | **A compromised agent machine uses a live grant**, for another task or for an attacker ([#49](https://github.com/caldrin-dev/warden/issues/49)). | High, if agents read untrusted content | Medium to high: bounded by the grant. A commit signing grant signs whatever the agent commits, with no prompt, for its whole window, and those commits show as verified. **A GitHub token is a credential the agent holds**: it works from anywhere for an hour, for one repository, and neither revoking the grant nor its expiry recalls it (up to an hour past the grant's end), so a stolen one cannot be stopped but by suspending the App | Short windows, scope, audit. Secrets and credentials stay on the broker in proxy and relay modes. The commit signing key stays on the broker, signs only commits, and every signature is in the audit log. The GitHub App's key stays on the broker. Tokens have at most the permissions of the grant, each shown on the phone, the sensitive ones (workflows, administration, secrets, environments, webhooks, organization ones) in red. Every session of the agent gets all of them. The broker can mint them for the approved duration. Each token lasts up to an hour, and every mint is in the audit log. The release key and the release App's key stay on the broker, which creates the tag and publishes itself and gives the agent no token; each release step runs once and is audited.  | Reuse a live grant only for work its goal covers. Revoke the grants that can do harm when done, and let the window bound the rest. Separate OS users and keys for work that must not share grants. Keep code review as the check on what lands: [a signature is not a review](threat-model.md#commit-signing). Install the GitHub App only on repositories you chose, with rulesets on GitHub that require your review: [the three levels](github-app.md#the-three-levels-per-repository). |
 | 3 | **A deployment mistake removes a control**: an approval port an agent machine can reach, a listener another process can reach, or Funnel left on. | Medium: the setup has many steps, and warden cannot see the tailnet policy | High: the header can be forged. With it, an attacker can read the history and pending requests, deny and revoke, replace a request's approval link so that the owner's page fails, and show an agent's approval prompt to the owner on the wrong device. It still takes a passkey to approve. | `doctor` checks what it can, and [says what it cannot](configuration.md#checking-a-setup). The agent API and the approval listener refuse Funnel. | Follow [Deployment](deployment.md). Do the by-hand checks `doctor` lists. Test the tailnet policy. |
 | 4 | **A certificate target accepts more than it should**: it trusts the CA for any principal. | Medium: a per-host setting that is easy to get wrong | High: an approval for one target works on others | Principals name the target. | [Set targets up](ssh-targets.md) for their own principal only, and test that another target's certificate is refused. |

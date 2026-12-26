@@ -382,6 +382,7 @@ fn the_page_of_a_part_says_what_is_left_out_and_sends_what_it_keeps() {
     )));
     // A rule matches a whole request.
     assert!(!html.contains(r#"id="set-up-rule""#), "{html}");
+    assert!(html.contains(r#"id="no-rule""#), "{html}");
     assert!(html.contains(r#"id="approve""#), "{html}");
 }
 

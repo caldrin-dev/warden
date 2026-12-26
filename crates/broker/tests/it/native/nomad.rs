@@ -119,6 +119,10 @@ async fn health_rule_saved_from_request_keeps_its_limit_and_detects_policy_chang
     crate::policy::replace_single_item(&server, &item).await;
     assert!(b.get(&format!("{edit}30m")).await.status.is_client_error());
     assert_eq!(create(&b, &key, &request).await.automatic, None);
+    // The review names what a provider's digest covers, not an ordinary API's settings.
+    let review = b.get(&format!("{edit}10m")).await;
+    assert!(review.body.contains("provider's login"), "{}", review.body);
+    assert!(!review.body.contains("header format"), "{}", review.body);
 }
 
 #[tokio::test]

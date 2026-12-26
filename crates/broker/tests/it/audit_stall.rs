@@ -253,7 +253,7 @@ async fn the_sweep_goes_on_while_a_refusal_count_is_held() {
     stall.until_holding(1).await;
 
     // Later ticks still expire a request and write its entry.
-    broker.clock.advance(600);
+    broker.clock.advance(1800);
     until_row(
         &broker,
         "SELECT COUNT(*) FROM requests WHERE status = 'expired'",

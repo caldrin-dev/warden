@@ -15,6 +15,8 @@ const EARLIER: &str = "the default permissions that are not sensitive, and the e
                        GitHub App\u{2019}s item lists";
 const FULL: &str = "Allow all current and future permissions, including administration";
 const WIDENS: &str = "Saving this rule lets it cover more. ";
+/// The line of the list of changes.
+const REACH: &str = "<bdi>Reach</bdi>";
 const ENTRY: &str = "agent='build-agent'\nowner='example-owner'\nmode='all'";
 
 fn selected() -> InstallationPermissions {
@@ -44,7 +46,7 @@ fn review_of(old: Rule) -> Html {
         *full_reach = true;
     }
     plan.scopes = vec![scope];
-    automatic::review(&plan.replacing(old), "reviewed", "{}", None)
+    automatic::review(&plan.replacing(old, None), "reviewed", "{}", None)
 }
 
 fn settings(rule: &Rule, entries: Option<&[FileEntry]>) -> Html {
@@ -126,11 +128,15 @@ fn the_review_says_that_the_rule_will_cover_more() {
             EARLIER,
             "every permission that the App holds, now and later",
             FULL,
+            REACH,
         ] {
             assert!(html.contains(says), "{says}: {html}");
         }
+        assert!(!html.contains("Nothing changed."), "{html}");
         let same = review_of(rule(InstallationPermissions::All, from_file, true)).into_string();
         assert!(!same.contains(WIDENS), "{same}");
+        assert!(!same.contains(REACH), "{same}");
+        assert!(same.contains("Nothing changed."), "{same}");
     }
     let html = review_of(rule(selected(), false, false)).into_string();
     assert!(

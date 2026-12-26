@@ -68,6 +68,30 @@ pub mod testkit;
 
 /// One or more PEM certificates, each usable as a TLS trust anchor.
 fn check_ca_pem(pem: &str) -> Result<(), &'static str> {
+    for cert in &pem_certificates(pem)? {
+        webpki::anchor_from_trusted_cert(cert)
+            .map_err(|_| "contains a certificate that is not a valid X.509 CA certificate")?;
+    }
+    Ok(())
+}
+
+/// The SHA-256 fingerprint of each certificate in `pem`, as `openssl x509 -fingerprint`
+/// writes it.
+fn ca_fingerprints(pem: &str) -> Result<Vec<String>, &'static str> {
+    use sha2::{Digest as _, Sha256};
+
+    let fingerprint = |cert: &rustls_pki_types::CertificateDer<'_>| {
+        let bytes = Sha256::digest(cert).to_vec();
+        let pairs: Vec<String> = bytes.iter().map(|byte| format!("{byte:02X}")).collect();
+        pairs.join(":")
+    };
+    Ok(pem_certificates(pem)?.iter().map(fingerprint).collect())
+}
+
+/// The certificates in `pem`, of which there is at least one.
+fn pem_certificates(
+    pem: &str,
+) -> Result<Vec<rustls_pki_types::CertificateDer<'static>>, &'static str> {
     use rustls_pki_types::CertificateDer;
     use rustls_pki_types::pem::PemObject as _;
 
@@ -77,11 +101,7 @@ fn check_ca_pem(pem: &str) -> Result<(), &'static str> {
     if certs.is_empty() {
         return Err("contains no PEM certificate");
     }
-    for cert in &certs {
-        webpki::anchor_from_trusted_cert(cert)
-            .map_err(|_| "contains a certificate that is not a valid X.509 CA certificate")?;
-    }
-    Ok(())
+    Ok(certs)
 }
 
 /// Shared state handed to every request handler.

@@ -79,7 +79,7 @@ async fn an_expired_request_cannot_be_acted_on_even_before_a_sweep() {
     let begin = broker.begin_approval(&token, Window::M15).await;
     let (ceremony, credential) = TestBroker::sign(&mut auth, &begin);
 
-    broker.clock.advance(600);
+    broker.clock.advance(1800);
     cannot_be_acted_on(&broker, &created.id, "expired").await;
     let finish = broker.finish_approval(&token, &ceremony, &credential).await;
     assert!(finish.status.is_client_error(), "{}", finish.body);

@@ -142,6 +142,7 @@ fn serve(
                 fingerprint: fingerprint(&AGENT.parse().unwrap(), &req),
                 created: approval.created,
                 automatic: None,
+                expires_at: None,
             };
             ("201 Created", serde_json::to_string(&created).unwrap())
         } else if line.starts_with("GET /v1/requests/") {

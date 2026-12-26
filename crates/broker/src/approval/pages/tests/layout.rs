@@ -5,7 +5,7 @@ use super::super::{
     unreadable_grant,
 };
 use super::{NOW, agent, api_destination, api_request, goal, pending};
-use crate::requests::LinkHosts;
+use crate::requests::{Cancellation, LinkHosts};
 
 #[test]
 fn marks_the_current_page_in_the_navigation() {
@@ -57,7 +57,7 @@ fn inline_svg_shapes_are_closed() {
 fn end_states_show_the_mascot_in_a_halo_with_a_chip() {
     for (name, page) in [
         ("not_pending", not_pending()),
-        ("cancelled", cancelled()),
+        ("cancelled", cancelled(&Cancellation(None))),
         ("not_found", not_found()),
         ("unavailable", unavailable("x")),
         ("internal_error", internal_error()),

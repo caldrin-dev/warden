@@ -157,6 +157,11 @@ pub enum AuditEvent {
         /// The agent that made and cancelled it.
         agent: AgentName,
     },
+    /// A pending request was cancelled because no client waited for it any more.
+    RequestUnheard {
+        /// Request id.
+        id: Id,
+    },
     /// The owner opened a pending request from the pending screen: it has a new
     /// approval link, and the one before it stopped working. The token itself is
     /// never recorded.

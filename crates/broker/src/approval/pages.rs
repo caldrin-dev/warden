@@ -10,7 +10,7 @@
 use maud::{DOCTYPE, Html, html};
 use warden_broker_proto::{Access, AgentName, ApiGrant, CreateRequest, Fingerprint, GrantAccess};
 
-use crate::policy::{ApiScope, ApiSecretPolicy, SshMode};
+use crate::policy::{ApiScope, ApiSecretPolicy, SshMode, methods_label};
 use crate::requests::{ActiveGrant, Destination, GithubPending};
 
 mod approve;
@@ -26,6 +26,7 @@ mod history;
 pub(super) mod operation;
 mod pending;
 mod release;
+mod rule_changes;
 mod server_clock;
 mod stated;
 #[cfg(test)]
@@ -37,10 +38,9 @@ mod unreadable;
 #[cfg(test)]
 use self::approve::approve;
 pub(super) use self::approve::for_identity;
+pub(super) use self::end_states::cancelled;
 use self::end_states::{Chip, empty_icon, end_state_parts};
-pub use self::end_states::{
-    cancelled, internal_error, not_found, not_pending, unavailable, unreadable_grant,
-};
+pub use self::end_states::{internal_error, not_found, not_pending, unavailable, unreadable_grant};
 pub use self::enroll::enroll;
 use self::format::{clock, ends, utc_parts, window_words};
 pub(super) use self::grants::access_page;
@@ -179,7 +179,7 @@ fn access_line(request: &CreateRequest, host: &str, port: u16) -> String {
 fn api_access(grant: &ApiGrant) -> Html {
     html! {
         "use secret " code { bdi { (grant.secret) } }
-        " for " code { bdi { (grant.methods.join(", ")) } }
+        " for " code { bdi { (methods_label(&grant.methods)) } }
         " on " code { bdi { (grant.origin) (grant.path_prefix) } }
         " (header " code { bdi { (grant.header) } } ")"
     }
@@ -188,11 +188,9 @@ fn api_access(grant: &ApiGrant) -> Html {
 /// Whether `scope` can change anything upstream: a **Read-only** badge, or a
 /// warning naming every method that can modify.
 fn modify_line(scope: &ApiScope) -> Html {
-    let modifying = scope.modifying_methods();
-    if modifying.is_empty() {
-        read_only_badge()
-    } else {
-        can_modify_badge(&modifying.join(", "))
+    match scope.modify_warning() {
+        None => read_only_badge(),
+        Some(warning) => can_modify_badge(&warning),
     }
 }
 

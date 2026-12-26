@@ -13,41 +13,8 @@ use warden_broker_proto::{RequestStatus, Window};
 
 use super::{
     START, agent, assertion, audit_types, create_notified, grant_for, harness, pi_request,
-    wait_for, wait_for_waiter,
+    wait_for_waiter,
 };
-
-#[tokio::test]
-async fn sweep_expires_after_600s() {
-    let h = harness().await;
-    let (created, token) = create_notified(&h, "bot", pi_request()).await;
-    let mut rx = h.requests.bus().subscribe();
-
-    h.clock.advance(599);
-    assert_eq!(h.requests.sweep_expired().await.unwrap(), 0);
-    assert_eq!(
-        h.requests
-            .status(&agent("bot"), &created.id, Duration::ZERO)
-            .await
-            .unwrap(),
-        RequestStatus::Pending
-    );
-
-    h.clock.advance(1);
-    assert_eq!(h.requests.sweep_expired().await.unwrap(), 1);
-    wait_for(&mut rx, &created.id).await;
-    assert_eq!(
-        h.requests
-            .status(&agent("bot"), &created.id, Duration::ZERO)
-            .await
-            .unwrap(),
-        RequestStatus::Expired
-    );
-    assert_eq!(h.requests.sweep_expired().await.unwrap(), 0);
-    assert!(matches!(
-        h.requests.pending_for_token(&token).await,
-        Err(RequestError::NotFound)
-    ));
-}
 
 #[tokio::test]
 async fn revoking_agent_cancels_pending_and_wakes_waiters() {
@@ -151,7 +118,7 @@ async fn every_transition_is_audited() {
         .unwrap();
 
     create_notified(&h, "bot", pi_request()).await;
-    h.clock.advance(600);
+    h.clock.advance(1800);
     h.requests.sweep_expired().await.unwrap();
 
     create_notified(&h, "bot", pi_request()).await;

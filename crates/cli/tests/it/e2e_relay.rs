@@ -18,7 +18,7 @@ use warden_broker::policy::{Listing, RelayCredential, SshMode, SshTarget};
 use warden_broker::testkit::sshd::{Sshd, SshdLogin, current_user};
 use warden_broker::testkit::wait::HANG;
 use warden_broker::testkit::{CapturingNotifier, TestBroker};
-use warden_broker_proto::{TargetName, UnixUser, Window};
+use warden_broker_proto::{TargetName, UnixUser};
 
 use common::{Cli, approve, approved_grant, now, spawn_request};
 
@@ -46,7 +46,6 @@ async fn setup(login: &SshdLogin, credential: RelayCredential) -> Setup {
             port: sshd.port(),
             mode: SshMode::Relay,
             users: vec![UnixUser::try_from(current_user()).unwrap()],
-            max_window: Window::H1,
             host_keys: vec![sshd.host_key().clone()],
             listing: Listing::Full,
         },

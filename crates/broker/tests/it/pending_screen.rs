@@ -270,7 +270,7 @@ async fn lists_what_is_pending_with_enough_to_judge_it() {
         "ssh alice@pi (",
         "Asks for 30 min",
         "Asks for 1 h",
-        r#"<span class="remaining" data-remaining="600">(in 10 min)</span>"#,
+        r#"<span class="remaining" data-remaining="1800">(in 30 min)</span>"#,
         r#"<a href="/pending" aria-current="page">"#,
     ] {
         assert!(html.contains(needle), "{needle} missing from {html}");
@@ -361,7 +361,7 @@ async fn refreshing_the_list_changes_nothing_and_shows_no_token() {
     let live = broker.get("/pending/live").await;
     assert_eq!(
         live.json(),
-        json!({"requests": [{"id": created.id, "remaining": 570}]})
+        json!({"requests": [{"id": created.id, "remaining": 1770}]})
     );
 
     // New requests appear in the answer, and ended ones leave it.
@@ -386,7 +386,7 @@ async fn refreshing_the_list_changes_nothing_and_shows_no_token() {
     assert_eq!(deny(&broker, &created.id).await.status, StatusCode::OK);
     let live = broker.get("/pending/live").await.json();
     assert_eq!(ids(&live), [second.id.to_string()]);
-    broker.clock.advance(600);
+    broker.clock.advance(1800);
     let live = broker.get("/pending/live").await.json();
     assert!(ids(&live).is_empty(), "{live}");
 }
@@ -462,7 +462,7 @@ async fn opening_replaces_the_link_and_the_old_one_dies() {
         .unwrap();
     assert_eq!(broker.capture.rung().len(), 1);
     assert!(
-        page.body.contains(r#"data-remaining="600""#),
+        page.body.contains(r#"data-remaining="1800""#),
         "{}",
         page.body
     );

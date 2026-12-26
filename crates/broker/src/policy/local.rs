@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use sha2::{Digest as _, Sha256};
 use ssh_key::{HashAlg, PublicKey};
 use warden_broker_proto::release::RepoName;
@@ -107,7 +108,9 @@ struct TargetEntry {
     address: Option<String>,
     mode: Option<String>,
     users: Option<Vec<String>>,
-    max_window: Option<String>,
+    /// Accepted from older files, with any value, and never read.
+    #[serde(rename = "max_window")]
+    _max_window: Option<IgnoredAny>,
     host_keys: Option<Vec<String>>,
     private_key_file: Option<String>,
     password_file: Option<String>,
@@ -119,7 +122,9 @@ struct TargetEntry {
 struct ApiEntry {
     website: Option<String>,
     credential_file: Option<String>,
-    max_window: Option<String>,
+    /// Accepted from older files, with any value, and never read.
+    #[serde(rename = "max_window")]
+    _max_window: Option<IgnoredAny>,
     header: Option<String>,
     format: Option<String>,
     methods: Option<Vec<String>>,
@@ -326,7 +331,6 @@ impl Files {
         let mut fields: Vec<SecretField> = [
             ("address", entry.address.as_deref()),
             ("mode", entry.mode.as_deref()),
-            ("max_window", entry.max_window.as_deref()),
             ("list", entry.list.as_deref()),
         ]
         .into_iter()
@@ -377,7 +381,6 @@ impl Files {
         };
         let mut fields = Vec::new();
         for (label, value) in [
-            ("max_window", entry.max_window.as_deref()),
             ("header", entry.header.as_deref()),
             ("format", entry.format.as_deref()),
             ("methods", methods.as_deref()),

@@ -447,7 +447,7 @@ async fn sweep_loop_expires_pending_requests_and_stops_on_shutdown() {
     let broker = TestBroker::new().await;
     let key = broker.add_agent("bot").await;
     let created = create(&broker, &key, "will lapse").await;
-    broker.clock.advance(601);
+    broker.clock.advance(1801);
 
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let sweeper = tokio::spawn(requests::sweep_loop(
@@ -599,9 +599,9 @@ async fn cancel_refused_for_other_agent_and_decided() {
     );
 
     // Expired: refused.
-    broker.clock.advance(601);
+    broker.clock.advance(1801);
     let third = create(&broker, &key, "third").await;
-    broker.clock.advance(601);
+    broker.clock.advance(1801);
     let expired = broker
         .api_post(&key, &format!("/v1/requests/{}/cancel", third.id))
         .await;

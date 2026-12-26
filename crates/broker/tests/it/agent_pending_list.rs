@@ -70,7 +70,7 @@ async fn an_agent_sees_its_own_pending_request_and_no_link() {
     assert_eq!(entry["access"]["kind"], "ssh");
     assert_eq!(entry["access"]["target"], "pi");
     assert_eq!(entry["created_at"], before);
-    assert_eq!(entry["expires_at"], before + 600);
+    assert_eq!(entry["expires_at"], before + 1800);
 
     // Neither the link, nor its token, nor the hash the broker keeps of it. The
     // exact keys above leave no field for them; this also covers their values.
@@ -174,7 +174,7 @@ async fn a_request_past_its_expiry_is_not_listed_even_before_any_sweep() {
     let key = broker.add_agent("bot").await;
     broker.create_request("bot", pi_request()).await;
     assert_eq!(list(&broker, &key).await.len(), 1);
-    broker.clock.advance(599);
+    broker.clock.advance(1799);
     assert_eq!(list(&broker, &key).await.len(), 1);
     broker.clock.advance(1);
     assert_eq!(list(&broker, &key).await, [] as [Value; 0]);

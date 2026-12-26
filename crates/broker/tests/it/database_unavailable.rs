@@ -300,6 +300,10 @@ async fn a_database_that_lacks_a_migration_stops_the_server_at_once_and_names_it
             "0009_audit_cutover.sql",
         ),
         ("DROP TABLE $SCHEMA.audit_entries", "0008_audit_entries.sql"),
+        (
+            "ALTER TABLE $SCHEMA.requests DROP COLUMN listened",
+            "0010_one_approval_path.sql",
+        ),
     ] {
         let start = Start::new().await;
         start.change(undo).await;

@@ -12,6 +12,12 @@ until you review them again.
 [Set a limit before the upgrade](docs/upgrading.md#you-decide-which-github-permissions-an-agent-gets)
 if you want one.
 
+### Added
+
+- `WARDEN_REQUEST_PENDING_SECS` sets [how long a request
+  waits](docs/configuration.md#how-long-a-request-waits), from 60 to 86400 seconds.
+- The answer to `POST /v1/requests` has `expires_at`, when the pending request expires.
+
 ### Changed
 
 - **Breaking:** a GitHub App item without `extra_permissions` sets no limit: an agent may request
@@ -37,6 +43,50 @@ if you want one.
   `warden-server doctor` warns of it. It used to make the App unusable.
 - `warden list` and `GET /v1/offers` say when an agent may ask for any permission that the App
   holds (`any_extra_permission`).
+- **Breaking:** apply migration 0010, which adds a column to `requests`. Without it the broker
+  does not start, and the commands that give access or change it refuse. See
+  [the upgrade steps](docs/upgrading.md#how-long-a-request-waits).
+- A request waits for the owner for 30 minutes by default, not 10.
+- A request ends as `cancelled` two minutes after the last client that waited for it with a long
+  poll is gone, so that the owner does not approve what nobody waits for. The history, the audit
+  log and an open approval page say that the agent stopped waiting. Time in which the broker or
+  its database could not answer does not count. A request that no client ever waited for this way
+  stays until it expires.
+- `warden request`, and the `git` and `gh` helpers that ask for a token, wait until the
+  request's expiry instead of giving up after 11 minutes, and never give up sooner than that.
+  With a broker that sends no expiry they still wait 11 minutes. What they say when they stop,
+  and about a request already pending, gives the broker's expiry.
+- An [automatic approval rule](docs/github-app.md#automatic-approvals) can give grants of more
+  than one hour. The review page warns. The default stays 15 minutes, and the operator's limit
+  on a secret still applies.
+- **Always approve…** on a new request replaces the rule that needs review for the same access.
+
+### Fixed
+
+- **Review and enable** on a rule whose destination changed reads the current destination, lists
+  what changed and saves it with your passkey. Before, the rule kept the old destination and
+  stopped again at the next request. Where the old value was not kept, the page shows the current
+  one: SSH host key fingerprints, or an API's header format, allowed methods and path and pinned
+  CA; for a release, the signing key, tagger, manifest settings and release App ID; for GitHub
+  access, the App and installation IDs. A release rule needs a new request instead, unless only
+  the agent's key changed.
+- The review of an automatic approval rule for an API shows its access as one sentence, not one
+  word per line.
+- The approval page says why when it does not offer **Always approve…**: the agent uses a plain
+  token, you are approving part of the request, or no passkey is enrolled.
+- **Check your API secrets:** one whose item sets no `methods` now lets an agent ask for any
+  HTTP method except `CONNECT` and `TRACE`, and the owner decides. It allowed only `GET`.
+  Set `methods` to keep a secret read-only. Grants and rules made before keep their methods,
+  and a request that names none still gets only `GET`. See [the upgrade
+  note](docs/upgrading.md#api-secrets-without-methods-take-any-method).
+  A [native controller](docs/native-controller.md) prompts no one: check ceiling entries
+  that name a method other than `GET` on such a secret before you upgrade.
+- `warden list` shows such a secret as `any method except CONNECT and TRACE`; an earlier
+  CLI shows `*`.
+- A method name may hold `-`, as in `M-SEARCH`. The pages and the notification list the
+  methods warden knows first, and call any other one unknown.
+- `max_window` on SSH targets and API secrets, which had no effect, is ignored: another value
+  no longer makes the item unusable.
 
 ## [0.36.0] - 2026-12-26
 

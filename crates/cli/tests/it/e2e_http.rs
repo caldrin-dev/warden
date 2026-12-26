@@ -682,7 +682,7 @@ async fn e2e_request_refused_by_a_pending_one_prints_a_working_cancel() {
     assert_eq!(refused.status.code(), Some(1), "{}", text(&refused.stderr));
     let said = text(&refused.stderr);
     assert!(said.contains(&format!("id {id}")), "{said}");
-    assert!(said.contains("within 10 minutes"), "{said}");
+    assert!(said.contains("It expires at "), "{said}");
     assert!(said.contains("not waiting on it"), "{said}");
     assert_eq!(only_request_id(&s).await, id);
 
@@ -728,6 +728,8 @@ async fn e2e_ctrl_c_leaves_the_same_request_made_elsewhere() {
         "{rest}"
     );
     assert!(rest.contains("left pending"), "{rest}");
+    // It says what becomes of the request when the other command stops waiting too.
+    assert!(rest.contains("after the last wait on it ends"), "{rest}");
 
     // The first command's request is still pending, and its approval serves it.
     assert_eq!(only_request_id(&s).await, id);

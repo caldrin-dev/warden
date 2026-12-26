@@ -2,9 +2,9 @@
 
 use http::{HeaderName, Method};
 use url::Url;
-use warden_broker_proto::{ApiGrant, SecretName, Window};
+use warden_broker_proto::{ApiGrant, SecretName};
 
-use super::{ApiScope, ApiSecretPolicy, Listing, ValueFormat};
+use super::{AllowedMethods, ApiScope, ApiSecretPolicy, Listing, ValueFormat};
 
 fn api(origin: &str, prefix: &str, methods: &[Method], header: &str) -> ApiSecretPolicy {
     ApiSecretPolicy {
@@ -12,10 +12,10 @@ fn api(origin: &str, prefix: &str, methods: &[Method], header: &str) -> ApiSecre
         origin: Url::parse(origin).unwrap().origin(),
         header: HeaderName::from_bytes(header.as_bytes()).unwrap(),
         format: ValueFormat::default(),
-        methods: methods.to_vec(),
+        methods: AllowedMethods::Listed(methods.to_vec()),
         path_prefix: prefix.to_owned(),
         ca_pem: None,
-        max_window: Window::H1,
+        provider_max: None,
         listing: Listing::Full,
     }
 }
@@ -61,7 +61,7 @@ fn digest_changes_with_origin_prefix_methods_header_not_with_value() {
     pinned.ca_pem = Some("-----BEGIN CERTIFICATE-----".to_owned());
     assert_ne!(digest, pinned.destination_digest());
 
-    // Method order and the window are not; the value is not even part of
+    // Method order is not; the value is not even part of
     // the policy, so rotating the credential keeps the digest.
     let both = api(
         "https://api.example.com",
@@ -76,9 +76,6 @@ fn digest_changes_with_origin_prefix_methods_header_not_with_value() {
         "authorization",
     );
     assert_eq!(both.destination_digest(), reversed.destination_digest());
-    let mut longer = base.clone();
-    longer.max_window = Window::H4;
-    assert_eq!(digest, longer.destination_digest());
     assert_eq!(
         digest,
         api("https://api.example.com", "/v1/", &get, "Authorization").destination_digest()
@@ -99,8 +96,7 @@ fn grant_sorts_methods_and_carries_digest() {
 
     // Equal grants exactly when the destination is the same: a change
     // the other grant fields do not show (format, CA) still differs.
-    let mut get_post = post_get.clone();
-    get_post.methods.reverse();
+    let get_post = item("/v1/", &[Method::GET, Method::POST]);
     assert_eq!(full_grant(&get_post), grant);
     let mut formatted = post_get.clone();
     formatted.format = ValueFormat::parse("token {{secret}}").unwrap();
@@ -120,7 +116,10 @@ fn item(prefix: &str, methods: &[Method]) -> ApiSecretPolicy {
 
 fn full_grant(policy: &ApiSecretPolicy) -> ApiGrant {
     policy.grant_for(&ApiScope {
-        methods: policy.methods.clone(),
+        methods: match &policy.methods {
+            AllowedMethods::Listed(methods) => methods.clone(),
+            AllowedMethods::Any => vec![Method::GET],
+        },
         path_prefix: policy.path_prefix.clone(),
     })
 }
@@ -245,10 +244,9 @@ fn requested_prefix_is_capped_at_512_bytes() {
 fn connect_trace_never_requestable() {
     let p = item("/", &[Method::GET, Method::CONNECT, Method::TRACE]);
     for denied in ["CONNECT", "TRACE"] {
-        assert_eq!(
-            p.scope(Some(&strings(&["GET", denied])), None).unwrap_err(),
-            format!("secret github does not allow {denied}")
-        );
+        let refusal = p.scope(Some(&strings(&["GET", denied])), None).unwrap_err();
+        let marker = format!("secret github: {denied} is never allowed");
+        assert!(refusal.starts_with(&marker), "{refusal}");
     }
     // The default scope never picks them either.
     assert_eq!(names(&p.scope(None, None).unwrap()), ["GET"]);
@@ -304,7 +302,10 @@ fn narrowed_and_grant_for_use_scope_and_item_digest() {
     let p = item("/v1/", &[Method::GET, Method::POST, Method::HEAD]);
     let scope = p.scope(None, Some("/v1/repos")).unwrap();
     let narrowed = p.narrowed(&scope);
-    assert_eq!(narrowed.methods, scope.methods);
+    assert_eq!(
+        narrowed.methods,
+        AllowedMethods::Listed(scope.methods.clone())
+    );
     assert_eq!(narrowed.path_prefix, "/v1/repos");
     assert_eq!(narrowed.origin, p.origin);
     assert_eq!(narrowed.header, p.header);
@@ -383,4 +384,34 @@ fn reserved_headers_are_matched_in_any_punctuation() {
     assert!(!super::is_reserved_header(&HeaderName::from_static(
         "x_trace"
     )));
+}
+
+/// warden-49bn.10: an item without `methods` lets any method be asked for, but for
+/// `CONNECT` and `TRACE`.
+#[test]
+fn an_item_without_methods_takes_any_but_connect_and_trace() {
+    let mut any = item("/", &[]);
+    any.methods = AllowedMethods::Any;
+    for method in ["POST", "DELETE", "PROPFIND", "M-SEARCH"] {
+        let scope = any.scope(Some(&strings(&[method])), None).unwrap();
+        assert_eq!(names(&scope), [method]);
+        assert_eq!(scope.modifying_methods(), [method]);
+    }
+    let long = "A".repeat(33);
+    for method in ["CONNECT", "TRACE", "get", "-X", long.as_str()] {
+        assert!(
+            any.scope(Some(&strings(&[method])), None).is_err(),
+            "{method}"
+        );
+    }
+    // Naming none asks for no more than reading.
+    assert_eq!(names(&any.scope(None, None).unwrap()), ["GET"]);
+    // The digest of such an item is the one it had when it allowed `GET` only.
+    assert_eq!(
+        any.destination_digest(),
+        item("/", &[Method::GET]).destination_digest()
+    );
+    assert_eq!(any.methods.offered(), ["*"]);
+    let listed = item("/", &[Method::GET, Method::CONNECT, Method::TRACE]);
+    assert_eq!(listed.methods.offered(), ["GET"]);
 }

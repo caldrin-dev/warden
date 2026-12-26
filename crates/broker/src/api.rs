@@ -439,6 +439,7 @@ async fn request_status(
         None
     } else {
         Some(waits.try_acquire(&agent).ok_or_else(|| {
+            state.requests.refused_wait(&id);
             Failure::Client(
                 StatusCode::TOO_MANY_REQUESTS,
                 "too many status requests waiting; try again".to_owned(),

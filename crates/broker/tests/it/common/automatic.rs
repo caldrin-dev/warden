@@ -2,7 +2,8 @@
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
-use ssh_key::PrivateKey;
+use ssh_key::{Algorithm, PrivateKey};
+use warden_broker::agents::{AgentPublicKey, set_key_audited};
 use warden_broker::testkit::{CapturingNotifier, TestBroker, TestResponse};
 use warden_broker_proto::{CreateRequest, CreatedResponse, Id};
 
@@ -34,6 +35,52 @@ pub(crate) async fn create(
     serde_json::from_value(response.json()).unwrap()
 }
 
+/// Ask for the passkey prompt of `review`, the page that `input` led to.
+pub(crate) async fn begin(
+    broker: &TestBroker,
+    input: &Value,
+    review: &TestResponse,
+) -> TestResponse {
+    assert_eq!(review.status, StatusCode::OK, "{}", review.body);
+    let digest = review.body.split_once("data-digest=\"").unwrap().1;
+    let digest = digest.split_once('"').unwrap().0;
+    broker
+        .post_json("/automatic/begin", &json!({"input":input,"digest":digest}))
+        .await
+}
+
+/// Open the review of saved `rule` with the limit `cap`. Returns the page and the input
+/// that saves what it shows.
+pub(crate) async fn review_edit(
+    broker: &TestBroker,
+    rule: &Id,
+    cap: &str,
+) -> (TestResponse, Value) {
+    let review = broker
+        .get(&format!(
+            "/automatic/review?agent={AGENT}&repositories=&extras=&cap={cap}&replace={rule}"
+        ))
+        .await;
+    let input = json!({"approval":null,
+        "rule":{"agent":AGENT,"repositories":[],"cap":cap,"extras":null,"expires_at":null,"replace":rule}});
+    (review, input)
+}
+
+/// Give `agent` a new signing key, which is returned.
+pub(crate) async fn change_agent_key(broker: &TestBroker, agent: &str) -> PrivateKey {
+    let key = PrivateKey::random(
+        &mut getrandom::rand_core::UnwrapErr(getrandom::SysRng),
+        Algorithm::Ed25519,
+    )
+    .unwrap();
+    let public = AgentPublicKey::parse(&key.public_key().to_openssh().unwrap()).unwrap();
+    let state = broker.state();
+    set_key_audited(&state.pool, &state.audit, &agent.parse().unwrap(), &public)
+        .await
+        .unwrap();
+    key
+}
+
 /// Submit `request` and sign the owner's approval of it with a rule. Returns the
 /// request and the body that finishes the approval.
 pub(crate) async fn sign_approval_with_rule(
@@ -41,6 +88,16 @@ pub(crate) async fn sign_approval_with_rule(
     key: &PrivateKey,
     request: &CreateRequest,
 ) -> (Id, Value) {
+    let (id, finish, _) = sign_reviewed_rule(broker, key, request).await;
+    (id, finish)
+}
+
+/// [`sign_approval_with_rule`], also with the page that the owner reviewed.
+pub(crate) async fn sign_reviewed_rule(
+    broker: &TestBroker,
+    key: &PrivateKey,
+    request: &CreateRequest,
+) -> (Id, Value, TestResponse) {
     let mut authenticator = broker.enroll_soft_passkey().await;
     let first = create(broker, key, request).await;
     assert_eq!(first.automatic, None);
@@ -48,25 +105,14 @@ pub(crate) async fn sign_approval_with_rule(
     let page = broker.get(&format!("/approve/{token}")).await;
     assert!(page.body.contains("Always approve…"));
     let review = broker.get(&format!("/approve/{token}/automatic")).await;
-    assert_eq!(review.status, StatusCode::OK, "{}", review.body);
-    let digest = review
-        .body
-        .split_once("data-digest=\"")
-        .unwrap()
-        .1
-        .split_once('"')
-        .unwrap()
-        .0;
     let input = json!({
         "approval":{"token":token,"window":request.window},
         "rule":{"agent":AGENT,"repositories":[],"cap":"15m","extras":null,"expires_at":null,"replace":null}
     });
-    let begun = broker
-        .post_json("/automatic/begin", &json!({"input":input,"digest":digest}))
-        .await;
+    let begun = begin(broker, &input, &review).await;
     let (ceremony, credential) = TestBroker::sign(&mut authenticator, &begun);
     let finish = json!({"input":input,"ceremony":ceremony,"credential":credential});
-    (first.id, finish)
+    (first.id, finish, review)
 }
 
 pub(crate) async fn enable(
