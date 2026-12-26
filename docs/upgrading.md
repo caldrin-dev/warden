@@ -134,9 +134,10 @@ From 0.35.0 or earlier, follow [the next section](#the-audit-log-moves-to-postgr
 
 A request now waits for 30 minutes instead of 10. To keep 10 minutes, set
 `WARDEN_REQUEST_PENDING_SECS=600`. Whatever the setting, the broker now ends a request two
-minutes after the agent that waited for it stops waiting, and calls that a caller timeout. History
+minutes after it last heard the agent wait for it, and calls that a caller timeout. History
 says of earlier requests what their status tells: a cancelled one was withdrawn by its agent, and
-an expired one had no answer. A CLI from before this release gives
+an expired one had no answer, or was a token request that named no repositories and was ended
+before its time was over. A CLI from before this release gives
 up after 11 minutes, so its requests end after about 13 minutes. See
 [How long a request waits](configuration.md#how-long-a-request-waits).
 

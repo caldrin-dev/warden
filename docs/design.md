@@ -217,7 +217,7 @@ enabled ones in priority order in `WARDEN_NOTIFY`.
    (`POST /v1/requests/{id}/cancel`, `warden request cancel <id>`, or Ctrl-C
    in the waiting CLI): the request becomes `cancelled`, audited as
    `request_cancelled`, and its approval page says "Cancelled by the agent."
-   and cannot be approved. One that the broker ends because nobody waits for it, or
+   and cannot be approved. One that the broker ends because it hears nobody wait for it, or
    because its launcher says that the tool hung up, is `cancelled` too, and its page and
    the history say "Caller timeout". The column `ended_by` of `requests` has the cause of
    every end without an approval, and the API gives it as `ended`. An end that the broker

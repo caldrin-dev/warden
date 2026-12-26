@@ -37,7 +37,8 @@ and nothing else stops you. In a public repository, such a commit can come from 
 - The broker keeps [what ended each request](docs/agent-protocol.md#what-ended-a-request): you, no
   answer in time, a caller timeout, its agent, its launch, a restart or a failed notification.
   History says it and can be filtered for caller timeouts, and `GET /v1/requests/{id}` has it in
-  `ended`.
+  `ended`. Of a caller timeout, you and the agent read that the command stopped waiting, or lost
+  contact with warden: the broker cannot tell which.
 - An approval page that is open when its request ends says why, in place of **Approve once** and
   **Deny**, and takes back the passkey prompt. A card on Pending says it too, and no longer goes
   without a word when it is the last one.
@@ -108,11 +109,12 @@ and nothing else stops you. In a public repository, such a commit can come from 
   is `revoked` by `agent`, no longer `cancelled`.
 - A request waits for the owner for 30 minutes by default, not 10.
 - A request ends as a [caller timeout](docs/configuration.md#how-long-a-request-waits) two minutes
-  after the last client that waited for it with a long poll is gone, so that the owner does not
+  after the broker last heard a client wait for it with a long poll, so that the owner does not
   approve what nobody waits for. When a tool closes its connection to `warden launch` before its
   operation is sent, the operation ends that way at once. The status that the agent reads is
-  `cancelled`. Time in which the broker or its database could not answer does not count. A request
-  that no client ever waited for this way stays until it expires.
+  `cancelled`, or `revoked` for an operation that you had approved. Time in which the broker or
+  its database could not answer does not count. A request that no client ever waited for this way
+  stays until it expires. A request whose time is over is `expired` instead.
 - Build the [local demo](docs/demo.md) from source. Releases no longer include demo archives.
 - `warden request`, and the `git` and `gh` helpers that ask for a token, wait until the
   request's expiry instead of giving up after 11 minutes, and never give up sooner than that.

@@ -378,8 +378,8 @@ it waits, and `warden request cancel <id>` withdraws it. It [waits as long as an
 request](proxy-operation.md#how-long-a-call-lives), 30 minutes by default, and is sent as soon as it
 is approved. The operations that still wait are cancelled when the launch ends or the broker
 restarts. If the tool gives up first and closes its connection, the operation ends at once as a
-caller timeout, and the owner sees that the command stopped waiting. If the launcher itself is
-killed, that takes two minutes. So give the tool a time limit longer than the owner's time to
+caller timeout, and the owner reads that the command stopped waiting, or lost contact with
+warden. If the launcher itself is killed, that takes two minutes. So give the tool a time limit longer than the owner's time to
 answer, or none. The launch has no time limit of its own: it ends with the tool, or when the launcher
 has not reached the broker for 15 minutes.
 
@@ -750,8 +750,8 @@ tool with a time limit on commands does not end it. If you have lost the output,
 
 If the command that made a request is killed, the request stays pending on the broker for
 about two more minutes, and the owner can still approve or deny it. Then the broker cancels
-it, because nobody waits for it any more, and the owner sees a caller timeout: the command
-stopped waiting before they answered.
+it, because it no longer hears a command wait for it, and the owner sees a caller timeout: the
+command stopped waiting, or lost contact with warden, before they answered.
 Another command waiting on the same request keeps it pending, and the two minutes start when
 the last wait ends. A request whose wait never reached the broker, as when the command was
 killed at once, stays until it expires. An older broker, which sends no expiry, cancels

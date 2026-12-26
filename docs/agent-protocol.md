@@ -732,9 +732,11 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
   one](configuration.md#how-long-a-request-waits). `expired` means that the owner
   did not decide in time, or that an approved operation was not sent in time. A cancellation
   cannot undo a request already sent. `revoked` means that an approved operation was ended
-  before it was sent, by the agent, the owner, the end of its launch or a restart, or that the
-  owner or a restart ended a deployment after its plan was answered. `uncertain` means that the approval was
-  used and no answer is on record, and it stays so when the operation is cancelled or revoked.
+  before it was sent, by the agent, the owner, a caller timeout, the revocation of its agent,
+  the end of its launch or a restart. It also means that the owner, the revocation of its agent
+  or a restart ended a deployment after its plan was answered. `uncertain` means that the
+  approval was used and no answer is on record, and it stays so when the operation is cancelled
+  or revoked.
 - `POST /v1/launch/abandon` takes only `operation_b64` too, and says that the command which made
   the operation stopped waiting for it, for example because the tool closed its connection to
   the launcher. An operation that still waits becomes `cancelled`, and an approved one that was
@@ -743,7 +745,8 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
   has the same result after the two minutes. Use `cancel` when the agent withdraws the
   operation, and `close` when the launch ends.
 - With launch protocol 2, the answers of `status`, `cancel` and `abandon` have
-  [`ended`](#what-ended-a-request) once something ended the operation without it being sent.
+  [`ended`](#what-ended-a-request) once something ended the operation before it was sent, or
+  before the last step of a deployment. A deployment's plan may then have been sent.
 - `POST /v1/launch/use` takes `operation_b64` and the same `request`.
   The reply contains numeric HTTP `status`, projected `headers` in the
   same pair format, and `body_b64`. An uncertain outcome, including
@@ -1071,7 +1074,7 @@ between: a request that you waited for ends
 {"status":"pending"}
 {"status":"denied","ended":{"by":"owner","reason":"the owner denied it"}}
 {"status":"expired","ended":{"by":"no answer","reason":"the owner did not answer within 30 minutes"}}
-{"status":"cancelled","ended":{"by":"caller timeout","reason":"the command stopped waiting before the owner decided"}}
+{"status":"cancelled","ended":{"by":"caller timeout","reason":"the command stopped waiting, or lost contact with warden, before the owner decided"}}
 {"status":"revoked"}
 {"status":"error","message":"could not notify the owner: …","ended":{"by":"not notified","reason":"the owner could not be notified"}}
 {"status":"approved","grant_id":"…","not_before":1793091612,"not_after":1793092512,"access":{"kind":"ssh",…}}
@@ -1084,7 +1087,7 @@ between: a request that you waited for ends
 - `denied`: do not retry the same request; ask the owner what to change.
 - `expired`: the request went unanswered until its `expires_at`, or the grant
   reused by an automatic decision reached its expiry. Retry later if needed.
-- `cancelled`: the agent withdrew it, or the command that made it stopped waiting for it.
+- `cancelled`: the agent withdrew it, or it ended as a [caller timeout](#what-ended-a-request).
 - `revoked`: it was approved, then the grant was revoked, or its agent was revoked while it
   waited.
 - `error`: it failed, for example no notification could be delivered;
@@ -1093,15 +1096,17 @@ between: a request that you waited for ends
 #### What ended a request
 
 `ended` says what ended a request before anything came of it, or ended the approval of an
-operation before it was sent. `by` is the cause and `reason` a sentence to show. A newer broker
-can know other causes, so show `reason` for one you do not know. The field is absent while
-neither has ended, for a grant that ended later, and from brokers of 0.36.0 and earlier.
+operation before it was sent, or before the last step of a deployment. So `ended` does not mean
+that nothing was sent: a deployment's plan may have been. `by` is the cause and `reason` a
+sentence to show. A newer broker can know other causes, so show `reason` for one you do not
+know. The field is absent while neither has ended, for a grant that ended later, and from
+brokers of 0.36.0 and earlier.
 
 | `by` | What ended it |
 |---|---|
 | `owner` | The owner denied it, or revoked the approved operation. |
 | `no answer` | The owner did not answer [in time](configuration.md#how-long-a-request-waits). |
-| `caller timeout` | The command that made it stopped waiting: nothing waited for it for [two minutes](#what-happens-when-a-client-dies), or its launcher [said so](#launcher-operations). The owner may never have seen it. |
+| `caller timeout` | The command that made it stopped waiting, or lost contact with warden: the broker heard nothing wait for it for [two minutes](#what-happens-when-a-client-dies), or its launcher [said](#launcher-operations) that it stopped. The owner may never have seen it. |
 | `agent` | The agent withdrew it. |
 | `agent revoked` | The agent was revoked. |
 | `not notified` | No notification could be delivered. |
@@ -1122,12 +1127,13 @@ Once the owner approved it, the state is:
   After an error (HTTP status 500 or above) or an unknown outcome, the operation may have been
   carried out, whatever ended it since: check with a separate read, and never repeat it blindly.
 - `revoked`: the approval ended before the launch used it, because the agent cancelled it, the
-  owner revoked it, its launch ended or the broker restarted. Nothing was sent.
-  A deployment is also `revoked` if the owner revokes it, or the broker restarts, after its plan
-  was answered: then its plan was sent. The broker refuses every step it has left, but its
-  registration may have been sent before: `POST /v1/launch/status` with the registration's own
-  `operation_b64` says so. If its launch ends after the plan was answered, the deployment stays
-  an answered `error`.
+  owner revoked it, it ended as a caller timeout, its agent was revoked, its launch ended or the
+  broker restarted. Nothing was sent.
+  A deployment is also `revoked` if the owner revokes it, its agent is revoked, or the broker
+  restarts, after its plan was answered: then its plan was sent. The broker refuses every step
+  it has left, but its registration may have been sent before: `POST /v1/launch/status` with
+  the registration's own `operation_b64` says so. If its launch ends after the plan was
+  answered, the deployment stays an answered `error`.
 - `expired`: its time ran out before the launch used it. Nothing was sent, and the end of the
   launch does not change this status.
 

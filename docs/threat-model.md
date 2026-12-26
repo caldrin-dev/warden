@@ -984,6 +984,8 @@ These were recorded during implementation and are accepted for this release.
 - **A client dies with a request pending.** Once a client has waited for a request with a
     long poll, the broker cancels the request two minutes after the last such wait ended,
     and the approval page, Pending, the history and the audit log call it a caller timeout.
+    The broker infers this from silence, so it cannot tell a command that stopped from one that
+    lost contact with it, and says so.
     For an operation of `warden launch`, the launcher can say so at once
     (`POST /v1/launch/abandon`). Only the agent that made the operation can, and it can only
     end it, never one that was sent. The cause is the agent's word: an agent that

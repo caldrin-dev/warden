@@ -431,18 +431,20 @@ pub struct StatusAnswer {
     /// The state of the request.
     #[serde(flatten)]
     pub status: RequestStatus,
-    /// What ended the request, or the approval of its call. Absent while neither has ended, for
-    /// a grant that ended later, and from brokers of 0.36.0 and earlier.
+    /// What ended the request, or the approval of its call before it was sent, or before the
+    /// last step of a deployment, whose plan may then have been sent. Absent while neither has
+    /// ended, for a grant that ended later, and from brokers of 0.36.0 and earlier.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<Ended>,
 }
 
-/// What ended a request, or the approval of a call of `warden launch` before it was sent.
+/// What ended a request, or the approval of a call of `warden launch` before it was sent, or
+/// before the last step of a deployment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ended {
     /// The cause, such as `caller timeout`. A newer broker can know others.
     pub by: String,
-    /// The same as a clause for people: `the command stopped waiting before the owner decided`.
+    /// The same as a clause for people: `the owner did not answer within 30 minutes`.
     pub reason: String,
 }
 
