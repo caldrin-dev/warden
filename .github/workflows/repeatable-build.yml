@@ -25,7 +25,6 @@ on:
       - scripts/rustup-retry.sh
       - packaging/nfpm.yaml
       - .github/scripts/collect_archives.py
-      - crates/demo/NOT-FOR-REAL-USE.txt
       - .claude-plugin/**
       - plugins/**
       - Dockerfile
@@ -51,7 +50,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        product: [cli, demo, server]
+        product: [cli, server]
         # The server is released for Linux only.
         exclude:
           - product: server
@@ -234,7 +233,7 @@ jobs:
             fi
             compare "$1" "${first[0]}" "${second[0]}"
           }
-          for product in cli demo server; do
+          for product in cli server; do
             for platform in macos-arm64 linux-amd64 linux-arm64; do
               if [ "$product $platform" = 'server macos-arm64' ]; then continue; fi
               compare_archives "$product $platform" "$product-$platform-first" "$product-$platform-second"

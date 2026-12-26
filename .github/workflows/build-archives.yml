@@ -13,7 +13,7 @@ on:
   workflow_call:
     inputs:
       product:
-        description: What to build, cli, demo or server
+        description: What to build, cli or server
         required: true
         type: string
       matrix:

@@ -5,6 +5,9 @@ Install PostgreSQL 16 or later with `pg_config`, `initdb`, `pg_ctl` and
 `bash scripts/postgres-test.sh cargo nextest run --workspace --all-features --locked`.
 The gate creates a disposable database with a private Unix socket.
 Prefix individual nextest examples below with `bash scripts/postgres-test.sh`.
+On Macs with more than eight CPUs the wrapper defaults to eight test workers
+to limit contention when creating schemas. Set `NEXTEST_TEST_THREADS` to
+choose another count.
 
 For the managed database transport test, build `warden-server` and set
 `WARDEN_TEST_SERVER` to the binary. Run

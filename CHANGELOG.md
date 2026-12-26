@@ -6,6 +6,10 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Build the [local demo](docs/demo.md) from source. Releases no longer include demo archives.
+
 ## [0.36.0] - 2026-12-26
 
 **Schedule a stopped upgrade.** The broker keeps no local files any more: its state and

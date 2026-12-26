@@ -165,72 +165,58 @@ async fn change_rows(broker: &TestBroker, sql: &'static str) {
 async fn a_changed_or_missing_record_refuses_the_grant() {
     const MISSING: &str = "DELETE FROM trimmed_approvals";
     let part = &["contents:write", "checks:read"][..];
-    for (kept, change) in [
-        (choice(&[1], part), MISSING),
-        // Only repositories, or only permissions, were left out.
-        (choice(&[1], ALL), MISSING),
-        (choice(&[1, 2], part), MISSING),
-        (choice(&[1], part), "DELETE FROM github_repositories"),
-        (
-            choice(&[1], ALL),
+    // Each approval shape has its own deployment. Reuse the same approved
+    // grant for independent changes to its record, never across tests.
+    check_changes(&choice(&[1, 2], part), &[MISSING]).await;
+    check_changes(
+        &choice(&[1], ALL),
+        &[
+            MISSING,
             "DELETE FROM trimmed_approvals; DELETE FROM github_repositories",
-        ),
-        (choice(&[1], part), "DELETE FROM github_permissions"),
-        (
-            choice(&[1], part),
+        ],
+    )
+    .await;
+    check_changes(
+        &choice(&[1], part),
+        &[
+            MISSING,
+            "DELETE FROM github_repositories",
+            "DELETE FROM github_permissions",
             "UPDATE trimmed_approvals SET permissions = 'checks:read,contents:write,issues:write,metadata:read'",
-        ),
-        (
-            choice(&[1], part),
             "UPDATE trimmed_approvals SET permissions = NULL",
-        ),
-        (
-            choice(&[1], part),
             "UPDATE trimmed_approvals SET extras = NULL",
-        ),
-        (
-            choice(&[1], part),
             "UPDATE trimmed_approvals SET repository_ids = '[1,2]'",
-        ),
-        (
-            choice(&[1], part),
             "UPDATE trimmed_approvals SET repository_ids = NULL",
-        ),
-        (
-            choice(&[1], part),
             "UPDATE trimmed_approvals SET withheld = '{\"permissions\":\"issues:write\"}'",
-        ),
-        (
-            choice(&[1], part),
             "UPDATE trimmed_approvals SET withheld = 'planted'",
-        ),
-        // The grant alone, then the grant and its record: within what was asked, and
-        // not.
-        (
-            choice(&[1], part),
             "UPDATE grants SET view = json_set(view, '$.access.permissions', \
              'checks:read,contents:write,issues:write,metadata:read')",
-        ),
-        (
-            choice(&[1], part),
             "UPDATE grants SET view = json_set(view, '$.access.repositories[0].id', 2)",
-        ),
-        (
-            choice(&[1], part),
             "UPDATE grants SET view = json_set(view, '$.access.permissions', \
              'actions:write,checks:read,contents:write,metadata:read'); \
              UPDATE trimmed_approvals SET permissions = \
              'actions:write,checks:read,contents:write,metadata:read'",
-        ),
-        (
-            choice(&[1], part),
             "UPDATE grants SET view = json_set(view, '$.access.repositories[0].id', 3); \
              UPDATE trimmed_approvals SET repository_ids = '[3]'",
-        ),
-    ] {
-        let mut asked = Asked::new().await;
-        let grant = asked.approve(&kept).await;
-        let grant = grant["grant_id"].as_str().unwrap();
+        ],
+    ).await;
+}
+
+async fn check_changes(kept: &Choice, changes: &[&'static str]) {
+    let mut asked = Asked::new().await;
+    let approved = asked.approve(kept).await;
+    let grant = approved["grant_id"].as_str().unwrap();
+    let mut conn = asked.broker.state().pool.acquire().await.unwrap();
+    sqlx::raw_sql(
+        "CREATE TEMP TABLE original_record AS TABLE trimmed_approvals;
+         CREATE TEMP TABLE original_repos AS TABLE github_repositories;
+         CREATE TEMP TABLE original_permissions AS TABLE github_permissions;
+         CREATE TEMP TABLE original_view AS SELECT view FROM grants",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    for &change in changes {
         change_rows(&asked.broker, change).await;
         let calls = asked.upstream.received().len();
         let minted = asked.mint(REPO_A, Some("contents:write")).await;
@@ -251,6 +237,21 @@ async fn a_changed_or_missing_record_refuses_the_grant() {
             renewed.body
         );
         assert_eq!(asked.upstream.received().len(), calls, "{change}");
+        // Both API calls use their own connections, so a transaction around
+        // this loop would hide the changes. Restore all affected rows together.
+        sqlx::raw_sql(
+            "DELETE FROM trimmed_approvals;
+             INSERT INTO trimmed_approvals SELECT * FROM original_record;
+             DELETE FROM github_repositories;
+             INSERT INTO github_repositories SELECT * FROM original_repos;
+             DELETE FROM github_permissions;
+             INSERT INTO github_permissions SELECT * FROM original_permissions;
+             UPDATE grants SET view = (SELECT view FROM original_view)",
+        )
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(asked.status().await, approved, "{change}");
     }
 }
 

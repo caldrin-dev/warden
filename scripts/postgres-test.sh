@@ -2,6 +2,11 @@
 # Run a test command against an empty PostgreSQL cluster with no TCP listener.
 set -euo pipefail
 umask 077
+# On high-core Macs each extra nextest process competes for the same
+# PostgreSQL catalog and filesystem. Respect explicit parallelism.
+if [[ $OSTYPE == darwin* && -z ${NEXTEST_TEST_THREADS:-} ]] && (( $(sysctl -n hw.ncpu) > 8 )); then
+    export NEXTEST_TEST_THREADS=8
+fi
 bindir=$(pg_config --bindir)
 # Each test schema creates many small files. Keep this disposable cluster
 # on the hosted Linux runner's tmpfs when it has room for data and WAL.

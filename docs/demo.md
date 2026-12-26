@@ -1,10 +1,5 @@
 # Local demo
 
-The demo now needs an isolated PostgreSQL 16+ instance. From a source
-checkout, use `bash scripts/postgres-test.sh cargo run -p warden-demo`
-to create and remove a private cluster for a run. Never point the demo
-at a broker database.
-
 `warden-demo` is a throwaway warden on one machine: an agent asks for access,
 you approve with a passkey, and the audit log shows it.
 
@@ -13,58 +8,16 @@ you approve with a passkey, and the audit log shows it.
 You need a browser on the same machine that can create a passkey.
 Allow about five minutes.
 
-## Get it
+## Build from source
 
-### With the release binaries
-
-On a minimal Linux, first install `curl` and `ca-certificates`.
-
-Set `platform` from what `uname -sm` prints: `linux-amd64` (`Linux x86_64`),
-`linux-arm64` (`Linux aarch64`) or `macos-arm64` (`Darwin arm64`). Releases up to
-0.22.0 need `publisher=pecheriere`.
-
-In a first terminal:
-
-```sh
-version=0.36.0
-publisher=caldrin-dev
-platform=linux-amd64
-base="https://github.com/caldrin-dev/warden/releases/download/v$version"
-mkdir warden-try && cd warden-try
-for name in warden-demo warden; do
-  file="$name-$version-$platform.tar.gz"
-  curl -fLO "$base/$file"
-  tar -xzf "$file" --strip-components=1
-done
-```
-
-Optional, with a logged-in [`gh`](https://cli.github.com/), check the archives:
-
-```sh
-gh attestation verify "warden-demo-$version-$platform.tar.gz" --owner "$publisher" \
-  --signer-workflow "$publisher/warden/.github/workflows/release.yml" \
-  --source-ref "refs/tags/v$version"
-gh attestation verify "warden-$version-$platform.tar.gz" --owner "$publisher" \
-  --signer-workflow "$publisher/warden/.github/workflows/release.yml" \
-  --source-ref "refs/tags/v$version"
-```
-
-If either check fails, run nothing from this folder.
-
-Then start the demo:
-
-```sh
-./warden-demo
-```
-
-### From source
-
-With Rust and a C toolchain (the first build takes a few minutes):
+Use Rust, a C toolchain and PostgreSQL 16 or newer with `pg_config` on
+your path. The script creates a private cluster and removes it on exit.
+Never point the demo at a broker database. The first build takes a few minutes.
 
 ```sh
 git clone https://github.com/caldrin-dev/warden && cd warden
 cargo build --locked -p warden-demo -p warden-broker-cli
-target/debug/warden-demo
+bash scripts/postgres-test.sh target/debug/warden-demo
 ```
 
 ## Run it
@@ -113,19 +66,10 @@ Copy each command from the demo's output, which has the real ports and paths.
    deletes its data. Close the second terminal, and delete the `localhost` passkey
    from your password manager.
 
-## About the download and the second terminal
+## The second terminal
 
-Releases after v0.9.0 attach `warden-demo-<version>-<platform>.tar.gz` for macOS
-arm64, Linux amd64 and Linux arm64, next to the `warden` CLI: see the
-[releases page](https://github.com/caldrin-dev/warden/releases). The name, a
-`NOT-FOR-REAL-USE.txt` in the archive and the program's own output all say that it
-is a demo. It is attested and signed like the other files, so you can
-[verify where it came from](verifying-releases.md), which says nothing about
-whether it is safe for real use: it is not.
-
-The `warden` CLI refuses to start without the system's CA certificates, hence
-`ca-certificates`. On macOS, download with `curl` as above rather than a browser:
-the binaries are not notarized, and macOS may block one that a browser downloaded.
+The CLI needs the system's CA certificates. On minimal Linux systems install
+`ca-certificates`.
 There is no Docker version: reaching a container from the browser means listening
 on something other than loopback inside it, which the demo refuses.
 
@@ -180,11 +124,6 @@ pointed at another address. `scripts/check-demo-not-shipped.sh` runs in CI and
 fails if `warden-server` or `warden` links the demo or the testkit, if the demo
 enables the testkit, if the broker mentions the demo or gains another identity
 source, if the Dockerfile builds or copies anything more, if the release workflow
-builds the demo other than through `scripts/package-binary.sh`, or if the crate
+packages the demo, or if the crate
 becomes publishable to a registry. `.dockerignore` keeps the demo's sources out of
 the image build, and the CI image job checks the built image for it.
-
-A release attaches the demo only as its own archive, built on its own runner by
-that script, which refuses a binary whose startup banner does not match the
-archive it is going into. Downloading the demo gives you the demo: it adds nothing
-to a `warden-server` or a `warden` you already have.
