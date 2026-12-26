@@ -15,7 +15,7 @@ use super::intent::{self, Action, Intent};
 use crate::AppState;
 use crate::audit::Log;
 use crate::audit::{AuditEvent, AuditLog};
-use crate::policy::GithubPermissionPolicy;
+use crate::policy::{GithubAppKey, GithubPermissionPolicy};
 use crate::requests::{StoredEntries, begin, commit_recorded, revocation::commit_ending};
 pub(super) use provider::preview;
 
@@ -519,22 +519,32 @@ pub(super) async fn destination(state: &AppState, intent: &Intent) -> Result<Str
             let key = backend.commit_signing_key_of_its_own().await?;
             Ok(key.policy()?.destination_digest())
         }
-        github @ (Action::GithubRest { .. }
-        | Action::Github { .. }
-        | Action::Fetch {}
-        | Action::Push {}) => {
-            let owner = intent.repository.owner();
-            let right = github_right(github).ok_or(Failure::Denied)?;
-            let wanted = PermissionSet::parse(right).map_err(|_| Failure::Denied)?;
-            let allowed = |limits: &GithubPermissionPolicy| {
-                limits
-                    .default
-                    .union(&limits.allowed_extras)
-                    .covers_all(&wanted)
-                    && wanted.sensitive().next().is_none()
-            };
-            let app = backend.github_app_if(owner, &allowed).await?;
-            Ok(app.ok_or(Failure::Denied)?.policy().destination_digest())
+        Action::GithubRest { .. } | Action::Github { .. } | Action::Fetch {} | Action::Push {} => {
+            let (app, _) = app_for(state, intent).await?;
+            Ok(app.policy().destination_digest())
         }
     }
+}
+
+/// The App of the intent's repository, whose limits allow the rights the action needs,
+/// and those rights.
+pub(super) async fn app_for(
+    state: &AppState,
+    intent: &Intent,
+) -> Result<(GithubAppKey, PermissionSet), Failure> {
+    let right = github_right(&intent.action).ok_or(Failure::Denied)?;
+    let wanted = PermissionSet::parse(right).map_err(|_| Failure::Denied)?;
+    let allowed = |limits: &GithubPermissionPolicy| {
+        limits
+            .default
+            .union(&limits.allowed_extras)
+            .covers_all(&wanted)
+            && wanted.sensitive().next().is_none()
+    };
+    let app = state
+        .backend
+        .github_app_if(intent.repository.owner(), &allowed)
+        .await?
+        .ok_or(Failure::Denied)?;
+    Ok((app, wanted))
 }

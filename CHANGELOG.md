@@ -28,6 +28,12 @@ All notable changes to this project are recorded here. The format follows
   request's expiry instead of giving up after 11 minutes, and never give up sooner than that.
   With a broker that sends no expiry they still wait 11 minutes. What they say when they stop,
   and about a request already pending, gives the broker's expiry.
+- With `WARDEN_GITHUB_REQUEST_ALL=1`, a native controller's GitHub or Git
+  operation asks GitHub once what the App may do, instead of six to nine
+  times. The answer is used for up to a minute. A permission removed at GitHub
+  can pass the broker's own check for that long, but GitHub still refuses the
+  token. See the [threat model](docs/threat-model.md#github-tokens).
+- Calls to GitHub reuse open connections.
 - An [automatic approval rule](docs/github-app.md#automatic-approvals) can give grants of more
   than one hour. The review page warns. The default stays 15 minutes, and the operator's limit
   on a secret still applies.
