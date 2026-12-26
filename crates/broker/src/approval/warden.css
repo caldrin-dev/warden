@@ -176,7 +176,7 @@ code.sensitive{color:var(--deny);font-weight:700;text-decoration:underline doubl
 .sensitive-note strong,.danger-note strong{display:inline-flex;align-items:flex-start;gap:6px;color:var(--deny)}
 .sensitive-note strong svg,.danger-note strong svg{flex:none;margin-top:4px}
 .danger-note strong{display:flex}
-#no-rule code{word-break:normal;overflow-wrap:anywhere}
+#no-rule code{white-space:nowrap}
 .sensitive-note ul{margin:4px 0 0;padding-left:1.2em;display:flex;flex-direction:column;gap:4px}
 .cannot code{word-break:normal}
 .live-list code{color:var(--ink);word-break:normal;overflow-wrap:anywhere;min-width:0}

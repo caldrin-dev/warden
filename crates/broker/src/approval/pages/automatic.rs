@@ -6,7 +6,8 @@ use warden_broker_proto::{Access, Id, Window};
 use super::{Nav, icon, layout, rule_changes, utc_parts, warning_icon, window_words};
 use crate::agents::AgentInfo;
 use crate::requests::automatic::{
-    ExactDetails, NEW_REQUEST_NEEDED, Rule, RulePlan, RuleScope, RuleTarget, UnreadableRule,
+    BoundKey, ExactDetails, NEW_REQUEST_NEEDED, Rule, RulePlan, RuleScope, RuleTarget,
+    UnreadableRule,
 };
 use crate::requests::{Destination, PendingView, is_unusable, over_by};
 
@@ -118,10 +119,24 @@ fn token_warning(scope: &RuleScope) -> Html {
                     (icon(14, "2.4", &warning_icon()))
                     span { "This agent uses a plain token." }
                 }
-                " Anyone who copies it gets what this rule allows, without asking you, until you \
-                 change the agent's key."
+                " Whoever copies it gets what this rule allows without asking you; to end \
+                 that, remove the rule or revoke the agent."
             }
         }
+    }
+}
+
+/// What a saved rule, or a version of one, means for the key that its agent has now: the
+/// warning of a plain token while that is its key, and else that it gives nothing.
+fn key_note(scope: &RuleScope, key: BoundKey) -> Html {
+    match key {
+        BoundKey::Live => token_warning(scope),
+        BoundKey::Replaced => html! {
+            p.detail { "The agent's key changed, so this gives nothing to the new key." }
+        },
+        BoundKey::Revoked => html! {
+            p.detail { "This agent is revoked, so the rule gives nothing." }
+        },
     }
 }
 
@@ -268,13 +283,13 @@ fn cards(rules: &[Rule], changeable: bool, now: i64) -> Html {
                 }
                 (permission(&rule.scope))
                 (duration(&rule.scope))
-                (token_warning(&rule.scope))
+                (key_note(&rule.scope, rule.key))
                 @if enabled && matches!(rule.scope.target, RuleTarget::Installation { .. }) {
                     button.btn.deny type="button" data-stop-rule=(format!("/automatic/{}/pause", rule.id)) { "Turn off and revoke" }
                 }
                 @if rule.needs_new_request() { p.detail { (NEW_REQUEST_NEEDED) } }
                 div.btns {
-                    @if changeable && !rule.needs_new_request() && !matches!(rule.scope.target, RuleTarget::Installation {file_owner: Some(_), ..}) {
+                    @if changeable && rule.key != BoundKey::Revoked && !rule.needs_new_request() &&!matches!(rule.scope.target, RuleTarget::Installation {file_owner: Some(_), ..}) {
                         a.btn.ghost href=(format!("/automatic?edit={}", rule.id)) {
                             @if enabled { "Edit rule" } @else { "Review and enable" }
                         }
@@ -531,12 +546,17 @@ fn permission(scope: &RuleScope) -> Html {
     }
 }
 
-pub(in crate::approval) fn version(id: &Id, revision: i64, scope: &RuleScope) -> Html {
+pub(in crate::approval) fn version(
+    id: &Id,
+    revision: i64,
+    scope: &RuleScope,
+    key: BoundKey,
+) -> Html {
     let content = html! {
         main.wide {
             h1 { "Automatic approval rule version " (revision) }
             section.card.rule-review {
-                (token_warning(scope))
+                (key_note(scope, key))
                 (permission(scope))
                 (duration(scope))
                 (identity(scope))

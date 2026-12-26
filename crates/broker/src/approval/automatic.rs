@@ -161,7 +161,7 @@ pub(super) async fn version(
     Path((id, revision)): Path<(Id, i64)>,
 ) -> Response {
     match state.requests.automatic_version(&id, revision).await {
-        Ok(scope) => pages::automatic::version(&id, revision, &scope).into_response(),
+        Ok((scope, key)) => pages::automatic::version(&id, revision, &scope, key).into_response(),
         Err(RequestError::NotFound) => {
             json_error(StatusCode::NOT_FOUND, "this rule version does not exist")
         }

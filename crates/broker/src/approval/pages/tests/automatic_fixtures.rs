@@ -6,7 +6,7 @@ use warden_broker_proto::Window;
 use super::super::{access, automatic, history};
 use super::{NOW, active_grants, github_fixtures, history_entries, id, pending, ssh_destination};
 use crate::policy::SshMode;
-use crate::requests::automatic::{Rule, RulePlan};
+use crate::requests::automatic::{BoundKey, Rule, RulePlan};
 use crate::requests::{HistoryEntry, LinkHosts};
 
 pub(super) fn remembered_ssh_pages() -> Vec<(&'static str, Html)> {
@@ -267,12 +267,17 @@ pub(super) fn plain_token_pages() -> Vec<(&'static str, Html)> {
         ),
         (
             "automatic-token-version",
-            automatic::version(&rule.id, rule.revision, &rule.scope),
+            automatic::version(&rule.id, rule.revision, &rule.scope, rule.key),
         ),
         (
             "automatic-token-saved",
-            automatic::page(&[rule], &[], None, NOW, None),
+            automatic::page(std::slice::from_ref(&rule), &[], None, NOW, None),
         ),
+        ("automatic-token-revoked", {
+            let mut revoked = rule;
+            revoked.key = BoundKey::Revoked;
+            automatic::page(&[revoked], &[], None, NOW, None)
+        }),
     ]
 }
 
@@ -303,7 +308,7 @@ pub(super) fn automatic_pages() -> Vec<(&'static str, Html)> {
         target.permissions = profile.permissions().unwrap();
         target.extras = None;
     }
-    let version = automatic::version(&rule.id, rule.revision, &rule.scope);
+    let version = automatic::version(&rule.id, rule.revision, &rule.scope, rule.key);
     let saved = automatic::saved(std::slice::from_ref(&rule), NOW);
     let crate::requests::automatic::RuleTarget::Github(github) = &rule.scope.target else {
         unreachable!()

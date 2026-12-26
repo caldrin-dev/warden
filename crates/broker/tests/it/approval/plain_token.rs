@@ -4,7 +4,8 @@
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
-use warden_broker::testkit::{CapturingNotifier, TestBroker, TestResponse};
+use ssh_key::Algorithm;
+use warden_broker::testkit::{CapturingNotifier, HttpsUpstream, TestBroker, TestResponse};
 use warden_broker_proto::{AutomaticApproval, CreateRequest, Id, RequestStatus, Window};
 
 use super::{grant_count, status};
@@ -13,6 +14,8 @@ use crate::common::automatic::{
 };
 
 const WARNING: &str = "This agent uses a plain token.";
+const KEY_CHANGED: &str = "The agent's key changed, so this gives nothing to the new key.";
+const REVOKED: &str = "This agent is revoked, so the rule gives nothing.";
 
 async fn start() -> (TestBroker, String) {
     let broker = TestBroker::new().await;
@@ -207,4 +210,114 @@ async fn a_rule_works_for_its_token_and_warns_without_showing_the_stored_hash() 
         status(&broker, &id).await,
         RequestStatus::Approved(_)
     ));
+}
+
+/// Every page that shows the saved `rule`: the rules, the Access page and the version.
+async fn saved_pages(broker: &TestBroker, rule: &Id) -> Vec<String> {
+    let mut pages = Vec::new();
+    for path in [
+        "/automatic".to_owned(),
+        "/grants".to_owned(),
+        format!("/automatic/{rule}/versions/1"),
+    ] {
+        let page = broker.get(&path).await;
+        assert_eq!(page.status, StatusCode::OK, "{path}: {}", page.body);
+        pages.push(page.body);
+    }
+    pages
+}
+
+/// A rule of an agent with a bearer key, or else with a signing key.
+async fn rule_of(bearer: bool) -> (TestBroker, Id) {
+    let broker = TestBroker::new().await;
+    let (_, rule) = if bearer {
+        let key = broker.add_agent(AGENT).await;
+        enable(&broker, &key, &request()).await
+    } else {
+        let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
+        enable(&broker, &key, &request()).await
+    };
+    (broker, rule)
+}
+
+#[tokio::test]
+async fn after_a_key_change_the_saved_rule_says_that_it_gives_the_new_key_nothing() {
+    for bearer in [true, false] {
+        let (broker, rule) = rule_of(bearer).await;
+        for page in saved_pages(&broker, &rule).await {
+            assert_eq!(page.contains(WARNING), bearer, "{page}");
+            assert!(!page.contains(KEY_CHANGED), "{page}");
+        }
+        change_agent_key(&broker, AGENT).await;
+        for page in saved_pages(&broker, &rule).await {
+            assert!(!page.contains(WARNING), "{bearer}: {page}");
+            assert!(page.contains(KEY_CHANGED), "{bearer}: {page}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn after_a_revoke_the_saved_rule_says_that_it_gives_nothing() {
+    for bearer in [true, false] {
+        let (broker, rule) = rule_of(bearer).await;
+        let edit = format!("/automatic?edit={rule}");
+        assert!(broker.get("/automatic").await.body.contains(&edit));
+        broker
+            .state()
+            .requests
+            .revoke_agent(&AGENT.parse().unwrap())
+            .await
+            .unwrap();
+        for page in saved_pages(&broker, &rule).await {
+            assert!(!page.contains(WARNING), "{bearer}: {page}");
+            assert!(page.contains(REVOKED), "{bearer}: {page}");
+            assert!(!page.contains(&edit), "{bearer}: {page}");
+        }
+    }
+}
+
+async fn grant_of(broker: &TestBroker, request: &Id) -> String {
+    sqlx::query_scalar("SELECT id FROM grants WHERE request_id = $1")
+        .bind(request.as_str())
+        .fetch_one(&broker.state().pool)
+        .await
+        .unwrap()
+}
+
+/// From the owner's approval to the call that the secret is added to.
+#[tokio::test]
+async fn a_rule_for_an_api_lets_its_token_call_until_the_token_is_replaced() {
+    let (broker, key) = start().await;
+    let upstream = HttpsUpstream::start().await;
+    broker
+        .backend
+        .set_api_secret(upstream.policy("svc"), "not-a-real-secret");
+    let request = TestBroker::api_request("svc", "call the test api", Window::M15);
+    let (first, _) = enable(&broker, &key, &request).await;
+    let call = async |key: &str, grant: &str| {
+        let body = json!({
+            "method": "GET",
+            "url": upstream.url("/v1/items"),
+            "headers": [],
+        });
+        broker
+            .api_post_json(key, &format!("/v1/grants/{grant}/http"), &body)
+            .await
+    };
+    let revoke = format!("/v1/grants/{}/revoke", grant_of(&broker, &first).await);
+    let revoked = broker.api_post_json(&key, &revoke, &json!({})).await;
+    assert_eq!(revoked.status, StatusCode::NO_CONTENT, "{}", revoked.body);
+
+    let next = create(&broker, &key, &request).await;
+    assert_eq!(next.automatic, Some(AutomaticApproval::Granted));
+    let grant = grant_of(&broker, &next.id).await;
+    let called = call(&key, &grant).await;
+    assert_eq!(called.status, StatusCode::OK, "{}", called.body);
+    assert_eq!(upstream.received().len(), 1);
+
+    let new = replace_token(&broker).await;
+    assert_stopped(&broker, &next.id).await;
+    assert_eq!(call(&key, &grant).await.status, StatusCode::UNAUTHORIZED);
+    assert_ne!(call(&new, &grant).await.status, StatusCode::OK);
+    assert_eq!(upstream.received().len(), 1);
 }

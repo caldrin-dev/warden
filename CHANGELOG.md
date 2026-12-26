@@ -34,7 +34,10 @@ All notable changes to this project are recorded here. The format follows
 - An agent with a bearer key can have [automatic approval
   rules](docs/github-app.md#automatic-approvals), GitHub rules from the file and scheduled reads
   included. The rule is bound to that key. The review and the rule warn in red: whoever copies
-  the key gets what the rule allows, without asking you, until you change the agent's key.
+  the key gets what the rule allows, without asking you; to end that, remove the rule or revoke
+  the agent. [What outlives that](docs/github-app.md#if-a-plain-token-was-copied).
+- A saved rule of any agent says that it gives nothing once the agent has another key, or is
+  revoked. A revoked agent's rule no longer offers to be edited.
 - **Always approve…** on a new request replaces the rule that needs review for the same access.
 - The approval page says why when it does not offer **Always approve…**: you are approving part
   of the request, or no passkey is enrolled.

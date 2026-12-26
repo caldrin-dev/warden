@@ -171,7 +171,7 @@ pub(crate) fn page_fixture() -> (Rule, RulePlan) {
         revision: 1,
         scope,
         state: "enabled".to_owned(),
-        key_changed: false,
+        key: BoundKey::Live,
         generation: 1,
     };
     (rule, plan)
@@ -232,9 +232,31 @@ pub(crate) struct Rule {
     pub revision: i64,
     pub scope: RuleScope,
     pub state: String,
-    /// The agent has another key now than the one the owner approved.
-    pub key_changed: bool,
+    /// What became of the key that the owner approved.
+    pub key: BoundKey,
     generation: i64,
+}
+
+/// What became of the identity that a rule, or a version of one, is bound to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BoundKey {
+    /// The agent has it still. Only then does the rule give anything.
+    Live,
+    /// The agent has another key now.
+    Replaced,
+    /// The agent is revoked.
+    Revoked,
+}
+
+impl BoundKey {
+    /// `bound` beside the identity that its agent has now, as [`enrolled_key`] gives it.
+    fn of(bound: &str, enrolled: Option<&str>) -> Self {
+        match enrolled {
+            Some(key) if key == bound => Self::Live,
+            Some(_) => Self::Replaced,
+            None => Self::Revoked,
+        }
+    }
 }
 
 impl Rule {
@@ -244,7 +266,7 @@ impl Rule {
         file::apply_limit(&mut scope, row.try_get("file_limit")?)?;
         let enrolled: Option<String> = row.try_get("enrolled_key")?;
         Ok(Self {
-            key_changed: enrolled.is_some_and(|key| key != scope.key_fingerprint),
+            key: BoundKey::of(&scope.key_fingerprint, enrolled.as_deref()),
             id: parse(row, "id")?,
             revision: row.try_get("revision")?,
             scope,
@@ -263,7 +285,7 @@ impl Rule {
     /// too, the owner can accept the new key for the same facts.
     pub(crate) fn needs_new_request(&self) -> bool {
         self.needs_review()
-            && !self.key_changed
+            && self.key == BoundKey::Live
             && matches!(
                 &self.scope.target,
                 RuleTarget::Exact(ExactScope {
@@ -330,11 +352,12 @@ impl Requests {
         Rule::from_row(&row)
     }
 
+    /// What version `revision` of the rule `id` covered, and what became of its key.
     pub(crate) async fn automatic_version(
         &self,
         id: &Id,
         revision: i64,
-    ) -> Result<RuleScope, RequestError> {
+    ) -> Result<(RuleScope, BoundKey), RequestError> {
         let scope: String = sqlx::query_scalar(
             "SELECT scope FROM automatic_rule_versions WHERE rule_id = $1 AND revision = $2",
         )
@@ -343,7 +366,10 @@ impl Requests {
         .fetch_optional(&self.pool)
         .await?
         .ok_or(RequestError::NotFound)?;
-        RuleScope::decode(&scope)
+        let scope = RuleScope::decode(&scope)?;
+        let enrolled = enrolled_key(&mut *self.pool.acquire().await?, &scope.agent).await?;
+        let key = BoundKey::of(&scope.key_fingerprint, enrolled.as_deref());
+        Ok((scope, key))
     }
 
     pub(crate) async fn enable_automatic_rules(

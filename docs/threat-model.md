@@ -1934,7 +1934,9 @@ sends its key with every call, so whoever reads one call, the Keychain or `WARDE
 has the key itself. From a device of the owner's Tailscale login, the copy then gets everything
 that the rules allow, with no prompt on the phone. Before, a copied bearer key could only use live
 grants and ask. The owner decides: the review, the rule's card and each version warn in red
-that the agent uses a plain token. A signing key in hardware avoids this risk.
+that the agent uses a plain token, for as long as that is the agent's key. A signing key in
+hardware avoids this risk. [What to do after a copy](github-app.md#if-a-plain-token-was-copied)
+says what outlives the token.
 
 A rule is bound to one key. For a bearer key the rule keeps a fingerprint: a SHA-256, with a
 label of its own, of the hash that the broker stores. The key has 256 random bits, so nobody can
