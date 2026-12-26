@@ -984,8 +984,10 @@ Errors: section 5.
 A request does not depend on the client that made it, but it does need someone to wait
 for it. Once a client has called `GET /v1/requests/{id}` with a non-zero `wait`, the broker
 cancels the request two minutes after the last such call ended, unless another begins. Any
-client of the agent keeps it pending this way. A call with `wait=0` does not. The two
-minutes begin again when the broker restarts. A request that no client ever waited for
+client of the agent keeps it pending this way. A call with `wait=0` does not. One refused
+with `429` because too many calls wait already begins the two minutes again. So does a
+restart of the broker, and a time in which it could not answer, such as an outage of its
+database: keep retrying through both. A request that no client ever waited for
 with a non-zero `wait` stays `pending` until the owner decides, the agent cancels it, or it
 expires. To take over from a client that died:
 

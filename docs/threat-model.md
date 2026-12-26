@@ -976,9 +976,12 @@ These were recorded during implementation and are accepted for this release.
     long poll, the broker cancels the request two minutes after the last such wait ended,
     and the approval page, the history and the audit log say that the agent stopped
     waiting. Two minutes covers the retries of the CLI and a short network loss. A longer
-    loss costs the agent its request, and it has to ask again. Time in which the broker was
-    down does not count: the two minutes begin again when it starts. An approval and this
-    cancellation cannot both happen.
+    loss costs the agent its request, and it has to ask again. Time in which the broker
+    could not hear a client does not count: the two minutes begin again when it starts, and
+    after its database did not answer, its clock was unusable, or it was suspended or stuck
+    for over 45 seconds. It checks this every 15 seconds, before it cancels anything. While
+    such trouble keeps coming back, a request nobody waits for stays until it expires. An
+    approval and this cancellation cannot both happen.
 
     An owner can still approve a request nobody waits for: in those two minutes, or when no
     client ever waited with a long poll, such as a renewal the owner started or a client that

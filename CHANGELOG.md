@@ -97,8 +97,9 @@ regularly to somewhere those administrators cannot change.
 - A request waits for the owner for 30 minutes by default, not 10.
 - A request ends as `cancelled` two minutes after the last client that waited for it with a long
   poll is gone, so that the owner does not approve what nobody waits for. The history, the audit
-  log and an open approval page say that the agent stopped waiting. A request that no client
-  ever waited for this way stays until it expires.
+  log and an open approval page say that the agent stopped waiting. Time in which the broker or
+  its database could not answer does not count. A request that no client ever waited for this way
+  stays until it expires.
 
 ### Added
 

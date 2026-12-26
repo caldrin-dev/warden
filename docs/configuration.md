@@ -123,8 +123,8 @@ It ends sooner when nobody waits for it any more. Once a client has waited for a
 a [long poll](agent-protocol.md#get-v1requestsid-long-poll), as the CLI does, the broker
 cancels the request two minutes after the last such wait ended. The history, the audit log
 (`request_unheard`) and an open approval page say that the agent stopped waiting. The two
-minutes are fixed. They begin again when the broker starts, so its own downtime ends no
-request. A request that no client ever waited for this way stays until it expires, such as a
+minutes are fixed. They begin again when the broker starts, and after its database did not
+answer or it stood still, so its own downtime ends no request. A request that no client ever waited for this way stays until it expires, such as a
 renewal the owner started.
 
 ### Request limits
