@@ -338,14 +338,7 @@ impl Repository {
             }
             ("GET", false, ["compare", range]) => self.compare(range, query("page")),
             ("GET", false, ["git", "matching-refs", "tags", start @ ..]) => {
-                let start = format!("refs/tags/{}", start.join("/"));
-                let found: Vec<Value> = self
-                    .refs
-                    .iter()
-                    .filter(|(name, _)| name.starts_with(&start))
-                    .map(|(name, sha)| self.ref_json(name, sha))
-                    .collect();
-                json_answer(200, &Value::Array(found))
+                self.matching_tags(&start.join("/"))
             }
             ("GET", false, ["git", "ref", "tags", tag @ ..]) => {
                 if self.failing_tag_reads > 0 {
@@ -500,6 +493,18 @@ impl Repository {
         self.refs.get(&name).map_or_else(not_found, |sha| {
             json_answer(200, &self.ref_json(&name, sha))
         })
+    }
+
+    /// Every tag whose name starts with `start`, a slash at its end included.
+    fn matching_tags(&self, start: &str) -> Scripted {
+        let start = format!("refs/tags/{start}");
+        let found: Vec<Value> = self
+            .refs
+            .iter()
+            .filter(|(name, _)| name.starts_with(&start))
+            .map(|(name, sha)| self.ref_json(name, sha))
+            .collect();
+        json_answer(200, &Value::Array(found))
     }
 
     /// Whether git cannot hold the ref `name` beside one there is: one's name would be a

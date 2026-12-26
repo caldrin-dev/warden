@@ -1929,13 +1929,15 @@ This section covers the request, the approval and the tag, manifest and publish 
   key is refused before it is made. The default branch's head is read from its own ref
   (`refs/heads/<branch>`) and compared with the commit by commit id. Nothing GitHub said is quoted in an error, a log line or an
   audit entry.
-- **Code that was never merged can be released, if the owner approves it.** Up to 0.35.0 the broker
+- **Code that was never merged can be released, if the owner approves it.** Up to 0.36.0 the broker
   refused a commit off the default branch, so whatever protects that branch, such as a required
   review, also protected releases. Now the owner alone does. An agent that can push any branch can
   ask to release code nobody reviewed, signed with the release key. In a public repository the commit can
   even come from a stranger's fork, because GitHub answers for a fork's commits under the original
   repository. The page says in red that the code was not merged, the passkey approves that fact with
-  the rest, and the grant and a saved rule carry it. If GitHub cannot say where the commit is, the
+  the rest, and the grant and a saved rule carry it. A commit that shares no history with the
+  default branch counts as not merged: GitHub answers `404` when asked to compare the two, after it
+  gave both commits. If GitHub gives any other answer that does not say where the commit is, the
   request is refused. An owner who misses the warning has nothing else behind it but the tag ruleset
   and the repository's own release workflow, which can still refuse such a commit.
 - **A tag can have any name git accepts.** The name reaches GitHub's API as separate, encoded path
@@ -1949,8 +1951,12 @@ This section covers the request, the approval and the tag, manifest and publish 
 - **The tag is the one that was signed.** The broker builds the tag object, signs it in the `git`
   namespace and computes the id Git will give it, before GitHub is asked. It creates the ref
   only if GitHub made an object with that id; any other answer is refused with no ref, and the
-  step stays used. The read-only checks (the tag does not exist, and a commit approved on the
-  default branch is still there) run before the claim, so a refusal there costs the owner nothing. The signing
+  step stays used. The read-only checks (the tag does not exist, git can hold it beside those that do,
+  and a commit approved on the
+  default branch is still there) run before the claim, so a refusal there costs the owner nothing. When
+  GitHub refuses the ref itself, the signed object stays on GitHub with no name, and the message gives its
+  id, so that the owner can [create the ref](github-app.md#when-github-refuses-the-tag). Anyone else who
+  may create tags can do that too: it is the tag the owner approved, at the approved commit. The signing
   code is kept apart from commit signing: they share no key and no code but a unit error.
 - **Time-bounded and passkey-approved.** The CLI asks for one day by default. The owner can
   edit the duration. Further access after expiry needs a new approval.
@@ -2034,7 +2040,10 @@ This section covers the request, the approval and the tag, manifest and publish 
   the broker signs what it sent, so the rules are the guard: the grant's file name, lines of a
   lowercase SHA-256 digest and a name, plain file names that carry the approved version as a
   component or image references tagged with it, no duplicates, 64 KiB at most. So a manifest
-  signed for one version cannot list another version's files. The signed bytes name neither the
+  signed for a full version such as `1.2.3` cannot list another version's files. A short or plain one
+  does not hold that well: `1`, for the tag `v1`, is also a component of `warden-9.9.9-1.x86_64.rpm`, and
+  `nightly` names no version at all, so such a manifest can list the files of any night. Its own file name
+  and the owner's approval are then all that tie it to the release. The signed bytes name neither the
   tag nor the repository, and that format is what existing verifiers check, so the binding is
   through the names only: a name carrying `1.2.3` is also accepted when it continues with a
   pre-release suffix (`-rc.1`), which the name rule cannot tell from a platform or package

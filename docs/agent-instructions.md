@@ -273,6 +273,8 @@ warden release publish <owner/name> <tag>
 
 Run `sign-manifest` once the draft release exists. When a step fails, its message decides:
 
+- It says that GitHub refused to put the signed tag in place: give the person the
+  message. Once they have created the tag as it says, take the steps that are left.
 - It says that the step is used or done, that it may have taken effect, or that the
   release was or may have been published: never repeat the step. Check the release on
   GitHub and tell the person.

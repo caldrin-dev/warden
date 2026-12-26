@@ -509,6 +509,29 @@ keys of one App.
   the old key. Changing the App or the release key while a grant is open makes its remaining steps
   fail with `policy changed; request access again`: ask again.
 
+### When GitHub refuses the tag
+
+You can approve a release and GitHub can still refuse to put its tag in place. Two causes stay until
+someone changes something, so another approval would not help:
+
+- **The release changes workflow files.** The release App has no `workflows` permission. GitHub may
+  refuse it a tag on a commit that is not on the default branch and whose files under
+  `.github/workflows/` differ from that branch's. warden cannot know this before it tries.
+- **A tag ruleset** does not let the release App create that tag.
+
+The agent then says so, with the id of a tag object. That object is the release's tag, signed with your
+release key, and it is already on GitHub: only its name is missing. Create the name yourself, with a
+login that may write workflow files and that the ruleset lets create the tag:
+
+```sh
+gh api repos/example-owner/example-repo/git/refs \
+  -f 'ref=refs/tags/<tag>' -f 'sha=<the id that the agent gives>'
+```
+
+The id is also in the audit log, as `signed` in the entry `release_step_started`: compare the two.
+The agent then goes on with the steps that are left, under the approval you gave. The publish step
+checks that the tag is signed by your release key and on the commit you approved.
+
 What the broker will and will not do with it, and what stays open, is in
 [the threat model](threat-model.md#phone-approved-releases). In short: it creates the tag you
 approved at the commit you approved, and publishes the draft of that tag, and nothing else. It

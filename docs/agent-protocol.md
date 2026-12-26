@@ -831,15 +831,17 @@ target's policy decides which, and the agent does not need to know):
 
 - `repository`: `owner/name`. The owner matches `^[A-Za-z0-9][A-Za-z0-9-]{0,38}$`, the name
   `^[A-Za-z0-9._-]{1,100}$` and is not `.` or `..`. Compared ignoring ASCII case.
-- `tag`: any name of at most 64 bytes that git accepts as `refs/tags/<tag>`, such as `v1.2.3`,
+- `tag`: any name of at most 245 bytes that git accepts as `refs/tags/<tag>`, such as `v1.2.3`,
   `2026.12.1` or `cli/v1.2.0`; a `400` otherwise. It also does not start with `-` or `refs/`, is not
   `HEAD` or 40 hexadecimal digits, and has no hidden, blank or private-use character: `git tag`,
-  GitHub or the owner's page would not take it as it is. Brokers up to 0.35.0 accept only
-  `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`.
+  GitHub or the owner's page would not take it as it is. Brokers up to 0.36.0 accept only
+  `^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`, of at most 64 bytes. A client that reads a tag in an
+  answer of the broker takes a character it does not know, so that a newer broker's list stays readable.
 - `commit`: exactly 40 lowercase hex characters.
 - `window` must be `1d`. The broker asks GitHub before the owner is asked, and refuses with a
-  `400` (a fixed message, quoting nothing GitHub said) when GitHub does not say whether the commit
-  is on the default branch, the tag exists on another commit or under another key, there is nothing left to do,
+  `400` (a fixed message, quoting nothing GitHub said) when the tag exists on another
+  commit or under another key, git cannot hold the tag beside one that exists (`cli/v1` and `cli`), the
+  name of the manifest's signature would be longer than 255 characters, there is nothing left to do,
   GitHub has no such commit or the App is not installed on the repository, GitHub cannot be asked, or
   releases are not configured (`releases are not configured on this broker`).
 
@@ -1725,6 +1727,8 @@ to 0.27.0 waits 50 seconds.
 | `409` | `this step is not part of the approved release` | The tag was already in place when the owner approved |
 | `409` | `policy changed; request access again` | The release key or the release App is no longer the one the owner approved |
 | `409` | `the tag already exists`, `the approved commit is not on the repository's default branch` | GitHub no longer matches what the owner approved; nothing was used. The second one only when the commit was on the default branch at the approval |
+| `409` | `git cannot hold this tag beside one that exists, as with cli and cli/v1: neither name can be a folder in the other; choose another tag` | The other tag appeared after the approval; nothing was used |
+| `409` | `GitHub refused to put the signed tag in place, and the step is used; do not call again or ask for a new grant, which can end the same way. The signed tag is on GitHub as object <id>: ask the owner to create refs/tags/<tag> at it, then go on with the steps left under this grant` | GitHub made the tag object and answered the call for its ref with a `4xx` other than `408` and `429`, as for a tag ruleset or [workflow files](github-app.md#when-github-refuses-the-tag). The step was claimed and stays used |
 | `400` | `releases are not configured on this broker` | No release key for the repository, or no release App |
 | `403` | `no active release grant for this agent: it ended before the step changed GitHub` | The grant was revoked or ended after the claim |
 | `409` | `the broker could not write the start of the step to its audit log, so GitHub was not changed, and the step is used; do not call again, ask the owner for a new release grant` | The step was claimed and stays used |
