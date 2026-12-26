@@ -347,8 +347,10 @@ The [proxy operation ledger](proxy-operation.md) accepts trusted broker
 inputs only. [Authenticated launcher routes](agent-protocol.md#launcher-operations)
 create an [ordinary request](proxy-operation.md#a-call-is-a-request). Only the owner listener
 can approve it, on the same page and through the same checks as any other request.
-The broker holds the query, headers and body in memory until the request ends or the
-operation is over, and sends them to the owner page. They are never in the database, the logs,
+The broker holds the query, headers and body in memory, and sends them to the owner page. It
+forgets them when the request ends without an approval, when the launch closes, or when the
+operation's time is over, at most 5 minutes after it was asked for: one that was carried out,
+or cancelled after its approval, is held until then. They are never in the database, the logs,
 the audit log or a notification. Keep secrets out of requests.
 What became riskier: the method, the path without its query, the namespace, the region and
 broker text about the effects are now stored with the request, in the database and its
@@ -975,8 +977,12 @@ These were recorded during implementation and are accepted for this release.
     long poll, the broker cancels the request two minutes after the last such wait ended,
     and the approval page, the history and the audit log say that the agent stopped
     waiting. Two minutes covers the retries of the CLI and a short network loss. A longer
-    loss costs the agent its request, and it has to ask again. Time in which the broker was
-    down does not count: the two minutes begin again when it starts. An approval and this
+    loss costs the agent its request, and it has to ask again. Time in which the broker
+    could not hear a client does not count: the two minutes begin again when it starts, and
+    after its database did not answer, its clock was unusable, or it was suspended or stuck
+    for over 45 seconds. It checks this every 15 seconds, before it cancels anything. While
+    such trouble keeps coming back, a request nobody waits for stays until it expires. A
+    cancellation that fails is logged and tried again at the next check. An approval and this
     cancellation cannot both happen.
 
     An owner can still approve a request nobody waits for: in those two minutes, or when no

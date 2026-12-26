@@ -126,10 +126,7 @@ impl Waiting {
         if matches!(rival, Rival::Unheard) {
             let id = Id::try_from(f.pending().await.remove(0)).unwrap();
             let requests = &f.broker.state().requests;
-            drop(requests.listen(&id).await.unwrap());
-            tokio::time::pause();
-            tokio::time::advance(Duration::from_secs(121)).await;
-            tokio::time::resume();
+            drop(requests.listen(&id).await);
         }
         Self {
             f,
@@ -161,7 +158,8 @@ impl Waiting {
                 requests.sweep_expired().await.unwrap();
             }
             Rival::Unheard => {
-                requests.cancel_unheard().await.unwrap();
+                let at_once = requests.clone().with_unheard_after(Duration::ZERO);
+                at_once.cancel_unheard().await.unwrap();
             }
             Rival::Cancel => {
                 let id = sqlx::query_scalar::<_, String>("SELECT id FROM requests")
@@ -271,6 +269,74 @@ async fn restart_cancels_waiting_operations() {
     assert_eq!(f.broker.audit_events("operation_lost").await.len(), 1);
 }
 
+/// What happens to a call once the owner approved it.
+#[derive(Debug, Clone, Copy)]
+enum Then {
+    Nothing,
+    Revoked,
+    Closed,
+    Restarted,
+    TimeOver,
+    Answered,
+    /// The reply was lost, and then the launch ended.
+    Lost,
+}
+
+/// What the agent reads of its request after `then`: the status, and what it says.
+async fn told_after(then: Then) -> (String, String) {
+    let mut f = Fixture::new().await;
+    let (reference, url, _) = f.propose().await;
+    let id = f.pending().await.remove(0);
+    let encoded = &reference["operation_b64"];
+    f.approve(&url).await;
+    let send = json!({"operation_b64":encoded,"request":request()});
+    let close = json!({"generation":f.generation});
+    match then {
+        Then::Nothing => {}
+        Then::Revoked => f.revoke(encoded).await,
+        Then::Closed => {
+            assert!(f.post("close", &close).await.status.is_success());
+        }
+        Then::Restarted => f.broker = f.broker.restart().await,
+        Then::TimeOver => f.broker.clock.advance(300),
+        Then::Answered => {
+            answer(&f);
+            assert_eq!(f.post("use", &send).await.status, StatusCode::OK);
+        }
+        Then::Lost => {
+            let login = Scripted::with_body(200, token().to_string());
+            f.upstream.script_route("/v1/acl/login", login);
+            let cut = Scripted::with_body(200, "[").cut();
+            f.upstream.script_route(PATH, cut);
+            assert!(!f.post("use", &send).await.status.is_success());
+            assert!(f.post("close", &close).await.status.is_success());
+        }
+    }
+    // A wait has nothing to wait for: it answers at once.
+    let read = f.api("GET", &format!("/v1/requests/{id}?wait=30")).await;
+    assert_eq!(read.status, StatusCode::OK, "{then:?}: {}", read.body);
+    let read = read.json();
+    let said = read["message"].as_str().unwrap_or_default().to_owned();
+    (read["status"].as_str().unwrap().to_owned(), said)
+}
+
+#[tokio::test]
+async fn the_agent_reads_what_became_of_its_approved_call() {
+    for (then, status, says) in [
+        (Then::Nothing, "error", "can use the approval"),
+        (Then::Revoked, "revoked", ""),
+        (Then::Closed, "revoked", ""),
+        (Then::Restarted, "revoked", ""),
+        (Then::TimeOver, "expired", ""),
+        (Then::Answered, "error", "provider answered"),
+        (Then::Lost, "error", "may have been carried out"),
+    ] {
+        let (read, said) = Box::pin(told_after(then)).await;
+        assert_eq!(read, status, "{then:?}: {said}");
+        assert!(said.contains(says), "{then:?}: {said}");
+    }
+}
+
 #[tokio::test]
 async fn an_approval_is_sent_once() {
     let f = Fixture::new().await;
@@ -322,6 +388,32 @@ async fn older_clients_do_not_see_operations() {
         assert_eq!(f.api("GET", path).await.json(), json!([]), "{path}");
     }
     assert_eq!(f.pending().await.len(), 1);
+}
+
+#[tokio::test]
+async fn history_finds_an_operation_by_its_repository() {
+    let f = Fixture::new().await;
+    drop(f.propose().await);
+    for (repository, is_found) in [("example/service", true), ("example/other", false)] {
+        let path = format!("/history?repository={repository}");
+        let page = f.broker.get(&path).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        assert_eq!(page.body.contains("GET /v1/jobs"), is_found, "{repository}");
+    }
+}
+
+#[tokio::test]
+async fn the_stored_effects_of_a_stop_warn_of_a_concurrent_replacement() {
+    let f = Fixture::new().await;
+    let mut stop = request();
+    stop["method"] = json!("DELETE");
+    stop["path_and_query"] = json!("/v1/job/demo?purge=true");
+    let (_, url, _) = f.propose_request(&stop).await;
+    let warning = "A concurrent replacement can be deleted";
+    let listed = f.api("GET", "/v1/requests?operations=true").await;
+    for shown in [listed.body, f.broker.get(&url).await.body] {
+        assert!(shown.contains(warning), "{shown}");
+    }
 }
 
 #[tokio::test]

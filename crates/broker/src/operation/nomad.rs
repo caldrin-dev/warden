@@ -118,6 +118,8 @@ pub fn classify(request: Request<'_>) -> Result<Classification, Error> {
         READ_METADATA
     } else if projection == Projection::Plan {
         PLAN
+    } else if request.method == Method::DELETE && path.starts_with("/v1/job/") {
+        "Management access. A job change can execute code, persist access or replace the broker. Nomad cannot compare the job index on stop. A concurrent replacement can be deleted."
     } else if path.starts_with("/v1/job") {
         "Management access. A job change can execute code, persist access or replace the broker."
     } else {

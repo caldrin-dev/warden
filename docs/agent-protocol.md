@@ -987,8 +987,10 @@ Errors: section 5.
 A request does not depend on the client that made it, but it does need someone to wait
 for it. Once a client has called `GET /v1/requests/{id}` with a non-zero `wait`, the broker
 cancels the request two minutes after the last such call ended, unless another begins. Any
-client of the agent keeps it pending this way. A call with `wait=0` does not. The two
-minutes begin again when the broker restarts. A request that no client ever waited for
+client of the agent keeps it pending this way. A call with `wait=0` does not. One refused
+with `429` because too many calls wait already begins the two minutes again. So does a
+restart of the broker, and a time in which it could not answer, such as an outage of its
+database: keep retrying through both. A request that no client ever waited for
 with a non-zero `wait` stays `pending` until the owner decides, the agent cancels it, or it
 expires. To take over from a client that died:
 
@@ -1050,6 +1052,20 @@ between: a request that you waited for ends
 - `revoked`: it was approved, then the grant was revoked.
 - `error`: it failed, for example no notification could be delivered;
   `message` says why.
+
+An [operation of `warden launch`](#launcher-operations) gives no grant, so it is never
+`approved` here. Once the owner approved it, the state is:
+
+- `error` while the launch can still use the approval, and once the operation was sent.
+  Nothing failed: `message` says that the owner approved it, and whether it was sent and
+  answered. If it was sent and its outcome is not known, it may have been carried out.
+- `revoked`: the approval ended before the operation was sent, because it was cancelled or
+  revoked, its launch ended or the broker restarted. A deployment is also `revoked` when that
+  happens after its plan was sent.
+- `expired`: its time ran out before it was sent.
+
+These add no status value, so an earlier client can read them. The launcher reads
+`POST /v1/launch/status`, which has a word for each.
 
 Errors: `400` for a malformed id or `wait` (`wait must be a whole number of
 seconds from 0 to 30`, `wait must be at most 30 seconds`), `404`

@@ -207,8 +207,11 @@ INSERT and UPDATE on `proxy_operations` and SELECT and INSERT on
 `proxy_closed`. Verify access through the service role before enabling
 traffic. Missing tables or privileges prevent operations.
 
-Keep both tables during a rollback. Do not clear closed generations,
-operation IDs or nonce history. After restoring an older backup, keep
+Keep both tables during a rollback, and never clear `proxy_closed`: a closed launch must stay
+closed. [Migration 0010](#migration-0010) deletes the rows of `proxy_operations`, with their
+operation IDs and nonces. That lets no earlier operation be sent again: the broker sends only
+what it holds in memory, which a restart empties. Delete no row of it otherwise. After
+restoring an older backup, keep
 launches offline, retire old generations and reconcile uncertain writes
 against the upstream before authorizing further work.
 

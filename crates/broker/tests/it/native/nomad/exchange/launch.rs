@@ -192,15 +192,18 @@ async fn concurrent_proposals_share_pending_and_durable_rate_limits() {
             StatusCode::OK
         );
     }
-    // The refused proposal keeps the place it took if the others were not stored yet.
-    for _ in 0..4 {
+    // Each accepted proposal holds a place of the ten, and so does the refused one if it took
+    // its place before the others were stored.
+    let held: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM requests) + (SELECT count(*) FROM automatic_checks)",
+    )
+    .fetch_one(&f.broker.state().pool)
+    .await
+    .unwrap();
+    assert!((5..=6).contains(&held), "{held}");
+    for _ in held..10 {
         assert_eq!(f.post("create", &body).await.status, StatusCode::OK);
     }
-    let last = f.post("create", &body).await.status;
-    assert!(
-        [StatusCode::OK, StatusCode::TOO_MANY_REQUESTS].contains(&last),
-        "{last}"
-    );
     let before = f.catalog.received_requests().await.unwrap().len();
     assert_eq!(
         f.post("create", &body).await.status,
@@ -211,7 +214,7 @@ async fn concurrent_proposals_share_pending_and_durable_rate_limits() {
         .fetch_one(&f.broker.state().pool)
         .await
         .unwrap();
-    assert_eq!(count, if last == StatusCode::OK { 10 } else { 9 });
+    assert_eq!(count, 5 + (10 - held));
 }
 
 #[tokio::test]

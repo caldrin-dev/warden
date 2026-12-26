@@ -9,14 +9,14 @@ use crate::{
     api::launch::{Review, Step},
     audit::{AuditError, AuditEvent, Log},
     requests::{
-        FAR_FUTURE, RequestError,
+        Clock, FAR_FUTURE, RequestError,
         active_operations::note_revoker,
         begin, commit_recorded,
         operation::cancel_launch,
         revocation::{commit_ending, end_access},
     },
 };
-use sqlx::{PgConnection, Row as _};
+use sqlx::{PgConnection, PgPool, Row as _};
 use warden_broker_proto::{
     Id,
     operation::{Operation, Principal},
@@ -148,6 +148,64 @@ fn entry(
     }
 }
 
+fn usable_now(clock: &dyn Clock) -> Result<i64, Error> {
+    clock.usable_now().ok_or(Error::Unavailable)
+}
+
+/// What became of the call that the owner approved as `request`, or `None` if the ledger has
+/// no row for it.
+///
+/// # Errors
+/// Those of [`Ledger::status`].
+pub(crate) async fn status_of_request(
+    pool: &PgPool,
+    clock: &dyn Clock,
+    request: &Id,
+) -> Result<Option<Status>, Error> {
+    let envelope: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT envelope FROM proxy_operations WHERE request_id=$1")
+            .bind(request.as_str())
+            .fetch_optional(pool)
+            .await?;
+    let Some(envelope) = envelope else {
+        return Ok(None);
+    };
+    let op = Operation::decode(&envelope).map_err(|_| Error::Unavailable)?;
+    status_of(pool, clock, &op).await
+}
+
+/// As [`Ledger::status`].
+async fn status_of(
+    pool: &PgPool,
+    clock: &dyn Clock,
+    op: &Operation,
+) -> Result<Option<Status>, Error> {
+    let scope = op.scope();
+    let Some(row) = sqlx::query(
+        "SELECT o.phase,o.live_until,o.stopped OR c.generation IS NOT NULL AS closed
+         FROM proxy_operations o
+         LEFT JOIN proxy_closed c ON (c.principal,c.generation)=(o.principal,o.generation)
+         WHERE o.operation=$1 AND o.digest=$2 AND o.envelope=$3",
+    )
+    .bind(scope.operation.as_str())
+    .bind(op.digest().as_str())
+    .bind(op.encode())
+    .fetch_optional(pool)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let ends = scope.dispatch_before.min(row.try_get("live_until")?);
+    Ok(Some(match row.try_get::<&str, _>("phase")? {
+        "approved" if usable_now(clock)? >= ends => Status::Expired,
+        "approved" if !row.try_get::<bool, _>("closed")? => Status::Approved,
+        "approved" | "revoked" => Status::Revoked,
+        "consumed" => Status::Uncertain,
+        "completed" => Status::Completed,
+        _ => return Err(Error::Unavailable),
+    }))
+}
+
 /// Where the authority of a ledger row comes from.
 #[derive(Clone, Copy)]
 pub(crate) enum Origin<'a> {
@@ -164,7 +222,7 @@ impl<'a> Ledger<'a> {
     }
 
     fn now(self) -> Result<i64, Error> {
-        self.0.clock.usable_now().ok_or(Error::Unavailable)
+        usable_now(&*self.0.clock)
     }
 
     async fn record(self, tx: Tx, change: AuditEvent) -> Result<(), Error> {
@@ -253,30 +311,7 @@ impl<'a> Ledger<'a> {
     /// # Errors
     /// Inconsistent records and database failures.
     pub async fn status(self, op: &Operation) -> Result<Option<Status>, Error> {
-        let scope = op.scope();
-        let Some(row) = sqlx::query(
-            "SELECT o.phase,o.live_until,o.stopped OR c.generation IS NOT NULL AS closed
-             FROM proxy_operations o
-             LEFT JOIN proxy_closed c ON (c.principal,c.generation)=(o.principal,o.generation)
-             WHERE o.operation=$1 AND o.digest=$2 AND o.envelope=$3",
-        )
-        .bind(scope.operation.as_str())
-        .bind(op.digest().as_str())
-        .bind(op.encode())
-        .fetch_optional(&self.0.pool)
-        .await?
-        else {
-            return Ok(None);
-        };
-        let ends = scope.dispatch_before.min(row.try_get("live_until")?);
-        Ok(Some(match row.try_get::<&str, _>("phase")? {
-            "approved" if self.now()? >= ends => Status::Expired,
-            "approved" if !row.try_get::<bool, _>("closed")? => Status::Approved,
-            "approved" | "revoked" => Status::Revoked,
-            "consumed" => Status::Uncertain,
-            "completed" => Status::Completed,
-            _ => return Err(Error::Unavailable),
-        }))
+        status_of(&self.0.pool, &*self.0.clock, op).await
     }
 
     async fn check(self, db: &mut PgConnection, op: &Operation, phase: &str) -> Result<(), Error> {
@@ -548,15 +583,19 @@ impl<'a> Ledger<'a> {
         Ok(cancelled)
     }
 
-    /// Revoke, as the broker starts, what was approved and not sent: the bytes to send are
-    /// gone. Returns how many there were.
+    /// End, as the broker starts, the calls that waited or were approved when its last run
+    /// ended: their bytes were in its memory. Requests are cancelled and approved calls
+    /// revoked.
     ///
     /// # Errors
     /// Storage failures.
-    pub async fn revoke_unsent(self) -> Result<usize, Error> {
-        end_access(&self.0.audit, |log| self.revoke_unsent_once(log))
-            .await
-            .map_err(Error::from)
+    pub async fn end_lost_calls(self) -> Result<(), RequestError> {
+        let cancelled = self.0.requests.cancel_lost_operations().await?;
+        let revoked = end_access(&self.0.audit, |log| self.revoke_unsent_once(log)).await?;
+        if cancelled + revoked > 0 {
+            tracing::info!(cancelled, revoked, "ended the calls of the last run");
+        }
+        Ok(())
     }
 
     async fn revoke_unsent_once(self, log: Log) -> Result<usize, RequestError> {

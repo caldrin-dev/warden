@@ -147,6 +147,25 @@ impl TestBroker {
         crate::testkit::wait_for_audit_kind(&self.state.pool, kind, count).await
     }
 
+    /// Wait until a client has long-polled a pending request.
+    ///
+    /// # Panics
+    /// After the hang guard in [`crate::test_wait`], or if the database fails.
+    pub async fn wait_until_listened(&self) {
+        crate::test_wait::within_hang("a client waiting for a request", async {
+            while !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT 1 FROM requests WHERE status = 'pending' AND listened)",
+            )
+            .fetch_one(&self.state.pool)
+            .await
+            .expect("pending requests")
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+    }
+
     /// Wait until `count` device calls wait for a GitHub token another call is minting.
     ///
     /// # Panics

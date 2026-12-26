@@ -7,7 +7,8 @@
 
 use warden_broker_proto::{CreatedResponse, Id, RequestStatus, SecretName, TargetName};
 
-use crate::request::{PENDING_EXPIRY_SECS, status_word};
+use crate::local_time;
+use crate::request::{OLD_BROKER_PENDING_SECS, status_word};
 
 /// Explains the placeholders of a suggested `warden request`.
 pub(crate) const REQUEST_PLACEHOLDERS: &str = "window: the shortest duration that covers the work, \
@@ -37,18 +38,32 @@ pub(crate) const CONTEXT_NOT_SHOWN: &str = "the owner does not see this session 
 /// The error for a request the broker answered with `pending`, whose
 /// fingerprint is not the one this request has. `subject` names the target or
 /// secret. All the CLI knows is that the fingerprints differ, so this says no
-/// more about why, or about when `pending` was made. The broker's answer has no
-/// expiry time, so this gives the upper limit.
+/// more about why, or about when `pending` was made. An older broker sends no
+/// expiry time, so for one this gives the upper limit.
 pub(crate) fn already_pending(subject: &str, pending: &CreatedResponse) -> String {
+    let expires = pending.expires_at.map_or_else(
+        || {
+            let minutes = OLD_BROKER_PENDING_SECS / 60;
+            format!(
+                "It expires within {minutes} minutes of being made, unless the owner decides it \
+                 first"
+            )
+        },
+        |at| {
+            format!(
+                "It expires at {}, unless the owner decides it first or the broker cancels it \
+                 because nobody waits for it",
+                local_time(at)
+            )
+        },
+    );
     format!(
         "a request {subject} is pending (id {id}, fingerprint {words} ({fingerprint})), and its \
-         fingerprint differs from this request's, so warden is not waiting on it. It expires within {minutes} \
-         minutes of being made, unless the owner decides it first. To withdraw it: warden request \
-         cancel {id}",
+         fingerprint differs from this request's, so warden is not waiting on it. {expires}. To \
+         withdraw it: warden request cancel {id}",
         id = pending.id,
         words = pending.fingerprint.words(),
         fingerprint = pending.fingerprint,
-        minutes = PENDING_EXPIRY_SECS / 60,
     )
 }
 
@@ -201,8 +216,8 @@ mod tests {
         already_pending, api_call_stopped, api_grant_expired, api_grant_revoked, hashed_otherwise,
         no_api_grant, no_ssh_grant, request_ended, ssh_agent_gone,
     };
-    use crate::Cli;
     use crate::config::Config;
+    use crate::{Cli, local_time};
 
     #[test]
     fn only_a_call_already_out_warns_it_may_have_taken_effect() {
@@ -357,16 +372,14 @@ mod tests {
     #[test]
     fn already_pending_names_the_id_the_expiry_and_a_valid_cancel() {
         let id = Id::random();
-        let message = already_pending(
-            "for switch-01",
-            &CreatedResponse {
-                id: id.clone(),
-                fingerprint: "ab02-cd02-ef02".to_owned().try_into().unwrap(),
-                created: Some(false),
-                automatic: None,
-                expires_at: None,
-            },
-        );
+        let mut pending = CreatedResponse {
+            id: id.clone(),
+            fingerprint: "ab02-cd02-ef02".to_owned().try_into().unwrap(),
+            created: Some(false),
+            automatic: None,
+            expires_at: None,
+        };
+        let message = already_pending("for switch-01", &pending);
         assert!(message.contains("for switch-01"), "{message}");
         assert!(message.contains("ab02-cd02-ef02"), "{message}");
         assert!(message.contains("within 10 minutes"), "{message}");
@@ -375,6 +388,11 @@ mod tests {
         assert_eq!(command, format!("warden request cancel {id}"));
         let parsed = Cli::try_parse_from(command.split_whitespace());
         assert!(parsed.is_ok(), "{command}: {:?}", parsed.err());
+        // With the broker's expiry, that time replaces the older broker's limit.
+        pending.expires_at = Some(1_700_000_000);
+        let message = already_pending("for switch-01", &pending);
+        assert!(message.contains(&local_time(1_700_000_000)), "{message}");
+        assert!(!message.contains("10 minutes"), "{message}");
     }
 
     #[test]

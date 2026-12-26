@@ -20,8 +20,8 @@ pub(super) enum Projection {
     Deployment,
 }
 
-// The stock routing probe names a single canonical node. Do not extend
-// saved reads to sibling paths, node lists or query-driven operations.
+// The stock routing probe names a single canonical node. Do not extend its
+// projection to sibling paths, node lists or query-driven operations.
 fn node_id(id: &str) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(i, c)| {

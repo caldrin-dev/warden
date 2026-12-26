@@ -6,7 +6,9 @@ use std::sync::Arc;
 
 use sqlx::Row as _;
 use warden_broker_proto::operation::{Operation, OperationAccess, Principal};
-use warden_broker_proto::{Access, AgentName, CreateRequest, CreatedResponse, Goal, Id, Window};
+use warden_broker_proto::{
+    Access, AgentName, CreateRequest, CreatedResponse, Goal, Id, RequestStatus, Window,
+};
 
 use super::decide::approve_row;
 use super::insert::{Attached, Call};
@@ -22,7 +24,7 @@ use crate::api::launch::Review;
 use crate::approval::passkeys::Assertion;
 use crate::audit::{AuditEvent, Log};
 use crate::notify::doorbell;
-use crate::operation::{Ledger, approved_event};
+use crate::operation::{Ledger, Status, approved_event, status_of_request};
 
 /// Why the requests of a closed launch are cancelled.
 const LAUNCH_ENDED: &str = "the launch ended";
@@ -34,7 +36,29 @@ const RESTARTED: &str = "the broker restarted";
 const NOT_HELD: &str = "the broker does not hold this call any more, so it cannot be approved. \
                         The agent can ask again";
 
-/// The slot of `agent`'s request for operation `id`. Each operation has its own.
+/// What an agent is told of an approved call that can still be sent. It gets no grant, so the
+/// status `approved`, which has one, cannot say it.
+const APPROVED: &str = "the owner approved this call, which gives no grant: only the \
+                        `warden launch` that asked for it can use the approval";
+
+/// What an agent is told of a call that is being sent, or whose reply never came.
+const SENT: &str = "the owner approved this call and it was sent, but its outcome is not known: \
+                    it may have been carried out. It gave no grant";
+
+/// What an agent is told of a call that the provider answered.
+const ANSWERED: &str = "the owner approved this call, it was sent and the provider answered the \
+                        `warden launch` that asked for it. It gave no grant";
+
+/// SQL for whether a row of `requests` is for a call: whether [`slot`] made its slot.
+macro_rules! is_operation {
+    () => {
+        "(starts_with(dedupe_key, agent || '|operation|') IS TRUE)"
+    };
+}
+pub(super) use is_operation;
+
+/// The slot of `agent`'s request for operation `id`. Each operation has its own, and
+/// [`is_operation`] tells it from the slots of other requests.
 fn slot(agent: &AgentName, id: &Id) -> String {
     format!("{agent}|operation|{id}")
 }
@@ -229,12 +253,35 @@ impl Requests {
         .await
     }
 
+    /// The state of request `id` for a call, which the owner approved, as its agent is told
+    /// it. A call that was not sent and can no longer be is `expired` or `revoked`. The rest
+    /// is an `error` whose message says it: `approved` has a grant, and an earlier client
+    /// knows no other word.
+    ///
+    /// # Errors
+    /// Storage failures, and [`RequestError::Corrupt`] if the approval has no record.
+    pub(super) async fn approved_call(&self, id: &Id) -> Result<RequestStatus, RequestError> {
+        let says = |message: &str| RequestStatus::Error {
+            message: message.to_owned(),
+        };
+        match status_of_request(&self.pool, &*self.clock, id).await? {
+            Some(Status::Approved) => Ok(says(APPROVED)),
+            Some(Status::Uncertain) => Ok(says(SENT)),
+            Some(Status::Completed) => Ok(says(ANSWERED)),
+            Some(Status::Expired) => Ok(RequestStatus::Expired),
+            Some(Status::Revoked) => Ok(RequestStatus::Revoked),
+            None => Err(RequestError::Corrupt(
+                "an approved call has no record".to_owned(),
+            )),
+        }
+    }
+
     /// Cancel, as the broker starts, every request for a call: its bytes are gone, so nobody
-    /// could review it. Returns how many there were.
+    /// could review it. Returns how many there were. Part of [`Ledger::end_lost_calls`].
     ///
     /// # Errors
     /// Storage failures.
-    pub async fn cancel_lost_operations(&self) -> Result<usize, RequestError> {
+    pub(crate) async fn cancel_lost_operations(&self) -> Result<usize, RequestError> {
         // One that is over already says so.
         self.expire_due(Scope::All).await?;
         end_access(&self.audit, |log| self.cancel_lost_once(log)).await
@@ -243,11 +290,12 @@ impl Requests {
     async fn cancel_lost_once(&self, log: Log) -> Result<usize, RequestError> {
         let now = self.clock.now();
         let mut tx = begin(&self.pool).await?;
-        let rows = sqlx::query(
+        let rows = sqlx::query(concat!(
             "UPDATE requests SET status = 'cancelled', error = $1, decided_at = $2 \
-             WHERE status = 'pending' \
-             AND substr(dedupe_key, length(agent) + 1, 11) = '|operation|' RETURNING id",
-        )
+             WHERE status = 'pending' AND ",
+            is_operation!(),
+            " RETURNING id"
+        ))
         .bind(RESTARTED)
         .bind(now)
         .fetch_all(&mut *tx)
@@ -286,8 +334,9 @@ pub(crate) async fn cancel_launch(
 ) -> Result<Vec<Id>, RequestError> {
     let rows = sqlx::query(concat!(
         "UPDATE requests SET status = 'cancelled', error = $1, decided_at = $2 \
-         WHERE agent = $3 AND status = 'pending' \
-         AND substr(dedupe_key, length(agent) + 1, 11) = '|operation|' AND ",
+         WHERE agent = $3 AND status = 'pending' AND ",
+        is_operation!(),
+        " AND ",
         super::grants::access_field!("body", "generation"),
         " = $4 RETURNING id"
     ))

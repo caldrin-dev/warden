@@ -85,7 +85,7 @@ pub(super) const STOP: Call = Call {
         effects: "Management access. A job change can execute code, persist access or replace the broker. Nomad cannot compare the job index on stop. A concurrent replacement can be deleted.",
         disclosure: "HTTP status, query metadata, evaluation ID and indexes.",
     },
-    stored: "Management access. A job change can execute code, persist access or replace the broker.",
+    stored: "Management access. A job change can execute code, persist access or replace the broker. Nomad cannot compare the job index on stop. A concurrent replacement can be deleted.",
     deployment: false,
 };
 

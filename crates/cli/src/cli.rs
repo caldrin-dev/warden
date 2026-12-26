@@ -60,6 +60,10 @@ pub(crate) enum Cmd {
         audience: Option<Audience>,
     },
     /// Ask the owner for access and wait for the decision.
+    ///
+    /// Waits as long as the broker keeps the request pending: up to 30 minutes by
+    /// default, set by the server. Killing the command ends the request about two
+    /// minutes later, if nothing else waits for it.
     Request {
         #[command(subcommand)]
         kind: RequestKind,

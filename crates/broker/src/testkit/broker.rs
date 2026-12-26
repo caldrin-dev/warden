@@ -22,6 +22,7 @@ use crate::github_app::GithubApi;
 use crate::identity::TailscaleServeIdentity;
 use crate::load::ApiLoad;
 use crate::offers_cache::RepositoryOfferCache;
+use crate::operation::Ledger;
 use crate::policy::SecretBackend;
 use crate::proxy::ProxyLimits;
 use crate::relay::{RelayEndpoint, RelayLimits, host_key};
@@ -565,7 +566,9 @@ impl TestBroker {
             github: limits.github_api.clone(),
             repository_offers: Arc::new(RepositoryOfferCache::new()),
         };
-        Box::pin(operation::end_lost(&state)).await;
+        Box::pin(Ledger::new(&state).end_lost_calls())
+            .await
+            .expect("ending the calls of the last run");
         let api_load = ApiLoad::default();
         let api_router = crate::api::router(state.clone(), api_load.clone());
         let router = crate::approval::router(state.clone());

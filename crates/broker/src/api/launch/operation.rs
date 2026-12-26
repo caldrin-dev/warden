@@ -259,10 +259,6 @@ fn reserve_step(
     workflow.reserve(root.clone(), request).map(Some)
 }
 
-/// What the owner is told of a call that stops a job.
-const STOP_RACE: &str =
-    " Nomad cannot compare the job index on stop. A concurrent replacement can be deleted.";
-
 async fn propose(
     state: &AppState,
     signer: &Identity,
@@ -290,9 +286,6 @@ async fn propose(
     };
     if let Some(child) = &step {
         deadline = deadline.min(child.root().scope().end_before);
-    }
-    if request.method == Method::DELETE && request.path_and_query.path().starts_with("/v1/job/") {
-        policy.effects.push_str(STOP_RACE);
     }
     let capacity = state
         .requests
