@@ -192,7 +192,8 @@ By default the App item's limits still apply. With 1Password Connect,
 write levels held by both the App and the installation, including new
 permissions. An admin level still requires an explicit `extra_permissions`
 entry. This setting leaves defaults, installations, automatic rules and
-the release App alone.
+the release App alone. A native controller's operations use what GitHub said for
+up to [a minute](threat-model.md#github-tokens). A permission you add works at once.
 
 ## File-managed approvals
 

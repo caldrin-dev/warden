@@ -10,6 +10,16 @@ leaves other release tags open. This makes a hurried approval (risk 1) cost more
 ratings do not change. Details are in
 [the threat model](threat-model.md#phone-approved-releases).
 
+**2026-12-26, remembered GitHub permissions.** With
+`WARDEN_GITHUB_REQUEST_ALL=1`, the checks of a native controller's operation use
+what GitHub said the App holds for up to 60 seconds. A permission removed at
+GitHub is noticed that much later by the broker, unless GitHub refuses a token
+first. It cannot be minted into a new token. The
+[threat model](threat-model.md#github-tokens) lists what is still read each
+time. Calls to GitHub now share one HTTP client, with the same TLS, redirect,
+proxy and time limits, that keeps idle connections for 30 seconds. No rating
+changes.
+
 **2026-12-26, longer automatic approvals.** A rule can give grants of more than one hour,
 by the owner's choice. Risk 2 increases within the scope of such a rule: a compromised
 agent machine keeps a live grant for longer. The default stays 15 minutes, the review page

@@ -21,6 +21,9 @@ use zeroize::Zeroizing;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Time allowed for the whole call.
 const TIMEOUT: Duration = Duration::from_secs(30);
+/// How long an unused connection is kept for the next call. Short, so that a call that is
+/// never repeated does not go out on a connection the network dropped in the meantime.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// Largest answer accepted by default; a real one is a few hundred bytes.
 pub(crate) const MAX_RESPONSE_BYTES: usize = 64 * 1024;
 /// How far in the past the JWT's `iat` is set, for clock drift (GitHub's advice).
@@ -74,6 +77,7 @@ pub(crate) fn client(ca_pem: Option<&[u8]>) -> Result<Client, Failure> {
         .referer(false)
         .no_proxy()
         .retry(reqwest::retry::never())
+        .pool_idle_timeout(IDLE_TIMEOUT)
         .connect_timeout(CONNECT_TIMEOUT)
         .timeout(TIMEOUT);
     if let Some(pem) = ca_pem {
