@@ -263,6 +263,60 @@ fn setting_a_key_switches_the_agent_and_is_on_record() {
     assert!(agents.contains("SHA256:"), "{agents}");
 }
 
+/// An agent `build-agent` with an automatic approval rule, which a new key stops.
+fn with_a_rule() -> Server {
+    let server = Server::new();
+    server.succeeds(&["agent", "add", "build-agent"]);
+    server.change(
+        "INSERT INTO automatic_rules (id, agent, repository, extras, revision, state, generation) \
+         VALUES ('0123456789abcdef0123456789abcdef', 'build-agent', 'example/app', '', 1, \
+                 'enabled', 1)",
+    );
+    server
+}
+
+/// The entries that wait in the database for the log.
+fn waiting(server: &Server) -> Vec<String> {
+    with_database(&server.path("db.sqlite"), async |pool| {
+        sqlx::query_scalar("SELECT event FROM unwritten_audit ORDER BY id")
+            .fetch_all(pool)
+            .await
+            .unwrap()
+    })
+}
+
+/// No server runs here, so nothing else would write it.
+#[test]
+fn what_a_new_key_stops_is_on_record_when_the_command_ends() {
+    let server = with_a_rule();
+    let set = server.succeeds(&["agent", "set-key", "build-agent", PUBLIC_KEY]);
+    assert_eq!(server.audited("agent_key_set"), 1);
+    assert_eq!(server.audited("automatic_rule_stopped"), 1);
+    assert_eq!(waiting(&server), [] as [String; 0]);
+    assert!(!stderr(&set).contains("warning"), "{}", stderr(&set));
+}
+
+#[test]
+fn a_key_is_set_even_if_what_it_stops_cannot_be_recorded_yet() {
+    let server = with_a_rule();
+    server.change(
+        "CREATE TRIGGER refuse_it BEFORE INSERT ON audit_entries FOR EACH ROW \
+         WHEN (strpos(NEW.line, 'automatic_rule_stopped') > 0) EXECUTE FUNCTION test_refuse()",
+    );
+    let set = server.succeeds(&["agent", "set-key", "build-agent", PUBLIC_KEY]);
+    let said = stderr(&set);
+    assert!(said.contains("now signs requests with key"), "{said}");
+    assert!(said.contains("warning"), "{said}");
+    assert!(said.contains("wait in the database"), "{said}");
+    assert_eq!(server.audited("agent_key_set"), 1);
+    assert_eq!(server.audited("automatic_rule_stopped"), 0);
+    let left = waiting(&server);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(left[0].contains("automatic_rule_stopped"), "{left:?}");
+    let agents = stdout(&server.succeeds(&["agent", "list"]));
+    assert!(agents.contains("SHA256:"), "{agents}");
+}
+
 #[test]
 fn a_bad_key_or_unknown_agent_changes_nothing() {
     let server = Server::new();

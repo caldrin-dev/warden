@@ -556,7 +556,7 @@ async fn add_key_agent_refuses_a_taken_name_or_key() {
     ));
     assert!(matches!(
         agents::set_key_audited(&pool, &audit, &name("bot"), &key).await,
-        Ok(())
+        Ok(None)
     ));
     agents::add(&pool, &name("bearer")).await.unwrap();
     assert!(matches!(
@@ -645,7 +645,9 @@ async fn set_key_is_not_made_when_the_audit_fails() {
     warden_broker::testkit::repair_audit_log(&pool).await;
     let writing = warden_broker::testkit::hold_write_lock(&pool).await;
     for late in [
-        agents::set_key_audited(&pool, &audit, &name("bot"), &key).await,
+        agents::set_key_audited(&pool, &audit, &name("bot"), &key)
+            .await
+            .map(drop),
         agents::add_key_audited(&pool, &audit, &name("new"), &key).await,
     ] {
         assert!(

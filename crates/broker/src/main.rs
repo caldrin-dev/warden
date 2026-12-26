@@ -419,13 +419,20 @@ async fn agent(command: AgentCommand) -> Result<()> {
             let key =
                 agents::AgentPublicKey::parse(&public_key).context("refusing the public key")?;
             let audit = open_audit(&pool).await?;
-            agents::set_key_audited(&pool, &audit, &name, &key)
+            let waiting = agents::set_key_audited(&pool, &audit, &name, &key)
                 .await
                 .with_context(|| format!("setting the key of agent {name}"))?;
             eprintln!(
                 "agent {name} now signs requests with key {}; any bearer key it had no longer works",
                 key.fingerprint()
             );
+            if let Some(why) = waiting {
+                eprintln!(
+                    "warning: audit entries still wait in the database, such as those of the \
+                     rules that the new key stopped: {why}. A running server moves them to the \
+                     log once it can"
+                );
+            }
         }
         AgentCommand::List => {
             for agent in agents::list(&pool).await? {

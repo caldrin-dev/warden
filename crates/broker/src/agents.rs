@@ -8,6 +8,7 @@
 //! the request-signing layer; this module only stores and validates the keys.
 
 use std::fmt;
+use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -20,7 +21,9 @@ use warden_broker_proto::signing::{SigningKeyError, SigningPublicKey};
 use zeroize::Zeroizing;
 
 use crate::audit::{AuditError, AuditEvent, AuditLog};
-use crate::requests::{Clock as _, SystemClock, begin_recorded, commit_recorded};
+use crate::requests::{
+    Clock, StoredEntries, SystemClock, begin_recorded, commit_recorded, write_entries,
+};
 
 /// Prefix of every agent key.
 const KEY_PREFIX: &str = "wdn_";
@@ -500,18 +503,24 @@ pub async fn add_key_audited(
 /// so it stops working at once. The change is made only if the audit entry
 /// was written.
 ///
+/// A new key also stops the agent's automatic approval rules and ends what they approved.
+/// The database stores the entries of that to wait for the log, in the same transaction,
+/// and they are moved to the log right after it. That fails nothing: if entries still
+/// wait, this returns why, and a running server moves them later.
+///
 /// # Errors
 ///
 /// [`AgentError::Unknown`] if no such agent exists; [`AgentError::Revoked`]
 /// if it is revoked; [`AgentError::KeyInUse`] if another agent, revoked or not, has this key;
 /// [`AgentError::Audit`] if the audit log could not be written (nothing is
-/// changed); [`AgentError::Db`] on database failure.
+/// changed, unless the outcome of the commit is unknown); [`AgentError::Db`] on database
+/// failure.
 pub async fn set_key_audited(
     pool: &PgPool,
     audit: &AuditLog,
     name: &AgentName,
     key: &AgentPublicKey,
-) -> Result<(), AgentError> {
+) -> Result<Option<String>, AgentError> {
     // Checked here so a refusal writes nothing, and again where it is stored.
     let mut conn = pool.acquire().await?;
     check_can_set_key(&mut conn, name, key).await?;
@@ -535,7 +544,15 @@ pub async fn set_key_audited(
     .await?;
     commit_recorded(audit, tx, events).await?;
 
-    Ok(())
+    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    // Which rows the trigger added is not known here, so none are named as this change's.
+    let own = StoredEntries::default();
+    let written = write_entries(pool, &Arc::new(audit.clone()), &own, &clock).await;
+    let why = written.cause.or(written.stuck);
+    if let Some(cause) = &why {
+        tracing::error!(cause, agent = %name, "audit entries still wait after a key change");
+    }
+    Ok(why)
 }
 
 /// Refuse switching agent `name` to `key` if it does not exist or is revoked, or

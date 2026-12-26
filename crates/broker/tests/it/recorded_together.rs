@@ -196,9 +196,8 @@ impl Fixture {
             }),
             Flow::KeyChanged => Box::pin(async move {
                 let key = AgentPublicKey::parse(OTHER_KEY).unwrap();
-                agents::set_key_audited(&pool, &audit, &agent("other"), &key)
-                    .await
-                    .map_err(|e| e.to_string())
+                let made = agents::set_key_audited(&pool, &audit, &agent("other"), &key).await;
+                made.map(drop).map_err(|e| e.to_string())
             }),
             Flow::EnrollmentCode => Box::pin(async move {
                 let made = passkeys.create_enrollment_code().await;
