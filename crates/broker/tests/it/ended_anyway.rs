@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use warden_broker::audit;
+use warden_broker::audit::{self, AuditEvent};
 use warden_broker::requests::{self, AuditOutcome, Clock, FAR_FUTURE};
 use warden_broker::testkit::{TestBroker, break_audit_log, repair_audit_log, wait};
 use warden_broker_proto::{AgentName, Id, RequestStatus, Window};
@@ -218,6 +218,40 @@ const EVERY: [Ending; 6] = [
     Ending::Cancel,
     Ending::Expire,
 ];
+
+/// What waited in memory and in the database when the server stops is stored once.
+#[tokio::test]
+async fn a_clean_stop_stores_what_waits_in_memory_once() {
+    let broker = TestBroker::new().await;
+    let state = broker.state();
+    let ended = |n: usize| AuditEvent::Error {
+        context: "test".to_owned(),
+        message: format!("event {n}"),
+    };
+    break_audit_log(&state.pool).await;
+    assert!(state.audit.append_late(ended(0)).await);
+    sql(&broker, "ALTER TABLE unwritten_audit RENAME TO away").await;
+    for n in 1..4 {
+        assert!(!state.audit.append_late(ended(n)).await);
+    }
+    sql(&broker, "ALTER TABLE away RENAME TO unwritten_audit").await;
+    repair_audit_log(&state.pool).await;
+
+    for _ in 0..2 {
+        state.requests.flush_held_at_shutdown().await;
+        assert_eq!(state.audit.queued_entries(), 0);
+    }
+    // The next start writes what waited in the database.
+    state.requests.flush_waiting_entries().await;
+    audit::verify(&state.pool).await.unwrap();
+    let written = warden_broker::testkit::audit_entries(&state.pool).await;
+    let messages: Vec<_> = written
+        .iter()
+        .map(|line| line["event"]["message"].as_str().unwrap())
+        .filter(|message| message.starts_with("event "))
+        .collect();
+    assert_eq!(messages, ["event 1", "event 2", "event 3", "event 0"]);
+}
 
 #[tokio::test]
 async fn access_ends_with_a_refused_chain() {
