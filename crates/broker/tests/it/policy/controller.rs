@@ -329,6 +329,7 @@ async fn a_controller_github_destination_reads_the_item_list_once() {
     ] {
         let mut fields = full(key.as_bytes());
         fields.push(field("default_permissions", "metadata:read"));
+        fields.push(field("extra_permissions", "metadata:read"));
         let server = with_item(fields).await;
         let permission = json!({"kind": "github", "right": right});
         let controller = Controller::new(&server, &permission).await;

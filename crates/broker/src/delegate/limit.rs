@@ -526,8 +526,9 @@ pub(super) async fn destination(state: &AppState, intent: &Intent) -> Result<Str
     }
 }
 
-/// The App of the intent's repository, whose limits allow the rights the action needs,
-/// and those rights.
+/// The App of the intent's repository, whose item permits the rights the action needs,
+/// and those rights, none of them sensitive. Whether the installation holds them is for
+/// GitHub to say when the token is minted.
 pub(super) async fn app_for(
     state: &AppState,
     intent: &Intent,
@@ -535,11 +536,7 @@ pub(super) async fn app_for(
     let right = github_right(&intent.action).ok_or(Failure::Denied)?;
     let wanted = PermissionSet::parse(right).map_err(|_| Failure::Denied)?;
     let allowed = |limits: &GithubPermissionPolicy| {
-        limits
-            .default
-            .union(&limits.allowed_extras)
-            .covers_all(&wanted)
-            && wanted.sensitive().next().is_none()
+        limits.permits_all(&wanted) && wanted.sensitive().next().is_none()
     };
     let app = state
         .backend

@@ -11,6 +11,7 @@ fn with_an_app() -> Fake {
         github_app: GithubAppProbe::Loaded {
             app_id: "123".to_owned(),
             installation_id: 456,
+            sensitive_defaults: Vec::new(),
         },
         ..Fake::healthy()
     }

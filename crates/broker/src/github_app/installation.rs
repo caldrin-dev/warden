@@ -81,6 +81,18 @@ impl InstallationPermissions {
             })
             .collect()
     }
+
+    /// What of `wanted` the installation holds, each entry at the lower of the two levels:
+    /// never more than `wanted`. `metadata:read`, which every installation has, stays.
+    #[must_use]
+    pub fn held_of(&self, wanted: &PermissionSet) -> PermissionSet {
+        wanted.capped(|name| match self.0.get(name) {
+            Some(1) => Some(Level::Read),
+            Some(2) => Some(Level::Write),
+            Some(3) => Some(Level::Admin),
+            _ => None,
+        })
+    }
 }
 
 /// Read the permissions of `key`'s installation with the App JWT. `now` is Unix

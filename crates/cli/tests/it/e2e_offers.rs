@@ -223,7 +223,7 @@ async fn list_shows_default_and_extras() {
         .backend
         .set_github_permissions(Some(GithubPermissionPolicy {
             default: set("contents:write,metadata:read"),
-            allowed_extras: set("actions:read,workflows:write"),
+            allowed_extras: Some(set("actions:read,workflows:write")),
         }));
     let listed = text(&s.warden_in(&s.outside(), &["list"]).stdout);
     assert!(

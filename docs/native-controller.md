@@ -120,8 +120,8 @@ can change the endpoint or mix of ordinary rights without a new binary.
 
 Sensitive, administrative and unknown rights require the owner's passkey
 through [GitHub requests](agent-usage.md). For exact sets on that path,
-set the App's `default_permissions` to `metadata:read` and put selectable
-rights in `extra_permissions`. The CLI adds requested rights to the App
+set the App's `default_permissions` to `metadata:read`. If you set
+`extra_permissions`, it must hold the selectable rights. The CLI adds requested rights to the App
 defaults. A preview alone never grants authority to a controller.
 
 ## Preview a permission set
@@ -307,6 +307,10 @@ operation separately.
    with the session UUID, generation UUID and broker fingerprint.
    Consumption is atomic and precedes dispatch. A consumed request may
    already have changed upstream state. Never replay it after response loss.
+   The broker learns whether the GitHub App holds a right only here, when it
+   asks GitHub for the token. If the App lacks the right or cannot reach the
+   repository, the answer is 403 `denied` and nothing was sent to the
+   repository. Add the right to the App, then send a new request.
 6. Withdraw active calls with `revoke`. On termination send
    `POST /native/close/{generation}`, verify the returned `closed` UUID
    and retry uncertain cleanup. A closed launch remains fenced across

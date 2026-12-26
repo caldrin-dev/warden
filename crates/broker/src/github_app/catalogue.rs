@@ -65,12 +65,6 @@ impl<'de> Deserialize<'de> for Rights {
     }
 }
 
-/// What GitHub says the App is registered for, and what its installation holds.
-pub(super) struct Held {
-    registered: Rights,
-    installed: Rights,
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Catalogue {
@@ -129,14 +123,13 @@ impl GithubApi {
         self.live_permissions(key, Some(owner), now).await
     }
 
-    /// Ask GitHub. The account and App must match before consulting public
-    /// documentation, and a suspended installation is an error.
-    pub(super) async fn held(
+    /// The account and App must match before consulting public documentation.
+    async fn authenticated_rights(
         &self,
         key: &GithubAppKey,
         owner: Option<&str>,
         now: i64,
-    ) -> Result<Held, MintError> {
+    ) -> Result<(Rights, Rights), MintError> {
         let signer = key.clone();
         let bearer = tokio::task::spawn_blocking(move || jwt(&signer, now))
             .await
@@ -162,17 +155,7 @@ impl GithubApi {
         {
             return Err(MintError::WrongScope);
         }
-        let held = Held {
-            registered: app.permissions,
-            installed: installation.permissions,
-        };
-        if [&held.registered, &held.installed]
-            .iter()
-            .any(|Rights(rights)| rights.get("metadata").map(String::as_str) != Some("read"))
-        {
-            return Err(MintError::Malformed);
-        }
-        Ok(held)
+        Ok((app.permissions, installation.permissions))
     }
 
     /// Registration and installation are both current requirements. A
@@ -183,31 +166,26 @@ impl GithubApi {
         owner: Option<&str>,
         now: i64,
     ) -> Result<Catalogue, MintError> {
-        let held = self.held(key, owner, now).await?;
-        self.describe(key, &held, now).await
-    }
-
-    /// What `held` means under the limits of `key`'s item.
-    pub(super) async fn describe(
-        &self,
-        key: &GithubAppKey,
-        held: &Held,
-        now: i64,
-    ) -> Result<Catalogue, MintError> {
-        let Held {
-            registered: Rights(registered),
-            installed: Rights(installed),
-        } = held;
+        let (Rights(registered), Rights(installed)) =
+            self.authenticated_rights(key, owner, now).await?;
+        if registered.get("metadata").map(String::as_str) != Some("read")
+            || installed.get("metadata").map(String::as_str) != Some("read")
+        {
+            return Err(MintError::Malformed);
+        }
         let reference = self.reference(now).await;
         let limits = key.permissions();
-        let ceiling = limits.default.union(&limits.allowed_extras);
+        let configured = limits
+            .default
+            .iter()
+            .chain(limits.allowed_extras.iter().flat_map(PermissionSet::iter));
         let names: BTreeSet<String> = reference
             .entries
             .keys()
             .chain(registered.keys())
             .chain(installed.keys())
             .cloned()
-            .chain(ceiling.iter().map(|p| p.name().to_owned()))
+            .chain(configured.map(|p| p.name().to_owned()))
             .collect();
         if names.len() > 512 {
             return Err(MintError::TooLarge);
@@ -252,10 +230,10 @@ impl GithubApi {
                 if right.is_sensitive() {
                     row.sensitive.insert(level);
                 }
-                if app >= Some(level) && held >= Some(level) && ceiling.covers(&right) {
+                if app >= Some(level) && held >= Some(level) && limits.permits(&right) {
                     row.requestable.insert(level);
                     if row.name != "metadata"
-                        && limits.allowed_extras.covers(&right)
+                        && limits.allows_extra(&right)
                         && !limits.default.covers(&right)
                     {
                         row.extras.insert(level);
@@ -300,38 +278,6 @@ impl Catalogue {
         } else {
             Ok(absent)
         }
-    }
-
-    /// The earlier request-all opt-in never included admin. Only an explicit
-    /// item entry may offer that level. A name newly reported at a single
-    /// level cannot imply that any other level is available.
-    pub(crate) fn requestable(&self, explicit: &PermissionSet) -> Result<PermissionSet, MintError> {
-        let mut values = Vec::new();
-        for row in &self.permissions {
-            // With admin held but only ordinary ranks enabled, public data
-            // may be the only evidence that a smaller token is supported.
-            if !self.reference_complete
-                && !row.exact_levels
-                && row.app == Some(Level::Admin)
-                && row.installed == Some(Level::Admin)
-                && !explicit
-                    .iter()
-                    .any(|p| p.name() == row.name && p.level() == Level::Admin)
-            {
-                return Err(MintError::Unreachable);
-            }
-            if let Some(level) = row.levels.iter().rev().find(|&&level| {
-                row.app >= Some(level)
-                    && row.installed >= Some(level)
-                    && (level != Level::Admin
-                        || explicit
-                            .iter()
-                            .any(|p| p.name() == row.name && p.level() == Level::Admin))
-            }) {
-                values.push(format!("{}:{level}", row.name));
-            }
-        }
-        PermissionSet::parse(&values.join(",")).map_err(|_| MintError::Malformed)
     }
 
     pub(crate) fn constrain(&mut self, rights: &BTreeSet<String>) {

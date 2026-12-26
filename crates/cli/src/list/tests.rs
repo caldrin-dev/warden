@@ -43,6 +43,7 @@ fn empty() -> Offers {
             max_window: None,
             default_permissions: None,
             extra_permissions: None,
+            any_extra_permission: false,
         },
         commit_signing: Availability { available: false },
         releases: Availability { available: false },
@@ -108,6 +109,7 @@ fn render_full_and_name_items() {
         max_window: Some(Window::D30),
         default_permissions: None,
         extra_permissions: None,
+        any_extra_permission: false,
     };
     offers.commit_signing = Availability { available: true };
     offers.releases = Availability { available: true };
@@ -449,6 +451,25 @@ async fn client_reads_both_offers_routes() {
 }
 
 #[test]
+fn render_says_when_the_owner_set_no_limit_on_extras() {
+    let mut offers = empty();
+    offers.github = GithubOffer {
+        configured: true,
+        max_window: Some(Window::D30),
+        default_permissions: Some(
+            GrantedPermissions::parse("contents:write,metadata:read").unwrap(),
+        ),
+        extra_permissions: None,
+        any_extra_permission: true,
+    };
+    let text = render(&offers, None);
+    assert!(
+        text.contains("--extra-permissions`): any that the GitHub App holds\n"),
+        "{text}"
+    );
+}
+
+#[test]
 fn render_shows_the_default_and_the_extras_with_sensitive_ones_marked() {
     let mut offers = empty();
     offers.github = GithubOffer {
@@ -461,6 +482,7 @@ fn render_shows_the_default_and_the_extras_with_sensitive_ones_marked() {
             GrantedPermissions::parse("actions:read,repository_projects:admin,workflows:write")
                 .unwrap(),
         ),
+        any_extra_permission: false,
     };
     let text = render(&offers, None);
     assert!(text.contains("  Default permissions: contents:write,metadata:read\n"));
@@ -479,6 +501,7 @@ fn render_omits_the_sensitive_note_when_no_extra_is_sensitive() {
         max_window: None,
         default_permissions: None,
         extra_permissions: Some(GrantedPermissions::parse("actions:read").unwrap()),
+        any_extra_permission: false,
     };
     let text = render(&offers, None);
     assert!(text.contains("actions:read\n"));
@@ -497,6 +520,7 @@ fn repository_permissions_are_shown_only_for_the_selected_checkout() {
             GrantedPermissions::parse("contents:read,metadata:read").unwrap(),
         ),
         extra_permissions: Some(GrantedPermissions::parse("checks:write").unwrap()),
+        any_extra_permission: false,
     }));
     let text = render(&offers, Some(&Repository::Offer(local)));
     assert!(text.contains("Default permissions: contents:read,metadata:read"));

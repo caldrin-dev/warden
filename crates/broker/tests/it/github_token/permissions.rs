@@ -31,7 +31,7 @@ pub(super) fn set_default(broker: &TestBroker, default: &str) {
         .backend
         .set_github_permissions(Some(GithubPermissionPolicy {
             default: set(default),
-            allowed_extras: PermissionSet::metadata_only(),
+            allowed_extras: Some(PermissionSet::metadata_only()),
         }));
 }
 

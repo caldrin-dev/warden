@@ -1,10 +1,11 @@
 //! Settings of an earlier version, which stop the server and doctor while they are set.
-//! Ignoring one could hide a move into the database that was not finished.
+//! Ignoring one could hide a move into the database that was not finished, or a limit
+//! that now lies elsewhere.
 
 use super::ConfigError;
 
 /// Each with what replaces it.
-const REMOVED: [(&str, &str); 4] = [
+const REMOVED: [(&str, &str); 5] = [
     (
         "WARDEN_DB_PATH",
         "set WARDEN_DEPLOYMENT to the content of the file it names, then remove it",
@@ -23,6 +24,12 @@ const REMOVED: [(&str, &str); 4] = [
         "WARDEN_RELAY_HOST_KEY_PATH",
         "set WARDEN_RELAY_HOST_KEY_FILE to a secret file with the key of the file it names, then \
          remove it",
+    ),
+    (
+        "WARDEN_GITHUB_REQUEST_ALL",
+        "an agent may request what the GitHub App's installation holds, unless the App's item \
+         has the field extra_permissions, which is then the limit. Check that field, then \
+         remove the variable",
     ),
 ];
 

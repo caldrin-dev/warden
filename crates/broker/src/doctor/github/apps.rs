@@ -231,7 +231,8 @@ async fn agents_installation(
     Ok((registered, installation, jwt))
 }
 
-/// Whether the installation holds every permission the item offers to agents.
+/// Whether the installation holds every permission the item names: its default and, when
+/// the owner limits them, the extras.
 fn permissions_check(
     app: &GithubAppKey,
     label: &str,
@@ -239,14 +240,21 @@ fn permissions_check(
     installed: &InstallationPermissions,
 ) -> Check {
     let policy = app.permissions();
-    let offered = policy.default.union(&policy.allowed_extras);
+    let (offered, more) = match &policy.allowed_extras {
+        Some(limit) => (policy.default.union(limit), ""),
+        None => (
+            policy.default.clone(),
+            " The item has no extra_permissions, so agents may also ask you for anything else \
+             the installation holds.",
+        ),
+    };
     let missing = installed.missing(&offered);
     if missing.is_empty() {
         let held: Vec<Permission> = offered.iter().collect();
         return Check::pass(
             PERMISSIONS,
             format!(
-                "{label}: the installation holds what the item offers: {}.",
+                "{label}: the installation holds what the item offers: {}.{more}",
                 names(&held)
             ),
         );

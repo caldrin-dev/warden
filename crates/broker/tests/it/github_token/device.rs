@@ -8,7 +8,7 @@ use warden_broker::testkit::github_app::minted_answer;
 use warden_broker::testkit::upstream::{Gate, Scripted};
 use warden_broker::testkit::{TestBroker, TestResponse};
 use warden_broker_proto::Window;
-use warden_broker_proto::github_token::REPOSITORY_UNREACHABLE;
+use warden_broker_proto::github_token::{INSTALLATION_LOST, REPOSITORY_UNREACHABLE};
 
 pub(super) const AGENT: &str = "build-agent";
 const REPO: &str = "example-owner/example-repo";
@@ -207,6 +207,51 @@ async fn a_call_that_waited_for_a_refused_refresh_gets_the_usable_token() {
     assert_eq!(reuse.status, StatusCode::OK, "{}", reuse.body);
     assert_eq!(reuse.json()["token"], "ghs_device_0123456789");
     assert_eq!(super::github_calls(&upstream).len(), 3);
+}
+
+/// Once the App lost a permission, a plain call goes on with the rest, and a call that names
+/// the whole set is refused by name: neither gets the other's answer.
+#[tokio::test]
+async fn a_reduced_plain_token_never_answers_a_call_that_names_the_whole_set() {
+    let (broker, _, upstream) = super::configured_on_fake().await;
+    let state = broker.state();
+    warden_broker::agents::add_device(&state.pool, &state.audit, &AGENT.parse().unwrap())
+        .await
+        .unwrap();
+    super::approve(&broker, &upstream, AGENT, Window::D7).await;
+    let left = [
+        ("contents", "write"),
+        ("metadata", "read"),
+        ("pull_requests", "write"),
+    ];
+    upstream.answer_github_installation(Some(super::installation(&left)));
+    upstream.script_github_token(Scripted::with_body(422, "{}"));
+    upstream.script_github_token(super::token_answer(
+        "ghs_device_0123456789",
+        broker.clock.now() + 3600,
+        &[(1001, REPO)],
+        &left,
+        "selected",
+    ));
+    let plain = || ask(&broker, REUSE, json!({"repository": REPO}));
+    let reduced = plain().await;
+    assert_eq!(reduced.status, StatusCode::OK, "{}", reduced.body);
+    assert_eq!(reduced.json()["lost"], json!(["issues:write"]));
+
+    upstream.script_github_token(Scripted::with_body(422, "{}"));
+    let whole = "contents:write,issues:write,metadata:read,pull_requests:write";
+    let named = json!({"repository": REPO, "permissions": whole});
+    let refused = ask(&broker, REUSE, named).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    let why = format!("{INSTALLATION_LOST}issues:write");
+    assert!(refused.body.contains(&why), "{}", refused.body);
+
+    // The plain token stays in use, and still says what it lacks.
+    let calls = super::github_calls(&upstream).len();
+    let again = plain().await;
+    assert_eq!(again.json()["token"], "ghs_device_0123456789");
+    assert_eq!(again.json()["lost"], json!(["issues:write"]));
+    assert_eq!(super::github_calls(&upstream).len(), calls);
 }
 
 /// Every answer from the device cache reads the App's item again, so that it follows
