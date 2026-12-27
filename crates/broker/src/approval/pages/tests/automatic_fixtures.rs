@@ -1,13 +1,18 @@
 //! The pages of automatic approval rules and of the grants they made.
 
 use maud::Html;
-use warden_broker_proto::Window;
+use warden_broker_proto::{Id, Window};
 
 use super::super::{access, automatic, history};
 use super::{NOW, active_grants, github_fixtures, history_entries, id, pending, ssh_destination};
 use crate::policy::SshMode;
 use crate::requests::automatic::{BoundKey, Rule, RulePlan, RuleVersion};
-use crate::requests::{HistoryEntry, LinkHosts};
+use crate::requests::{HistoryEntry, LinkHosts, LinkedRule};
+
+/// The first version of `rule`, behind a decision.
+pub(super) const fn linked(rule: Id) -> LinkedRule {
+    LinkedRule { rule, revision: 1 }
+}
 
 pub(super) fn remembered_ssh_pages() -> Vec<(&'static str, Html)> {
     use crate::requests::automatic::{
@@ -16,7 +21,7 @@ pub(super) fn remembered_ssh_pages() -> Vec<(&'static str, Html)> {
     let (mut rule, mut plan) = page_fixture();
     let mut grant = active_grants().pop().unwrap();
     grant.auto_approved = true;
-    grant.automatic_rule = Some(rule.id.clone());
+    grant.automatic_rule = Some(linked(rule.id.clone()));
     grant.not_before = NOW - 180;
     grant.not_after = NOW + 720;
     let view = pending(
@@ -371,7 +376,7 @@ pub(super) fn automatic_pages() -> Vec<(&'static str, Html)> {
         ])
         .unwrap(),
     );
-    grant.automatic_rule = Some(rule.id.clone());
+    grant.automatic_rule = Some(linked(rule.id.clone()));
     grant.auto_approved = true;
     grant.not_before = NOW - 120;
     grant.not_after = NOW + 780;
@@ -388,8 +393,7 @@ pub(super) fn automatic_pages() -> Vec<(&'static str, Html)> {
             granted_secs: Some(900),
             details: crate::requests::history::Details {
                 automatic: Some(AutomaticDecision {
-                    rule: rule.id,
-                    revision: 1,
+                    linked: linked(rule.id),
                     reused: false,
                 }),
                 grant: Some(grant.grant_id.clone()),

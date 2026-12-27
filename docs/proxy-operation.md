@@ -77,11 +77,21 @@ owner listener.
 Each operation is stored as an ordinary request, with the access kind `operation`. It rings
 the owner once, is listed in **Pending** and **History**, and is approved or denied on
 `/approve/{token}` like any other. **Review** in Pending gives it a new link. Its agent can
-cancel it, and it ends when nobody decides or nobody waits for it any more.
+cancel it, and it ends when nobody decides or nobody waits for it any more. One that a
+[rule](#always-approve-a-type-of-call) approves rings nobody and is never pending.
 
 The database keeps the provider, namespace, region, target, repository, project, method, path
-without its query, effects, launch and digest. It keeps no query, header or body: those are
-only in the broker's memory, and on the approval page. At most 128 calls and 16 MiB of
+without its query, type of call, launch and digest. The type says what the query decides, such as
+a stop that also deletes the job, or that a list has a filter. Of the body it keeps one thing: the
+ID of the job that a registration, a plan or a deployment names, because `nomad job run` sends
+`PUT /v1/jobs` for every job. The broker keeps only an ID that it could check: at most 128 letters,
+digits, `-`, `_` and `.`. The rest of the body, the query and the headers are only in the broker's
+memory, and on the approval page.
+
+The approval page, Pending, Access, History and the page of a rule say what a call does and the
+worst it can do from that type, and name that job. The notification and the audit log say what the
+call does and name the job, without the warning. A stored type that the broker cannot read counts
+as a call that warden does not know. At most 128 calls and 16 MiB of
 escaped details are held at once, of which one agent can have 40 calls and 12 MiB. A call is
 forgotten when its request ends without an approval, when it was answered or cancelled, when
 its launch ends, when its agent is revoked, or when its time is over. A deployment is held
@@ -108,8 +118,52 @@ every request for a call that still waits, with the reason `the broker restarted
 every approved call that was not sent and every deployment with steps left, and stops every call
 that was sent and has no answer, whose outcome stays unknown.
 
-An approval allows one call, or one deployment, and makes no grant. It cannot be saved as a
-rule: each operation asks the owner.
+An approval allows one call, or one deployment, and makes no grant.
+
+### Always approve a type of call
+
+**Always approve…** on the approval page saves a rule for the type of the call, for example
+"deploy any version of job web in namespace default". Later calls of that type are approved
+without asking the owner, whatever their query values, headers and body. Each is still a
+request of its own that is sent once, [within five minutes](#how-long-a-call-lives) and before the
+rule ends, and Access and History say which rule approved it.
+
+A rule matches the agent and its key, the target, project, repository, region and namespace, the
+action, and the job, node or variable that the call names. For a deployment it also matches
+whether a log can be returned. It stores nothing else of the call. Anything different asks
+the owner.
+
+- **Calls that name an allocation, evaluation or deployment by its ID** reach it in whatever
+  namespace it is, because Nomad looks it up by ID. That includes exec, logs and restarts. A
+  rule for one of these covers every job of every namespace, whatever namespace a call names, and
+  the page says so. A Nomad agent that runs the allocation itself does not check the region
+  either, so a rule to read, restart or signal an allocation, for its logs or for exec has no
+  region.
+- **A list with a `filter`** is a search, and a rule for the plain list does not cover it. Nomad
+  runs the filter on everything it stores of a job, node, allocation, evaluation, deployment or
+  variable, also on what the [answer](#nomad-http-output) withholds. Whether something is found,
+  or the filter fails, tells the agent about that value, and repeated searches can read it
+  whole: a password in a job's environment, for example. Only the contents of variables are
+  encrypted when the filter runs. The page of a single search warns of this too.
+- **A plan** changes nothing, but its answer says whether each group of the job differs from the
+  stored one. An agent that repeats a plan with a guessed value learns whether the guess is right,
+  also for a value that the answer withholds. So a plan is not marked Read-only, and its page and
+  that of a rule for it say this.
+- **A stop** is a type of its own when it deletes the job for good (`purge`), when it reaches every
+  region (`global=true`) and when it does both. A rule for one does not cover another.
+- **A rule to deploy a job** also lets the agent stop it, with a version that says so or that runs
+  nothing.
+- **A rule to change deployments** covers marking their allocations healthy or unhealthy, as well
+  as promoting, pausing, resuming, failing and unblocking them.
+- **A call that warden does not know, or that could be read in two ways,** is matched by its exact
+  method and path only. Examples are an encoded or empty path part, a wildcard namespace for one
+  job and a body that names another object than the path. The page warns in red that the call
+  is unknown to warden.
+- **When the target's address, credentials or TLS settings, or the launcher policy, change,** the
+  rule stops and shows **Needs review**, and the call asks the owner.
+- **Pausing or removing the rule, or its end date,** ends what it approved. A call that is waiting for
+  its answer is cut off, and a deployment gets no further step. What was already sent may
+  still take effect.
 
 Until it is over, **Access** lists the approved call with **Revoke**, which works in whatever
 state the audit log and the server's clock are. It stops a call that is not sent yet, ends one
@@ -142,18 +196,22 @@ say it:
 | Nomad refused it | Nomad refused it (409) | `error`: Nomad refused it (409) | `completed`, `http_status` |
 | Nomad answered with an error | Nomad answered with an error (500): it may have been carried out | `error`: the same words | `completed`, `http_status` |
 | Its approval was used and no answer came | Outcome unknown | `error`: it may have been carried out | `consumed`, then `stopped`, `by`, if something ended it |
-| The owner revoked a deployment after its plan was answered, its agent was revoked or the broker restarted | How far it went, and revoked, by whom | `revoked` | `completed` for the plan, then `revoked`, `by` |
+| After the plan of a deployment was answered, the owner revoked it, its agent was revoked, its rule stopped or the broker restarted | How far it went, and revoked, by whom | `revoked` | `completed` for the plan, then `revoked`, `by` |
 
-`by` is `owner`, `agent`, `launch closed`, `launch not renewed`, `agent revoked` or `broker
-restarted`. A single call whose approval was used never reads as revoked, whatever stopped it. One
-whose time is over ended by that, and nothing that happens later changes its record, except that
-the owner can still revoke one that was not sent. When a deployment is revoked, each step that was
-under way or allowed has an entry of its own.
+`by` is `owner`, `agent`, `launch closed`, `launch not renewed`, `agent revoked`, `broker
+restarted` or `automatic approval rule stopped`. A single call whose approval was used never reads
+as revoked, whatever stopped it. One whose time is over ended by that, and nothing that happens
+later changes its record, except that the owner can still revoke one that was not sent. When a
+deployment is revoked, each step that was under way or allowed has an entry of its own.
 
-While the server's clock is wrong, only the owner's **Revoke** and the agent's cancellation change
-the record of an approved operation. The end of its launch, the revocation of its agent and a
-restart still stop it, but the record does not say so, as nobody can tell then which operations had
-ended by themselves.
+The `approved` entry of a call that a rule approved has `rule_id` and `revision`, and no
+`passkey_id`. So has the `deployment-approved` entry of each step of a deployment that a rule
+approved.
+
+While the server's clock is wrong, only the owner's **Revoke**, the end of a rule and the agent's
+cancellation change the record of an approved operation. The end of its launch, the revocation of
+its agent and a restart still stop it, but the record does not say so, as nobody can tell then
+which operations had ended by themselves.
 
 ### Nomad blocking reads
 

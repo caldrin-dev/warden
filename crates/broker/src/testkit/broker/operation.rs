@@ -4,7 +4,8 @@ use warden_broker_proto::operation::{Operation, OperationAccess, Principal, Tran
 use warden_broker_proto::{Access, Id, Window};
 
 use super::TestBroker;
-use crate::operation::{Error, Ledger, Origin, approved_event};
+use crate::operation::permission::Action;
+use crate::operation::{Error, Ledger, Origin, approved_event, nomad};
 use crate::requests::{Clock as _, begin, commit_recorded};
 
 impl TestBroker {
@@ -33,10 +34,12 @@ impl TestBroker {
                 transport: Transport::Http,
                 method: "GET".to_owned(),
                 path: "/v1/jobs".to_owned(),
-                effects: "Read job metadata with management access.".to_owned(),
+                action: Action::Nomad(nomad::Action::ListJobs).stored(),
+                job: None,
                 digest: op.digest(),
                 generation: scope.generation.clone(),
                 deployment: scope.deployment.is_some(),
+                logs: false,
             })),
             window: Window::M15,
             session: None,

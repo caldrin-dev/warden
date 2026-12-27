@@ -3,13 +3,34 @@ use maud::{Html, html};
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::{Access, Id, Window};
 
-use super::{Nav, icon, layout, rule_changes, utc_parts, warning_icon, window_words};
+use super::{
+    Nav, icon, layout, operation_details, operation_rule, rule_changes, utc_parts, warning_icon,
+    window_words,
+};
 use crate::agents::AgentInfo;
 use crate::requests::automatic::{
     BoundKey, ExactDetails, InstallationPermissions, NEW_REQUEST_NEEDED, Rule, RulePlan, RuleScope,
     RuleTarget, RuleVersion, UnreadableRule,
 };
-use crate::requests::{Destination, PendingView, is_unusable, over_by};
+use crate::requests::{Destination, LinkedRule, PendingView, is_unusable, over_by};
+
+/// The link to the version of the rule behind a decision.
+pub(super) fn version_link(linked: &LinkedRule) -> Html {
+    html! {
+        a href=(format!("/automatic/{}/versions/{}", linked.rule, linked.revision)) {
+            "Rule version " (linked.revision)
+        }
+    }
+}
+
+/// What Access says of the rule behind a grant or a call: it `approved` that without asking the
+/// owner, or the owner saved it with the approval.
+pub(super) fn mark(linked: &LinkedRule, approved: bool) -> Html {
+    html! {
+        span.chip { @if approved { "Auto-approved" } @else { "Rule linked" } }
+        (version_link(linked))
+    }
+}
 
 /// The page by a usable clock, with everything it needs read; else see [`stoppable`].
 pub(in crate::approval) fn page(
@@ -88,7 +109,7 @@ pub(in crate::approval) fn page(
                         }
                         p.detail.read-help { "Scheduled reads stop when the rule ends. No write access." }
                     }
-                    (limits(scope.map_or(Window::M15, |scope| scope.cap), scope.and_then(|scope| scope.expires_at)))
+                    (limits(scope))
                     @if edit.is_none() { (picker(false)) }
                     button.btn.ghost type="submit" {
                         @if edit.is_none() { "Review without extras" } @else { "Review rule" }
@@ -324,12 +345,12 @@ fn cards(rules: &[Rule], changeable: bool, now: i64) -> Html {
                 dialog.rule-confirm data-rule=(rule.id) aria-labelledby=(format!("remove-{}", rule.id)) {
                     h2 id=(format!("remove-{}", rule.id)) { "Remove this rule?" }
                     (permission(&rule.scope))
-                    p { "This revokes all active grants from this rule. Future requests need approval."
+                    p { "This revokes what this rule approved. What was already sent may still take effect. Future requests need approval."
                         @if rule.scope.key_fingerprint.starts_with("device:") {
                             " Separate device GETs enabled by the operator stay available."
                         } }
                     button.btn.deny type="button" data-stop-rule=(format!("/automatic/{}/delete", rule.id)) {
-                        "Remove rule and revoke grants"
+                        "Remove rule and revoke access"
                     }
                     form method="dialog" { button.btn.ghost { "Cancel" } }
                     p.result role="status" {}
@@ -376,7 +397,15 @@ pub(in crate::approval) fn review(
                 p.detail { "Each scheduled read lasts at most an hour, also under a longer limit." }
             }
             @if let Some((window, view, _)) = approval {
-                p { "Approve this request for " strong { (window_words(window)) } "." }
+                @if let (Access::Operation(access), Some(call)) = (&view.request.access, &view.operation) {
+                    p { "Approves now: " strong { (operation_details::extent(access)) } }
+                    details.disclosure {
+                        summary { "What this request sends" }
+                        (operation_details::sent(access, call))
+                    }
+                } @else {
+                    p { "Approve this request for " strong { (window_words(window)) } "." }
+                }
                 p.detail { "Reason from " bdi { (view.agent) } }
                 p { bdi.said { (view.request.goal) } }
                 @if let Some(github) = &view.github {
@@ -392,7 +421,7 @@ pub(in crate::approval) fn review(
                         summary { "Change future limits" }
                         form.rule-form action="" method="get" {
                             input type="hidden" name="window" value=(window);
-                            (limits(scope.cap, scope.expires_at))
+                            (limits(Some(scope)))
                             button.btn.ghost type="submit" { "Review new limits" }
                         }
                     }
@@ -402,7 +431,13 @@ pub(in crate::approval) fn review(
                     code.fingerprint { (view.fingerprint.words()) }
                 }
             }
-            p.detail { "Matching requests are approved even if the reason changes or the agent revokes a grant." }
+            p.detail {
+                @if plan.scopes.iter().any(|scope| matches!(scope.target, RuleTarget::Operation(_))) {
+                    "Matching calls are approved without asking you, whatever else they say."
+                } @else {
+                    "Matching requests are approved even if the reason changes or the agent revokes a grant."
+                }
+            }
             div.actions {
                 button.btn.approve #enable-rule type="button" data-input=(input) data-digest=(digest) {
                     @if managed { "Approve with passkey" } @else if approval.is_some() { "Approve and save rule" } @else { "Enable with passkey" }
@@ -436,7 +471,9 @@ fn named_permissions(scopes: &[RuleScope]) -> PermissionSet {
                 permissions: InstallationPermissions::Selected(set),
                 ..
             } => Some(set),
-            RuleTarget::Installation { .. } | RuleTarget::Exact(_) => None,
+            RuleTarget::Installation { .. } | RuleTarget::Exact(_) | RuleTarget::Operation(_) => {
+                None
+            }
         })
         .fold(PermissionSet::metadata_only(), |all, set| all.union(set))
 }
@@ -467,23 +504,31 @@ fn wider_reach(replaced: &RuleScope, scopes: &[RuleScope]) -> Html {
     }
 }
 
-fn limits(cap: Window, expires_at: Option<i64>) -> Html {
+/// The fields for the limits of a new rule, or of the one with `scope`.
+fn limits(scope: Option<&RuleScope>) -> Html {
+    let cap = scope.map_or(Window::M15, |scope| scope.cap);
+    let expires_at = scope.and_then(|scope| scope.expires_at);
     html! {
-        fieldset {
-            legend.label { "Longest approval each time" }
-            div.seg {
-                @for preset in [Window::M15, Window::D1, Window::D30] {
-                    button type="button" data-window=(preset)
-                        aria-pressed=(if preset == cap { "true" } else { "false" }) {
-                        (window_words(preset))
+        @if scope.is_some_and(|scope| matches!(scope.target, RuleTarget::Operation(_))) {
+            // A call is approved once, so there is no time to choose.
+            input type="hidden" name="cap" value=(cap);
+        } @else {
+            fieldset {
+                legend.label { "Longest approval each time" }
+                div.seg {
+                    @for preset in [Window::M15, Window::D1, Window::D30] {
+                        button type="button" data-window=(preset)
+                            aria-pressed=(if preset == cap { "true" } else { "false" }) {
+                            (window_words(preset))
+                        }
                     }
                 }
             }
+            label.label for="rule-cap" { "Duration" }
+            input #rule-cap name="cap" type="text" value=(cap) required spellcheck="false"
+                autocapitalize="off" autocomplete="off" aria-describedby="rule-cap-range";
+            p.detail #rule-cap-range { "Use 1m to 365d, e.g. 2h30m." }
         }
-        label.label for="rule-cap" { "Duration" }
-        input #rule-cap name="cap" type="text" value=(cap) required spellcheck="false"
-            autocapitalize="off" autocomplete="off" aria-describedby="rule-cap-range";
-        p.detail #rule-cap-range { "Use 1m to 365d, e.g. 2h30m." }
         label.label for="rule-end" { "End date (optional)" }
         input #rule-end type="datetime-local" data-end=[expires_at];
         input type="hidden" name="expires_at" disabled;
@@ -493,7 +538,9 @@ fn limits(cap: Window, expires_at: Option<i64>) -> Html {
 fn duration(scope: &RuleScope) -> Html {
     html! {
         p.detail {
-            "Up to " (window_words(scope.longest_grant())) " each time · "
+            @if !matches!(scope.target, RuleTarget::Operation(_)) {
+                "Up to " (window_words(scope.longest_grant())) " each time · "
+            }
             @if let Some(expires) = scope.expires_at {
                 @let (date, time) = utc_parts(expires);
                 "Until " (date) " " (time)
@@ -512,6 +559,7 @@ fn identity(scope: &RuleScope) -> Html {
         @if let RuleTarget::Github(github) = &scope.target {
             @for repo in &github.repositories { p.detail { (repo.name) " · ID " (repo.id) } }
         }
+        @if let RuleTarget::Operation(call) = &scope.target { (operation_rule::identity(call)) }
     }
 }
 
@@ -538,11 +586,13 @@ fn managed_heading(scope: &RuleScope) -> &'static str {
 
 fn permission(scope: &RuleScope) -> Html {
     html! {
-        h2 { bdi { (scope.agent) } }
+        // Its sentence names the agent.
+        @if !matches!(scope.target, RuleTarget::Operation(_)) { h2 { bdi { (scope.agent) } } }
         @if scope.key_fingerprint.starts_with("device:") {
             p.detail { "Any process on this enrolled device can request this access." }
         }
         @match &scope.target {
+            RuleTarget::Operation(call) => (operation_rule::permission(&scope.agent, call)),
             RuleTarget::Installation { file_owner, installation_id, permissions, .. } => {
                 @if let Some(owner) = file_owner {
                     p.label { "GitHub · " (owner) " · Broker configuration" }

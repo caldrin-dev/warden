@@ -35,7 +35,9 @@ the rule may shorten the window or reuse an equivalent live grant. Revoking
 your grant leaves the owner's rule in place. If the destination changed, the rule stops
 and your request waits for the owner, who can renew the rule from it.
 
-Each Nomad operation of the [standalone launcher](#standalone-launcher) needs a new decision.
+Each Nomad operation of the [standalone launcher](#standalone-launcher) needs a new decision,
+unless the owner saved [a rule for that type of
+call](proxy-operation.md#always-approve-a-type-of-call).
 
 ## One-time setup
 
@@ -385,9 +387,10 @@ time for Nomad to respond before the two-minute token expires. A timeout spends
 the approval. The launcher never resubmits the request.
 
 Before an exec, the stock Nomad CLI can list allocations by ID prefix,
-read an allocation and check its node. Each of those reads asks the owner.
+read an allocation and check its node. Each of those reads and the exec asks the owner,
+unless a rule [always approves that type of
+call](proxy-operation.md#always-approve-a-type-of-call).
 The node check returns only the HTTP status.
-Each exec still needs a fresh decision, including when the reads match.
 
 The operator puts `launch.toml` next to that profile's `config.toml`,
 outside the checkout. Keep both files, any signing socket, the installed

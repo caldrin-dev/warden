@@ -3,6 +3,7 @@
 use maud::{Html, html};
 use warden_broker_proto::{Access, Id};
 
+use super::automatic::version_link;
 use super::end_states::end_state_parts;
 use super::format::secs_label;
 use super::server_clock::{timestamp, warning};
@@ -202,6 +203,7 @@ fn access(access: &Access) -> Html {
                     bdi { (call.target) }
                 }
                 (super::operation_details::access(call))
+                (super::operation_details::past_warning(call))
             }
         }
     }
@@ -259,9 +261,7 @@ fn decision(entry: &HistoryEntry, clock_wrong: bool) -> Html {
     html! {
         @if details.device_read { span.chip { "Automatic device GET" } } @else if let Some(automatic) = &details.automatic {
             span.chip { @if automatic.reused { "Reused grant" } @else { "Automatically approved" } }
-            a href=(format!("/automatic/{}/versions/{}", automatic.rule, automatic.revision)) {
-                "Rule version " (automatic.revision)
-            }
+            (version_link(&automatic.linked))
         } @else {
             span.chip {
                 @match entry.status.as_str() {

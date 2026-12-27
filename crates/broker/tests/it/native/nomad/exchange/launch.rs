@@ -23,6 +23,7 @@ mod endings;
 mod recorded;
 mod removed_passkey;
 mod requests;
+mod rules;
 mod streaming;
 mod times;
 mod unconfirmed;
@@ -35,6 +36,8 @@ fn operation(encoded: &Value) -> Operation {
 
 pub(crate) struct Fixture {
     catalog: wiremock::MockServer,
+    /// The target's item in `catalog`.
+    item: Value,
     upstream: HttpsUpstream,
     pub(crate) broker: TestBroker,
     key: PrivateKey,
@@ -74,7 +77,7 @@ impl Fixture {
     /// The launch of an agent with a key whose launcher speaks `protocol`.
     async fn speaking(protocol: Option<u8>) -> Self {
         let path = PathAndQuery::from_static("/v1/jobs");
-        let (catalog, upstream, broker, scope, _) = setup(jobs(&path)).await;
+        let (catalog, upstream, broker, scope, item) = setup(jobs(&path)).await;
         let key = broker
             .add_signing_agent("launcher", Algorithm::Ed25519)
             .await;
@@ -90,6 +93,7 @@ impl Fixture {
         }
         let fixture = Self {
             catalog,
+            item,
             upstream,
             broker,
             key,

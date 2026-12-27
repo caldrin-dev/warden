@@ -116,21 +116,32 @@ WCAG AA contrast in both modes.
   line for each: the permission and what it can do. It uses no new colour.
 - **Launcher operation**: a call through `warden launch`. The same note, right under the title,
   says in one bold line the worst the call can do. A call that only reads has the Read-only
-  badge there instead. The note adds a sentence when a deployment also returns a log. Then what
+  badge there instead. Every page takes these words, and what the call does, from its type of
+  call, so that they are the same on all of them. A call whose type warden does not know, or can no
+  longer read, has the note. The note adds a sentence when a deployment also returns a log. Then what
   the call targets, as warden reads it (`.target`, 14 px): namespace, region and, for a
   registration, a plan or a deployment, the job. Then the call, method and path, and for a
   deployment both of its steps, and then the reason. The agent writes the call and the reason, so
   neither may push the target off a phone's screen. A bold line under the target says "This call
   has 648 characters. Scroll to read all of it." whenever a part of the call can be out of sight at
-  320 × 568 under the longest note: from 47 characters on, those of the names in the target
-  included. Names of more than 40 characters in all leave no room for that line above a pinned
+  320 × 568 under the longest note: from 65 characters on, those of the names in the target
+  and of the agent and the target in the question included. Names of more than 52 characters in
+  all leave no room for that line above a pinned
   panel. The decision then follows everything else on the page (`.unpinned`), on every screen.
-  After the reason come the effects and the repository, what the agent gets back,
+  A stop in every region says so where the region is. When Nomad finds what the call names by its
+  ID, a line under the names says that it does not check the namespace. For a call that warden does
+  not know, that line says that warden cannot tell whether the names limit it. Both limits are
+  then 8 characters lower.
+  After the reason come what the call does and the repository, what the agent gets back,
   **Approves** ("One call" or "One deployment, up to 5 minutes from approval") and
   Technical details with the headers and body. The decision panel holds only the fingerprint and
   the buttons, which leaves room for the target at 320 × 568. Pending and Access repeat the note,
-  and say so when they shorten a long path: the whole path is in the details. A chip on Access says "One call" or "One deployment". A
-  plan sent on its own gets neither the note nor the badge.
+  and say so when they shorten a long path: the whole path is in the details. History says the same words without red, as nothing is decided
+  there. A chip on Access says "One call" or "One deployment". When a
+  rule stands behind it, a second chip says "Auto-approved", or "Rule linked" when the owner saved
+  the rule with this approval, and a link leads to that version of the rule. A grant has the same
+  chip and link. Below 360 px the fingerprint is
+  13 px, so that any five words take two lines.
 - **Unmerged code**: the same note, with the heading "This code was not merged into the
   default branch", above the line that names the release, because the agent chooses the tag and
   a long one would push the note off a phone's screen. It is on the request, on a rule for it and on its grant. The request's question also asks "to release unmerged code", so that a small
@@ -158,7 +169,9 @@ WCAG AA contrast in both modes.
   Grant duration, and a `.warning` when it is above one hour. For an agent with a bearer key,
   a `.danger-note` with the look of the sensitive note says that whoever copies the token gets
   what the rule allows: directly under the review's title, and on the card and the version of
-  a rule while it gives access. A new version of a saved
+  a rule while it gives access. A rule for a launcher operation says in one sentence which type of
+  call it allows, then where. A `.danger-note` says the worst that any such call can do, or the
+  Read-only badge that it only reads. It has no cap to choose. A new version of a saved
   rule lists each old and new value that differs in a card of its own. Where the old
   value was not kept, the card says so and shows the current one under "… now".
 - **Server clock warning** (`.warning`). While the server's clock is wrong, the first

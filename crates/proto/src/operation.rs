@@ -150,8 +150,8 @@ impl Scope {
 }
 
 /// One call an agent asks to make through `warden launch`, as its request stores it. It
-/// holds nothing of the query except the provider's scope, and nothing of the headers or
-/// the body: those can hold secrets.
+/// holds nothing of the query except the provider's scope, nothing of the headers, and nothing
+/// of the body except [`Self::job`]: those can hold secrets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OperationAccess {
@@ -163,14 +163,23 @@ pub struct OperationAccess {
     pub method: String,
     /// Without the query.
     pub path: String,
-    /// What the call can do, in the broker's words.
-    pub effects: String,
+    /// What the call does, by the broker's name for it. The broker tells it from the query and
+    /// the body too, and this holds no value of them. Without one, or with one that a broker
+    /// does not know, the call is unknown to that broker.
+    #[serde(default)]
+    pub action: serde_json::Value,
+    /// The ID of the job that the call registers or plans, as the broker read it in the body and
+    /// checked it. The path of a registration does not name the job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
     /// Commits to every byte of the call and to its launch.
     pub digest: Digest,
     /// The launch it belongs to.
     pub generation: Id,
     /// Whether it is the plan of a deployment, whose approval covers the steps after it.
     pub deployment: bool,
+    /// Whether the deployment also returns the log of a task.
+    pub logs: bool,
 }
 
 /// Longest path that is shown whole in one line or in a list, in bytes. It is ASCII.
@@ -186,23 +195,32 @@ impl OperationAccess {
             .filter(|start| start.len() < self.path.len())
     }
 
-    /// The call in one line.
+    /// The kind of call and its target, such as `Nomad call on cluster`.
     #[must_use]
-    pub fn summary(&self) -> String {
+    pub fn kind(&self) -> String {
         let what = if self.deployment {
             "deployment"
         } else {
             "call"
         };
+        format!("{} {what} on {}", self.provider.name(), self.target)
+    }
+
+    /// The method and the path, or the start of a long path.
+    #[must_use]
+    pub fn line(&self) -> String {
         let (path, more) = self
             .shortened_path()
             .map_or((self.path.as_str(), ""), |start| (start, "... (shortened)"));
-        format!(
-            "{} {what} on {}: {} {path}{more}",
-            self.provider.name(),
-            self.target,
-            self.method
-        )
+        format!("{} {path}{more}", self.method)
+    }
+
+    /// The call in one line.
+    #[must_use]
+    pub fn summary(&self) -> String {
+        let job = self.job.as_ref();
+        let job = job.map_or_else(String::new, |job| format!(" for job {job}"));
+        format!("{}{job}: {}", self.kind(), self.line())
     }
 }
 

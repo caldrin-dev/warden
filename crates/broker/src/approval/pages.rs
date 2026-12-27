@@ -10,6 +10,7 @@
 use maud::{DOCTYPE, Html, html};
 use warden_broker_proto::{Access, AgentName, ApiGrant, CreateRequest, Fingerprint, GrantAccess};
 
+use crate::operation::permission::summary;
 use crate::policy::{ApiScope, ApiSecretPolicy, SshMode, methods_label};
 use crate::requests::{ActiveGrant, Destination, GithubPending};
 
@@ -25,6 +26,7 @@ mod grants;
 mod history;
 pub(super) mod operation_access;
 mod operation_details;
+mod operation_rule;
 mod pending;
 mod release;
 mod rule_changes;
@@ -172,7 +174,7 @@ fn access_line(request: &CreateRequest, host: &str, port: u16) -> String {
         Access::Release {
             repository, tag, ..
         } => format!("release {tag} of {repository}"),
-        Access::Operation(call) => call.summary(),
+        Access::Operation(call) => summary(call),
     }
 }
 
@@ -296,7 +298,7 @@ fn destination_access(
         Destination::Release(policy) => release::access(request, policy, None),
         Destination::Operation(_) => html! {
             @if let Access::Operation(call) = &request.access {
-                (operation_details::warning(call, false))
+                (operation_details::stored_warning(call))
                 (operation_details::access(call))
             }
         },

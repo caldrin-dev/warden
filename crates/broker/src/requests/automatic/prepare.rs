@@ -1,9 +1,9 @@
 //! Turning what the owner filled in into the plan of the rules they review.
 
-use warden_broker_proto::Access;
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::github_token::{GrantRepository, MAX_REPOSITORIES, ReadProfile};
 use warden_broker_proto::release::RepoName;
+use warden_broker_proto::{Access, Window};
 
 use super::{
     CurrentSettings, ExactScope, GithubScope, NEW_REQUEST_NEEDED, Replacement, Rule, RuleInput,
@@ -64,11 +64,15 @@ impl Requests {
         } else if input.extras.is_some() {
             return Err(refused("choose at least one GitHub repository"));
         } else if let Some(view) = pending {
-            vec![RuleTarget::Exact(ExactScope::new(
-                &view.request.access,
-                &view.destination,
-                view.release.as_ref(),
-            )?)]
+            vec![if let Some(call) = &view.operation {
+                RuleTarget::Operation(Box::new(call.rule_scope()))
+            } else {
+                RuleTarget::Exact(ExactScope::new(
+                    &view.request.access,
+                    &view.destination,
+                    view.release.as_ref(),
+                )?)
+            }]
         } else if let Some(rule) = &existing {
             let (target, now_there) = self.edited_target(rule, input, now).await?;
             current = now_there;
@@ -90,8 +94,13 @@ impl Requests {
                 .map(|target| RuleScope {
                     agent: input.agent.clone(),
                     key_fingerprint: key_fingerprint.clone(),
+                    // A call gets no grant, so nothing of its rule depends on this.
+                    cap: if matches!(target, RuleTarget::Operation(_)) {
+                        Window::M15
+                    } else {
+                        input.cap
+                    },
                     target,
-                    cap: input.cap,
                     expires_at: input.expires_at,
                 })
                 .collect(),
@@ -127,20 +136,25 @@ impl Requests {
             return Err(refused(NEW_REQUEST_NEEDED));
         }
         if rule.needs_review() {
-            self.current_target(target, now).await
+            self.current_target(&rule.scope, now).await
         } else {
             Ok((target.clone().reviewed(), None))
         }
     }
 
-    /// `target` as it is now: the same access, with its destination read again where the
-    /// rule says enough to find it.
+    /// The target of `saved` as it is now: the same access, with its destination read again
+    /// where the rule says enough to find it.
     async fn current_target(
         &self,
-        target: &RuleTarget,
+        saved: &RuleScope,
         now: i64,
     ) -> Result<(RuleTarget, Option<CurrentSettings>), RequestError> {
+        let target = &saved.target;
         Ok(match target {
+            RuleTarget::Operation(scope) => {
+                let current = self.current_operation(saved, scope).await?;
+                (RuleTarget::Operation(Box::new(current)), None)
+            }
             // The caller refused one that did not stop with the agent's key. The facts
             // belong to the first request, and issuance compares them. The signing key and
             // the App can be read, so a change of those needs a new request here too.

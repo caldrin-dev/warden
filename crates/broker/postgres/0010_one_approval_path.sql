@@ -24,12 +24,14 @@ ALTER TABLE proxy_operations
     ADD CONSTRAINT proxy_operations_answered CHECK (CASE phase
         WHEN 'completed' THEN http_status IS NOT NULL
         WHEN 'revoked' THEN http_status IS NULL
-            OR (deployment AND ended_by IN ('owner','agent revoked','broker restarted'))
+            OR (deployment AND ended_by IN ('owner','agent revoked','broker restarted',
+                                            'automatic approval rule stopped'))
         ELSE http_status IS NULL END),
     -- Who or what stopped it. Nothing changes it after that, so `changed` is then the time.
     ADD COLUMN ended_by TEXT
         CHECK (ended_by IN ('owner','agent','launch closed','launch not renewed',
-                            'agent revoked','broker restarted')),
+                            'agent revoked','broker restarted',
+                            'automatic approval rule stopped')),
     ADD CONSTRAINT proxy_operations_ended CHECK (
         stopped = (ended_by IS NOT NULL) AND (stopped OR phase <> 'revoked')),
     -- Only a step that the broker derives from an approved deployment has no request.
@@ -49,6 +51,12 @@ CREATE OR REPLACE VIEW request_repository_names AS
     UNION ALL
     SELECT id, body::jsonb #>> '{access,repository}' FROM requests
     WHERE body::jsonb #>> '{access,kind}' IN ('release', 'operation');
+
+-- A rule can approve an operation, which gives no grant.
+ALTER TABLE automatic_decisions
+    ALTER COLUMN grant_id DROP NOT NULL,
+    ADD COLUMN operation TEXT UNIQUE REFERENCES proxy_operations(operation),
+    ADD CONSTRAINT automatic_decisions_for_one CHECK ((grant_id IS NULL) <> (operation IS NULL));
 
 -- Automatic approval rules of agents with a bearer key. `rule_identity` is what a rule is bound
 -- to. For a bearer key it is a hash of its own over the stored hash, so that pages, rules and the

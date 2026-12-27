@@ -505,6 +505,11 @@ def check_decisions(browser, origin, check):
                           ("approve-operation-long-query", True),
                           ("approve-operation-longer-query", True),
                           ("approve-operation-long-names", True),
+                          ("approve-operation-long-agent", True),
+                          ("approve-operation-wide-names", True),
+                          ("approve-operation-longest-fingerprint", True),
+                          ("approve-operation-every-region", True),
+                          ("approve-operation-plan", False),
                           ("approve-deployment", True), ("approve-deployment-log", True)]:
         for width, height in [(320, 568), (390, 844)]:
             page.set_viewport_size({"width": width, "height": height})
@@ -518,7 +523,7 @@ def check_decisions(browser, origin, check):
             panel = min(boxes[2]["y"], height)
             check(f"{name} shows the target above the decision at {width}x{height}",
                   boxes[0]["y"] >= 0 and target_end <= panel
-                  and target.get_by_text("Namespace").count() == 1
+                  and target.get_by_text(re.compile("^Namespace ")).count() == 1
                   and target.get_by_text("Scroll to read").count() == scrolls
                   and (scrolls or call_end <= panel), str(boxes))
     page.goto(origin + "/approve-deployment.html")

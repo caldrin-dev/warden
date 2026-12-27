@@ -1,7 +1,7 @@
 //! One supervised allocation stream. The broker owns the upstream socket.
 use super::{
-    Classification, Error, Guard, Method, Projection, Provider, Request, Transport, digest,
-    identity, prepare, remaining,
+    Action, Classification, Error, Guard, Method, Projection, Provider, Request, Transport,
+    actions, digest, identity, prepare, remaining,
 };
 use std::collections::BTreeMap;
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -126,9 +126,7 @@ fn inspect(request: Request<'_>) -> Option<(Mode, String)> {
             };
             (
                 Mode::Exec { stdin, tty },
-                format!(
-                    "Execute {command} on allocation {id} task {task} with management access. TTY {tty}. {input} May read secrets or persist access."
-                ),
+                format!("Execute {command} on allocation {id} task {task}. TTY {tty}. {input}"),
             )
         }
         Transport::Http => {
@@ -161,7 +159,7 @@ fn inspect(request: Request<'_>) -> Option<(Mode, String)> {
             (
                 Mode::Logs { plain },
                 format!(
-                    "Read {kind} logs of allocation {id} task {task} with management access. Follow {follow}, offset {offset} from {origin}."
+                    "Read {kind} logs of allocation {id} task {task}. Follow {follow}, offset {offset} from {origin}."
                 ),
             )
         }
@@ -178,13 +176,11 @@ pub(super) fn classify(request: Request<'_>, provider: Provider) -> Result<Class
         authority: digest(&format!("nomad-stream-v1/{effects}"))?,
         output: digest(&format!("nomad-stream-v1/{disclosure}"))?,
         effects,
-        stored_effects: match request.transport {
-            Transport::WebSocket => {
-                "Execute a command in a task with management access. May read secrets or persist access."
-            }
-            Transport::Http => "Read the logs of a task with management access.",
-        },
         disclosure: disclosure.into(),
+        permission: actions::stream(match request.transport {
+            Transport::WebSocket => Action::Exec,
+            Transport::Http => Action::ReadLogs,
+        }),
         projection: Projection::Status,
     })
 }

@@ -7,7 +7,9 @@ use warden_broker_proto::operation::{Operation, OperationAccess};
 use warden_broker_proto::{Access, AgentName, CreateRequest, Fingerprint, Goal, Id};
 
 use super::transition::detached;
-use super::{LISTED_BY_WRONG_CLOCK, RequestError, Requests, is_unusable, over_by, parse};
+use super::{
+    LISTED_BY_WRONG_CLOCK, LinkedRule, RequestError, Requests, is_unusable, over_by, parse,
+};
 use crate::AppState;
 use crate::audit::AuditError;
 use crate::operation::{Error, Ledger, is_over};
@@ -39,6 +41,10 @@ pub struct ActiveOperation {
     pub state: OperationState,
     /// When it ends by itself, Unix seconds.
     pub live_until: i64,
+    /// Whether a rule approved it, without asking the owner.
+    pub(crate) auto_approved: bool,
+    /// The rule that approved it, or that the owner saved with it.
+    pub(crate) automatic_rule: Option<LinkedRule>,
 }
 
 /// An approved call whose request cannot be read, because the database is damaged. It can
@@ -114,6 +120,8 @@ fn read(
         access: *access,
         state,
         live_until,
+        auto_approved: row.try_get("auto_approved")?,
+        automatic_rule: LinkedRule::of(row)?,
     })
 }
 
@@ -133,8 +141,11 @@ impl Requests {
         // PostgreSQL treats a NULL limit as unbounded.
         let limit = wrong.then_some(i64::from(LISTED_BY_WRONG_CLOCK));
         let mut rows = sqlx::query(concat!(
-            "SELECT r.id, r.agent, r.fingerprint, r.body, o.phase, o.envelope, o.live_until
+            "SELECT r.id, r.agent, r.fingerprint, r.body, o.phase, o.envelope, o.live_until,
+                d.rule_id, d.revision,
+                r.approval_token_hash LIKE 'automatic:%' AS auto_approved
          FROM proxy_operations o JOIN requests r ON r.id = o.request_id
+         LEFT JOIN automatic_decisions d ON d.request_id = r.id
          WHERE NOT ",
             is_over!("$1"),
             " ORDER BY o.live_until DESC, r.id DESC LIMIT $2",

@@ -179,13 +179,17 @@ PostgreSQL that you made before the upgrade into a new database, as
 [0010_one_approval_path.sql](../crates/broker/postgres/0010_one_approval_path.sql) adds the
 column `listened` to the table `requests`. It records that a client waited for the request, so
 that the broker can cancel the request when nobody waits any more. It also makes each
-[operation of `warden launch`](proxy-operation.md#a-call-is-a-request) an ordinary request:
+[operation of `warden launch`](proxy-operation.md#a-call-is-a-request) an ordinary request,
+whose `body` holds the method, the path without its query, the type of call and the ID of the job
+that it registers or plans, and nothing else of what the agent sends:
 it drops the table `proxy_rules`, with every saved rule for operations, and empties
 `proxy_operations`, whose rows now belong to requests. Each row has the HTTP status that the
 provider answered (`http_status`, empty without an answer) and who or what ended the operation
 (`ended_by`, at the time in `changed`), and the table refuses a row that contradicts itself. The audit log keeps what
 became of the earlier operations. The column `protocol` of `proxy_launches` records which
-launch protocol a launcher speaks. Last, the migration adds the column
+launch protocol a launcher speaks. The table `automatic_decisions` can then name an operation in
+place of a grant (`operation`), for the ordinary rules that approve operations. Last, the
+migration adds the column
 `rule_identity` to the view `agent_identities`, which ties an automatic approval rule to an
 agent's present key, and makes the trigger that stops an agent's rules notice a changed bearer
 key too. Fresh installations and

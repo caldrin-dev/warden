@@ -1,5 +1,17 @@
 # Security assessment
 
+**2026-12-26, rules for types of operations.** The owner can always approve a type of call of
+`warden launch`, such as deploying one job or running commands, whatever its arguments. The
+rules of 0.36.0 ended after at most a day and 100 uses; these last as long as the owner chooses. Within such a rule, a compromised agent (risk 9 for a
+copied key) acts on Nomad with no prompt, and a rule for exec, logs or another call by ID reaches
+every namespace. A rule for a list with a filter lets it find out stored secrets that the broker
+withholds, so a rule for the plain list does not cover one. A rule to plan a job lets it confirm a
+guess of a value stored in that job. The review says so in red, and so does every page that shows
+such a call. A call that could be read in two ways never matches
+a rule for a known action, a changed destination or launcher policy stops the rule, and
+removing it stops its running calls. No rule exists until the owner signs it, so the ratings do
+not change. See [the threat model](threat-model.md#automatic-approvals).
+
 **2026-12-26, one GitHub client.** Calls to GitHub share one HTTP client, with the same
 TLS, redirect, proxy and time limits, that keeps idle connections for 30 seconds. It holds
 no credential: each request carries its own. No rating changes.
@@ -21,12 +33,14 @@ review that shows the wider one. See the [threat model](threat-model.md#github-t
 
 **2026-12-26, operations are ordinary requests.** An operation of `warden launch` now goes
 through the same request, limits, approval page and passkey check as any other access, and the
-second approval system with its saved rules is gone. That is less code that gives access, and
+second approval system is gone. That is less code that gives access, and
 the owner sees every operation in Pending and History. What moved the other way: the method,
 the path without its query, the namespace and the region of each operation are stored in the
-database and its backups, and a path can hold a job name. So is the HTTP status that the
-provider answered, which the audit log has too. The query, headers and body still
-stay in memory only. A broker that starts cancels what waited and revokes what was approved
+database and its backups, and a path can hold a job name. So is the ID of the job that a body
+registers or plans, so that the owner can tell two registrations apart later: the notification and
+the audit log name it too. So is the HTTP status that the
+provider answered, which the audit log has too. The query, the headers and the rest of the body
+still stay in memory only. A broker that starts cancels what waited and revokes what was approved
 and not sent. An operation now also waits as long as any other request, not five minutes, and
 its launch lasts for as long as the launcher renews it, so the bytes are in memory for longer
 and an old operation can still be approved. An approval is still for one exact call, which must
@@ -161,7 +175,8 @@ An owner may approve one operation or a bounded deployment, on the approval page
 [an ordinary request](proxy-operation.md#a-call-is-a-request). A deployment can authorize
 a registration with lasting effects and disclose selected task logs.
 The database, its backups and History now hold the method, path, namespace and region of each
-operation: a job name in a path is visible there. Queries, headers and bodies are not stored.
+operation, and the ID of the job that it registers or plans: a job name is visible there.
+Queries, headers and the rest of a body are not stored.
 Cleanup lookups are limited to the registered revision. Deletion
 requires independent approval and can race a job replacement. The
 owner can see the exact request, including its untrusted payload. A

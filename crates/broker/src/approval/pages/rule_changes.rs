@@ -146,6 +146,21 @@ fn between(old_scope: &RuleScope, new_scope: &RuleScope) -> Changes {
     match (&old_scope.target, &new_scope.target) {
         (RuleTarget::Exact(old), RuleTarget::Exact(new)) => exact(&mut changes, old, new),
         (RuleTarget::Github(old), RuleTarget::Github(new)) => github(&mut changes, old, new),
+        (RuleTarget::Operation(old), RuleTarget::Operation(new)) => {
+            let before = changes.values.len();
+            changes.compare("Address", &old.origin, &new.origin);
+            if old.destination != new.destination {
+                changes.note_hidden(before, "The target's login or TLS settings");
+                let unshown = "Warden cannot show those settings. Check the target's item before \
+                               you enable the rule.";
+                changes.notes.push(unshown.to_owned());
+            }
+            if old.policy_revision != new.policy_revision {
+                let policy = "The launcher policy that allows these calls was replaced. Check that \
+                              you or your operator did that.";
+                changes.notes.push(policy.to_owned());
+            }
+        }
         (
             RuleTarget::Installation {
                 app_digest: old_app,

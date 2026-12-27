@@ -1,13 +1,19 @@
 //! A broker-derived Nomad policy bound to one owner decision.
+use super::permission::Permission;
 use super::{Answer, Error, Guard};
 use http::{HeaderValue, Method};
 use sha2::{Digest as _, Sha256};
 use std::time::Duration;
 use warden_broker_proto::operation::{Digest, Operation, Provider, Request, Transport};
+use warden_broker_proto::signing::MAX_TARGET_LEN;
 
+mod actions;
 mod disclosure;
 mod routing;
 mod streams;
+pub use actions::Action;
+#[cfg(test)]
+pub(crate) use actions::tests::{KNOWN, NODE, call};
 use disclosure::Projection;
 #[cfg(feature = "fuzzing")]
 pub(crate) use streams::fuzz_frame;
@@ -20,12 +26,13 @@ pub struct Classification {
     pub job: Option<String>,
     pub authority: Digest,
     pub output: Digest,
-    /// Can quote the query and the body, so it is held in memory only.
+    /// What this call does beyond what `permission` says, or nothing. It can quote the query
+    /// and the body, so it is held in memory only.
     pub effects: String,
-    /// The part of `effects` that is stored: text of the broker's own, and so nothing of
-    /// the request.
-    pub stored_effects: &'static str,
     pub disclosure: String,
+    /// The type of permission it needs, which a rule can cover. What the owner is told that
+    /// the call can do comes from it.
+    pub permission: Permission,
     projection: Projection,
 }
 
@@ -42,20 +49,10 @@ impl Answer for Reply {
     }
 }
 
-const CHECK_NODE: &str = "Check one Nomad node's HTTP status with management access.";
-const READ_METADATA: &str = "Read workload metadata with management access.";
-const PLAN: &str = "Plan a job with management access. Planning can disclose cluster capacity.";
-
-/// Whether a call with these stored effects changes nothing and returns no task output.
-/// Any other text, such as that of another version, says no.
-pub(crate) fn only_reads(stored_effects: &str) -> bool {
-    [CHECK_NODE, READ_METADATA].contains(&stored_effects)
-}
-
-/// Whether a call with these stored effects only plans a job.
-pub(crate) fn only_plans(stored_effects: &str) -> bool {
-    stored_effects == PLAN
-}
+/// More than the parameters that a request target has room for. Go reads no parameter at all of
+/// a query with more than 10,000, so Nomad would take a longer one for a call in the default
+/// namespace and region, without a filter or a purge.
+const _: () = assert!(MAX_TARGET_LEN < 10_000);
 
 fn identity(name: &str) -> bool {
     (1..=128).contains(&name.len())
@@ -113,35 +110,24 @@ pub fn classify(request: Request<'_>) -> Result<Classification, Error> {
             return Err(Error::Refused);
         }
     }
-    let registered = routing::merge_job_scope(request, &mut namespace, &mut region)?;
+    let body = routing::merge_job_scope(request, &mut namespace, &mut region)?;
     let namespace = namespace.unwrap_or_else(|| "default".into());
     let region = region.unwrap_or_else(|| "global".into());
     if is_stream(request) {
         return streams::classify(request, Provider::Nomad { namespace, region });
     }
     let projection = Projection::for_request(request);
-    let stored_effects = if projection == Projection::NodeStatus {
-        CHECK_NODE
-    } else if request.method == Method::GET && projection != Projection::Status {
-        READ_METADATA
-    } else if projection == Projection::Plan {
-        PLAN
-    } else if request.method == Method::DELETE && path.starts_with("/v1/job/") {
-        "Management access. A job change can execute code, persist access or replace the broker. Nomad cannot compare the job index on stop. A concurrent replacement can be deleted."
-    } else if path.starts_with("/v1/job") {
-        "Management access. A job change can execute code, persist access or replace the broker."
-    } else {
-        "Unclassified management operation. May create credentials, grant lasting access, execute code or change the broker."
-    };
-    let effects = format!("{stored_effects}{}", registered.effects);
+    let permission = actions::permission(request, &namespace, &region, body.job.as_deref());
+    let effects = body.note;
+    let does = serde_json::to_string(&permission).map_err(|_| Error::Refused)?;
     let disclosure = projection.description();
     Ok(Classification {
+        permission,
         provider: Provider::Nomad { namespace, region },
-        job: registered.job,
-        authority: digest(&format!("nomad-management-v1/{effects}"))?,
+        job: body.job,
+        authority: digest(&format!("nomad-management-v2/{does}/{effects}"))?,
         output: digest(&format!("nomad-response-v2/{projection:?}/{disclosure}"))?,
         effects,
-        stored_effects,
         disclosure: disclosure.into(),
         projection,
     })

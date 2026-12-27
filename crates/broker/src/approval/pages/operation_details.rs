@@ -1,82 +1,118 @@
 //! A call through `warden launch`: what is stored of it, on every page that lists requests,
-//! and all of it on its approval page.
+//! and all of it on its approval page. What the call can do is said by its [`Action`] alone.
 
-use http::Method;
 use maud::{Html, html};
 use warden_broker_proto::operation::{OperationAccess, Provider, Transport};
 
 use super::{icon, read_only_badge, warning_icon};
 use crate::api::launch::Review;
-use crate::operation::nomad::{only_plans, only_reads};
+use crate::operation::permission::{Action, Reach};
 
-/// The worst a call can do, in one line. `None` for one that only reads or plans.
-fn danger(call: &OperationAccess) -> Option<&'static str> {
-    let path = call.path.as_str();
-    let stops = call.method == Method::DELETE.as_str()
-        && path
-            .strip_prefix("/v1/job/")
-            .is_some_and(|id| !id.contains('/'));
-    if call.deployment {
-        Some("Can run code, keep access or replace the broker")
-    } else if call.transport == Transport::WebSocket {
-        Some("Runs a command in a task and can return secrets")
-    } else if path.starts_with("/v1/client/fs/logs/") {
-        Some("Returns logs, which can contain secrets")
-    } else if only_reads(&call.effects) || only_plans(&call.effects) {
-        None
-    } else if stops {
-        Some("Stops a job")
-    } else if path.starts_with("/v1/job") {
-        Some("Can run code, keep access or replace the broker")
-    } else {
-        Some("Unknown to warden: can run code, keep access or replace the broker")
-    }
-}
+/// The worst of a deployment that gives the agent a log too.
+const LOG_DANGER: &str = "The log can contain secrets.";
 
-/// The worst a call can do, in red, or that it cannot change anything.
-/// `returns_log` is whether a deployment gives the agent a log too.
-pub(super) fn warning(call: &OperationAccess, returns_log: bool) -> Html {
+/// The worst that `action` can do, in red, or that it only reads. `logs` is whether a
+/// deployment gives the agent a log too.
+pub(super) fn warning(action: &Action, logs: bool) -> Html {
     html! {
-        @if let Some(danger) = danger(call) {
-            p.sensitive-note {
-                strong { (icon(14, "2.4", &warning_icon())) (danger) }
-                // One line on the smallest phone, which has no room for more.
-                @if returns_log { br; "The returned log can contain secrets." }
+        @if let Some(danger) = action.danger() {
+            p.danger-note {
+                strong {
+                    (icon(14, "2.4", &warning_icon()))
+                    span { (danger) @if logs { " " (LOG_DANGER) } }
+                }
             }
-        } @else if only_reads(&call.effects) {
+        } @else {
             (read_only_badge())
         }
     }
 }
 
-/// The namespace and the region of a call.
-fn place(call: &OperationAccess) -> Html {
-    let Provider::Nomad { namespace, region } = &call.provider;
+/// [`warning`] of a stored call.
+pub(super) fn stored_warning(call: &OperationAccess) -> Html {
+    warning(&Action::of(call), call.logs)
+}
+
+/// [`warning`] of a stored call in plain text, for History, where nothing can be decided.
+pub(super) fn past_warning(call: &OperationAccess) -> Html {
     html! {
-        @if namespace == "*" { "All namespaces" } @else { "Namespace " bdi { (namespace) } }
-        " · region " bdi { (region) }
+        span.detail {
+            (Action::of(call).danger().unwrap_or("Read-only"))
+            @if call.logs { " " (LOG_DANGER) }
+        }
     }
 }
 
-/// Characters of the names in [`target`] and of the call that surely fit above the decision
-/// panel together, on a screen of 320 × 568 and under the longest warning.
-const SEEN_WHOLE: usize = 46;
+/// What one call of `action` does, to `job` if its body names one, as a line of its own.
+fn does(action: &Action, job: Option<&str>) -> Html {
+    let (said, job) = action.does(job);
+    let (first, rest) = said.split_at(1);
+    html! {
+        span {
+            (first.to_ascii_uppercase()) (rest)
+            @if let Some(job) = job { " " bdi { (job) } }
+        }
+    }
+}
+
+/// The namespace and the region that a call names, unless it is not held to them at all.
+fn place(provider: &Provider, reach: Reach) -> Html {
+    let Provider::Nomad { namespace, region } = provider;
+    html! {
+        @if reach == Reach::Cluster {
+            "Region " bdi { (region) }
+        } @else {
+            @if namespace == "*" { "All namespaces" } @else { "Namespace " bdi { (namespace) } }
+            @if reach == Reach::EveryRegion {
+                " · every region"
+            } @else {
+                " · region " bdi { (region) }
+            }
+        }
+    }
+}
+
+/// What may not limit a call although [`place`] names it.
+const fn unchecked(reach: Reach) -> Option<&'static str> {
+    match reach {
+        Reach::ById => Some("Nomad finds it by ID and does not check this namespace."),
+        Reach::ByIdInAnyRegion => {
+            Some("Nomad finds it by ID and does not check this namespace, nor always the region.")
+        }
+        Reach::Unknown => Some("Warden cannot tell whether that limits it."),
+        Reach::Namespace | Reach::EveryRegion | Reach::Cluster => None,
+    }
+}
+
+/// Characters of the names in the question and in [`target`], and of the call, that surely fit
+/// above the decision panel together, on a screen of 320 × 568 and under the longest warning.
+const SEEN_WHOLE: usize = 64;
 
 /// Characters of these names alone that leave room above that panel for the line that says how
 /// long the call is.
-const SEEN_NAMES: usize = 40;
+const SEEN_NAMES: usize = 52;
 
 /// The method and path of the registration that follows the plan of a deployment.
 const REGISTRATION: &str = "PUT /v1/jobs";
 
-/// Characters of the names that the agent chose for [`target`].
+/// Characters by which both limits are lower when [`unchecked`] adds its lines to [`target`].
+const UNCHECKED: usize = 8;
+
+/// Characters of the name of an agent or a target. The question has them in large type, where an
+/// `m` or a `w` is about as wide as two others. Neither name has capitals.
+fn asked(name: &str) -> usize {
+    name.len() + name.matches(['m', 'w']).count()
+}
+
+/// Characters of the names above the call, of its agent and what it targets, with the room
+/// that the note of [`unchecked`] takes there.
 fn names(access: &OperationAccess, review: &Review) -> usize {
     let Provider::Nomad { namespace, region } = &access.provider;
     let job = review.job.as_deref().unwrap_or_default();
-    [namespace, region, job]
-        .map(|name| name.chars().count())
-        .iter()
-        .sum()
+    let note = unchecked(review.permission.action.reach()).map_or(0, |_| UNCHECKED);
+    let question = asked(review.agent().as_str()) + asked(access.target.as_str());
+    let names = [namespace, region, job].map(|name| name.chars().count());
+    question + names.iter().sum::<usize>() + note
 }
 
 /// Whether the names are so long that a pinned decision panel could cover them, or the line
@@ -88,8 +124,9 @@ pub(super) fn unpins(access: &OperationAccess, review: &Review) -> bool {
 /// What approving allows, with the `reason` for it. The agent writes the call and the reason,
 /// and a long one pushes what follows off a phone's screen: warden's own words come first.
 pub(super) fn request(access: &OperationAccess, review: &Review, reason: &Html) -> Html {
+    let logs = review.deployment_log().is_some();
     html! {
-        (warning(access, review.deployment_log().is_some()))
+        (warning(&review.permission.action, logs))
         (target(access, review))
         (call(review))
         (reason)
@@ -98,9 +135,20 @@ pub(super) fn request(access: &OperationAccess, review: &Review, reason: &Html) 
     }
 }
 
+/// What a request sends, on the review of a rule that is made from it. That page has its own
+/// warning and reason.
+pub(super) fn sent(access: &OperationAccess, review: &Review) -> Html {
+    html! {
+        (target(access, review))
+        (call(review))
+        (consequences(access, review))
+    }
+}
+
 /// What the call targets, as warden reads it, and how long the call is if a part of it can be
 /// out of sight.
 fn target(access: &OperationAccess, review: &Review) -> Html {
+    let reach = review.permission.action.reach();
     let registration = if review.deployment() {
         REGISTRATION.len()
     } else {
@@ -110,9 +158,10 @@ fn target(access: &OperationAccess, review: &Review) -> Html {
     html! {
         div.field.target {
             span {
-                (place(access))
+                (place(&access.provider, reach))
                 @if let Some(job) = &review.job { " · job " bdi { (job) } }
             }
+            @if let Some(said) = unchecked(reach) { span.detail { (said) } }
             @if names(access, review) + length > SEEN_WHOLE {
                 strong {
                     @if review.deployment() { "These calls have " } @else { "This call has " }
@@ -125,14 +174,15 @@ fn target(access: &OperationAccess, review: &Review) -> Html {
 }
 
 /// Where a call goes and which checkout asks for it.
-fn scope(call: &OperationAccess) -> Html {
+fn scope(call: &OperationAccess, reach: Reach) -> Html {
     html! {
-        span.detail { (place(call)) " · repo " bdi { (call.repository) } }
+        span.detail { (place(&call.provider, reach)) " · repo " bdi { (call.repository) } }
+        @if let Some(said) = unchecked(reach) { span.detail { (said) } }
     }
 }
 
 /// The calls that approving allows, one line each: `line`, and the registration that follows
-/// the plan of a deployment. Its reads are in the effects.
+/// the plan of a deployment. The approval page also says how many reads follow.
 fn lines(line: &Html, deployment: bool) -> Html {
     html! {
         code { (line) }
@@ -142,6 +192,7 @@ fn lines(line: &Html, deployment: bool) -> Html {
 
 /// What is stored of the call. A long path is shortened, and [`whole_path`] has the rest.
 pub(super) fn access(call: &OperationAccess) -> Html {
+    let action = Action::of(call);
     let kind = match call.transport {
         Transport::Http => "",
         Transport::WebSocket => "WebSocket ",
@@ -152,12 +203,12 @@ pub(super) fn access(call: &OperationAccess) -> Html {
         @if shortened.is_some() { "…" }
     };
     html! {
+        (does(&action, call.job.as_deref()))
         (lines(&line, call.deployment))
         @if shortened.is_some() {
             span.detail { "This path is shortened. The details have all of it." }
         }
-        span { bdi { (call.effects) } }
-        (scope(call))
+        (scope(call, action.reach()))
     }
 }
 
@@ -191,7 +242,8 @@ fn call(review: &Review) -> Html {
 fn consequences(access: &OperationAccess, review: &Review) -> Html {
     html! {
         div.field.tight {
-            span { bdi { (review.effects) } }
+            (does(&review.permission.action, review.job.as_deref()))
+            @if !review.effects.is_empty() { span { bdi { (review.effects) } } }
             span.detail { "Repo " bdi { (access.repository) } }
         }
         div.field.tight {
