@@ -8,6 +8,9 @@ use warden_broker::testkit::{
 };
 use warden_broker_proto::{Id, Window};
 
+mod pending;
+mod races;
+
 /// A set of three that waits: SSH and two paths of one API secret.
 struct Set {
     broker: TestBroker,
