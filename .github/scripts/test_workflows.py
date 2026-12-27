@@ -261,6 +261,7 @@ ACTIONS_WITHOUT_IMAGES = frozenset(
         "docker/setup-buildx-action",
         "github/codeql-action/analyze",
         "github/codeql-action/init",
+        "github/codeql-action/setup-codeql",
         "github/codeql-action/upload-sarif",
         "taiki-e/install-action",
     }
