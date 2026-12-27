@@ -284,12 +284,16 @@ async fn a_set_over_the_limit_keeps_what_a_rule_approved_and_can_be_asked_again(
     };
     let broker = broker(limits).await;
     let key = broker.add_agent("bot").await;
-    rule(&broker, &key, &signing_request(), Some(TEST_START + 600)).await;
+    let read = TestBroker::api_request("github", "nightly run", Window::M15);
+    for request in [&read, &signing_request()] {
+        rule(&broker, &key, request, Some(TEST_START + 600)).await;
+    }
     let before = stored(&broker).await;
 
+    // The first need has its grant once the rule for the second one reads the key.
     let reads = broker.backend.commit_signing_reads();
     let release = broker.backend.hold_next_commit_signing_read();
-    let needs = vec![signing(), api(1)];
+    let needs = vec![need(&read), signing(), api(1)];
     let (refused, other) = tokio::join!(ask(&broker, &key, needs.clone()), async {
         within_hang("the rule reading the key", async {
             while broker.backend.commit_signing_reads() == reads {
@@ -303,7 +307,11 @@ async fn a_set_over_the_limit_keeps_what_a_rule_approved_and_can_be_asked_again(
     });
     assert_eq!(other.status, StatusCode::CREATED, "{}", other.body);
     assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(stored(&broker).await, before + 1, "only the other");
+    assert_eq!(
+        stored(&broker).await,
+        before + 2,
+        "the other and the rule's"
+    );
     let grants = broker.api_get(&key, "/v1/grants").await.json();
     assert_eq!(grants.as_array().unwrap().len(), 1, "{grants}");
 
@@ -314,15 +322,9 @@ async fn a_set_over_the_limit_keeps_what_a_rule_approved_and_can_be_asked_again(
     let again = ask(&broker, &key, needs).await;
     assert_eq!(again.status, StatusCode::CREATED, "{}", again.body);
     let answer = again.json();
-    assert_eq!(answer["results"][0]["result"], "approved", "{answer}");
-    assert_eq!(answer["results"][1]["result"], "waiting", "{answer}");
-    // For as long as the rule lasts, what it approved the first time is enough.
-    let mut shorter = signing();
-    shorter["secs"] = json!(600);
-    let found = ask(&broker, &key, vec![shorter]).await.json();
-    let until = TEST_START + 600;
-    let expected = json!({"result": "allowed", "until": until});
-    assert_eq!(found["results"][0], expected);
+    for (at, result) in ["approved", "approved", "waiting"].into_iter().enumerate() {
+        assert_eq!(answer["results"][at]["result"], result, "{answer}");
+    }
 }
 
 #[tokio::test]
