@@ -43,6 +43,7 @@ mod operation;
 pub mod pages;
 pub mod passkeys;
 mod pending;
+mod permission;
 mod release;
 mod renew;
 mod sets;

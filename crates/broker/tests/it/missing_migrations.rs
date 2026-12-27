@@ -23,7 +23,11 @@ const UNDO_SETS: &str = "ALTER TABLE requests DROP COLUMN set_id, DROP COLUMN se
      DROP INDEX automatic_decisions_ahead; \
      ALTER TABLE automatic_decisions DROP CONSTRAINT automatic_decisions_for_one, \
          ADD CONSTRAINT automatic_decisions_for_one \
-             CHECK ((grant_id IS NULL) <> (operation IS NULL))";
+             CHECK ((grant_id IS NULL) <> (operation IS NULL)); \
+     ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
+     UPDATE broker_identity SET version = 3; \
+     ALTER TABLE broker_identity \
+         ADD CONSTRAINT broker_identity_version_check CHECK (version = 3)";
 /// Back to what the earlier migrations made, but for what 0007 adds, which is applied again
 /// after this.
 const UNDO_ONE_PATH: &str = "ALTER TABLE requests DROP COLUMN listened, DROP COLUMN ended_by; \
@@ -288,12 +292,13 @@ fn whatever_migration_is_missing_access_can_be_listed() {
 
 #[test]
 fn without_0009_a_change_that_gives_access_names_it_and_works_once_it_is_applied() {
-    let server = Server::new(&[UNDO_ONE_PATH, PROXY_RULES, UNDO_CUTOVER]);
+    let server = Server::new(&[UNDO_SETS, UNDO_ONE_PATH, PROXY_RULES, UNDO_CUTOVER]);
     for args in GIVING {
         server.names(args, "0009_audit_cutover.sql");
     }
     server.change(CUTOVER);
     server.change(ONE_PATH);
+    server.change(SETS);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -325,7 +330,7 @@ fn without_0009_the_commands_on_the_log_work() {
 
 #[test]
 fn without_0010_a_change_that_gives_access_names_it_and_the_others_work() {
-    let server = Server::new(&[UNDO_ONE_PATH, PROXY_RULES]);
+    let server = Server::new(&[UNDO_SETS, UNDO_ONE_PATH, PROXY_RULES]);
     for args in GIVING {
         server.names(args, "0010_one_approval_path.sql");
     }
@@ -334,6 +339,7 @@ fn without_0010_a_change_that_gives_access_names_it_and_the_others_work() {
     server.succeeds(&["agent", "revoke", "bot"]);
     assert_eq!(server.logged("agent_revoked"), 1);
     server.change(ONE_PATH);
+    server.change(SETS);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -351,13 +357,13 @@ fn the_database_refuses_0010_where_it_does_not_belong() {
 
     let server = Server::new(&[request]);
     server.refuses_one_path("already applied");
-    assert_eq!((server.count(version), server.count(kept)), (3, 1));
+    assert_eq!((server.count(version), server.count(kept)), (4, 1));
 
-    let server = Server::new(&[UNDO_ONE_PATH, PROXY_RULES, UNDO_CUTOVER]);
+    let server = Server::new(&[UNDO_SETS, UNDO_ONE_PATH, PROXY_RULES, UNDO_CUTOVER]);
     server.refuses_one_path("lacks migration 0009");
     assert_eq!(server.count(version), 1);
 
-    let server = Server::new(&[UNDO_ONE_PATH, PROXY_RULES]);
+    let server = Server::new(&[UNDO_SETS, UNDO_ONE_PATH, PROXY_RULES]);
     with_database(&server.db(), async |pool| {
         let running = BrokerLease::claim(pool, || ()).await.unwrap();
         server.refuses_one_path("a broker");
@@ -451,7 +457,7 @@ fn applying_0011_leaves_what_a_new_database_has() {
 /// A role or a database can have limits that are shorter than what 0010 waits for.
 #[test]
 fn a_limit_on_statements_or_locks_does_not_stop_0010() {
-    let server = Server::new(&[UNDO_ONE_PATH, PROXY_RULES]);
+    let server = Server::new(&[UNDO_SETS, UNDO_ONE_PATH, PROXY_RULES]);
     let lock = with_database(&server.db(), async |pool| {
         let mut tx = pool.begin().await.unwrap();
         sqlx::raw_sql("SET LOCAL statement_timeout TO '2s'; SET LOCAL lock_timeout TO '1ms'")
@@ -473,7 +479,7 @@ fn a_limit_on_statements_or_locks_does_not_stop_0010() {
 /// What ended the requests of an earlier version is read from what it stored of them.
 #[test]
 fn applying_0010_says_what_ended_the_earlier_requests() {
-    let server = Server::new(&[UNDO_ONE_PATH, PROXY_RULES]);
+    let server = Server::new(&[UNDO_SETS, UNDO_ONE_PATH, PROXY_RULES]);
     // The id of each is the cause it should get, after a number.
     server.change(
         "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, approval_token_hash,
@@ -499,6 +505,7 @@ fn applying_0010_says_what_ended_the_earlier_requests() {
          VALUES ('grant', '7:', 'bot', 1, 1, 2, '{}')",
     );
     server.change(ONE_PATH);
+    server.change(SETS);
     let wrong = "SELECT count(*) FROM requests
                  WHERE COALESCE(ended_by, '') <> split_part(id, ':', 2)";
     assert_eq!(server.count(wrong), 0);

@@ -13,13 +13,13 @@ use crate::common::ahead::{PATH, answer, need, put_rules_in, stored};
 const DAY: i64 = 86_400;
 
 /// The permission that the call of [`request`] needs.
-async fn listing(f: &Fixture) -> Value {
+pub(super) async fn listing(f: &Fixture) -> Value {
     json!({"kind":"permission","target":"scheduler","project":project(f).await,
         "repository":"example/service","action":{"nomad":"list_jobs"},
         "provider":{"nomad":{"namespace":"build","region":"west"}}})
 }
 
-async fn check(f: &Fixture, access: &Value, secs: i64) -> Answer {
+pub(super) async fn check(f: &Fixture, access: &Value, secs: i64) -> Answer {
     let body = need(access, secs).to_string();
     let response = f
         .broker
@@ -28,7 +28,7 @@ async fn check(f: &Fixture, access: &Value, secs: i64) -> Answer {
     answer(&response)
 }
 
-fn changed(access: &Value, field: &str, value: Value) -> Value {
+pub(super) fn changed(access: &Value, field: &str, value: Value) -> Value {
     let mut access = access.clone();
     access[field] = value;
     access
@@ -50,7 +50,6 @@ async fn check_agrees_with_the_real_call() {
     for (field, value) in [
         ("action", json!({"nomad":"search_jobs"})),
         ("provider", elsewhere),
-        ("resource", json!("web")),
     ] {
         let other = changed(&access, field, value);
         let answer = check(&f, &other, DAY).await;
@@ -62,6 +61,8 @@ async fn check_agrees_with_the_real_call() {
         ("repository", json!("example/other")),
         ("target", json!("other")),
         ("action", json!({"nomad":"no_such_action"})),
+        // Listing jobs is about no single job.
+        ("resource", json!("web")),
     ] {
         let other = changed(&access, field, value);
         let answer = check(&f, &other, DAY).await;

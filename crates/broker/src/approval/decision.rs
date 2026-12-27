@@ -11,7 +11,7 @@ use super::passkeys::ApprovalBinding;
 use super::{
     BeginApproval, CeremonyStarted, DENIED_UNAUDITED, DESTINATION_CHANGED, FinishApproval,
     LINK_REPLACED, REVOKED_BY_OWNER, REVOKED_UNAUDITED, done, github_token, grant, json_error,
-    passkey_error, release, request_error,
+    passkey_error, permission, release, request_error,
 };
 use crate::AppState;
 use crate::operation::{CHANGED, EndedBy};
@@ -35,6 +35,8 @@ pub(super) fn check_policy(
         (Access::GithubToken(_), Destination::GithubToken(_)) => github_token::check(view),
         // Whether its launch is live takes the backend: see `call_ended`.
         (Access::Operation(_), Destination::Operation(_))
+        // Its destination was made from the launcher policy as it is now.
+        | (Access::Permission(_), Destination::Permission(_))
         | (Access::CommitSigning {}, Destination::CommitSigning(_))
         | (Access::Release { .. }, Destination::Release(_)) => Ok(()),
         _ => Err("the request does not match its policy kind".to_owned()),
@@ -198,6 +200,10 @@ pub(super) async fn approve_finish(
     if let Some(refusal) = call_ended(&state, &view).await {
         return refusal;
     }
+    let rule = match permission::plan(&state, &view, binding.window).await {
+        Ok(rule) => rule,
+        Err(e) => return not_approved(&state, &token, binding.request_expires_at, e).await,
+    };
     let assertion = match state
         .passkeys
         .finish_approval(ceremony, &body.credential)
@@ -223,6 +229,22 @@ pub(super) async fn approve_finish(
             }
             Err(e) => not_approved(&state, &token, binding.request_expires_at, e).await,
         };
+    }
+    if let Some(rule) = rule {
+        let ends = rule.scopes.iter().find_map(|scope| scope.expires_at);
+        let requests = &state.requests;
+        let approved = requests
+            .approve_permission(&token, &view.id, rule, assertion)
+            .await;
+        if let Err(e) = approved {
+            return not_approved(&state, &token, binding.request_expires_at, e).await;
+        }
+        tracing::info!(request = %view.id, "permission approved");
+        return Json(serde_json::json!({
+            "message": format!("Approved for {}.", binding.window),
+            "rule_ends": ends,
+        }))
+        .into_response();
     }
     let grant = match grant::build_grant(&state, &view, binding.window, now).await {
         Ok(grant) => grant,

@@ -8,7 +8,7 @@ use warden_broker::testkit::CapturingNotifier;
 use warden_broker_proto::Window;
 
 use crate::common::{
-    approve, approved_grant, broker_and_cli as setup, exited, scripted_broker, write_private,
+    Cli, approve, approved_grant, broker_and_cli as setup, exited, scripted_broker, write_private,
 };
 
 const EXIT_ERROR: i32 = 1;

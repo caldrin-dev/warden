@@ -159,10 +159,13 @@ impl Requests {
         let access = &need.access;
         let now = self.clock.now();
         let end = must_last_until(now, need.secs);
-        if let Access::Permission(wanted) = access {
-            return self.calls_ahead(agent, key, wanted, end).await;
-        }
         check_form(access)?;
+        if let Access::Permission(wanted) = access {
+            let answer = self.calls_ahead(agent, key, wanted, end).await?;
+            if answer != Answer::NeedsApproval {
+                return Ok(answer);
+            }
+        }
         let until = self.held_until(agent, key, access, grants).await?;
         if until.is_some_and(|until| until >= end) {
             return Ok(Answer::Allowed { until });
@@ -170,6 +173,9 @@ impl Requests {
         let pending = self.pending_like(agent, access).await?;
         if let Some(pending) = pending.filter(|p| p.expires_at.is_some_and(|at| at > now)) {
             return Ok(Answer::Pending { id: pending.id });
+        }
+        if matches!(access, Access::Permission(_)) {
+            return Ok(Answer::NeedsApproval);
         }
         if let Access::Ssh {
             target, public_key, ..

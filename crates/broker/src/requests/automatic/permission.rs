@@ -24,15 +24,6 @@ const ALREADY_ALLOWED: &str = "a rule of the owner allows this already for all o
                                asked, so there is nothing to approve: `warden check` says until \
                                when";
 
-/// SQL for whether the request `r` asks for a permission: whether [`permission_slot`] made its
-/// slot.
-macro_rules! asks_permission {
-    () => {
-        "(starts_with(r.dedupe_key, r.agent || '|permission|') IS TRUE)"
-    };
-}
-pub(super) use asks_permission;
-
 /// Refuse the request for `access` in `row` if its decision gives neither a grant nor an
 /// operation, which `gives_neither` says, and it does not ask for a permission.
 ///
@@ -76,11 +67,6 @@ impl PermissionTerms {
     pub(crate) fn digest(&self) -> &str {
         &self.digest
     }
-
-    #[cfg(test)]
-    pub(crate) fn for_page(scope: OperationScope, replaces: Option<Rule>) -> Self {
-        Self::new(scope, replaces).unwrap()
-    }
 }
 
 /// The slot of a pending request of `agent` for `wanted`, or `None` if no call can need it.
@@ -105,13 +91,13 @@ pub(in crate::requests) struct PreparedPermission<'a> {
     id: Id,
     /// Of the token whose link the owner decides on.
     hash: &'a str,
-    /// How long the rule lasts, or `None` without an end.
-    secs: Option<u32>,
+    /// When the rule ends, or `None` without an end.
+    until: Option<i64>,
     rules: PreparedRules<'a>,
 }
 
 impl<'a> PreparedPermission<'a> {
-    /// The approval of request `id` at `now`, which saves the one rule of `plan`.
+    /// The approval of request `id`, which saves the one rule of `plan`.
     ///
     /// # Errors
     /// [`RequestError::Internal`] for a plan of another kind.
@@ -119,7 +105,6 @@ impl<'a> PreparedPermission<'a> {
         id: Id,
         hash: &'a str,
         plan: &'a RulePlan,
-        now: i64,
     ) -> Result<Self, RequestError> {
         let [scope] = plan.scopes.as_slice() else {
             return Err(RequestError::Internal("a permission needs one rule"));
@@ -127,15 +112,10 @@ impl<'a> PreparedPermission<'a> {
         if !matches!(scope.target, RuleTarget::Operation(_)) {
             return Err(RequestError::Internal("a rule for another kind of access"));
         }
-        let secs = scope
-            .expires_at
-            .map(|end| u32::try_from(end.saturating_sub(now)))
-            .transpose()
-            .map_err(|_| refused("choose an end date in the future"))?;
         Ok(Self {
             id,
             hash,
-            secs,
+            until: scope.expires_at,
             rules: PreparedRules::new(plan)?,
         })
     }
@@ -144,21 +124,16 @@ impl<'a> PreparedPermission<'a> {
         &self.id
     }
 
-    /// The entries of this approval by passkey `passkey_id`. Its `approved` entry names the rule
-    /// where one for a grant names that, and 0 seconds for a rule without an end: 0.37.0, which
-    /// can be started again on this database, reads no entry of a kind that it does not know.
+    /// The entries of this approval by passkey `passkey_id`: which request was approved, and the
+    /// rule that this saved.
     pub(in crate::requests) fn entries(&self, passkey_id: &str) -> Vec<AuditEvent> {
-        let approved = self.rules.writes.iter().map(|write| AuditEvent::Approved {
+        let writes = self.rules.writes.iter();
+        let approved = writes.map(|write| AuditEvent::PermissionApproved {
             id: self.id.clone(),
-            grant_id: write.id.clone(),
-            window_secs: self.secs.unwrap_or(0),
+            rule_id: write.id.clone(),
+            revision: write.revision,
+            until: self.until,
             passkey_id: passkey_id.to_owned(),
-            permissions: None,
-            repository_ids: None,
-            asked_permissions: None,
-            asked_repository_ids: None,
-            methods: None,
-            asked_methods: None,
         });
         approved.chain(self.rules.events(passkey_id)).collect()
     }
@@ -206,16 +181,6 @@ impl PreparedRules<'_> {
             }
         }
         Ok(())
-    }
-}
-
-impl RulePlan {
-    /// This plan for a rule that ends at `end`, which storing it checks.
-    pub(crate) fn until(mut self, end: i64) -> Self {
-        for scope in &mut self.scopes {
-            scope.expires_at = Some(end);
-        }
-        self
     }
 }
 
@@ -293,13 +258,12 @@ impl Requests {
         let (hash, id) = (sha256_hex(token), id.clone());
         detached(&self.background, async move {
             let _change = this.recorded_change.lock().await;
-            let now = this.clock.now();
             // Checked here so an approval that cannot apply writes nothing.
-            let (found, _) = this.approvable(&hash, now).await?;
+            let (found, _) = this.approvable(&hash, this.clock.now()).await?;
             if found != id {
                 return Err(RequestError::Internal("a token changed its request"));
             }
-            let prepared = PreparedPermission::new(id, &hash, &plan, now)?;
+            let prepared = PreparedPermission::new(id, &hash, &plan)?;
             let (mut tx, passkey, events) = assertion
                 .begin_recorded(&this.audit, &this.pool, |passkey| prepared.entries(passkey))
                 .await?;

@@ -20,6 +20,7 @@ use super::{
 use crate::audit::Log;
 use crate::audit::{AuditEvent, bounded_text};
 use crate::notify::{Doorbell, doorbell};
+use crate::operation::permission::{Permission, summary_ahead};
 use crate::policy::SshMode;
 
 mod sets;
@@ -59,15 +60,9 @@ fn github_slot(agent: &AgentName, request: &GithubTokenAccess) -> String {
     )
 }
 
-/// The refusal of a request for what calls through `warden launch` need.
-pub(super) fn not_requested_here(access: &Access) -> RequestError {
-    let reason = if matches!(access, Access::Permission(_)) {
-        "a permission for calls through `warden launch` can only be checked; the first call \
-         that needs it asks the owner"
-    } else {
-        "an operation is created by `warden launch`"
-    };
-    RequestError::Rejected(reason.to_owned())
+/// The refusal of a request for one call.
+fn made_by_launch() -> RequestError {
+    RequestError::Rejected("an operation is created by `warden launch`".to_owned())
 }
 
 /// The slot that a pending request of `agent` for `access` holds, or `None` for an API
@@ -94,7 +89,10 @@ pub(super) fn check_form(access: &Access) -> Result<(), RequestError> {
         Access::Ssh { public_key, .. } => check_ed25519(public_key),
         Access::GithubToken(github) => github_scope::owner(&github.repositories).map(drop),
         Access::Api { .. } | Access::CommitSigning {} | Access::Release { .. } => Ok(()),
-        Access::Operation(_) | Access::Permission(_) => Err(not_requested_here(access)),
+        Access::Permission(wanted) => Permission::asked(wanted)
+            .map(drop)
+            .map_err(|reason| RequestError::Rejected(reason.to_owned())),
+        Access::Operation(_) => Err(made_by_launch()),
     }
 }
 
@@ -368,6 +366,11 @@ impl Requests {
         key: Option<&str>,
         checked: &mut Checked,
     ) -> Result<Option<CreatedResponse>, RequestError> {
+        // Its check found that no rule allows it for long enough, and a rule approves calls,
+        // never another rule.
+        if matches!(req.access, Access::Permission(_)) {
+            return Ok(None);
+        }
         // An operator-enrolled GET always keeps its exact URL and request
         // restrictions. Only a miss can fall through to a separate owner rule.
         if is_device(agent, key)
@@ -542,9 +545,11 @@ impl Requests {
                 release = Some(self.check_release(&candidate).await?);
                 format!("release {repository} {tag}")
             }
-            Access::Operation(_) | Access::Permission(_) => {
-                return Err(not_requested_here(&req.access));
+            Access::Permission(wanted) => {
+                self.check_permission(agent, wanted, req.window).await?;
+                summary_ahead(wanted)
             }
+            Access::Operation(_) => return Err(made_by_launch()),
         };
         let dedupe_key = known_slot(agent, &req.access)
             .or(api_slot)

@@ -18,7 +18,9 @@ use super::{
 };
 use crate::AppState;
 use crate::requests::automatic::{REVIEWED_RULE_CHANGED, RuleInput, RuleList, RulePlan};
-use crate::requests::{AuditOutcome, Extent, PendingView, RequestError, is_unusable, sha256_hex};
+use crate::requests::{
+    AuditOutcome, Destination, Extent, PendingView, RequestError, is_unusable, sha256_hex,
+};
 
 #[derive(Deserialize, Default)]
 pub(super) struct Settings {
@@ -506,6 +508,16 @@ pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finis
             return match approved {
                 Ok(()) => done("Automatic approval enabled."),
                 Err(e) => not_approved(&state, token, view.expires_at, e).await,
+            };
+        }
+        if matches!(view.destination, Destination::Permission(_)) {
+            let approved = state
+                .requests
+                .approve_permission(&approval.token, &view.id, reviewed.plan, assertion)
+                .await;
+            return match approved {
+                Ok(()) => done("Automatic approval enabled."),
+                Err(e) => not_approved(&state, &approval.token, view.expires_at, e).await,
             };
         }
         let grant =

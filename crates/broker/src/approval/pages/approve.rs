@@ -182,8 +182,10 @@ pub(in crate::approval) fn for_identity(
                     div.btns {
                         button.btn.deny #deny type="button" { "Deny" }
                         @if not_approvable.is_none() {
-                            button.btn.approve #approve type="button" aria-label="Approve once with passkey" {
-                                "Approve once"
+                            // A permission is for any number of calls in the time above.
+                            @let how = if matches!(view.destination, Destination::Permission(_)) { "Approve" } else { "Approve once" };
+                            button.btn.approve #approve type="button" aria-label={ (how) " with passkey" } {
+                                (how)
                             }
                         }
                     }

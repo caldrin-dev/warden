@@ -114,13 +114,17 @@ fn list() -> Value {
     serde_json::from_str(ITEMS).unwrap()
 }
 
-pub(super) async fn with_api_item(item: &Value) -> (MockServer, OnePasswordConnect) {
-    let api = fill(
+/// The item of the API secret `github`.
+pub(super) fn api_item() -> Value {
+    fill(
         include_str!("../fixtures/item-api.json"),
         "{{CREDENTIAL}}",
         "test-credential-0123456789abcdef",
-    );
-    with_items(&[item, &api]).await
+    )
+}
+
+pub(super) async fn with_api_item(item: &Value) -> (MockServer, OnePasswordConnect) {
+    with_items(&[item, &api_item()]).await
 }
 
 pub(super) async fn with_items(items: &[&Value]) -> (MockServer, OnePasswordConnect) {

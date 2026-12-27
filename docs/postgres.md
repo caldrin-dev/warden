@@ -234,16 +234,24 @@ which requests an agent [made together](agent-protocol.md#post-v1permissionsrequ
 columns `set_id`, `set_position` (0 to 19) and `set_token_hash`, the hash of the token in the link to
 the owner's page for all of them. The three are empty for a request made alone, and the table refuses a
 row that has only some of them. The partial indexes `requests_set` and `requests_set_token` leave out
-the requests made alone. It deletes nothing and needs no new grant, and `broker_identity.version` stays
-3. Fresh installations and offline SQLite imports apply it themselves.
+the requests made alone.
+
+It also lets the table `automatic_decisions` have a row with neither a grant nor an operation, for a
+request that only saved a rule: a permission that an agent asked for ahead. The broker takes such a row
+of any other request as damaged. The partial index `automatic_decisions_ahead` finds these rows. The
+view `request_repository_names` has the repository of such a request, for the search in History.
+
+It deletes nothing and needs no new grant. Last, it changes `broker_identity.version` from 3 to 4, the
+only value that the table then takes: that says that all of it is applied. Fresh installations and
+offline SQLite imports apply it themselves.
 
 For an existing installation, apply it once, as the schema owner, with the state schema first on the
 search path, after 0010 and before you start the new broker, as [Upgrading from
 0.37.0](upgrading.md#upgrading-from-0370) says. It is one statement, so it is applied whole or not at
 all. It waits at most 30 seconds for each lock.
 
-0.37.0 still works after 0011: see [Going back to 0.37.0](upgrading.md#going-back-to-0370). Without
-0011, the new release refuses what it refuses [without 0010](#migration-0010), and names this file.
+0.37.0 refuses the database after 0011, as it cannot read these requests and their entries in the audit
+log: see [Going back to 0.37.0](upgrading.md#going-back-to-0370). Without 0011, the new release refuses what it refuses [without 0010](#migration-0010), and names this file.
 
 ## Proxy operation records
 

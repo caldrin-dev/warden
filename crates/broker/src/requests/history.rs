@@ -72,6 +72,8 @@ impl Filter {
 pub(crate) struct Details {
     pub device_read: bool,
     pub automatic: Option<AutomaticDecision>,
+    /// The rule that approving a permission asked for ahead saved.
+    pub saved_rule: Option<LinkedRule>,
     pub grant: Option<Id>,
     pub grant_request: Option<Id>,
     pub refused: Option<String>,
@@ -123,6 +125,7 @@ macro_rules! select_history {
            r.ended_by, r.expires_at,
            CASE WHEN r.approval_token_hash LIKE 'automatic:%' THEN d.rule_id END AS rule_id,
            d.request_id IS NOT NULL AND d.grant_id IS NULL AND d.operation IS NULL AS gives_neither,
+           d.rule_id AS saved_rule,
            d.revision, d.reused=1 AS reused, f.reason, g.id AS grant_id, g.request_id AS grant_request, g.window_secs,
            COALESCE(g.not_after, CASE WHEN o.phase = 'approved' THEN o.live_until END) AS not_after,
            COALESCE(g.revoked_at, CASE WHEN o.phase = 'revoked' THEN o.changed END) AS revoked_at,
@@ -169,7 +172,8 @@ macro_rules! select_history {
         WHEN 'expired' THEN r.status = 'expired' OR (g.revoked_at IS NULL AND g.not_after <= $6)
             OR e.ended = 'expired'
         WHEN 'caller_timeout' THEN 'caller timeout' IN (r.ended_by, o.ended_by)
-        WHEN 'approved' THEN r.status IN ('approved', 'revoked') AND (g.id IS NOT NULL OR o.operation IS NOT NULL)
+        WHEN 'approved' THEN r.status IN ('approved', 'revoked') AND (g.id IS NOT NULL OR o.operation IS NOT NULL
+            OR (d.request_id IS NOT NULL AND d.grant_id IS NULL AND d.operation IS NULL))
         WHEN 'refused' THEN f.request_id IS NOT NULL
         WHEN 'revoked' THEN f.request_id IS NULL
             AND (g.revoked_at IS NOT NULL OR COALESCE(e.ended, r.status) = 'revoked')
@@ -444,6 +448,14 @@ fn read_entry(row: &PgRow, now: i64) -> Result<HistoryEntry, RequestError> {
         .transpose()?;
     let request: CreateRequest = serde_json::from_str(row.try_get("body")?)?;
     check_neither(row, &request.access)?;
+    let saved_rule = if row.try_get("gives_neither")? {
+        Some(LinkedRule {
+            rule: parse(row, "saved_rule")?,
+            revision: row.try_get("revision")?,
+        })
+    } else {
+        None
+    };
     let grant_expires: Option<i64> = row.try_get("not_after")?;
     let revoked_at: Option<i64> = row.try_get("revoked_at")?;
     let grant = row
@@ -465,6 +477,7 @@ fn read_entry(row: &PgRow, now: i64) -> Result<HistoryEntry, RequestError> {
         details: Details {
             device_read: row.try_get("device_read")?,
             automatic,
+            saved_rule,
             grant,
             grant_request,
             revoked_at,

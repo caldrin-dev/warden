@@ -13,7 +13,7 @@ use warden_broker_proto::commit_signing::DAILY_LIMIT;
 use warden_broker_proto::permissions::Answer;
 use warden_broker_proto::{Access, AutomaticApproval, CreateRequest, CreatedResponse, Id, Window};
 
-use crate::common::ahead::{PATH, answer, need, put_rules_in, stored};
+use crate::common::ahead::{PATH, answer, need, put_rules_in, stored, stored_but_checks};
 use crate::common::automatic::{
     AGENT, Credential as _, begin, change_agent_key, create, enable, submit,
 };
@@ -616,17 +616,17 @@ async fn only_an_enrolled_agent_can_check() {
 }
 
 #[tokio::test]
-async fn a_permission_for_calls_cannot_be_requested_here() {
+async fn a_permission_for_calls_that_the_agent_cannot_launch_is_refused() {
     let asker = Asker::of("commit_signing").await;
     let body = json!({"goal": "Deploy the service", "window": "15m", "access": {
         "kind": "permission", "target": "scheduler", "project": "1".repeat(32),
         "repository": "example/service", "action": {"nomad": "list_jobs"},
         "provider": {"nomad": {"namespace": "default", "region": "global"}}}});
-    let before = stored(&asker.broker).await;
+    let before = stored_but_checks(&asker.broker).await;
     let refused = asker.key.post(&asker.broker, "/v1/requests", &body).await;
     assert!(refused.status.is_client_error(), "{}", refused.status);
-    let says = "can only be checked";
+    let says = "not enrolled";
     assert!(refused.body.contains(says), "{}", refused.body);
-    assert_eq!(stored(&asker.broker).await, before);
+    assert_eq!(stored_but_checks(&asker.broker).await, before);
     assert_eq!(asker.broker.capture.rung().len(), 0);
 }

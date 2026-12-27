@@ -225,7 +225,14 @@
           panel.append(el('p', 'receipt-row', 'Grant expiry', el('strong', '',
             end.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))));
         }
-        panel.append(el('p', 'receipt-row', 'Automatic approval', el('strong', '', 'No rule added')));
+        // A permission asked for ahead gives no grant: approving it saved a rule with this end.
+        if (Number.isSafeInteger(done.rule_ends)) {
+          const end = new Date(done.rule_ends * 1000);
+          panel.append(el('p', 'receipt-row', 'Rule added until', el('strong', '',
+            end.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))));
+        } else {
+          panel.append(el('p', 'receipt-row', 'Automatic approval', el('strong', '', 'No rule added')));
+        }
         if (approval.dataset.single) link('/history', 'View history', 'approve');
         else link('/grants', 'View access', 'approve');
       }

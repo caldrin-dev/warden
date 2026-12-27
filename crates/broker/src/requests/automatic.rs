@@ -23,6 +23,14 @@ use crate::audit::AuditEvent;
 use crate::audit::Log;
 use crate::operation::stop_of_rule;
 
+/// SQL for whether the request `r` asks for a permission: whether [`permission_slot`] made its
+/// slot.
+macro_rules! asks_permission {
+    () => {
+        "(starts_with(r.dedupe_key, r.agent || '|permission|') IS TRUE)"
+    };
+}
+
 /// The query for the rules that match a condition, with every column that
 /// [`Rule::from_row`] and [`UnreadableRule`] read. `enrolled_key` is the identity that
 /// the rule's agent has now, as [`enrolled_key`] gives it.
@@ -65,8 +73,7 @@ mod standing;
 pub(super) use operation::store_decision;
 pub(crate) use operation::{CallType, OperationScope, launcher_policy};
 pub use permission::PermissionTerms;
-use permission::asks_permission;
-pub(super) use permission::{check_neither, permission_slot};
+pub(super) use permission::{PreparedPermission, check_neither, permission_slot};
 
 pub(crate) use listed::{RuleList, UnreadableRule};
 pub(crate) use scope::{
@@ -318,6 +325,11 @@ impl Rule {
     /// Whether warden stopped the rule because what the owner reviewed changed.
     pub(crate) fn needs_review(&self) -> bool {
         self.state == NEEDS_REVIEW
+    }
+
+    /// Whether nothing stopped the rule. Its end may have passed.
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.state == ENABLED
     }
 
     /// Whether only a new request can enable the rule again: a release rule is for the

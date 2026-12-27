@@ -77,6 +77,22 @@ pub enum AuditEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         asked_methods: Option<Vec<String>>,
     },
+    /// The owner approved a request for a permission that an agent asked for before any call
+    /// needed it. That gives no grant: it saves the version of a rule that the next
+    /// `automatic_rule_enabled` describes.
+    PermissionApproved {
+        /// Request id.
+        id: Id,
+        /// Rule id.
+        rule_id: Id,
+        /// Rule version that this saved.
+        revision: i64,
+        /// When the rule ends, unix seconds. Absent for one without an end.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until: Option<i64>,
+        /// Passkey that signed the approval.
+        passkey_id: String,
+    },
     /// The owner authorized a version of an automatic approval rule.
     AutomaticRuleEnabled {
         /// Rule id.

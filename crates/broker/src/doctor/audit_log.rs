@@ -207,7 +207,8 @@ mod tests {
                 "Upgrading from 0.36.0",
             ),
             (
-                "ALTER TABLE requests DROP COLUMN set_id",
+                "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
+                 UPDATE broker_identity SET version = 3",
                 "0011_request_sets.sql",
                 "Upgrading from 0.37.0",
             ),

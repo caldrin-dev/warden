@@ -17,8 +17,7 @@ BEGIN
     END IF;
 
     -- Requests that an agent made together, which the owner decides on one page. Each is an
-    -- ordinary request with its own link, so 0.37.0 reads and decides them one by one, and the
-    -- version of the state stays 3. All are NULL for a request made alone.
+    -- ordinary request with its own link. All are NULL for a request made alone.
     ALTER TABLE requests
         ADD COLUMN set_id TEXT,
         -- Its place in the set, from 0. The first one counts for all in the limit on new requests.
@@ -41,5 +40,20 @@ BEGIN
     -- To find these rows of a rule among a million of its calls.
     CREATE INDEX automatic_decisions_ahead ON automatic_decisions (rule_id)
         WHERE grant_id IS NULL AND operation IS NULL;
+    -- History can be searched for the repository of such a request too.
+    CREATE OR REPLACE VIEW request_repository_names AS
+        SELECT id AS request_id, jsonb_array_elements_text(body::jsonb #> '{access,repositories}') AS repository
+        FROM requests WHERE body::jsonb #>> '{access,kind}' = 'github_token'
+        UNION ALL
+        SELECT id, body::jsonb #>> '{access,repository}' FROM requests
+        WHERE body::jsonb #>> '{access,kind}' IN ('release', 'operation', 'permission');
+
+    -- 0.37.0 cannot read a request for such a permission, nor the entry for its approval, so it
+    -- must not run on this database. It looks for version 1, 2 or 3, and without it uses no table
+    -- of this schema. Keep this last: version 4 says that all of the above is done.
+    ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check;
+    UPDATE broker_identity SET version = 4;
+    ALTER TABLE broker_identity
+        ADD CONSTRAINT broker_identity_version_check CHECK (version = 4);
 END;
 $migration$;

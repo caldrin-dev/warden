@@ -14,12 +14,13 @@ use super::decision::{call_ended, not_denied, over_since, told_denied};
 use super::passkeys::SetBinding;
 use super::{
     CeremonyStarted, DESTINATION_CHANGED, check_policy, clock_wrong_page, done, grant,
-    internal_page, json_error, no_page, pages, passkey_error, release, request_error,
+    internal_page, json_error, no_page, pages, passkey_error, permission, release, request_error,
 };
 use crate::AppState;
 use crate::requests::automatic::RulePlan;
 use crate::requests::{
-    Chosen, Extent, NotPending, PendingView, RequestError, SetEntry, SetReview, sha256_hex,
+    Chosen, Destination, Extent, Gives, NotPending, PendingView, RequestError, SetEntry, SetReview,
+    sha256_hex,
 };
 
 /// Some of the set ended while its page was open.
@@ -244,13 +245,15 @@ async fn approve(
     let view = entry.view.map_err(RequestError::Rejected)?;
     check_policy(&view, state.requests.relay()).map_err(RequestError::Rejected)?;
     check_window(&view, window, place)?;
-    let mut plan = None;
+    let plan;
     if let Some(shown) = rule {
         let now = plan_for(state, &view).await?;
         if now.digest()? != shown {
             return Err(RequestError::ReplacedChanged);
         }
         plan = Some(now.with_cap(window));
+    } else {
+        plan = permission::plan(state, &view, window).await?;
     }
     Ok(Approved {
         window,
@@ -288,7 +291,10 @@ async fn work_out(
                 count => format!("Permission {} of {count}", at + 1),
             };
             let one = approve(state, entry, window, rule, &place).await?;
-            saved = one.rule.as_ref().map(RulePlan::digest).transpose()?;
+            // The rule of a permission that is approved for a time ends at a later second each
+            // time that this is worked out: `target` and `window` commit to it.
+            let always = one.rule.as_ref().filter(|_| rule.is_some());
+            saved = always.map(RulePlan::digest).transpose()?;
             approved.push(one);
         } else {
             left_out.push(entry.id);
@@ -388,20 +394,28 @@ pub(super) async fn finish(
     let (count, denied) = (decision.approved.len(), decision.left_out.len());
     let mut chosen = Vec::with_capacity(count);
     for Approved { window, view, rule } in decision.approved {
+        if matches!(view.destination, Destination::Permission(_)) {
+            let Some(rule) = rule else {
+                return request_error(&RequestError::Internal("a permission without its rule"));
+            };
+            let gives = Gives::Rule(Box::new(rule));
+            chosen.push(Chosen { id: view.id, gives });
+            continue;
+        }
         let grant = match grant::build_grant(&state, &view, window, now).await {
             Ok(grant) => grant,
             Err(refusal) => return *refusal,
         };
-        chosen.push(Chosen {
+        let gives = Gives::Grant {
             window,
-            grant,
+            grant: Box::new(grant),
             replaces: view.github.as_ref().map_or_default(|github| {
                 let ends = github.replaces.iter();
                 ends.map(|grant| grant.grant_id.clone()).collect()
             }),
             extent: rule.map_or(Extent::Whole, |plan| Extent::WholeWithRules(Box::new(plan))),
-            id: view.id,
-        });
+        };
+        chosen.push(Chosen { id: view.id, gives });
     }
     let decided = state
         .requests

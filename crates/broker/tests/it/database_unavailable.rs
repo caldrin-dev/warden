@@ -313,7 +313,8 @@ async fn a_database_that_lacks_a_migration_stops_the_server_at_once_and_names_it
             "docs/upgrading.md",
         ),
         (
-            "ALTER TABLE $SCHEMA.requests DROP COLUMN set_id",
+            "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
+             UPDATE $SCHEMA.broker_identity SET version=3",
             "0011_request_sets.sql",
             "\"Upgrading from 0.37.0\" in docs/upgrading.md",
         ),

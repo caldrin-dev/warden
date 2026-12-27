@@ -3,9 +3,10 @@
 use maud::{Html, html};
 use warden_broker_proto::AgentName;
 
+use super::format::utc_parts;
 use super::operation_details::warning;
 use crate::operation::permission::Reach;
-use crate::requests::automatic::OperationScope;
+use crate::requests::automatic::{OperationScope, Rule};
 
 /// The permission as one sentence, where it applies and the worst it can do.
 pub(super) fn permission(agent: &AgentName, scope: &OperationScope) -> Html {
@@ -55,6 +56,27 @@ pub(super) fn permission(agent: &AgentName, scope: &OperationScope) -> Html {
             Reach::Namespace | Reach::EveryRegion | Reach::Cluster => {}
         }
         (warning(action, scope.logs))
+    }
+}
+
+/// Which saved rule approving a permission replaces, if there is one for the same calls.
+pub(super) fn replaced(rule: Option<&Rule>) -> Html {
+    html! {
+        @if let Some(rule) = rule {
+            p.detail.replaced-rule {
+                "Approving this replaces your rule for the same calls, which "
+                @if rule.needs_review() {
+                    "needs your review."
+                } @else if !rule.is_enabled() {
+                    "is paused."
+                } @else if let Some(end) = rule.scope.expires_at {
+                    @let (date, time) = utc_parts(end);
+                    "has the end date " (date) " " (time) "."
+                } @else {
+                    "has no end date."
+                }
+            }
+        }
     }
 }
 

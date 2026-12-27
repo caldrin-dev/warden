@@ -55,3 +55,11 @@ pub(crate) async fn stored(broker: &TestBroker) -> Vec<(String, String)> {
     }
     stored
 }
+
+/// What [`stored`] gives, except the places that count how often an agent makes the broker look
+/// something up: a refused request takes one too.
+pub(crate) async fn stored_but_checks(broker: &TestBroker) -> Vec<(String, String)> {
+    let mut stored = stored(broker).await;
+    stored.retain(|(table, _)| table != "automatic_checks");
+    stored
+}
