@@ -24,7 +24,7 @@ pub(crate) struct SshNeed {
     /// Unix account to log in as.
     #[arg(long)]
     pub user: UnixUser,
-    /// How long it is needed, 1m to 365d (for example 2h30m).
+    /// Requested duration, 1m to 365d (for example 2h30m).
     #[arg(long = "for", default_value = "15m")]
     pub window: Window,
 }
@@ -42,7 +42,7 @@ pub(crate) struct ApiNeed {
     /// Limit the grant to this path prefix (default: the secret's).
     #[arg(long)]
     pub path: Option<String>,
-    /// How long it is needed, 1m to 365d (for example 2h30m).
+    /// Requested duration, 1m to 365d (for example 2h30m).
     #[arg(long = "for", default_value = "15m")]
     pub window: Window,
 }
@@ -50,7 +50,7 @@ pub(crate) struct ApiNeed {
 /// Commit signing.
 #[derive(Debug, Args)]
 pub(crate) struct SigningNeed {
-    /// How long it is needed, 1m to 365d (for example 2h30m).
+    /// Requested duration, 1m to 365d (for example 2h30m).
     #[arg(long = "for", default_value = "30d")]
     pub window: Window,
 }
@@ -61,7 +61,7 @@ pub(crate) struct GithubNeed {
     /// The repositories, `owner/name`: at least one, at most 10.
     #[arg(required = true)]
     pub repositories: Vec<RepoName>,
-    /// How long it is needed, 1m to 365d (default 30d, or 15m with sensitive extras).
+    /// Requested duration, 1m to 365d (default 30d, or 15m with sensitive extras).
     #[arg(long = "for")]
     pub window: Option<Window>,
     /// Permissions to ask for beyond the owner's default, as `name:level`
@@ -84,7 +84,7 @@ pub(crate) struct ReleaseNeed {
     /// warned when it is not on the repository's default branch.
     #[arg(long)]
     pub commit: CommitId,
-    /// How long it is needed, 1m to 365d (for example 2h30m).
+    /// Requested duration, 1m to 365d (for example 2h30m).
     #[arg(long = "for", default_value = "1d")]
     pub window: Window,
 }
@@ -197,6 +197,16 @@ mod tests {
             signing
         ]);
         assert_eq!(serde_json::to_value(&needs).unwrap(), expected);
+    }
+
+    #[tokio::test]
+    async fn a_field_that_a_permission_does_not_have_is_named() {
+        let access = json!({"kind": "api", "secret": "home-api", "path": "/admin/"});
+        let error = read(&json!([{"access": access, "secs": 60}])).await;
+        let error = error.unwrap_err();
+        let exit = error.downcast_ref::<Exit>().unwrap();
+        assert_eq!(exit.code, EXIT_USAGE);
+        assert!(exit.message.contains("`path`"), "{}", exit.message);
     }
 
     #[tokio::test]

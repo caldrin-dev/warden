@@ -4,10 +4,10 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::operation::Provider;
-use crate::release::RepoName;
+use crate::operation::{OperationAccess, Provider};
+use crate::release::{CommitId, ReleaseTag, RepoName};
 use crate::signing::MAX_TARGET_LEN;
-use crate::{Access, Id, ParseError, TargetName, Window};
+use crate::{Access, GithubTokenAccess, Id, ParseError, SecretName, TargetName, UnixUser, Window};
 
 /// Most needs in one call.
 pub const MAX_NEEDS: usize = 20;
@@ -70,11 +70,48 @@ impl OperationPermission {
     }
 }
 
+/// [`Access`], read without ignoring a field that it does not know. The compiler checks that
+/// the fields are the same.
+#[derive(Deserialize)]
+#[serde(
+    remote = "Access",
+    tag = "kind",
+    rename_all = "lowercase",
+    deny_unknown_fields
+)]
+enum StrictAccess {
+    Ssh {
+        target: TargetName,
+        user: UnixUser,
+        public_key: String,
+    },
+    Api {
+        secret: SecretName,
+        #[serde(default)]
+        methods: Option<Vec<String>>,
+        #[serde(default)]
+        path_prefix: Option<String>,
+    },
+    #[serde(rename = "commit_signing")]
+    CommitSigning {},
+    #[serde(rename = "github_token")]
+    GithubToken(GithubTokenAccess),
+    Release {
+        repository: RepoName,
+        tag: ReleaseTag,
+        commit: CommitId,
+    },
+    Operation(Box<OperationAccess>),
+    Permission(Box<OperationPermission>),
+}
+
 /// One permission, and how long it is needed from now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Need {
-    /// The permission, in the words of a request for it.
+    /// The permission, in the words of a request for it. A field that the kind does not have
+    /// is refused, unlike in a request: the answer would be about something else.
+    #[serde(deserialize_with = "StrictAccess::deserialize")]
     pub access: Access,
     /// Seconds, in whole minutes, within the limits of a [`Window`].
     pub secs: u32,
@@ -156,7 +193,7 @@ pub enum Answer {
     },
     /// The owner has to approve it.
     NeedsApproval,
-    /// Warden cannot give it, whoever approves.
+    /// Asking the owner now would not give it.
     Impossible {
         /// Why, for the agent.
         reason: String,
@@ -225,6 +262,27 @@ mod tests {
         ] {
             let parsed = parse(std::slice::from_ref(&need));
             assert_eq!(parsed.is_ok(), taken, "{need}");
+        }
+    }
+
+    #[test]
+    fn refuses_an_unknown_field_of_each_kind_by_its_name() {
+        let permission = operation(|_| {}).get("access").unwrap().clone();
+        for access in [
+            json!({"kind": "ssh", "target": "pi", "user": "deploy", "public_key": "key"}),
+            json!({"kind": "api", "secret": "home-api", "methods": ["GET"], "path_prefix": null}),
+            json!({"kind": "commit_signing"}),
+            json!({"kind": "github_token", "repositories": ["example/service"]}),
+            json!({"kind": "release", "repository": "example/service", "tag": "v1.2.3",
+                "commit": "1".repeat(40)}),
+            permission,
+        ] {
+            let mut need = json!({"access": access, "secs": 3600});
+            parse(std::slice::from_ref(&need)).unwrap();
+            let fields = need.get_mut("access").and_then(Value::as_object_mut);
+            fields.unwrap().insert("method".to_owned(), json!(["POST"]));
+            let refused = parse(&[need]).unwrap_err().to_string();
+            assert!(refused.contains("`method`"), "{access}: {refused}");
         }
     }
 

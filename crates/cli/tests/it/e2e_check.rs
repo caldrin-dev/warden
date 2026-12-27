@@ -86,6 +86,88 @@ async fn a_grant_just_approved_for_an_hour_covers_an_hour() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn check_names_the_methods_and_the_path_as_a_request_does() {
+    let (broker, cli) = setup().await;
+    let asking = cli
+        .command()
+        .args(["request", "api", "github", "--methods", "get"])
+        .args(["--path", "/v1/", "--goal", "run the e2e test"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let token = CapturingNotifier::token(&broker.capture.next().await);
+    approve(&broker, &token).await;
+    let asked = asking.wait_with_output().unwrap();
+    exited(&asked, 0);
+    for (methods, path, code, said) in [
+        ("get", "/v1/", 0, "api github GET under /v1/\n"),
+        ("Get, get", "/v1/x", 0, "api github GET,GET under /v1/x\n"),
+        (
+            "get,post",
+            "/v1/",
+            EXIT_NO_GRANT,
+            "api github GET,POST under /v1/\n",
+        ),
+        (
+            "get",
+            "/admin/",
+            EXIT_NO_GRANT,
+            "api github GET under /admin/\n",
+        ),
+    ] {
+        let args = [
+            "check",
+            "api",
+            "github",
+            "--methods",
+            methods,
+            "--path",
+            path,
+            "--for",
+            "1m",
+        ];
+        let (stdout, _) = exited(&cli.run(&args), code);
+        assert!(stdout.ends_with(said), "{stdout}");
+    }
+    let args = ["check", "api", "github", "--methods", "GET,"];
+    exited(&cli.run(&args), EXIT_USAGE);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn check_takes_a_repository_and_a_release() {
+    let (_broker, cli) = setup().await;
+    let commit = "1".repeat(40);
+    let repository = "example-owner/example-repo";
+    for (args, said) in [
+        (
+            &["check", "github", repository][..],
+            "github token for example-owner/example-repo",
+        ),
+        (
+            &[
+                "check", "release", repository, "v1.2.3", "--commit", &commit,
+            ],
+            "release example-owner/example-repo v1.2.3",
+        ),
+    ] {
+        let (stdout, _) = exited(&cli.run(args), EXIT_NO_GRANT);
+        assert_eq!(stdout, format!("needs the owner's approval: {said}\n"));
+    }
+}
+
+#[test]
+fn the_help_of_a_request_calls_its_time_the_requested_duration() {
+    let url = "http://127.0.0.1:9/".parse().unwrap();
+    let cli = Cli::new(&url, "build-agent", format!("wdn_{}", "S".repeat(43)));
+    for kind in ["ssh", "api", "signing", "github", "release"] {
+        let (stdout, _) = exited(&cli.run(&["request", kind, "--help"]), 0);
+        let said = "Requested duration, 1m to 365d";
+        assert!(stdout.contains(said), "{kind}: {stdout}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn check_reads_a_list_from_a_file_and_prints_a_line_or_json_for_each() {
     let (_broker, cli) = setup().await;
     let dir = tempfile::tempdir().unwrap();
