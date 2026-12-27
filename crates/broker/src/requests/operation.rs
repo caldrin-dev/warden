@@ -37,12 +37,12 @@ const NOT_HELD: &str = "the broker does not hold this call any more, so it canno
 
 /// What an agent is told of an approved call that can still be sent. It gets no grant, so the
 /// status `approved`, which has one, cannot say it.
-const APPROVED: &str = "the owner approved this call, which gives no grant: only the \
+const APPROVED: &str = "this call was approved, which gives no grant: only the \
                         `warden launch` that asked for it can use the approval";
 
 /// What an agent is told of a call whose approval was used, which comes just before it is
 /// sent. What became of it follows, in the words of History.
-const USED: &str = "the owner approved this call, which gives no grant, and `warden launch` used \
+const USED: &str = "this call was approved, which gives no grant, and `warden launch` used \
                     the approval.";
 
 /// SQL for whether a row of `requests` is for a call: whether [`slot`] made its slot.
