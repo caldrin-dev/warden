@@ -17,7 +17,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use warden_broker_proto::{
     ApiError, CreateRequest, CreatedResponse, Id, InfoResponse, ListedGrant, PendingRequest,
-    RequestStatus, signing,
+    RequestStatus, StatusAnswer, signing,
 };
 
 use warden_broker_proto::release::MAX_MANIFEST_BYTES;
@@ -174,6 +174,10 @@ fn launch_routes(
         .route(
             "/v1/launch/cancel",
             ending(post(launch::cancel), BODY_LIMIT),
+        )
+        .route(
+            "/v1/launch/abandon",
+            ending(post(launch::abandon), BODY_LIMIT),
         )
         .route(
             "/v1/launch/use",
@@ -426,7 +430,7 @@ async fn request_status(
     AuthedAgent(agent): AuthedAgent,
     Path(id): Path<String>,
     query: Result<Query<StatusQuery>, QueryRejection>,
-) -> Result<Json<RequestStatus>, Failure> {
+) -> Result<Json<StatusAnswer>, Failure> {
     let Query(StatusQuery { wait }) = query.map_err(|_| {
         Failure::Client(
             StatusCode::BAD_REQUEST,
@@ -466,7 +470,13 @@ async fn request_status(
             CLOCK_WRONG.to_owned(),
         ));
     }
-    Ok(Json(status))
+    Ok(Json(StatusAnswer {
+        ended: match status {
+            RequestStatus::Pending | RequestStatus::Approved(_) => None,
+            _ => state.requests.ending_told(&agent, &id).await?,
+        },
+        status,
+    }))
 }
 
 /// `POST /v1/requests/{id}/cancel`: withdraw the agent's own pending

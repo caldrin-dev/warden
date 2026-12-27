@@ -18,6 +18,7 @@ use tokio::process::{Child, Command};
 use tokio::time::timeout;
 
 mod broker;
+mod caller;
 mod lease;
 mod supervisor;
 mod tls;
@@ -273,6 +274,15 @@ impl Connection {
 }
 
 async fn inspect(pid: u32, fd: Option<i32>, listener: SocketAddr) -> Result<std::process::Output> {
+    let fd = fd.map(|fd| format!("-d{fd}"));
+    let narrow: Vec<&str> = std::iter::once("-sTCP:ESTABLISHED")
+        .chain(fd.as_deref())
+        .collect();
+    lsof(pid, listener, &narrow).await
+}
+
+/// The sockets of `pid` at the port of `listener`, among those that `narrow` selects.
+async fn lsof(pid: u32, listener: SocketAddr, narrow: &[&str]) -> Result<std::process::Output> {
     let mut cmd = Command::new("/usr/sbin/lsof");
     cmd.env_clear()
         .current_dir("/")
@@ -281,10 +291,8 @@ async fn inspect(pid: u32, fd: Option<i32>, listener: SocketAddr) -> Result<std:
         .args(["-anP", "-p"])
         .arg(pid.to_string())
         .arg(format!("-i4TCP@127.0.0.1:{}", listener.port()))
-        .args(["-sTCP:ESTABLISHED", "-Fpfn"]);
-    if let Some(fd) = fd {
-        cmd.arg("-d").arg(fd.to_string());
-    }
+        .args(narrow)
+        .arg("-Fpfn");
     Ok(timeout(Duration::from_secs(2), cmd.output()).await??)
 }
 

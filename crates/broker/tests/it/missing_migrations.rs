@@ -17,7 +17,7 @@ const CUTOVER: &str = include_str!("../../postgres/0009_audit_cutover.sql");
 const ONE_PATH: &str = include_str!("../../postgres/0010_one_approval_path.sql");
 /// Back to what the earlier migrations made, but for what 0007 adds, which is applied again
 /// after this.
-const UNDO_ONE_PATH: &str = "ALTER TABLE requests DROP COLUMN listened; \
+const UNDO_ONE_PATH: &str = "ALTER TABLE requests DROP COLUMN listened, DROP COLUMN ended_by; \
      ALTER TABLE automatic_decisions DROP COLUMN operation, ALTER COLUMN grant_id SET NOT NULL; \
      DROP INDEX proxy_operations_running; ALTER TABLE proxy_launches DROP COLUMN protocol; \
      ALTER TABLE automatic_checks ADD COLUMN proxy_operation TEXT, ADD COLUMN proxy_deadline BIGINT; \
@@ -288,6 +288,41 @@ fn without_0010_a_change_that_gives_access_names_it_and_the_others_work() {
     assert_eq!(server.logged("agent_revoked"), 1);
     server.change(ONE_PATH);
     server.succeeds(&["agent", "add", "other"]);
+}
+
+/// What ended the requests of an earlier version is read from what it stored of them.
+#[test]
+fn applying_0010_says_what_ended_the_earlier_requests() {
+    let server = Server::new(&[UNDO_ONE_PATH, PROXY_RULES]);
+    // The id of each is the cause it should get, after a number.
+    server.change(
+        "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, approval_token_hash,
+                               status, error, created_at, expires_at, decided_at)
+         SELECT id, 'bot', '', id, body, id, status, error, 1, 3, decided_at FROM (VALUES
+            ('1:owner', 'denied', '{}', NULL, 2),
+            ('2:agent', 'cancelled', '{}', NULL, 2),
+            ('3:no answer', 'expired', '{\"access\":{\"kind\":\"ssh\"}}', NULL, 3),
+            ('4:no answer', 'expired',
+             '{\"access\":{\"kind\":\"github_token\",\"repositories\":[\"example/service\"]}}', NULL, 3),
+            ('5:no repositories named', 'expired', '{\"access\":{\"kind\":\"github_token\"}}', NULL, 2),
+            ('6:agent revoked', 'revoked', '{}', NULL, 2),
+            ('7:', 'revoked', '{}', NULL, 2),
+            ('8:not notified', 'error', '{}', 'could not notify the owner: offline', 2),
+            ('9:', 'error', '{}', 'another failure', 2),
+            ('10:', 'approved', '{}', NULL, 2),
+            ('11:', 'pending', '{}', NULL, NULL),
+            -- Its time ran out before a broker that needs a repository started.
+            ('12:no answer', 'expired', '{\"access\":{\"kind\":\"github_token\"}}', NULL, 3),
+            ('13:no answer', 'expired', '{\"access\":{\"kind\":\"github_token\"}}', NULL, 4)
+            ) AS old (id, status, body, error, decided_at);
+         INSERT INTO grants (id, request_id, agent, window_secs, not_before, not_after, view)
+         VALUES ('grant', '7:', 'bot', 1, 1, 2, '{}')",
+    );
+    server.change(ONE_PATH);
+    let wrong = "SELECT count(*) FROM requests
+                 WHERE COALESCE(ended_by, '') <> split_part(id, ':', 2)";
+    assert_eq!(server.count(wrong), 0);
+    assert_eq!(server.count("SELECT count(*) FROM requests"), 13);
 }
 
 #[test]

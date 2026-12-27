@@ -22,6 +22,7 @@ a bearer token, follows redirects or retries a dispatch.
 | `/v1/launch/deploy` | `generation`, `plan`, `run`, optional `logs` | 200 with plan `operation_b64`, `status` |
 | `/v1/launch/status` | `operation_b64` | 200 with the same `operation_b64` and updated `status` |
 | `/v1/launch/use` | `operation_b64`, `request` | 200 with filtered provider `status`, `headers`, `body_b64` |
+| `/v1/launch/abandon` | `operation_b64` | 200 as for `status`: its caller stopped waiting |
 | `/v1/launch/close` | `generation` | 204 |
 
 All IDs are 32 lower-case hexadecimal characters. The standalone launcher
@@ -734,10 +735,22 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
   one](configuration.md#how-long-a-request-waits). `expired` means that the owner
   did not decide in time, or that an approved operation was not sent in time. A cancellation
   cannot undo a request already sent. `revoked` means that an approved operation was ended
-  before it was sent, by the agent, the owner, the end of its launch or of the rule that approved
-  it, or a restart, or that the owner, the end of its rule or a restart ended a deployment after
-  its plan was answered. `uncertain` means that the approval was
-  used and no answer is on record, and it stays so when the operation is cancelled or revoked.
+  before it was sent, by the agent, the owner, a caller timeout, the revocation of its agent,
+  the end of its launch or of the rule that approved it, or a restart. It also means that the
+  owner, the revocation of its agent, the end of its rule or a restart ended a deployment after
+  its plan was answered. `uncertain` means that the approval was used and no answer is on record,
+  and it stays so when the operation is cancelled or revoked.
+- `POST /v1/launch/abandon` takes only `operation_b64` too, and says that the command which made
+  the operation stopped waiting for it, for example because the tool closed its connection to
+  the launcher. An operation that still waits becomes `cancelled`, and an approved one that was
+  not sent `revoked`, both with the cause `caller timeout`. One that was sent stays as it is: wait
+  for the reply to `use`, and tell the user what it was, or that the outcome is unknown.
+  Saying it again changes nothing. A launcher that dies without saying it stops polling, which
+  has the same result after the two minutes. Use `cancel` when the agent withdraws the
+  operation, and `close` when the launch ends.
+- With launch protocol 2, the answers of `status`, `cancel` and `abandon` have
+  [`ended`](#what-ended-a-request) once something ended the operation before it was sent, or
+  before the last step of a deployment. A deployment's plan may then have been sent.
 - `POST /v1/launch/use` takes `operation_b64` and the same `request`.
   The reply contains numeric HTTP `status`, projected `headers` in the
   same pair format, and `body_b64`. An uncertain outcome, including
@@ -1015,7 +1028,8 @@ Errors: section 5.
 
 A request does not depend on the client that made it, but it does need someone to wait
 for it. Once a client has called `GET /v1/requests/{id}` with a non-zero `wait`, the broker
-cancels the request two minutes after the last such call ended, unless another begins. Any
+cancels the request, as a [caller timeout](#what-ended-a-request), two minutes after the last
+such call ended, unless another begins. Any
 client of the agent keeps it pending this way. A call with `wait=0` does not. One refused
 with `429` because too many calls wait already begins the two minutes again. So does a
 restart of the broker, and a time in which it could not answer, such as an outage of its
@@ -1062,11 +1076,11 @@ between: a request that you waited for ends
 
 ```json
 {"status":"pending"}
-{"status":"denied"}
-{"status":"expired"}
-{"status":"cancelled"}
+{"status":"denied","ended":{"by":"owner","reason":"the owner denied it"}}
+{"status":"expired","ended":{"by":"no answer","reason":"the owner did not answer within 30 minutes"}}
+{"status":"cancelled","ended":{"by":"caller timeout","reason":"the command stopped waiting, or lost contact with warden, before the owner decided"}}
 {"status":"revoked"}
-{"status":"error","message":"could not notify the owner: …"}
+{"status":"error","message":"could not notify the owner: …","ended":{"by":"not notified","reason":"the owner could not be notified"}}
 {"status":"approved","grant_id":"…","not_before":1793091612,"not_after":1793092512,"access":{"kind":"ssh",…}}
 ```
 
@@ -1077,17 +1091,40 @@ between: a request that you waited for ends
 - `denied`: do not retry the same request; ask the owner what to change.
 - `expired`: the request went unanswered until its `expires_at`, or the grant
   reused by an automatic decision reached its expiry. Retry later if needed.
-- `cancelled`: the agent withdrew it, or stopped waiting for it.
-- `revoked`: it was approved, then the grant was revoked.
+- `cancelled`: the agent withdrew it, or it ended as a [caller timeout](#what-ended-a-request).
+- `revoked`: it was approved, then the grant was revoked, or its agent was revoked while it
+  waited.
 - `error`: it failed, for example no notification could be delivered;
   `message` says why.
 
+#### What ended a request
+
+`ended` says what ended a request before anything came of it, or ended the approval of an
+operation before it was sent, or before the last step of a deployment. So `ended` does not mean
+that nothing was sent: a deployment's plan may have been. `by` is the cause and `reason` a
+sentence to show. A newer broker can know other causes, so show `reason` for one you do not
+know. The field is absent while neither has ended, for a grant that ended later, and from
+brokers of 0.36.0 and earlier.
+
+| `by` | What ended it |
+|---|---|
+| `owner` | The owner denied it, or revoked the approved operation. |
+| `no answer` | The owner did not answer [in time](configuration.md#how-long-a-request-waits). |
+| `caller timeout` | The command that made it stopped waiting, or lost contact with warden: the broker heard nothing wait for it for [two minutes](#what-happens-when-a-client-dies), or its launcher [said](#launcher-operations) that it stopped. The owner may never have seen it. |
+| `agent` | The agent withdrew it. |
+| `agent revoked` | The agent was revoked. |
+| `not notified` | No notification could be delivered. |
+| `launch closed`, `launch not renewed`, `broker restarted` | Only for an operation: its launch ended, its launcher did not renew the launch, or the broker restarted. |
+| `automatic approval rule stopped` | Only for an operation: the [rule](proxy-operation.md#always-approve-a-type-of-call) behind its approval was paused, removed or changed, or needs the owner's review. It never ends an operation that still waits for the owner. |
+| `not sent in time` | Only for an operation: it was approved, and not sent within five minutes, or before the rule that approved it reached its end date. |
+| `no repositories named` | A request of an earlier version for a GitHub token that named no repositories. |
+
 An [operation of `warden launch`](#launcher-operations) that still waits is also `cancelled`
 when its launch ends or the broker restarts. It gives no grant, so it is never `approved` here.
-Once the owner approved it, the state is:
+Once the owner or a rule approved it, the state is:
 
 - `error` while the launch can still use the approval, and once it used it. This does not mean
-  that anything failed: `message` says that the owner approved the operation, and which of
+  that anything failed: `message` says that the operation was approved, and which of
   these holds. The launch can still use the approval, or it used it. Then `message` says how far
   the operation went, in the words that the owner reads in History: completed, refused by the
   provider, answered with a redirect or an error, or outcome unknown, and for a
@@ -1095,17 +1132,18 @@ Once the owner approved it, the state is:
   After an error (HTTP status 500 or above) or an unknown outcome, the operation may have been
   carried out, whatever ended it since: check with a separate read, and never repeat it blindly.
 - `revoked`: the approval ended before the launch used it, because the agent cancelled it, the
-  owner revoked it or stopped the rule that approved it, its launch ended or the broker
-  restarted. Nothing was sent.
-  A deployment is also `revoked` if the owner revokes it or stops its rule, or the broker
-  restarts, after its plan was answered: then its plan was sent. The broker refuses every step it has left, but its
-  registration may have been sent before: `POST /v1/launch/status` with the registration's own
-  `operation_b64` says so. If its launch ends after the plan was answered, the deployment stays
-  an answered `error`.
+  owner revoked it, the rule that approved it stopped, it ended as a caller timeout, its agent
+  was revoked, its launch ended or the broker restarted. Nothing was sent.
+  A deployment is also `revoked` if the owner revokes it, its rule stops, its agent is revoked,
+  or the broker restarts, after its plan was answered: then its plan was sent. The broker refuses
+  every step it has left, but its registration may have been sent before:
+  `POST /v1/launch/status` with the registration's own `operation_b64` says so. If its launch
+  ends after the plan was answered, the deployment stays an answered `error`.
 - `expired`: its time ran out before the launch used it. Nothing was sent, and the end of the
   launch does not change this status.
 
-An agent whose operation is `revoked` can ask again, which asks the owner anew.
+An agent whose operation is `revoked` can ask again, which asks the owner anew unless a rule still
+approves it.
 
 These add no status value, so an earlier client can read them. The launcher reads
 `POST /v1/launch/status`, which has a word for each.

@@ -217,9 +217,12 @@ enabled ones in priority order in `WARDEN_NOTIFY`.
    (`POST /v1/requests/{id}/cancel`, `warden request cancel <id>`, or Ctrl-C
    in the waiting CLI): the request becomes `cancelled`, audited as
    `request_cancelled`, and its approval page says "Cancelled by the agent."
-   and cannot be approved. One that the broker ends because nobody waits for it is
-   `cancelled` too, audited as `request_unheard`, and its page and the history say
-   "the agent stopped waiting". Another agent's or an unknown request is a 404, a
+   and cannot be approved. One that the broker ends because it hears nobody wait for it, or
+   because its launcher says that the tool hung up, is `cancelled` too, and its page and
+   the history say "Caller timeout". The column `ended_by` of `requests` has the cause of
+   every end without an approval, and the API gives it as `ended`. An end that the broker
+   makes for a caller timeout, a launch or a restart is audited as `request_ended`, with
+   `by`. Another agent's or an unknown request is a 404, a
    request that is no longer pending (decided, cancelled or past its expiry) a
    409.
 6. **Grant.** A grant record with `not_before/not_after` is created. The CLI,
@@ -825,14 +828,23 @@ The Pending page lists a card per pending request. `warden.js` refreshes it ever
 from `GET /pending/live` (owner only, `Cache-Control: no-store`), under the same rules
 as the grants page: while the page is visible, one request at a time, stopping on a
 401 or 403, and keeping what is shown if a request fails. That route reads the
-database only, so it changes nothing and costs the secret backend nothing. A request
-missing from the answer is marked as ended, and the "in N min" of each card follows the
-answer and the clock.
+database only, so it changes nothing and costs the secret backend nothing. The page names
+the requests it shows (`shown`), and the answer says how each of those that no longer wait
+ended, as History does. The card says so in place of its buttons, in a live region, and the
+"in N min" of each card follows the answer and the clock.
+
+An open approval page asks the same route about its one request, and reads nothing else of the
+answer. When the request ended, it says how where Approve and Deny were, and leaves what was
+asked as it is: a page never changes what it asks the owner to approve. It takes back a passkey
+prompt that is open, and an approval that is already on its way is refused by the server with
+the same words. An answer of the owner that is on its way is waited for first, as it may be what
+ended the request.
 
 A refresh must not change what a tap lands on, as Deny has no confirmation (nor does
 the one on the approval page). So a card that ends keeps its place and size, with its
 buttons disabled, and is removed only while the page is hidden or when no live card is
-left, where the server's empty state replaces `main`. A request without a card is
+left, where the server's empty state replaces `main` with the poll after the one that said
+how the last request ended. A request without a card is
 fetched from `/pending` itself, so all markup comes from the server, and goes at the
 end, with its buttons disabled for its first second. Messages are overlaid at the
 bottom and take the taps on them, and a tap or the Escape key dismisses one. A plain

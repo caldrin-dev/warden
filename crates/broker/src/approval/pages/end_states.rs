@@ -4,7 +4,7 @@
 use maud::{Html, html};
 
 use super::{icon, layout, mascot, warning_icon};
-use crate::requests::Cancellation;
+use crate::requests::Ended;
 
 /// A link onward from an end state.
 pub(super) struct Link {
@@ -89,22 +89,17 @@ pub fn not_pending() -> Html {
     layout("Nothing to approve on this link", None, false, &content)
 }
 
-/// The request behind a link was cancelled. Shown only to the owner, who holds the
+/// The request behind a link ended without the owner. Shown only to the owner, who holds the
 /// link, so it can say what happened.
 #[must_use]
-pub(in crate::approval) fn cancelled(how: &Cancellation) -> Html {
+pub(in crate::approval) fn ended(how: Ended) -> Html {
     let content = end_state(
         &Chip {
             icon: none_icon(),
-            text: "Cancelled",
+            text: how.title(),
         },
         "Nothing to approve",
-        &html! {
-            @match &how.0 {
-                Some(why) => { "Cancelled: " (why) "." }
-                None => { "Cancelled by the agent." }
-            }
-        },
+        &html! { (how.told_owner()) },
         Some(&TO_GRANTS),
     );
     layout("Nothing to approve", None, false, &content)

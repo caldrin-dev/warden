@@ -14,8 +14,9 @@ use crate::requests::launches::Ending;
 use crate::requests::revocation::{commit_ending, end_access};
 use crate::requests::{RequestError, begin, is_unusable, over_by};
 
-/// Who or what stopped an operation, in the words of the ledger, the audit log and History.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// Who or what ended a request that waited, or stopped an approved operation, in the words of
+/// the database, the audit log, the API and History.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EndedBy {
     Owner,
     Agent,
@@ -24,12 +25,47 @@ pub(crate) enum EndedBy {
     LaunchNotRenewed,
     AgentRevoked,
     BrokerRestarted,
+    /// The command that asked stopped waiting: nobody listened any more, or the tool closed the
+    /// connection that its launcher held for it.
+    CallerTimeout,
     /// The automatic approval rule behind it was paused, removed, changed or put in review.
+    /// Never ends a request that waits, as no rule approved that one.
     Rule,
+    /// The owner did not answer in time.
+    NoAnswer,
+    /// The owner could not be told of the request.
+    NotNotified,
+    /// It asked for a GitHub token of every repository, as earlier versions could.
+    NoRepositories,
+    /// The approved call was not sent in time. Never stored: the time alone says it.
+    NotSent,
 }
 
 impl EndedBy {
-    pub(super) const fn as_str(self) -> &'static str {
+    /// Each of them. [`Self::of`] finds only what is here.
+    pub(crate) const ALL: [Self; 12] = [
+        Self::Owner,
+        Self::Agent,
+        Self::LaunchClosed,
+        Self::LaunchNotRenewed,
+        Self::AgentRevoked,
+        Self::BrokerRestarted,
+        Self::CallerTimeout,
+        Self::Rule,
+        Self::NoAnswer,
+        Self::NotNotified,
+        Self::NoRepositories,
+        Self::NotSent,
+    ];
+
+    /// The one that `word` names.
+    pub(crate) fn of(word: &str) -> Result<Self, RequestError> {
+        let mut all = Self::ALL.into_iter();
+        all.find(|by| by.as_str() == word)
+            .ok_or_else(|| RequestError::Corrupt("unknown cause of an end".to_owned()))
+    }
+
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Owner => "owner",
             Self::Agent => "agent",
@@ -37,7 +73,12 @@ impl EndedBy {
             Self::LaunchNotRenewed => "launch not renewed",
             Self::AgentRevoked => "agent revoked",
             Self::BrokerRestarted => "broker restarted",
+            Self::CallerTimeout => "caller timeout",
             Self::Rule => "automatic approval rule stopped",
+            Self::NoAnswer => "no answer",
+            Self::NotNotified => "not notified",
+            Self::NoRepositories => "no repositories named",
+            Self::NotSent => "not sent in time",
         }
     }
 }
@@ -67,6 +108,51 @@ macro_rules! stop_those {
             " RETURNING phase,envelope"
         )
     };
+}
+
+/// What ended the approval of the operation `id` before it was sent, as of `now`, or of a
+/// deployment before its last step. `None` if nothing did.
+///
+/// # Errors
+/// Storage failures.
+pub(crate) async fn ending_of(
+    db: impl sqlx::PgExecutor<'_>,
+    id: &Id,
+    now: i64,
+) -> Result<Option<EndedBy>, RequestError> {
+    let by: Option<String> = sqlx::query_scalar(concat!(
+        "SELECT CASE WHEN o.phase='revoked' THEN o.ended_by
+                     WHEN o.phase<>'approved' THEN NULL
+                     WHEN o.live_until<=$2 THEN 'not sent in time'
+                     WHEN EXISTS (SELECT 1 FROM proxy_closed c
+                                  WHERE (c.principal,c.generation)=(o.principal,o.generation))
+                         THEN 'launch closed'
+                     WHEN EXISTS (SELECT 1 FROM agents a
+                                  WHERE a.name=substr(o.principal,7) AND a.revoked_at IS NOT NULL)
+                         THEN 'agent revoked'
+                     WHEN ",
+        lease_over!("o.principal", "o.generation", "$2"),
+        "                THEN 'launch not renewed' END
+         FROM proxy_operations o WHERE o.operation=$1"
+    ))
+    .bind(id.as_str())
+    .bind(over_by(now))
+    .fetch_optional(db)
+    .await?
+    .flatten();
+    by.as_deref().map(EndedBy::of).transpose()
+}
+
+/// Whether the database has what ended a request or an operation. An agent can be revoked
+/// before migration 0010 is applied.
+pub(crate) async fn keeps_causes(tx: &mut Tx) -> Result<bool, RequestError> {
+    let keeps = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attname = 'ended_by' AND NOT attisdropped
+             AND attrelid = to_regclass(quote_ident(current_schema()) || '.proxy_operations'))",
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok(keeps)
 }
 
 /// The entry for the operation in `row`, which [`stop_those`] returned. One that was perhaps
@@ -131,14 +217,8 @@ pub(crate) async fn stop_agent(
     if is_unusable(now) {
         return Ok(Vec::new());
     }
-    // An agent can be revoked before migration 0010 is applied, which deletes every operation.
-    let can_say: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attname = 'ended_by' AND NOT attisdropped
-             AND attrelid = to_regclass(quote_ident(current_schema()) || '.proxy_operations'))",
-    )
-    .fetch_one(&mut **tx)
-    .await?;
-    if !can_say {
+    // Migration 0010 deletes every earlier operation.
+    if !keeps_causes(tx).await? {
         return Ok(Vec::new());
     }
     let by = EndedBy::AgentRevoked;
@@ -238,6 +318,65 @@ impl Ledger<'_> {
             events.extend(stopped_events(&stopped, by)?);
         }
         commit_ending(&log, tx, events, now).await?;
+        Ok(true)
+    }
+
+    /// End `op`, which `request` asked for, as its command stopped waiting: the request if it
+    /// still waits, or its approval if it was not sent. Both are decided in one transaction, so
+    /// an approval that comes at the same moment is ended too, unless it was used first: a call
+    /// that was sent stays sent. Returns whether there was something to end.
+    ///
+    /// # Errors
+    /// Storage failures.
+    pub(crate) async fn abandon(self, request: &Id, op: &Operation) -> Result<bool, RequestError> {
+        let change = |log| self.abandon_once(log, request, op);
+        end_access(&self.0.audit, change).await
+    }
+
+    async fn abandon_once(
+        self,
+        log: Log,
+        request: &Id,
+        op: &Operation,
+    ) -> Result<bool, RequestError> {
+        let mut tx = begin(&self.0.pool).await?;
+        let now = self.0.clock.now();
+        let by = EndedBy::CallerTimeout;
+        let waited = sqlx::query(
+            "UPDATE requests SET status='cancelled', ended_by=$1, decided_at=$2
+             WHERE id=$3 AND status='pending' AND expires_at>$4",
+        )
+        .bind(by.as_str())
+        .bind(now)
+        .bind(request.as_str())
+        .bind(over_by(now))
+        .execute(&mut *tx)
+        .await?
+        .rows_affected()
+            == 1;
+        let event = if waited {
+            AuditEvent::RequestEnded {
+                id: request.clone(),
+                by: by.as_str().to_owned(),
+            }
+        } else {
+            let stopped = sqlx::query(stop_those!(
+                "phase='approved' AND operation=$4 AND digest=$5 AND envelope=$6"
+            ))
+            .bind(now)
+            .bind(over_by(now))
+            .bind(by.as_str())
+            .bind(op.scope().operation.as_str())
+            .bind(op.digest().as_str())
+            .bind(op.encode())
+            .fetch_optional(&mut *tx)
+            .await?;
+            let Some(stopped) = stopped else {
+                return Ok(false);
+            };
+            stopped_event(&stopped, by)?
+        };
+        commit_ending(&log, tx, vec![event], now).await?;
         Ok(true)
     }
 

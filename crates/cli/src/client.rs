@@ -23,7 +23,7 @@ use warden_broker_proto::commit_signing::{
 use warden_broker_proto::doctor::sanitize;
 use warden_broker_proto::{
     Access, ApiError, CreateRequest, CreatedResponse, GrantView, Id, InfoResponse, ListedGrant,
-    PendingRequest, ProxyRequest, ProxyResponse, RequestStatus,
+    PendingRequest, ProxyRequest, ProxyResponse, RequestStatus, StatusAnswer,
 };
 use zeroize::Zeroizing;
 
@@ -289,7 +289,7 @@ impl Client {
     ///
     /// # Errors
     /// If the server is unreachable or refuses.
-    pub(crate) async fn status(&self, id: &Id, wait: u64) -> Result<RequestStatus, CallError> {
+    pub(crate) async fn status(&self, id: &Id, wait: u64) -> Result<StatusAnswer, CallError> {
         let mut url = self.url(&format!("v1/requests/{id}"))?;
         url.query_pairs_mut()
             .append_pair("wait", &wait.min(MAX_WAIT_SECS).to_string());
@@ -299,12 +299,15 @@ impl Client {
             // ending frees a place, so this is worth retrying.
             return Err(CallError::Unavailable(failure(resp).await.to_string()));
         }
-        Ok(match json(resp, StatusCode::OK).await? {
-            RequestStatus::Error { message } => RequestStatus::Error {
-                message: sanitize(&message),
-            },
-            other => other,
-        })
+        let mut answer: StatusAnswer = json(resp, StatusCode::OK).await?;
+        if let RequestStatus::Error { message } = &mut answer.status {
+            *message = sanitize(message);
+        }
+        if let Some(ended) = &mut answer.ended {
+            ended.by = sanitize(&ended.by);
+            ended.reason = sanitize(&ended.reason);
+        }
+        Ok(answer)
     }
 
     /// Cancel the agent's pending request `id`.

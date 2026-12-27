@@ -24,8 +24,8 @@ use crate::identity::{Owner, clock_wrong, refuse_funnel, require_usable_clock};
 use crate::proxy::CallInfo;
 use crate::relay::LiveSessionInfo;
 use crate::requests::{
-    ActiveGrants, BACKEND_UNAVAILABLE, Choice, GITHUB_UNAVAILABLE, RELAY_NOT_CONFIGURED,
-    RequestError,
+    ActiveGrants, BACKEND_UNAVAILABLE, Choice, GITHUB_UNAVAILABLE, NotPending,
+    RELAY_NOT_CONFIGURED, RequestError,
 };
 
 pub(crate) use self::decision::api_scope;
@@ -497,9 +497,11 @@ async fn approve_page(
 /// The page behind an approval link whose request could not be read, because of `error`.
 async fn no_page(state: &AppState, token: &str, error: RequestError) -> Response {
     match error {
-        RequestError::NotFound => match state.requests.cancellation(token).await {
-            Ok(Some(how)) => (StatusCode::NOT_FOUND, pages::cancelled(&how)).into_response(),
-            Ok(None) => (StatusCode::NOT_FOUND, pages::not_pending()).into_response(),
+        RequestError::NotFound => match state.requests.why_not_pending(token).await {
+            Ok(NotPending::Ended(how)) => {
+                (StatusCode::NOT_FOUND, pages::ended(how)).into_response()
+            }
+            Ok(_) => (StatusCode::NOT_FOUND, pages::not_pending()).into_response(),
             Err(e) => internal_page("approve page", &e),
         },
         RequestError::Unavailable(detail) => {

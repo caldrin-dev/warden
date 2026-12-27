@@ -478,8 +478,9 @@ impl Requests {
 
     /// End every active GitHub token grant that names no repository (its request
     /// becomes `revoked`) and expire every pending GitHub token request that names
-    /// none, writing one `github_unscoped_ended` entry for each. Returns how many.
-    /// Run at startup, before the listeners; running it again ends nothing.
+    /// none, writing one `github_unscoped_ended` entry for each. Returns how many. A
+    /// request whose time is over is left to expire as unanswered. Run at startup,
+    /// before the listeners; running it again ends nothing.
     ///
     /// # Errors
     /// Storage failures: the broker does not start, as it would otherwise serve
@@ -524,13 +525,15 @@ impl Requests {
             changed.push(request_id);
         }
         let pending = sqlx::query(
-            "UPDATE requests SET status = 'expired', decided_at = $1 \
-                             WHERE status = 'pending' \
+            "UPDATE requests SET status = 'expired', ended_by = 'no repositories named', \
+                                 decided_at = $1 \
+                             WHERE status = 'pending' AND expires_at > $2 \
                              AND json_extract(body, '$.access.kind') = 'github_token' \
                              AND COALESCE(json_array_length(body, '$.access.repositories'), 0) = 0 \
                              RETURNING id",
         )
         .bind(now)
+        .bind(over_by(now))
         .fetch_all(&mut *tx)
         .await?;
         for row in &pending {

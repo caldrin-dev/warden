@@ -19,7 +19,7 @@ use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
 use super::{
     MAX_PENDING_SECS, RequestError, Requests, Scope, approval_token, begin, begin_recorded,
-    commit_recorded, parse, sha256_hex,
+    commit_recorded, over_by, parse, sha256_hex,
 };
 use crate::AppState;
 use crate::api::launch::Review;
@@ -27,10 +27,9 @@ use crate::approval::passkeys::Assertion;
 use crate::audit::{AuditEvent, Log};
 use crate::notify::doorbell;
 use crate::operation::permission::summary;
-use crate::operation::{Ledger, Status, approved_by_rule, approved_event, status_of_request};
-
-/// Why the requests for calls that wait when the broker starts are cancelled.
-const RESTARTED: &str = "the broker restarted";
+use crate::operation::{
+    EndedBy, Ledger, Status, approved_by_rule, approved_event, status_of_request,
+};
 
 /// What the owner is told of a call whose bytes are gone.
 const NOT_HELD: &str = "the broker does not hold this call any more, so it cannot be approved. \
@@ -38,12 +37,12 @@ const NOT_HELD: &str = "the broker does not hold this call any more, so it canno
 
 /// What an agent is told of an approved call that can still be sent. It gets no grant, so the
 /// status `approved`, which has one, cannot say it.
-const APPROVED: &str = "the owner approved this call, which gives no grant: only the \
+const APPROVED: &str = "this call was approved, which gives no grant: only the \
                         `warden launch` that asked for it can use the approval";
 
 /// What an agent is told of a call whose approval was used, which comes just before it is
 /// sent. What became of it follows, in the words of History.
-const USED: &str = "the owner approved this call, which gives no grant, and `warden launch` used \
+const USED: &str = "this call was approved, which gives no grant, and `warden launch` used \
                     the approval.";
 
 /// SQL for whether a row of `requests` is for a call: whether [`slot`] made its slot.
@@ -377,6 +376,28 @@ impl Requests {
         })
     }
 
+    /// End `op`, which request `id` is for, as its command stopped waiting: see
+    /// [`Ledger::abandon`]. Does nothing to one that was sent or is over.
+    ///
+    /// # Errors
+    /// Storage failures.
+    pub(crate) async fn abandon_operation(
+        &self,
+        state: &AppState,
+        id: &Id,
+        op: &Operation,
+    ) -> Result<(), RequestError> {
+        let (this, state) = (self.clone(), state.clone());
+        let (id, op) = (id.clone(), op.clone());
+        detached(&self.background, async move {
+            if Ledger::new(&state).abandon(&id, &op).await? {
+                this.publish_ended(&id);
+            }
+            Ok(())
+        })
+        .await
+    }
+
     /// Cancel, as the broker starts, every request for a call: its bytes are gone, so nobody
     /// could review it. Returns how many there were. Part of [`Ledger::end_lost_calls`].
     ///
@@ -389,16 +410,18 @@ impl Requests {
     }
 
     async fn cancel_lost_once(&self, log: Log) -> Result<usize, RequestError> {
+        let by = EndedBy::BrokerRestarted.as_str();
         let now = self.clock.now();
         let mut tx = begin(&self.pool).await?;
         let rows = sqlx::query(concat!(
-            "UPDATE requests SET status = 'cancelled', error = $1, decided_at = $2 \
-             WHERE status = 'pending' AND ",
+            "UPDATE requests SET status = 'cancelled', ended_by = $1, decided_at = $2 \
+             WHERE status = 'pending' AND expires_at > $3 AND ",
             is_operation!(),
             " RETURNING id"
         ))
-        .bind(RESTARTED)
+        .bind(by)
         .bind(now)
+        .bind(over_by(now))
         .fetch_all(&mut *tx)
         .await?;
         if rows.is_empty() {
@@ -413,7 +436,10 @@ impl Requests {
                         message: "a request for a call was cancelled, but its id is damaged"
                             .to_owned(),
                     },
-                    |id| AuditEvent::OperationLost { id },
+                    |id| AuditEvent::RequestEnded {
+                        id,
+                        by: by.to_owned(),
+                    },
                 )
             })
             .collect();

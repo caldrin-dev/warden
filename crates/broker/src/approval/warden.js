@@ -74,11 +74,12 @@
     };
   };
 
-  const getAssertion = async (options) => {
+  /** Asks for the passkey. `signal`, if given, takes the question back. */
+  const getAssertion = async (options, signal) => {
     const publicKey = options.publicKey;
     publicKey.challenge = fromB64u(publicKey.challenge);
     for (const cred of publicKey.allowCredentials || []) cred.id = fromB64u(cred.id);
-    const cred = await navigator.credentials.get({ publicKey });
+    const cred = await navigator.credentials.get({ publicKey, signal });
     const response = cred.response;
     return {
       id: cred.id,
@@ -135,22 +136,77 @@
     }
     let expired = false;
     let timer;
-    const complete = (done, approved) => {
-      if (!done.message) throw new Error('Decision unknown. Check Access before retrying.');
+    // Nothing is left to decide on this page.
+    let over = false;
+    // How the request ended without this page, once the server said so.
+    let ended = null;
+    // An answer of the owner is on its way: what it did comes before how the request ended.
+    let deciding = false;
+    let passkey = null;
+    let follow = null;
+
+    /** Leaves of the question what was asked, with `text` in place of the countdown. */
+    const close = (text, approved) => {
+      over = true;
+      follow.stop();
       window.clearTimeout(timer);
-      const status = el('p', 'receipt-status', done.message);
+      const status = el('p', 'receipt-status', text);
       status.tabIndex = -1;
       approval.querySelector('.expiry').replaceWith(status);
       const prompts = approval.querySelectorAll('.prompt');
       prompts[0].textContent = 'Request for ';
       prompts[1].remove();
-      // There is nothing left to choose, or to say of denying. A denial grants nothing, so it
-      // leaves nothing out; the chip stays, as it describes the list below it.
+      // There is nothing left to choose, or to say of denying. What was not approved grants
+      // nothing, so it leaves nothing out; the chip stays, as it describes the list below it.
       approval.querySelector('.choice-links')?.remove();
       approval.querySelector('.already-held')?.remove();
       if (!approved) approval.querySelector('.left-out')?.remove();
-      // What approving would allow: the decision is made, and a denial allows nothing.
+      // What approving would allow: that is settled now.
       approval.querySelector('.receipt-row')?.remove();
+      return status;
+    };
+
+    /** Says how the request ended, where the buttons were. What it asked for stays as it is. */
+    const showEnded = () => {
+      passkey?.abort();
+      const panel = approval.lastElementChild;
+      const focused = panel.contains(document.activeElement);
+      close(ended.title, false);
+      document.title = document.title.replace('Approve access', 'Request ended');
+      for (const gone of panel.querySelectorAll('.btns, .duration, #grant-window, #set-up-rule, #no-rule')) {
+        gone.remove();
+      }
+      const result = document.getElementById('result');
+      result.className = 'result';
+      result.textContent = `${ended.title}. ${ended.text}`;
+      const back = el('a', 'btn ghost', 'Back to requests');
+      back.href = '/pending';
+      // A tap meant for a button that was here must not leave the page.
+      back.inert = true;
+      window.setTimeout(() => { back.inert = false; }, CARD_ARM_MS);
+      result.after(back);
+      if (!focused) return;
+      result.tabIndex = -1;
+      result.focus({ preventScroll: true });
+    };
+
+    /** Says why an answer of the owner did nothing. */
+    const refused = (error) => {
+      deciding = false;
+      if (over) return;
+      if (ended) {
+        showEnded();
+        return;
+      }
+      show(error.message, false);
+      busy(controls, expired);
+      // The request may be what ended.
+      if (error.status) follow.now();
+    };
+
+    const complete = (done, approved) => {
+      if (!done.message) throw new Error('Decision unknown. Check Access before retrying.');
+      const status = close(done.message, approved);
 
       const panel = approval.lastElementChild;
       // A call of `warden launch` has its details in the other column, where they stay.
@@ -191,6 +247,7 @@
       try {
         const chosen = duration.value.trim();
         if (!chosen) throw new Error('Enter how long to grant access for.');
+        deciding = true;
         // The digest of the destination shown on this page: the server refuses
         // to approve if the policy of the target or secret changed since.
         const begun = await post(`${base}/begin`, {
@@ -199,25 +256,41 @@
           // What this page shows of the request; left out when that is all of it.
           keep: approval.dataset.keep && JSON.parse(approval.dataset.keep),
         });
+        deciding = false;
+        if (ended) {
+          showEnded();
+          return;
+        }
         show('Confirm with your passkey…', true);
-        const credential = await getAssertion(begun.options);
+        passkey = new AbortController();
+        const credential = await getAssertion(begun.options, passkey.signal);
+        // A browser that does not take the question back answers it all the same.
+        if (over) return;
+        deciding = true;
         const done = await post(`${base}/finish`, { ceremony: begun.ceremony, credential });
         complete(done, true);
       } catch (error) {
-        show(error.message, false);
-        busy(controls, expired);
+        refused(error);
       }
     });
 
     deny.addEventListener('click', async () => {
       busy(controls, true);
+      deciding = true;
       try {
         const done = await post(`${base}/deny`, {});
         complete(done, false);
       } catch (error) {
-        show(error.message, false);
-        busy(controls, expired);
+        refused(error);
       }
+    });
+
+    // Asks only whether the request ended: what it asks for never changes on an open page.
+    const { request } = approval.dataset;
+    follow = pollEvery(() => `/pending/live?shown=${request}`, (data) => {
+      if (over) return;
+      ended = (data.ended || []).find((one) => one.id === request) || null;
+      if (ended && !deciding) showEnded();
     });
 
     const countdown = document.getElementById('countdown');
@@ -381,9 +454,10 @@
 
   const LIVE_PERIOD_MS = 5000;
 
-  /** Polls `path` while the page is visible, with one request at a time, and hands
-   *  each answer to `apply`. A 401 or 403 stops it, and so does calling the `stop`
-   *  it returns. Offline or a bad answer keeps what is shown and tries again.
+  /** Polls the path that `path` gives while the page is visible, with one request at a
+   *  time, and hands each answer to `apply`. A 401 or 403 stops it, and so does calling the
+   *  `stop` it returns; `now` polls at once. Offline or a bad answer keeps what is shown and
+   *  tries again.
    *  `report`, if given, hears how each poll went: 'ok', 'failing' or 'stopped'. */
   const pollEvery = (path, apply, report = () => {}) => {
     let timer = null;
@@ -402,7 +476,7 @@
       if (inFlight || stopped) return;
       inFlight = true;
       try {
-        const response = await fetch(path, {
+        const response = await fetch(path(), {
           credentials: 'same-origin',
           cache: 'no-store',
           headers: { Accept: 'application/json' },
@@ -431,8 +505,11 @@
       if (document.visibilityState === 'visible') poll();
     });
     schedule();
-    return () => {
-      stopped = true;
+    return {
+      stop: () => {
+        stopped = true;
+      },
+      now: poll,
     };
   };
 
@@ -442,8 +519,9 @@
   // the server.
   //
   // A refresh must never change what a tap lands on. So a request that ends stays
-  // where it is, marked and with its buttons disabled, and goes only while the page
-  // is hidden or when no card with live buttons is left. New cards go at the end,
+  // where it is, says how it ended over its buttons, which are disabled, and goes only
+  // while the page is hidden or, one poll later at the soonest, when no card with live
+  // buttons is left. New cards go at the end,
   // and their buttons wake up a moment later, in case a tap was already on its way
   // to that spot. What the page says is overlaid, not in the flow, and takes the taps
   // on it: when it goes, the buttons it may have covered also wake up a moment later.
@@ -481,6 +559,16 @@
       delete card.dataset.byClock;
       endCard(card, word);
     };
+
+    /** Says how `card`'s request ended, in place of its buttons. */
+    const tell = (card, { title, text }) => {
+      card.dataset.told = 'yes';
+      card.querySelector('.why').textContent = `${title}. ${text}`;
+    };
+
+    /** Whether the empty state can take over: no button is live, and no card says how its
+     *  request ended. That stays for the owner to read until the page is hidden or left. */
+    const bare = () => !cards().some((card) => live(card) || card.querySelector('.why').textContent);
 
     const setRemaining = (card, seconds) => {
       deadlines.set(card, Date.now() + seconds * 1000);
@@ -592,7 +680,7 @@
         if (!incoming.length) {
           // Nothing is waiting on the server. With live buttons here the next poll
           // decides about them first.
-          if (shown.dataset.pending === 'list' && !cards().some(live)) swapMain(shown, fresh);
+          if (shown.dataset.pending === 'list' && bare()) swapMain(shown, fresh);
         } else if (!cards().length) {
           // No card here to put them after: the empty state, or a list whose ended
           // cards went while the page was hidden.
@@ -627,9 +715,10 @@
       if (!text) cards().forEach(arm);
     };
 
-    /** With no live button left, the server's empty state can take over. */
+    /** Brings in the server's empty state after the owner's own denial of the last request.
+     *  A card that is still to say how it ended waits for the next poll. */
     const settle = () => {
-      if (!cards().some(live)) refresh().catch(() => reportLive('failing'));
+      if (bare() && cards().every((card) => card.dataset.told)) refresh().catch(() => reportLive('failing'));
     };
 
     const wireCard = (card, armed) => {
@@ -667,6 +756,7 @@
         // Anything more than this says something is wrong: it stays.
         say(denied.message, true, denied.message === 'Denied.');
         finish(card, 'denied');
+        card.dataset.told = 'yes';
       }));
     };
 
@@ -687,10 +777,13 @@
 
     const apply = async (data) => {
       const waiting = new Map((data.requests || []).map((r) => [r.id, r.remaining]));
+      const why = new Map((data.ended || []).map((how) => [how.id, how]));
       for (const card of cards()) {
         const id = card.dataset.request;
         if (!waiting.has(id)) {
           if (!over.has(id)) finish(card, card.dataset.byClock ? 'expired' : 'ended');
+          // A denial on its way says itself what it did.
+          if (why.has(id) && !card.dataset.told && !card.dataset.acting) tell(card, why.get(id));
         } else if (!over.has(id)) {
           // No time left is given for an expiry that the server cannot read either.
           if (data.clock_wrong || waiting.get(id) === null) deadlines.delete(card);
@@ -706,10 +799,10 @@
       const onPage = new Set(cards().map((card) => card.dataset.request));
       const added = [...waiting.keys()].some((id) => !onPage.has(id) && !over.has(id));
       const shown = document.querySelector('main[data-pending]');
-      const bare = shown && shown.dataset.pending === 'list' && !cards().some(live);
+      const emptied = shown && shown.dataset.pending === 'list' && bare();
       const turned = shown && Boolean(data.clock_wrong) !== (shown.dataset.clock === 'wrong');
       // A failure here reaches the poller, which reports it.
-      if (added || bare || turned) await refresh();
+      if (added || emptied || turned) await refresh();
     };
 
     // Back from the approval page must not show this page as it was left: the
@@ -734,7 +827,8 @@
     for (const node of document.querySelectorAll('main time[datetime]')) localTime(node);
     for (const card of cards()) wireCard(card, false);
     window.setInterval(tick, 1000);
-    pollEvery('/pending/live', apply, reportLive);
+    const untold = () => cards().filter((card) => !card.dataset.told).map((card) => card.dataset.request);
+    pollEvery(() => `/pending/live?shown=${untold().join(',')}`, apply, reportLive);
   };
 
   // --- live activity on the grants page --------------------------------------------
@@ -967,7 +1061,7 @@
       }
     };
 
-    stop = pollEvery('/grants/live', apply);
+    ({ stop } = pollEvery(() => '/grants/live', apply));
   };
 
   // --- enrollment page ------------------------------------------------------------

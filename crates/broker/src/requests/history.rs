@@ -8,13 +8,14 @@ use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{Access, AgentName, CreateRequest, Id, fingerprint};
 
 use super::call_outcome::CallOutcome;
+use super::ended::Ended;
 use super::revocation::{commit_refusal, end_access};
 use super::{HistoryEntry, LinkedRule, RequestError, Requests, begin, limits, parse};
 use crate::audit::AuditEvent;
 use crate::audit::Log;
 use crate::operation::is_over;
 
-pub(crate) const OUTCOMES: [(&str, &str); 12] = [
+pub(crate) const OUTCOMES: [(&str, &str); 13] = [
     ("", "Any outcome"),
     ("automatic", "Automatically approved"),
     ("reused", "Reused grant"),
@@ -23,6 +24,7 @@ pub(crate) const OUTCOMES: [(&str, &str); 12] = [
     ("pending", "Pending"),
     ("denied", "Denied by owner"),
     ("cancelled", "Cancelled"),
+    ("caller_timeout", "Caller timeout"),
     ("expired", "Expired"),
     ("revoked", "Revoked"),
     ("error", "Failed"),
@@ -71,8 +73,8 @@ pub(crate) struct Details {
     pub grant: Option<Id>,
     pub grant_request: Option<Id>,
     pub refused: Option<String>,
-    /// Why the broker cancelled the request, if it did.
-    pub cancelled: Option<String>,
+    /// What ended the request while it waited for the owner.
+    pub ended: Option<Ended>,
     pub decided_at: Option<i64>,
     pub permissions: Option<String>,
     /// When the grant ends, or an approved call that was not sent.
@@ -111,7 +113,7 @@ const SELECT_HISTORY: &str = concat!(
            CASE WHEN f.request_id IS NOT NULL THEN 'refused'
                 WHEN g.id IS NOT NULL AND g.revoked_at IS NOT NULL THEN 'revoked'
                 ELSE COALESCE(e.ended, r.status) END AS outcome,
-           CASE WHEN r.status = 'cancelled' THEN r.error END AS cancelled,
+           r.ended_by, r.expires_at,
            CASE WHEN r.approval_token_hash LIKE 'automatic:%' THEN d.rule_id END AS rule_id,
            d.revision, d.reused=1 AS reused, f.reason, g.id AS grant_id, g.request_id AS grant_request, g.window_secs,
            COALESCE(g.not_after, CASE WHEN o.phase = 'approved' THEN o.live_until END) AS not_after,
@@ -136,7 +138,8 @@ const SELECT_HISTORY: &str = concat!(
         FROM proxy_operations c WHERE c.parent = o.operation) s ON true
     LEFT JOIN LATERAL (
         SELECT over.is_over,
-               CASE WHEN o.phase = 'revoked' THEN 'revoked'
+               CASE WHEN r.ended_by = 'caller timeout' THEN 'caller_timeout'
+                    WHEN o.phase = 'revoked' THEN 'revoked'
                     WHEN o.phase = 'approved' AND o.live_until <= $6 THEN 'expired'
                     WHEN o.phase = 'approved' AND over.is_over THEN 'revoked' END AS ended
         FROM (SELECT ",
@@ -153,6 +156,7 @@ const SELECT_HISTORY: &str = concat!(
         WHEN 'reused' THEN d.reused=1
         WHEN 'expired' THEN r.status = 'expired' OR (g.revoked_at IS NULL AND g.not_after <= $6)
             OR e.ended = 'expired'
+        WHEN 'caller_timeout' THEN 'caller timeout' IN (r.ended_by, o.ended_by)
         WHEN 'approved' THEN r.status IN ('approved', 'revoked') AND (g.id IS NOT NULL OR o.operation IS NOT NULL)
         ELSE (CASE WHEN f.request_id IS NOT NULL THEN 'refused'
                    WHEN g.id IS NOT NULL AND g.revoked_at IS NOT NULL THEN 'revoked'
@@ -400,7 +404,7 @@ fn read_entry(row: &PgRow, now: i64) -> Result<HistoryEntry, RequestError> {
             revoked_at,
             grant_expires,
             refused: row.try_get("reason")?,
-            cancelled: row.try_get("cancelled")?,
+            ended: Ended::read(row)?,
             decided_at: row.try_get("decided_at")?,
             permissions: row.try_get("permissions")?,
             revoked_by: row.try_get("revoked_by")?,

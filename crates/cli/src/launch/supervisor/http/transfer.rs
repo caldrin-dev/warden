@@ -6,6 +6,7 @@ use crate::{
         MAX,
         stream::{self, Stream},
     },
+    launch::caller::Caller,
     unix_now,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -72,6 +73,7 @@ pub(super) struct Job {
 pub(super) async fn open(
     generation: &Generation<'_>,
     body: &Execute,
+    opening: stream::Opening,
     upgrade: Option<Upgrade>,
     input: Option<ChildStdin>,
     sender: JobSender,
@@ -82,7 +84,7 @@ pub(super) async fn open(
     let end = operation.scope().end_before.min(now + LIVE_SECS);
     let deadline = Instant::now() + Duration::from_secs(u64::try_from(end - now)?);
     let (socket, status, headers) = timeout_at(deadline, async {
-        let mut socket = generation.broker.stream(body).await?;
+        let mut socket = generation.broker.stream(opening).await?;
         let Message::Text(text) = next(&mut socket).await? else {
             bail!("missing stream head")
         };
@@ -130,10 +132,15 @@ fn control(text: &str) -> Result<Control> {
 }
 
 impl Job {
-    pub(super) async fn run(mut self) -> Result<()> {
+    pub(super) async fn run(mut self, caller: &Caller) -> Result<()> {
         timeout_at(self.deadline, async {
             match self.client {
-                Client::Logs(tx) => logs(&mut self.socket, tx).await,
+                // An exec reads from its tool, so it sees the end by itself.
+                Client::Logs(tx) => tokio::select! {
+                    biased;
+                    done = logs(&mut self.socket, tx) => done,
+                    () = caller.gone() => bail!("log reader disconnected"),
+                },
                 Client::Exec(upgrade, input) => exec(&mut self.socket, upgrade, input).await,
             }
         })

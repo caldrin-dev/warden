@@ -510,6 +510,11 @@ async fn notify_failure_ends_in_error() {
         panic!("expected error, got {status:?}");
     };
     assert!(message.contains("failing returned HTTP 503"), "{message}");
+    let by: String = sqlx::query_scalar("SELECT ended_by FROM requests")
+        .fetch_one(&h.pool)
+        .await
+        .unwrap();
+    assert_eq!(by, "not notified");
     // The change that ended the request comes first; its entry follows.
     tokio::time::timeout(HANG, async {
         while !audit_types(&h).await.contains(&"notify_failed".to_owned()) {

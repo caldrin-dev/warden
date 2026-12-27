@@ -178,7 +178,10 @@ PostgreSQL that you made before the upgrade into a new database, as
 
 [0010_one_approval_path.sql](../crates/broker/postgres/0010_one_approval_path.sql) adds the
 column `listened` to the table `requests`. It records that a client waited for the request, so
-that the broker can cancel the request when nobody waits any more. It also makes each
+that the broker can cancel the request when it no longer hears one. The column `ended_by` has
+[what ended a request](agent-protocol.md#what-ended-a-request) that was not approved. The
+migration fills it in for earlier requests from their status, and the table refuses a cause that
+does not fit the status. It also makes each
 [operation of `warden launch`](proxy-operation.md#a-call-is-a-request) an ordinary request,
 whose `body` holds the method, the path without its query, the type of call and the ID of the job
 that it registers or plans, and nothing else of what the agent sends:

@@ -16,8 +16,9 @@ use warden_broker_proto::Id;
 
 use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
-use super::{RequestError, Requests, begin, parse};
+use super::{RequestError, Requests, begin, over_by, parse};
 use crate::audit::{AuditEvent, Log};
+use crate::operation::EndedBy;
 
 /// How long a request waits for the owner by default, in seconds.
 pub const DEFAULT_PENDING_SECS: u32 = 1800;
@@ -34,9 +35,6 @@ pub const UNHEARD_AFTER: Duration = Duration::from_secs(120);
 /// more, the sweep or the whole process stood still, and clients may not have been heard. A
 /// gap that is not noticed leaves a client over a minute of [`UNHEARD_AFTER`] to come back.
 const CHECK_WITHIN: Duration = Duration::from_secs(45);
-
-/// Stored as the reason of a request that ended because nobody listened any more.
-const UNHEARD: &str = "the agent stopped waiting";
 
 /// Who listens to one request.
 struct Heard {
@@ -255,8 +253,8 @@ impl Requests {
         self.listening.touch(id);
     }
 
-    /// Cancel the pending requests that somebody listened to and nobody has for
-    /// [`UNHEARD_AFTER`]. Returns how many. Call it every few seconds: each call first checks
+    /// Cancel, as a caller timeout, the pending requests that somebody listened to
+    /// and nobody has for [`UNHEARD_AFTER`]. Returns how many. Call it every few seconds: each call first checks
     /// that a client could be heard now. That time begins again for all
     /// - at the first call after a start;
     /// - when a client could not be heard, or when the last check that found it could is over
@@ -340,22 +338,28 @@ impl Requests {
         Ok(cancelled)
     }
 
+    /// One whose time is over is left to expire.
     async fn cancel_unheard_once(&self, log: Log, id: &Id) -> Result<bool, RequestError> {
+        let by = EndedBy::CallerTimeout.as_str();
         let now = self.clock.now();
         let mut tx = begin(&self.pool).await?;
         let cancelled = sqlx::query(
-            "UPDATE requests SET status = 'cancelled', error = $1, decided_at = $2 \
-             WHERE id = $3 AND status = 'pending'",
+            "UPDATE requests SET status = 'cancelled', ended_by = $1, decided_at = $2 \
+             WHERE id = $3 AND status = 'pending' AND expires_at > $4",
         )
-        .bind(UNHEARD)
+        .bind(by)
         .bind(now)
         .bind(id.as_str())
+        .bind(over_by(now))
         .execute(&mut *tx)
         .await?;
         if cancelled.rows_affected() == 0 {
             return Ok(false);
         }
-        let event = AuditEvent::RequestUnheard { id: id.clone() };
+        let event = AuditEvent::RequestEnded {
+            id: id.clone(),
+            by: by.to_owned(),
+        };
         let entries = commit_ending(&log, tx, vec![event], now).await?;
         self.settle_entries(&entries).await;
         self.publish_ended(id);

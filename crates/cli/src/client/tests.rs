@@ -1,7 +1,7 @@
 //! Tests of the broker client.
 
 use warden_broker_proto::release::{ReleaseTag, RepoName, SignManifestRequest};
-use warden_broker_proto::{Id, RequestStatus};
+use warden_broker_proto::{Ended, Id, RequestStatus, StatusAnswer};
 use zeroize::Zeroizing;
 
 use super::{Auth, CallError, Client};
@@ -318,14 +318,21 @@ async fn broker_messages_are_sanitized() {
     let failed = client(
         &answering(
             200,
-            r#"{"status":"error","message":"no\u009bnotifier\u200b\u2029"}"#,
+            r#"{"status":"error","message":"no\u009bnotifier\u200b\u2029",
+                "ended":{"by":"not\u001bnotified","reason":"no\u202enotifier"}}"#,
         )
         .await,
     );
     assert_eq!(
         failed.status(&id, 0).await,
-        Ok(RequestStatus::Error {
-            message: "no?notifier??".to_owned()
+        Ok(StatusAnswer {
+            status: RequestStatus::Error {
+                message: "no?notifier??".to_owned()
+            },
+            ended: Some(Ended {
+                by: "not?notified".to_owned(),
+                reason: "no?notifier".to_owned(),
+            }),
         })
     );
 }
@@ -446,8 +453,10 @@ async fn signed_calls_sign_what_is_sent() {
     let client = Client::new(&url, Auth::Signed(Box::new(signer))).unwrap();
 
     let id = Id::random();
-    assert_eq!(client.status(&id, 30).await, Ok(RequestStatus::Pending));
-    assert_eq!(client.status(&id, 30).await, Ok(RequestStatus::Pending));
+    for _ in 0..2 {
+        let answer = client.status(&id, 30).await.unwrap();
+        assert_eq!(answer.status, RequestStatus::Pending);
+    }
     let call = warden_broker_proto::ProxyRequest {
         method: "POST".to_owned(),
         url: "https://api.example.com/a b?q=é".to_owned(),

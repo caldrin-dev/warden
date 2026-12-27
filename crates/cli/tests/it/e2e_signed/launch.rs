@@ -11,6 +11,7 @@ use warden_broker_proto::{
     operation::{self, Operation, Scope},
 };
 
+mod caller;
 mod controller;
 mod deploy;
 mod rehearsal;
