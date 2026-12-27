@@ -18,7 +18,7 @@ GitHub and choose **Custom**, then **Releases**.
 ## Upgrading from 0.37.0
 
 **The new release needs [migration 0011](postgres.md#migration-0011).** Without it the new broker does
-not start, and says so. It deletes nothing and leaves the state version at 3: it adds three columns and
+not start, and says so. It deletes nothing and leaves the state version at 3: it adds four columns and
 two indexes to the table `requests`, for permissions that an agent asks for together. From 0.36.0 or
 earlier, follow the steps for your version below instead: they apply this migration too.
 

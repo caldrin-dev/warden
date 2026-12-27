@@ -147,7 +147,10 @@ request does so only when it asks in the same words, with the same methods and p
 otherwise only the policy tells that it is the same, so it counts, although it is
 still answered with the pending one. Permissions that an agent [asks for
 together](agent-usage.md#asking-for-several-permissions-at-once), at most 20, count
-as one new request, and as one that waits until the last of them ends.
+as one new request, also those that a rule approves or the policy refuses at once, and as one
+that waits until the last of them ends. For that one place warden can read up to 20 policies: the
+policy of an SSH target or an API secret, and the GitHub App and permissions for an owner, once
+however many of them need it, and that of a release for each release.
 
 `POST /v1/github-token` calls that check an automatic approval rule because no live
 grant covers them have an allowance of their own, as large as the one for new

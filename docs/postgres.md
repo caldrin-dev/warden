@@ -233,7 +233,10 @@ Without 0010:
 which requests an agent [made together](agent-protocol.md#post-v1permissionsrequest). It adds the
 columns `set_id`, `set_position` (0 to 19) and `set_token_hash`, the hash of the token in the link to
 the owner's page for all of them. The three are empty for a request made alone, and the table refuses a
-row that has only some of them. The partial indexes `requests_set` and `requests_set_token` leave out
+row that has only some of them. The column `counted_by_set`, false unless said otherwise, marks a
+request that was asked for with others and that a rule approved or the policy refused at once. It never
+waited for the owner, and [the limit on new requests](configuration.md#request-limits) counts it with
+the set, not apart. The partial indexes `requests_set` and `requests_set_token` leave out
 the requests made alone. It deletes nothing and needs no new grant, and `broker_identity.version` stays
 3. Fresh installations and offline SQLite imports apply it themselves.
 

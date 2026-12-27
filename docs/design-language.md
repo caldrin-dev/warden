@@ -184,9 +184,13 @@ WCAG AA contrast in both modes.
   buttons for all, no number and no count.
   A permission that ends while the page is open says how in place of its choices, and moves no
   card. If anything changed when the owner confirms, nothing is approved, and the page loads again
-  with the reason and nothing chosen.
+  with the reason and nothing chosen. A reason that is about one permission starts with its number
+  and title as the page shows them, "3 of 4 (to sign commits): …".
+  **Open alone**, at the end of a card, leads to the page of that permission, where it can also be
+  approved in part or with another rule. The script shows the button, as it does nothing without it.
 - **A set on Pending** is one card, "build-agent → 4 permissions", with a line for each
-  permission. What each gives and its fingerprint are in Request details. **Deny all** and
+  permission and its badges or sensitive line. What each gives, its fingerprint and **Open alone**
+  are in Request details. **Deny all** and
   **Review** act on all that still waits. A permission that ended without the others is struck
   through in its line, with "no longer waits" for a screen reader, and the card keeps its size.
 - **Ended while open**. An approval page whose request ends says the title of the end in place of
