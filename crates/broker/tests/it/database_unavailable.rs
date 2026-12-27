@@ -312,6 +312,11 @@ async fn a_database_that_lacks_a_migration_stops_the_server_at_once_and_names_it
             "0010_one_approval_path.sql",
             "docs/upgrading.md",
         ),
+        (
+            "ALTER TABLE $SCHEMA.requests DROP COLUMN set_id",
+            "0011_request_sets.sql",
+            "\"Upgrading from 0.37.0\" in docs/upgrading.md",
+        ),
     ] {
         let start = Start::new().await;
         start.change(undo).await;

@@ -286,7 +286,9 @@ fn parse_release(args: &[&str]) -> Result<crate::cli::RequestKind, clap::Error> 
     let mut line = vec!["warden", "request", "release"];
     line.extend_from_slice(args);
     match crate::cli::Cli::try_parse_from(line)?.command {
-        crate::cli::Cmd::Request { kind } => Ok(kind),
+        crate::cli::Cmd::Request {
+            kind: Some(kind), ..
+        } => Ok(kind),
         other => panic!("not a request: {other:?}"),
     }
 }
@@ -372,30 +374,22 @@ fn request_release_sends_access() {
     else {
         panic!("not a release request");
     };
-    let request = crate::release::release_request(
-        need.repository,
-        need.tag,
-        need.commit,
-        need.window,
-        goal,
-        context.session.clone(),
-        None,
-    );
+    let (access, window) = need.asked();
     assert_eq!(
-        request.access,
+        access,
         Access::Release {
             repository: RepoName::try_from("example-owner/example-repo".to_owned()).unwrap(),
             tag: ReleaseTag::try_from("v1.2.3".to_owned()).unwrap(),
             commit: CommitId::try_from(COMMIT.to_owned()).unwrap(),
         }
     );
-    assert_eq!(request.window, Window::D1);
-    assert_eq!(request.goal.as_str(), "Release 1.2.3");
+    assert_eq!(window, Window::D1);
+    assert_eq!(goal.as_str(), "Release 1.2.3");
     assert_eq!(
-        request.session.as_ref().map(SessionLabel::as_str),
+        context.session.as_ref().map(SessionLabel::as_str),
         Some("release run")
     );
-    let json = serde_json::to_value(&request.access).unwrap();
+    let json = serde_json::to_value(&access).unwrap();
     assert_eq!(
         json,
         serde_json::json!({

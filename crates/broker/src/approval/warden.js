@@ -48,10 +48,21 @@
     if (!response.ok) {
       const failure = new Error(data.error || `HTTP ${response.status}`);
       failure.status = response.status;
+      // The request of a set that the refusal is about, if it is about one.
+      failure.request = response.headers.get('warden-request');
       throw failure;
     }
     return data;
   };
+
+  /** Goes to the page of the request or set `id`, by a new link: the old one stops working. */
+  const openRequest = async (id) => {
+    const { link } = await post(`/pending/${encodeURIComponent(id)}/open`, {});
+    window.location.assign(link);
+  };
+
+  /** The buttons in `area` that open one request of a set alone. */
+  const openers = (area) => [...area.querySelectorAll('[data-open]')];
 
   // --- WebAuthn ---------------------------------------------------------------
 
@@ -545,11 +556,28 @@
     const live = (card) => !card.classList.contains('ended');
     const acting = () => Boolean(document.querySelector('section.pending[data-acting]'));
     const buttons = (card) => [card.querySelector('button.approve'), card.querySelector('button.deny')];
+    /** The line of the request `id` on the card of its set. */
+    const lineOf = (card, id) => card.querySelector(`[data-member="${CSS.escape(id)}"]`);
+
+    /** Disables the buttons of `card`, or enables those that still do something: one of a set
+     *  that ended cannot be opened alone. */
+    const hold = (card, on) => {
+      busy(buttons(card), on);
+      for (const opener of openers(card)) {
+        opener.disabled = on || lineOf(card, opener.dataset.open).classList.contains('over');
+      }
+    };
+
+    /** Strikes through the line of the request `id`, which ended without the rest of its set. */
+    const endMember = (card, id) => {
+      lineOf(card, id).classList.add('over');
+      busy(openers(card).filter((opener) => opener.dataset.open === id), true);
+    };
 
     /** Marks `card` as over, in place: nothing about its size changes. */
     const endCard = (card, word) => {
       card.classList.add('ended');
-      busy(buttons(card), true);
+      hold(card, true);
       const remaining = card.querySelector('.remaining');
       if (remaining) remaining.textContent = `(${word})`;
     };
@@ -578,10 +606,10 @@
     const arm = (card) => {
       if (!live(card) || card.dataset.acting) return;
       armedUntil.set(card, Date.now() + CARD_ARM_MS);
-      busy(buttons(card), true);
+      hold(card, true);
       window.setTimeout(() => {
         if (live(card) && !card.dataset.acting && Date.now() >= armedUntil.get(card)) {
-          busy(buttons(card), false);
+          hold(card, false);
         }
       }, CARD_ARM_MS);
     };
@@ -730,29 +758,33 @@
       }
       const [approve, deny] = buttons(card);
       if (armed) arm(card);
-      const act = (action, done) => async () => {
+      const { request } = card.dataset;
+      /** Does `action`. `gone` marks what it was for, if that turns out to wait no longer. */
+      const act = (action, gone = () => finish(card, 'ended')) => async () => {
         card.dataset.acting = 'yes';
-        busy([approve, deny], true);
+        hold(card, true);
         try {
-          done(await post(`/pending/${encodeURIComponent(card.dataset.request)}/${action}`, {}));
+          await action();
         } catch (error) {
           say(error.message, false);
           // 404: decided, expired, cancelled or unknown by now.
-          if (error.status === 404) finish(card, 'ended');
-          else if (live(card)) busy([approve, deny], false);
+          if (error.status === 404) gone();
+          if (live(card)) hold(card, false);
         } finally {
           delete card.dataset.acting;
         }
         settle();
       };
-      // Opening gives this request a new approval link, and the old one stops
-      // working; the decision is made on the page it leads to.
-      if (approve) {
-        approve.addEventListener('click', act('open', (opened) => {
-          window.location.assign(opened.link);
-        }));
+      // The decision is made on the page that opens.
+      if (approve) approve.addEventListener('click', act(() => openRequest(request)));
+      for (const opener of openers(card)) {
+        const id = opener.dataset.open;
+        // Hidden in the markup, as it does nothing without this script.
+        opener.hidden = false;
+        opener.addEventListener('click', act(() => openRequest(id), () => endMember(card, id)));
       }
-      deny.addEventListener('click', act('deny', (denied) => {
+      deny.addEventListener('click', act(async () => {
+        const denied = await post(`/pending/${encodeURIComponent(request)}/deny`, {});
         // Anything more than this says something is wrong: it stays.
         say(denied.message, true, denied.message === 'Denied.');
         finish(card, 'denied');
@@ -776,7 +808,9 @@
     };
 
     const apply = async (data) => {
-      const waiting = new Map((data.requests || []).map((r) => [r.id, r.remaining]));
+      const requests = data.requests || [];
+      // By the id of a set, and of each of its requests: one that cannot be read has its own card.
+      const waiting = new Map(requests.flatMap((r) => [r.id, ...(r.members || [])].map((id) => [id, r.remaining])));
       const why = new Map((data.ended || []).map((how) => [how.id, how]));
       for (const card of cards()) {
         const id = card.dataset.request;
@@ -791,13 +825,16 @@
           if (card.dataset.byClock) {
             delete card.dataset.byClock;
             card.classList.remove('ended');
-            busy(buttons(card), false);
+            hold(card, false);
+          }
+          for (const line of card.querySelectorAll('[data-member]')) {
+            if (!waiting.has(line.dataset.member)) endMember(card, line.dataset.member);
           }
         }
       }
       tick();
       const onPage = new Set(cards().map((card) => card.dataset.request));
-      const added = [...waiting.keys()].some((id) => !onPage.has(id) && !over.has(id));
+      const added = requests.some((r) => [r.id, ...(r.members || [])].every((id) => !onPage.has(id) && !over.has(id)));
       const shown = document.querySelector('main[data-pending]');
       const emptied = shown && shown.dataset.pending === 'list' && bare();
       const turned = shown && Boolean(data.clock_wrong) !== (shown.dataset.clock === 'wrong');
@@ -1085,6 +1122,11 @@
       }
     });
   };
+
+  // For the scripts of single pages that are served after this one.
+  window.wardenParts = Object.freeze({
+    CARD_ARM_MS, busy, el, getAssertion, openRequest, openers, pollEvery, post, show, wirePresets,
+  });
 
   document.addEventListener('DOMContentLoaded', () => {
     setupApproval();

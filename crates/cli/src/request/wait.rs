@@ -44,8 +44,8 @@ pub(super) fn decision_timeout(expires_at: Option<i64>, now: i64) -> Duration {
 /// What a broker that sends an expiry does with a request this command leaves
 /// pending. Any command waiting on it keeps it alive, and the broker only ends one
 /// that a wait has reached, which this command cannot know of its own.
-const ENDS_UNATTENDED: &str = "the broker cancels it about two minutes after the last wait on it \
-                               ends, or, if none reached the broker, keeps it until it expires";
+pub(super) const ENDS_UNATTENDED: &str = "the broker cancels it about two minutes after the last \
+     wait on it ends, or, if none reached the broker, keeps it until it expires";
 
 /// What becomes of `created` if this command leaves it pending.
 pub(super) fn if_left_pending(created: &CreatedResponse) -> &'static str {

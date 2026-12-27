@@ -221,8 +221,7 @@ impl Requests {
         repositories: &[RepoName],
     ) -> Result<GithubTokenPolicy, RequestError> {
         Ok(self
-            .backend
-            .github_app(super::github_scope::owner(repositories)?)
+            .github_app_of(super::github_scope::owner(repositories)?)
             .await?
             .policy())
     }

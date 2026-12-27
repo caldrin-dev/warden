@@ -25,6 +25,7 @@ mod operation_words;
 mod release_fixtures;
 mod release_page;
 mod self_contained;
+mod set_page;
 mod signing_fixtures;
 mod stacked_text;
 mod wrong_clock_page;
@@ -482,6 +483,7 @@ fn kind_pages() -> impl Iterator<Item = (&'static str, Html)> {
         .chain(earlier_reach_page::pages())
         .chain(plain_token_pages())
         .chain(remembered_ssh_pages())
+        .chain(set_page::set_pages())
         .chain([approve_page::no_passkey_page()])
         .chain(wrong_clock_page::wrong_clock_pages())
         .chain([history_page::damaged_page()])

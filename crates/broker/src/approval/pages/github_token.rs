@@ -297,6 +297,19 @@ fn listing(repos: &[Named], headline: bool) -> Html {
     }
 }
 
+/// The warning of what `set` can change, beside a line that names the repositories.
+pub(super) fn writes_badge(set: &PermissionSet) -> Html {
+    let writes: Vec<_> = set
+        .iter()
+        .filter(|p| p.level() >= Level::Write)
+        .map(|p| p.name().to_owned())
+        .collect();
+    if writes.is_empty() {
+        return super::read_only_badge();
+    }
+    super::can_modify_badge(&writes.join(", "))
+}
+
 /// The warning of what the access can change, for the repositories it covers.
 fn reach_of(repos: &[Named], set: &PermissionSet) -> Html {
     let writes: Vec<_> = set

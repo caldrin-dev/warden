@@ -101,7 +101,7 @@ fn allows_methods(grant: &ApiGrant, wanted: &[String]) -> bool {
 }
 
 /// Whether two keys in OpenSSH form are the same, whatever their comments.
-fn is_same_key(one: &str, other: &str) -> bool {
+pub(super) fn is_same_key(one: &str, other: &str) -> bool {
     let parse = |key| ssh_key::PublicKey::from_openssh(key).ok();
     parse(one)
         .zip(parse(other))
@@ -110,7 +110,7 @@ fn is_same_key(one: &str, other: &str) -> bool {
 
 /// The live grants that can cover the needs of one check, read once for all of them. Those
 /// that end last come first.
-struct Grants {
+pub(super) struct Grants {
     held: Vec<Held>,
     github: Vec<StoredGithubGrant>,
 }
@@ -145,7 +145,11 @@ impl Requests {
         Ok(answers)
     }
 
-    async fn check_need(
+    /// What `agent` with `key` would get for `need` now.
+    ///
+    /// # Errors
+    /// As [`Self::check_needs`], and why warden cannot give it.
+    pub(super) async fn check_need(
         &self,
         agent: &AgentName,
         key: &str,
@@ -189,7 +193,15 @@ impl Requests {
         Ok(rule.unwrap_or(Answer::NeedsApproval))
     }
 
-    async fn live_grants(&self, agent: &AgentName, needs: &Needs) -> Result<Grants, RequestError> {
+    /// The live grants that can cover one of `needs`.
+    ///
+    /// # Errors
+    /// As [`Self::check_needs`].
+    pub(super) async fn live_grants(
+        &self,
+        agent: &AgentName,
+        needs: &Needs,
+    ) -> Result<Grants, RequestError> {
         let needs = needs.as_slice().iter().map(|need| &need.access);
         let is_held = |access: &Access| matches!(access, Access::Ssh { .. } | Access::Api { .. });
         let mut grants = Grants {

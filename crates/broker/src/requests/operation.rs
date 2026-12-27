@@ -11,8 +11,8 @@ use warden_broker_proto::{
     Window, fingerprint,
 };
 
+use super::approve::approve_row;
 use super::automatic::{PreparedRules, Rule, RulePlan, store_decision};
-use super::decide::approve_row;
 use super::insert::{Attached, Call};
 use super::limits::Place;
 use super::revocation::{commit_ending, end_access};
@@ -268,7 +268,7 @@ impl Requests {
             .insert(agent, request, subject, &slot, &token, attached)
             .await?;
         drop(change);
-        self.spawn_notify(id.clone(), doorbell(agent, subject, request, link));
+        self.spawn_notify(vec![id.clone()], doorbell(agent, subject, request, link));
         Ok(created)
     }
 

@@ -94,7 +94,7 @@ pub(crate) enum ExactDetails {
 }
 
 impl ExactScope {
-    pub(super) fn new(
+    pub(crate) fn new(
         access: &Access,
         destination: &Destination,
         release: Option<&ReleaseFacts>,

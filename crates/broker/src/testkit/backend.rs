@@ -29,6 +29,7 @@ pub struct FakeBackend {
     api_secrets: Mutex<HashMap<String, (ApiSecretPolicy, Zeroizing<String>)>>,
     api_swap: Mutex<Option<(ApiSecretPolicy, Zeroizing<String>)>>,
     api_lists: std::sync::atomic::AtomicUsize,
+    policy_reads: std::sync::atomic::AtomicUsize,
     api_list_hold: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     ca: PrivateKey,
     commit_signing: Mutex<Option<PrivateKey>>,
@@ -83,6 +84,7 @@ impl FakeBackend {
             api_secrets: Mutex::new(HashMap::new()),
             api_swap: Mutex::new(None),
             api_lists: std::sync::atomic::AtomicUsize::new(0),
+            policy_reads: std::sync::atomic::AtomicUsize::new(0),
             api_list_hold: Mutex::new(None),
             ca: PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519)
                 .expect("CA key generation"),
@@ -358,6 +360,12 @@ impl FakeBackend {
         let (release, held) = tokio::sync::oneshot::channel();
         *self.commit_signing_hold.lock().expect("hold lock poisoned") = Some(held);
         release
+    }
+
+    /// How many times the policy of an SSH target or of an API secret was looked up by name.
+    #[must_use]
+    pub fn policy_reads(&self) -> usize {
+        self.policy_reads.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// How many times reading the commit signing private key was tried.

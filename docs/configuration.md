@@ -145,7 +145,13 @@ backend or GitHub could not be reached. A request that repeats a pending one is
 answered with that one, without reading the backend, and does not count. An API
 request does so only when it asks in the same words, with the same methods and path:
 otherwise only the policy tells that it is the same, so it counts, although it is
-still answered with the pending one.
+still answered with the pending one. Permissions that an agent [asks for
+together](agent-usage.md#asking-for-several-permissions-at-once), at most 20, count
+as one new request, also those that a rule approves or the policy refuses at once, and as one
+that waits until the last of them ends. For that one place warden can read up to 20 policies: the
+policy of an SSH target or an API secret, and the GitHub App and permissions for an owner, once
+for the check of all of them however many of them need it, and once more for each request that a
+rule approves. It reads the policy of a release for each release.
 
 `POST /v1/github-token` calls that check an automatic approval rule because no live
 grant covers them have an allowance of their own, as large as the one for new
@@ -452,7 +458,7 @@ the relay's host key in `/data/relay_host_ed25519`. Reuse that key: a new one en
 that are pinned to the old one.
 
 A deployment that an earlier version initialized and never started has no audience in its
-database, and does not start. If it has an audience file, apply migrations 0009 and 0010, then, as the
+database, and does not start. If it has an audience file, apply migrations 0009 to 0011, then, as the
 owner of the schema, set `audience` to the file's content where it is null:
 `UPDATE broker_identity SET audience = '<content>' WHERE audience IS NULL`. Otherwise run
 `init-database` again and use the new deployment.
@@ -508,7 +514,8 @@ requires a reachable broker and a live grant.
 | `warden release tag <owner/name> <tag>` | Has the broker sign the tag and create it at the approved commit, under the agent's release grant. Prints the tag and the id of the tag object. See [Releases](agent-usage.md#releases). |
 | `warden release sign-manifest <owner/name> <tag> <file>` | Has the broker sign the manifest in `<file>` and attach it and its signature to the draft release. The file's base name is the name sent, and must be the one the owner approved. A file over 64 KiB is refused on your machine, before anything is sent. Prints the manifest's name, its signature's name and the manifest's SHA-256. |
 | `warden release publish <owner/name> <tag>` | Has the broker make the draft release public. Prints the tag. |
-| `warden request cancel <id>` | Withdraws one of this agent's pending requests. |
+| `warden request --file <path\|-> --goal "<goal>" [--session <label>] [--link <url>] [--json]` | Asks in one go for what this agent does not have yet of a list of permissions, waits and sets up what was approved. Exits 0 only if all of the list is then allowed, 5 if not. See [Asking for several permissions at once](agent-usage.md#asking-for-several-permissions-at-once). |
+| `warden request cancel <id>` | Withdraws one of this agent's pending requests, or with the ID of a set all of it that waits. |
 | `warden request collect <grant>` | Starts using an `api` grant approved after the `warden request` that asked for it was gone. Refuses an SSH grant, whose key was lost with that run, and a commit signing or GitHub token grant, which need nothing on the machine. See [Agent usage](agent-usage.md#if-the-warden-request-is-gone). |
 | `warden ssh <target> [-- <command>…]` | Runs `ssh` through the active grant for the target that stays valid longest. |
 | `warden ssh-config <target> [--output <file>] [--json] [--min-remaining <duration>]` | Prints an `ssh_config` `Host` block for that same grant, for tools that run `ssh` themselves. See [Tools that run ssh themselves](agent-usage.md#tools-that-run-ssh-themselves). |

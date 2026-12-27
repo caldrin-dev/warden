@@ -71,7 +71,7 @@ impl OperationPermission {
 }
 
 /// [`Access`], read without ignoring a field that it does not know. The compiler checks that
-/// the fields are the same.
+/// each kind here is one of [`Access`] with the same fields. A test checks that none is missing.
 #[derive(Deserialize)]
 #[serde(
     remote = "Access",
@@ -262,6 +262,44 @@ mod tests {
         ] {
             let parsed = parse(std::slice::from_ref(&need));
             assert_eq!(parsed.is_ok(), taken, "{need}");
+        }
+    }
+
+    /// A sample of the kind after that of `last`, or of the first. The match names every kind,
+    /// so a new one does not compile until it has its place here.
+    fn sample_after(last: Option<&Access>) -> Option<Value> {
+        let Some(last) = last else {
+            return Some(
+                json!({"kind": "ssh", "target": "pi", "user": "deploy", "public_key": "key"}),
+            );
+        };
+        Some(match last {
+            Access::Ssh { .. } => json!({"kind": "api", "secret": "home-api"}),
+            Access::Api { .. } => json!({"kind": "commit_signing"}),
+            Access::CommitSigning {} => {
+                json!({"kind": "github_token", "repositories": ["example/service"]})
+            }
+            Access::GithubToken(_) => json!({"kind": "release", "repository": "example/service",
+                "tag": "v1.2.3", "commit": "1".repeat(40)}),
+            Access::Release { .. } => json!({"kind": "operation", "target": "cluster",
+                "provider": {"nomad": {"namespace": "default", "region": "global"}},
+                "repository": "example/service", "project": "1".repeat(32), "transport": "http",
+                "method": "PUT", "path": "/v1/jobs", "digest": "1".repeat(64),
+                "generation": "2".repeat(32), "deployment": false, "logs": false}),
+            Access::Operation(_) => operation(|_| {}).get("access")?.clone(),
+            Access::Permission(_) => return None,
+        })
+    }
+
+    #[test]
+    fn a_need_can_name_each_kind_of_access() {
+        let mut last = None;
+        while let Some(sample) = sample_after(last.as_ref()) {
+            let access: Access = serde_json::from_value(sample.clone()).unwrap();
+            let need = json!({"access": sample, "secs": 3600});
+            let need: Need = serde_json::from_value(need).unwrap();
+            assert_eq!(need.access, access);
+            last = Some(access);
         }
     }
 

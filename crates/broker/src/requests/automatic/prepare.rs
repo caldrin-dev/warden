@@ -15,6 +15,19 @@ use crate::requests::github_permissions::{check_extras, full_set, not_allowed_te
 use crate::requests::github_scope::{self, Resolution, resolution_of};
 use crate::requests::{PendingView, RequestError, Requests};
 
+impl RulePlan {
+    /// This plan with `cap` as the longest grant each time, which storing it checks again. A
+    /// call gets no grant, so a rule for calls keeps the one it has.
+    pub(crate) fn with_cap(mut self, cap: Window) -> Self {
+        for scope in &mut self.scopes {
+            if !matches!(scope.target, RuleTarget::Operation(_)) {
+                scope.cap = cap;
+            }
+        }
+        self
+    }
+}
+
 impl Requests {
     pub(crate) async fn prepare_rule(
         &self,
@@ -205,7 +218,7 @@ impl Requests {
         if names.len() > MAX_REPOSITORIES {
             return Err(refused("choose one to ten GitHub repositories"));
         }
-        let app = self.backend.github_app(github_scope::owner(names)?).await?;
+        let app = self.github_app_of(github_scope::owner(names)?).await?;
         let extras = extras.filter(|set| !set.is_only_metadata()).cloned();
         if let Some(extras) = &extras {
             check_extras(extras, app.permissions())

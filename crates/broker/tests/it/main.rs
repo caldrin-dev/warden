@@ -93,6 +93,10 @@ mod pending_ceremonies;
 #[cfg(test)]
 mod pending_screen;
 #[cfg(test)]
+mod permission_set_page;
+#[cfg(test)]
+mod permission_sets;
+#[cfg(test)]
 mod policy;
 #[cfg(test)]
 mod policy_refusals;

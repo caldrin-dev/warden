@@ -37,6 +37,14 @@ fn rejected(result: Result<warden_broker_proto::CreatedResponse, RequestError>) 
     }
 }
 
+/// The agent is told to try again, which no refusal for good says.
+fn unavailable(result: Result<warden_broker_proto::CreatedResponse, RequestError>) -> String {
+    match result {
+        Err(error @ RequestError::ReleaseUnavailable) => error.to_string(),
+        other => panic!("expected an outage, got {other:?}"),
+    }
+}
+
 async fn count(h: &super::Harness, table: &str) -> i64 {
     let sql = match table {
         "requests" => "SELECT COUNT(*) AS n FROM requests",
@@ -205,7 +213,7 @@ async fn refuses_when_github_does_not_say_whether_the_commit_is_merged() {
             &format!("/compare/{SIDE}...{HEAD}"),
             Scripted::with_body(status, body.to_owned()),
         );
-        let message = rejected(
+        let message = unavailable(
             h.broker
                 .state()
                 .requests
@@ -354,7 +362,7 @@ async fn refuses_when_github_unreachable() {
         Scripted::with_body(200, "marker-github-said-this, not JSON"),
     ] {
         h.upstream.github_release().answer_everything_with(answer);
-        let message = rejected(
+        let message = unavailable(
             h.broker
                 .state()
                 .requests
@@ -383,7 +391,7 @@ async fn refuses_when_github_fails_midway() {
             suffix,
             Scripted::with_body(500, r#"{"message":"marker-github-said-this"}"#),
         );
-        let message = rejected(
+        let message = unavailable(
             h.broker
                 .state()
                 .requests

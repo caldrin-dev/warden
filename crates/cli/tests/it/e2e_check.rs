@@ -1,37 +1,19 @@
 //! End to end: `warden check` from the real binary against an in-process broker, and what its
 //! exit code says.
 
-use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-use std::net::TcpListener;
-use std::process::{Output, Stdio};
+use std::process::Stdio;
 
 use serde_json::{Value, json};
-use warden_broker::testkit::{CapturingNotifier, FakeBackend, TestBroker};
+use warden_broker::testkit::CapturingNotifier;
 use warden_broker_proto::Window;
 
-use crate::common::{Cli, approve, approved_grant, now, write_private};
+use crate::common::{
+    Cli, approve, approved_grant, broker_and_cli as setup, exited, scripted_broker, write_private,
+};
 
 const EXIT_ERROR: i32 = 1;
 const EXIT_NO_GRANT: i32 = 5;
 const EXIT_USAGE: i32 = 64;
-
-async fn setup() -> (TestBroker, Cli) {
-    let broker = TestBroker::new().await;
-    broker.clock.set(now());
-    let secret = FakeBackend::example_api_secret();
-    broker.backend.set_api_secret(secret, "not-a-real-secret");
-    let key = broker.add_agent("build-agent").await;
-    let urls = broker.spawn_behind_serve().await;
-    let cli = Cli::new(&urls.api, "build-agent", key);
-    (broker, cli)
-}
-
-/// Assert the exit code of `out`, and return what it printed.
-fn exited(out: &Output, code: i32) -> (String, String) {
-    let [stdout, stderr] = [&out.stdout, &out.stderr].map(|b| String::from_utf8_lossy(b).into());
-    assert_eq!(out.status.code(), Some(code), "{stdout}{stderr}");
-    (stdout, stderr)
-}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn check_exits_0_only_while_it_is_allowed_for_the_asked_time() {
@@ -223,42 +205,12 @@ async fn a_check_that_cannot_be_made_is_not_a_missing_permission() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_older_broker_is_named_as_the_reason() {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let url = format!("http://{}/", listener.local_addr().unwrap());
-    let cli = Cli::new(
-        &url.parse().unwrap(),
-        "build-agent",
-        format!("wdn_{}", "S".repeat(43)),
-    );
     // It has no such route.
-    let broker = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut request = String::new();
-        let mut reader = BufReader::new(stream.try_clone().unwrap());
-        let mut length = 0;
-        loop {
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            let lower = line.to_ascii_lowercase();
-            if let Some(value) = lower.strip_prefix("content-length:") {
-                length = value.trim().parse().unwrap();
-            }
-            if line == "\r\n" {
-                break;
-            }
-            request.push_str(&line);
-        }
-        reader.read_exact(&mut vec![0; length]).unwrap();
-        let answer = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        stream.write_all(answer.as_bytes()).unwrap();
-        request
-    });
+    let (cli, broker) = scripted_broker(vec![("404 Not Found", Value::Null)]);
     let (stdout, stderr) = exited(&cli.run(&["check", "signing"]), EXIT_ERROR);
-    let request = broker.join().unwrap();
-    assert!(
-        request.starts_with("POST /v1/permissions/check "),
-        "{request}"
-    );
+    assert_eq!(broker.join().unwrap(), ["POST /v1/permissions/check"]);
     assert_eq!(stdout, "");
     assert!(stderr.contains("too old to check permissions"), "{stderr}");
+    // A broker of this very version can lack the route.
+    assert!(!stderr.contains(env!("CARGO_PKG_VERSION")), "{stderr}");
 }

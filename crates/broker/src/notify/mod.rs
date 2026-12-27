@@ -237,6 +237,30 @@ pub fn doorbell(agent: &AgentName, subject: &str, req: &CreateRequest, url: Url)
     }
 }
 
+/// Most of the things asked for together that a notification names.
+const SUBJECTS_NAMED: usize = 5;
+
+/// As [`doorbell`], for requests made together, each for one of `subjects`. `req` is any of
+/// them: they state the same goal and session.
+pub(crate) fn set_doorbell(
+    agent: &AgentName,
+    subjects: &[&str],
+    req: &CreateRequest,
+    url: Url,
+) -> Doorbell {
+    if let [subject] = subjects {
+        return doorbell(agent, subject, req, url);
+    }
+    let shown = subjects.len().min(SUBJECTS_NAMED);
+    let mut named = subjects[..shown].join(", ");
+    if subjects.len() > shown {
+        named = format!("{named} and {} more", subjects.len() - shown);
+    }
+    let mut bell = doorbell(agent, &format!("{} permissions", subjects.len()), req, url);
+    bell.message = format!("{named}\n{}", bell.message);
+    bell
+}
+
 fn truncate_goal(goal: &str) -> String {
     match goal.char_indices().nth(GOAL_LIMIT) {
         None => goal.to_owned(),

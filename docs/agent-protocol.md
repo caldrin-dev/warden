@@ -648,6 +648,7 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
 | `POST /v1/requests/{id}/cancel` | Withdraw a pending request. |
 | `GET /v1/grants` | The agent's live grants. |
 | `POST /v1/permissions/check` | What the agent is allowed now, without asking. |
+| `POST /v1/permissions/request[?partial=1]` | Ask for several permissions at once. |
 | `GET /v1/offers` | What the agent may request: targets, API secrets, GitHub, commit signing, releases. |
 | `GET /v1/offers/repository/{owner}/{name}` | Whether GitHub tokens, commit signing and releases work for one repository. |
 | `POST /v1/grants/{id}/revoke` | End a grant. |
@@ -1169,7 +1170,8 @@ section 5.
 ### `POST /v1/requests/{id}/cancel`
 
 Withdraw one of the agent's own pending requests, for example when the work
-no longer needs it. Signed; no body (sign the empty body). The owner's
+no longer needs it. With the ID of [a set](#post-v1permissionsrequest), withdraw all
+of it that is pending. Signed; no body (sign the empty body). The owner's
 approval link then shows "Cancelled by the agent." and cannot be approved.
 
 - `204`: cancelled; no body.
@@ -1219,6 +1221,54 @@ A grant or rule covers a need if it lasts until
 `now + secs - min(secs / 10, 300)`. The answer is a snapshot: see [the limits of
 checking ahead](agent-usage.md#checking-ahead). `400` for a body that is not such
 a list. A broker without this route answers `404`.
+
+### `POST /v1/permissions/request`
+
+Ask for what is missing of several permissions. Signed. Each one that the owner has
+to decide becomes an ordinary request. They are stored together, notify the owner
+once, and take one place in the agent's limits as long as one of them is pending.
+
+```json
+{"goal":"Update the build hosts tonight","needs":[{"access":{"kind":"commit_signing"},"secs":28800}],
+ "session":"release-work"}
+```
+
+`needs` is as for `POST /v1/permissions/check`. An SSH need has a new `public_key`
+of its own. `goal`, `session`, `link` and `?partial=1` are as for `POST
+/v1/requests` and count for each request. The body holds at most 64 KiB. `201` if
+requests were made, `200` if none was, with a result for each need in order:
+
+```json
+{"set":"7c40…","results":[{"result":"waiting","id":"5e1c…","fingerprint":"…","created":true,"expires_at":1793093412},
+  {"result":"allowed","until":1793092512},{"result":"approved","id":"91d2…"},
+  {"result":"impossible","reason":"…"}]}
+```
+
+- `waiting`: poll `id` as for a single request. `created` is `false` for a request
+  that waited already: compare its `fingerprint` with your own before you wait for it.
+- `allowed`: as the check answers. No request was made.
+- `approved`: a rule approved its request. `GET /v1/requests/{id}` has the grant.
+- `impossible`: no approval gives it, for the `reason` stated. The others are
+  requested all the same.
+
+`set` is absent if no request was made for the owner. `POST
+/v1/requests/{set}/cancel` withdraws all of the set that is pending. A wait for one
+request of a set counts for all of them: when nobody waits for any, [they end
+together](#what-ended-a-request). So keep one long poll open, on any that is still
+pending, and ask for the others with `wait=0` every few seconds: a long poll for each
+could use up the agent's 16 waits.
+
+- `400`: a need that no request may have, two needs that replace each other or have
+  the same key, or a permission for `warden launch` that is not allowed already.
+  The error names the need by its place, from 1.
+- `409`: an SSH key that another grant or request has.
+- `429`: the agent's [limits](configuration.md#request-limits).
+- `503`: GitHub or the secret backend could not be asked about one of them. That is
+  never answered as `impossible`: ask for all of them again shortly.
+- `404`: a broker without this route.
+
+After an error no request of the call waits for the owner. A grant that a rule gave
+before a `429` or a `503` stays.
 
 ### `GET /v1/grants`
 

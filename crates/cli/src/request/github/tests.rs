@@ -25,7 +25,8 @@ fn parse(args: &[&str]) -> Result<Vec<RepoName>, clap::Error> {
     line.extend_from_slice(args);
     match crate::cli::Cli::try_parse_from(line)?.command {
         crate::cli::Cmd::Request {
-            kind: crate::cli::RequestKind::Github { need, .. },
+            kind: Some(crate::cli::RequestKind::Github { need, .. }),
+            ..
         } => Ok(need.repositories),
         other => panic!("not a GitHub request: {other:?}"),
     }

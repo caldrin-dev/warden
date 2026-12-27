@@ -1,4 +1,4 @@
-//! What the commands do on a database on which migration 0008, 0009 or 0010 was not applied, the
+//! What the commands do on a database on which a migration from 0008 on was not applied, the
 //! real binary. That the server does not start is in `database_unavailable.rs`.
 
 use std::io::Write as _;
@@ -16,6 +16,10 @@ use crate::audit_cutover::UNDO_CUTOVER;
 
 const CUTOVER: &str = include_str!("../../postgres/0009_audit_cutover.sql");
 const ONE_PATH: &str = include_str!("../../postgres/0010_one_approval_path.sql");
+const SETS: &str = include_str!("../../postgres/0011_request_sets.sql");
+/// The constraint and the indexes of 0011 go with its columns.
+const UNDO_SETS: &str = "ALTER TABLE requests DROP COLUMN set_id, DROP COLUMN set_position, \
+     DROP COLUMN set_token_hash, DROP COLUMN counted_by_set";
 /// Back to what the earlier migrations made, but for what 0007 adds, which is applied again
 /// after this.
 const UNDO_ONE_PATH: &str = "ALTER TABLE requests DROP COLUMN listened, DROP COLUMN ended_by; \
@@ -144,6 +148,8 @@ impl Server {
         assert!(!output.status.success(), "{args:?}: {said}");
         let guide = if file.starts_with("0010") {
             "\"Upgrading from 0.36.0\" in docs/upgrading.md"
+        } else if file.starts_with("0011") {
+            "\"Upgrading from 0.37.0\" in docs/upgrading.md"
         } else {
             "docs/postgres.md"
         };
@@ -366,6 +372,46 @@ fn the_database_refuses_0010_where_it_does_not_belong() {
     let added = "SELECT count(*) FROM pg_attribute WHERE attrelid = 'requests'::regclass
                  AND attname = 'listened' AND NOT attisdropped";
     assert_eq!(server.count(added), 0);
+}
+
+#[test]
+fn without_0011_a_change_that_gives_access_names_it_and_the_others_work() {
+    let server = Server::new(&[UNDO_SETS]);
+    for args in GIVING {
+        server.names(args, "0011_request_sets.sql");
+    }
+    server.succeeds(&["audit", "verify"]);
+    server.succeeds(REMOVE_PASSKEY);
+    server.succeeds(&["agent", "revoke", "bot"]);
+    server.change(SETS);
+    server.succeeds(&["agent", "add", "other"]);
+}
+
+#[test]
+fn the_database_refuses_0011_where_it_does_not_belong() {
+    let refuses = |server: &Server, path: &'static str, reason: &str| {
+        let refused = with_database(&server.db(), async |pool| {
+            let mut session = pool.acquire().await.unwrap();
+            sqlx::raw_sql(path).execute(&mut *session).await.unwrap();
+            // `psql -f` goes on after an error, so the file must be one statement: the
+            // database prepares no more than that.
+            sqlx::query(SETS).execute(&mut *session).await.unwrap_err()
+        });
+        let said = refused.to_string();
+        assert!(said.contains("0011 changed nothing"), "{said}");
+        assert!(said.contains(reason), "{said}");
+    };
+    refuses(&Server::new(&[]), "SELECT 1", "already applied");
+    let earlier = Server::new(&[UNDO_SETS, UNDO_ONE_PATH, PROXY_RULES]);
+    refuses(&earlier, "SELECT 1", "lacks migration 0010");
+    let server = Server::new(&[UNDO_SETS]);
+    for path in [
+        "SELECT set_config('search_path', 'public,' || current_schema(), false)",
+        "SELECT set_config('search_path', 'missing_schema', false)",
+    ] {
+        refuses(&server, path, "put the state schema");
+    }
+    server.change(SETS);
 }
 
 /// A role or a database can have limits that are shorter than what 0010 waits for.

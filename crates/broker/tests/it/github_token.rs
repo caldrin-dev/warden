@@ -126,7 +126,7 @@ async fn approve(
 }
 
 /// As [`approve`], for the repositories `(id, name)` that GitHub resolves.
-async fn approve_repositories(
+pub(crate) async fn approve_repositories(
     broker: &TestBroker,
     upstream: &HttpsUpstream,
     agent: &str,

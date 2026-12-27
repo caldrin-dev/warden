@@ -36,6 +36,7 @@ mod offers;
 mod permissions;
 mod proxy_call;
 mod release;
+mod request_set;
 
 /// Largest accepted request body, in bytes.
 const BODY_LIMIT: usize = 16 * 1024;
@@ -104,6 +105,10 @@ pub fn router(state: AppState, load: ApiLoad) -> Router {
         .route(
             "/v1/permissions/check",
             agent(post(permissions::check), BODY_LIMIT),
+        )
+        .route(
+            "/v1/permissions/request",
+            agent(post(request_set::create), request_set::BODY_LIMIT),
         )
         .route("/v1/grants", agent(get(list_grants), BODY_LIMIT))
         .route("/v1/offers", agent(get(offers::list), BODY_LIMIT))
@@ -242,6 +247,7 @@ const fn status_of(e: &RequestError) -> Option<StatusCode> {
         RequestError::Limited(_) => Some(StatusCode::TOO_MANY_REQUESTS),
         RequestError::Unavailable(_)
         | RequestError::GithubUnavailable
+        | RequestError::ReleaseUnavailable
         | RequestError::Contended => Some(StatusCode::SERVICE_UNAVAILABLE),
         RequestError::UnknownAgent(_)
         | RequestError::Agent(_)

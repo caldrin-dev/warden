@@ -24,8 +24,7 @@ use crate::identity::{Owner, clock_wrong, refuse_funnel, require_usable_clock};
 use crate::proxy::CallInfo;
 use crate::relay::LiveSessionInfo;
 use crate::requests::{
-    ActiveGrants, BACKEND_UNAVAILABLE, Choice, GITHUB_UNAVAILABLE, NotPending,
-    RELAY_NOT_CONFIGURED, RequestError,
+    ActiveGrants, BACKEND_UNAVAILABLE, Choice, NotPending, RELAY_NOT_CONFIGURED, RequestError,
 };
 
 pub(crate) use self::decision::api_scope;
@@ -45,10 +44,13 @@ pub mod passkeys;
 mod pending;
 mod release;
 mod renew;
+mod sets;
 
 /// The browser glue, served as `/static/warden.js`.
 const SCRIPT: &str = concat!(
     include_str!("warden.js"),
+    "\n",
+    include_str!("sets.js"),
     "\n",
     include_str!("github-picker.js")
 );
@@ -56,6 +58,8 @@ const SCRIPT: &str = concat!(
 /// The stylesheet, served as `/static/warden.css`.
 const STYLESHEET: &str = concat!(
     include_str!("warden.css"),
+    "\n",
+    include_str!("sets.css"),
     "\n",
     include_str!("github-picker.css")
 );
@@ -109,8 +113,12 @@ pub fn router(state: AppState) -> Router {
         .route("/grants/{id}/revoke", post(revoke_grant))
         .route("/requests/{id}/revoke", post(operation::revoke))
         .route("/automatic/{id}/pause", post(automatic::pause))
-        .route("/automatic/{id}/delete", post(automatic::delete));
+        .route("/automatic/{id}/delete", post(automatic::delete))
+        .route("/sets/{token}/deny", post(sets::deny));
     Router::new()
+        .route("/sets/{token}", get(sets::page))
+        .route("/sets/{token}/begin", post(sets::begin))
+        .route("/sets/{token}/finish", post(sets::finish))
         .route("/approve/{token}", get(approve_page))
         .route("/approve/{token}/choose", get(choose::page))
         .route("/approve/{token}/begin", post(approve_begin))
@@ -391,9 +399,6 @@ fn request_error(e: &RequestError) -> Response {
             json_error(StatusCode::CONFLICT, what.as_str())
         }
         RequestError::Unavailable(detail) => backend_unavailable(detail),
-        RequestError::GithubUnavailable => {
-            json_error(StatusCode::SERVICE_UNAVAILABLE, GITHUB_UNAVAILABLE)
-        }
         RequestError::Audit(cause) if cause.is_unconfirmed() => {
             unconfirmed(cause, "Pending, Access and History show whether it was.")
         }
@@ -401,7 +406,9 @@ fn request_error(e: &RequestError) -> Response {
             tracing::error!(error = %cause, "could not write the audit log; change rolled back");
             json_error(StatusCode::SERVICE_UNAVAILABLE, AUDIT_UNAVAILABLE)
         }
-        RequestError::UnknownTarget(_)
+        RequestError::GithubUnavailable
+        | RequestError::ReleaseUnavailable
+        | RequestError::UnknownTarget(_)
         | RequestError::UnknownSecret(_)
         | RequestError::TargetInvalid { .. }
         | RequestError::SecretInvalid { .. } => {
@@ -512,9 +519,9 @@ async fn no_page(state: &AppState, token: &str, error: RequestError) -> Response
             )
                 .into_response()
         }
-        RequestError::GithubUnavailable => (
+        RequestError::GithubUnavailable | RequestError::ReleaseUnavailable => (
             StatusCode::SERVICE_UNAVAILABLE,
-            pages::unavailable(GITHUB_UNAVAILABLE),
+            pages::unavailable(&error.to_string()),
         )
             .into_response(),
         RequestError::UnreadableGrant(what) => {

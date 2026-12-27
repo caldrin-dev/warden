@@ -53,10 +53,14 @@ const NOTICE_EVERY_SECS: i64 = 3600;
 
 /// The expiry of the pending request of an agent (`$1`) that is at the limit: `$4` skips the
 /// newer ones, through the index. No pending request was made before `$2`, and one that
-/// expired by now (`$3`) counts no more.
+/// expired by now (`$3`) counts no more. Those made together count as one: only the first of
+/// them that is still pending does.
 const PENDING_AT_LIMIT: &str = "\
     SELECT expires_at FROM requests \
     WHERE agent = $1 AND created_at > $2 AND status = 'pending' AND expires_at > $3 \
+    AND (set_id IS NULL OR NOT EXISTS \
+        (SELECT 1 FROM requests earlier WHERE earlier.set_id = requests.set_id \
+         AND earlier.set_position < requests.set_position AND earlier.status = 'pending')) \
     ORDER BY created_at DESC LIMIT 1 OFFSET $4";
 
 /// The requests of an agent (`$1`) made after `$2` and up to now (`$4`), newest first.
@@ -71,11 +75,16 @@ const PENDING_AT_LIMIT: &str = "\
 /// approvals. A mint's is told apart by its time, stored as a negative number: a broker
 /// before this one takes that for a check long past, and deletes it.
 ///
+/// Requests made together count as one, whatever became of each: the first that waited, or
+/// their place while none is stored. Those that never waited, as a rule approved them or the
+/// policy refused them, are marked `counted_by_set`.
+///
 /// A call that a rule approved does not count. The index `requests_counted` leaves such rows
 /// out, so that a flood of them does not slow this.
 const NEW_AT_LIMIT: &str = concat!(
     "(SELECT created_at AS at FROM requests \
     WHERE agent = $1 AND created_at > $2 AND created_at <= $4 \
+    AND (set_position IS NULL OR set_position = 0) AND NOT counted_by_set \
     AND substr(dedupe_key, length($1) + 1, 14) IS DISTINCT FROM '|installation|' \
     AND substr(dedupe_key, length($1) + 1, 11) IS DISTINCT FROM '|scheduled|' \
     AND ",
@@ -107,8 +116,29 @@ pub(crate) enum Place {
         /// When it was taken.
         taken_at: i64,
     },
+    /// The place in this row, which requests made together hold until they are stored, as
+    /// seen by one that is answered before: it uses the place and does not give it up.
+    OfSet {
+        /// Its row.
+        row: i64,
+    },
     /// Held by a mint, for good.
     Mint,
+}
+
+impl Place {
+    /// This place, for one of several requests that hold it together.
+    pub(super) const fn shared(self) -> Self {
+        match self {
+            Self::Request { row, .. } => Self::OfSet { row },
+            Self::OfSet { .. } | Self::Mint => self,
+        }
+    }
+
+    /// Whether the place of a set counts for a request that is stored with `place`.
+    pub(super) const fn counts_by_set(place: Option<Self>) -> bool {
+        matches!(place, Some(Self::OfSet { .. }))
+    }
 }
 
 /// What a place is taken for.
@@ -274,6 +304,22 @@ pub(super) async fn check(
     check_new(conn, limits, agent, asker, now).await
 }
 
+/// As [`check`], for new requests that `agent` makes together and that hold `place`. They take
+/// one place, however many they are.
+///
+/// # Errors
+/// [`RequestError::Limited`], or storage failures, which also refuse them.
+pub(super) async fn check_set(
+    conn: &mut PgConnection,
+    limits: &RequestLimits,
+    agent: &AgentName,
+    place: Place,
+    now: i64,
+) -> Result<(), RequestError> {
+    check_pending(conn, limits, agent, now).await?;
+    check_new(conn, limits, agent, Asker::Agent(Some(place)), now).await
+}
+
 async fn check_pending(
     conn: &mut PgConnection,
     limits: &RequestLimits,
@@ -309,7 +355,7 @@ pub(super) async fn check_new(
 ) -> Result<(), RequestError> {
     let window = i64::from(limits.window_secs);
     let (refused, own) = match asker {
-        Asker::Agent(Some(Place::Request { row, .. })) => (true, Some(row)),
+        Asker::Agent(Some(Place::Request { row, .. } | Place::OfSet { row })) => (true, Some(row)),
         Asker::Agent(Some(Place::Mint) | None) => (true, None),
         Asker::Owner => (false, None),
     };

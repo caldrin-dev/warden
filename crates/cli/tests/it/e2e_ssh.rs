@@ -21,8 +21,8 @@ use warden_broker::testkit::{BaseUrls, CapturingNotifier, TestBroker};
 use warden_broker_proto::{TargetName, UnixUser};
 
 use common::{
-    Cli, STATE_DIR, TMP_DIR, approve, approved_grant, approved_grant_in, now, spawn_request,
-    write_private,
+    Cli, KillOnDrop, STATE_DIR, TMP_DIR, approve, approved_grant, approved_grant_in, now,
+    spawn_request, write_private,
 };
 
 const SSHD: &str = "/usr/sbin/sshd";
@@ -39,29 +39,6 @@ impl Drop for Sshd {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
-    }
-}
-
-/// A spawned `warden`, killed and reaped on drop unless taken, so that a test
-/// that fails or times out while waiting on it does not leave it running.
-struct KillOnDrop(Option<Child>);
-
-impl KillOnDrop {
-    fn child(&mut self) -> &mut Child {
-        self.0.as_mut().expect("the child has not been taken")
-    }
-
-    fn take(mut self) -> Child {
-        self.0.take().expect("the child has not been taken")
-    }
-}
-
-impl Drop for KillOnDrop {
-    fn drop(&mut self) {
-        if let Some(child) = &mut self.0 {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
     }
 }
 

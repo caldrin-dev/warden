@@ -11,6 +11,7 @@ use warden_broker_proto::signing::Audience;
 use warden_broker_proto::{AgentName, Goal, Id, SecretName, SessionLabel, TargetName};
 
 use crate::needs::{ApiNeed, GithubNeed, ReleaseNeed, SigningNeed, SshNeed};
+use crate::request::SetArgs;
 use crate::request_context::RequestContext;
 use crate::{http, ssh_config};
 
@@ -63,9 +64,16 @@ pub(crate) enum Cmd {
     /// Waits as long as the broker keeps the request pending: up to 30 minutes by
     /// default, set by the server. Killing the command ends the request about two
     /// minutes later, if nothing else waits for it.
+    ///
+    /// With --file, asks for all the permissions in a list that you do not have yet. The owner
+    /// is notified once and decides them on one page. Exits 0 only if all of the list is then
+    /// allowed, and 5 if some of it is not.
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Request {
+        #[command(flatten)]
+        set: SetArgs,
         #[command(subcommand)]
-        kind: RequestKind,
+        kind: Option<RequestKind>,
     },
     /// See which permissions you have now, before you start a long task: one, in the words of
     /// `warden request`, or a list from a file. Asks no one and changes nothing. Exits 0 only
@@ -393,11 +401,12 @@ pub(crate) enum RequestKind {
         #[command(flatten)]
         context: RequestContext,
     },
-    /// Withdraw one of this agent's pending requests, so its approval link
-    /// stops working.
+    /// Withdraw one of this agent's pending requests, or all that wait of a set,
+    /// so the approval link stops working.
     Cancel {
         /// Request identifier, as printed while `warden request` waits or
-        /// listed by `warden status`.
+        /// listed by `warden status`, or the set identifier that
+        /// `warden request --file` prints.
         id: Id,
     },
     /// Start using an api grant the owner approved after the `warden request`

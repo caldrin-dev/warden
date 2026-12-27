@@ -75,7 +75,19 @@ needed in the middle of it. `warden check` asks nobody and takes the arguments o
 `warden request` without `--goal`, `--session` and `--link`, such as
 `warden check ssh build-01 --user deploy --for 8h` (also `api`, `signing`,
 `github` and `release`). It exits 0 if all of it is allowed, and 5 if not: then
-ask for what is missing with `warden request` before you start. The answer is a
+ask for what is missing before you start, while the person is there. For several
+permissions, write a list and ask in one go, so that the person decides once:
+
+```sh
+cat > needs.json <<'JSON'
+[{"access": {"kind": "ssh", "target": "build-01", "user": "deploy"}, "secs": 28800},
+ {"access": {"kind": "commit_signing"}, "secs": 28800}]
+JSON
+warden check --file needs.json || warden request --file needs.json --goal "<what and why>"
+```
+
+It asks only for what you do not have, waits, and exits 0 only if all of it is then
+allowed. After 5, use what was approved and say what you cannot do. The answer is a
 snapshot, and a grant can still be revoked.
 
 <!-- warden:section ssh -->
@@ -374,7 +386,8 @@ their phone. It covers:
 Never use other credentials, and never look for another way in.
 Run `warden prime` before your first request: it prints how to ask.
 Run `warden status` before each request, and use a live grant that covers the work.
-Before long work, `warden check` what it needs and request what is missing.
+Before long work, `warden check` what it needs and ask for what is missing in one
+go, with `warden request --file`, while the person is there.
 <!-- warden:end -->
 ````
 

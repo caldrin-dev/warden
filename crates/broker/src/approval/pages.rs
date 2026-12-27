@@ -31,6 +31,7 @@ mod pending;
 mod release;
 mod rule_changes;
 mod server_clock;
+pub(super) mod sets;
 mod stated;
 #[cfg(test)]
 mod stated_tests;

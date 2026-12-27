@@ -89,6 +89,7 @@ pub mod operation;
 pub mod output;
 pub mod permissions;
 pub mod release;
+pub mod request_set;
 mod session;
 pub mod signing;
 mod window;

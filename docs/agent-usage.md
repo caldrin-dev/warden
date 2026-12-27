@@ -652,8 +652,8 @@ These rules keep the owner's approval meaningful and the audit trail true.
 ## Checking ahead
 
 At the start of long work, check what the task needs, so that nobody has to be
-woken in the middle of it. Ask for what is missing with `warden request` before
-you start. `warden check` asks nobody: the owner is not notified, nothing is
+woken in the middle of it. Ask for what is missing before you start, [in one
+go](#asking-for-several-permissions-at-once). `warden check` asks nobody: the owner is not notified, nothing is
 stored or counted, and no secret is read.
 
 ```sh
@@ -722,6 +722,71 @@ The answer is a snapshot, and its limits are these:
 - A read [enrolled for a trusted device](trusted-devices.md#use-and-revoke)
   answers `allowed` for any time, though each request for it has the limits above.
 - The limits on how many requests an agent makes are not looked at.
+
+## Asking for several permissions at once
+
+`warden request --file` asks for what is missing of a list, at the start of long
+work while the owner is there:
+
+```sh
+warden check --file needs.json || warden request --file needs.json \
+  --goal "Update the build hosts tonight and push the result"
+```
+
+The file is the one of [`warden check --file`](#checking-ahead), and `--file -`
+reads standard input. Leave out the `public_key` of SSH access: the command makes
+a new key for each SSH request, as `warden request ssh` does, and refuses a list
+that names one. `--goal`, `--session` and `--link` are as for a single request and
+count for the whole list.
+
+What is allowed already is not asked for. The rest becomes ordinary requests, one
+for each permission. The owner is notified once and decides them on one page,
+where each can be approved or left out. Together they take one place in
+[the agent's limits](configuration.md#request-limits). On standard error, the
+command prints a line for each permission, with the request's ID and fingerprint,
+and the ID of the set. The link to the owner's page goes to the owner only.
+
+The command waits until each request is decided, sets up each approved grant as
+the command for a single one does, and prints a line for each permission. The owner
+can also decide one of them alone, with **Open alone** on that page or under
+Request details on Pending: its grant is then set up within seconds, while the
+command waits for the others. A
+request that is denied, or a grant that cannot be set up, costs the others
+nothing. `--json` prints `{"set": …, "results": […]}` instead, with one result for
+each permission in the order of the list:
+
+| `result` | Meaning | Other fields |
+|---|---|---|
+| `allowed` | It was allowed already. If a rule allows it, there is no grant yet: ask for it when you need it. | `until` if it ends |
+| `approved` | Its grant is ready to use. | `request`, `grant`, `until`, `covers_request`, `left_out` |
+| `not_granted` | Its request ended without a grant. | `request`, `status` (such as `denied`, `expired` or `cancelled`), `reason` |
+| `impossible` | No approval would give it. | `reason` |
+| `failed` | It could not be asked for or set up. | `reason` |
+
+`covers_request` is `false` when the owner approved less than was asked, such as a
+shorter time, and `null` when the broker could not be asked.
+
+It exits:
+
+- 0 only if all of the list is allowed, so that `warden check` with the same list
+  exits 0 too;
+- 5 if some of it is not: denied, expired, withdrawn, not possible, or approved
+  for less. Use what was approved, and tell the owner what you cannot do;
+- 1 on an error, also when only one grant could not be set up, or if the broker is
+  too old, which is then asked for nothing. If GitHub or the secret backend could not
+  be reached, the owner was not asked: run it again shortly;
+- 64 for a list it cannot ask for, before anything is requested;
+- 130 after Ctrl-C or SIGTERM. That withdraws what still waits, and revokes a grant
+  approved just before that the command had not set up. Grants that are set up stay,
+  and the message names them.
+
+Two permissions that replace each other, such as two SSH accounts on one target,
+cannot be in one list: the broker refuses it whole and says which. Calls of
+`warden launch` cannot be requested ahead.
+
+`warden request cancel <set>` withdraws all that waits of a set. If the command is
+killed, the broker ends all of it, [as for a single
+request](#if-the-warden-request-is-gone).
 
 ## Requesting access
 
@@ -1849,7 +1914,7 @@ is reported once on stderr and never stops the command.
 | 2 | The request was denied. Do not retry the same request. Ask the owner what to change. |
 | 3 | The request expired without a decision, or `warden request` stopped waiting while it was still pending. The owner may be away. Retry later, not in a loop. If the broker could not be reached when the wait ended, the exit is 1 instead: the owner may have decided. |
 | 4 | The grant was revoked: reported by `warden request`, or by `warden http` when the broker says the grant it used was revoked. `warden http` then removes the stale local record; request access again. |
-| 5 | Called by git to sign a commit, with no active commit signing grant. `warden github token` or git's credential helper could not get a GitHub token without going around the owner: the request they filed ended without a grant, the grant ended or was revoked, or the App changed. `warden ssh`, `warden ssh-config` or `warden http` found no active grant (for `warden http`, none that covers the method and path; for `warden ssh-config --min-remaining`, none that stays valid that long), or the broker said the grant `warden http` used has expired, whose local record is then removed. The message gives the `warden request …` command to run if the task needs it. `warden request collect` exits 5 too, when the grant is not live or is an SSH grant whose key is lost. `warden check` exits 5 when not all it was asked about is [allowed](#checking-ahead). |
+| 5 | Called by git to sign a commit, with no active commit signing grant. `warden github token` or git's credential helper could not get a GitHub token without going around the owner: the request they filed ended without a grant, the grant ended or was revoked, or the App changed. `warden ssh`, `warden ssh-config` or `warden http` found no active grant (for `warden http`, none that covers the method and path; for `warden ssh-config --min-remaining`, none that stays valid that long), or the broker said the grant `warden http` used has expired, whose local record is then removed. The message gives the `warden request …` command to run if the task needs it. `warden request collect` exits 5 too, when the grant is not live or is an SSH grant whose key is lost. `warden check` exits 5 when not all it was asked about is [allowed](#checking-ahead), and `warden request --file` when not all of its list is [in the end](#asking-for-several-permissions-at-once), whatever the reason. |
 | 6 | The request was cancelled before the owner decided: withdrawn with `warden request cancel` from another terminal, or ended as a caller timeout because `warden request` had lost contact with the broker for two minutes. The message says which. |
 | 7 | `warden doctor --strict` found no failure, but could not check everything: see [Checking an agent machine](configuration.md#checking-an-agent-machine). Without `--strict` it exits 0 and lists those items. It exits 1 when a check failed. |
 | 8 | The broker stopped a `warden http` call that was out, because it could not read the grant's state. No response came back, and the API may have acted on the call: find out before repeating one that changes something. The grant stays; if this repeats, tell the owner. |

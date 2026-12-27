@@ -2,14 +2,18 @@
 
 use anyhow::{Context as _, Result, bail, ensure};
 use clap::{Args, Subcommand};
+use serde_json::Value;
 use ssh_key::{Certificate, PublicKey};
 use warden_broker_proto::doctor::sanitize;
 use warden_broker_proto::output::println;
-use warden_broker_proto::permissions::{Answer, CheckResponse, Need};
+use warden_broker_proto::permissions::{Answer, CheckResponse, Need, Needs};
 use warden_broker_proto::{Access, TargetName, UnixUser, Window};
 
 use crate::agent::{is_gone, load_grants, state_dir_path};
-use crate::needs::{ApiNeed, GithubNeed, ReleaseNeed, SigningNeed, SshNeed, from_file, one};
+use crate::client::Client;
+use crate::needs::{
+    ApiNeed, GithubNeed, ReleaseNeed, SigningNeed, SshNeed, describe, from_file, one,
+};
 use crate::request::new_ssh_key;
 use crate::ssh_agent::AgentClient;
 use crate::{EXIT_ERROR, EXIT_NO_GRANT, EXIT_USAGE, Exit, client, local_time, unix_now};
@@ -44,38 +48,16 @@ enum Kind {
 }
 
 impl Kind {
-    async fn need(self) -> Result<(Access, Window)> {
+    async fn asked(self) -> Result<(Access, Window)> {
         Ok(match self {
             Self::Ssh(need) => {
                 let public_key = held_or_new_key(&need.target, &need.user).await?;
-                let access = Access::Ssh {
-                    target: need.target,
-                    user: need.user,
-                    public_key,
-                };
-                (access, need.window)
+                need.asked(public_key)
             }
-            Self::Api(need) => {
-                let access = Access::Api {
-                    secret: need.secret,
-                    methods: need.methods,
-                    path_prefix: need.path,
-                };
-                (access, need.window)
-            }
-            Self::Signing(need) => (Access::CommitSigning {}, need.window),
-            Self::Github(need) => {
-                let window = need.window();
-                (Access::GithubToken(need.access()?), window)
-            }
-            Self::Release(need) => {
-                let access = Access::Release {
-                    repository: need.repository,
-                    tag: need.tag,
-                    commit: need.commit,
-                };
-                (access, need.window)
-            }
+            Self::Api(need) => need.asked(),
+            Self::Signing(need) => need.asked(),
+            Self::Github(need) => need.asked()?,
+            Self::Release(need) => need.asked(),
         })
     }
 }
@@ -87,7 +69,7 @@ impl Kind {
 pub(crate) async fn run(check: Check) -> Result<()> {
     let needs = match (check.kind, check.file) {
         (Some(kind), None) => {
-            let (access, window) = kind.need().await?;
+            let (access, window) = kind.asked().await?;
             one(access, window)?
         }
         (None, Some(file)) => from_file(&file, held_or_new_key).await?,
@@ -97,20 +79,14 @@ pub(crate) async fn run(check: Check) -> Result<()> {
         )),
     };
     let (_, client) = client()?;
-    let Some(body) = client.check(&needs).await? else {
-        bail!(Exit::new(EXIT_ERROR, too_old_message()));
+    let Some((body, answers)) = ask(&client, &needs).await? else {
+        bail!(Exit::new(EXIT_ERROR, TOO_OLD));
     };
-    let CheckResponse { answers } = client::read_offer(&body)?;
-    let needs = needs.as_slice();
-    ensure!(
-        answers.len() == needs.len(),
-        "the broker did not answer for each permission"
-    );
     if check.json {
         let text = serde_json::to_string_pretty(&body).context("cannot write the answer")?;
         println!("{text}");
     } else {
-        for (need, answer) in needs.iter().zip(&answers) {
+        for (need, answer) in needs.as_slice().iter().zip(&answers) {
             println!("{}", line(need, answer));
         }
     }
@@ -119,19 +95,32 @@ pub(crate) async fn run(check: Check) -> Result<()> {
         Exit::new(
             EXIT_NO_GRANT,
             "not all of this is allowed for the time you gave. Ask the owner for what is missing \
-             with `warden request` before you start"
+             with `warden request`, for a list with `warden request --file`, before you start"
         )
     );
     Ok(())
 }
 
-fn too_old_message() -> String {
-    format!(
-        "this broker is too old to check permissions; upgrade it to at least {}, or see what you \
-         have with `warden status`",
-        env!("CARGO_PKG_VERSION")
-    )
+/// What the broker answers about `needs`, as it sent it and one answer for each of them.
+/// `None` from a broker that cannot check.
+///
+/// # Errors
+/// If it cannot be reached, refuses, or does not answer for each.
+pub(crate) async fn ask(client: &Client, needs: &Needs) -> Result<Option<(Value, Vec<Answer>)>> {
+    let Some(body) = client.check(needs).await? else {
+        return Ok(None);
+    };
+    let CheckResponse { answers } = client::read_offer(&body)?;
+    ensure!(
+        answers.len() == needs.as_slice().len(),
+        "the broker did not answer for each permission"
+    );
+    Ok(Some((body, answers)))
 }
+
+/// It names no version: the one of this CLI may be that of a broker without the route.
+const TOO_OLD: &str = "this broker is too old to check permissions. The owner can upgrade it. \
+                       Until then, see what you have with `warden status`";
 
 /// What the broker answered about one need. It has text of the broker and of the file, so it
 /// is made safe to print.
@@ -148,43 +137,10 @@ fn line(need: &Need, answer: &Answer) -> String {
     })
 }
 
-fn describe(access: &Access) -> String {
-    match access {
-        Access::Ssh { target, user, .. } => format!("ssh {user}@{target}"),
-        Access::Api {
-            secret,
-            methods,
-            path_prefix,
-        } => {
-            let mut what = format!("api {secret}");
-            if let Some(methods) = methods {
-                what.push(' ');
-                what.push_str(&methods.join(","));
-            }
-            if let Some(path) = path_prefix {
-                what.push_str(" under ");
-                what.push_str(path);
-            }
-            what
-        }
-        Access::CommitSigning {} => "commit signing".to_owned(),
-        Access::GithubToken(github) => github.summary(),
-        Access::Release {
-            repository, tag, ..
-        } => format!("release {repository} {tag}"),
-        Access::Operation(_) => "one call through warden launch".to_owned(),
-        Access::Permission(permission) => {
-            let resource = permission.resource.as_deref();
-            let resource = resource.map_or_else(String::new, |name| format!(" {name}"));
-            format!("{}: {}{resource}", permission.kind(), permission.action)
-        }
-    }
-}
-
 /// The public key of the grant on this machine for `user` on `target` that lasts longest, as
 /// only the holder of its key can use a grant. Without one, a new key, as a request would
 /// have.
-async fn held_or_new_key(target: &TargetName, user: &UnixUser) -> Result<String> {
+pub(crate) async fn held_or_new_key(target: &TargetName, user: &UnixUser) -> Result<String> {
     let now = unix_now();
     let held = load_grants(&state_dir_path()?.join("grants"))
         .into_iter()

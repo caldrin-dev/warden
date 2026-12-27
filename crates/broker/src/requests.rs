@@ -80,6 +80,7 @@ mod methods;
 pub(crate) mod operation;
 mod pending;
 mod pending_view;
+mod read_once;
 mod release;
 mod release_approval;
 mod release_outcome;
@@ -116,7 +117,7 @@ pub(crate) use self::linked_rule::LinkedRule;
 pub use self::listening::{DEFAULT_PENDING_SECS, ListenGuard, MAX_PENDING_SECS, UNHEARD_AFTER};
 pub use self::methods::ApiPart;
 pub(crate) use self::operation::Admission;
-pub use self::pending::{PendingEntry, PendingList, UnreadableRequest};
+pub use self::pending::{PendingEntry, PendingExpiry, PendingList, PendingSet, UnreadableRequest};
 pub use self::pending_view::PendingView;
 pub(crate) use self::release::TAG_CLASHES;
 pub use self::release::{ReleaseFacts, ReleasePolicy, ReleaseSettings};
@@ -127,17 +128,20 @@ pub(crate) use self::trimmed::Extent;
 pub(crate) use self::unused::UNUSED;
 pub use self::unused::{UNUSED_DAYS, Unused};
 
+mod approve;
 mod create;
 mod decide;
 mod expiry;
 mod grants;
 pub(crate) mod history;
 mod insert;
+mod set_decision;
 
 pub use self::expiry::sweep_loop;
 #[cfg(feature = "testkit")]
 pub use self::expiry::sweep_with_step;
 pub use self::grants::{ActiveGrants, AgentRevoked, UnreadableGrant, revoke_agent};
+pub(crate) use self::set_decision::{Chosen, SetEntry, SetReview};
 
 /// Why a relay target cannot be requested or approved on a broker without
 /// `WARDEN_RELAY_PUBLIC_ADDR`.
@@ -195,6 +199,9 @@ pub enum RequestError {
     /// later try asks again.
     #[error("{}", GITHUB_UNAVAILABLE)]
     GithubUnavailable,
+    /// The same for what a release request names.
+    #[error("{}", release::GITHUB_UNAVAILABLE)]
+    ReleaseUnavailable,
     /// No such request or grant (or it belongs to another agent).
     #[error("not found")]
     NotFound,
@@ -437,6 +444,8 @@ pub struct Requests {
     pool: PgPool,
     audit: Arc<AuditLog>,
     backend: Arc<dyn SecretBackend>,
+    /// The policies read so far, if each is to be read once: [`Requests::reading_once`].
+    seen: Option<Arc<read_once::Seen>>,
     notifier: Arc<dyn Notifier>,
     /// What is under way without a caller to wait for it, finished before the broker
     /// exits.
@@ -615,6 +624,7 @@ impl Requests {
             pool,
             audit,
             backend,
+            seen: None,
             notifier,
             background: Background::default(),
             bus: StatusBus::new(),

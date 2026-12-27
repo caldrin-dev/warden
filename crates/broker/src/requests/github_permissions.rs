@@ -390,12 +390,12 @@ impl Requests {
         owner: &str,
         extras: Option<&PermissionSet>,
     ) -> Result<StoredPermissions, RequestError> {
-        let policy = self.backend.github_permissions(Some(owner)).await?;
+        let policy = self.github_policy_of(owner).await?;
         if let Some(extras) = extras {
             check_extras(extras, &policy)
                 .map_err(|refused| RequestError::Rejected(not_allowed_text(&refused, &policy)))?;
             if policy.allowed_extras.is_none() && !policy.default.covers_all(extras) {
-                let app = self.backend.github_app(owner).await?;
+                let app = self.github_app_of(owner).await?;
                 let check = self.installation_check(&app, extras).await?;
                 if check == InstallationCheck::Unreadable {
                     return Err(RequestError::GithubUnavailable);

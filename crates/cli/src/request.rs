@@ -4,28 +4,24 @@
 use std::time::{Duration, Instant};
 use warden_broker_proto::output::{eprintln, println};
 
-use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use anyhow::{Result, anyhow, bail};
 use ssh_key::PrivateKey;
 use ssh_key::private::Ed25519Keypair;
 use warden_broker_proto::doctor::sanitize;
-use warden_broker_proto::release::{CommitId, ReleaseTag, RepoName};
 use warden_broker_proto::{
-    Access, ApiGrant, CreateRequest, CreatedResponse, Goal, GrantAccess, GrantView, Id,
-    RequestStatus, SecretName, SessionLabel, SessionLink, TargetName, UnixUser, Window, Withheld,
-    is_read_only, modifying_methods, under_prefix,
+    Access, CreateRequest, CreatedResponse, Goal, GrantView, Id, RequestStatus, SessionLabel,
+    SessionLink, Window, Withheld,
 };
 use zeroize::Zeroizing;
 
 use crate::client::{CallError, Client, MAX_WAIT_SECS};
 use crate::config::Config;
-use crate::install::install_grant;
 use crate::interruption::Interruption;
-use crate::release;
 use crate::request_context::{self, Answered, RequestContext, compare};
 use crate::{
     EXIT_CANCELLED, EXIT_DENIED, EXIT_ERROR, EXIT_EXPIRED, EXIT_INTERRUPTED, EXIT_NO_GRANT,
-    EXIT_REVOKED, EXIT_USAGE, Exit, agent, client, guidance, http, local_time, revoke, tell,
-    tell_done, unix_now,
+    EXIT_REVOKED, EXIT_USAGE, Exit, client, guidance, local_time, revoke, tell, tell_done,
+    unix_now,
 };
 
 /// How long Ctrl-C waits for the broker to confirm the cancellation of the
@@ -49,10 +45,11 @@ pub(crate) fn terminal_exit_code(status: &RequestStatus) -> Option<u8> {
     }
 }
 
+/// Withdraw what `id` names, which can be a request or a set: the broker does not say which.
 pub(crate) async fn cancel(id: &Id) -> Result<()> {
     let (_, client) = client()?;
     client.cancel(id).await?;
-    println!("cancelled: request {id}");
+    println!("cancelled: {id}");
     Ok(())
 }
 
@@ -78,169 +75,28 @@ pub(crate) fn new_ssh_key() -> Result<(PrivateKey, String)> {
     Ok((key, public_key))
 }
 
-pub(crate) async fn request_ssh(
-    target: TargetName,
-    user: UnixUser,
-    window: Window,
+/// Ask the owner for `access` alone, for `window`, wait for the decision and set the grant up
+/// here. An SSH request gets a key of its own, whatever `access` has.
+pub(crate) async fn request_one(
+    (mut access, window): (Access, Window),
     goal: Goal,
     context: RequestContext,
 ) -> Result<()> {
     let (session, link) = resolve_context(context)?;
     let (config, client) = client()?;
-    agent::prepare().context("cannot hold an SSH grant here, so the owner was not asked")?;
-    let (key, public_key) = new_ssh_key()?;
+    prepare(&config, &access).await?;
+    let key = own_key(&mut access)?;
+    let subject = subject(&access);
     let req = CreateRequest {
         goal,
-        access: Access::Ssh {
-            target: target.clone(),
-            user: user.clone(),
-            public_key,
-        },
+        access,
         window,
         session,
         link,
     };
-    let (grant, created) = request_grant(
-        &config,
-        &client,
-        &req,
-        &format!("for {target}"),
-        Pending::Same,
-    )
-    .await?;
-    let installed = install_grant(&target, &user, &key, &grant).await;
-    // The broker gives an SSH or relay grant for the key in the request, which only
-    // this process holds: nobody else can be using it, whoever it says created it.
-    let created = created || matches!(grant.access, GrantAccess::Ssh(_) | GrantAccess::Relay(_));
-    used_or_revoked(&client, req.session.as_ref(), &grant, created, installed).await?;
-    announce(&grant, None)
-}
-
-pub(crate) async fn request_api(
-    secret: SecretName,
-    methods: Option<Vec<String>>,
-    path: Option<String>,
-    window: Window,
-    goal: Goal,
-    context: RequestContext,
-) -> Result<()> {
-    let (session, link) = resolve_context(context)?;
-    let (config, client) = client()?;
-    http::prepare().context("cannot record an API grant here, so the owner was not asked")?;
-    let req = CreateRequest {
-        goal,
-        access: Access::Api {
-            secret: secret.clone(),
-            methods: methods.clone(),
-            path_prefix: path.clone(),
-        },
-        window,
-        session,
-        link,
-    };
-    let (grant, created) = request_grant(
-        &config,
-        &client,
-        &req,
-        &format!("for api secret {secret}"),
-        Pending::Same,
-    )
-    .await?;
-    let session = req.session.as_ref();
-    let checked = check_api_grant(&grant, &secret, methods.as_deref(), path.as_deref());
-    let api = used_or_revoked(&client, session, &grant, created, checked).await?;
-    http::save(&http::ApiRecord::new(
-        grant.grant_id.clone(),
-        api,
-        grant.not_after,
-    ))
-    .map_err(|e| unrecorded(&grant.grant_id, session, &e))?;
-    announce(&grant, Some(&api_scope(api)))
-}
-
-/// The API grant in `grant`, if it is a live one for `secret` no wider than the
-/// `methods` and `path` asked for.
-///
-/// # Errors
-/// If it is not one.
-fn check_api_grant<'a>(
-    grant: &'a GrantView,
-    secret: &SecretName,
-    methods: Option<&[String]>,
-    path: Option<&str>,
-) -> Result<&'a ApiGrant> {
-    let GrantAccess::Api(api) = &grant.access else {
-        bail!("the broker returned a non-api grant for an api request");
-    };
-    ensure!(
-        api.secret == *secret,
-        "the grant is for secret {}, not {secret}",
-        api.secret
-    );
-    ensure!(
-        grant.not_after > unix_now(),
-        "the grant has already ended by this machine's clock"
-    );
-    if let Err(problem) = check_scope_not_wider(api, methods, path) {
-        bail!(
-            "the broker granted a wider scope than requested ({problem}); upgrade the broker \
-             to 0.4 or later"
-        );
-    }
-    Ok(api)
-}
-
-pub(crate) async fn request_signing(
-    window: Window,
-    goal: Goal,
-    context: RequestContext,
-) -> Result<()> {
-    let (session, link) = resolve_context(context)?;
-    let (config, client) = client()?;
-    let req = CreateRequest {
-        goal,
-        access: Access::CommitSigning {},
-        window,
-        session,
-        link,
-    };
-    let (grant, created) =
-        request_grant(&config, &client, &req, "for commit signing", Pending::Same).await?;
-    let checked = match &grant.access {
-        GrantAccess::CommitSigning(signing) => Ok(signing),
-        _ => Err(anyhow!(
-            "the broker returned another kind of grant for a commit signing request"
-        )),
-    };
-    let signing = used_or_revoked(&client, req.session.as_ref(), &grant, created, checked).await?;
-    announce(&grant, Some(&signing_line(&signing.key_fingerprint)))
-}
-
-/// What is said once commit signing is approved. The fingerprint comes from the
-/// broker as a plain string, so the line is made safe to print.
-fn signing_line(key_fingerprint: &str) -> String {
-    sanitize(&format!(
-        "commits are signed with key {key_fingerprint} until then. Set git up with `warden \
-         setup git` if it is not yet set up."
-    ))
-}
-
-pub(crate) async fn request_release(
-    repository: RepoName,
-    tag: ReleaseTag,
-    commit: CommitId,
-    window: Window,
-    goal: Goal,
-    context: RequestContext,
-) -> Result<()> {
-    let (session, link) = resolve_context(context)?;
-    let (config, client) = client()?;
-    let req = release::release_request(repository, tag, commit, window, goal, session, link);
-    let (grant, created) =
-        request_grant(&config, &client, &req, release::SUBJECT, Pending::Same).await?;
-    let checked = release::approved_steps(&grant);
-    let steps = used_or_revoked(&client, req.session.as_ref(), &grant, created, checked).await?;
-    announce(&grant, Some(&release::steps_line(steps)))
+    let (grant, created) = request_grant(&config, &client, &req, &subject, Pending::Same).await?;
+    let more = set_up(&config, &client, &req, key.as_ref(), &grant, created).await?;
+    announce(&grant, more.as_deref())
 }
 
 /// The error for an automatic request that ended without a grant. A broker that
@@ -261,57 +117,6 @@ fn not_granted(e: anyhow::Error) -> anyhow::Error {
         ),
     )
     .into()
-}
-
-/// Whether `api` is inside what was asked for. A broker older than 0.4
-/// ignores `--methods` and `--path` and grants the whole item, so the CLI
-/// must not record such a grant as if it were narrow. Without `methods` the
-/// request means read-only; without `path` any prefix the broker picks is
-/// its own to choose.
-///
-/// # Errors
-/// What is wider, for the message.
-fn check_scope_not_wider(
-    api: &ApiGrant,
-    methods: Option<&[String]>,
-    path: Option<&str>,
-) -> Result<(), String> {
-    let extra: Vec<&str> = match methods {
-        Some(requested) => api
-            .methods
-            .iter()
-            .map(String::as_str)
-            .filter(|m| !requested.iter().any(|r| r == m))
-            .collect(),
-        None if is_read_only(&api.methods) => Vec::new(),
-        None => modifying_methods(&api.methods),
-    };
-    if !extra.is_empty() {
-        return Err(format!("methods {}", extra.join(", ")));
-    }
-    if let Some(wanted) = path
-        && !under_prefix(&api.path_prefix, wanted)
-    {
-        return Err(format!("path {} is not under {wanted}", api.path_prefix));
-    }
-    Ok(())
-}
-
-/// The scope of `api` for the owner-facing line after approval: whether it
-/// can modify anything, the methods and where it applies. These come from the
-/// broker as plain strings, so the line is made safe to print.
-pub(crate) fn api_scope(api: &ApiGrant) -> String {
-    let access = if is_read_only(&api.methods) {
-        "read-only".to_owned()
-    } else {
-        format!("can modify: {}", modifying_methods(&api.methods).join(", "))
-    };
-    sanitize(&format!(
-        "scope: {access}; methods {}; {}{}",
-        api.methods.join(", "),
-        api.origin,
-        api.path_prefix
-    ))
 }
 
 /// The words that say `grant` was approved, and what the owner left out of the request
@@ -642,10 +447,16 @@ pub(crate) const fn status_word(status: &RequestStatus) -> &'static str {
 
 mod github;
 mod leftover;
+mod set;
+mod setup;
 mod wait;
 
-pub(crate) use github::{default_window, request_github, request_github_for_tool};
-use leftover::{unrecorded, used_or_revoked};
+pub(crate) use github::{default_window, request_github_for_tool};
+pub(crate) use set::{SetArgs, request_set};
+pub(crate) use setup::api_scope;
+#[cfg(test)]
+use setup::{check_scope_not_wider, signing_line};
+use setup::{own_key, prepare, set_up, subject};
 pub(crate) use wait::OLD_BROKER_PENDING_SECS;
 use wait::{
     EXPIRES_UNANSWERED, decision_timeout, gave_up_exit, if_left_pending, left_pending,
