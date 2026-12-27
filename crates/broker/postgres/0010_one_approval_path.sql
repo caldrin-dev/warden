@@ -1,7 +1,17 @@
--- All of this file is one statement, so that it is applied whole or not at all, however it is run.
--- In here, a query whose result nobody needs is a PERFORM.
+-- A limit of the role or the database would cut off the wait below. It counts from the start of a
+-- statement, so only a statement before the block can lift it.
+SET statement_timeout TO 0;
+-- All the rest of this file is one statement, so that it is applied whole or not at all, however it
+-- is run. In here, a query whose result nobody needs is a PERFORM.
 DO $migration$
 BEGIN
+    -- The lock and the views go by the first schema of the search path, the tables by any.
+    IF to_regclass(quote_ident(current_schema()) || '.broker_identity') IS NULL THEN
+        RAISE EXCEPTION 'migration 0010 changed nothing: put the state schema, which WARDEN_DEPLOYMENT names before its colon, first on the search path';
+    END IF;
+    -- In place of a limit of the role or the database: long enough for a query that ends by itself,
+    -- and it does not wait for ever for a session that was left open.
+    SET LOCAL lock_timeout TO '30s';
     -- A broker holds this lock for as long as it runs: see `lease.rs`.
     IF NOT pg_try_advisory_xact_lock(hashtextextended(current_schema(), 1)) THEN
         RAISE EXCEPTION 'migration 0010 changed nothing: a broker, or a command that needs it stopped, is running on this database. Stop it, then apply 0010 again';

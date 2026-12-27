@@ -154,8 +154,21 @@ impl Server {
 
     /// Apply 0010, which must refuse because of `reason`.
     fn refuses_one_path(&self, reason: &str) {
+        self.refuses_one_path_after("SELECT 1", reason);
+    }
+
+    /// The same, in a session that ran `before`.
+    fn refuses_one_path_after(&self, before: &'static str, reason: &str) {
+        let (limit, block) = ONE_PATH.split_at(ONE_PATH.find("DO $migration$").unwrap());
         let refused = with_database(&self.db(), async |pool| {
-            sqlx::query(ONE_PATH).execute(pool).await.unwrap_err()
+            let mut session = pool.acquire().await.unwrap();
+            for sql in [before, limit, block] {
+                if let Err(refused) = sqlx::query(sql).execute(&mut *session).await {
+                    assert_eq!(sql, block, "{refused}");
+                    return refused;
+                }
+            }
+            panic!("0010 was applied")
         });
         let said = refused.to_string();
         assert!(said.contains("0010 changed nothing"), "{said}");
@@ -314,8 +327,8 @@ fn without_0010_a_change_that_gives_access_names_it_and_the_others_work() {
 }
 
 /// Each time in an operator's words, and nothing has changed after it. The database prepares no
-/// more than one statement at a time, so this also checks that the file is one: `psql -f` goes
-/// on after an error, and would run whatever else there was.
+/// more than one statement at a time, so this also checks that the file is one after the limit that
+/// it lifts first: `psql -f` goes on after an error, and would run whatever else there was.
 #[test]
 fn the_database_refuses_0010_where_it_does_not_belong() {
     let version = "SELECT version FROM broker_identity";
@@ -339,10 +352,41 @@ fn the_database_refuses_0010_where_it_does_not_belong() {
         server.refuses_one_path("a broker");
         drop(running);
     });
+    // The tables are found on both of the first paths, and the views would go to the wrong schema.
+    let not_first = "put the state schema";
+    for path in [
+        "SELECT set_config('search_path', 'public,' || current_schema(), false)",
+        "SELECT set_config('search_path', 'missing_schema,public,' || current_schema(), false)",
+        "SELECT set_config('search_path', 'missing_schema', false)",
+    ] {
+        server.refuses_one_path_after(path, not_first);
+    }
     assert_eq!(server.count(version), 2);
     let added = "SELECT count(*) FROM pg_attribute WHERE attrelid = 'requests'::regclass
                  AND attname = 'listened' AND NOT attisdropped";
     assert_eq!(server.count(added), 0);
+}
+
+/// A role or a database can have limits that are shorter than what 0010 waits for.
+#[test]
+fn a_limit_on_statements_or_locks_does_not_stop_0010() {
+    let server = Server::new(&[UNDO_ONE_PATH, PROXY_RULES]);
+    let lock = with_database(&server.db(), async |pool| {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql("SET LOCAL statement_timeout TO '2s'; SET LOCAL lock_timeout TO '1ms'")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::raw_sql(ONE_PATH).execute(&mut *tx).await.unwrap();
+        let lock: String = sqlx::query_scalar("SELECT current_setting('lock_timeout')")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        lock
+    });
+    assert_eq!(lock, "30s");
+    assert_eq!(server.count("SELECT version FROM broker_identity"), 3);
 }
 
 /// What ended the requests of an earlier version is read from what it stored of them.

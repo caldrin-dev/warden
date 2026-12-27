@@ -206,10 +206,14 @@ offline SQLite imports apply it themselves. It needs no new grant.
 For an existing installation, apply it once, as the schema owner, with the state schema first
 on the search path, while the broker is stopped. Apply it after 0009 and before you start the
 new broker, as [Upgrading from 0.36.0](upgrading.md#upgrading-from-0360) says, with how long it takes
-and when it refuses. The file is one statement, so it is applied whole or not at all, and only once.
+and when it refuses. All that changes the database is one statement, so it is applied whole or not at
+all, and only once. A `statement_timeout` or `lock_timeout` of the role or the database does not cut
+it off: it has no limit of its own but 30 seconds for each lock.
 
 After 0010, the database refuses 0.36.0 and earlier: 0.36.0 looks for version 1 or 2 on each new
-connection. To go back, follow [Going back to 0.36.0](upgrading.md#going-back-to-0360).
+connection. As after 0009, the `stage-catalog` of an earlier release is not refused without `--replace`
+or `--extend` if `WARDEN_DEPLOYMENT` is not set, because it then checks no deployment. It uses only the
+catalog's own schema. To go back, follow [Going back to 0.36.0](upgrading.md#going-back-to-0360).
 
 Without 0010:
 
