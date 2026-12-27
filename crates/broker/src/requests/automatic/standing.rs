@@ -3,18 +3,22 @@
 //! backend is not read, so a destination that changed since the rule was saved is found out
 //! by the real request, which then asks the owner.
 
+use warden_broker_proto::commit_signing::DAILY_LIMIT;
 use warden_broker_proto::permissions::{Answer, OperationPermission};
-use warden_broker_proto::{Access, AgentName, Window};
+use warden_broker_proto::{Access, AgentName, GrantAccess, GrantView};
 
-use super::operation::{CallType, OperationScope, launcher_policy};
+use super::issue::{Live, live_beside};
+use super::operation::{CallType, OperationScope, Uses, launcher_policy};
 use super::{RuleScope, RuleTarget, refused};
 use crate::operation::permission::Permission;
-use crate::requests::create::OVER_PROVIDER_LIMIT;
-use crate::requests::{DailyUse, RequestError, Requests};
+use crate::requests::{RequestError, Requests};
 
 /// Why no call can be made, whoever approves. It does not say which part is not enrolled.
 pub(super) const NOT_ENROLLED: &str = "this agent is not enrolled for launches of this project and \
                             repository on this target";
+
+/// Why the grant for a release that its rule hands out again is of no use.
+const NO_STEP_LEFT: &str = "every step of the live grant for this release was used";
 
 impl RuleScope {
     /// The answer of a rule that approves, if it does not end before `end`. Each grant that it
@@ -29,29 +33,58 @@ impl RuleScope {
 
 impl Requests {
     /// The answer of the rule for exactly `access`, if `agent` with `key` has one that lasts
-    /// until `end`. A rule for a GitHub installation is not among them: only GitHub can tell
-    /// whether it covers a repository.
+    /// until `end`. A live grant can stand in its way as it does for a real request. A rule
+    /// for a GitHub installation is not among them: only GitHub can tell whether it covers a
+    /// repository.
     ///
     /// # Errors
-    /// [`RequestError::Rejected`] if the provider allows no grant as long as `window`;
-    /// storage failures, and a rule that cannot be read.
+    /// Storage failures, and a rule or a live grant that cannot be read.
     pub(in crate::requests) async fn rule_ahead(
         &self,
         agent: &AgentName,
         key: &str,
         access: &Access,
-        window: Window,
         end: i64,
     ) -> Result<Option<Answer>, RequestError> {
         let Some(rule) = self.usable_rule(agent, key, access).await? else {
             return Ok(None);
         };
-        if let RuleTarget::Exact(scope) = &rule.scope.target
-            && scope.provider_limit.is_some_and(|limit| window > limit)
-        {
-            return Err(refused(OVER_PROVIDER_LIMIT));
+        let mut conn = self.pool.acquire().await?;
+        let live = live_beside(&mut conn, &rule.scope, false, self.clock.now()).await?;
+        drop(conn);
+        match live {
+            Live::NeedsReview => return Ok(None),
+            Live::Equivalent(grant) => {
+                if let Some(reason) = self.nothing_left(agent, &grant).await? {
+                    let reason = reason.to_owned();
+                    return Ok(Some(Answer::Impossible { reason }));
+                }
+            }
+            Live::Vacant => {}
         }
         Ok(rule.scope.answer_until(end))
+    }
+
+    /// Why `grant` of `agent`, which its rule would hand out again, is of no use now, if it is
+    /// not.
+    async fn nothing_left(
+        &self,
+        agent: &AgentName,
+        grant: &GrantView,
+    ) -> Result<Option<&'static str>, RequestError> {
+        Ok(match &grant.access {
+            GrantAccess::CommitSigning(_) if !self.has_signature(&grant.grant_id).await? => {
+                Some(DAILY_LIMIT)
+            }
+            GrantAccess::Release(held) => {
+                let (repository, tag) = (&held.repository, &held.tag);
+                match self.active_release(agent, repository, tag).await? {
+                    Some(release) if !self.has_step_left(&release).await? => Some(NO_STEP_LEFT),
+                    _ => None,
+                }
+            }
+            _ => None,
+        })
     }
 
     /// What calls of `agent` with `key` that need `wanted` come to until `end`: only a rule
@@ -84,16 +117,15 @@ impl Requests {
             .await?
             .ok_or_else(|| refused(NOT_ENROLLED))?;
         drop(conn);
-        let kind = DailyUse::LaunchCall {
-            target: wanted.target.clone(),
-        };
-        let mut is_used_up = false;
-        for call in call.with_rules() {
-            let Some(rule) = self.rule_for_call(agent, key, call).await? else {
-                continue;
-            };
+        let mut used_up = Vec::new();
+        let mut calls = call.with_rules();
+        let mut is_approved_now = false;
+        while let Some(rule) = self
+            .next_rule(agent, key, &mut calls, Uses::Look, &mut used_up)
+            .await?
+        {
             let RuleTarget::Operation(saved) = &rule.scope.target else {
-                continue;
+                return Ok(Answer::NeedsApproval);
             };
             let current = OperationScope {
                 policy_revision,
@@ -101,20 +133,19 @@ impl Requests {
                 logs: wanted.logs,
                 ..OperationScope::clone(saved)
             };
-            let Some(answer) = rule.scope.answer_until(end) else {
-                continue;
-            };
+            // The call takes this rule and no other, and then asks the owner.
             if !saved.covers(current) {
-                continue;
+                return Ok(Answer::NeedsApproval);
             }
-            if self.has_daily_use(&rule.id, &kind).await? {
+            if let Some(answer) = rule.scope.answer_until(end) {
                 return Ok(answer);
             }
-            is_used_up = true;
+            // Calls take the next one from when this one ends.
+            is_approved_now = true;
         }
-        if is_used_up {
-            return Err(self.launch_calls_used_up());
+        if used_up.is_empty() || is_approved_now {
+            return Ok(Answer::NeedsApproval);
         }
-        Ok(Answer::NeedsApproval)
+        Err(self.launch_calls_used_up())
     }
 }

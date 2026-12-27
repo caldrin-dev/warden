@@ -7,6 +7,7 @@ use sqlx::Row as _;
 use sqlx::postgres::PgRow;
 use warden_broker_proto::{Access, AgentName, CreateRequest, Id, RequestStatus};
 
+use super::automatic::check_neither;
 use super::bus::next_change;
 use super::choice::{Choice, NOT_IN_PART};
 use super::ended::NotPending;
@@ -64,6 +65,10 @@ impl Requests {
             self.expire_due(Scope::Request(id.clone())).await?;
             row = self.status_row(agent, id).await?;
         }
+        if row.try_get("gives_neither")? {
+            let request: CreateRequest = serde_json::from_str(row.try_get("body")?)?;
+            check_neither(&row, &request.access)?;
+        }
         match approved_without_grant(&row)? {
             Some(Access::Operation(_)) => self.approved_call(id).await,
             Some(Access::Permission(_)) => self.approved_permission(id).await,
@@ -76,6 +81,8 @@ impl Requests {
             "SELECT CASE WHEN d.reused = 1 AND g.revoked_at IS NOT NULL THEN 'revoked' \
                                       WHEN d.reused = 1 AND g.not_after <= $1 THEN 'expired' \
                                       ELSE r.status END AS status, r.error, r.expires_at, r.body, g.view, \
+                                d.request_id IS NOT NULL AND d.grant_id IS NULL \
+                                    AND d.operation IS NULL AS gives_neither, \
                                 t.withheld \
                          FROM requests r LEFT JOIN automatic_decisions d ON d.request_id = r.id \
                          LEFT JOIN grants g ON g.agent = r.agent AND \

@@ -2,9 +2,9 @@
 //! There is no call to approve once, so approving the request saves an ordinary rule for such
 //! calls, with an end or without. The request gives no grant.
 
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Row as _, postgres::PgRow};
 use warden_broker_proto::permissions::{Answer, OperationPermission};
-use warden_broker_proto::{AgentName, Id, RequestStatus, Window};
+use warden_broker_proto::{Access, AgentName, Id, RequestStatus, Window};
 
 use super::operation::CallType;
 use super::standing::NOT_ENROLLED;
@@ -23,6 +23,29 @@ use crate::requests::{RequestError, Requests, WriteTx, commit_recorded, sha256_h
 const ALREADY_ALLOWED: &str = "a rule of the owner allows this already for all of the time you \
                                asked, so there is nothing to approve: `warden check` says until \
                                when";
+
+/// SQL for whether the request `r` asks for a permission: whether [`permission_slot`] made its
+/// slot.
+macro_rules! asks_permission {
+    () => {
+        "(starts_with(r.dedupe_key, r.agent || '|permission|') IS TRUE)"
+    };
+}
+pub(super) use asks_permission;
+
+/// Refuse the request for `access` in `row` if its decision gives neither a grant nor an
+/// operation, which `gives_neither` says, and it does not ask for a permission.
+///
+/// # Errors
+/// [`RequestError::Corrupt`] then, and storage failures.
+pub(in crate::requests) fn check_neither(row: &PgRow, access: &Access) -> Result<(), RequestError> {
+    if row.try_get("gives_neither")? && !matches!(access, Access::Permission(_)) {
+        return Err(RequestError::Corrupt(
+            "a decision gives neither a grant nor an operation".to_owned(),
+        ));
+    }
+    Ok(())
+}
 
 /// What approving a permission asked for ahead saves.
 #[derive(Debug, Clone)]
@@ -166,15 +189,21 @@ impl PreparedRules<'_> {
         request: &Id,
     ) -> Result<(), RequestError> {
         for write in &self.writes {
-            sqlx::query(
+            let linked = sqlx::query(concat!(
                 "INSERT INTO automatic_decisions (request_id, rule_id, revision, reused)
-                 VALUES ($1, $2, $3, 0)",
-            )
+                 SELECT r.id, $2, $3, 0 FROM requests r WHERE r.id = $1 AND ",
+                asks_permission!()
+            ))
             .bind(request.as_str())
             .bind(write.id.as_str())
             .bind(write.revision)
             .execute(&mut *conn)
             .await?;
+            if linked.rows_affected() != 1 {
+                return Err(RequestError::Internal(
+                    "only a permission is approved by a rule alone",
+                ));
+            }
         }
         Ok(())
     }
@@ -291,11 +320,13 @@ impl Requests {
         &self,
         id: &Id,
     ) -> Result<RequestStatus, RequestError> {
-        let rule: Option<String> =
-            sqlx::query_scalar("SELECT rule_id FROM automatic_decisions WHERE request_id = $1")
-                .bind(id.as_str())
-                .fetch_optional(&self.pool)
-                .await?;
+        let rule: Option<String> = sqlx::query_scalar(
+            "SELECT rule_id FROM automatic_decisions
+                 WHERE request_id = $1 AND grant_id IS NULL AND operation IS NULL",
+        )
+        .bind(id.as_str())
+        .fetch_optional(&self.pool)
+        .await?;
         let rule = rule.and_then(|rule| rule.parse().ok()).ok_or_else(|| {
             RequestError::Corrupt("an approved permission has no rule".to_owned())
         })?;

@@ -17,9 +17,13 @@ use crate::audit_cutover::UNDO_CUTOVER;
 const CUTOVER: &str = include_str!("../../postgres/0009_audit_cutover.sql");
 const ONE_PATH: &str = include_str!("../../postgres/0010_one_approval_path.sql");
 const SETS: &str = include_str!("../../postgres/0011_request_sets.sql");
-/// The constraint and the indexes of 0011 go with its columns.
+/// The constraint and the indexes of 0011 on requests go with its columns.
 const UNDO_SETS: &str = "ALTER TABLE requests DROP COLUMN set_id, DROP COLUMN set_position, \
-     DROP COLUMN set_token_hash";
+         DROP COLUMN set_token_hash; \
+     DROP INDEX automatic_decisions_ahead; \
+     ALTER TABLE automatic_decisions DROP CONSTRAINT automatic_decisions_for_one, \
+         ADD CONSTRAINT automatic_decisions_for_one \
+             CHECK ((grant_id IS NULL) <> (operation IS NULL))";
 /// Back to what the earlier migrations made, but for what 0007 adds, which is applied again
 /// after this.
 const UNDO_ONE_PATH: &str = "ALTER TABLE requests DROP COLUMN listened, DROP COLUMN ended_by; \
@@ -412,6 +416,36 @@ fn the_database_refuses_0011_where_it_does_not_belong() {
         refuses(&server, path, "put the state schema");
     }
     server.change(SETS);
+}
+
+/// A database made by 0001 to 0010 and one made with 0011 allow the same decisions.
+#[test]
+fn applying_0011_leaves_what_a_new_database_has() {
+    let of_decisions = |server: &Server| {
+        with_database(&server.db(), async |pool| {
+            sqlx::query_scalar::<_, String>(
+                "SELECT conname || ' ' || pg_get_constraintdef(oid) FROM pg_constraint
+                 WHERE conrelid = 'automatic_decisions'::regclass AND contype = 'c'
+                 UNION ALL
+                 SELECT indexrelid::regclass || ' ' || COALESCE(pg_get_expr(indpred, indrelid), '')
+                 FROM pg_index WHERE indrelid = 'automatic_decisions'::regclass ORDER BY 1",
+            )
+            .fetch_all(pool)
+            .await
+            .unwrap()
+        })
+    };
+    let new = of_decisions(&Server::new(&[]));
+    let earlier = Server::new(&[UNDO_SETS]);
+    assert_ne!(of_decisions(&earlier), new);
+    earlier.change(SETS);
+    assert_eq!(of_decisions(&earlier), new);
+    let named = |line: &&String| line.starts_with("automatic_decisions_for_one ");
+    let limits: Vec<_> = new.iter().filter(named).collect();
+    assert_eq!(
+        limits,
+        ["automatic_decisions_for_one CHECK (((grant_id IS NULL) OR (operation IS NULL)))"]
+    );
 }
 
 /// A role or a database can have limits that are shorter than what 0010 waits for.

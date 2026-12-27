@@ -31,5 +31,15 @@ BEGIN
                 AND set_token_hash IS NOT NULL END);
     CREATE UNIQUE INDEX requests_set ON requests (set_id, set_position) WHERE set_id IS NOT NULL;
     CREATE INDEX requests_set_token ON requests (set_token_hash) WHERE set_token_hash IS NOT NULL;
+
+    -- The owner can approve a permission that an agent asks for before any call needs it. That
+    -- saves a rule, and gives no grant and no operation. The broker takes a row without both as
+    -- damaged unless its request asks for such a permission.
+    ALTER TABLE automatic_decisions
+        DROP CONSTRAINT automatic_decisions_for_one,
+        ADD CONSTRAINT automatic_decisions_for_one CHECK (grant_id IS NULL OR operation IS NULL);
+    -- To find these rows of a rule among a million of its calls.
+    CREATE INDEX automatic_decisions_ahead ON automatic_decisions (rule_id)
+        WHERE grant_id IS NULL AND operation IS NULL;
 END;
 $migration$;

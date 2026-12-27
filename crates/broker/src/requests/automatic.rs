@@ -35,8 +35,12 @@ macro_rules! rules_where {
                     (SELECT i.rule_identity FROM agent_identities i
                      WHERE i.name = c.agent AND i.revoked_at IS NULL) AS enrolled_key,
                     EXISTS(SELECT 1 FROM automatic_decisions d
+                           JOIN requests r ON r.id = d.request_id
                            WHERE d.rule_id = c.id
-                             AND d.grant_id IS NULL AND d.operation IS NULL) AS asked_ahead
+                             AND d.grant_id IS NULL AND d.operation IS NULL
+                             AND ",
+            asks_permission!(),
+            ") AS asked_ahead
              FROM current_automatic_rules c WHERE ",
             $condition
         )
@@ -61,7 +65,8 @@ mod standing;
 pub(super) use operation::store_decision;
 pub(crate) use operation::{CallType, OperationScope, launcher_policy};
 pub use permission::PermissionTerms;
-pub(super) use permission::permission_slot;
+use permission::asks_permission;
+pub(super) use permission::{check_neither, permission_slot};
 
 pub(crate) use listed::{RuleList, UnreadableRule};
 pub(crate) use scope::{
@@ -358,16 +363,21 @@ impl Requests {
         presented: &str,
     ) -> Result<bool, RequestError> {
         let row = sqlx::query(
-            "SELECT v.scope, a.rule_identity AS enrolled, g.revoked_at
-                         FROM automatic_decisions d JOIN grants g ON g.id = d.grant_id
+            "SELECT v.scope, a.rule_identity AS enrolled, g.revoked_at, d.grant_id IS NULL AS lost
+                         FROM grants g JOIN automatic_decisions d ON d.grant_id = g.id
+                             OR (d.request_id = g.request_id AND d.grant_id IS NULL)
                          JOIN agent_identities a ON a.name = g.agent
                          LEFT JOIN automatic_rule_versions v ON v.rule_id = d.rule_id AND v.revision = d.revision
-                         WHERE d.grant_id = $1 AND d.reused = 0",
+                         WHERE g.id = $1 AND d.reused = 0 ORDER BY lost DESC LIMIT 1",
         )
         .bind(grant.as_str())
         .fetch_optional(&self.pool)
         .await?;
         let Some(row) = row else { return Ok(true) };
+        // The decision about its request does not name it, so what allowed it is not known.
+        if row.try_get("lost")? {
+            return Ok(false);
+        }
         let stored: String = row.try_get("scope")?;
         let scope = RuleScope::decode(&stored)?;
         let enrolled: Option<String> = row.try_get("enrolled")?;

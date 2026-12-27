@@ -7,6 +7,7 @@ use url::form_urlencoded::Serializer;
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{Access, AgentName, CreateRequest, Id, fingerprint};
 
+use super::automatic::check_neither;
 use super::call_outcome::CallOutcome;
 use super::ended::Ended;
 use super::operation::is_call_of_rule;
@@ -121,6 +122,7 @@ macro_rules! select_history {
                 ELSE COALESCE(e.ended, r.status) END AS outcome,
            r.ended_by, r.expires_at,
            CASE WHEN r.approval_token_hash LIKE 'automatic:%' THEN d.rule_id END AS rule_id,
+           d.request_id IS NOT NULL AND d.grant_id IS NULL AND d.operation IS NULL AS gives_neither,
            d.revision, d.reused=1 AS reused, f.reason, g.id AS grant_id, g.request_id AS grant_request, g.window_secs,
            COALESCE(g.not_after, CASE WHEN o.phase = 'approved' THEN o.live_until END) AS not_after,
            COALESCE(g.revoked_at, CASE WHEN o.phase = 'revoked' THEN o.changed END) AS revoked_at,
@@ -440,7 +442,8 @@ fn read_entry(row: &PgRow, now: i64) -> Result<HistoryEntry, RequestError> {
             })
         })
         .transpose()?;
-    let body: String = row.try_get("body")?;
+    let request: CreateRequest = serde_json::from_str(row.try_get("body")?)?;
+    check_neither(row, &request.access)?;
     let grant_expires: Option<i64> = row.try_get("not_after")?;
     let revoked_at: Option<i64> = row.try_get("revoked_at")?;
     let grant = row
@@ -455,7 +458,7 @@ fn read_entry(row: &PgRow, now: i64) -> Result<HistoryEntry, RequestError> {
         id: parse(row, "id")?,
         agent: parse(row, "agent")?,
         fingerprint: parse(row, "fingerprint")?,
-        request: serde_json::from_str(&body)?,
+        request,
         status: row.try_get("outcome")?,
         created_at: row.try_get("created_at")?,
         granted_secs: row.try_get("window_secs")?,

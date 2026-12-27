@@ -27,15 +27,20 @@ pub(super) fn with_rule(mut event: AuditEvent, rule: (&Id, i64)) -> AuditEvent {
 /// The rule that approved the operation `id` and its version, or `None` if the owner did, also
 /// one who saved a rule with that.
 pub(super) async fn approver(conn: &mut PgConnection, id: &Id) -> Result<Option<(Id, i64)>, Error> {
-    let found: Option<(String, i64)> = sqlx::query_as(
-        "SELECT d.rule_id, d.revision FROM automatic_decisions d
+    // By its request, which also finds a decision that lost the operation.
+    let found: Option<(String, i64, bool)> = sqlx::query_as(
+        "SELECT d.rule_id, d.revision, d.operation IS NOT DISTINCT FROM o.operation
+         FROM proxy_operations o JOIN automatic_decisions d ON d.request_id = o.request_id
          JOIN requests r ON r.id = d.request_id
-         WHERE d.operation = $1 AND r.approval_token_hash LIKE 'automatic:%'",
+         WHERE o.operation = $1 AND r.approval_token_hash LIKE 'automatic:%'",
     )
     .bind(id.as_str())
     .fetch_optional(conn)
     .await?;
     found
-        .map(|(rule, revision)| Ok((rule.parse().map_err(|_| Error::Unavailable)?, revision)))
+        .map(|(rule, revision, whole)| {
+            let rule = rule.parse().ok().filter(|_| whole);
+            Ok((rule.ok_or(Error::Unavailable)?, revision))
+        })
         .transpose()
 }

@@ -4,8 +4,10 @@ use warden_broker::requests::Clock as _;
 use warden_broker_proto::permissions::Answer;
 
 use super::rule_limits::leave;
-use super::rules::{always, asked, deployment, enable, project, proposal, relaunch, stop};
-use super::{Fixture, StatusCode, Value, json, request};
+use super::rules::{
+    always, asked, deployment, enable, project, proposal, relaunch, replace_policy, stop,
+};
+use super::{Fixture, Id, StatusCode, Value, json, request};
 use crate::common::ahead::{PATH, answer, need, put_rules_in, stored};
 
 const DAY: i64 = 86_400;
@@ -142,6 +144,72 @@ async fn a_rule_without_the_log_does_not_cover_a_deployment_with_it() {
             "saved {saved}, wanted {wanted}"
         );
     }
+}
+
+/// Say how often rule `rule` was used today.
+async fn use_rule(f: &Fixture, rule: &Id, used: i64) {
+    sqlx::query("UPDATE automatic_rules SET use_day = $1, use_count = $2 WHERE id = $3")
+        .bind(f.broker.clock.now().div_euclid(DAY))
+        .bind(used)
+        .bind(rule.as_str())
+        .execute(&f.broker.state().pool)
+        .await
+        .unwrap();
+}
+
+/// What the check says of a deployment for a day, and then what a real one comes to. A launch
+/// makes one deployment, so each has a launch of its own.
+async fn check_then_deploy(f: &mut Fixture, access: &Value, name: &str) -> (Answer, String) {
+    let project = project(f).await;
+    relaunch(f, &project, "example/service").await;
+    let answer = check(f, access, DAY).await;
+    (
+        answer,
+        asked(f, "deploy", &deployment(f, name, false)).await,
+    )
+}
+
+#[tokio::test]
+async fn of_two_rules_the_check_takes_the_one_that_the_call_takes() {
+    let mut f = Box::pin(Fixture::new()).await;
+    let project = project(&f).await;
+    let mut access = listing(&f).await;
+    access["action"] = json!({"nomad":"deploy_job"});
+    access["provider"] = json!({"nomad":{"namespace":"default","region":"global"}});
+    access["resource"] = json!("demo");
+    let (without, _, _) = Box::pin(always(&f, "deploy", &deployment(&f, "one", false))).await;
+    relaunch(&mut f, &project, "example/service").await;
+    Box::pin(always(&f, "deploy", &deployment(&f, "two", true))).await;
+    let with: String = sqlx::query_scalar("SELECT id FROM automatic_rules WHERE id != $1")
+        .bind(without.as_str())
+        .fetch_one(&f.broker.state().pool)
+        .await
+        .unwrap();
+    let with: Id = with.parse().unwrap();
+    let allowed = Answer::Allowed { until: None };
+
+    // The second takes over when the first ends.
+    let end = f.broker.clock.now() + 600;
+    enable(&f, &without, Some(end)).await;
+    assert_eq!(check(&f, &access, DAY).await, allowed);
+    enable(&f, &without, None).await;
+
+    // The owner reviews only the second after a change of the launcher policy.
+    replace_policy(&f.broker.state().pool).await;
+    put_rules_in(&f.broker, "needs_review").await;
+    enable(&f, &with, None).await;
+    put_rules_in(&f.broker, "enabled").await;
+
+    // While the first has no use left, the second is taken.
+    use_rule(&f, &without, 100_000).await;
+    let (answer, real) = check_then_deploy(&mut f, &access, "three").await;
+    assert_eq!((answer, real.as_str()), (allowed.clone(), "approved"));
+    // Then the first is found, does not cover the call, and stops for review.
+    use_rule(&f, &without, 0).await;
+    let (answer, real) = check_then_deploy(&mut f, &access, "four").await;
+    assert_eq!((answer, real.as_str()), (Answer::NeedsApproval, "pending"));
+    let (answer, real) = check_then_deploy(&mut f, &access, "five").await;
+    assert_eq!((answer, real.as_str()), (allowed, "approved"));
 }
 
 /// What the check could change: what is stored, how often the owner was notified and how often

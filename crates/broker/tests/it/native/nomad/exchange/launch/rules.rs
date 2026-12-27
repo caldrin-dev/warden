@@ -439,6 +439,19 @@ enum Changed {
     Policy,
 }
 
+/// Replace the launcher policy by the same one, which has a new revision.
+pub(super) async fn replace_policy(pool: &sqlx::PgPool) {
+    sqlx::query(
+        "WITH old AS (DELETE FROM proxy_launcher_policy RETURNING *)
+         INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
+         SELECT agent,fingerprint,project,repository,target,origin FROM old
+         ON CONFLICT DO NOTHING",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 impl Changed {
     /// Make the change where the operator makes it.
     async fn make(self, f: &mut Fixture) {
@@ -454,17 +467,7 @@ impl Changed {
                     .await
                     .unwrap();
             }
-            Self::Policy => {
-                sqlx::query(
-                    "WITH old AS (DELETE FROM proxy_launcher_policy RETURNING *)
-                     INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
-                     SELECT agent,fingerprint,project,repository,target,origin FROM old
-                     ON CONFLICT DO NOTHING",
-                )
-                .execute(&pool)
-                .await
-                .unwrap();
-            }
+            Self::Policy => replace_policy(&pool).await,
         }
         replace_single_item(&f.catalog, &f.item).await;
     }
