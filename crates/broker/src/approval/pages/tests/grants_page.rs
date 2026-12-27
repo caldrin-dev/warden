@@ -159,7 +159,8 @@ fn saved_rules_remain_visible_without_a_live_grant() {
     };
     let empty = render(&[]);
     assert!(empty.contains("No active grants."));
-    assert!(empty.contains("Always approved"));
+    // True of a rule with an end date, and of one that is paused.
+    assert!(empty.contains(">Saved rules</h2>"));
     assert!(empty.contains(&format!(r#"data-remove-rule="{}""#, rule.id)));
     assert!(empty.contains("Remove rule and revoke access"));
     let mut active = active_grants();

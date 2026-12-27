@@ -118,9 +118,15 @@ async fn every_cause_is_told_in_the_same_words_everywhere() {
             .execute(&broker.state().pool)
             .await
             .unwrap();
+        // An open page has one line for it, which says the title unless the sentence does.
+        let on_page = if ["agent", "agent revoked"].contains(&by) {
+            text.to_owned()
+        } else {
+            format!("{title}. {text}")
+        };
         assert_eq!(
             ended(&broker, &id).await,
-            json!([{"id": id, "title": title, "text": text}]),
+            json!([{"id": id, "title": title, "text": on_page}]),
             "{by}"
         );
         let link = broker.get(&format!("/approve/{token}")).await;
@@ -153,7 +159,10 @@ async fn a_time_that_ran_out_is_told_before_and_after_the_sweep() {
         }
         let told = ended(&broker, &id).await;
         assert_eq!(told[0]["title"], "Expired", "{swept}: {told}");
-        assert_eq!(told[0]["text"], "You did not answer within 30 minutes.");
+        assert_eq!(
+            told[0]["text"],
+            "Expired. You did not answer within 30 minutes."
+        );
     }
 }
 

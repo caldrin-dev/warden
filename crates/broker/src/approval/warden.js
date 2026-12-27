@@ -48,8 +48,8 @@
     if (!response.ok) {
       const failure = new Error(data.error || `HTTP ${response.status}`);
       failure.status = response.status;
-      // The request of a set that the refusal is about, if it is about one.
-      failure.request = response.headers.get('warden-request');
+      // The requests of a set that the refusal is about, unless it is about all of it.
+      failure.requests = (response.headers.get('warden-request') || '').split(',').filter(Boolean);
       throw failure;
     }
     return data;
@@ -220,7 +220,7 @@
       }
       const result = document.getElementById('result');
       result.className = 'result';
-      result.textContent = `${ended.title}. ${ended.text}`;
+      result.textContent = ended.text;
       const back = el('a', 'btn ghost', 'Back to requests');
       back.href = '/pending';
       // A tap meant for a button that was here must not leave the page.
@@ -628,9 +628,9 @@
     };
 
     /** Says how `card`'s request ended, in place of its buttons. */
-    const tell = (card, { title, text }) => {
+    const tell = (card, { text }) => {
       card.dataset.told = 'yes';
-      card.querySelector('.why').textContent = `${title}. ${text}`;
+      card.querySelector('.why').textContent = text;
     };
 
     /** Whether the empty state can take over: no button is live, and no card says how its

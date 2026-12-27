@@ -55,6 +55,7 @@ pub(super) struct Shown {
 struct EndedRequest {
     id: Id,
     title: &'static str,
+    /// The whole line, with the title in it unless its sentence says that already.
     text: String,
 }
 

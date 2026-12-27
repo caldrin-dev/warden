@@ -570,14 +570,9 @@ pub(super) async fn delete(State(state): State<AppState>, Path(id): Path<Id>) ->
 }
 
 async fn stop(state: &AppState, id: Id, deleted: bool) -> Response {
-    let stopped = if deleted {
-        "Rule deleted and what it approved revoked."
-    } else {
-        "Rule paused and what it approved revoked."
-    };
-    let message = format!(
-        "{stopped} Issued GitHub tokens and SSH certificates can remain valid until expiry. Direct SSH sessions may stay open. Calls already sent may still take effect."
-    );
+    // Only for the words: a rule that cannot be read is stopped all the same.
+    let rule = state.requests.automatic_rule(&id).await.ok();
+    let message = pages::rule_ending::after(rule.as_ref().map(|rule| &rule.scope.target), deleted);
     match state.requests.stop_automatic_rule(id, deleted).await {
         Ok(AuditOutcome::Recorded) => done(message),
         Ok(AuditOutcome::Missing) => done(format!(

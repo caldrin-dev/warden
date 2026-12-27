@@ -98,15 +98,22 @@
     /** What `card` asks for, as in its title. */
     const asked = (card) => card.querySelector('.asked').textContent.trim().replace(/\s+/g, ' ');
 
-    /** `text`, which is about the request `id` if it is about one, under the number and title
-     *  that its card has here. `was` is what it asked for, if its card may be gone. */
-    const named = (text, id, was) => {
+    /** The requests `ids` with what each asks for, which can be said once its card is gone. */
+    const remembered = (ids) => ids.map((id) => {
       const card = cards.find((one) => one.dataset.request === id);
-      const what = card ? asked(card) : was;
-      if (!what) return text;
-      const place = card?.querySelector('.place');
-      return place ? `${place.textContent} (${what}): ${text}`
-        : `${what[0].toUpperCase()}${what.slice(1)}: ${text}`;
+      return { id, was: card && asked(card) };
+    });
+
+    /** `text` under the numbers and titles that the cards of the `remembered` requests `about`
+     *  have here, if it is about some. */
+    const named = (text, about) => {
+      const names = about.filter(({ was }) => was).map(({ id, was }) => {
+        const place = cards.find((one) => one.dataset.request === id)?.querySelector('.place');
+        return place ? `${place.textContent} (${was})` : was;
+      });
+      if (!names.length) return text;
+      const all = new Intl.ListFormat('en').format(names);
+      return `${all[0].toUpperCase()}${all.slice(1)}: ${text}`;
     };
 
     /** Leaves only `text` under `title` and the ways on: nothing is left to decide here. */
@@ -136,19 +143,19 @@
      *  show it as it is now. */
     const refused = (error) => {
       if (over) return;
+      // A failure that is no answer of the server is about none.
+      const about = remembered(error.requests || []);
       if (error.status === 409) {
         // The numbers can be others once the page is loaded again.
-        const card = cards.find((one) => one.dataset.request === error.request);
-        const said = { text: error.message, id: error.request, was: card && asked(card) };
         try {
-          window.sessionStorage.setItem(SAID, JSON.stringify(said));
+          window.sessionStorage.setItem(SAID, JSON.stringify({ text: error.message, about }));
         } catch (_) {
           // Without session storage the page still shows what waits now.
         }
         window.location.reload();
         return;
       }
-      show(named(error.message, error.request), false);
+      show(named(error.message, about), false);
       hold(false);
       if (error.status) follow.now();
     };
@@ -165,7 +172,7 @@
           await openRequest(id);
           leaving = true;
         } catch (error) {
-          error.request = id;
+          error.requests = [id];
           refused(error);
         }
       });
@@ -240,8 +247,8 @@
     });
 
     /** Says in place of the choices of `card` how it ended. */
-    const endCard = (card, { title, text }) => {
-      card.dataset.ended = `${title}. ${text}`;
+    const endCard = (card, { text }) => {
+      card.dataset.ended = text;
       card.classList.add('ended');
       busy(controls(card), true);
       card.querySelector('.choices .why, .left-over').textContent = card.dataset.ended;
@@ -271,8 +278,8 @@
       const said = window.sessionStorage.getItem(SAID);
       if (said) {
         window.sessionStorage.removeItem(SAID);
-        const { text, id, was } = JSON.parse(said);
-        show(named(text, id, was), false);
+        const { text, about } = JSON.parse(said);
+        show(named(text, about), false);
       }
     } catch (_) {
       // As above.

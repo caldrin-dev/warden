@@ -227,7 +227,7 @@ async fn access_keeps_the_rule_visible_without_a_grant_and_removes_it_on_confirm
     revoke(&broker, &key, &grant(&broker, &id).await.grant_id).await;
     let idle = broker.get("/grants").await;
     assert!(idle.body.contains("No active grants."));
-    assert!(idle.body.contains("Always approved"));
+    assert!(idle.body.contains(">Saved rules</h2>"));
     assert!(idle.body.contains(&format!("data-remove-rule=\"{rule}\"")));
     assert!(idle.body.contains("Remove rule and revoke access"));
     let edit = broker.get(&format!("/automatic?edit={rule}")).await;
@@ -247,6 +247,37 @@ async fn access_keeps_the_rule_visible_without_a_grant_and_removes_it_on_confirm
     let empty = broker.get("/grants").await;
     assert!(empty.body.contains("No saved rules."));
     assert!(!empty.body.contains(rule.as_str()));
+}
+
+/// The answer names what ends for this kind of rule. A rule that cannot be read is removed all
+/// the same, and the answer then leaves out nothing that may go on.
+#[tokio::test]
+async fn stopping_a_rule_says_what_ends_for_its_kind() {
+    let (broker, key) = start().await;
+    let request = TestBroker::commit_signing_request("Sign commits", Window::M15);
+    let (_, rule) = enable(&broker, &key, &request).await;
+    let stop = async |step: &str| {
+        let path = format!("/automatic/{rule}/{step}");
+        let done = broker.post_json(&path, &json!({})).await;
+        assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+        done.json()["message"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(
+        stop("pause").await,
+        "Rule paused. This revokes its commit signing grants. Commits already signed stay signed."
+    );
+    sqlx::query("UPDATE automatic_rule_versions SET scope = '{}'")
+        .execute(&broker.state().pool)
+        .await
+        .unwrap();
+    let removed = stop("delete").await;
+    for said in [
+        "Rule removed. This revokes what it approved.",
+        "Certificates and tokens already issued",
+        "already sent",
+    ] {
+        assert!(removed.contains(said), "{removed}");
+    }
 }
 
 /// What stops an approval between its audit entry and its transaction.
