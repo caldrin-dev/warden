@@ -335,19 +335,6 @@ impl Broker {
     ///
     /// # Errors
     /// If the broker did not confirm it in time, or is too old to know of it.
-    /// Why the call of `reference`, whose send gave no result, was never sent, if the broker
-    /// says that it was not.
-    pub(super) async fn never_sent(&self, reference: &Reference) -> Option<anyhow::Error> {
-        let entry = self.exchange::<Entry>("/v1/launch/status", reference);
-        let Status::NeverSent { status } = entry.await.ok()?.status else {
-            return None;
-        };
-        let envelope = STANDARD.decode(&reference.operation_b64).ok()?;
-        let op = Operation::decode(&envelope).ok()?;
-        let words = not_sent(op.scope().provider.name(), status);
-        Some(Refused::new(StatusCode::SERVICE_UNAVAILABLE, Some(words), None).into())
-    }
-
     pub(super) async fn abandon(&self, reference: &Reference) -> Result<()> {
         let told = self.exchange::<Entry>("/v1/launch/abandon", reference);
         timeout(ABANDON, told).await??;
