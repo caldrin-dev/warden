@@ -276,7 +276,8 @@ async fn the_limit_is_checked_without_reading_the_calls_of_rules() {
                               created_at,expires_at)
             SELECT 'asked-'||i,'bot','f','bot|'||i,'{}','t'||i,'approved',i*100,i*100+900
             FROM generate_series(1,20) i;
-        ANALYZE;",
+        ANALYZE agents, passkeys, automatic_rules, automatic_rule_versions, requests,
+            history_repositories, proxy_operations, automatic_decisions;",
     )
     .execute(&pool)
     .await
