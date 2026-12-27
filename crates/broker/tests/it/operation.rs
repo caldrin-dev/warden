@@ -145,6 +145,84 @@ async fn restart_cannot_repeat_a_write_with_a_lost_reply() {
     assert!(broker.approve_call(&again).await.is_err());
 }
 
+/// Consume the approval of `op` and have its send return `sent`.
+async fn dispatched(ledger: Ledger<'_>, op: &Operation, sent: Sent<u16>) -> Result<u16, Error> {
+    let scope = op.scope();
+    let dispatch = ledger.consume(op, scope, request()).await.unwrap();
+    dispatch
+        .run(|| async { Some(scope.clone()) }, async |_| sent)
+        .await
+}
+
+/// The phase of the only call, what ended it and the status of warden's refused login.
+async fn row(broker: &TestBroker) -> (String, Option<String>, Option<i64>) {
+    sqlx::query_as("SELECT phase, ended_by, login_status FROM proxy_operations")
+        .fetch_one(&broker.state().pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn never_sent_is_recorded_and_can_be_asked_again() {
+    let (broker, op) = pending().await;
+    approve(&broker, &op).await;
+    let ledger = Ledger::new(broker.state());
+    let sent = dispatched(ledger, &op, Sent::Never(Some(403))).await;
+    assert!(matches!(sent, Err(Error::NeverSent(Some(403)))), "{sent:?}");
+    assert_eq!(
+        row(&broker).await,
+        ("revoked".into(), Some("login refused".into()), Some(403))
+    );
+    let status = ledger.status(&op).await.unwrap();
+    assert_eq!(status, Some(Status::NeverSent(Some(403))));
+    broker.state().requests.flush_waiting_entries().await;
+    let events = broker.audit_events("proxy_operation").await;
+    let last = events.last().unwrap();
+    assert_eq!(last["outcome"], "never-sent");
+    assert_eq!(last["by"], "login refused");
+    assert_eq!(last["http_status"], 403);
+    // The approval is spent.
+    assert!(ledger.consume(&op, op.scope(), request()).await.is_err());
+    let mut again = op.scope().clone();
+    again.operation = Id::random();
+    again.nonce = Id::random();
+    let again = Operation::bind(&again, request(), TEST_START).unwrap();
+    approve(&broker, &again).await;
+    let status = ledger.status(&again).await.unwrap();
+    assert_eq!(status, Some(Status::Approved));
+}
+
+#[tokio::test]
+async fn unknown_still_reads_as_uncertain() {
+    let (broker, op) = pending().await;
+    approve(&broker, &op).await;
+    let ledger = Ledger::new(broker.state());
+    let sent = dispatched(ledger, &op, Sent::Unknown).await;
+    assert!(matches!(sent, Err(Error::Uncertain)), "{sent:?}");
+    assert_eq!(row(&broker).await, ("consumed".into(), None, None));
+}
+
+#[tokio::test]
+async fn a_revocation_during_a_refused_login_keeps_its_cause() {
+    let (broker, op) = pending().await;
+    approve(&broker, &op).await;
+    let ledger = Ledger::new(broker.state());
+    let scope = op.scope();
+    let dispatch = ledger.consume(&op, scope, request()).await.unwrap();
+    let result = dispatch
+        .run(
+            || async { Some(scope.clone()) },
+            async |_| {
+                ledger.revoke(&op).await.unwrap();
+                Sent::<u16>::Never(Some(403))
+            },
+        )
+        .await;
+    assert!(matches!(result, Err(Error::Uncertain)), "{result:?}");
+    let (_, ended_by, login) = row(&broker).await;
+    assert_eq!((ended_by.as_deref(), login), (Some("owner"), None));
+}
+
 #[tokio::test]
 async fn a_restart_revokes_what_was_approved_and_not_sent() {
     let (broker, op) = pending().await;

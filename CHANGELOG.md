@@ -13,8 +13,8 @@ without it, and 0.38.0 refuses the database once it is applied.
 ### Changed
 
 - An approved call that was never sent, because Nomad refused or did not answer warden's own
-  login, or warden could not set the call up, now says `Not sent: … Nothing was changed, and you
-  can ask again.` in History, to the agent and to the launcher. It used to read as one that may
+  login, or warden could not log in or set the call up, now says `Not sent: … Nothing was
+  changed, and you can ask again.` in History, to the agent and to the launcher. It used to read as one that may
   have been carried out.
 
 ## [0.38.0] - 2026-12-27

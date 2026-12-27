@@ -317,11 +317,6 @@ impl Broker {
         self.proposal(created, request, deployment)
     }
 
-    /// Tell the broker that the command stopped waiting for the operation. Never send it after
-    /// this, whatever the answer: the owner may have approved it meanwhile.
-    ///
-    /// # Errors
-    /// If the broker did not confirm it in time, or is too old to know of it.
     /// Why the call of `reference`, whose send gave no result, was never sent, if the broker
     /// says that it was not.
     pub(super) async fn never_sent(&self, reference: &Reference) -> Option<anyhow::Error> {
@@ -335,6 +330,11 @@ impl Broker {
         Some(Refused::new(StatusCode::SERVICE_UNAVAILABLE, Some(words), None).into())
     }
 
+    /// Tell the broker that the command stopped waiting for the operation. Never send it after
+    /// this, whatever the answer: the owner may have approved it meanwhile.
+    ///
+    /// # Errors
+    /// If the broker did not confirm it in time, or is too old to know of it.
     pub(super) async fn abandon(&self, reference: &Reference) -> Result<()> {
         let told = self.exchange::<Entry>("/v1/launch/abandon", reference);
         timeout(ABANDON, told).await??;

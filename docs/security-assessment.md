@@ -1,5 +1,13 @@
 # Security assessment
 
+**2026-12-27, calls that were never sent.** When warden's own login to Nomad, or what it sets up
+for a call, fails before the call is sent, warden now records that the call was never sent, and says
+so to the owner and the agent, instead of that it may have been carried out. The approval stays
+spent, so asking again takes a new decision or a saved rule. A call of which warden cannot tell
+whether it was sent still reads as one that may have been carried out, and so does one whose record
+cannot be written. Nothing more is allowed, and no rating changes. The state version rises to 5, so
+0.38.0 refuses the database, and going back means restoring the backup.
+
 **2026-12-27, release 0.38.0: asking ahead.** Reviewed the changes since 0.37.0. The entries
 below, down to the one for release 0.37.0, are part of this release. An agent can now check what it
 is allowed, ask for several permissions on one page, and ask for calls of `warden launch` before it

@@ -201,7 +201,7 @@ what was already sent, which may still take effect.
 
 **History** then says how far the call went: never sent, not sent, outcome unknown, refused,
 answered with a redirect or an error, or completed. A call is *not sent* when the provider refused
-or did not answer warden's own login, or warden could not set the call up, after the approval was
+or did not answer warden's own login, or warden could not log in or set the call up, after the approval was
 used: nothing was changed, and the agent can ask again. For a deployment it says which step that was, whether the
 job was registered and how many reads were answered after it. An unknown outcome means that the approval
 was used and no answer is on record, so the call may have been carried out: look at Nomad before
@@ -222,7 +222,7 @@ say it:
 |---|---|---|---|
 | Its time was over before it was sent | Expired, never sent | `expired` | `approved` alone |
 | It was ended before it was sent | Never sent, revoked, with the time and by whom | `revoked` | `revoked`, `by` |
-| Its approval was used and warden's login or setup failed | Not sent: Nomad refused warden's own login (403). Nothing was changed, and you can ask again. The status is left out if Nomad gave none | `error`: the same words | `consumed`, then `never-sent`, `by`, `http_status` of the login |
+| Its approval was used and warden's login or setup failed | Not sent: Nomad refused warden's own login (403). Nothing was changed, and you can ask again. If Nomad gave no status: Not sent: warden could not log in to Nomad. Nothing was changed, and you can ask again | `error`: the same words | `consumed`, then `never-sent`, `by`, `http_status` of the login |
 | It was answered below 300 | Completed | `error`: completed | `completed`, `http_status` |
 | Nomad answered with a redirect | Nomad answered with a redirect (307), which warden does not follow | `error`: the same words | `completed`, `http_status` |
 | Nomad refused it | Nomad refused it (409) | `error`: Nomad refused it (409) | `completed`, `http_status` |

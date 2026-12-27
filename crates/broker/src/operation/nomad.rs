@@ -133,8 +133,9 @@ pub fn classify(request: Request<'_>) -> Result<Classification, Error> {
     })
 }
 
-/// Rebuild the operation from actual bytes and trusted catalog state. Any
-/// failure returns no result to the ledger, so the spend stays uncertain.
+/// Rebuild the operation from actual bytes and trusted catalog state. A failure to log in or
+/// set the call up sends nothing and is [`Sent::Never`]. Any other failure says nothing of how
+/// far the call got, so the spend stays uncertain.
 pub async fn execute(guard: Guard<'_>, request: Request<'_>) -> Sent<Reply> {
     if is_stream(request) {
         return Sent::Unknown;

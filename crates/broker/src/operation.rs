@@ -562,8 +562,8 @@ impl<'a> Ledger<'a> {
         Ok(Ok(()))
     }
 
-    /// Record that the spent `op` was never sent, as the provider refused warden's own login
-    /// with `status`.
+    /// Record that the spent `op` was never sent, as warden's own login failed. `status` is
+    /// that of the provider's refusal, if it gave one.
     async fn never_sent(self, op: &Operation, status: Option<u16>) -> Result<(), Error> {
         end_access(&self.0.audit, |log| self.never_sent_once(log, op, status))
             .await

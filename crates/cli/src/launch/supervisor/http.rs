@@ -281,7 +281,7 @@ async fn explained(
     let Some(never_sent) = generation.broker.never_sent(reference).await else {
         return why;
     };
-    generation.sent.finish(caller);
+    generation.sent.never_sent(caller);
     never_sent
 }
 

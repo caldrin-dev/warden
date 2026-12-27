@@ -89,8 +89,8 @@ impl Answer for u16 {
 pub enum Sent<T> {
     /// The provider answered the call itself.
     Answered(T),
-    /// The call was never sent: the provider refused warden's own login or setup.
-    /// The status is the provider's, if it gave one.
+    /// The call was never sent: warden's own login or setup failed. The status is that of the
+    /// provider's refusal, if it gave one.
     Never(Option<u16>),
     /// The call may have been sent.
     Unknown,
