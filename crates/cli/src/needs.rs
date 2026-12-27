@@ -94,18 +94,93 @@ fn method_parser() -> impl TypedValueParser<Value = String> {
     NonEmptyStringValueParser::new().map(|method| method.trim().to_ascii_uppercase())
 }
 
-impl GithubNeed {
-    /// The time asked for, or the default for these permissions.
-    pub(crate) fn window(&self) -> Window {
-        self.window
-            .unwrap_or_else(|| default_window(self.extra_permissions.as_ref()))
-    }
+// Each gives the access it names, and for how long.
 
+impl SshNeed {
+    pub(crate) fn asked(self, public_key: String) -> (Access, Window) {
+        let access = Access::Ssh {
+            target: self.target,
+            user: self.user,
+            public_key,
+        };
+        (access, self.window)
+    }
+}
+
+impl ApiNeed {
+    pub(crate) fn asked(self) -> (Access, Window) {
+        let access = Access::Api {
+            secret: self.secret,
+            methods: self.methods,
+            path_prefix: self.path,
+        };
+        (access, self.window)
+    }
+}
+
+impl SigningNeed {
+    pub(crate) const fn asked(&self) -> (Access, Window) {
+        (Access::CommitSigning {}, self.window)
+    }
+}
+
+impl GithubNeed {
+    /// The default time depends on the permissions.
+    ///
     /// # Errors
     /// A usage error if there are too many repositories, or one twice.
-    pub(crate) fn access(self) -> Result<GithubTokenAccess> {
-        GithubTokenAccess::new(self.repositories, None, self.extra_permissions)
-            .map_err(|e| usage(&e))
+    pub(crate) fn asked(self) -> Result<(Access, Window)> {
+        let window = self
+            .window
+            .unwrap_or_else(|| default_window(self.extra_permissions.as_ref()));
+        let access = GithubTokenAccess::new(self.repositories, None, self.extra_permissions)
+            .map_err(|e| usage(&e))?;
+        Ok((Access::GithubToken(access), window))
+    }
+}
+
+impl ReleaseNeed {
+    pub(crate) fn asked(self) -> (Access, Window) {
+        let access = Access::Release {
+            repository: self.repository,
+            tag: self.tag,
+            commit: self.commit,
+        };
+        (access, self.window)
+    }
+}
+
+/// `access` in a few words. They can quote a file, so they are not yet safe to print.
+pub(crate) fn describe(access: &Access) -> String {
+    match access {
+        Access::Ssh { target, user, .. } => format!("ssh {user}@{target}"),
+        Access::Api {
+            secret,
+            methods,
+            path_prefix,
+        } => {
+            let mut what = format!("api {secret}");
+            if let Some(methods) = methods {
+                what.push(' ');
+                what.push_str(&methods.join(","));
+            }
+            if let Some(path) = path_prefix {
+                what.push_str(" under ");
+                what.push_str(path);
+            }
+            what
+        }
+        Access::CommitSigning {} => "commit signing".to_owned(),
+        Access::GithubToken(github) => github.summary(),
+        Access::Release {
+            repository, tag, ..
+        } => format!("release {repository} {tag}"),
+        Access::Operation(_) => "one call through warden launch".to_owned(),
+        Access::Permission(permission) => {
+            let resource = permission.resource.as_deref();
+            let resource = resource.map_or_else(String::new, |name| format!(" {name}"));
+            format!("{}: {}{resource}", permission.kind(), permission.action)
+        }
     }
 }
 
