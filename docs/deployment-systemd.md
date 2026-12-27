@@ -539,9 +539,10 @@ out of data backups.
 
 ## 9. Upgrades and rollback
 
-**From 0.34.0 or 0.35.0, follow [its own steps and way
-back](upgrading.md#the-audit-log-moves-to-postgresql)**, not the ones below: they also say what to
-keep of the old unit, its drop-ins and the settings.
+**From 0.36.0, follow [Upgrading from 0.36.0](upgrading.md#upgrading-from-0360), and from 0.34.0 or
+0.35.0 [the steps for these](upgrading.md#the-audit-log-moves-to-postgresql)**, not the ones below.
+Both apply the migrations that the new release needs, have a way back, and say what to keep of the old
+unit, its drop-ins and the settings.
 
 Disable automatic upgrades. The switch from SQLite requires the
 [offline PostgreSQL procedure](postgres.md), including a verified backup.

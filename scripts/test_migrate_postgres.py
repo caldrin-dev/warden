@@ -153,12 +153,12 @@ class Migration(unittest.TestCase):
             self.pg.execute(
                 "SELECT version,deployment,audience,catalog FROM warden.broker_identity"
             ).fetchall(),
-            # The version that no release up to 0.35.0 looks for.
-            [(2, deployment, "a" * 32, "local")],
+            # The version that no release up to 0.36.0 looks for.
+            [(3, deployment, "a" * 32, "local")],
         )
         for version, refused in (
-            (1, psycopg.errors.CheckViolation),
-            (2, psycopg.errors.UniqueViolation),
+            (2, psycopg.errors.CheckViolation),
+            (3, psycopg.errors.UniqueViolation),
         ):
             with self.assertRaises(refused), self.pg.transaction():
                 self.pg.execute(
