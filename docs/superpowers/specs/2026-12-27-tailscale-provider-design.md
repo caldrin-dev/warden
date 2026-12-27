@@ -1,6 +1,7 @@
 # Tailscale as a provider, with no stored Tailscale secret
 
-Bead: `warden-ripo`. Status: design, awaiting the owner's approval.
+Bead: `warden-ripo`. Status: design approved by the owner on 2026-12-27, except the
+open point under [What a call is](#what-a-call-is).
 
 ## Intent
 
@@ -61,20 +62,15 @@ depends on, and a builder should keep a test double that behaves the same way.
 | Deleting a federated identity ends its live tokens within seconds, and later exchanges answer 401 | Deleting the identity is the revocation |
 | An identity with the scope `federated_keys` can create, list and delete federated identities, itself included | Warden can make identities by itself |
 | It can give a new identity only scopes that it holds itself (`403 actor cannot set scopes: [x]`) | The parent's scopes are the ceiling. Tailscale enforces it |
+| What an identity made outlives it: an auth key and another identity were both still valid after their maker was deleted | Deleting the child after each call does not undo the call |
+| A new identity's tags must be among its maker's, and an identity with `auth_keys` must have a tag (`400` otherwise). An auth key's tags must be among those of the identity that makes it | The ceiling covers tags, and Tailscale enforces it |
 | A new identity works at once. Create, exchange and delete take about 0.4, 0.6 and 0.4 seconds | A call costs about 1.5 seconds more |
 | `PUT` of an identity needs its `audience` in the body. A description takes letters, digits and hyphens | Details for the client code |
 
 Not tested:
 
-- **Whether what a child made outlives the child.** Tailscale's documentation says that
-  revoking a credential ends its tokens "but not auth keys or child credentials it
-  created". The design depends on this for auth keys, clients, identities and webhooks,
-  because the child is always deleted. The first pull request that creates one proves
-  it against the live service, with the owner's approval, before the rest is built. If
-  it is false, calls that create such things need another design.
 - Rate limits: no header announces one.
 - Whether the signature algorithm can be anything but RS256.
-- Whether a child's tags must be among the parent's, as its scopes must.
 
 ## Approaches
 

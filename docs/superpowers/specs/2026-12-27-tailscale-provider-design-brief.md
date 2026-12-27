@@ -10,13 +10,12 @@ Tested against the live Tailscale API on 2026-12-27, with throwaway identities t
 
 - Tailscale ignores a request for a narrower token. A token always has every scope of its identity, for one hour.
 - Deleting an identity ends its tokens within seconds. Making, using and deleting one adds about 1.5 seconds to a call.
-- An identity can give a new one only scopes that it holds itself.
+- An identity can give a new one only scopes and tags that it holds itself. What it made, such as an auth key, stays valid after it is deleted.
 
 ## Your decisions
 
 - **Approve this design?** I recommend yes: it is the only tested way to get one exact, short-lived token per request with nothing stored.
 - **A call that warden does not know: allow or refuse?** I recommend allow, with a red warning. It is sent with the whole ceiling except the right to make identities. Refusing blocks new Tailscale features until warden is updated.
-- **Test one more thing live?** I recommend yes. The design needs an auth key to outlive the identity that made it, which Tailscale's documentation says but I have not tested. It takes one throwaway identity that can make an auth key for a demo tag.
 
 What you already decided:
 
