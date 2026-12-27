@@ -81,7 +81,7 @@ fn offered(view: PendingView) -> Asked {
     plan.scopes[0].target = target(&view);
     plan.scopes[0].expires_at = None;
     Asked {
-        request: view.request.clone(),
+        request: Some(view.request.clone()),
         view: Ok(view),
         offer: Ok((plan, "1".repeat(64))),
     }
