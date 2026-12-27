@@ -461,13 +461,9 @@ impl Requests {
         let (mut tx, passkey, mut events) = assertion
             .begin_recorded(&self.audit, &self.pool, |id| prepared.events(id).collect())
             .await?;
-        let now = self.clock.now();
-        check_plan(&mut tx, plan, now).await?;
-        let affected = match &plan.replacement {
-            Some(previous) => end_rule_grants(&mut tx, &previous.id, now, &mut events).await?,
-            None => Vec::new(),
-        };
-        prepared.store(&mut tx, &passkey, now).await?;
+        let affected = prepared
+            .replace(&mut tx, &passkey, self.clock.now(), &mut events)
+            .await?;
         commit_recorded(&self.audit, tx, events).await?;
         self.end_rule_activity(affected);
         Ok(())
@@ -550,7 +546,7 @@ impl Requests {
     }
 
     // Signal running work immediately after commit, before waiting on audit.
-    fn end_rule_activity(&self, affected: Vec<Revoked>) {
+    pub(super) fn end_rule_activity(&self, affected: Vec<Revoked>) {
         for revoked in affected {
             self.sessions.revoke_grant(&revoked.grant);
             self.proxy_calls.revoke_grant(&revoked.grant);
@@ -708,6 +704,25 @@ impl<'a> PreparedRules<'a> {
         check_plan(conn, self.plan, now).await?;
         store_versions(conn, self.plan, &self.writes, passkey, now).await
     }
+
+    /// As [`Self::store`], and end what the version that this replaces approved, with an entry
+    /// in `events` for each. The caller passes what this returns to
+    /// [`Requests::end_rule_activity`] once it committed.
+    async fn replace(
+        &self,
+        conn: &mut PgConnection,
+        passkey: &Enrolled,
+        now: i64,
+        events: &mut Vec<AuditEvent>,
+    ) -> Result<Vec<Revoked>, RequestError> {
+        check_plan(conn, self.plan, now).await?;
+        let affected = match &self.plan.replacement {
+            Some(previous) => end_rule_grants(conn, &previous.id, now, events).await?,
+            None => Vec::new(),
+        };
+        store_versions(conn, self.plan, &self.writes, passkey, now).await?;
+        Ok(affected)
+    }
 }
 
 fn prepare_writes(plan: &RulePlan) -> Result<Vec<RuleWrite>, RequestError> {
@@ -774,7 +789,8 @@ async fn store_versions(
     Ok(())
 }
 
-struct Revoked {
+/// A grant that ended with its rule.
+pub(super) struct Revoked {
     grant: Id,
     /// `None` if the grant's record of it is damaged.
     request: Option<Id>,

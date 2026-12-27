@@ -6,7 +6,9 @@ use warden_broker_proto::permissions::Answer;
 
 use super::access::history;
 use super::ahead::{changed, check, listing};
-use super::rules::{asked, call, deployment, project, proposal, relaunch, replace_policy, stop};
+use super::rules::{
+    asked, call, deployment, enable, project, proposal, relaunch, replace_policy, stop,
+};
 use super::{
     Algorithm, CapturingNotifier, Fixture, StatusCode, TestBroker, TestResponse, Value, json,
     request,
@@ -394,4 +396,60 @@ async fn a_decision_that_lost_its_call_is_damaged() {
     let before = count(&f, LIVE).await;
     stop(&f, &rule, "delete").await;
     assert_eq!((before, count(&f, LIVE).await), (2, 0));
+}
+
+/// The ways to replace a saved rule for calls by one that ends later.
+#[derive(Debug, Clone, Copy)]
+enum Replaced {
+    ByEdit,
+    ByRequest,
+    InSet,
+}
+
+/// What a rule approved ends with that version of it, however the owner replaces it.
+#[tokio::test]
+async fn replacing_a_rule_ends_the_calls_of_its_earlier_version() {
+    for way in [Replaced::ByEdit, Replaced::ByRequest, Replaced::InSet] {
+        let f = Box::pin(Fixture::new()).await;
+        let access = listing(&f).await;
+        let (_, token) = waiting(&f, &access).await;
+        let approved = f.broker.approve(&token, Window::M15).await;
+        assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+        let body = proposal(&f, &request());
+        let call = f.post("create", &body).await.json();
+        assert_eq!(call["status"], "approved", "{way:?}: {call}");
+        let earlier = json!({"operation_b64":call["operation_b64"]});
+
+        let end = f.broker.clock.now() + HOUR;
+        match way {
+            Replaced::ByEdit => {
+                let rule: String = sqlx::query_scalar("SELECT id FROM automatic_rules")
+                    .fetch_one(&f.broker.state().pool)
+                    .await
+                    .unwrap();
+                enable(&f, &rule.parse().unwrap(), Some(end)).await;
+            }
+            Replaced::ByRequest => {
+                let (_, token) = waiting(&f, &access).await;
+                let approved = f.broker.approve(&token, Window::H1).await;
+                assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+            }
+            Replaced::InSet => {
+                let hour = json!({"approve":{"window":"1h"}});
+                let told = decide(&f, &[hour, json!("leave_out"), json!("leave_out")]).await;
+                assert_eq!(told[0]["status"], "allowed");
+            }
+        }
+        assert_eq!(count(&f, LIVE).await, 0, "{way:?}");
+        assert_eq!(f.status(&earlier).await, "revoked", "{way:?}");
+        let entries = f.broker.audit_events("proxy_operation").await;
+        let ended: Vec<_> = entries.iter().filter(|e| !e["by"].is_null()).collect();
+        assert_eq!(ended.len(), 1, "{way:?}: {ended:?}");
+        assert_eq!(ended[0]["outcome"], "revoked", "{way:?}");
+        assert_eq!(ended[0]["by"], "automatic approval rule stopped", "{way:?}");
+
+        let until = Answer::Allowed { until: Some(end) };
+        assert_eq!(check(&f, &access, HOUR).await, until, "{way:?}");
+        assert_eq!(asked(&f, "create", &body).await, "approved", "{way:?}");
+    }
 }

@@ -9,7 +9,8 @@ use warden_broker_proto::{Access, AgentName, Id, RequestStatus, Window};
 use super::operation::CallType;
 use super::standing::NOT_ENROLLED;
 use super::{
-    ENABLED, OperationScope, PreparedRules, Rule, RulePlan, RuleTarget, enrolled_key, refused,
+    ENABLED, OperationScope, PreparedRules, Revoked, Rule, RulePlan, RuleTarget, enrolled_key,
+    refused,
 };
 use crate::approval::passkeys::{Assertion, Enrolled};
 use crate::audit::AuditEvent;
@@ -138,7 +139,9 @@ impl<'a> PreparedPermission<'a> {
         approved.chain(self.rules.events(passkey_id)).collect()
     }
 
-    /// Mark the request approved and save its rule in `tx`, authorised by `passkey`.
+    /// Mark the request approved and save its rule in `tx`, authorised by `passkey`. As an edit
+    /// does, this ends what an earlier version of the rule approved, with entries in `events`.
+    /// The caller passes what this returns to [`Requests::end_rule_activity`] once it committed.
     ///
     /// # Errors
     /// [`RequestError::AlreadyDecided`] if it is no longer pending, and
@@ -149,10 +152,12 @@ impl<'a> PreparedPermission<'a> {
         tx: &mut WriteTx,
         passkey: &Enrolled,
         now: i64,
-    ) -> Result<(), RequestError> {
+        events: &mut Vec<AuditEvent>,
+    ) -> Result<Vec<Revoked>, RequestError> {
         approve_row(tx, &self.id, self.hash, now).await?;
-        self.rules.store(tx, passkey, now).await?;
-        self.rules.link_request(tx, &self.id).await
+        let affected = self.rules.replace(tx, passkey, now, events).await?;
+        self.rules.link_request(tx, &self.id).await?;
+        Ok(affected)
     }
 }
 
@@ -264,11 +269,14 @@ impl Requests {
                 return Err(RequestError::Internal("a token changed its request"));
             }
             let prepared = PreparedPermission::new(id, &hash, &plan)?;
-            let (mut tx, passkey, events) = assertion
+            let (mut tx, passkey, mut events) = assertion
                 .begin_recorded(&this.audit, &this.pool, |passkey| prepared.entries(passkey))
                 .await?;
-            prepared.apply(&mut tx, &passkey, this.clock.now()).await?;
+            let affected = prepared
+                .apply(&mut tx, &passkey, this.clock.now(), &mut events)
+                .await?;
             commit_recorded(&this.audit, tx, events).await?;
+            this.end_rule_activity(affected);
             this.bus.publish(prepared.id());
             Ok(())
         })

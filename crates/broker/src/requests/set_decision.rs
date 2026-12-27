@@ -230,7 +230,7 @@ impl Requests {
             });
         }
 
-        let (mut tx, passkey, events) = assertion
+        let (mut tx, passkey, mut events) = assertion
             .begin_recorded(&self.audit, &self.pool, |passkey| {
                 let approved = prepared.iter().flat_map(|one| one.entries(passkey));
                 let denied = left_out
@@ -240,11 +240,13 @@ impl Requests {
             })
             .await?;
         let mut ended = Vec::with_capacity(prepared.len());
+        let mut affected = Vec::new();
         for one in &prepared {
             ended.push(match one {
                 Next::Grant(one) => self.apply_approval(&mut tx, &passkey, one).await?,
                 Next::Rule(one) => {
-                    one.apply(&mut tx, &passkey, self.clock.now()).await?;
+                    let now = self.clock.now();
+                    affected.extend(one.apply(&mut tx, &passkey, now, &mut events).await?);
                     Vec::new()
                 }
             });
@@ -265,6 +267,7 @@ impl Requests {
         }
         commit_recorded(&self.audit, tx, events).await?;
 
+        self.end_rule_activity(affected);
         for (one, ended) in prepared.iter().zip(ended) {
             match one {
                 Next::Grant(one) => self.publish_approved(ended, one),

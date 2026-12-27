@@ -184,7 +184,8 @@ the owner.
 - **These calls do not count against the agent's [request
   limits](configuration.md#request-limits),** because they ring nobody. One rule approves up to
   [100000 calls a day](configuration.md#calls-that-a-rule-approves). A deployment counts as one.
-- **Pausing or removing the rule, or its end date,** ends what it approved. A call that is waiting for
+- **Pausing, changing or removing the rule, or its end date,** ends what it approved. So does approving a
+  permission [asked for ahead](agent-protocol.md#post-v1requests) that replaces the rule. A call that is waiting for
   its answer is cut off, and a deployment gets no further step. What was already sent may
   still take effect.
 - **A new key for the agent** (`warden-server agent set-key`) puts its rules in review and ends what
