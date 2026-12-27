@@ -101,7 +101,8 @@ pub(super) async fn seed_history(pool: &sqlx::PgPool) {
 /// 20000 calls of `bot` that a rule approved, one a second from time 1 on, all sent and answered.
 /// Call `i` has the id `call-<i>` and the operation `op-<i>`. The caller adds what is to be found
 /// among them, then runs `ANALYZE`, which reads all rows of tables as small as these: the plans
-/// do not depend on chance.
+/// do not depend on chance. It names the tables that were filled: without names it locks those of
+/// every test on the server at once, which are more than the server has locks for.
 pub(super) async fn seed_calls_of_a_rule(pool: &sqlx::PgPool) {
     sqlx::raw_sql(
         "INSERT INTO agents(name,key_hash,created_at) VALUES('bot','b',0),('other','o',0);
@@ -180,7 +181,8 @@ async fn a_live_call_is_found_without_reading_those_that_are_over() {
         INSERT INTO requests(id,agent,fingerprint,dedupe_key,body,approval_token_hash,status,
                              created_at,expires_at)
             VALUES('waiting','bot','f','bot|operation|op-waiting','{}','t','pending',4000,20000);
-        ANALYZE;",
+        ANALYZE agents, passkeys, automatic_rules, automatic_rule_versions, requests,
+            history_repositories, proxy_operations, automatic_decisions;",
     )
     .execute(&pool)
     .await
