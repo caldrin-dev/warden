@@ -578,6 +578,25 @@ def check_decisions(browser, origin, check):
               and ("Jan 1, 2030" in receipt) == (action == "approve")
               and ("No rule added" in receipt) == (action == "approve"), receipt)
 
+    page.route("**/finish", lambda route: route.fulfill(json={
+        "message": "Approved for 8h.", "rule_ends": 1893456000
+    }))
+    page.goto(origin + "/approve-ahead.html")
+    page.locator("#approve").click()
+    page.locator(".receipt-status").wait_for()
+    receipt = page.locator("#approval").inner_text()
+    check("the receipt of a permission asked for ahead says when its rule ends",
+          "Approved for 8h." in receipt and "Rule added until" in receipt and "Jan 1, 2030" in receipt
+          and "No rule added" not in receipt and "Grant expiry" not in receipt
+          and page.locator('a[href="/grants"].btn').count() == 1, receipt)
+    page.set_viewport_size({"width": 320, "height": 568})
+    page.goto(origin + "/approve-ahead.html")
+    page.locator("#approve").click()
+    page.locator(".receipt-status").wait_for()
+    ends, button = (page.get_by_text(text).bounding_box() for text in ("Rule added until", "Back to requests"))
+    check("and shows it with its buttons on a small phone",
+          ends["y"] >= 0 and button["y"] + button["height"] <= 568, str((ends, button)))
+
     for name, in_part in [("approve-github-token-part", True), ("approve-github-token-many", False)]:
         page.goto(f"{origin}/{name}.html")
         shown = page.locator("#approval")

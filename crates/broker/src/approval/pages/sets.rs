@@ -31,6 +31,17 @@ fn choice(at: usize, value: &str, label: &str, means: &str) -> Html {
     }
 }
 
+/// What Always approve does for `view`. A permission is asked for ahead of its calls: there is
+/// none now.
+const fn always_means(view: &PendingView) -> &'static str {
+    match view.destination {
+        Destination::Permission(_) => {
+            "These calls never ask you, until you pause or remove the rule."
+        }
+        _ => "Now, and later without asking you.",
+    }
+}
+
 /// The permission `at` of `count`, counted from 1, which can be approved unless there is a
 /// `refusal`.
 fn entry(at: usize, count: usize, entry: &SetEntry, refusal: Option<&str>, offer: &Offer) -> Html {
@@ -64,7 +75,7 @@ fn entry(at: usize, count: usize, entry: &SetEntry, refusal: Option<&str>, offer
                 fieldset.choices aria-labelledby=(title) {
                     (choice(at, "approve", "Approve", "For the duration above."))
                     @if rule.is_some() {
-                        (choice(at, "always", "Always approve", "Now, and later without asking you."))
+                        (choice(at, "always", "Always approve", always_means(view)))
                     }
                     (choice(at, "leave_out", "Leave out", "It is denied."))
                     (super::pending::why_ended())

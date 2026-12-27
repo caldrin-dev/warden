@@ -13,10 +13,11 @@ use super::{
     Asked, LinkHosts, NOW, PendingEntry, PendingList, PendingSet, PendingView, RuleTarget, agent,
     api, fingerprint, goal, id, page_fixture, page_for, pending, pending_page, with_rule,
 };
+use crate::approval::pages::approve::TOKEN;
 use crate::approval::pages::{access_page, approve, automatic, history};
 use crate::operation::nomad::Action;
 use crate::operation::permission::{self, Permission};
-use crate::requests::automatic::PermissionTerms;
+use crate::requests::automatic::{PermissionTerms, RulePlan};
 use crate::requests::history::Details;
 use crate::requests::{ActiveGrants, ActiveOperations, Destination, HistoryEntry};
 
@@ -75,16 +76,28 @@ fn target(view: &PendingView) -> RuleTarget {
     RuleTarget::Operation(Box::new(terms.scope.clone()))
 }
 
-/// `view`, for which Always approve saves a rule for the same calls.
-fn offered(view: PendingView) -> Asked {
+/// The rule for the calls of `view` that Always approve saves.
+fn always(view: &PendingView) -> RulePlan {
     let (_, mut plan) = page_fixture();
-    plan.scopes[0].target = target(&view);
+    plan.scopes[0].target = target(view);
     plan.scopes[0].expires_at = None;
+    plan
+}
+
+/// `view` in a set, with Always approve.
+fn offered(view: PendingView) -> Asked {
     Asked {
         request: Some(view.request.clone()),
+        offer: Ok((always(&view), "1".repeat(64))),
         view: Ok(view),
-        offer: Ok((plan, "1".repeat(64))),
     }
+}
+
+/// Where Always approve on the page of one permission leads.
+fn review() -> Html {
+    let view = deploy();
+    let approval = Some((eight_hours(), &view, TOKEN));
+    automatic::review(&always(&view), "reviewed", "{}", approval)
 }
 
 fn set() -> Html {
@@ -168,6 +181,7 @@ pub(in crate::approval::pages::tests) fn pages() -> Vec<(&'static str, Html)> {
         ("approve-ahead", approve(&deploy(), &hosts, NOW)),
         ("approve-ahead-read", approve(&read(), &hosts, NOW)),
         ("approve-ahead-set", set()),
+        ("automatic-ahead-review", review()),
         ("pending-ahead", waiting()),
         ("access-ahead", saved()),
         ("history-ahead", past()),
@@ -189,6 +203,56 @@ fn a_permission_says_what_it_allows_and_that_nobody_is_asked() {
         }
     }
     assert!(!alone.contains("Approve once"), "{alone}");
+    assert!(alone.contains("You cannot approve just one"), "{alone}");
+}
+
+/// No call exists yet, so none is approved now.
+#[test]
+fn a_set_does_not_say_that_a_permission_is_for_a_call_now() {
+    let page = set().into_string();
+    let now = "Now, and later without asking you.";
+    let ahead = "These calls never ask you, until you pause or remove the rule.";
+    assert_eq!(page.matches(ahead).count(), 2, "{page}");
+    assert_eq!(page.matches(now).count(), 1, "{page}");
+}
+
+/// The review from the page of one permission says what the rule allows, with the red warning,
+/// and approves no call now.
+#[test]
+fn the_review_of_a_permission_says_what_the_rule_allows() {
+    let page = review().into_string();
+    for said in [
+        "Can run any code, keep access, replace the broker or stop this job.",
+        "Matching calls are approved without asking you, whatever else they say.",
+        "Approve and save rule",
+        WHY,
+    ] {
+        assert!(page.contains(said), "{said}: {page}");
+    }
+    for call in ["Approves now", "Approve this request for"] {
+        assert!(!page.contains(call), "{call}: {page}");
+    }
+}
+
+/// Two permissions that differ only in where, or in the log, have different lines in the
+/// notification, on Pending and in History.
+#[test]
+fn a_line_names_the_region_and_the_log_unless_they_are_the_usual() {
+    let line = |region: &str, logs| {
+        let Access::Permission(mut wanted) = deploy().request.access else {
+            panic!("not a permission")
+        };
+        let Provider::Nomad { region: named, .. } = &mut wanted.provider;
+        region.clone_into(named);
+        wanted.logs = logs;
+        permission::summary_ahead(&wanted)
+    };
+    let usual = line("global", false);
+    assert!(usual.ends_with(" web in namespace default"), "{usual}");
+    let west = format!("{usual}, region west");
+    assert_eq!(line("west", false), west);
+    let log = ", and read one log of each deployment";
+    assert_eq!(line("west", true), format!("{west}{log}"));
 }
 
 /// The lines of a set on Pending tell its permissions apart, each with its own warning.

@@ -270,6 +270,8 @@ mod tests {
         let mut full = short.clone();
         full["provider"] = json!({"nomad": {"namespace": "build", "region": "west"}});
         full["target"] = json!("other");
+        // In any case, as on the command line.
+        full["repository"] = json!("Example/Service");
         let needs = json!([{"access": short, "secs": 60}, {"access": full, "secs": 60}]);
         let needs = serde_json::to_value(read(&needs).await.unwrap()).unwrap();
         for (at, target, namespace) in [(0, "cluster", "default"), (1, "other", "build")] {

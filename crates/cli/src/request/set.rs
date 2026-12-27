@@ -24,6 +24,7 @@ use warden_broker_proto::{
     StatusAnswer, TargetName, UnixUser, Withheld,
 };
 
+use self::kept::Kept;
 use self::waiting::Wait;
 use super::wait::{ENDS_UNATTENDED, GaveUp, decision_timeout};
 use super::{
@@ -41,6 +42,7 @@ use crate::{
     revoke, tell, unix_now,
 };
 
+mod kept;
 mod waiting;
 
 /// The options of `warden request --file`.
@@ -534,10 +536,15 @@ impl Asking<'_> {
     async fn interrupted(&self, made: &SetResponse, outcomes: &[Option<Outcome>]) -> Exit {
         let mut undecided = self.made_here(made);
         undecided.retain(|(at, _)| outcomes[*at].is_none());
-        let kept: Vec<&Id> = outcomes
+        let kept: Vec<Kept<'_>> = self
+            .members
             .iter()
-            .filter_map(|outcome| match outcome {
-                Some(Outcome::Approved { grant, .. }) => grant.as_ref(),
+            .zip(outcomes)
+            .filter_map(|(member, outcome)| match outcome {
+                Some(Outcome::Approved { grant, .. }) => Some(Kept {
+                    what: describe(&member.req.access),
+                    grant: grant.as_ref(),
+                }),
                 _ => None,
             })
             .collect();
@@ -545,9 +552,14 @@ impl Asking<'_> {
     }
 
     /// Withdraw what still waits of `set`. An approval of one of the `undecided` that came
-    /// first has a grant that nobody will use, which is revoked. The `kept` grants are set up
-    /// here and stay. All of it within [`CANCEL_TIMEOUT`].
-    async fn withdraw(&self, set: Option<&Id>, undecided: &[(usize, &Id)], kept: &[&Id]) -> Exit {
+    /// first has a grant that nobody will use, which is revoked. What is `kept` stays. All of it
+    /// within [`CANCEL_TIMEOUT`].
+    async fn withdraw(
+        &self,
+        set: Option<&Id>,
+        undecided: &[(usize, &Id)],
+        kept: &[Kept<'_>],
+    ) -> Exit {
         let session = self.members.first().and_then(|m| m.req.session.as_ref());
         let work = async {
             let mut said = Vec::new();
@@ -576,16 +588,7 @@ impl Asking<'_> {
         if said.is_empty() {
             said.push("no request of this command was waiting".to_owned());
         }
-        if !kept.is_empty() {
-            let revoke: Vec<String> = kept
-                .iter()
-                .map(|id| format!("`{}`", revoke::command(id, session)))
-                .collect();
-            said.push(format!(
-                "what was approved before is set up and stays; if it is not wanted: {}",
-                revoke.join(", ")
-            ));
-        }
+        said.extend(kept.iter().map(|kept| kept.say(session)));
         Exit::new(
             EXIT_INTERRUPTED,
             sanitize(&format!("interrupted; {}", said.join("; "))),

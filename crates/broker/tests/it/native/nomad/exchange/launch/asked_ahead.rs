@@ -253,6 +253,7 @@ async fn changed_terms_are_refused() {
     let (_, token) = waiting(&f, &access).await;
     let page = f.broker.get(&format!("/approve/{token}")).await.body;
     assert!(page.contains("replaces your rule"), "{page}");
+    assert!(page.contains("have not finished end."), "{page}");
     let begun = f.broker.begin_approval(&token, Window::H1).await;
     let (ceremony, credential) = TestBroker::sign(&mut auth, &begun);
     change(

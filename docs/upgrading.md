@@ -68,6 +68,9 @@ audit log. The way back is the backup, in a **new database**: follow [Going back
 step 2, the restored database prints `3`. **You lose what happened since the backup**, as that section
 says.
 
+In its step 6, you do not have to put the CLI back: 0.37.0 takes the launches of the new CLI. Only
+`warden check` and the new forms of `warden request` say that the broker is too old.
+
 ## Upgrading from 0.36.0
 
 **0.37.0 needs [migration 0010](postgres.md#migration-0010), applied while the

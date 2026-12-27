@@ -75,6 +75,7 @@ pub(super) fn replaced(rule: Option<&Rule>) -> Html {
                 } @else {
                     "has no end date."
                 }
+                " Calls that it approved and that have not finished end."
             }
         }
     }

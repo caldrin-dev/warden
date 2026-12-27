@@ -751,8 +751,8 @@ for each type of call that the work makes: `deploy_job` does not cover `read_job
   also covers deployments without a log.
 - `--for` is `8h` by default.
 - The target, the project and the repository are those that the checkout is enrolled for.
-  Elsewhere, name all three with `--target`, `--project` and `--repository`, or the
-  command exits 64. In a file, `target`, `project`, `repository` and `provider` can be
+  Elsewhere, and on Linux, where `warden launch` does not run, name all three with
+  `--target`, `--project` and `--repository`, or the command exits 64. In a file, `target`, `project`, `repository` and `provider` can be
   left out in the same way.
 
 The owner approves it for a time, or always. There is no grant: until the approval ends,
@@ -820,8 +820,9 @@ It exits:
   be reached, the owner was not asked: run it again shortly;
 - 64 for a list it cannot ask for, before anything is requested;
 - 130 after Ctrl-C or SIGTERM. That withdraws what still waits, and revokes a grant
-  approved just before that the command had not set up. Grants that are set up stay,
-  and the message names them.
+  approved just before that the command had not set up. What was approved before stays,
+  and the message names it: a grant with the command that revokes it, and calls of `warden
+  launch`, which only the owner can end.
 
 Two permissions that replace each other, such as two SSH accounts on one target,
 cannot be in one list: the broker refuses it whole and says which. [Calls of `warden
