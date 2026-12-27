@@ -1198,7 +1198,9 @@ permission for calls of `warden launch`, which can only be checked:
  "action":{"nomad":"list_jobs"},"provider":{"nomad":{"namespace":"default","region":"global"}}}
 ```
 
-It may also name a `resource`, and `"logs":true`. `secs` is whole minutes, from
+It may also name a `resource`, and `"logs":true`. A field of `access` that its
+kind does not have is refused with `400` and named, where `POST /v1/requests`
+ignores it: the answer would be about something else. `secs` is whole minutes, from
 60 to 365 days. `200` answers each need in order:
 
 ```json
@@ -1211,7 +1213,7 @@ It may also name a `resource`, and `"logs":true`. `secs` is whole minutes, from
   the need carries that grant's `public_key`.
 - `pending`: a request like it waits for the owner.
 - `needs_approval`: ask with `POST /v1/requests`.
-- `impossible`: no approval gives it, for the `reason` stated.
+- `impossible`: a request now would not give it, for the `reason` stated.
 
 A grant or rule covers a need if it lasts until
 `now + secs - min(secs / 10, 300)`. The answer is a snapshot: see [the limits of

@@ -685,7 +685,7 @@ It prints one line for each need, or with `--json` the broker's answer:
 | `allowed` | A live grant or a rule covers it. `allowed until` gives the true end. |
 | `waiting for the owner` | A request like it is pending. |
 | `needs the owner's approval` | Ask for it with `warden request`. |
-| `not possible` | No approval would give it; the line says why. |
+| `not possible` | Asking the owner now would not give it; the line says why. |
 
 It exits 0 only if every need is allowed, 5 if not, 1 on an error or a broker too
 old to check, and 64 for wrong arguments.
@@ -699,17 +699,28 @@ The answer is a snapshot, and its limits are these:
 - A grant can be revoked, and a rule paused, right after.
 - The secret backend is not read. A rule whose destination changed since it was
   saved still answers `allowed`, and the real request then asks the owner. A
-  target or secret that does not exist answers `needs the owner's approval`, as
-  does a time longer than the provider allows when no rule covers the need.
+  target or secret that does not exist answers `needs the owner's approval`. A
+  live API grant still answers `allowed` after its secret's settings changed,
+  though its calls are then refused.
+- A provider's limit on the time of a grant is not looked at. Each request must
+  stay within it: a longer one is refused, also when a rule answers `allowed` for
+  the whole time.
+- A live API grant that was asked for with `--methods` or `--path` does not cover
+  a check without them, as only the secret's settings say what the default is.
+  Give both, as you did in the request.
 - `waiting for the owner` matches as a new request would: for SSH by target only,
   so the pending request may be for another user, and for a release by
   repository and tag, not commit.
 - A rule for a whole GitHub installation answers `needs the owner's approval`,
   though the request may be approved at once.
 - A grant whose daily calls, sessions or signatures are used up does not count,
-  although they return the next day.
+  although they return the next day. If a rule would only hand out that same
+  signing grant again, the answer is `not possible`, with the reason. So it is
+  when a rule for calls through `warden launch` has none left today.
 - A rule that approves again and again answers `allowed` even if each grant is
   shorter than the asked time: ask again when one ends.
+- A read [enrolled for a trusted device](trusted-devices.md#use-and-revoke)
+  answers `allowed` for any time, though each request for it has the limits above.
 - The limits on how many requests an agent makes are not looked at.
 
 ## Requesting access
