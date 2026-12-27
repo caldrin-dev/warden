@@ -1,6 +1,6 @@
 //! A broker-derived Nomad policy bound to one owner decision.
 use super::permission::Permission;
-use super::{Answer, Error, Guard, digest};
+use super::{Answer, Error, Guard, Sent, digest};
 use http::{HeaderValue, Method};
 use std::time::Duration;
 use warden_broker_proto::operation::{Digest, Operation, Provider, Request, Transport};
@@ -126,12 +126,23 @@ pub fn classify(request: Request<'_>) -> Result<Classification, Error> {
     })
 }
 
-/// Rebuild the operation from actual bytes and trusted catalog state. Any
-/// failure returns no result to the ledger, so the spend stays uncertain.
-pub async fn execute(guard: Guard<'_>, request: Request<'_>) -> Option<Reply> {
+/// Rebuild the operation from actual bytes and trusted catalog state. A failure to log in or
+/// set the call up sends nothing and is [`Sent::Never`]. Any other failure says nothing of how
+/// far the call got, so the spend stays uncertain.
+pub async fn execute(guard: Guard<'_>, request: Request<'_>) -> Sent<Reply> {
     if is_stream(request) {
-        return None;
+        return Sent::Unknown;
     }
+    let prepared = match prepare(&guard, request).await {
+        Ok(prepared) => prepared,
+        Err(why) => return why.into(),
+    };
+    send(guard, prepared)
+        .await
+        .map_or(Sent::Unknown, Sent::Answered)
+}
+
+async fn send(guard: Guard<'_>, prepared: Prepared) -> Option<Reply> {
     let state = guard.state();
     let Prepared {
         client,
@@ -139,7 +150,7 @@ pub async fn execute(guard: Guard<'_>, request: Request<'_>) -> Option<Reply> {
         token,
         expiry,
         policy,
-    } = prepare(&guard, request).await?;
+    } = prepared;
     guard.before_send().await.ok()?;
     let reply = tokio::time::timeout(remaining(expiry, state.clock.now())?, async {
         let response = client.execute(call).await.ok()?;
@@ -161,50 +172,72 @@ struct Prepared {
     policy: Classification,
 }
 
-async fn prepare(guard: &Guard<'_>, request: Request<'_>) -> Option<Prepared> {
+/// Why a call is not ready to be sent. Nothing was sent either way.
+enum Unready {
+    /// Warden's own login or setup failed, with the provider's status if it refused.
+    Refused(Option<u16>),
+    /// The call or its launch is over, which whatever ended it has recorded.
+    Over,
+}
+
+impl<T> From<Unready> for Sent<T> {
+    fn from(why: Unready) -> Self {
+        match why {
+            Unready::Refused(status) => Self::Never(status),
+            Unready::Over => Self::Unknown,
+        }
+    }
+}
+
+async fn prepare(guard: &Guard<'_>, request: Request<'_>) -> Result<Prepared, Unready> {
+    const SETUP: Unready = Unready::Refused(None);
     let state = guard.state();
     let scope = guard.scope();
-    let policy = classify(request).ok()?;
+    let policy = classify(request).map_err(|_| SETUP)?;
     if scope.provider != policy.provider
         || scope.authority != policy.authority
         || scope.output != policy.output
         || Operation::bind(scope, request, state.clock.now())
-            .ok()?
+            .map_err(|_| SETUP)?
             .digest()
             != guard.digest()
     {
-        return None;
+        return Err(SETUP);
     }
-    let target = state.backend.nomad_management(&scope.target).await.ok()?;
+    let target = state.backend.nomad_management(&scope.target).await;
+    let target = target.map_err(|_| SETUP)?;
     if scope.destination.as_str() != target.destination() {
-        return None;
+        return Err(SETUP);
     }
     let path = streams::upstream_path(request);
     let address = format!("{}{path}", target.origin());
-    let url = url::Url::parse(&address).ok()?;
+    let url = url::Url::parse(&address).map_err(|_| SETUP)?;
     if url.as_str() != address
         || url.origin() != target.0.origin.origin()
         || url.fragment().is_some()
     {
-        return None;
+        return Err(SETUP);
     }
     let mut call = target.0.client.request(request.method.clone(), url);
     for &(name, value) in request.headers {
         call = call.header(name, value);
     }
-    let mut call = call.body(request.body.to_vec()).build().ok()?;
-    guard.check_live().await.ok()?;
-    let (token, expiry) = crate::delegate::management_login(guard, &target, state).await?;
+    let call = call.body(request.body.to_vec()).build();
+    let mut call = call.map_err(|_| SETUP)?;
+    guard.check_live().await.map_err(|_| Unready::Over)?;
+    let (token, expiry) = crate::delegate::management_login(guard, &target, state)
+        .await
+        .map_err(Unready::Refused)?;
     // Rotation can race a successful login. Re-read the destination and
     // peer identities before the final launch and revocation check.
-    let current = state.backend.nomad_management(&scope.target).await.ok()?;
-    if current.destination() != target.destination() {
-        return None;
+    let current = state.backend.nomad_management(&scope.target).await;
+    if current.map_err(|_| SETUP)?.destination() != target.destination() {
+        return Err(SETUP);
     }
-    let mut header = HeaderValue::from_str(&token).ok()?;
+    let mut header = HeaderValue::from_str(&token).map_err(|_| SETUP)?;
     header.set_sensitive(true);
     call.headers_mut().insert("x-nomad-token", header);
-    Some(Prepared {
+    Ok(Prepared {
         client: target.0.client.clone(),
         call,
         token,

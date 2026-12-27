@@ -33,6 +33,7 @@ use zeroize::Zeroizing;
 use super::{HANG, SignedCli, profile, stream::connect, stream::serve};
 
 const JOBS: &str = "/v1/jobs?namespace=build&region=west";
+const FORCE: &str = "/v1/job/demo/periodic/force?namespace=build&region=west";
 const EXEC: &str = "/v1/client/allocation/11111111-1111-4111-8111-111111111111/exec?namespace=build&region=west&task=app&tty=false&command=%5B%22pwd%22%5D";
 
 /// Stops the first call to a route on its way to the broker or back.
@@ -315,6 +316,16 @@ async fn tool(mode: &str) {
         connection.shutdown().await.unwrap();
     }
     println!("\nasked by {}", std::process::id());
+    if mode == "refused-fixture" {
+        // The command fails once it has the answer, so that the launch says what to check.
+        let mut answer = String::new();
+        BufReader::new(connection)
+            .read_line(&mut answer)
+            .await
+            .unwrap();
+        println!("\n{}", answer.trim_end());
+        std::process::exit(7);
+    }
     if mode == "half-fixture" {
         let mut answer = String::new();
         connection.read_to_string(&mut answer).await.unwrap();
@@ -369,7 +380,15 @@ async fn ask(mode: &str) -> TlsStream<TcpStream> {
     } else {
         (JOBS, "")
     };
-    let call = format!("GET {path} HTTP/1.1\r\nHost: {address}\r\nAccept: */*\r\n{upgrade}\r\n");
+    // Every call but this one only reads.
+    let (method, path, length) = if mode == "refused-fixture" {
+        ("POST", FORCE, "Content-Length: 0\r\n")
+    } else {
+        ("GET", path, "")
+    };
+    let call = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {address}\r\nAccept: */*\r\n{length}{upgrade}\r\n"
+    );
     connection.write_all(call.as_bytes()).await.unwrap();
     connection.flush().await.unwrap();
     connection
@@ -653,6 +672,24 @@ fn script(upstream: &HttpsUpstream, gate: Option<&Gate>, is_lost: bool) {
         answer = answer.cut();
     }
     upstream.script_route(JOBS, answer);
+}
+
+/// The broker knows that nothing was sent, so the launch asks for no check.
+#[tokio::test]
+async fn a_call_that_was_never_sent_leaves_nothing_to_check() {
+    let (f, _) = Fixture::start("refused-fixture", false, None).await;
+    let token = f.token().await;
+    f.upstream
+        .script_route("/v1/acl/login", Scripted::with_body(403, "denied"));
+    f.approve(&token).await;
+    let (_, upstream, output) = f.ended().await;
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{said}");
+    assert!(said.contains("Not sent:"), "{said}");
+    assert!(!said.contains("may have changed something"), "{said}");
+    assert!(!said.contains("outcome is unknown"), "{said}");
+    let received = upstream.received();
+    assert!(received.iter().all(|call| call.path_and_query != FORCE));
 }
 
 /// The end of its stream is not the end of the tool.

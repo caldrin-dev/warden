@@ -3,9 +3,11 @@
 
 use sqlx::Row as _;
 use sqlx::postgres::PgRow;
+use warden_broker_proto::launch::not_sent;
 use warden_broker_proto::operation::OperationAccess;
 
 use super::RequestError;
+use crate::operation::EndedBy;
 
 /// What became of an approved call.
 #[derive(Debug, Clone, Copy)]
@@ -28,17 +30,31 @@ pub(crate) enum Sent {
     /// Its approval was used, which comes just before the call is sent. No answer is on
     /// record, so it may or may not have been sent and have taken effect.
     Unanswered,
+    /// Its approval was used, and warden could not log in to the provider, which gave this HTTP
+    /// status if it gave one.
+    Refused(Option<u16>),
     /// The provider answered with this HTTP status.
     Answered(u16),
 }
 
 impl Sent {
-    /// How far a call in `phase` went. `status` is the one that the provider answered.
-    fn of(phase: &str, status: Option<i64>) -> Result<Self, RequestError> {
+    /// How far a call in `phase` went. `status` is the one that the provider answered, and
+    /// `ended_by` and `login` say whether warden's login was refused.
+    fn of(
+        phase: &str,
+        status: Option<i64>,
+        ended_by: Option<&str>,
+        login: Option<i64>,
+    ) -> Result<Self, RequestError> {
+        let http = |status: i64| {
+            u16::try_from(status)
+                .map_err(|_| RequestError::Internal("the HTTP status of a call is no status"))
+        };
         match (status, phase) {
-            (Some(status), _) => u16::try_from(status)
-                .map(Self::Answered)
-                .map_err(|_| RequestError::Internal("the HTTP status of a call is no status")),
+            (Some(status), _) => http(status).map(Self::Answered),
+            (None, "revoked") if ended_by == Some(EndedBy::LoginRefused.as_str()) => {
+                login.map(http).transpose().map(Self::Refused)
+            }
             (None, "approved" | "revoked") => Ok(Self::No),
             (None, "consumed") => Ok(Self::Unanswered),
             _ => Err(RequestError::Internal("unknown phase of a call")),
@@ -79,12 +95,22 @@ impl CallOutcome {
         let steps: i64 = row.try_get("steps")?;
         let registration = match row.try_get::<Option<&str>, _>("last_step")? {
             None => Sent::No,
-            Some(phase) if steps == 1 => Sent::of(phase, row.try_get("step_status")?)?,
+            Some(phase) if steps == 1 => Sent::of(
+                phase,
+                row.try_get("step_status")?,
+                row.try_get("step_ended_by")?,
+                row.try_get("step_login_status")?,
+            )?,
             Some(_) => Sent::Answered(200),
         };
         let answered: i64 = row.try_get("steps_answered")?;
         Ok(Some(Self {
-            sent: Sent::of(phase, row.try_get("http_status")?)?,
+            sent: Sent::of(
+                phase,
+                row.try_get("http_status")?,
+                row.try_get("call_ended_by")?,
+                row.try_get("login_status")?,
+            )?,
             over: row.try_get("call_over")?,
             restarted: row.try_get("restarted")?,
             registration,
@@ -104,6 +130,8 @@ impl CallOutcome {
             ),
         };
         match (self.sent, self.registration) {
+            (Sent::Refused(status), _) => not_sent(provider, status),
+            (_, Sent::Refused(status)) => format!("Registration: {}", not_sent(provider, status)),
             (_, Sent::Unanswered) => unanswered("Registration"),
             (_, Sent::Answered(status)) => match (refusal(provider, status), self.reads) {
                 (Some(refused), _) => format!("Registration: {refused}{}", doubt(status)),

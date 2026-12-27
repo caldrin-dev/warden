@@ -199,8 +199,10 @@ state the audit log and the server's clock are. It stops a call that is not sent
 that is waiting for its answer, and refuses every step a deployment has left. It cannot undo
 what was already sent, which may still take effect.
 
-**History** then says how far the call went: never sent, outcome unknown, refused, answered with
-a redirect or an error, or completed. For a deployment it says which step that was, whether the
+**History** then says how far the call went: never sent, not sent, outcome unknown, refused,
+answered with a redirect or an error, or completed. A call is *not sent* when the provider refused
+or did not answer warden's own login, or warden could not log in or set the call up, after the approval was
+used: nothing was changed, and the agent can ask again. For a deployment it says which step that was, whether the
 job was registered and how many reads were answered after it. An unknown outcome means that the approval
 was used and no answer is on record, so the call may have been carried out: look at Nomad before
 you repeat it. When a restart of the broker cut the call off, History says so.
@@ -220,6 +222,7 @@ say it:
 |---|---|---|---|
 | Its time was over before it was sent | Expired, never sent | `expired` | `approved` alone |
 | It was ended before it was sent | Never sent, revoked, with the time and by whom | `revoked` | `revoked`, `by` |
+| Its approval was used and warden's login or setup failed | Not sent: Nomad refused warden's own login (403). Nothing was changed, and you can ask again. If Nomad gave no status: Not sent: warden could not log in to Nomad. Nothing was changed, and you can ask again | `error`: the same words | `consumed`, then `never-sent`, `by`, `http_status` of the login |
 | It was answered below 300 | Completed | `error`: completed | `completed`, `http_status` |
 | Nomad answered with a redirect | Nomad answered with a redirect (307), which warden does not follow | `error`: the same words | `completed`, `http_status` |
 | Nomad refused it | Nomad refused it (409) | `error`: Nomad refused it (409) | `completed`, `http_status` |
@@ -228,7 +231,8 @@ say it:
 | After the plan of a deployment was answered, the owner revoked it, its agent was revoked, its rule stopped, also by a new key of its agent, or the broker restarted | How far it went, and revoked, by whom | `revoked` | `completed` for the plan, then `revoked`, `by` |
 
 `by` is `owner`, `agent`, `caller timeout`, `launch closed`, `launch not renewed`, `agent
-revoked`, `broker restarted`, `automatic approval rule stopped` or `agent key changed`. A single call whose approval
+revoked`, `broker restarted`, `automatic approval rule stopped`, `agent key changed` or, for
+`never-sent`, `login refused`. A single call whose approval
 was used never reads as revoked, whatever stopped it. One whose time is over ended by that, and
 nothing that happens later changes its record, except that the owner can still revoke one that was
 not sent while its launch is open. When a deployment is revoked, each step that was under way or allowed has an entry of

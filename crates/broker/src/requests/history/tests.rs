@@ -56,7 +56,9 @@ async fn seed(pool: &PgPool) {
                   ('g3','revoked','other',900,115,20000,'{}',200);
         INSERT INTO automatic_decisions(request_id,rule_id,revision,grant_id,reused)
             VALUES('reused',repeat('a',32),1,'g1',1);
-        ANALYZE;",
+        ANALYZE agents, passkeys, automatic_rules, automatic_rule_versions, requests,
+            history_repositories, proxy_operations, automatic_decisions, proxy_closed,
+            github_request_refusals, grants;",
     )
     .execute(pool)
     .await

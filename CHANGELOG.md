@@ -6,12 +6,23 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+**Schedule a stopped upgrade.** Stop the broker, back up the database, apply [migration
+0012](docs/postgres.md#migration-0012), then start the new version. The new broker does not start
+without it, and 0.38.0 refuses the database once it is applied.
+
 ### Added
 
 - Approval pages can say what a call to Tailscale's API does, warn when it is dangerous and list what
   a new key can do. A call that warden cannot fully read is shown as unknown, in red. No target can be
   a tailnet yet, so no such call can be made. See [Tailscale
   calls](docs/proxy-operation.md#tailscale-calls).
+
+### Changed
+
+- An approved call that was never sent, because Nomad refused or did not answer warden's own
+  login, or warden could not log in or set the call up, now says `Not sent: … Nothing was
+  changed, and you can ask again.` in History, to the agent and to the launcher. It used to read as one that may
+  have been carried out.
 
 ## [0.38.0] - 2026-12-27
 

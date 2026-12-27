@@ -227,6 +227,7 @@ enum Signed {
 /// leaves, so that its outcome is recorded.
 async fn call(
     signed: Use,
+    reference: &Reference,
     target: &str,
     caller: &Arc<Caller>,
     generation: &Generation<'_>,
@@ -246,7 +247,14 @@ async fn call(
             generation.sent.leave(caller);
             exchange.await
         }
-    }?;
+    };
+    let answer = match answer {
+        // Only the broker's own answer can say that nothing was sent.
+        Err(why) if why.is::<Refused>() => {
+            return Err(explained(why, reference, caller, generation).await);
+        }
+        answer => answer?,
+    };
     let _ = caller.answered.set(answer.status);
     let reply = response(answer)?;
     generation.sent.finish(caller);
@@ -260,6 +268,21 @@ async fn call(
         ));
     }
     Ok(reply)
+}
+
+/// `why` the send of `reference` failed, or that the broker never sent it. The tool is told
+/// the second, and the launch then has no call whose outcome is unknown.
+async fn explained(
+    why: anyhow::Error,
+    reference: &Reference,
+    caller: &Arc<Caller>,
+    generation: &Generation<'_>,
+) -> anyhow::Error {
+    let Some(never_sent) = generation.broker.never_sent(reference).await else {
+        return why;
+    };
+    generation.sent.never_sent(caller);
+    never_sent
 }
 
 async fn dispatch(
@@ -352,26 +375,39 @@ async fn dispatch(
     generation.sent.begin(caller);
     let reply = match signed {
         Signed::Call(signed) => {
-            call(signed, &body.request.path_and_query, caller, generation).await?
+            let target = &body.request.path_and_query;
+            call(signed, &reference, target, caller, generation).await?
         }
         Signed::Stream(opening) => {
             return tokio::select! {
                 biased;
-                opened = transfer::open(generation, &body, opening, upgrade, input, sender) => opened,
+                opened = transfer::open(generation, &body, opening, upgrade, input, sender) => {
+                    match opened {
+                        Err(why) => Err(explained(why, &reference, caller, generation).await),
+                        opened => opened,
+                    }
+                }
                 () = caller.gone() => Err(anyhow::anyhow!("stream reader disconnected")),
             };
         }
     };
-    if !matches!(generation.step, Step::Ordinary(_)) {
-        ensure!(
-            reply.status().is_success(),
-            "unsuccessful deployment operation"
-        );
-        if let Step::Run(monitor) = &generation.step {
-            monitor.observe(&body.request.path_and_query, reply.body())?;
-        }
-    }
+    observe_step(generation, &body.request.path_and_query, &reply)?;
     Ok(reply.map(|body| Full::new(body).boxed_unsync()))
+}
+
+/// Refuse to go on with a deployment whose call `target` did not succeed.
+fn observe_step(generation: &Generation<'_>, target: &str, reply: &Response<Bytes>) -> Result<()> {
+    if matches!(generation.step, Step::Ordinary(_)) {
+        return Ok(());
+    }
+    ensure!(
+        reply.status().is_success(),
+        "unsuccessful deployment operation"
+    );
+    if let Step::Run(monitor) = &generation.step {
+        monitor.observe(target, reply.body())?;
+    }
+    Ok(())
 }
 
 /// What the tool gets for a call that failed because of `why`. It learns the reason only from

@@ -149,6 +149,7 @@ def stage(source, target):
     # After the copy, as it fills in what ended each request, which the source does not have.
     target.execute((BROKER / "postgres" / "0010_one_approval_path.sql").read_text())
     target.execute((BROKER / "postgres" / "0011_request_sets.sql").read_text())
+    target.execute((BROKER / "postgres" / "0012_operation_not_sent.sql").read_text())
     target.execute("ANALYZE requests, automatic_checks, grants")
     return counts
 
@@ -211,7 +212,7 @@ def bind_deployment(target, audience_path, revision):
         raise Refusal("retire outstanding approvals and device reads before cutover")
     deployment = secrets.token_hex(16)
     target.execute(
-        "INSERT INTO broker_identity (version,deployment,audience,catalog) VALUES(4,%s,%s,%s)",
+        "INSERT INTO broker_identity (version,deployment,audience,catalog) VALUES(5,%s,%s,%s)",
         (deployment, audience.decode("ascii"), revision),
     )
     return deployment

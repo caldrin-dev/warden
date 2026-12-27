@@ -29,7 +29,7 @@ pub mod nomad;
 pub mod permission;
 pub mod tailscale;
 pub(crate) use by_rule::approved_by_rule;
-pub use dispatch::{Answer, Dispatch, Guard};
+pub use dispatch::{Answer, Dispatch, Guard, Sent};
 pub(crate) use ending::{
     EndedBy, ending_of, keeps_causes, stop_agent, stop_launch, stop_of_changed_key, stop_of_rule,
 };
@@ -46,6 +46,9 @@ pub enum Status {
     Revoked,
     Uncertain,
     Completed,
+    /// Its approval was used, and it was never sent. With the status of warden's refused
+    /// login, if the provider gave one.
+    NeverSent(Option<u16>),
 }
 
 /// A refusal never includes request bytes, credentials or database contents.
@@ -62,6 +65,8 @@ pub enum Error {
     /// is another matter: that is [`Error::Uncertain`].
     #[error("{}", AuditError::CommitUnknown)]
     Unconfirmed,
+    #[error("operation never sent")]
+    NeverSent(Option<u16>),
 }
 
 /// The digest of an adapter's policy, whose text starts with its name and version.
@@ -136,12 +141,13 @@ macro_rules! lease_over {
 pub(crate) use lease_over;
 
 /// SQL for whether the answered row `o` of `proxy_operations` is a deployment that can still
-/// take steps. The provider accepted its plan, and did not refuse its registration: no other
-/// step follows a registration that was refused, so that one is then the only step.
+/// take steps. The provider accepted its plan, and its registration was neither refused nor
+/// left unsent: no other step follows such a one, so that one is then the only step.
 macro_rules! steps_left {
     () => {
         "(o.deployment AND o.http_status = 200 AND NOT
-           (SELECT count(*) = 1 AND count(*) FILTER (WHERE c.http_status <> 200) = 1
+           (SELECT count(*) = 1 AND count(*) FILTER (
+                WHERE c.http_status <> 200 OR c.ended_by = 'login refused') = 1
             FROM proxy_operations c WHERE c.parent = o.operation))"
     };
 }
@@ -266,7 +272,7 @@ async fn status_of(
     let scope = op.scope();
     let now = clock.now();
     let Some(row) = sqlx::query(concat!(
-        "SELECT o.phase, o.live_until <= $4 AS expired, ",
+        "SELECT o.phase, o.ended_by, o.login_status, o.live_until <= $4 AS expired, ",
         is_over!("$4"),
         " AS is_over FROM proxy_operations o
          WHERE o.operation=$1 AND o.digest=$2 AND o.envelope=$3",
@@ -286,6 +292,11 @@ async fn status_of(
         "approved" if row.try_get("expired")? => Status::Expired,
         "approved" if row.try_get("is_over")? => Status::Revoked,
         "approved" => Status::Approved,
+        "revoked" if row.try_get::<Option<&str>, _>("ended_by")? == Some("login refused") => {
+            let status: Option<i64> = row.try_get("login_status")?;
+            let status = status.map(u16::try_from).transpose();
+            Status::NeverSent(status.map_err(|_| Error::Unavailable)?)
+        }
         "revoked" => Status::Revoked,
         "consumed" => Status::Uncertain,
         "completed" => Status::Completed,
@@ -558,6 +569,50 @@ impl<'a> Ledger<'a> {
         }
         let now = self.0.clock.now();
         commit_ending(&log, tx, vec![answered_event(op, answered)], now).await?;
+        Ok(Ok(()))
+    }
+
+    /// Record that the spent `op` was never sent, as warden's own login failed. `status` is
+    /// that of the provider's refusal, if it gave one.
+    async fn never_sent(self, op: &Operation, status: Option<u16>) -> Result<(), Error> {
+        end_access(&self.0.audit, |log| self.never_sent_once(log, op, status))
+            .await
+            .unwrap_or(Err(Error::Unavailable))
+    }
+
+    async fn never_sent_once(
+        self,
+        log: Log,
+        op: &Operation,
+        status: Option<u16>,
+    ) -> Result<Result<(), Error>, RequestError> {
+        let mut tx = begin(&self.0.pool).await?;
+        let now = self.0.clock.now();
+        let by = EndedBy::LoginRefused;
+        // One that was stopped meanwhile keeps what stopped it.
+        let ended = sqlx::query(
+            "UPDATE proxy_operations SET phase='revoked', stopped=true, changed=$1,
+                 ended_by=$2, login_status=$3
+             WHERE operation=$4 AND digest=$5 AND envelope=$6 AND phase='consumed'
+                 AND NOT stopped",
+        )
+        .bind(now)
+        .bind(by.as_str())
+        .bind(status.map(i64::from))
+        .bind(op.scope().operation.as_str())
+        .bind(op.digest().as_str())
+        .bind(op.encode())
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        if ended != 1 {
+            return Ok(Err(Error::Refused));
+        }
+        let mut event = entry(op, "never-sent", None, None, Some(by));
+        if let AuditEvent::ProxyOperation { http_status, .. } = &mut event {
+            *http_status = status;
+        }
+        commit_ending(&log, tx, vec![event], now).await?;
         Ok(Ok(()))
     }
 }

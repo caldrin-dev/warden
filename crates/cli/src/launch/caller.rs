@@ -228,6 +228,14 @@ impl Sent {
         }
     }
 
+    /// The call of `caller` was never sent: it changed nothing and has no outcome, whether or
+    /// not its tool still waits.
+    pub(super) fn never_sent(&self, caller: &Arc<Caller>) {
+        for calls in [&self.open, &self.left] {
+            lock(calls).retain(|one| !Arc::ptr_eq(one, caller));
+        }
+    }
+
     fn changes(&self) -> MutexGuard<'_, Vec<(Weak<Caller>, String)>> {
         self.changes.lock().unwrap_or_else(PoisonError::into_inner)
     }
