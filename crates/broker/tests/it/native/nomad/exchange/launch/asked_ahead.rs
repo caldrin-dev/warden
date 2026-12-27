@@ -563,3 +563,29 @@ async fn an_approved_permission_that_lost_its_rule_is_damaged() {
         assert!(told.status.is_server_error(), "{lost}: {}", told.body);
     }
 }
+
+/// Whoever approves these would believe that the agent can now do something.
+#[tokio::test]
+async fn what_no_call_can_need_never_rings() {
+    let f = Fixture::new().await;
+    let other = |method: &str, path: &str| {
+        let action = json!({"nomad":{"unclassified":{"method":method,"path":path}}});
+        (action, None)
+    };
+    let known = |action: &str, resource: &str| (json!({"nomad":action}), Some(json!(resource)));
+    for (action, resource) in [
+        other("GET", "/"),
+        other("GET", "/v1/"),
+        other("GET", "/ui/jobs"),
+        known("stop_job", ".."),
+        known("plan_job", "."),
+    ] {
+        let mut access = changed(&listing(&f).await, "action", action);
+        if let Some(resource) = resource {
+            access["resource"] = resource;
+        }
+        let refused = ask(&f, &access).await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{access}");
+    }
+    assert_eq!(f.broker.capture.rung().len(), 0);
+}

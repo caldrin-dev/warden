@@ -161,8 +161,7 @@ impl Permission {
         });
         let action = Action::deserialize(&wanted.action).map_err(|_| UNKNOWN.as_str())?;
         let Action::Nomad(known) = &action;
-        let Provider::Nomad { namespace, .. } = &wanted.provider;
-        known.check(wanted.resource.as_deref(), namespace)?;
+        known.check(wanted.resource.as_deref(), &wanted.provider)?;
         if wanted.logs && !matches!(known, nomad::Action::DeployJob) {
             return Err("only a deployment returns the log of a task");
         }
