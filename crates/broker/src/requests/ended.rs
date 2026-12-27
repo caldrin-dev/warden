@@ -4,7 +4,6 @@ use std::collections::HashMap;
 
 use sqlx::Row as _;
 use sqlx::postgres::PgRow;
-use warden_broker_proto::launch::LIVE_SECS;
 use warden_broker_proto::{self as proto, AgentName, Id};
 
 use super::{RequestError, Requests, parse};
@@ -63,7 +62,7 @@ impl Ended {
             | EndedBy::LaunchClosed
             | EndedBy::LaunchNotRenewed
             | EndedBy::BrokerRestarted => "Cancelled",
-            EndedBy::AgentRevoked => "Revoked",
+            EndedBy::AgentRevoked | EndedBy::Rule => "Revoked",
             EndedBy::NoAnswer | EndedBy::NoRepositories | EndedBy::NotSent => "Expired",
             EndedBy::NotNotified => "Failed",
         }
@@ -84,6 +83,7 @@ impl Ended {
             }
             EndedBy::BrokerRestarted => "The broker restarted before you answered.",
             EndedBy::AgentRevoked => "Its agent was revoked before you answered.",
+            EndedBy::Rule => "The automatic approval rule behind it was stopped.",
             EndedBy::NoAnswer => {
                 return format!("You did not answer within {}.", span(self.answer_secs));
             }
@@ -104,7 +104,8 @@ impl Ended {
             }
             EndedBy::NotNotified => "the owner could not be notified".to_owned(),
             EndedBy::NoRepositories => "it named no repositories".to_owned(),
-            EndedBy::NotSent => not_sent(),
+            EndedBy::NotSent => NOT_SENT.to_owned(),
+            EndedBy::Rule => happened(self.by).to_owned(),
             by => format!("{} before the owner decided", happened(by)),
         };
         proto::Ended {
@@ -124,6 +125,7 @@ const fn happened(by: EndedBy) -> &'static str {
         EndedBy::AgentRevoked => "this agent was revoked",
         EndedBy::Owner => "the owner revoked the approval",
         EndedBy::Agent => "the agent withdrew it",
+        EndedBy::Rule => "the automatic approval rule behind it was stopped",
         // These end a request that waits, or come from the time alone.
         EndedBy::NoAnswer | EndedBy::NotNotified | EndedBy::NoRepositories | EndedBy::NotSent => {
             "it is over"
@@ -131,20 +133,16 @@ const fn happened(by: EndedBy) -> &'static str {
     }
 }
 
-fn not_sent() -> String {
-    format!(
-        "the owner approved it, and it was not sent within {}",
-        span(LIVE_SECS)
-    )
-}
+/// Without the five minutes, as the end of a rule or of a launch can come sooner.
+const NOT_SENT: &str = "it was approved, and not sent in time";
 
-/// What an agent is told of an approval that `by` ended before the call was sent, or before the
-/// last step of a deployment.
+/// What an agent is told of an approval, of the owner or of a rule, that `by` ended before the
+/// call was sent, or before the last step of a deployment.
 fn approval_ended(by: EndedBy) -> proto::Ended {
     let reason = match by {
-        EndedBy::NotSent => not_sent(),
-        EndedBy::Owner => happened(by).to_owned(),
-        by => format!("{} after the owner approved it", happened(by)),
+        EndedBy::NotSent => NOT_SENT.to_owned(),
+        EndedBy::Owner | EndedBy::Rule => happened(by).to_owned(),
+        by => format!("{} after it was approved", happened(by)),
     };
     proto::Ended {
         by: by.as_str().to_owned(),
@@ -357,7 +355,7 @@ mod tests {
         assert!(EndedBy::of("nobody").is_err());
     }
 
-    /// The database takes for a request each cause that is stored, and no other.
+    /// The database takes for a request each cause that can end one while it waits, and no other.
     #[test]
     fn the_database_knows_the_same_causes() {
         let migration = include_str!("../../postgres/0010_one_approval_path.sql");
@@ -370,7 +368,9 @@ mod tests {
         taken.retain(|word| !statuses.contains(word));
         taken.sort_unstable();
         let mut known: Vec<&str> = EndedBy::ALL.map(EndedBy::as_str).to_vec();
-        known.retain(|word| *word != EndedBy::NotSent.as_str());
+        // These end approved calls only.
+        let of_calls = [EndedBy::NotSent, EndedBy::Rule].map(EndedBy::as_str);
+        known.retain(|word| !of_calls.contains(word));
         known.sort_unstable();
         assert_eq!(taken, known);
     }

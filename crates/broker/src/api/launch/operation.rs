@@ -39,7 +39,7 @@ pub(super) struct Launch {
     target: TargetName,
     pub(super) goal: Goal,
     pub(super) origin: String,
-    revision: i64,
+    pub(super) revision: i64,
     protocol: i64,
 }
 
@@ -49,6 +49,16 @@ struct Times {
     waits_until: i64,
     /// When it is over at the latest. Its approval ends it sooner.
     ends: i64,
+}
+
+impl Times {
+    /// A step has what is left of its deployment `root`, which was approved.
+    fn of_step(root: &Review) -> Self {
+        Self {
+            waits_until: root.over_at(),
+            ends: root.over_at(),
+        }
+    }
 }
 
 impl Launch {
@@ -327,11 +337,7 @@ async fn propose(
         None => None,
     };
     let times = match (&step, &parent) {
-        // It has what is left of its deployment, which the owner approved.
-        (Some(_), Some(root)) => Times {
-            waits_until: root.over_at(),
-            ends: root.over_at(),
-        },
+        (Some(_), Some(root)) => Times::of_step(root),
         _ => launch.times(state, issued, lease),
     };
     let capacity = reviews
@@ -351,10 +357,11 @@ async fn propose(
         transport: request.transport,
         method: bytes.method.to_string(),
         path: bytes.path.path().to_owned(),
-        effects: policy.stored_effects.to_owned(),
+        action: policy.permission.action.stored(),
         digest,
         generation: generation.clone(),
         deployment: workflow.is_some(),
+        logs: workflow.as_ref().is_some_and(|deploy| deploy.log.is_some()),
     };
     let scope = Scope {
         audience: state.audience.clone(),
@@ -393,6 +400,7 @@ async fn propose(
         launch,
         encoded: STANDARD.encode(op.encode()),
         op,
+        permission: policy.permission,
         job: policy.job,
         effects: policy.effects,
         disclosure: policy.disclosure,
@@ -407,7 +415,7 @@ async fn propose(
     Ok(not_ended(operation_b64, status))
 }
 
-/// Ask the owner for the call in `review`, which `access` describes.
+/// Have a rule approve the call in `review`, which `access` describes, or ask the owner.
 async fn ask(
     state: &AppState,
     agent: &AgentName,
@@ -416,11 +424,21 @@ async fn ask(
     place: Place,
 ) -> Result<launch::Status, Failure> {
     let goal = review.goal().clone();
+    let key = &review.launch.fingerprint;
+    let rule = state
+        .requests
+        .operation_rule(agent, key, review.rule_scope());
+    let rule = Box::pin(rule).await.map_err(not_handed_out)?;
+    let by_rule = rule.map(|rule| (state.clone(), rule));
     let created = state
         .requests
-        .create_operation(agent, access, &goal, review, place);
-    created.await.map_err(not_handed_out)?;
-    Ok(launch::Status::Pending)
+        .create_operation(agent, access, &goal, review, place, by_rule);
+    let created = Box::pin(created).await.map_err(not_handed_out)?;
+    Ok(if created.automatic.is_some() {
+        launch::Status::Approved
+    } else {
+        launch::Status::Pending
+    })
 }
 
 /// What follows from a change to an operation that the launcher never got: nobody can

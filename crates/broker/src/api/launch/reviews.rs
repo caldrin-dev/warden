@@ -21,7 +21,11 @@ use super::{
     Failure, Identity, Ledger, denied,
     operation::{Launch, Step, Workflow, current},
 };
-use crate::{AppState, requests::RequestError};
+use crate::{
+    AppState,
+    operation::permission::Permission,
+    requests::{RequestError, automatic::OperationScope},
+};
 
 /// Calls that can be held at once.
 const COUNT: usize = 128;
@@ -85,8 +89,11 @@ pub(crate) struct Review {
     pub(super) launch: Launch,
     pub(super) encoded: String,
     pub(crate) op: Operation,
+    /// The type of permission that it needs. A rule covers that, never the call.
+    pub(crate) permission: Permission,
     /// The job that a registration, a plan or a deployment names.
     pub(crate) job: Option<String>,
+    /// What this call does beyond what `permission` says, or nothing.
     pub(crate) effects: String,
     pub(crate) disclosure: String,
     pub(crate) line: String,
@@ -125,6 +132,7 @@ impl Review {
     /// A call for the fixtures of the pages.
     pub(crate) fn fixture(
         op: Operation,
+        permission: Permission,
         who: (AgentName, Goal, bool),
         texts: &Texts,
         extent: Extent,
@@ -143,6 +151,7 @@ impl Review {
             launch: Launch::fixture(&op, agent, goal, device),
             encoded: String::new(),
             op,
+            permission,
             job: texts.job.map(str::to_owned),
             effects: texts.effects.to_owned(),
             disclosure: texts.disclosure.to_owned(),
@@ -165,11 +174,27 @@ impl Review {
         self.workflow.is_some()
     }
 
+    /// What a rule for calls such as this one covers.
+    pub(crate) fn rule_scope(&self) -> OperationScope {
+        let scope = self.op.scope();
+        OperationScope {
+            target: scope.target.clone(),
+            project: scope.project.clone(),
+            repository: scope.repository.clone(),
+            place: self.permission.action.place(&scope.provider),
+            permission: self.permission.clone(),
+            logs: self.deployment_log().is_some(),
+            destination: scope.destination.clone(),
+            origin: self.launch.origin.clone(),
+            policy_revision: self.launch.revision,
+        }
+    }
+
     pub(super) fn goal(&self) -> &Goal {
         &self.launch.goal
     }
 
-    fn agent(&self) -> &AgentName {
+    pub(crate) fn agent(&self) -> &AgentName {
         &self.launch.agent
     }
 

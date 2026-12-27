@@ -196,9 +196,10 @@ impl Workflow {
             return Err(denied());
         }
         let index = submit.job_modify_index;
-        policy.stored_effects = "Plan this job, then register it once. Management access can execute code, persist access or replace the broker. Allow reads of what the registration started.";
+        // The plan comes before a registration, so the permission is that of a registration.
+        policy.permission = run_policy.permission;
         policy.effects = format!(
-            "Plan job {job}, then register this exact job once at modify index {index}. Management access can execute code, persist access or replace the broker. Allow up to 24 reads from returned IDs for at most five minutes."
+            "Plan job {job}, then register this exact job once at modify index {index}. Allow up to 24 reads from returned IDs for at most five minutes."
         );
         if deploy.cleanup {
             policy.effects.push_str(" This includes two cleanup lookups limited to the registered job ID, namespace and revision. Deletion requires separate approval.");

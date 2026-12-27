@@ -6,7 +6,7 @@
 
 use crate::{
     AppState,
-    api::launch::Step,
+    api::launch::{Review, Step},
     audit::{AuditError, AuditEvent, Log},
     requests::{
         Clock, FAR_FUTURE, RequestError, begin, commit_recorded, is_unusable, over_by,
@@ -16,14 +16,18 @@ use crate::{
 use sqlx::{PgConnection, PgPool, Row as _};
 use warden_broker_proto::{
     Id,
+    launch::LIVE_SECS,
     operation::{Operation, Principal},
 };
 
+mod by_rule;
 mod dispatch;
 mod ending;
 pub mod nomad;
+pub mod permission;
+pub(crate) use by_rule::approved_by_rule;
 pub use dispatch::{Answer, Dispatch, Guard};
-pub(crate) use ending::{EndedBy, ending_of, keeps_causes, stop_agent, stop_launch};
+pub(crate) use ending::{EndedBy, ending_of, keeps_causes, stop_agent, stop_launch, stop_of_rule};
 
 type Tx = crate::requests::WriteTx;
 
@@ -209,6 +213,8 @@ fn entry(
         passkey_id,
         request_id,
         by: by.map(|by| by.as_str().to_owned()),
+        rule_id: None,
+        revision: None,
         http_status: None,
     }
 }
@@ -362,6 +368,32 @@ impl<'a> Ledger<'a> {
         }
     }
 
+    /// Record in `tx`, which approves `request`, that the call in `review` may be sent within
+    /// [`LIVE_SECS`]. `passkey_id` is of a passkey that `tx` found enrolled, or the one that
+    /// saved the rule which approves the call and ends at `rule_ends`, if it ends. Returns when
+    /// the call is over.
+    ///
+    /// # Errors
+    /// Those of [`Ledger::insert_approved`].
+    pub(crate) async fn approve_in(
+        self,
+        tx: &mut Tx,
+        request: &Id,
+        review: &Review,
+        passkey_id: &str,
+        rule_ends: Option<i64>,
+    ) -> Result<i64, Error> {
+        let live_until = self
+            .now()?
+            .saturating_add(LIVE_SECS)
+            .min(review.op.scope().end_before)
+            .min(rule_ends.unwrap_or(i64::MAX));
+        let origin = Origin::Request(request);
+        self.insert_approved(tx, &review.op, origin, passkey_id, live_until)
+            .await?;
+        Ok(live_until)
+    }
+
     /// What became of this exact operation since it was approved, or `None` if it was not.
     /// A closed or expired launch never erases evidence of an uncertain dispatch.
     ///
@@ -447,7 +479,13 @@ impl<'a> Ledger<'a> {
         self.insert_approved(&mut tx, op, origin, &key, live_until)
             .await?;
         let outcome = format!("deployment-approved/{}", step.root().digest());
-        self.record(tx, event(op, &outcome, Some(key))).await
+        let approved = match by_rule::approver(&mut tx, &root.operation).await? {
+            Some((rule, revision)) => {
+                by_rule::with_rule(event(op, &outcome, None), (&rule, revision))
+            }
+            None => event(op, &outcome, Some(key)),
+        };
+        self.record(tx, approved).await
     }
 
     /// Spend the approval of `op`. Returns when its time is over.

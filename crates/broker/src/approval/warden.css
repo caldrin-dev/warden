@@ -109,6 +109,8 @@ main.wide>.warning{margin:0 0 16px;width:auto;max-width:none}
 /* Words wrap only at their hyphens. Sized so two of the longest words fit a line: five take three lines at most. */
 .fp .fingerprint{font-size:clamp(17px,4.6vw,23px);font-weight:700;word-break:normal;overflow-wrap:normal}
 @media (min-width:600px){.fp .fingerprint{font-size:clamp(15px,2.2vw,21px)}}
+/* Any five words fit two lines here, so that the pinned panel never grows over what a call targets. */
+@media (max-width:359px){.split .fp .fingerprint{font-size:13px}}
 .fp-hex{color:var(--muted);font-size:13px}
 .fp-hex code{font-size:13px;word-break:normal;white-space:nowrap}
 .fp-words{word-break:normal;overflow-wrap:normal}
@@ -146,7 +148,7 @@ gap:10px;text-decoration:none;font-family:inherit;cursor:pointer}
 .access h2{margin:10px 0 0;font-size:20px;letter-spacing:-.025em}
 .access .card,.pending .who{overflow-wrap:anywhere}
 .grant .meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px;color:var(--muted);font-size:14px}
-.grant .meta>.chip+span{margin-left:auto}
+.grant .meta>:is(.chip,a)+span:not(.chip){margin-left:auto}
 .grant-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:start}
 .grant-actions>*{flex:1 1 auto}
 .grant-actions .disclosure{border:0}
@@ -269,7 +271,7 @@ background:var(--ground);color:var(--ink);font:inherit;font-size:17px}
 .access .rule-card h2{margin:0}
 
 .rule-card .btn{height:auto;min-height:44px;padding:8px 14px}
-.rule-review code,.rule-card code{overflow-wrap:anywhere}
+.rule-review code,.rule-card code{word-break:normal;overflow-wrap:anywhere}
 @media (max-width:719px){.history,.history tbody{display:flex;flex-direction:column;gap:14px}
 .history thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .history tr{display:grid;grid-template-columns:minmax(0,1fr);gap:12px 14px;padding:16px;

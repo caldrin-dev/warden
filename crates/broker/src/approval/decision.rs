@@ -209,7 +209,7 @@ pub(super) async fn approve_finish(
         let requests = &state.requests;
         let deployment = review.deployment();
         return match requests
-            .approve_operation(&state, &token, &view.id, review, assertion)
+            .approve_operation(&state, &token, &view.id, review, assertion, None)
             .await
         {
             Ok(()) => {
@@ -254,7 +254,7 @@ pub(super) async fn approve_finish(
 
 /// The refusal of a call whose launch ended, or whose policy or destination changed. `None`
 /// if it can still be sent, and for the other kinds.
-async fn call_ended(state: &AppState, view: &PendingView) -> Option<Response> {
+pub(super) async fn call_ended(state: &AppState, view: &PendingView) -> Option<Response> {
     let review = view.operation.as_ref()?;
     if review.live(state).await.is_some() {
         return None;

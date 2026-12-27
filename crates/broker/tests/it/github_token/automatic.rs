@@ -546,11 +546,12 @@ async fn an_approval_with_a_rule_says_that_the_agent_stopped_waiting() {
     let mut combined = input();
     combined["approval"] = json!({"token": token, "window": "15m"});
     let begin = json!({"input":combined,"digest":digest(&review)});
-    for answer in [
-        broker.get(&format!("/approve/{token}/automatic")).await,
-        broker.post_json("/automatic/begin", &begin).await,
-    ] {
-        assert_eq!(answer.status, StatusCode::CONFLICT, "{}", answer.body);
+    let page = broker.get(&format!("/approve/{token}/automatic")).await;
+    assert_eq!(page.status, StatusCode::NOT_FOUND, "{}", page.body);
+    assert!(page.body.contains("<h1>"), "not a page: {}", page.body);
+    let begun = broker.post_json("/automatic/begin", &begin).await;
+    assert_eq!(begun.status, StatusCode::CONFLICT, "{}", begun.body);
+    for answer in [page, begun] {
         assert!(answer.body.contains("stopped waiting"), "{}", answer.body);
     }
 }

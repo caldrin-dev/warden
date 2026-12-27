@@ -11,6 +11,10 @@ closure, denial, expiry or cancellation at the same time, and that an approval i
 [Launcher time tests](../crates/broker/tests/it/native/nomad/exchange/launch/times.rs)
 check that an approval ends after five minutes, and with its launch, its lease or its agent.
 
+[Rule tests](../crates/broker/tests/it/native/nomad/exchange/launch/rules.rs) check that a rule
+approves its type of call and asks for any other, that a changed destination or launcher policy
+stops it, that removing it ends a running call, and that it stores no query value or body.
+
 [Deployment tests](../crates/broker/tests/it/native/nomad/exchange/launch/deploy.rs)
 exercise passkey approval, mismatched plans, index enforcement, one-use
 registration, result-linked reads, exact revision filtering for cleanup,

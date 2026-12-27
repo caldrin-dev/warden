@@ -106,7 +106,7 @@ async fn an_approved_call_that_was_not_sent_ends() {
     assert_eq!(ended["status"], "revoked");
     let cause = json!({
         "by": "caller timeout",
-        "reason": "the command stopped waiting, or lost contact with warden, after the owner approved it",
+        "reason": "the command stopped waiting, or lost contact with warden, after it was approved",
     });
     assert_eq!(ended["ended"], cause);
     let send = json!({"operation_b64":reference["operation_b64"],"request":request()});

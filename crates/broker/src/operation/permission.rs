@@ -1,0 +1,141 @@
+//! The type of permission that a call needs: an action, and what it is done to. An
+//! automatic approval rule covers one of these in one [`Place`], never one call. A provider's
+//! adapter names it from the call.
+//!
+//! What the owner is told that a call or a rule can do comes from the action alone, so that
+//! no two pages differ. It is stored with the request, because its query is not.
+
+use serde::{Deserialize, Serialize};
+use warden_broker_proto::operation::{OperationAccess, Provider};
+
+use super::nomad;
+
+/// An action and the one thing that the call names for it, such as a job. `None` for an
+/// action on whatever there is, whose [`Reach`] says where.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Permission {
+    pub action: Action,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<String>,
+}
+
+/// What a call does. A saved rule holds it by its serialized name, which therefore never
+/// changes its meaning: an action that comes to cover more is a new one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    Nomad(nomad::Action),
+}
+
+/// What an action does, as a verb without a subject.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Words {
+    /// What one call does. It names nothing of the call, as it is also said where only the
+    /// action is known.
+    pub call: &'static str,
+    /// What a rule allows any number of times: the words before what the rule names, and those
+    /// after it.
+    pub rule: (&'static str, &'static str),
+}
+
+/// Where an action that names a namespace takes effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reach {
+    /// In the namespace and the region that the call names, and in no other.
+    Namespace,
+    /// In the namespace that the call names, in every region that has the object.
+    EveryRegion,
+    /// In whichever namespace of the region holds the object, which the provider finds by its
+    /// ID. The namespace that the call names does not limit it.
+    ById,
+    /// As [`Self::ById`], and the region that the call names does not always limit it either.
+    ByIdInAnyRegion,
+    /// What it acts on belongs to no namespace.
+    Cluster,
+    /// Warden cannot tell.
+    Unknown,
+}
+
+/// Where a rule applies: only what limits its calls, or `None`. What a call names without
+/// being held to it is left out, so that the rule does not look narrower than it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Place {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub namespace: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+}
+
+impl Action {
+    /// The action that was stored with a request. One that this version cannot read is
+    /// unknown to it, and never taken for one that only reads.
+    #[must_use]
+    pub fn of(call: &OperationAccess) -> Self {
+        Self::deserialize(&call.action).unwrap_or_else(|_| {
+            Self::Nomad(nomad::Action::Unclassified {
+                method: call.method.clone(),
+                path: call.path.clone(),
+            })
+        })
+    }
+
+    /// What is stored of it with a request, for [`Self::of`].
+    #[must_use]
+    pub fn stored(&self) -> serde_json::Value {
+        // An action always has a JSON form. Without one, it would read as unknown.
+        serde_json::to_value(self).unwrap_or_default()
+    }
+
+    /// Where a rule for this action applies, if its first call names what `provider` has.
+    #[must_use]
+    pub fn place(&self, provider: &Provider) -> Place {
+        let Provider::Nomad { namespace, region } = provider;
+        let reach = self.reach();
+        // Both are kept for a call that warden does not know: they can only narrow the rule.
+        let namespaced = matches!(
+            reach,
+            Reach::Namespace | Reach::EveryRegion | Reach::Unknown
+        );
+        let regional = !matches!(reach, Reach::ByIdInAnyRegion | Reach::EveryRegion);
+        Place {
+            namespace: namespaced.then(|| namespace.clone()),
+            region: regional.then(|| region.clone()),
+        }
+    }
+
+    #[must_use]
+    pub const fn words(&self) -> Words {
+        let Self::Nomad(action) = self;
+        action.words()
+    }
+
+    /// The method and path of an action that warden does not know.
+    #[must_use]
+    pub fn unclassified(&self) -> Option<(&str, &str)> {
+        let Self::Nomad(action) = self;
+        action.unclassified()
+    }
+
+    /// The worst that one call or any number of them can do, which the owner is warned of in
+    /// red. `None` for an action that only reads, and returns no secret by itself.
+    #[must_use]
+    pub const fn danger(&self) -> Option<&'static str> {
+        let Self::Nomad(action) = self;
+        action.danger()
+    }
+
+    #[must_use]
+    pub const fn reach(&self) -> Reach {
+        let Self::Nomad(action) = self;
+        action.reach()
+    }
+}
+
+/// The call in one line, for the notification, the audit log and the lists.
+#[must_use]
+pub fn summary(call: &OperationAccess) -> String {
+    let does = Action::of(call).words().call;
+    format!("{} to {does}: {}", call.kind(), call.line())
+}

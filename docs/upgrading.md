@@ -121,8 +121,10 @@ new broker does not start. From 0.36.0:
 4. Start the new broker and run `warden-server doctor`.
 
 The migration deletes the saved rules for operations of `warden launch`, and the records of
-earlier operations. Until a later release has rules for them again, each operation asks the
-owner. Before step 1, let running launches end: an operation in progress is cut off, and may
+earlier operations. To replace a deleted rule, choose **Always approve…** when the operation next
+asks you. Such a rule now covers [a type of
+call](proxy-operation.md#always-approve-a-type-of-call), whatever its arguments, so read what
+the page says it allows. Before step 1, let running launches end: an operation in progress is cut off, and may
 have been carried out.
 
 To go back to 0.36.0, restore the backup of step 2 into a new database. The new broker writes

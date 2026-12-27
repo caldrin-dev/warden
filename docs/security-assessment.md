@@ -1,5 +1,17 @@
 # Security assessment
 
+**2026-12-26, rules for types of operations.** The owner can always approve a type of call of
+`warden launch`, such as deploying one job or running commands, whatever its arguments. The
+rules of 0.36.0 ended after at most a day and 100 uses; these last as long as the owner chooses. Within such a rule, a compromised agent (risk 9 for a
+copied key) acts on Nomad with no prompt, and a rule for exec, logs or another call by ID reaches
+every namespace. A rule for a list with a filter lets it find out stored secrets that the broker
+withholds, so a rule for the plain list does not cover one. A rule to plan a job lets it confirm a
+guess of a value stored in that job. The review says so in red, and so does every page that shows
+such a call. A call that could be read in two ways never matches
+a rule for a known action, a changed destination or launcher policy stops the rule, and
+removing it stops its running calls. No rule exists until the owner signs it, so the ratings do
+not change. See [the threat model](threat-model.md#automatic-approvals).
+
 **2026-12-26, one GitHub client.** Calls to GitHub share one HTTP client, with the same
 TLS, redirect, proxy and time limits, that keeps idle connections for 30 seconds. It holds
 no credential: each request carries its own. No rating changes.
@@ -21,7 +33,7 @@ review that shows the wider one. See the [threat model](threat-model.md#github-t
 
 **2026-12-26, operations are ordinary requests.** An operation of `warden launch` now goes
 through the same request, limits, approval page and passkey check as any other access, and the
-second approval system with its saved rules is gone. That is less code that gives access, and
+second approval system is gone. That is less code that gives access, and
 the owner sees every operation in Pending and History. What moved the other way: the method,
 the path without its query, the namespace and the region of each operation are stored in the
 database and its backups, and a path can hold a job name. So is the HTTP status that the

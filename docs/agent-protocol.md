@@ -719,7 +719,10 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
   Omit `accept-encoding`, `sec-websocket-*`
   and [reserved headers](proxy-operation.md#request-and-operation-hashes).
   All base64 uses standard padding. The result contains `operation_b64`
-  and `status`. Except for approved deployment steps, the operation is an
+  and `status`. When an [automatic approval
+  rule](proxy-operation.md#always-approve-a-type-of-call) covers the operation, `create` and
+  `deploy` return `approved` at once and the owner is not notified. Except for that and for
+  approved deployment steps, the operation is an
   [ordinary request](proxy-operation.md#a-call-is-a-request) and the broker notifies the
   owner after it answered: if no notification can be delivered, the status becomes
   `cancelled`. The launcher
@@ -733,10 +736,10 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
   did not decide in time, or that an approved operation was not sent in time. A cancellation
   cannot undo a request already sent. `revoked` means that an approved operation was ended
   before it was sent, by the agent, the owner, a caller timeout, the revocation of its agent,
-  the end of its launch or a restart. It also means that the owner, the revocation of its agent
-  or a restart ended a deployment after its plan was answered. `uncertain` means that the
-  approval was used and no answer is on record, and it stays so when the operation is cancelled
-  or revoked.
+  the end of its launch or of the rule that approved it, or a restart. It also means that the
+  owner, the revocation of its agent, the end of its rule or a restart ended a deployment after
+  its plan was answered. `uncertain` means that the approval was used and no answer is on record,
+  and it stays so when the operation is cancelled or revoked.
 - `POST /v1/launch/abandon` takes only `operation_b64` too, and says that the command which made
   the operation stopped waiting for it, for example because the tool closed its connection to
   the launcher. An operation that still waits becomes `cancelled`, and an approved one that was
@@ -1112,7 +1115,8 @@ brokers of 0.36.0 and earlier.
 | `agent revoked` | The agent was revoked. |
 | `not notified` | No notification could be delivered. |
 | `launch closed`, `launch not renewed`, `broker restarted` | Only for an operation: its launch ended, its launcher did not renew the launch, or the broker restarted. |
-| `not sent in time` | Only for an operation: it was approved, and not sent within five minutes. |
+| `automatic approval rule stopped` | Only for an operation: the [rule](proxy-operation.md#always-approve-a-type-of-call) behind its approval was paused, removed or changed, or needs the owner's review. It never ends an operation that still waits for the owner. |
+| `not sent in time` | Only for an operation: it was approved, and not sent within five minutes, or before the rule that approved it reached its end date. |
 | `no repositories named` | A request of an earlier version for a GitHub token that named no repositories. |
 
 An [operation of `warden launch`](#launcher-operations) that still waits is also `cancelled`
@@ -1128,17 +1132,18 @@ Once the owner approved it, the state is:
   After an error (HTTP status 500 or above) or an unknown outcome, the operation may have been
   carried out, whatever ended it since: check with a separate read, and never repeat it blindly.
 - `revoked`: the approval ended before the launch used it, because the agent cancelled it, the
-  owner revoked it, it ended as a caller timeout, its agent was revoked, its launch ended or the
-  broker restarted. Nothing was sent.
-  A deployment is also `revoked` if the owner revokes it, its agent is revoked, or the broker
-  restarts, after its plan was answered: then its plan was sent. The broker refuses every step
-  it has left, but its registration may have been sent before: `POST /v1/launch/status` with
-  the registration's own `operation_b64` says so. If its launch ends after the plan was
-  answered, the deployment stays an answered `error`.
+  owner revoked it, the rule that approved it stopped, it ended as a caller timeout, its agent
+  was revoked, its launch ended or the broker restarted. Nothing was sent.
+  A deployment is also `revoked` if the owner revokes it, its rule stops, its agent is revoked,
+  or the broker restarts, after its plan was answered: then its plan was sent. The broker refuses
+  every step it has left, but its registration may have been sent before:
+  `POST /v1/launch/status` with the registration's own `operation_b64` says so. If its launch
+  ends after the plan was answered, the deployment stays an answered `error`.
 - `expired`: its time ran out before the launch used it. Nothing was sent, and the end of the
   launch does not change this status.
 
-An agent whose operation is `revoked` can ask again, which asks the owner anew.
+An agent whose operation is `revoked` can ask again, which asks the owner anew unless a rule still
+approves it.
 
 These add no status value, so an earlier client can read them. The launcher reads
 `POST /v1/launch/status`, which has a word for each.

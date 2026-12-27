@@ -73,6 +73,7 @@ mod github_token;
 pub(crate) mod launches;
 mod limits;
 mod link_hosts;
+mod linked_rule;
 mod listening;
 mod methods;
 pub(crate) mod operation;
@@ -111,6 +112,7 @@ pub(crate) use self::limits::Place;
 use self::limits::Refusals;
 pub use self::limits::{LimitRefusal, RequestLimits};
 pub use self::link_hosts::LinkHosts;
+pub(crate) use self::linked_rule::LinkedRule;
 pub use self::listening::{DEFAULT_PENDING_SECS, ListenGuard, MAX_PENDING_SECS, UNHEARD_AFTER};
 pub use self::methods::ApiPart;
 pub use self::pending::{PendingEntry, PendingList, UnreadableRequest};
@@ -396,7 +398,7 @@ pub struct ActiveGrant {
     /// page only.
     pub unused: Option<Unused>,
     pub(crate) auto_approved: bool,
-    pub(crate) automatic_rule: Option<Id>,
+    pub(crate) automatic_rule: Option<LinkedRule>,
 }
 
 /// An active relay grant, as the relay needs it to admit an agent.

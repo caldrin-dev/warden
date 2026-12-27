@@ -87,15 +87,10 @@ fn every_kind_offers_a_rule_or_says_why_not() {
         (true, Some("whole request")),
         (false, Some("whole request")),
     ];
-    let single = [
-        (true, Some("one at a time")),
-        (false, Some("one at a time")),
-    ];
     let call = operation_fixtures::view(&READ, goal("Look at the jobs"), true, None);
     let operation = ("operation", call);
-    let kinds = wholes.iter().map(|kind| (kind, whole));
-    let kinds = kinds.chain(parts.iter().map(|kind| (kind, partial)));
-    for ((kind, view), cases) in kinds.chain([(&operation, single)]) {
+    let kinds = wholes.iter().chain([&operation]).map(|kind| (kind, whole));
+    for ((kind, view), cases) in kinds.chain(parts.iter().map(|kind| (kind, partial))) {
         for (has_passkey, why) in cases {
             let html = offered(view, has_passkey).into_string();
             let line = html

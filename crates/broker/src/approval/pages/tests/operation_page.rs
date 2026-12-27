@@ -1,17 +1,19 @@
 //! What the pages say of a call through `warden launch`.
 
+use warden_broker_proto::Access;
 use warden_broker_proto::launch::Log;
 use warden_broker_proto::operation::{OperationAccess, Provider};
 
 use super::super::{approve, history, pending as pending_page};
+use super::automatic_fixtures::linked;
 use super::operation_fixtures::{
-    ANSWERED, Call, DEPLOY, EXEC, LOGS, LONG, READ, STOP, UNKNOWN, access, active, long_names,
-    long_query, operation_pages, past, stored, view, waiting,
+    ANSWERED, Call, DEPLOY, EXEC, LOGS, LONG, PLAN, READ, SEARCH, STOP, UNKNOWN, access, active,
+    long_names, long_query, operation_pages, past, purge_by, stored, view, waiting,
 };
 use super::{LinkHosts, NOW, goal, id};
 use crate::api::launch::Texts;
 use crate::requests::call_outcome::{CallOutcome, Sent};
-use crate::requests::{ActiveOperations, OperationState};
+use crate::requests::{ActiveOperation, ActiveOperations, OperationState};
 
 fn approval(call: &Call, log: Option<Log>) -> String {
     let view = view(call, goal("the reason"), true, log);
@@ -47,7 +49,7 @@ fn a_call_shows_everything_once_and_in_order() {
             "Namespace <bdi>build</bdi> · region <bdi>global</bdi>",
             READ.texts.line,
             "the reason",
-            READ.texts.effects,
+            "List the jobs",
             "The agent gets back",
             READ.texts.disclosure,
             "Any process on this device",
@@ -59,7 +61,7 @@ fn a_call_shows_everything_once_and_in_order() {
     );
     for once in [
         READ.texts.line,
-        READ.texts.effects,
+        "List the jobs",
         "Technical details",
         "<h1>",
     ] {
@@ -70,8 +72,9 @@ fn a_call_shows_everything_once_and_in_order() {
         page.contains(&format!("data-target=\"{target}\"")),
         "{page}"
     );
-    // It has no duration to choose, and no rule can be made from it yet.
-    for hidden in ["set-up-rule", "15 minutes", "data-window"] {
+    assert!(page.contains("set-up-rule"), "{page}");
+    // It has no duration to choose.
+    for hidden in ["15 minutes", "data-window"] {
         assert!(!page.contains(hidden), "{hidden}: {page}");
     }
 }
@@ -86,8 +89,8 @@ fn a_deployment_says_that_it_registers_and_for_how_long() {
     in_order(
         &page,
         &[
-            "Can run code",
-            "The returned log can contain secrets.",
+            "Can run any code",
+            "The log can contain secrets.",
             "Namespace <bdi>default</bdi> · region <bdi>global</bdi> · job <bdi>worker</bdi>",
             DEPLOY.texts.line,
             "PUT /v1/jobs",
@@ -97,13 +100,13 @@ fn a_deployment_says_that_it_registers_and_for_how_long() {
             "One deployment, up to 5 minutes from approval",
         ],
     );
-    assert!(!approval(&DEPLOY, None).contains("returned log"));
+    assert!(!approval(&DEPLOY, None).contains("The log can contain secrets."));
 }
 
 /// What a call targets and how long it is come before all that its agent wrote.
 #[test]
 fn a_call_that_can_be_out_of_sight_says_so_above_it() {
-    // The namespace and the region of the fixture have 11 characters.
+    // The agent, the target, the namespace and the region of the fixture have 29 characters.
     let line = |length: usize| -> &'static str {
         Box::leak(format!("DELETE /v1/job/{}", "a".repeat(length - 15)).into_boxed_str())
     };
@@ -128,7 +131,7 @@ fn a_call_that_can_be_out_of_sight_says_so_above_it() {
         in_order(
             &approval(&call, None),
             &[
-                "Stops a job",
+                "Stops this job",
                 "Namespace <bdi>build</bdi>",
                 said,
                 "<code><bdi",
@@ -149,6 +152,40 @@ fn a_call_that_can_be_out_of_sight_says_so_above_it() {
     );
 }
 
+/// The note that Nomad does not check the namespace takes room that the names and the call then
+/// do not have.
+#[test]
+fn a_call_by_id_has_less_room_above_the_decision() {
+    let page = |namespace: usize, line: &'static str| {
+        let call = Call {
+            method: "PUT",
+            path: "/v1/allocation/a1/stop",
+            texts: Texts {
+                line,
+                ..UNKNOWN.texts
+            },
+            ..UNKNOWN
+        };
+        let mut view = view(&call, goal("the reason"), false, None);
+        let Access::Operation(access) = &mut view.request.access else {
+            panic!("it asks for a call")
+        };
+        access.provider = Provider::Nomad {
+            namespace: "n".repeat(namespace),
+            region: "global".to_owned(),
+        };
+        approve(&view, &LinkHosts::default(), NOW).into_string()
+    };
+    // With the agent, the target and the region: 56 characters, then 57. After that, names of
+    // 44 characters, then 45.
+    let short = "PUT /v1/allocation/a1/stop";
+    assert!(page(6, short).contains("does not check this namespace"));
+    assert!(!page(6, short).contains("Scroll to read"));
+    assert!(page(7, short).contains("Scroll to read"));
+    assert!(!page(20, short).contains("unpinned"));
+    assert!(page(21, short).contains("unpinned"));
+}
+
 /// Names that leave no room above a pinned panel unpin it.
 #[test]
 fn long_names_put_the_decision_after_everything_else() {
@@ -164,6 +201,21 @@ fn long_names_put_the_decision_after_everything_else() {
     );
     for call in [READ, EXEC, STOP, LONG, DEPLOY, long_query(600)] {
         assert!(!approval(&call, None).contains("unpinned"));
+    }
+}
+
+/// So do the names of the agent and of its target, which the question holds.
+#[test]
+fn a_long_agent_or_target_name_unpins_the_decision_too() {
+    let longest = "a".repeat(32);
+    for (agent, target, unpinned) in [
+        ("build-agent", "cluster", false),
+        (&longest, "cluster", false),
+        ("build-agent", &longest, true),
+        (&longest, &longest, true),
+    ] {
+        let page = approve(&purge_by(agent, target), &LinkHosts::default(), NOW).into_string();
+        assert_eq!(page.contains("unpinned"), unpinned, "{agent} {target}");
     }
 }
 
@@ -229,12 +281,14 @@ fn the_lists_show_both_calls_of_a_deployment() {
 /// The worst a call can do is in red on every page that offers to allow or end it.
 #[test]
 fn a_dangerous_call_is_marked_and_a_read_is_not() {
-    let marked = r#"<p class="sensitive-note">"#;
+    let marked = r#"<p class="danger-note">"#;
     for (call, danger) in [
-        (DEPLOY, Some("Can run code")),
-        (EXEC, Some("Runs a command in a task")),
+        (DEPLOY, Some("Can run any code")),
+        (EXEC, Some("Can run code in a task")),
         (LOGS, Some("can contain secrets")),
-        (STOP, Some("Stops a job")),
+        (STOP, Some("deletes it for good")),
+        (SEARCH, Some("Repeated searches can find out")),
+        (PLAN, Some("repeated plans can confirm a guess")),
         (UNKNOWN, Some("Unknown to warden")),
         (READ, None),
     ] {
@@ -259,15 +313,30 @@ fn a_dangerous_call_is_marked_and_a_read_is_not() {
     }
 }
 
-/// Effects that this version does not know, as another one may have stored them, are not
-/// taken for a read.
+/// Nomad does not check the namespace that a call by ID names, so no page shows it as if it
+/// were where the call takes effect.
 #[test]
-fn a_call_with_unknown_effects_is_marked() {
-    let mut call = stored(&READ);
-    call.effects = "Read something else.".to_owned();
-    let page = access_with(call, OperationState::Ready);
-    assert!(page.contains("Can run code"), "{page}");
-    assert!(!page.contains("Read-only"), "{page}");
+fn a_call_by_id_says_that_its_namespace_is_not_checked() {
+    for (call, by_id) in [
+        (EXEC, true),
+        (LOGS, true),
+        (READ, false),
+        (STOP, false),
+        (DEPLOY, false),
+    ] {
+        let entry = past(stored(&call), "why", "approved", Some(ANSWERED));
+        for page in [
+            approval(&call, None),
+            access_with(stored(&call), OperationState::Ready),
+            history(&[entry], &LinkHosts::default()).into_string(),
+        ] {
+            assert_eq!(
+                page.contains("does not check this namespace"),
+                by_id,
+                "{page}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -293,6 +362,34 @@ fn access_lists_an_approved_call_with_its_revoke() {
             assert!(page.contains(shown), "{shown}: {page}");
         }
         assert!(!page.contains("No active grants."), "{page}");
+    }
+}
+
+/// Access says of a call what it says of a grant: that a rule approved it, or that the owner
+/// saved the rule with it, and which version.
+#[test]
+fn access_links_the_rule_behind_a_call() {
+    let link = &format!(r#"<a href="/automatic/{}/versions/1">"#, id(21));
+    let rule = linked(id(21));
+    for (automatic_rule, auto_approved, chip) in [
+        (None, false, None),
+        (Some(rule.clone()), false, Some("Rule linked")),
+        (Some(rule), true, Some("Auto-approved")),
+    ] {
+        let calls = ActiveOperations {
+            readable: vec![ActiveOperation {
+                auto_approved,
+                automatic_rule,
+                ..active(11, stored(&DEPLOY), "why", OperationState::Ready)
+            }],
+            unreadable: Vec::new(),
+        };
+        let page = access(&calls, 4, NOW).into_string();
+        assert!(page.contains("One deployment"), "{page}");
+        assert_eq!(page.contains(link), chip.is_some(), "{page}");
+        for said in ["Rule linked", "Auto-approved"] {
+            assert_eq!(page.contains(said), chip == Some(said), "{said}: {page}");
+        }
     }
 }
 

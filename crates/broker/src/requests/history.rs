@@ -10,7 +10,7 @@ use warden_broker_proto::{Access, AgentName, CreateRequest, Id, fingerprint};
 use super::call_outcome::CallOutcome;
 use super::ended::Ended;
 use super::revocation::{commit_refusal, end_access};
-use super::{HistoryEntry, RequestError, Requests, begin, limits, parse};
+use super::{HistoryEntry, LinkedRule, RequestError, Requests, begin, limits, parse};
 use crate::audit::AuditEvent;
 use crate::audit::Log;
 use crate::operation::is_over;
@@ -94,8 +94,7 @@ pub(crate) struct Details {
 
 #[derive(Debug, Clone)]
 pub(crate) struct AutomaticDecision {
-    pub rule: Id,
-    pub revision: i64,
+    pub linked: LinkedRule,
     pub reused: bool,
 }
 
@@ -370,12 +369,10 @@ fn read_entry(row: &PgRow, now: i64) -> Result<HistoryEntry, RequestError> {
     if row.try_get::<Option<bool>, _>("view_damaged")? == Some(true) {
         return Err(RequestError::Corrupt("a grant view is not JSON".to_owned()));
     }
-    let automatic = row
-        .try_get::<Option<String>, _>("rule_id")?
-        .map(|_| -> Result<_, RequestError> {
+    let automatic = LinkedRule::of(row)?
+        .map(|linked| -> Result<_, RequestError> {
             Ok(AutomaticDecision {
-                rule: parse(row, "rule_id")?,
-                revision: row.try_get("revision")?,
+                linked,
                 reused: row.try_get("reused")?,
             })
         })

@@ -160,9 +160,9 @@ pub(super) fn rule(rule: &UnreadableRule) -> Html {
                 }
                 dialog.rule-confirm data-rule=(id) aria-labelledby=(format!("remove-{id}")) {
                     h2 id=(format!("remove-{id}")) { "Remove this rule?" }
-                    p { "This revokes all active grants from this rule. Future requests need approval." }
+                    p { "This revokes what this rule approved. What was already sent may still take effect. Future requests need approval." }
                     button.btn.deny type="button" data-stop-rule=(format!("/automatic/{id}/delete")) {
-                        "Remove rule and revoke grants"
+                        "Remove rule and revoke access"
                     }
                     form method="dialog" { button.btn.ghost { "Cancel" } }
                     p.result role="status" {}

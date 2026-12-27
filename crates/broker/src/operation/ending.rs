@@ -1,8 +1,8 @@
 //! What ends an approved operation before its time: its owner, its agent, the end of its
-//! launch or of its agent, or a restart of the broker. The ledger keeps which, and the audit
-//! log has an entry for each operation that was ended.
+//! launch, of its agent or of the rule that approved it, or a restart of the broker. The ledger
+//! keeps which, and the audit log has an entry for each operation that was ended.
 
-use sqlx::{Row as _, postgres::PgRow};
+use sqlx::{PgConnection, Row as _, postgres::PgRow};
 use warden_broker_proto::{
     AgentName, Id,
     operation::{Operation, Principal},
@@ -28,6 +28,9 @@ pub(crate) enum EndedBy {
     /// The command that asked stopped waiting: nobody listened any more, or the tool closed the
     /// connection that its launcher held for it.
     CallerTimeout,
+    /// The automatic approval rule behind it was paused, removed, changed or put in review.
+    /// Never ends a request that waits, as no rule approved that one.
+    Rule,
     /// The owner did not answer in time.
     NoAnswer,
     /// The owner could not be told of the request.
@@ -40,7 +43,7 @@ pub(crate) enum EndedBy {
 
 impl EndedBy {
     /// Each of them. [`Self::of`] finds only what is here.
-    pub(crate) const ALL: [Self; 11] = [
+    pub(crate) const ALL: [Self; 12] = [
         Self::Owner,
         Self::Agent,
         Self::LaunchClosed,
@@ -48,6 +51,7 @@ impl EndedBy {
         Self::AgentRevoked,
         Self::BrokerRestarted,
         Self::CallerTimeout,
+        Self::Rule,
         Self::NoAnswer,
         Self::NotNotified,
         Self::NoRepositories,
@@ -70,6 +74,7 @@ impl EndedBy {
             Self::AgentRevoked => "agent revoked",
             Self::BrokerRestarted => "broker restarted",
             Self::CallerTimeout => "caller timeout",
+            Self::Rule => "automatic approval rule stopped",
             Self::NoAnswer => "no answer",
             Self::NotNotified => "not notified",
             Self::NoRepositories => "no repositories named",
@@ -92,7 +97,8 @@ macro_rules! stop_those {
              WHERE NOT stopped
                AND (phase IN ('approved','consumed') OR (phase='completed' AND ",
             steps_left!(),
-            "       AND $3 IN ('owner','agent revoked','broker restarted')
+            "       AND $3 IN ('owner','agent revoked','broker restarted',
+                               'automatic approval rule stopped')
                     AND NOT EXISTS (SELECT 1 FROM proxy_closed c
                                     WHERE (c.principal,c.generation)=(o.principal,o.generation))
                     AND NOT ",
@@ -223,6 +229,33 @@ pub(crate) async fn stop_agent(
         .bind(principal(&Principal::Agent(agent.clone())))
         .fetch_all(&mut **tx)
         .await?;
+    stopped_events(&stopped, by)
+}
+
+/// Stop, in the transaction of `conn`, what the rule `rule` approved: calls that were not
+/// sent, those that run, and the steps that its deployments have left. Returns the entries.
+///
+/// Also while the clock is unusable, unlike [`stop_launch`]: nothing but this record refuses
+/// them.
+///
+/// # Errors
+/// Storage failures.
+pub(crate) async fn stop_of_rule(
+    conn: &mut PgConnection,
+    rule: &Id,
+    now: i64,
+) -> Result<Vec<AuditEvent>, RequestError> {
+    let by = EndedBy::Rule;
+    let stopped = sqlx::query(stop_those!(
+        "(o.operation IN (SELECT d.operation FROM automatic_decisions d WHERE d.rule_id=$4)
+          OR o.parent IN (SELECT d.operation FROM automatic_decisions d WHERE d.rule_id=$4))"
+    ))
+    .bind(now)
+    .bind(over_by(now))
+    .bind(by.as_str())
+    .bind(rule.as_str())
+    .fetch_all(conn)
+    .await?;
     stopped_events(&stopped, by)
 }
 

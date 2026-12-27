@@ -11,6 +11,7 @@ use warden_broker_proto::operation::Principal;
 use super::access::{assert_none_listed, close, found_by, history};
 use super::deploy::{EVAL, answered_with, child, execute, get, planned, step, unplanned};
 use super::requests::{PATH, answer};
+use super::rules::{always, deployment, proposal, stop};
 use super::{Fixture, STANDARD, Scripted, StatusCode, Value, json, request, token};
 
 /// What happens to a call once the owner approved it.
@@ -33,6 +34,10 @@ enum Then {
     ClosedAtWrongTimeThenRestarted,
     AgentRevoked,
     BrokerRestarted,
+    /// The rule that the owner saved with the approval was removed.
+    RuleRemoved,
+    /// The same, while the server's clock was wrong.
+    RuleRemovedAtWrongTime,
     AnsweredThenClosed,
     /// The launch ended while the call was under way.
     ClosedInFlight,
@@ -44,6 +49,10 @@ enum Then {
     LostThenRevoked,
     /// The answer was lost, and then the broker restarted.
     LostThenRestarted,
+    /// The answer was lost, and then the rule was removed.
+    LostThenRuleRemoved,
+    /// The rule was removed when the plan of a deployment was answered.
+    PlanThenRuleRemoved,
     /// The owner revoked a deployment when its plan was answered.
     PlanRevoked,
     /// The same, with a registration that was allowed and not sent.
@@ -184,6 +193,19 @@ const fn said(then: Then) -> Said {
             audit: &["approved", "revoked by broker restarted"],
             ..NEVER_SENT
         },
+        Then::RuleRemoved | Then::RuleRemovedAtWrongTime => Said {
+            revoked_by: Some("automatic approval rule stopped"),
+            audit: &["approved", "revoked by automatic approval rule stopped"],
+            ..NEVER_SENT
+        },
+        Then::LostThenRuleRemoved => Said {
+            audit: &[
+                "approved",
+                "consumed",
+                "stopped by automatic approval rule stopped",
+            ],
+            ..LOST
+        },
         Then::AnsweredThenClosed => Said {
             agent: Some(USED),
             launcher: "completed",
@@ -286,6 +308,16 @@ const fn said_of_deployment(then: Then) -> Said {
                 "consumed",
                 "completed",
                 "revoked by broker restarted",
+            ],
+            ..PLANNED
+        },
+        Then::PlanThenRuleRemoved => Said {
+            revoked_by: Some("automatic approval rule stopped"),
+            audit: &[
+                "approved",
+                "consumed",
+                "completed",
+                "revoked by automatic approval rule stopped",
             ],
             ..PLANNED
         },
@@ -443,9 +475,49 @@ async fn deploy(mut f: Fixture, then: Then) -> Fixture {
     f
 }
 
+/// Save a rule with the approval of a call or a deployment, go on as `then` says and remove it.
+async fn remove_rule(f: Fixture, then: Then) -> Fixture {
+    let deploys = then == Then::PlanThenRuleRemoved;
+    let (action, body) = if deploys {
+        ("deploy", deployment(&f, "one", false))
+    } else {
+        ("create", proposal(&f, &request()))
+    };
+    let (rule, _, call) = Box::pin(always(&f, action, &body)).await;
+    if deploys {
+        let plan =
+            json!({"JobModifyIndex":8,"Diff":{"ID":"demo","Type":"Edited"},"FailedTGAllocs":null});
+        let planned = execute(&f, &call["operation_b64"], &body["plan"], plan).await;
+        assert_eq!(planned, StatusCode::OK);
+    }
+    if then == Then::LostThenRuleRemoved {
+        lose(
+            &f,
+            &json!({"operation_b64":call["operation_b64"],"request":request()}),
+        )
+        .await;
+    }
+    let now = f.broker.clock.now();
+    if then == Then::RuleRemovedAtWrongTime {
+        f.broker.clock.set(FAR_FUTURE);
+    }
+    stop(&f, &rule, "delete").await;
+    f.broker.clock.set(now);
+    f
+}
+
 /// A broker on which `then` happened to the one call there is.
 async fn after(then: Then) -> Fixture {
     let mut f = Fixture::new().await;
+    if matches!(
+        then,
+        Then::RuleRemoved
+            | Then::RuleRemovedAtWrongTime
+            | Then::LostThenRuleRemoved
+            | Then::PlanThenRuleRemoved
+    ) {
+        return Box::pin(remove_rule(f, then)).await;
+    }
     if matches!(
         then,
         Then::PlanRevoked
@@ -593,6 +665,7 @@ async fn assert_all_say_the_same(then: Then) {
         "launch not renewed",
         "agent revoked",
         "broker restarted",
+        "automatic approval rule stopped",
     ] {
         assert_eq!(
             page.contains(&format!(" · {by}</span>")),
@@ -636,6 +709,10 @@ async fn the_agent_history_and_the_audit_log_say_the_same_of_each_ending() {
         Then::ClosedAtWrongTimeThenRestarted,
         Then::AgentRevoked,
         Then::BrokerRestarted,
+        Then::RuleRemoved,
+        Then::RuleRemovedAtWrongTime,
+        Then::LostThenRuleRemoved,
+        Then::PlanThenRuleRemoved,
         Then::AnsweredThenClosed,
         Then::ClosedInFlight,
         Then::LostThenClosed,

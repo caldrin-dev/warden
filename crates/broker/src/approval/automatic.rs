@@ -10,10 +10,11 @@ use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{Access, AgentName, Id, Window};
 use webauthn_rs::prelude::PublicKeyCredential;
 
+use super::decision::call_ended;
 use super::passkeys::PasskeyError;
 use super::{
     CeremonyStarted, DESTINATION_CHANGED, check_policy, done, grant, internal_page, json_error,
-    not_approved, not_reviewable, pages, passkey_error, request_error,
+    no_page, not_approved, not_reviewable, pages, passkey_error, request_error,
 };
 use crate::AppState;
 use crate::requests::automatic::{REVIEWED_RULE_CHANGED, RuleInput, RuleList, RulePlan};
@@ -245,7 +246,9 @@ pub(super) async fn for_request(
     }
     let view = match state.requests.pending_for_token(&token).await {
         Ok(view) => view,
-        Err(e) => return not_reviewable(&state, &token, &e).await,
+        // A tap on the page of the request leads here, maybe after the request ended.
+        Err(e @ RequestError::NotFound) => return no_page(&state, &token, e).await,
+        Err(e) => return request_error(&e),
     };
     let window = form.window.unwrap_or(view.request.window);
     let rule = rule_from_request(&view, form.cap.unwrap_or(Window::M15), form.expires_at);
@@ -400,6 +403,11 @@ async fn prepare(state: &AppState, input: &ReviewInput) -> Result<Review, Reques
                 "window exceeds provider approval".into(),
             ));
         }
+        if view.operation.is_some() && approval.window != view.request.window {
+            return Err(RequestError::Rejected(
+                "a call is approved once, not for a time".to_owned(),
+            ));
+        }
         if input.rule != expected {
             return Err(RequestError::Rejected(DESTINATION_CHANGED.to_owned()));
         }
@@ -448,6 +456,11 @@ pub(super) async fn begin(State(state): State<AppState>, Json(body): Json<Begin>
         };
         return json_error(StatusCode::CONFLICT, changed);
     }
+    if let Some(view) = &reviewed.pending
+        && let Some(refusal) = call_ended(&state, view).await
+    {
+        return refusal;
+    }
     match state.passkeys.begin_automatic_rule(reviewed.digest).await {
         Ok((ceremony, options)) => Json(CeremonyStarted { ceremony, options }).into_response(),
         Err(e) => passkey_error(&e),
@@ -459,10 +472,13 @@ pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finis
         Ok(reviewed) => reviewed,
         Err(e) => return reviewed_error(&state, &body.input, &e).await,
     };
-    if let Some(view) = &reviewed.pending
-        && let Some(refusal) = super::release::recheck(&state, view).await
-    {
-        return refusal;
+    if let Some(view) = &reviewed.pending {
+        if let Some(refusal) = super::release::recheck(&state, view).await {
+            return refusal;
+        }
+        if let Some(refusal) = call_ended(&state, view).await {
+            return refusal;
+        }
     }
     let assertion = match state
         .passkeys
@@ -477,6 +493,17 @@ pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finis
         Err(e) => return passkey_error(&e),
     };
     let result = if let Some((approval, view)) = body.input.approval.zip(reviewed.pending) {
+        if let Some(call) = view.operation {
+            let (token, rules) = (&approval.token, Some(reviewed.plan));
+            let approved = state
+                .requests
+                .approve_operation(&state, token, &view.id, call, assertion, rules)
+                .await;
+            return match approved {
+                Ok(()) => done("Automatic approval enabled."),
+                Err(e) => not_approved(&state, token, view.expires_at, e).await,
+            };
+        }
         let grant =
             match grant::build_grant(&state, &view, approval.window, state.clock.now()).await {
                 Ok(grant) => grant,
@@ -528,12 +555,12 @@ pub(super) async fn delete(State(state): State<AppState>, Path(id): Path<Id>) ->
 
 async fn stop(state: &AppState, id: Id, deleted: bool) -> Response {
     let stopped = if deleted {
-        "Rule deleted and its grants revoked."
+        "Rule deleted and what it approved revoked."
     } else {
-        "Rule paused and its grants revoked."
+        "Rule paused and what it approved revoked."
     };
     let message = format!(
-        "{stopped} Issued GitHub tokens and SSH certificates can remain valid until expiry. Direct SSH sessions may stay open."
+        "{stopped} Issued GitHub tokens and SSH certificates can remain valid until expiry. Direct SSH sessions may stay open. Calls already sent may still take effect."
     );
     match state.requests.stop_automatic_rule(id, deleted).await {
         Ok(AuditOutcome::Recorded) => done(message),

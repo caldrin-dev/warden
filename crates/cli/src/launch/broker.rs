@@ -412,7 +412,7 @@ fn unsent(status: Status, ended: Option<&Ended>) -> String {
             if ended.is_some_and(|ended| ended.by == "owner") {
                 "Ask the owner before you run the command again"
             } else {
-                "Run the command again, which asks the owner again"
+                "Run the command again if the task still needs it"
             },
         ),
         Status::Denied => {

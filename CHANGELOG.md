@@ -24,19 +24,30 @@ and nothing else stops you. In a public repository, such a commit can come from 
 - `GET /v1/requests?operations=true` also lists the agent's operations of `warden launch`.
 - Access lists each approved operation of `warden launch` until it is over, with Revoke, which
   also stops the steps a deployment has left. What was already sent may still take effect.
+- Access links the version of the rule behind each grant and each operation of `warden launch`,
+  and marks the operations that a rule approved, as it does for grants.
+- **Always approve…** on an operation of `warden launch` saves a rule for [that type of
+  call](docs/proxy-operation.md#always-approve-a-type-of-call), such as deploying one job, whatever
+  its arguments. A rule for exec, logs or another call by ID reaches every namespace, and the
+  page says so. Pausing or removing the rule stops its calls. A Nomad list with a `filter` needs
+  a rule of its own, because repeated searches can find out secrets that warden withholds.
 - History says [how far an approved operation went](docs/proxy-operation.md#how-long-a-call-lives):
   never sent, completed, refused by Nomad, answered with a redirect or an error, or outcome
   unknown, and for a deployment which step that was and how many reads were answered. It also
   says who or what revoked one, and when. The agent reads the same words, and the
   audit log has the HTTP status.
 - The pages of an operation say in red the worst it can do, and mark one that only reads. The
-  approval page then says what the call targets, before the call and the reason, which the agent
-  writes, and says so when the call is too long to fit on a small phone.
+  approval page, Pending, Access, History, the notification and the page of a rule say the same
+  about the same call, also what only its query tells: that a stop deletes the job for good or
+  reaches every region, or that a list has a filter. A plan has a warning too, because repeated
+  plans can confirm a guess of a stored value.
+- The approval page of an operation says what the call targets, before the call and the reason,
+  which the agent writes, and says so when the call is too long to fit on a small phone.
 - `POST /v1/launch/register` takes `protocol`, and `GET /v1/info` says in `launch_protocol`
   which one the broker speaks.
 - The broker keeps [what ended each request](docs/agent-protocol.md#what-ended-a-request): you, no
-  answer in time, a caller timeout, its agent, its launch, a restart or a failed notification.
-  History says it and can be filtered for caller timeouts, and `GET /v1/requests/{id}` has it in
+  answer in time, a caller timeout, its agent, its launch, a restart or a failed notification, and
+  for an approved operation also the end of the rule behind it. History says it and can be filtered for caller timeouts, and `GET /v1/requests/{id}` has it in
   `ended`. Of a caller timeout, you and the agent read that the command stopped waiting, or lost
   contact with warden: the broker cannot tell which.
 - An approval page that is open when its request ends says why, in place of **Approve once** and
@@ -85,7 +96,7 @@ and nothing else stops you. In a public repository, such a commit can come from 
   request](docs/proxy-operation.md#a-call-is-a-request). It is listed in Pending and History,
   is approved on the same page as the others, and counts against the same limits. `warden
   status` shows one that waits, and `warden request cancel` withdraws it. Its method, path,
-  namespace and region are stored with it, and never its query, headers or body. The page of
+  namespace, region and type of call are stored with it, and never its query, headers or body. The page of
   its own, at `/operation/`, is gone.
 - **Breaking:** upgrade the broker before the CLI. `warden launch` of the new CLI does not work
   with an older broker, and says so. An older CLI works with the new broker as before.
@@ -104,7 +115,7 @@ and nothing else stops you. In a public repository, such a commit can come from 
   approved ones that were not sent, had no answer or have steps left.
 - The audit log has [an entry for each approved
   operation](docs/proxy-operation.md#a-call-is-a-request) that is ended, also when its launch
-  closes or is not renewed, or its agent is revoked. It says `by` whom, and `stopped` instead of
+  closes or is not renewed, or its agent is revoked, or its rule stops. It says `by` whom, and `stopped` instead of
   `revoked` when the operation may have been sent. An approved operation that its agent cancelled
   is `revoked` by `agent`, no longer `cancelled`.
 - A request waits for the owner for 30 minutes by default, not 10.
@@ -136,7 +147,7 @@ and nothing else stops you. In a public repository, such a commit can come from 
   revoked. A revoked agent's rule no longer offers to be edited.
 - **Always approve…** on a new request replaces the rule that needs review for the same access.
 - The approval page says why when it does not offer **Always approve…**: you are approving part
-  of the request, it is an operation of `warden launch`, or no passkey is enrolled.
+  of the request, or no passkey is enrolled.
 - Calls to GitHub reuse open connections.
 - **Check your API secrets:** one whose item sets no `methods` now lets an agent ask for any
   HTTP method except `CONNECT` and `TRACE`, and the owner decides. It allowed only `GET`.
@@ -185,8 +196,8 @@ and nothing else stops you. In a public repository, such a commit can come from 
 
 ### Removed
 
-- **Breaking:** saved rules for operations of `warden launch`. Migration 0010 deletes them, and
-  each operation asks the owner.
+- **Breaking:** the earlier saved rules for operations of `warden launch`. Migration 0010
+  deletes them. Save a new rule when the operation next asks you.
 
 ## [0.36.0] - 2026-12-26
 

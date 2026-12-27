@@ -527,6 +527,10 @@ def check_decisions(browser, origin, check):
                           ("approve-operation-long-query", True),
                           ("approve-operation-longer-query", True),
                           ("approve-operation-long-names", True),
+                          ("approve-operation-long-agent", True),
+                          ("approve-operation-longest-fingerprint", True),
+                          ("approve-operation-every-region", True),
+                          ("approve-operation-plan", False),
                           ("approve-deployment", True), ("approve-deployment-log", True)]:
         for width, height in [(320, 568), (390, 844)]:
             page.set_viewport_size({"width": width, "height": height})
@@ -540,7 +544,7 @@ def check_decisions(browser, origin, check):
             panel = min(boxes[2]["y"], height)
             check(f"{name} shows the target above the decision at {width}x{height}",
                   boxes[0]["y"] >= 0 and target_end <= panel
-                  and target.get_by_text("Namespace").count() == 1
+                  and target.get_by_text(re.compile("^Namespace ")).count() == 1
                   and target.get_by_text("Scroll to read").count() == scrolls
                   and (scrolls or call_end <= panel), str(boxes))
     page.goto(origin + "/approve-deployment.html")
@@ -842,13 +846,15 @@ def check_ended_approval(browser, mock, origin, check):
         return result.inner_text() == ENDED_SAYS and not page.locator(controls).count()
 
     asked_for = "[...document.querySelectorAll('#approval .field, #approval .target, .fingerprint')].map((n) => n.textContent)"
-    for name in ["approve-ssh-cert", "approve-operation", "approve-deployment",
-                 "approve-github-token-many"]:
+    # The decision follows the rest of the page of the one with long names.
+    for name in ["approve-ssh-cert", "approve-operation", "approve-operation-long-names",
+                 "approve-deployment", "approve-github-token-many"]:
         request = opened(name, waits=True)
         before = page.evaluate(asked_for)
         poll_twice(page, mock)
         check(f"{name}: a request that waits changes nothing",
               page.evaluate(asked_for) == before and page.locator("#approve").is_enabled()
+              and page.locator("#set-up-rule").is_enabled()
               and result.inner_text() == "" and mock.asked == [[request]] * 2, mock.asked)
         mock.set(200, pending_body(ended=[request]))
         poll(page)

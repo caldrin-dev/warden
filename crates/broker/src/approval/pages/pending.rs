@@ -8,6 +8,7 @@ use super::{
     Chip, Nav, clock, destination_access, empty_icon, end_state_parts, fingerprint_forms, icon,
     key_icon, layout, operation_details, server_clock, stated_fields, unreadable, window_words,
 };
+use crate::operation::permission::summary;
 use crate::requests::{LinkHosts, PendingEntry, PendingList, is_unusable};
 
 /// What `entry` asks for when its current policy could not be read. It claims
@@ -22,7 +23,7 @@ fn stored_access(entry: &PendingEntry) -> Html {
         Access::Release {
             repository, tag, ..
         } => format!("release {tag} of {repository}"),
-        Access::Operation(call) => call.summary(),
+        Access::Operation(call) => summary(call),
     };
     html! {
         code { bdi { (subject) } }

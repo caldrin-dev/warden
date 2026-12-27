@@ -21,6 +21,7 @@ use crate::agents::BEARER_IDENTITY_PREFIX;
 use crate::approval::passkeys::{Assertion, Enrolled};
 use crate::audit::AuditEvent;
 use crate::audit::Log;
+use crate::operation::stop_of_rule;
 
 /// The query for the rules that match a condition, with every column that
 /// [`Rule::from_row`] and [`UnreadableRule`] read. `enrolled_key` is the identity that
@@ -47,9 +48,13 @@ pub(crate) use current::CurrentSettings;
 pub(crate) use eligible::{ENROLL_COMMAND, Eligibility};
 pub(crate) use file::FileEntry;
 mod listed;
+mod operation;
 mod prepare;
 mod scheduled;
 mod scope;
+
+pub(crate) use operation::OperationScope;
+pub(super) use operation::store_decision;
 
 pub(crate) use listed::{RuleList, UnreadableRule};
 pub(crate) use scope::{
@@ -736,6 +741,8 @@ struct Revoked {
     request: Option<Id>,
 }
 
+/// Revoke in `conn` what the rule `id` gave: its grants and the operations it approved.
+/// Returns the grants. A running operation finds in the database that it ended.
 async fn end_rule_grants(
     conn: &mut PgConnection,
     id: &Id,
@@ -768,5 +775,6 @@ async fn end_rule_grants(
             affected.push(Revoked { grant, request });
         }
     }
+    events.extend(stop_of_rule(conn, id, now).await?);
     Ok(affected)
 }

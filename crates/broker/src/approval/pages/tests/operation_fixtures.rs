@@ -9,11 +9,14 @@ use warden_broker_proto::operation::{Operation, OperationAccess, Provider, Reque
 use warden_broker_proto::{Access, CreateRequest, Goal, Window};
 
 use super::super::{access_page, approve, automatic, history, pending as pending_page};
+use super::automatic_fixtures::linked;
 use super::{
     Destination, HistoryEntry, LinkHosts, NOW, PendingEntry, active_grants, agent, fingerprint,
     goal, id, idle, long_goal,
 };
 use crate::api::launch::{Extent, Review, Texts};
+use crate::operation::permission::Permission;
+use crate::requests::automatic::{OperationScope, RuleTarget, page_fixture};
 use crate::requests::call_outcome::{CallOutcome, Sent};
 use crate::requests::history::Details;
 use crate::requests::{
@@ -27,8 +30,6 @@ pub(super) struct Call {
     pub(super) method: &'static str,
     pub(super) path: &'static str,
     pub(super) texts: Texts,
-    /// The part of the effects that is stored.
-    pub(super) stored: &'static str,
     pub(super) deployment: bool,
 }
 
@@ -42,10 +43,23 @@ pub(super) const READ: Call = Call {
         line: "GET /v1/jobs?namespace=build",
         job: None,
         details: "accept: application/json\nBody: ",
-        effects: "Read workload metadata with management access.",
+        effects: "",
         disclosure: "HTTP status, query metadata, workload, group, pool and datacenter names, operational IDs, states, counts, timestamps and indexes.",
     },
-    stored: "Read workload metadata with management access.",
+    deployment: false,
+};
+
+pub(super) const SEARCH: Call = Call {
+    transport: Transport::Http,
+    method: "GET",
+    path: "/v1/jobs",
+    texts: Texts {
+        line: "GET /v1/jobs?namespace=build&filter=Meta.password+matches+%22%5Ea%22",
+        job: None,
+        details: "accept: application/json\nBody: ",
+        effects: "",
+        disclosure: READ.texts.disclosure,
+    },
     deployment: false,
 };
 
@@ -57,10 +71,9 @@ pub(super) const EXEC: Call = Call {
         line: "WebSocket GET /v1/client/allocation/22222222-2222-4222-8222-222222222222/exec?command=%5B%22cat%22%2C%22%2Fsecrets%2Fapp.env%22%5D&task=app&tty=false",
         job: None,
         details: "accept: */*\nBody: ",
-        effects: "Execute [\"cat\",\"/secrets/app.env\"] on allocation 22222222-2222-4222-8222-222222222222 task app with management access. TTY false. No standard input. May read secrets or persist access.",
+        effects: "Execute [\"cat\",\"/secrets/app.env\"] on allocation 22222222-2222-4222-8222-222222222222 task app. TTY false. No standard input.",
         disclosure: TASK_OUTPUT,
     },
-    stored: "Execute a command in a task with management access. May read secrets or persist access.",
     deployment: false,
 };
 
@@ -72,10 +85,9 @@ pub(super) const LOGS: Call = Call {
         line: "GET /v1/client/fs/logs/22222222-2222-4222-8222-222222222222?task=app&type=stderr",
         job: None,
         details: "accept: */*\nBody: ",
-        effects: "Read stderr logs of allocation 22222222-2222-4222-8222-222222222222 task app with management access. Follow false, offset 0 from start.",
+        effects: "Read stderr logs of allocation 22222222-2222-4222-8222-222222222222 task app. Follow false, offset 0 from start.",
         disclosure: TASK_OUTPUT,
     },
-    stored: "Read the logs of a task with management access.",
     deployment: false,
 };
 
@@ -87,11 +99,29 @@ pub(super) const STOP: Call = Call {
         line: "DELETE /v1/job/worker?purge=true",
         job: None,
         details: "accept: */*\nBody: ",
-        effects: "Management access. A job change can execute code, persist access or replace the broker. Nomad cannot compare the job index on stop. A concurrent replacement can be deleted.",
+        effects: "",
         disclosure: "HTTP status, query metadata, evaluation ID and indexes.",
     },
-    stored: "Management access. A job change can execute code, persist access or replace the broker. Nomad cannot compare the job index on stop. A concurrent replacement can be deleted.",
     deployment: false,
+};
+
+pub(super) const STOP_EVERYWHERE: Call = Call {
+    texts: Texts {
+        line: "DELETE /v1/job/worker?purge=true&global=true",
+        ..STOP.texts
+    },
+    ..STOP
+};
+
+/// A plan sent on its own.
+pub(super) const PLAN: Call = Call {
+    texts: Texts {
+        effects: "Job ID worker.",
+        disclosure: "HTTP status, query metadata, job and group names, change types, scheduling counts and indexes. Field values and warnings withheld.",
+        ..DEPLOY.texts
+    },
+    deployment: false,
+    ..DEPLOY
 };
 
 /// The job name that makes the longest path, with the part that tells it from others at its end.
@@ -104,8 +134,6 @@ pub(super) const LONG: Call = Call {
     ..STOP
 };
 
-const UNKNOWN_EFFECTS: &str = "Unclassified management operation. May create credentials, grant lasting access, execute code or change the broker.";
-
 pub(super) const UNKNOWN: Call = Call {
     transport: Transport::Http,
     method: "POST",
@@ -114,10 +142,9 @@ pub(super) const UNKNOWN: Call = Call {
         line: "POST /v1/acl/token",
         job: None,
         details: "accept: */*\nBody: {\\\"Type\\\":\\\"management\\\"}",
-        effects: UNKNOWN_EFFECTS,
+        effects: "",
         disclosure: "HTTP status only.",
     },
-    stored: UNKNOWN_EFFECTS,
     deployment: false,
 };
 
@@ -129,10 +156,9 @@ pub(super) const DEPLOY: Call = Call {
         line: "PUT /v1/job/worker/plan",
         job: Some("worker"),
         details: "accept: */*\nBody: {\\\"Job\\\":{\\\"ID\\\":\\\"worker\\\"}}\n\nRegistration PUT /v1/jobs\naccept: */*\nBody: {\\\"Job\\\":{\\\"ID\\\":\\\"worker\\\"}}",
-        effects: "Plan job worker, then register this exact job once at modify index 8. Management access can execute code, persist access or replace the broker. Allow up to 24 reads from returned IDs for at most five minutes. This includes two cleanup lookups limited to the registered job ID, namespace and revision. Deletion requires separate approval.",
+        effects: "Plan job worker, then register this exact job once at modify index 8. Allow up to 24 reads from returned IDs for at most five minutes. This includes two cleanup lookups limited to the registered job ID, namespace and revision. Deletion requires separate approval.",
         disclosure: "Plan changes and counts, evaluation and deployment status, allocation and task names, IDs, timestamps and indexes.",
     },
-    stored: "Plan this job, then register it once. Management access can execute code, persist access or replace the broker. Allow reads of what the registration started.",
     deployment: true,
 };
 
@@ -177,6 +203,15 @@ pub(super) fn long_names() -> PendingView {
     view
 }
 
+/// A purge asked by the agent `name` on `target`.
+pub(super) fn purge_by(name: &str, target: &str) -> PendingView {
+    let mut view = view_of(name, &STOP, long_goal(), false, None);
+    if let Access::Operation(call) = &mut view.request.access {
+        call.target = target.parse().unwrap();
+    }
+    view
+}
+
 /// The operation that asks for `call`.
 fn operation(call: &Call) -> Operation {
     let seed = include_str!("../../../../../../fuzz/seeds/proxy_operation/nomad").trim();
@@ -199,6 +234,101 @@ fn operation(call: &Call) -> Operation {
     Operation::bind(&scope, request, 1_700_000_001).unwrap()
 }
 
+/// The permission that `call` needs, by its whole line.
+fn permission(call: &Call) -> Permission {
+    let (method, line, body): (_, _, &[u8]) = if call.deployment {
+        ("PUT", "/v1/jobs", br#"{"Job":{"ID":"worker"}}"#)
+    } else {
+        let path = call.texts.line.rsplit(' ').next().unwrap();
+        let body: &[u8] = if path.ends_with("/plan") {
+            br#"{"Job":{"ID":"worker"}}"#
+        } else {
+            b""
+        };
+        (call.method, path, body)
+    };
+    let policy = crate::operation::nomad::classify(Request {
+        transport: call.transport,
+        method: &method.parse().unwrap(),
+        path_and_query: &line.parse().unwrap(),
+        headers: &[],
+        body,
+    });
+    policy.unwrap_or_else(|e| panic!("{e}")).permission
+}
+
+/// The review of a rule for `call`, with and without the request that it is made from, and
+/// the rule that it saves.
+fn rule_pages(call: &Call, log: Option<Log>) -> [Html; 3] {
+    let asked = view(call, goal("Keep the staging service working"), false, log);
+    let scope = asked.operation.as_ref().unwrap().rule_scope();
+    pages_of_rule(&asked, scope)
+}
+
+/// The pages of [`rule_pages`] for a rule with `scope`, made from `asked`.
+pub(super) fn pages_of_rule(asked: &PendingView, scope: OperationScope) -> [Html; 3] {
+    let (mut rule, mut plan) = page_fixture();
+    rule.scope.target = RuleTarget::Operation(Box::new(scope));
+    plan.scopes = vec![rule.scope.clone()];
+    [
+        automatic::review(
+            &plan,
+            "reviewed",
+            "{}",
+            Some((Window::M15, asked, "fixture")),
+        ),
+        automatic::review(&plan, "reviewed", "{}", None),
+        automatic::page(&[rule], &[], None, NOW, None),
+    ]
+}
+
+/// The review of a rule that stopped as everything it is bound to changed.
+fn changed_rule() -> Html {
+    let asked = view(&DEPLOY, goal(DEPLOY_WHY), false, None);
+    let (mut rule, mut plan) = page_fixture();
+    let mut scope = asked.operation.as_ref().unwrap().rule_scope();
+    rule.scope.target = RuleTarget::Operation(Box::new(scope.clone()));
+    rule.state = "needs_review".to_owned();
+    scope.origin = "https://cluster-02.example:4646".to_owned();
+    scope.destination = "9".repeat(64).parse().unwrap();
+    scope.policy_revision += 1;
+    plan.scopes = vec![rule.scope.clone()];
+    plan.scopes[0].target = RuleTarget::Operation(Box::new(scope));
+    automatic::review(&plan.replacing(rule, None), "reviewed", "{}", None)
+}
+
+/// The pages of rules for calls.
+pub(super) fn operation_rule_pages() -> Vec<(&'static str, Html)> {
+    let log = Log {
+        task: "app".into(),
+        stream: "stderr".into(),
+    };
+    let [deploy, _, deploy_saved] = rule_pages(&DEPLOY, None);
+    let [deploy_log, ..] = rule_pages(&DEPLOY, Some(log));
+    let [exec, _, exec_saved] = rule_pages(&EXEC, None);
+    let [purge, _, purge_saved] = rule_pages(&STOP, None);
+    let [read, read_edited, read_saved] = rule_pages(&READ, None);
+    let [search, _, search_saved] = rule_pages(&SEARCH, None);
+    let [unknown, _, unknown_saved] = rule_pages(&UNKNOWN, None);
+    vec![
+        ("operation-rule-search", search),
+        ("operation-rule-search-saved", search_saved),
+        ("operation-rule-deploy", deploy),
+        ("operation-rule-deploy-saved", deploy_saved),
+        ("operation-rule-deploy-log", deploy_log),
+        ("operation-rule-exec", exec),
+        ("operation-rule-exec-saved", exec_saved),
+        ("operation-rule-purge", purge),
+        ("operation-rule-purge-saved", purge_saved),
+        ("operation-rule-read", read),
+        ("operation-rule-read-edited", read_edited),
+        ("operation-rule-read-saved", read_saved),
+        ("operation-rule-unknown", unknown),
+        ("operation-rule-unknown-saved", unknown_saved),
+        ("operation-rule-changed", changed_rule()),
+    ]
+}
+
 /// What is stored of `call`.
 pub(super) fn stored(call: &Call) -> OperationAccess {
     let op = operation(call);
@@ -211,10 +341,11 @@ pub(super) fn stored(call: &Call) -> OperationAccess {
         transport: call.transport,
         method: call.method.to_owned(),
         path: call.path.to_owned(),
-        effects: call.stored.to_owned(),
+        action: permission(call).action.stored(),
         digest: op.digest(),
         generation: scope.generation.clone(),
         deployment: call.deployment,
+        logs: false,
     }
 }
 
@@ -230,6 +361,17 @@ fn request(access: OperationAccess, goal: Goal) -> CreateRequest {
 
 /// What the approval page of `call` shows, of an agent that is a whole device if `device`.
 pub(super) fn view(call: &Call, why: Goal, device: bool, log: Option<Log>) -> PendingView {
+    view_of("build-agent", call, why, device, log)
+}
+
+/// [`view`] of the agent `name`.
+pub(super) fn view_of(
+    name: &str,
+    call: &Call,
+    why: Goal,
+    device: bool,
+    log: Option<Log>,
+) -> PendingView {
     let op = operation(call);
     let request = request(stored(call), why);
     let extent = if call.deployment {
@@ -237,10 +379,10 @@ pub(super) fn view(call: &Call, why: Goal, device: bool, log: Option<Log>) -> Pe
     } else {
         Extent::Call
     };
-    let who = (agent("build-agent"), request.goal.clone(), device);
+    let who = (agent(name), request.goal.clone(), device);
     PendingView {
         id: id(1),
-        agent: agent("build-agent"),
+        agent: agent(name),
         fingerprint: fingerprint(1),
         request,
         destination: Destination::Operation(op.digest()),
@@ -248,7 +390,13 @@ pub(super) fn view(call: &Call, why: Goal, device: bool, log: Option<Log>) -> Pe
         release: None,
         github: None,
         api: None,
-        operation: Some(Arc::new(Review::fixture(op, who, &call.texts, extent))),
+        operation: Some(Arc::new(Review::fixture(
+            op,
+            permission(call),
+            who,
+            &call.texts,
+            extent,
+        ))),
     }
 }
 
@@ -279,6 +427,8 @@ pub(super) fn active(
         access,
         state,
         live_until: NOW + 240,
+        auto_approved: false,
+        automatic_rule: None,
     }
 }
 
@@ -407,17 +557,25 @@ pub(super) fn operation_pages() -> Vec<(&'static str, Html)> {
         state,
         live_until: NOW + 60,
     };
+    let by_rule = |auto_approved, call| ActiveOperation {
+        auto_approved,
+        automatic_rule: Some(linked(id(21))),
+        ..call
+    };
+    let deployment = active(11, stored(&DEPLOY), DEPLOY_WHY, OperationState::Running);
+    let search = active(14, stored(&SEARCH), READ_WHY, OperationState::Ready);
     let calls = ActiveOperations {
         readable: vec![
-            active(11, stored(&DEPLOY), DEPLOY_WHY, OperationState::Running),
+            by_rule(true, deployment),
             active(12, stored(&READ), READ_WHY, OperationState::Ready),
+            by_rule(false, search),
         ],
         unreadable: vec![
             damaged(Some(id(13)), OperationState::Running),
             damaged(None, OperationState::Ready),
         ],
     };
-    vec![
+    let mut pages = vec![
         (
             "approve-operation",
             show(&READ, goal(READ_WHY), false, None),
@@ -425,6 +583,10 @@ pub(super) fn operation_pages() -> Vec<(&'static str, Html)> {
         (
             "approve-operation-exec",
             show(&EXEC, goal(EXEC_WHY), true, None),
+        ),
+        (
+            "approve-operation-search",
+            show(&SEARCH, goal(READ_WHY), false, None),
         ),
         (
             "approve-operation-unknown",
@@ -443,8 +605,12 @@ pub(super) fn operation_pages() -> Vec<(&'static str, Html)> {
             show(&long_query(600), long_goal(), false, None),
         ),
         (
-            "approve-operation-long-names",
-            approve(&long_names(), &hosts, NOW),
+            "approve-operation-every-region",
+            show(&STOP_EVERYWHERE, long_goal(), false, None),
+        ),
+        (
+            "approve-operation-plan",
+            show(&PLAN, goal(DEPLOY_WHY), false, None),
         ),
         (
             "approve-deployment",
@@ -461,5 +627,20 @@ pub(super) fn operation_pages() -> Vec<(&'static str, Html)> {
             access(&calls, 3, FAR_FUTURE),
         ),
         ("history-operations", history_page()),
+    ];
+    pages.extend(pages_with_little_room());
+    pages
+}
+
+/// Approval pages whose names or fingerprint are as long as they get.
+fn pages_with_little_room() -> [(&'static str, Html); 3] {
+    let mut fingerprint = view(&long_query(250), long_goal(), false, None);
+    fingerprint.fingerprint = "0522-b233-6c22".parse().unwrap();
+    let agent = purge_by(&"a-build-".repeat(4), &"cluster-".repeat(4));
+    let show = |view: &PendingView| approve(view, &LinkHosts::default(), NOW);
+    [
+        ("approve-operation-long-names", show(&long_names())),
+        ("approve-operation-long-agent", show(&agent)),
+        ("approve-operation-longest-fingerprint", show(&fingerprint)),
     ]
 }

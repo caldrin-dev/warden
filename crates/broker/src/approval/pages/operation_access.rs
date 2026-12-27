@@ -3,7 +3,7 @@
 use maud::{Html, html};
 use warden_broker_proto::Id;
 
-use super::{clock, fingerprint_forms, operation_details, server_clock};
+use super::{automatic, clock, fingerprint_forms, operation_details, server_clock};
 use crate::requests::{ActiveOperation, OperationState, is_unusable};
 
 /// How far a call is, in the words that the page and its refresh share.
@@ -48,11 +48,14 @@ pub(super) fn card(call: &ActiveOperation, now: i64) -> Html {
         section.card.grant {
             div.meta {
                 span.chip { @if call.access.deployment { "One deployment" } @else { "One call" } }
+                @if let Some(linked) = &call.automatic_rule {
+                    (automatic::mark(linked, call.auto_approved))
+                }
                 (end(call.live_until, now))
             }
             div.field.tight {
                 span.who #(who) { bdi { (call.agent) } " → " bdi { (call.access.target) } }
-                (operation_details::warning(&call.access, false))
+                (operation_details::stored_warning(&call.access))
                 (operation_details::access(&call.access))
                 span.detail { bdi.said { (call.goal) } }
             }
