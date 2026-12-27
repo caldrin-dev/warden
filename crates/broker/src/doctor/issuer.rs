@@ -23,6 +23,8 @@ const TIMEOUT: Duration = Duration::from_secs(10);
 enum Problem {
     /// The file of keys lists the issuer's key, and this many more.
     OtherKeys(usize),
+    /// The file of keys lists this many keys, and not the issuer's.
+    NotItsKey(usize),
     /// Anything else, naming the URL.
     Wrong(String),
 }
@@ -47,6 +49,17 @@ pub(super) async fn check(issuer: &Published, env: &dyn Environment) -> Check {
             "Two keys are expected only while you replace the key: this check fails until you \
              publish the files without the old one. Otherwise run `warden-server issuer files`, \
              publish the files again, and find out who changed them.",
+        ),
+        Err(Problem::NotItsKey(others)) => Check::fail(
+            NAME,
+            format!(
+                "{} does not list the key of the issuer's item, {}, but {others} other(s). \
+                 Services that trust the issuer refuse warden's passes, and whoever holds one of \
+                 those keys can sign as warden to them.",
+                issuer.jwks, issuer.key.kid
+            ),
+            "Run `warden-server issuer files`, publish both files again, and find out who changed \
+             them: see \"Publish the issuer's files\" in docs/deployment.md.",
         ),
         Err(Problem::Wrong(problem)) => Check::fail(
             NAME,
@@ -91,7 +104,10 @@ async fn compare(issuer: &Published, env: &dyn Environment) -> Result<(), Proble
                 || key["e"] != own.e.as_str()
         })
         .count();
-    if others == keys.len() {
+    if others > 0 && others == keys.len() {
+        return Err(Problem::NotItsKey(others));
+    }
+    if keys.is_empty() {
         return wrong(format!(
             "{} does not list the key of the issuer's item, {}.",
             issuer.jwks, own.kid
