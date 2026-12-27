@@ -522,3 +522,44 @@ async fn changed_terms_save_no_rule_without_an_end() {
     assert_eq!(approvals.len(), 0);
     assert_eq!(status(&f, &id).await["status"], "pending");
 }
+
+/// The approval of a permission is nothing without the rule that it saved.
+#[tokio::test]
+async fn an_approved_permission_that_lost_its_rule_is_damaged() {
+    const UNREADABLE: &str = "cannot be read from the database";
+    for lost in [
+        "DELETE FROM automatic_decisions",
+        "DELETE FROM automatic_rules",
+        "DELETE FROM automatic_rule_versions",
+        "UPDATE automatic_decisions SET operation = 'planted'",
+        "UPDATE automatic_decisions SET grant_id = 'planted'",
+    ] {
+        let f = Box::pin(Fixture::new()).await;
+        let (id, token) = waiting(&f, &listing(&f).await).await;
+        let past = history(&f).await;
+        assert!(!past.contains(UNREADABLE), "{lost}: {past}");
+        let approved = f.broker.approve(&token, Window::H1).await;
+        assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+        let past = history(&f).await;
+        assert!(!past.contains(UNREADABLE), "{lost}: {past}");
+
+        // Whatever damages a database keeps to no foreign key.
+        let damage = format!(
+            "SET session_replication_role = replica; {lost}; SET session_replication_role = origin"
+        );
+        sqlx::raw_sql(sqlx::AssertSqlSafe(damage))
+            .execute(&f.broker.state().pool)
+            .await
+            .unwrap();
+        for path in ["/history", "/history?outcome=approved"] {
+            let past = f.broker.get(path).await.body;
+            assert_eq!(past.matches(UNREADABLE).count(), 1, "{lost} {path}: {past}");
+        }
+        let path = format!("/v1/requests/{id}");
+        let told = f
+            .broker
+            .api_signed(&f.key, "launcher", "GET", &path, b"")
+            .await;
+        assert!(told.status.is_server_error(), "{lost}: {}", told.body);
+    }
+}

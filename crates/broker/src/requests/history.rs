@@ -7,7 +7,7 @@ use url::form_urlencoded::Serializer;
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{Access, AgentName, CreateRequest, Id, fingerprint};
 
-use super::automatic::check_neither;
+use super::automatic::{NO_RULE, asks_permission, check_neither};
 use super::call_outcome::CallOutcome;
 use super::ended::Ended;
 use super::operation::is_call_of_rule;
@@ -125,7 +125,9 @@ macro_rules! select_history {
            r.ended_by, r.expires_at,
            CASE WHEN r.approval_token_hash LIKE 'automatic:%' THEN d.rule_id END AS rule_id,
            d.request_id IS NOT NULL AND d.grant_id IS NULL AND d.operation IS NULL AS gives_neither,
-           d.rule_id AS saved_rule,
+           d.rule_id AS saved_rule, r.status = 'approved' AS is_approved,
+           EXISTS (SELECT 1 FROM automatic_rules a JOIN automatic_rule_versions v ON v.rule_id = a.id
+                   WHERE a.id = d.rule_id AND v.revision = d.revision) AS has_rule,
            d.revision, d.reused=1 AS reused, f.reason, g.id AS grant_id, g.request_id AS grant_request, g.window_secs,
            COALESCE(g.not_after, CASE WHEN o.phase = 'approved' THEN o.live_until END) AS not_after,
            COALESCE(g.revoked_at, CASE WHEN o.phase = 'revoked' THEN o.changed END) AS revoked_at,
@@ -173,7 +175,10 @@ macro_rules! select_history {
             OR e.ended = 'expired'
         WHEN 'caller_timeout' THEN 'caller timeout' IN (r.ended_by, o.ended_by)
         WHEN 'approved' THEN r.status IN ('approved', 'revoked') AND (g.id IS NOT NULL OR o.operation IS NOT NULL
-            OR (d.request_id IS NOT NULL AND d.grant_id IS NULL AND d.operation IS NULL))
+            OR (d.request_id IS NOT NULL AND d.grant_id IS NULL AND d.operation IS NULL)
+            OR ",
+            asks_permission!(),
+            ")
         WHEN 'refused' THEN f.request_id IS NOT NULL
         WHEN 'revoked' THEN f.request_id IS NULL
             AND (g.revoked_at IS NOT NULL OR COALESCE(e.ended, r.status) = 'revoked')
@@ -454,7 +459,15 @@ fn read_entry(row: &PgRow, now: i64) -> Result<HistoryEntry, RequestError> {
         .transpose()?;
     let request: CreateRequest = serde_json::from_str(row.try_get("body")?)?;
     check_neither(row, &request.access)?;
-    let saved_rule = if row.try_get("gives_neither")? {
+    let gives_neither: bool = row.try_get("gives_neither")?;
+    // A removed rule is kept with its versions, so one that is not there is damage.
+    if matches!(request.access, Access::Permission(_))
+        && row.try_get("is_approved")?
+        && !(gives_neither && row.try_get("has_rule")?)
+    {
+        return Err(RequestError::Corrupt(NO_RULE.to_owned()));
+    }
+    let saved_rule = if gives_neither {
         Some(LinkedRule {
             rule: parse(row, "saved_rule")?,
             revision: row.try_get("revision")?,

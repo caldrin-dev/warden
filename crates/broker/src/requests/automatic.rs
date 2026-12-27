@@ -30,6 +30,7 @@ macro_rules! asks_permission {
         "(starts_with(r.dedupe_key, r.agent || '|permission|') IS TRUE)"
     };
 }
+pub(super) use asks_permission;
 
 /// The query for the rules that match a condition, with every column that
 /// [`Rule::from_row`] and [`UnreadableRule`] read. `enrolled_key` is the identity that
@@ -73,7 +74,7 @@ mod standing;
 pub(super) use operation::store_decision;
 pub(crate) use operation::{CallType, OperationScope, launcher_policy};
 pub use permission::PermissionTerms;
-pub(super) use permission::{PreparedPermission, check_neither, permission_slot};
+pub(super) use permission::{NO_RULE, PreparedPermission, check_neither, permission_slot};
 
 pub(crate) use listed::{RuleList, UnreadableRule};
 pub(crate) use scope::{

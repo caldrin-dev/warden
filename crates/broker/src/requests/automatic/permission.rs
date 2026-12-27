@@ -25,6 +25,9 @@ const ALREADY_ALLOWED: &str = "a rule of the owner allows this already for all o
                                asked, so there is nothing to approve: `warden check` says until \
                                when";
 
+/// What is wrong with an approved permission without the rule that its approval saved.
+pub(in crate::requests) const NO_RULE: &str = "an approved permission has no rule";
+
 /// Refuse the request for `access` in `row` if its decision gives neither a grant nor an
 /// operation, which `gives_neither` says, and it does not ask for a permission.
 ///
@@ -293,15 +296,16 @@ impl Requests {
         id: &Id,
     ) -> Result<RequestStatus, RequestError> {
         let rule: Option<String> = sqlx::query_scalar(
-            "SELECT rule_id FROM automatic_decisions
-                 WHERE request_id = $1 AND grant_id IS NULL AND operation IS NULL",
+            "SELECT a.id FROM automatic_decisions d JOIN automatic_rules a ON a.id = d.rule_id
+                 JOIN automatic_rule_versions v ON v.rule_id = a.id AND v.revision = d.revision
+                 WHERE d.request_id = $1 AND d.grant_id IS NULL AND d.operation IS NULL",
         )
         .bind(id.as_str())
         .fetch_optional(&self.pool)
         .await?;
-        let rule = rule.and_then(|rule| rule.parse().ok()).ok_or_else(|| {
-            RequestError::Corrupt("an approved permission has no rule".to_owned())
-        })?;
+        let rule = rule
+            .and_then(|rule| rule.parse().ok())
+            .ok_or_else(|| RequestError::Corrupt(NO_RULE.to_owned()))?;
         let rule = match self.automatic_rule(&rule).await {
             Ok(rule) => rule,
             // The owner removed it.
