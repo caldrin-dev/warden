@@ -136,8 +136,9 @@ impl Requests {
         let mut set = None;
         if answers.iter().any(Option::is_none) {
             let place = self.take_place(agent).await?;
+            // The place counts for all of them until those that wait are stored.
             let missing = self
-                .missing(agent, requests, &mut answers, key, place)
+                .missing(agent, requests, &mut answers, key, place.shared())
                 .await?;
             set = self
                 .store_missing(agent, missing, &mut answers, place, accepts_partial)
@@ -185,11 +186,12 @@ impl Requests {
         place: Place,
     ) -> Result<Vec<Missing>, RequestError> {
         let mut missing = Vec::new();
+        let once = self.reading_once();
         for (need, request) in requests.into_iter().enumerate() {
             if answers[need].is_some() {
                 continue;
             }
-            match self.check_against_policy(agent, &request, place).await {
+            match once.check_against_policy(agent, &request, place).await {
                 Ok(checked) => missing.push(Missing {
                     need,
                     request,
@@ -197,8 +199,7 @@ impl Requests {
                 }),
                 Err(error) => {
                     if matches!(error, RequestError::Rejected(_)) {
-                        // The set keeps its place for the others.
-                        self.remember_failed_request(agent, &request, None, &error)
+                        self.remember_failed_request(agent, &request, Some(place), &error)
                             .await;
                     }
                     answers[need] = Some(impossible(error)?);

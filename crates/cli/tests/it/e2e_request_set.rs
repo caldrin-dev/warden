@@ -2,13 +2,13 @@
 //! owner decides each request of the set from the pending screen.
 
 use std::fs;
-use std::io::{BufRead as _, BufReader, Read as _};
+use std::io::{BufRead as _, BufReader};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStderr, Output, Stdio};
+use std::process::ChildStderr;
 use std::time::Duration;
 
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::process::{Pid, Signal, WaitOptions, kill_process, waitpid};
 use serde_json::{Value, json};
 use warden_broker::audit::AuditEvent;
 use warden_broker::test_wait::within_hang;
@@ -16,7 +16,8 @@ use warden_broker::testkit::TestBroker;
 use warden_broker_proto::{GrantView, Id, RequestStatus};
 
 use crate::common::{
-    Cli, STATE_DIR, approve, broker_and_cli, exited, now, scripted_broker, write_private,
+    Cli, KillOnDrop, STATE_DIR, approve, broker_and_cli, exited, now, scripted_broker,
+    write_private,
 };
 
 mod page;
@@ -47,7 +48,7 @@ fn list(cli: &Cli, needs: &Value) -> String {
 
 /// `warden request --file`, waiting for the owner.
 struct Asking {
-    child: Child,
+    child: KillOnDrop,
     stderr: BufReader<ChildStderr>,
     /// What it said until it waited.
     said: String,
@@ -56,15 +57,12 @@ struct Asking {
 impl Asking {
     /// Start it, and read what it says until the set is made.
     async fn start(cli: &Cli, file: &str) -> Self {
-        let mut child = cli
-            .command()
-            .args(["request", "--json", "--file", file])
-            .args(["--goal", "run the e2e test"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let mut stderr = BufReader::new(child.stderr.take().unwrap());
+        let mut child = KillOnDrop::spawn(
+            cli.command()
+                .args(["request", "--json", "--file", file])
+                .args(["--goal", "run the e2e test"]),
+        );
+        let mut stderr = child.stderr();
         let reading = tokio::task::spawn_blocking(move || {
             let mut said = String::new();
             while !said.contains("\nset ") {
@@ -91,32 +89,32 @@ impl Asking {
         self.id_after(&format!("waiting for approval: {what} (request "))
     }
 
-    fn signal(&self, signal: Signal) {
-        kill_process(Pid::from_child(&self.child), signal).unwrap();
+    fn signal(&mut self, signal: Signal) {
+        kill_process(Pid::from_child(self.child.child()), signal).unwrap();
+    }
+
+    /// Stop it where it is, until it gets [`Signal::CONT`].
+    fn pause(&mut self) {
+        self.signal(Signal::STOP);
+        let pid = Pid::from_child(self.child.child());
+        let paused = waitpid(Some(pid), WaitOptions::UNTRACED).unwrap();
+        assert!(paused.unwrap().1.stopped(), "it ended");
     }
 
     /// Wait for it to end with `code`. Returns its results and the rest of what it said.
     async fn end(self, code: i32) -> (Value, String) {
-        let Self {
-            child, mut stderr, ..
-        } = self;
-        let ended = tokio::task::spawn_blocking(move || {
-            let mut said = Vec::new();
-            stderr.read_to_end(&mut said).unwrap();
-            Output {
-                stderr: said,
-                ..child.wait_with_output().unwrap()
-            }
-        });
-        let out = within_hang("the command to end", ended).await.unwrap();
+        let out = self.child.output(self.stderr).await;
         let (stdout, stderr) = exited(&out, code);
         let report = serde_json::from_str::<Value>(&stdout).unwrap_or_default();
         (report["results"].clone(), stderr)
     }
 }
 
-/// The link of request `id`, opened from the pending screen.
+/// The link of request `id`, opened alone with the button that the pending screen has for it.
 async fn token(broker: &TestBroker, id: &str) -> String {
+    let pending = broker.get("/pending").await;
+    let button = format!("data-open=\"{id}\"");
+    assert!(pending.body.contains(&button), "{}", pending.body);
     let opened = broker
         .post_json(&format!("/pending/{id}/open"), &json!({}))
         .await;
@@ -266,7 +264,7 @@ async fn an_interruption_withdraws_what_waits() {
     for signal in [Signal::INT, Signal::TERM] {
         let (broker, cli) = broker_and_cli().await;
         let file = list(&cli, &json!([ssh(), api(), signing()]));
-        let asking = Asking::start(&cli, &file).await;
+        let mut asking = Asking::start(&cli, &file).await;
         approve_id(&broker, &asking.request("ssh alice@pi")).await;
         let grants = state(&cli).join("grants");
         within_hang("the SSH grant to be set up", async {
@@ -276,8 +274,11 @@ async fn an_interruption_withdraws_what_waits() {
             }
         })
         .await;
-        approve_id(&broker, &asking.request("commit signing")).await;
+        // It finds the signal when it goes on, before it can look at what was approved.
+        asking.pause();
         asking.signal(signal);
+        approve_id(&broker, &asking.request("commit signing")).await;
+        asking.signal(Signal::CONT);
         let (_, said) = asking.end(EXIT_INTERRUPTED).await;
         assert!(said.contains("withdrawn"), "{said}");
         assert_eq!(
@@ -319,16 +320,16 @@ async fn an_interruption_while_the_requests_are_made_withdraws_them() {
     let stall = state
         .audit
         .stall_appends(|event| matches!(event, AuditEvent::RequestCreated { .. }));
-    let mut child = cli
-        .command()
-        .args(["request", "--file", &file, "--goal", "run the e2e test"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = KillOnDrop::spawn(cli.command().args([
+        "request",
+        "--file",
+        &file,
+        "--goal",
+        "run the e2e test",
+    ]));
     within_hang("the requests to be stored", stall.until_holding(1)).await;
-    kill_process(Pid::from_child(&child), Signal::INT).unwrap();
-    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    kill_process(Pid::from_child(child.child()), Signal::INT).unwrap();
+    let mut stderr = child.stderr();
     let reading = tokio::task::spawn_blocking(move || {
         let mut said = String::new();
         while !said.contains("withdrawing the requests") {
@@ -336,15 +337,9 @@ async fn an_interruption_while_the_requests_are_made_withdraws_them() {
         }
         stderr
     });
-    let mut stderr = within_hang("the interruption", reading).await.unwrap();
+    let stderr = within_hang("the interruption", reading).await.unwrap();
     drop(stall);
-    let ended = tokio::task::spawn_blocking(move || {
-        let mut said = String::new();
-        stderr.read_to_string(&mut said).unwrap();
-        (child.wait().unwrap(), said)
-    });
-    let (code, said) = within_hang("the command to end", ended).await.unwrap();
-    assert_eq!(code.code(), Some(EXIT_INTERRUPTED), "{said}");
+    let (_, said) = exited(&child.output(stderr).await, EXIT_INTERRUPTED);
     assert!(said.contains("withdrawn"), "{said}");
     assert_eq!(statuses(&broker).await, ["cancelled"; 2]);
 }
@@ -353,14 +348,13 @@ async fn an_interruption_while_the_requests_are_made_withdraws_them() {
 async fn a_killed_command_ends_all_of_its_set() {
     let (broker, cli) = broker_and_cli().await;
     let file = list(&cli, &json!([ssh(), api(), signing()]));
-    let mut asking = Asking::start(&cli, &file).await;
+    let asking = Asking::start(&cli, &file).await;
     broker.wait_until_listened().await;
     let requests = broker.state().requests.clone();
     let requests = requests.with_unheard_after(Duration::ZERO);
     assert_eq!(requests.cancel_unheard().await.unwrap(), 0, "still waited");
 
-    asking.child.kill().unwrap();
-    asking.child.wait().unwrap();
+    drop(asking);
     within_hang("the requests to end", async {
         while requests.cancel_unheard().await.unwrap() == 0 {
             tokio::task::yield_now().await;
@@ -376,7 +370,8 @@ async fn a_set_is_withdrawn_by_its_id() {
     let file = list(&cli, &json!([ssh(), signing()]));
     let asking = Asking::start(&cli, &file).await;
     let set = asking.id_after("\nset ");
-    exited(&cli.run(&["request", "cancel", &set]), 0);
+    let (stdout, _) = exited(&cli.run(&["request", "cancel", &set]), 0);
+    assert_eq!(stdout, format!("cancelled: {set}\n"));
     let (results, _) = asking.end(EXIT_NO_GRANT).await;
     for at in [0, 1] {
         assert_eq!(results[at]["status"], "cancelled", "{results}");

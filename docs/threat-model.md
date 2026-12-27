@@ -277,8 +277,8 @@ defends against it.
   stored only as a SHA-256 hash, single use, tied to one request, or to the requests
   that an agent made together, and expiring with them. A request has one valid token at a
   time. One made together with others has the one of all of them too, and gets a link of its
-  own only when the owner opens it alone. The owner can choose 1 minute through 365 days
-  for any grant. An approval is
+  own only when the owner opens it alone, from the page of all of them or from Pending. The
+  owner can choose 1 minute through 365 days for any grant. An approval is
   valid only on the approved target: the certificate's single principal is
   `warden:<target>:<user>`, which only that target's host maps to the account
   (see "Targets trust the CA, per target" below). See "Approval binding"
@@ -1014,6 +1014,12 @@ These were recorded during implementation and are accepted for this release.
   - They take one place in the request limits. So with the default of 5 places an agent can
     have 100 requests waiting, and make 200 every 10 minutes, where it was 5 and 10. The owner
     still gets as many notifications as before, and more to read behind each.
+  - One place also allows more reads of the secret backend, and of GitHub for releases and extra
+    permissions, where it allowed those of one request. For one answer warden reads the policy of
+    an SSH target, of an API secret or of a GitHub App once, so asking for the same one 20 times
+    costs one read. 20 different ones cost the reads of 20 requests, with the default limits up to
+    200 requests' worth every 10 minutes for each agent, and Pending and the page of the set read
+    them again each time the owner opens them.
   - The owner may approve all without reading. A dangerous permission can hide among harmless
     ones: the notification names only the first five, and **Approve all** takes one tap. Against that, each
     permission has a card with the warnings of a page of its own, the sensitive GitHub

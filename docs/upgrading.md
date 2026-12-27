@@ -44,10 +44,12 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction \
 ```
 
 *Check:* it ends with `DO`, and `psql -XAt -c "SELECT version FROM $schema.broker_identity"` prints `4`.
+It first waits 5 seconds, so that a broker that just lost its connection has ended.
 
 *If it fails:* it is applied whole or not at all, so nothing has changed. Do what the error says and
 run it again, or start 0.37.0 again:
 
+- `a broker … is running`: it has not stopped yet, or something started it again.
 - `canceling statement due to lock timeout`: another session uses the table. Close that session.
 - `put the state schema … first`: `schema` is not set, or not to this installation's.
 - `lacks migration 0010`: this is a database of 0.36.0. Follow the steps for that version.
@@ -222,9 +224,9 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction \
 psql -XAt -c "SELECT version FROM $schema.broker_identity"
 ```
 
-*Check:* the first command ends with `DO` twice, and the second prints `4`. 0010 waits 5 seconds, so
-that a broker that just lost its connection has ended. Then it locks the table `requests`, for under 2
-seconds with 100,000 requests.
+*Check:* the first command ends with `DO` twice, and the second prints `4`. Each migration waits 5
+seconds, so that a broker that just lost its connection has ended. 0010 then locks the
+table `requests`, for under 2 seconds with 100,000 requests and the 5 seconds that 0011 waits.
 
 *If it fails:* both are applied, or neither is, so while the second command prints `2`, nothing has
 changed. Do what the error says and run it again, or start 0.36.0 again:

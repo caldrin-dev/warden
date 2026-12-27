@@ -224,7 +224,7 @@ pub(super) async fn approve_finish(
     if let Some(refusal) = call_ended(&state, &view).await {
         return refusal;
     }
-    let rule = match permission::plan(&state, &view, binding.window).await {
+    let rule = match permission::plan(&state.requests, now, &view, binding.window).await {
         Ok(rule) => rule,
         Err(e) => return not_approved(&state, &token, binding.request_expires_at, e).await,
     };

@@ -3,9 +3,12 @@
 'use strict';
 
 (() => {
-  const { CARD_ARM_MS, busy, el, getAssertion, pollEvery, post, show, wirePresets } = window.wardenParts;
+  const {
+    CARD_ARM_MS, busy, el, getAssertion, openRequest, openers, pollEvery, post, show, wirePresets,
+  } = window.wardenParts;
 
-  /** Session storage key: what to say after the page was loaded again to show what changed. */
+  /** Session storage key: the refusal to say after the page was loaded again to show what
+   *  changed. */
   const SAID = 'warden.set.said';
 
   /** The seconds in a duration such as 2h30m, or null if the server would refuse it. */
@@ -92,6 +95,20 @@
       });
     }
 
+    /** What `card` asks for, as in its title. */
+    const asked = (card) => card.querySelector('.asked').textContent.trim().replace(/\s+/g, ' ');
+
+    /** `text`, which is about the request `id` if it is about one, under the number and title
+     *  that its card has here. `was` is what it asked for, if its card may be gone. */
+    const named = (text, id, was) => {
+      const card = cards.find((one) => one.dataset.request === id);
+      const what = card ? asked(card) : was;
+      if (!what) return text;
+      const place = card?.querySelector('.place');
+      return place ? `${place.textContent} (${what}): ${text}`
+        : `${what[0].toUpperCase()}${what.slice(1)}: ${text}`;
+    };
+
     /** Leaves only `text` under `title` and the ways on: nothing is left to decide here. */
     const finish = (title, text, approved) => {
       over = true;
@@ -120,18 +137,46 @@
     const refused = (error) => {
       if (over) return;
       if (error.status === 409) {
+        // The numbers can be others once the page is loaded again.
+        const card = cards.find((one) => one.dataset.request === error.request);
+        const said = { text: error.message, id: error.request, was: card && asked(card) };
         try {
-          window.sessionStorage.setItem(SAID, error.message);
+          window.sessionStorage.setItem(SAID, JSON.stringify(said));
         } catch (_) {
           // Without session storage the page still shows what waits now.
         }
         window.location.reload();
         return;
       }
-      show(error.message, false);
+      show(named(error.message, error.request), false);
       hold(false);
       if (error.status) follow.now();
     };
+
+    /** Whether this page is being left for that of one request. */
+    let leaving = false;
+    for (const opener of openers(page)) {
+      // Hidden in the markup, as it does nothing without this script.
+      opener.hidden = false;
+      opener.addEventListener('click', async () => {
+        const id = opener.dataset.open;
+        hold(true);
+        try {
+          await openRequest(id);
+          leaving = true;
+        } catch (error) {
+          error.request = id;
+          refused(error);
+        }
+      });
+    }
+    // Back from there, the browser may show this page as it was left, with nothing enabled.
+    window.addEventListener('pageshow', (event) => {
+      if (!event.persisted || !leaving) return;
+      leaving = false;
+      hold(false);
+      follow.now();
+    });
 
     /** Leads to the first card without a choice. */
     const toUndecided = () => {
@@ -226,7 +271,8 @@
       const said = window.sessionStorage.getItem(SAID);
       if (said) {
         window.sessionStorage.removeItem(SAID);
-        show(said, false);
+        const { text, id, was } = JSON.parse(said);
+        show(named(text, id, was), false);
       }
     } catch (_) {
       // As above.

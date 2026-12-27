@@ -75,14 +75,16 @@ const PENDING_AT_LIMIT: &str = "\
 /// approvals. A mint's is told apart by its time, stored as a negative number: a broker
 /// before this one takes that for a check long past, and deletes it.
 ///
-/// Requests made together count as one, whatever became of each.
+/// Requests made together count as one, whatever became of each: the first that waited, or
+/// their place while none is stored. Those that never waited, as a rule approved them or the
+/// policy refused them, are marked `counted_by_set`.
 ///
 /// A call that a rule approved does not count. The index `requests_counted` leaves such rows
 /// out, so that a flood of them does not slow this.
 const NEW_AT_LIMIT: &str = concat!(
     "(SELECT created_at AS at FROM requests \
     WHERE agent = $1 AND created_at > $2 AND created_at <= $4 \
-    AND (set_position IS NULL OR set_position = 0) \
+    AND (set_position IS NULL OR set_position = 0) AND NOT counted_by_set \
     AND substr(dedupe_key, length($1) + 1, 14) IS DISTINCT FROM '|installation|' \
     AND substr(dedupe_key, length($1) + 1, 11) IS DISTINCT FROM '|scheduled|' \
     AND ",
@@ -114,8 +116,29 @@ pub(crate) enum Place {
         /// When it was taken.
         taken_at: i64,
     },
+    /// The place in this row, which requests made together hold until they are stored, as
+    /// seen by one that is answered before: it uses the place and does not give it up.
+    OfSet {
+        /// Its row.
+        row: i64,
+    },
     /// Held by a mint, for good.
     Mint,
+}
+
+impl Place {
+    /// This place, for one of several requests that hold it together.
+    pub(super) const fn shared(self) -> Self {
+        match self {
+            Self::Request { row, .. } => Self::OfSet { row },
+            Self::OfSet { .. } | Self::Mint => self,
+        }
+    }
+
+    /// Whether the place of a set counts for a request that is stored with `place`.
+    pub(super) const fn counts_by_set(place: Option<Self>) -> bool {
+        matches!(place, Some(Self::OfSet { .. }))
+    }
 }
 
 /// What a place is taken for.
@@ -332,7 +355,7 @@ pub(super) async fn check_new(
 ) -> Result<(), RequestError> {
     let window = i64::from(limits.window_secs);
     let (refused, own) = match asker {
-        Asker::Agent(Some(Place::Request { row, .. })) => (true, Some(row)),
+        Asker::Agent(Some(Place::Request { row, .. } | Place::OfSet { row })) => (true, Some(row)),
         Asker::Agent(Some(Place::Mint) | None) => (true, None),
         Asker::Owner => (false, None),
     };

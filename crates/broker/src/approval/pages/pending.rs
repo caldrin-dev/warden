@@ -1,15 +1,20 @@
 //! The pending screen: every request waiting for the owner, each with a way to
 //! approve it (on the same approval page a notification links to) or deny it.
 
+use std::collections::HashMap;
+
 use maud::{Html, html};
-use warden_broker_proto::Access;
+use warden_broker_proto::github_permissions::PermissionSet;
+use warden_broker_proto::{Access, Id};
 
 use super::{
-    Chip, Nav, clock, destination_access, empty_icon, end_state_parts, fingerprint_forms, icon,
-    key_icon, layout, operation_details, server_clock, stated_fields, unreadable, window_words,
+    Chip, Nav, can_modify_badge, clock, commit_signing, destination_access, empty_icon,
+    end_state_parts, fingerprint_forms, github_token, icon, key_icon, layout, modify_line,
+    operation_details, release, server_clock, stated_fields, unreadable, window_words,
 };
+use crate::approval::api_scope;
 use crate::operation::permission::summary;
-use crate::requests::{LinkHosts, PendingEntry, PendingList, PendingSet, is_unusable};
+use crate::requests::{Destination, LinkHosts, PendingEntry, PendingList, PendingSet, is_unusable};
 
 /// What `access` is for, in one line.
 fn subject(access: &Access) -> String {
@@ -155,9 +160,62 @@ fn buttons(deny: &str, described_by: &str, now: i64) -> Html {
     }
 }
 
-/// The card of a set, which its page decides together: a line for each permission, and what
-/// each gives under the details. The script strikes through the line of one that ended.
-fn set_card(set: &PendingSet, first: &PendingEntry, hosts: &LinkHosts, now: i64) -> Html {
+/// Opens the request `id` of a set on its own page, with all that can be decided there. The
+/// element `described_by` says which one it is. Only the script can follow it, so it is hidden
+/// until the script shows it.
+pub(super) fn open_alone(id: &Id, described_by: &str) -> Html {
+    html! {
+        button.btn.ghost.open-alone type="button" data-open=(id) aria-describedby=(described_by)
+            hidden {
+            "Open alone"
+        }
+    }
+}
+
+/// What warns of `entry` in its line on the card of a set, as the card of a request made alone
+/// does without its details open.
+fn marks(entry: &PendingEntry, permissions: Option<&PermissionSet>) -> Html {
+    let Some(destination) = &entry.destination else {
+        return html! { span.detail { "Its current policy could not be read right now." } };
+    };
+    match (destination, permissions) {
+        (Destination::Ssh(_), _) => can_modify_badge("files and services"),
+        (Destination::Api(policy), _) => match api_scope(&entry.request, policy) {
+            Ok(scope) => modify_line(&scope),
+            Err(message) => html! { span.detail { bdi { (message) } } },
+        },
+        (Destination::CommitSigning(_), _) => commit_signing::badge(),
+        (Destination::Release(_), _) => release::badge(),
+        (Destination::GithubToken(_), Some(permissions)) => html! {
+            (github_token::sensitive_line(permissions))
+            (github_token::writes_badge(permissions))
+        },
+        (Destination::GithubToken(_), None) => html! {
+            span.detail { "Review the request to see its GitHub permissions." }
+        },
+        (Destination::Operation(_), _) => {
+            if let Access::Operation(call) = &entry.request.access {
+                operation_details::stored_warning(call)
+            } else {
+                html! {}
+            }
+        }
+        (Destination::Permission(terms), _) => {
+            operation_details::warning(&terms.scope.permission.action, terms.scope.logs)
+        }
+    }
+}
+
+/// The card of a set, which its page decides together: a line for each permission with its
+/// warnings, and what each gives under the details. The script strikes through the line of one
+/// that ended.
+fn set_card(
+    set: &PendingSet,
+    first: &PendingEntry,
+    permissions: &HashMap<Id, PermissionSet>,
+    hosts: &LinkHosts,
+    now: i64,
+) -> Html {
     let who = format!("agent-{}", set.id);
     let list = format!("asked-{}", set.id);
     html! {
@@ -169,8 +227,9 @@ fn set_card(set: &PendingSet, first: &PendingEntry, hosts: &LinkHosts, now: i64)
             ul.asked-together.field #(list) {
                 @for entry in &set.entries {
                     li data-member=(entry.id) {
-                        code { bdi { (subject(&entry.request.access)) } }
+                        code #{ "member-" (entry.id) } { bdi { (subject(&entry.request.access)) } }
                         span.gone { " no longer waits" }
+                        (marks(entry, permissions.get(&entry.id)))
                     }
                 }
             }
@@ -184,6 +243,9 @@ fn set_card(set: &PendingSet, first: &PendingEntry, hosts: &LinkHosts, now: i64)
                     div.field {
                         span.detail { "Asks for " (window_words(entry.request.window)) }
                         span { "Fingerprint " (fingerprint_forms(&entry.fingerprint)) }
+                    }
+                    @if !is_unusable(now) {
+                        (open_alone(&entry.id, &format!("{who} member-{}", entry.id)))
                     }
                 }
             }
@@ -201,7 +263,10 @@ fn cards(list: &PendingList, hosts: &LinkHosts, now: i64) -> Vec<Html> {
         .map(|entry| (entry.expires_at, card(entry, hosts, now)));
     let together = list.sets.iter().filter_map(|set| {
         let first = set.entries.first()?;
-        Some((first.expires_at, set_card(set, first, hosts, now)))
+        Some((
+            first.expires_at,
+            set_card(set, first, &list.permissions, hosts, now),
+        ))
     });
     let mut cards: Vec<(i64, Html)> = alone.chain(together).collect();
     cards.sort_by_key(|(expires_at, _)| *expires_at);

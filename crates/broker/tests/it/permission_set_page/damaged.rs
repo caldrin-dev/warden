@@ -77,21 +77,52 @@ async fn the_others_are_decided_and_the_damaged_one_is_denied() {
     }
 }
 
-/// The page asks for one agent, so what another one has in the set cannot be approved on it.
+/// The page asks for one agent. Nothing of a set that names two is approved, whichever request
+/// names the other one, and every grant is for the agent on the page.
 #[tokio::test]
-async fn a_request_of_another_agent_cannot_be_approved() {
-    let set = Set::waiting().await;
-    let entries = set
-        .entries(&[approve("15m"), approve("15m"), approve("15m")])
-        .await;
-    set.broker.add_agent("other").await;
-    let moved = "UPDATE requests SET agent = 'other' WHERE id = $1";
-    set.damage(moved, 2).await;
-    let page = set.page().await;
-    assert_eq!(page.body.matches("cannot read what is stored").count(), 1);
-    let refused = set.begin(&entries).await;
-    assert!(refused.status.is_client_error(), "{}", refused.body);
-    set.assert_stored(["pending"; 3], moved).await;
+async fn a_set_that_names_two_agents_cannot_be_approved() {
+    for at in 0..3 {
+        let mut set = Set::waiting().await;
+        let all = [approve("15m"), approve("15m"), approve("15m")];
+        let entries = set.entries(&all).await;
+        let begin = set.begin(&entries).await;
+        let signed = set.signed(&begin);
+        set.broker.add_agent("other").await;
+        let moved = "UPDATE requests SET agent = 'other' WHERE id = $1";
+        set.damage(moved, at).await;
+
+        let refused = set.post("finish", &signed).await;
+        assert!(refused.status.is_client_error(), "{at}: {}", refused.body);
+        let refused = set.begin(&entries).await;
+        assert!(refused.status.is_client_error(), "{at}: {}", refused.body);
+        let page = set.page().await;
+        assert_eq!(page.body.matches("names more than one agent").count(), 3);
+        assert!(!page.body.contains("value=\"approve\""), "{}", page.body);
+        // Nor what the page would send for the one that names the agent it asks for.
+        for alone in 0..3 {
+            let mut forged = entries.clone();
+            for (n, entry) in forged.iter_mut().enumerate() {
+                if n != alone {
+                    entry["target"] = Value::Null;
+                    entry["choice"] = leave_out();
+                }
+            }
+            let refused = set.begin(&forged).await;
+            assert!(refused.status.is_client_error(), "{at}: {}", refused.body);
+        }
+        set.assert_stored(["pending"; 3], moved).await;
+        assert_eq!(set.count("SELECT count(*) FROM grants").await, 0);
+
+        let back = "UPDATE requests SET agent = 'bot' WHERE id = $1";
+        set.damage(back, at).await;
+        let entries = set.entries(&all).await;
+        let begin = set.begin(&entries).await;
+        let signed = set.signed(&begin);
+        let done = set.post("finish", &signed).await;
+        assert_eq!(done.status, StatusCode::OK, "{at}: {}", done.body);
+        let of_bot = "SELECT count(*) FROM grants WHERE agent = 'bot'";
+        assert_eq!(set.count(of_bot).await, 3);
+    }
 }
 
 /// Damage while the passkey prompt is open changes what the owner signed for.

@@ -3,10 +3,10 @@
 
 use axum::Json;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
-use warden_broker_proto::{Fingerprint, Id, Window};
+use warden_broker_proto::{AgentName, Fingerprint, Id, Window};
 use webauthn_rs::prelude::PublicKeyCredential;
 
 use super::automatic::rule_from_request;
@@ -19,8 +19,8 @@ use super::{
 use crate::AppState;
 use crate::requests::automatic::RulePlan;
 use crate::requests::{
-    Chosen, Destination, Extent, Gives, NotPending, PendingView, RequestError, SetEntry, SetReview,
-    sha256_hex,
+    Chosen, Destination, Extent, Gives, NotPending, PendingView, RequestError, Requests, SetEntry,
+    SetReview, sha256_hex,
 };
 
 /// Some of the set ended while its page was open.
@@ -73,9 +73,55 @@ struct Approved {
     rule: Option<RulePlan>,
 }
 
+/// The header of a refusal that is about one request of the set: its ID. The page numbers its
+/// cards once and keeps those that end, so only its script can say which card that is.
+const ABOUT: HeaderName = HeaderName::from_static("warden-request");
+
+/// `response`, which refuses the decision because of `request`.
+fn about(request: &Id, mut response: Response) -> Response {
+    match HeaderValue::from_str(request.as_str()) {
+        Ok(id) => drop(response.headers_mut().insert(ABOUT, id)),
+        Err(e) => tracing::error!(error = %e, "a request id is no header value"),
+    }
+    response
+}
+
+/// Why a decision does not apply.
+struct Refused {
+    /// The request it is about, unless it says something about all of the set.
+    request: Option<Id>,
+    error: RequestError,
+}
+
+impl From<RequestError> for Refused {
+    fn from(error: RequestError) -> Self {
+        Self {
+            request: None,
+            error,
+        }
+    }
+}
+
+impl Refused {
+    /// `error`, met while `request` was checked.
+    fn of(request: &Id, error: RequestError) -> Self {
+        let of_one = matches!(
+            error,
+            RequestError::Rejected(_)
+                | RequestError::ReplacedChanged
+                | RequestError::UnreadableGrant(_)
+        );
+        Self {
+            request: of_one.then(|| request.clone()),
+            error,
+        }
+    }
+}
+
 /// What the owner decides, checked against the set as it is now.
 struct Decision {
     set: Id,
+    agent: AgentName,
     expires_at: i64,
     approved: Vec<Approved>,
     left_out: Vec<Id>,
@@ -101,24 +147,24 @@ pub(super) fn offered_window(view: &PendingView) -> Window {
 }
 
 /// The rule that Always approve saves for `view`, for grants of the asked duration.
-async fn plan_for(state: &AppState, view: &PendingView) -> Result<RulePlan, RequestError> {
-    if let Some(reason) = state.requests.rule_eligibility(view).await?.reason() {
+async fn plan_for(requests: &Requests, view: &PendingView) -> Result<RulePlan, RequestError> {
+    if let Some(reason) = requests.rule_eligibility(view).await?.reason() {
         return Err(RequestError::Rejected(reason));
     }
     let input = rule_from_request(view, offered_window(view), None);
-    state.requests.prepare_rule(&input, Some(view)).await
+    requests.prepare_rule(&input, Some(view)).await
 }
 
 /// What the page offers for `entry`. A rule that cannot be made does not keep the owner from
 /// deciding the request.
-async fn offer(state: &AppState, entry: &SetEntry) -> Result<Offer, RequestError> {
+async fn offer(requests: &Requests, entry: &SetEntry) -> Result<Offer, RequestError> {
     let Ok(view) = &entry.view else {
         return Ok(Err(String::new()));
     };
-    if check_policy(view, state.requests.relay()).is_err() {
+    if check_policy(view, requests.relay()).is_err() {
         return Ok(Err(String::new()));
     }
-    match plan_for(state, view).await {
+    match plan_for(requests, view).await {
         Ok(plan) => {
             let digest = plan.digest()?;
             Ok(Ok((plan, digest)))
@@ -135,7 +181,9 @@ pub(super) async fn page(State(state): State<AppState>, Path(token): Path<String
     if let Some(wrong) = clock_wrong_page(&state) {
         return wrong;
     }
-    let set = match state.requests.set_for_token(&token).await {
+    // Many of a set can name the same target, secret or App.
+    let requests = state.requests.reading_once();
+    let set = match requests.set_for_token(&token).await {
         Ok(set) => set,
         Err(RequestError::NotFound) => {
             return match state.requests.why_set_over(&token).await {
@@ -150,7 +198,7 @@ pub(super) async fn page(State(state): State<AppState>, Path(token): Path<String
     };
     let mut offers = Vec::with_capacity(set.entries.len());
     for entry in &set.entries {
-        match offer(&state, entry).await {
+        match offer(&requests, entry).await {
             Ok(offer) => offers.push(offer),
             Err(e) => return internal_page("rules of a set", &e),
         }
@@ -178,9 +226,9 @@ async fn not_applied(
     state: &AppState,
     token: &str,
     expires_at: Option<i64>,
-    error: RequestError,
+    refused: Refused,
 ) -> Response {
-    match error {
+    let response = match refused.error {
         RequestError::NotFound | RequestError::AlreadyDecided => {
             match state.requests.why_set_over(token).await {
                 Ok(None) => json_error(StatusCode::CONFLICT, SET_CHANGED),
@@ -197,6 +245,10 @@ async fn not_applied(
             json_error(StatusCode::CONFLICT, message)
         }
         e => request_error(&e),
+    };
+    match &refused.request {
+        Some(request) => about(request, response),
+        None => response,
     }
 }
 
@@ -208,12 +260,11 @@ fn is_all_of(entries: &[Entry], set: &SetReview) -> bool {
         .eq(set.entries.iter().map(|entry| &entry.id))
 }
 
-/// Refuse `window` if it is over the most that `view`, the permission that the page shows as
-/// `place`, can be approved for.
-fn check_window(view: &PendingView, window: Window, place: &str) -> Result<(), RequestError> {
+/// Refuse `window` if it is over the most that `view` can be approved for.
+fn check_window(view: &PendingView, window: Window) -> Result<(), RequestError> {
     match view.provider_window() {
         Some(max) if window > max => Err(RequestError::Rejected(format!(
-            "{place} can be approved for {max} at most. Choose a shorter duration for it."
+            "It can be approved for {max} at most. Choose a shorter duration for it."
         ))),
         _ => Ok(()),
     }
@@ -233,27 +284,27 @@ async fn decide(
     }
 }
 
-/// What approving `entry` for `window` gives, with the rule that the page showed with the
-/// digest `rule`, if one is saved. The page shows the permission as `place`.
+/// What approving `entry` for `window` from `now` gives, with the rule that the page showed with
+/// the digest `rule`, if one is saved.
 async fn approve(
-    state: &AppState,
+    requests: &Requests,
+    now: i64,
     entry: SetEntry,
     window: Window,
     rule: Option<&str>,
-    place: &str,
 ) -> Result<Approved, RequestError> {
     let view = entry.view.map_err(RequestError::Rejected)?;
-    check_policy(&view, state.requests.relay()).map_err(RequestError::Rejected)?;
-    check_window(&view, window, place)?;
+    check_policy(&view, requests.relay()).map_err(RequestError::Rejected)?;
+    check_window(&view, window)?;
     let plan;
     if let Some(shown) = rule {
-        let now = plan_for(state, &view).await?;
-        if now.digest()? != shown {
+        let current = plan_for(requests, &view).await?;
+        if current.digest()? != shown {
             return Err(RequestError::ReplacedChanged);
         }
-        plan = Some(now.with_cap(window));
+        plan = Some(current.with_cap(window));
     } else {
-        plan = permission::plan(state, &view, window).await?;
+        plan = permission::plan(requests, now, &view, window).await?;
     }
     Ok(Approved {
         window,
@@ -262,21 +313,19 @@ async fn approve(
     })
 }
 
-async fn work_out(
-    state: &AppState,
-    token: &str,
-    entries: &[Entry],
-) -> Result<Decision, RequestError> {
-    let set = state.requests.set_for_token(token).await?;
+async fn work_out(state: &AppState, token: &str, entries: &[Entry]) -> Result<Decision, Refused> {
+    let requests = state.requests.reading_once();
+    let now = state.clock.now();
+    let set = requests.set_for_token(token).await?;
     if !is_all_of(entries, &set) {
-        return Err(RequestError::AlreadyDecided);
+        return Err(RequestError::AlreadyDecided.into());
     }
     let (mut approved, mut left_out) = (Vec::new(), Vec::new());
     let mut committed = Vec::with_capacity(entries.len());
-    for (at, (chosen, entry)) in entries.iter().zip(set.entries).enumerate() {
+    for (chosen, entry) in entries.iter().zip(set.entries) {
         let shown = entry.view.as_ref().ok();
         if shown.map(PendingView::destination_digest) != chosen.target {
-            return Err(RequestError::ReplacedChanged);
+            return Err(Refused::of(&chosen.id, RequestError::ReplacedChanged));
         }
         let fingerprint = entry.fingerprint.clone();
         let (choice, window, rule) = match &chosen.choice {
@@ -286,11 +335,9 @@ async fn work_out(
         };
         let mut saved = None;
         if let Some(window) = window {
-            let place = match entries.len() {
-                1 => "This permission".to_owned(),
-                count => format!("Permission {} of {count}", at + 1),
-            };
-            let one = approve(state, entry, window, rule, &place).await?;
+            let one = approve(&requests, now, entry, window, rule)
+                .await
+                .map_err(|error| Refused::of(&chosen.id, error))?;
             // The rule of a permission that is approved for a time ends at a later second each
             // time that this is worked out: `target` and `window` commit to it.
             let always = one.rule.as_ref().filter(|_| rule.is_some());
@@ -308,9 +355,11 @@ async fn work_out(
             rule: saved,
         });
     }
-    let committed = serde_json::to_string(&(&set.id, sha256_hex(token), &committed))?;
+    let committed = (&set.id, &set.agent, sha256_hex(token), &committed);
+    let committed = serde_json::to_string(&committed).map_err(RequestError::from)?;
     Ok(Decision {
         set: set.id,
+        agent: set.agent,
         expires_at: set.expires_at,
         approved,
         left_out,
@@ -333,7 +382,7 @@ pub(super) async fn begin(
     }
     for one in &decision.approved {
         if let Some(refusal) = call_ended(&state, &one.view).await {
-            return refusal;
+            return about(&one.view.id, refusal);
         }
     }
     let binding = SetBinding {
@@ -380,10 +429,10 @@ pub(super) async fn finish(
     for one in &decision.approved {
         // A release is looked up on GitHub again.
         if let Some(refusal) = release::recheck(&state, &one.view).await {
-            return refusal;
+            return about(&one.view.id, refusal);
         }
         if let Some(refusal) = call_ended(&state, &one.view).await {
-            return refusal;
+            return about(&one.view.id, refusal);
         }
     }
     let assertion = match state.passkeys.finish_set(ceremony, &body.credential).await {
@@ -404,7 +453,7 @@ pub(super) async fn finish(
         }
         let grant = match grant::build_grant(&state, &view, window, now).await {
             Ok(grant) => grant,
-            Err(refusal) => return *refusal,
+            Err(refusal) => return about(&view.id, *refusal),
         };
         let gives = Gives::Grant {
             window,
@@ -419,10 +468,10 @@ pub(super) async fn finish(
     }
     let decided = state
         .requests
-        .decide_set(&token, chosen, decision.left_out, assertion)
+        .decide_set(&token, decision.agent, chosen, decision.left_out, assertion)
         .await;
     if let Err(e) = decided {
-        return not_applied(&state, &token, Some(expires_at), e).await;
+        return not_applied(&state, &token, Some(expires_at), e.into()).await;
     }
     tracing::info!(set = %decision.set, approved = count, denied, "set decided");
     done(if denied == 0 {

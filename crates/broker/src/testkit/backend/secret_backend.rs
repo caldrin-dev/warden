@@ -30,6 +30,8 @@ impl SecretBackend for FakeBackend {
     }
 
     async fn ssh_target(&self, name: &TargetName) -> Result<SshTarget, PolicyError> {
+        self.policy_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Self::outage(&self.target_outage)?;
         self.targets
             .lock()
@@ -241,6 +243,8 @@ impl SecretBackend for FakeBackend {
     }
 
     async fn api_secret(&self, name: &SecretName) -> Result<ApiSecretPolicy, PolicyError> {
+        self.policy_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.api_entry(name, |(policy, _)| policy.clone())
     }
 

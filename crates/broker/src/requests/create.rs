@@ -468,7 +468,7 @@ impl Requests {
         let mut permissions = None;
         let subject = match &req.access {
             Access::Ssh { target, user, .. } => {
-                let policy = self.backend.ssh_target(target).await?;
+                let policy = self.ssh_policy(target).await?;
                 if !policy.users.contains(user) {
                     return Err(RequestError::Rejected(format!(
                         "user {user} not allowed for target {target}"
@@ -487,8 +487,7 @@ impl Requests {
                 path_prefix,
             } => {
                 let policy = self
-                    .backend
-                    .api_secret(secret)
+                    .api_policy(secret)
                     .await
                     .map_err(RequestError::from_secret_lookup)?;
                 if policy.provider_max.is_some_and(|max| req.window > max) {

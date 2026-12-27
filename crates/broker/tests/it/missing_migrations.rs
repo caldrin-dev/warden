@@ -19,7 +19,7 @@ const ONE_PATH: &str = include_str!("../../postgres/0010_one_approval_path.sql")
 const SETS: &str = include_str!("../../postgres/0011_request_sets.sql");
 /// The constraint and the indexes of 0011 on requests go with its columns.
 const UNDO_SETS: &str = "ALTER TABLE requests DROP COLUMN set_id, DROP COLUMN set_position, \
-         DROP COLUMN set_token_hash; \
+         DROP COLUMN set_token_hash, DROP COLUMN counted_by_set; \
      DROP INDEX automatic_decisions_ahead; \
      ALTER TABLE automatic_decisions DROP CONSTRAINT automatic_decisions_for_one, \
          ADD CONSTRAINT automatic_decisions_for_one \
@@ -167,14 +167,16 @@ impl Server {
         assert!(!said.contains("error returned"), "{args:?}: {said}");
     }
 
-    /// Apply 0010, which must refuse because of `reason`.
-    fn refuses_one_path(&self, reason: &str) {
-        self.refuses_one_path_after("SELECT 1", reason);
+    /// Apply `migration`, which must refuse because of `reason`.
+    fn refuses(&self, migration: &'static str, reason: &str) {
+        self.refuses_after("SELECT 1", migration, reason);
     }
 
-    /// The same, in a session that ran `before`.
-    fn refuses_one_path_after(&self, before: &'static str, reason: &str) {
-        let (limit, block) = ONE_PATH.split_at(ONE_PATH.find("DO $migration$").unwrap());
+    /// The same, in a session that ran `before`. The database prepares no more than one statement
+    /// at a time, so this also checks that the file is one after the limit that it lifts first:
+    /// `psql -f` goes on after an error, and would run whatever else there was.
+    fn refuses_after(&self, before: &'static str, migration: &'static str, reason: &str) {
+        let (limit, block) = migration.split_at(migration.find("DO $migration$").unwrap());
         let refused = with_database(&self.db(), async |pool| {
             let mut session = pool.acquire().await.unwrap();
             for sql in [before, limit, block] {
@@ -183,10 +185,14 @@ impl Server {
                     return refused;
                 }
             }
-            panic!("0010 was applied")
+            panic!("the migration was applied")
         });
         let said = refused.to_string();
-        assert!(said.contains("0010 changed nothing"), "{said}");
+        let number = if migration == SETS { "0011" } else { "0010" };
+        assert!(
+            said.contains(&format!("{number} changed nothing")),
+            "{said}"
+        );
         assert!(said.contains(reason), "{said}");
     }
 
@@ -343,9 +349,15 @@ fn without_0010_a_change_that_gives_access_names_it_and_the_others_work() {
     server.succeeds(&["agent", "add", "other"]);
 }
 
-/// Each time in an operator's words, and nothing has changed after it. The database prepares no
-/// more than one statement at a time, so this also checks that the file is one after the limit that
-/// it lifts first: `psql -f` goes on after an error, and would run whatever else there was.
+/// Session settings under which a migration does not find the state schema first. The tables are
+/// found on both of the first paths, and the views would go to the wrong schema.
+const NOT_FIRST: [&str; 3] = [
+    "SELECT set_config('search_path', 'public,' || current_schema(), false)",
+    "SELECT set_config('search_path', 'missing_schema,public,' || current_schema(), false)",
+    "SELECT set_config('search_path', 'missing_schema', false)",
+];
+
+/// Each time in an operator's words, and nothing has changed after it.
 #[test]
 fn the_database_refuses_0010_where_it_does_not_belong() {
     let version = "SELECT version FROM broker_identity";
@@ -356,27 +368,21 @@ fn the_database_refuses_0010_where_it_does_not_belong() {
     let kept = "SELECT count(*) FROM requests WHERE ended_by = 'caller timeout'";
 
     let server = Server::new(&[request]);
-    server.refuses_one_path("already applied");
+    server.refuses(ONE_PATH, "already applied");
     assert_eq!((server.count(version), server.count(kept)), (4, 1));
 
     let server = Server::new(&[UNDO_SETS, UNDO_ONE_PATH, PROXY_RULES, UNDO_CUTOVER]);
-    server.refuses_one_path("lacks migration 0009");
+    server.refuses(ONE_PATH, "lacks migration 0009");
     assert_eq!(server.count(version), 1);
 
     let server = Server::new(&[UNDO_SETS, UNDO_ONE_PATH, PROXY_RULES]);
     with_database(&server.db(), async |pool| {
         let running = BrokerLease::claim(pool, || ()).await.unwrap();
-        server.refuses_one_path("a broker");
+        server.refuses(ONE_PATH, "a broker");
         drop(running);
     });
-    // The tables are found on both of the first paths, and the views would go to the wrong schema.
-    let not_first = "put the state schema";
-    for path in [
-        "SELECT set_config('search_path', 'public,' || current_schema(), false)",
-        "SELECT set_config('search_path', 'missing_schema,public,' || current_schema(), false)",
-        "SELECT set_config('search_path', 'missing_schema', false)",
-    ] {
-        server.refuses_one_path_after(path, not_first);
+    for path in NOT_FIRST {
+        server.refuses_after(path, ONE_PATH, "put the state schema");
     }
     assert_eq!(server.count(version), 2);
     let added = "SELECT count(*) FROM pg_attribute WHERE attrelid = 'requests'::regclass
@@ -399,53 +405,61 @@ fn without_0011_a_change_that_gives_access_names_it_and_the_others_work() {
 
 #[test]
 fn the_database_refuses_0011_where_it_does_not_belong() {
-    let refuses = |server: &Server, path: &'static str, reason: &str| {
-        let refused = with_database(&server.db(), async |pool| {
-            let mut session = pool.acquire().await.unwrap();
-            sqlx::raw_sql(path).execute(&mut *session).await.unwrap();
-            // `psql -f` goes on after an error, so the file must be one statement: the
-            // database prepares no more than that.
-            sqlx::query(SETS).execute(&mut *session).await.unwrap_err()
-        });
-        let said = refused.to_string();
-        assert!(said.contains("0011 changed nothing"), "{said}");
-        assert!(said.contains(reason), "{said}");
-    };
-    refuses(&Server::new(&[]), "SELECT 1", "already applied");
+    let version = "SELECT version FROM broker_identity";
+    Server::new(&[]).refuses(SETS, "already applied");
     let earlier = Server::new(&[UNDO_SETS, UNDO_ONE_PATH, PROXY_RULES]);
-    refuses(&earlier, "SELECT 1", "lacks migration 0010");
+    earlier.refuses(SETS, "lacks migration 0010");
+    assert_eq!(earlier.count(version), 2);
+
     let server = Server::new(&[UNDO_SETS]);
-    for path in [
-        "SELECT set_config('search_path', 'public,' || current_schema(), false)",
-        "SELECT set_config('search_path', 'missing_schema', false)",
-    ] {
-        refuses(&server, path, "put the state schema");
+    // 0.37.0 would serve on beside it until it loses its connections.
+    with_database(&server.db(), async |pool| {
+        let running = BrokerLease::claim(pool, || ()).await.unwrap();
+        server.refuses(SETS, "a broker");
+        drop(running);
+    });
+    for path in NOT_FIRST {
+        server.refuses_after(path, SETS, "put the state schema");
     }
-    server.change(SETS);
+    assert_eq!(server.count(version), 3);
+    let added = "SELECT count(*) FROM pg_attribute WHERE attrelid = 'requests'::regclass
+                 AND attname = 'set_id' AND NOT attisdropped";
+    assert_eq!(server.count(added), 0);
 }
 
-/// A database made by 0001 to 0010 and one made with 0011 allow the same decisions.
+/// A database made by 0001 to 0010 and one made with 0011 have the same columns, constraints,
+/// indexes and views.
 #[test]
 fn applying_0011_leaves_what_a_new_database_has() {
-    let of_decisions = |server: &Server| {
+    let schema = |server: &Server| {
         with_database(&server.db(), async |pool| {
+            // Each test database is a schema of its own, whose name an index and a view may hold.
             sqlx::query_scalar::<_, String>(
-                "SELECT conname || ' ' || pg_get_constraintdef(oid) FROM pg_constraint
-                 WHERE conrelid = 'automatic_decisions'::regclass AND contype = 'c'
-                 UNION ALL
-                 SELECT indexrelid::regclass || ' ' || COALESCE(pg_get_expr(indpred, indrelid), '')
-                 FROM pg_index WHERE indrelid = 'automatic_decisions'::regclass ORDER BY 1",
+                "SELECT replace(line, current_schema() || '.', '') FROM (
+                     SELECT concat_ws(' ', table_name, column_name, data_type, is_nullable,
+                                      column_default) AS line
+                     FROM information_schema.columns WHERE table_schema = current_schema()
+                     UNION ALL
+                     SELECT conname || ' ' || pg_get_constraintdef(oid) FROM pg_constraint
+                     WHERE connamespace = current_schema()::regnamespace
+                     UNION ALL
+                     SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema()
+                     UNION ALL
+                     SELECT viewname || ' ' || definition FROM pg_views
+                     WHERE schemaname = current_schema()) AS lines ORDER BY 1",
             )
             .fetch_all(pool)
             .await
             .unwrap()
         })
     };
-    let new = of_decisions(&Server::new(&[]));
+    let new = schema(&Server::new(&[]));
     let earlier = Server::new(&[UNDO_SETS]);
-    assert_ne!(of_decisions(&earlier), new);
+    assert_ne!(schema(&earlier), new);
     earlier.change(SETS);
-    assert_eq!(of_decisions(&earlier), new);
+    assert_eq!(schema(&earlier), new);
+    let counted = "requests counted_by_set boolean NO false";
+    assert!(new.iter().any(|line| line == counted), "{new:#?}");
     let named = |line: &&String| line.starts_with("automatic_decisions_for_one ");
     let limits: Vec<_> = new.iter().filter(named).collect();
     assert_eq!(

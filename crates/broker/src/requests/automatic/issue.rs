@@ -474,8 +474,8 @@ async fn store_decision(
     let grant = &decision.grant;
     sqlx::query(
         "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, approval_token_hash,
-                    status, created_at, expires_at, decided_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, 'approved', $7, $8, $9)",
+                    status, created_at, expires_at, decided_at, counted_by_set)
+                 VALUES ($1, $2, $3, $4, $5, $6, 'approved', $7, $8, $9, $10)",
     )
     .bind(id.as_str())
     .bind(agent.as_str())
@@ -486,6 +486,7 @@ async fn store_decision(
     .bind(now)
     .bind(grant.not_after)
     .bind(now)
+    .bind(limits::Place::counts_by_set(checked.place))
     .execute(&mut *conn)
     .await?;
     if let Some(resolution) = &candidate.resolution {

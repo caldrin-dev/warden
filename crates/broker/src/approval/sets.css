@@ -24,6 +24,10 @@ main.set .set-entry h2 .asked{display:inline-block;font-size:inherit}
 .set-entry .choices .why{inset:0;margin:0}
 .choices:has(.why:not(:empty))>.choice{visibility:hidden}
 .set-entry.ended>:not(.choices,.left-over){opacity:.85}
+/* No rule will come of it any more. */
+.set-entry.ended .set-rule{visibility:hidden}
+/* Shown by the script, without which it does nothing. */
+.open-alone[hidden]{display:none}
 .set-entry .left-over{min-height:3.2em;font-size:15px;line-height:1.4;font-weight:600;color:var(--soft-ink)}
 /* The card of a set on Pending: a line for each permission, struck through once it ended. */
 .asked-together{margin:0;padding-left:1.2em;gap:6px}

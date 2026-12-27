@@ -287,11 +287,78 @@ async fn a_duration_over_the_maximum_of_the_provider_names_the_permission() {
     let refused = set.begin(&entries).await;
     assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
     let error = refused.json()["error"].as_str().unwrap().to_owned();
-    assert!(
-        error.contains("Permission 3 of 3") && error.contains("15m at most"),
-        "{error}"
-    );
+    assert!(error.contains("15m at most"), "{error}");
+    assert_eq!(refused.header("warden-request"), set.ids[2]);
     set.assert_nothing_approved(&PENDING).await;
+}
+
+/// A refusal says which request it is about by its ID, as the page numbers its cards and keeps
+/// one that ended: a number worked out from what still waits would be that of another card.
+#[tokio::test]
+async fn a_refusal_names_its_permission_also_after_another_ended() {
+    let mut set = Set::waiting().await;
+    let denied = set.on_pending(&set.ids[0], "deny").await;
+    assert_eq!(denied.status, StatusCode::OK, "{}", denied.body);
+    let entries = set.entries(&[approve("15m"), always("15m")]).await;
+    let begin = set.begin(&entries).await;
+    let signed = set.signed(&begin);
+
+    let mut rule = entries.clone();
+    rule[1]["choice"]["always"]["rule"] = json!("0".repeat(64));
+    let mut target = entries;
+    target[0]["target"] = Value::Null;
+    for (entries, at) in [(rule, 2), (target, 1)] {
+        let refused = set.begin(&entries).await;
+        assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+        assert_eq!(refused.header("warden-request"), set.ids[at]);
+    }
+
+    // Since the passkey prompt, the last one names a secret that does not exist.
+    let gone = "UPDATE requests SET body = replace(body, '\"github\"', '\"gone\"') WHERE id = $1";
+    sqlx::query(gone)
+        .bind(&set.ids[2])
+        .execute(&set.broker.state().pool)
+        .await
+        .unwrap();
+    let refused = set.post("finish", &signed).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(refused.header("warden-request"), set.ids[2]);
+    set.assert_nothing_approved(&["denied", "pending", "pending"])
+        .await;
+}
+
+/// Alone, a request has all the options of its own page. The page of its set and Pending both
+/// lead there, and the set is then decided without it.
+#[tokio::test]
+async fn one_of_a_set_can_be_opened_and_decided_alone() {
+    let mut set = Set::waiting().await;
+    let pending = set.broker.get("/pending").await;
+    let page = set.page().await;
+    for id in &set.ids {
+        let control = format!("data-open=\"{id}\"");
+        assert_eq!(pending.body.matches(&control).count(), 1, "{control}");
+        assert_eq!(page.body.matches(&control).count(), 1, "{control}");
+    }
+
+    let opened = set.on_pending(&set.ids[1], "open").await;
+    let link = opened.json()["link"].as_str().unwrap().to_owned();
+    let (_, token) = link.rsplit_once("/approve/").unwrap();
+    let alone = set.broker.get(&format!("/approve/{token}")).await;
+    assert!(alone.body.contains("Always approve"), "{}", alone.body);
+    let done = set
+        .broker
+        .approve_with(&mut set.auth, token, Window::M15)
+        .await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    let live = set.live(&set.ids.join(",")).await;
+    assert_eq!(live["ended"][0]["title"], "Approved", "{live}");
+
+    let entries = set.entries(&[approve("15m"), leave_out()]).await;
+    let begin = set.begin(&entries).await;
+    let signed = set.signed(&begin);
+    let done = set.post("finish", &signed).await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+    assert_eq!(set.statuses().await, ["approved", "approved", "denied"]);
 }
 
 /// One of the set ends after the owner's passkey prompt began: nothing is approved, and the

@@ -233,7 +233,10 @@ Without 0010:
 which requests an agent [made together](agent-protocol.md#post-v1permissionsrequest). It adds the
 columns `set_id`, `set_position` (0 to 19) and `set_token_hash`, the hash of the token in the link to
 the owner's page for all of them. The three are empty for a request made alone, and the table refuses a
-row that has only some of them. The partial indexes `requests_set` and `requests_set_token` leave out
+row that has only some of them. The column `counted_by_set`, false unless said otherwise, marks a
+request that was asked for with others and that a rule approved or the policy refused at once. It never
+waited for the owner, and [the limit on new requests](configuration.md#request-limits) counts it with
+the set, not apart. The partial indexes `requests_set` and `requests_set_token` leave out
 the requests made alone.
 
 It also lets the table `automatic_decisions` have a row with neither a grant nor an operation, for a
@@ -247,12 +250,13 @@ offline SQLite imports apply it themselves.
 
 For an existing installation, apply it once, as the schema owner, with the state schema first on the
 search path, while the broker is stopped, after 0010 and before you start the new broker, as [Upgrading
-from 0.37.0](upgrading.md#upgrading-from-0370) says. It is one statement, so it is applied whole or not at
-all. It waits at most 30 seconds for each lock.
+from 0.37.0](upgrading.md#upgrading-from-0370) says. All that changes the database is one statement, so it
+is applied whole or not at all, and only once. As 0010 does, it refuses while a broker runs, waits 5
+seconds for one that just lost its connection, and has no other limit but 30 seconds for each lock.
 
 0.37.0 refuses the database after 0011, as it cannot read these requests and their entries in the audit
-log. It looks at the version on each new connection, so one that still runs serves on until it loses its
-connections: stop it first. To go back, see [Going back to 0.37.0](upgrading.md#going-back-to-0370). Without 0011, the new release refuses what it refuses [without 0010](#migration-0010), and names this file.
+log. To go back, see [Going back to 0.37.0](upgrading.md#going-back-to-0370). Without 0011, the new
+release refuses what it refuses [without 0010](#migration-0010), and names this file.
 
 ## Proxy operation records
 

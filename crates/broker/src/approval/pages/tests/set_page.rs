@@ -125,8 +125,16 @@ fn page_for(agent: &AgentName, why: &Goal, asked: Vec<Asked>) -> Html {
 
 /// Pending with a set of four between two requests made alone.
 fn pending_with_set() -> Html {
+    let asked = mixed();
+    let permissions = (20..)
+        .zip(&asked)
+        .filter_map(|(n, one)| {
+            let github = one.view.as_ref().ok()?.github.as_ref()?;
+            Some((id(n), github.permissions.full.clone()))
+        })
+        .collect();
     let entries = (20..)
-        .zip(mixed())
+        .zip(asked)
         .map(|(n, one)| PendingEntry {
             id: id(n),
             agent: agent("build-agent"),
@@ -145,6 +153,7 @@ fn pending_with_set() -> Html {
             id: id(99),
             entries,
         }],
+        permissions,
         ..PendingList::default()
     };
     pending_page(&list, &LinkHosts::default(), NOW)
@@ -173,6 +182,31 @@ pub(super) fn set_pages() -> Vec<(&'static str, Html)> {
         ),
         ("pending-set", pending_with_set()),
     ]
+}
+
+/// The line of a permission on the card of a set has the warnings that its own card would have,
+/// without its details open.
+#[test]
+fn each_permission_of_a_set_warns_in_its_line_on_pending() {
+    let page = pending_with_set().into_string();
+    let lines: Vec<&str> = page
+        .split("<li data-member=")
+        .skip(1)
+        .map(|rest| rest.split_once("</li>").unwrap().0)
+        .collect();
+    let warnings: [&[&str]; 4] = [
+        &["sensitive-line", "administration", "Can modify: "],
+        &["Read-only"],
+        &["Signs without asking"],
+        &["Its current policy could not be read right now."],
+    ];
+    assert_eq!(lines.len(), warnings.len(), "{page}");
+    for (line, warnings) in lines.iter().zip(warnings) {
+        for warning in warnings {
+            assert!(line.contains(warning), "{warning}: {line}");
+        }
+    }
+    assert!(!lines[1].contains("Can modify"), "{}", lines[1]);
 }
 
 /// The card of the request `n` in `page`.

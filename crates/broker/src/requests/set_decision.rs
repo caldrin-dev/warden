@@ -42,6 +42,9 @@ pub(crate) struct SetEntry {
 /// Why a request whose row is damaged cannot be approved.
 const DAMAGED: &str = "warden cannot read what is stored of this request";
 
+/// Why nothing of a set can be approved whose rows do not all name the same agent.
+const TWO_AGENTS: &str = "what is stored of these requests names more than one agent";
+
 /// One request of a set that the owner approved.
 pub(crate) struct Chosen {
     pub id: Id,
@@ -125,9 +128,13 @@ impl Requests {
         .await?;
         let first = rows.first().ok_or(RequestError::NotFound)?;
         let agent = parse(first, "agent")?;
+        let mut of_one_agent = true;
+        for row in &rows {
+            of_one_agent &= parse::<AgentName>(row, "agent").is_ok_and(|named| named == agent);
+        }
         let mut entries = Vec::with_capacity(rows.len());
         for row in &rows {
-            entries.push(self.set_entry(row, &agent).await?);
+            entries.push(self.set_entry(row, of_one_agent).await?);
         }
         Ok(SetReview {
             id: set_of(&rows)?,
@@ -137,13 +144,17 @@ impl Requests {
         })
     }
 
-    /// The request in `row`, which `agent` made. A damaged one cannot be approved, which does
-    /// not keep the owner from deciding the others.
-    async fn set_entry(&self, row: &PgRow, agent: &AgentName) -> Result<SetEntry, RequestError> {
-        let view = match self.view_of(row, None).await {
-            Ok(view) if view.agent == *agent => Ok(view),
-            Ok(_) => Err(DAMAGED.to_owned()),
-            Err(error) => Err(why_unapprovable(error)?),
+    /// The request in `row`. A damaged one cannot be approved, which does not keep the owner
+    /// from deciding the others. Unless the set is `of_one_agent`, none of it can: the page asks
+    /// for one, and nothing says which of them made the set.
+    async fn set_entry(&self, row: &PgRow, of_one_agent: bool) -> Result<SetEntry, RequestError> {
+        let view = if of_one_agent {
+            match self.view_of(row, None).await {
+                Ok(view) => Ok(view),
+                Err(error) => Err(why_unapprovable(error)?),
+            }
+        } else {
+            Err(TWO_AGENTS.to_owned())
         };
         let body: &str = row.try_get("body")?;
         Ok(SetEntry {
@@ -154,16 +165,18 @@ impl Requests {
         })
     }
 
-    /// Approve `chosen` and deny `left_out`, which together are every request behind the link
-    /// of a set with `token` that still waits. All of it is one commit, with its audit
-    /// entries, or nothing changes.
+    /// Approve `chosen` for `agent`, whom the page named, and deny `left_out`, which together
+    /// are every request behind the link of a set with `token` that still waits. All of it is
+    /// one commit, with its audit entries, or nothing changes.
     ///
     /// # Errors
     /// Those of [`Requests::mark_approved`], for any of them; [`RequestError::AlreadyDecided`]
-    /// if other requests wait behind the link than these.
+    /// if other requests wait behind the link than these; [`RequestError::ReplacedChanged`] if
+    /// one of them is of another agent.
     pub(crate) async fn decide_set(
         &self,
         token: &str,
+        agent: AgentName,
         chosen: Vec<Chosen>,
         left_out: Vec<Id>,
         assertion: Assertion,
@@ -171,7 +184,7 @@ impl Requests {
         let this = self.clone();
         let hash = sha256_hex(token);
         detached(&self.background, async move {
-            this.decide_set_now(&hash, &chosen, &left_out, assertion)
+            this.decide_set_now(&hash, &agent, &chosen, &left_out, assertion)
                 .await
         })
         .await
@@ -180,6 +193,7 @@ impl Requests {
     async fn decide_set_now(
         &self,
         hash: &str,
+        agent: &AgentName,
         chosen: &[Chosen],
         left_out: &[Id],
         assertion: Assertion,
@@ -193,7 +207,7 @@ impl Requests {
             .chain(left_out)
             .cloned()
             .collect();
-        let agent = self.waiting_in_set(hash, &decided).await?;
+        self.check_waiting(hash, &decided, agent).await?;
         let mut ending = Vec::new();
         let mut prepared = Vec::with_capacity(chosen.len());
         for one in chosen {
@@ -263,27 +277,36 @@ impl Requests {
         Ok(())
     }
 
-    /// The agent of the set whose link has the token hashed as `hash`, if exactly `decided`
-    /// wait behind it and could be approved.
-    async fn waiting_in_set(&self, hash: &str, decided: &[Id]) -> Result<AgentName, RequestError> {
+    /// Check that exactly `decided` wait behind the link of a set with the token hashed as
+    /// `hash`, that they could be approved, and that each is of `agent`.
+    async fn check_waiting(
+        &self,
+        hash: &str,
+        decided: &[Id],
+        agent: &AgentName,
+    ) -> Result<(), RequestError> {
         let rows = sqlx::query(
             "SELECT id, agent FROM requests \
              WHERE set_token_hash = $1 AND status = 'pending' AND expires_at > $2 \
              AND EXISTS (SELECT 1 FROM agents \
-                         WHERE agents.name = requests.agent AND agents.revoked_at IS NULL)",
+                         WHERE agents.name = requests.agent AND agents.revoked_at IS NULL) \
+             ORDER BY set_position",
         )
         .bind(hash)
         .bind(self.clock.now())
         .fetch_all(&self.pool)
         .await?;
-        let waiting = rows
-            .iter()
-            .map(|row| parse(row, "id"))
-            .collect::<Result<Vec<Id>, _>>()?;
-        match rows.first() {
-            Some(row) if same_ids(&waiting, decided) => parse(row, "agent"),
-            _ => Err(RequestError::AlreadyDecided),
+        let mut waiting: Vec<Id> = Vec::with_capacity(rows.len());
+        for row in &rows {
+            if parse::<AgentName>(row, "agent")? != *agent {
+                return Err(RequestError::ReplacedChanged);
+            }
+            waiting.push(parse(row, "id")?);
         }
+        if waiting.is_empty() || !same_ids(&waiting, decided) {
+            return Err(RequestError::AlreadyDecided);
+        }
+        Ok(())
     }
 
     /// Deny every request that waits behind the link of a set with `token`, as

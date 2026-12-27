@@ -44,7 +44,8 @@ Usage: scripts/playwright-run.sh scripts/check-grants-live.py <out-dir>
   - the overlaid message takes the tap on it and clears, and a plain one fades;
   - an unchanged note about updating is not written again;
   - a request that ends says why over its buttons, moves nothing, and stays until the page
-    is hidden, also the last one.
+    is hidden, also the last one;
+  - one of a set that came while the page was open can be opened alone.
 
   And open approval pages, which ask GET /pending/live about their request: one that ends
   says why in place of the buttons and changes nothing else, also under a passkey prompt,
@@ -480,6 +481,7 @@ def run():
             check_calls(browser, mock, origin, check)
             check_wrong_clock(browser, mock, origin, url, out, listed, check)
             check_ended_cards(browser, mock, origin, empty, check)
+            check_arriving_set(browser, mock, origin, out, check)
             check_ended_approval(browser, mock, origin, check)
         finally:
             browser.close()
@@ -813,6 +815,34 @@ def check_ended_cards(browser, mock, origin, empty, check):
     page.evaluate(show, "visible")
     page.locator('main[data-pending="empty"]').wait_for()
     page.close()
+
+
+def check_arriving_set(browser, mock, origin, out, check):
+    """One of a set can be opened alone also when the set came while the page was open, from
+    the empty state or after other cards."""
+    fresh = (out / "pending-set.html").read_bytes()
+    # Ids of the "pending-set" fixture.
+    set_id, members = f"{99:032x}", [f"{n:032x}" for n in (20, 21, 22, 23)]
+    answer = json.loads(pending_body(*PENDING_IDS))
+    answer["requests"].append({"id": set_id, "remaining": 300, "members": members})
+    for name in (PENDING_EMPTY_PAGE, PENDING_PAGE):
+        mock.set(200, json.dumps(answer).encode(), fresh)
+        page = browser.new_page()
+        page.clock.install()
+        page.goto(f"{origin}{name}")
+        poll(page)
+        card = page.locator(f'section.pending[data-request="{set_id}"]')
+        card.wait_for()
+        card.locator(".disclosure summary").click()
+        opener = card.locator(f'[data-open="{members[1]}"]')
+        resting = opener.is_visible() and opener.is_disabled()
+        # The buttons of a new card wake up a moment later.
+        page.clock.run_for(1100)
+        check(f"pending: one of a set that came to {name} can be opened alone, a moment later",
+              resting and opener.is_enabled(), (resting, opener.is_enabled()))
+        with page.expect_request(f"**/pending/{members[1]}/open"):
+            opener.click(timeout=5000)
+        page.close()
 
 
 def check_ended_approval(browser, mock, origin, check):

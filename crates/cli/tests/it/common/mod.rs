@@ -6,12 +6,13 @@ use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::TcpListener;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, ChildStderr, Command, Output, Stdio};
 use std::thread::JoinHandle;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 use tempfile::TempDir;
+use warden_broker::test_wait::within_hang;
 use warden_broker::testkit::sshd::current_user;
 use warden_broker::testkit::{FakeBackend, TestBroker};
 use warden_broker_proto::Window;
@@ -203,6 +204,57 @@ impl Cli {
 impl Drop for Cli {
     fn drop(&mut self) {
         self.kill_agents();
+    }
+}
+
+/// A spawned `warden`, killed and reaped on drop unless taken, so that a test
+/// that fails or times out while waiting on it does not leave it running.
+pub(crate) struct KillOnDrop(pub Option<Child>);
+
+impl KillOnDrop {
+    /// Start `command`, with its output piped.
+    pub(crate) fn spawn(command: &mut Command) -> Self {
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        Self(Some(command.spawn().unwrap()))
+    }
+
+    pub(crate) fn child(&mut self) -> &mut Child {
+        self.0.as_mut().expect("the child has not been taken")
+    }
+
+    pub(crate) fn take(mut self) -> Child {
+        self.0.take().expect("the child has not been taken")
+    }
+
+    pub(crate) fn stderr(&mut self) -> BufReader<ChildStderr> {
+        BufReader::new(self.child().stderr.take().unwrap())
+    }
+
+    /// Wait for it to end. Returns its output, with what is left of `stderr`. A thread only
+    /// reads the pipes: the child stays here, so it is killed if the test gives up.
+    pub(crate) async fn output(mut self, mut stderr: BufReader<ChildStderr>) -> Output {
+        let mut stdout = self.child().stdout.take().unwrap();
+        let reading = tokio::task::spawn_blocking(move || {
+            let (mut said, mut printed) = (Vec::new(), Vec::new());
+            stderr.read_to_end(&mut said).unwrap();
+            stdout.read_to_end(&mut printed).unwrap();
+            (printed, said)
+        });
+        let (stdout, stderr) = within_hang("the command to end", reading).await.unwrap();
+        Output {
+            status: self.child().wait().unwrap(),
+            stdout,
+            stderr,
+        }
+    }
+}
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 

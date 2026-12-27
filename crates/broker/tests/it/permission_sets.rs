@@ -314,6 +314,81 @@ async fn a_rule_approves_one_of_a_set_and_the_owner_is_asked_for_the_others() {
     assert_eq!(broker.capture.rung().len(), rung + 1);
 }
 
+/// Two rules approve for less than the asked time, and the owner is asked for the rest: all of
+/// it is one new request.
+#[tokio::test]
+async fn what_rules_approve_of_a_set_takes_no_place_of_its_own() {
+    let limits = RequestLimits {
+        max_pending: 5,
+        ..LIMITS
+    };
+    let broker = broker(limits).await;
+    let key = broker.add_agent("bot").await;
+    let read = TestBroker::api_request("github", "nightly run", Window::M15);
+    for request in [&read, &signing_request()] {
+        rule(&broker, &key, request, Some(TEST_START + 600)).await;
+    }
+    broker.clock.advance(301);
+
+    let asked = ask(&broker, &key, vec![need(&read), signing(), api(1)]).await;
+    assert_eq!(asked.status, StatusCode::CREATED, "{}", asked.body);
+    let answer = asked.json();
+    for (at, result) in ["approved", "approved", "waiting"].into_iter().enumerate() {
+        assert_eq!(answer["results"][at]["result"], result, "{answer}");
+    }
+    let second = ask(&broker, &key, vec![api(2)]).await;
+    assert_eq!(second.status, StatusCode::CREATED, "{}", second.body);
+    let third = ask(&broker, &key, vec![api(3)]).await;
+    assert_eq!(third.status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// What the policy refuses of a set is kept for History, and is not a new request either.
+#[tokio::test]
+async fn what_the_policy_refuses_of_a_set_takes_no_place_of_its_own() {
+    let limits = RequestLimits {
+        max_pending: 5,
+        ..LIMITS
+    };
+    let broker = broker(limits).await;
+    let key = broker.add_agent("bot").await;
+    let token = |name: &str| {
+        let access = json!({"kind": "github_token", "repositories": [format!("example/{name}")]});
+        json!({"access": access, "secs": 900})
+    };
+    let needs = vec![token("a"), token("b"), token("c"), api(1)];
+    let asked = ask(&broker, &key, needs).await;
+    assert_eq!(asked.status, StatusCode::CREATED, "{}", asked.body);
+    let refused = "SELECT count(*) FROM github_request_refusals";
+    let pool = &broker.state().pool;
+    let refused: i64 = sqlx::query_scalar(refused).fetch_one(pool).await.unwrap();
+    assert_eq!(refused, 3, "{}", asked.body);
+    let second = ask(&broker, &key, vec![api(2)]).await;
+    assert_eq!(second.status, StatusCode::CREATED, "{}", second.body);
+    let third = ask(&broker, &key, vec![api(3)]).await;
+    assert_eq!(third.status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+/// One place lets an agent cause as many reads of the backend as the set names policies, not
+/// permissions. So does each page that shows the set.
+#[tokio::test]
+async fn a_policy_that_several_of_a_set_share_is_read_once() {
+    let broker = broker(RequestLimits::default()).await;
+    let key = broker.add_agent("bot").await;
+    broker.enroll_soft_passkey().await;
+    let before = broker.backend.policy_reads();
+    let asked = ask(&broker, &key, vec![ssh(), api(1), api(2), api(3)]).await;
+    assert_eq!(asked.status, StatusCode::CREATED, "{}", asked.body);
+    assert_eq!(broker.backend.policy_reads() - before, 2);
+
+    let token = CapturingNotifier::token(&broker.capture.next().await);
+    for page in ["/pending".to_owned(), format!("/sets/{token}")] {
+        let before = broker.backend.policy_reads();
+        let shown = broker.get(&page).await;
+        assert_eq!(shown.status, StatusCode::OK, "{}", shown.body);
+        assert_eq!(broker.backend.policy_reads() - before, 2, "{page}");
+    }
+}
+
 /// Another request takes the agent's last place while a rule approves one of the set.
 #[tokio::test]
 async fn a_set_over_the_limit_keeps_what_a_rule_approved_and_can_be_asked_again() {

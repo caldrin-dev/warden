@@ -14,12 +14,18 @@ const MEANING: &str = "A signature means warden signed the commit for this agent
 pub(super) fn access(key_fingerprint: &str) -> Html {
     html! {
         span { "Sign this agent's commits with key " code { (key_fingerprint) } }
-        strong.badge.modify {
-            (icon(14, "2.4", &warning_icon())) " Signs without asking, until it ends or is revoked"
-        }
+        (badge())
         span.detail {
             "warden signs anything this agent commits during the grant, and records each one. "
             (MEANING)
+        }
+    }
+}
+
+pub(super) fn badge() -> Html {
+    html! {
+        strong.badge.modify {
+            (icon(14, "2.4", &warning_icon())) " Signs without asking, until it ends or is revoked"
         }
     }
 }
