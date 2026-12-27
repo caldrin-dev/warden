@@ -550,12 +550,12 @@ async fn add_key_agent_refuses_a_taken_name_or_key() {
         Err(AgentError::KeyInUse(_))
     ));
     assert!(matches!(
-        agents::set_key_audited(&pool, &audit, &name("bot"), &key).await,
+        agents::set_key_audited(&pool, &audit, &name("bot"), &key, 5).await,
         Ok(None)
     ));
     agents::add(&pool, &name("bearer")).await.unwrap();
     assert!(matches!(
-        agents::set_key_audited(&pool, &audit, &name("bearer"), &key).await,
+        agents::set_key_audited(&pool, &audit, &name("bearer"), &key, 5).await,
         Err(AgentError::KeyInUse(_))
     ));
     // Nothing was added or changed by the refusals.
@@ -582,7 +582,7 @@ async fn set_key_disables_bearer() {
     assert_eq!(agents::list(&pool).await.unwrap()[0].auth, AuthKind::Bearer);
 
     let key = parse(P256).unwrap();
-    agents::set_key_audited(&pool, &audit, &name("bot"), &key)
+    agents::set_key_audited(&pool, &audit, &name("bot"), &key, 5)
         .await
         .unwrap();
 
@@ -608,12 +608,19 @@ async fn set_key_disables_bearer() {
     // Unknown and revoked agents cannot be switched; a refused change leaves
     // no audit entry.
     assert!(matches!(
-        agents::set_key_audited(&pool, &audit, &name("ghost"), &key).await,
+        agents::set_key_audited(&pool, &audit, &name("ghost"), &key, 5).await,
         Err(AgentError::Unknown)
     ));
     agents::revoke(&pool, &name("bot"), 5).await.unwrap();
     assert!(matches!(
-        agents::set_key_audited(&pool, &audit, &name("bot"), &parse(OTHER_ED25519).unwrap()).await,
+        agents::set_key_audited(
+            &pool,
+            &audit,
+            &name("bot"),
+            &parse(OTHER_ED25519).unwrap(),
+            5
+        )
+        .await,
         Err(AgentError::Revoked)
     ));
     assert_eq!(audit::verify(&pool).await.unwrap().seq, 1);
@@ -665,7 +672,7 @@ async fn set_key_is_not_made_when_the_audit_fails() {
 
     let key = parse(ED25519).unwrap();
     assert!(matches!(
-        agents::set_key_audited(&pool, &audit, &name("bot"), &key).await,
+        agents::set_key_audited(&pool, &audit, &name("bot"), &key, 5).await,
         Err(AgentError::Audit(_))
     ));
     assert!(matches!(
@@ -678,7 +685,7 @@ async fn set_key_is_not_made_when_the_audit_fails() {
     let writing = warden_broker::testkit::hold_write_lock(&pool).await;
     let soon = warden_broker::testkit::give_up_on_the_lock_soon();
     for late in [
-        agents::set_key_audited(&pool, &audit, &name("bot"), &key)
+        agents::set_key_audited(&pool, &audit, &name("bot"), &key, 5)
             .await
             .map(drop),
         agents::add_key_audited(&pool, &audit, &name("new"), &key).await,

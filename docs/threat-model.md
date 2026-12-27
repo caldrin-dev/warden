@@ -1999,7 +1999,11 @@ that decide the type, so a call that Nomad could read in another way than warden
 to a rule for a known action. That rests on how Nomad 2.1.1 reads a call: check it again before
 Nomad is upgraded. A rule stops for review when the address, the credentials, the TLS
 settings or the launcher policy change. Pausing or removing it stops its calls that are under way,
-which cannot undo what Nomad already received.
+which cannot undo what Nomad already received. So does a new key for the agent, which is what the
+owner sets when the old one may have been copied: it ends every call that a rule approved for the
+old key, in the transaction that replaces the key. A call that the owner approved once, without a
+rule, keeps its record, but its launch belongs to the old key, so nothing of it is sent while the
+agent has another.
 
 **Calls that such a rule approves do not count against the agent's request limits,** which
 protect the owner from being rung: nobody is rung. So a compromised agent can use a rule as fast as

@@ -7,7 +7,7 @@ use ssh_key::{Algorithm, PrivateKey};
 use warden_broker::policy::GithubAppKey;
 use warden_broker::testkit::github_app::{APP_ID, INSTALLATION_ID, RSA2048_PKCS8};
 use warden_broker::testkit::upstream::Scripted;
-use warden_broker::testkit::{CapturingNotifier, TestBroker};
+use warden_broker::testkit::{CapturingNotifier, TEST_START, TestBroker};
 use warden_broker_proto::{AutomaticApproval, RequestStatus, Window};
 
 use super::{
@@ -287,6 +287,7 @@ async fn rotating_an_agent_key_stops_its_rule_and_existing_automatic_grant() {
             &broker.state().audit,
             &agent,
             &public,
+            TEST_START,
         )
         .await
         .unwrap();
