@@ -97,7 +97,7 @@ pub(super) async fn always(f: &Fixture, action: &str, body: &Value) -> (Id, Stri
 }
 
 /// Enable the saved `rule` again, or change its end. Returns the page of the review.
-async fn enable(f: &Fixture, rule: &Id, expires_at: Option<i64>) -> String {
+pub(super) async fn enable(f: &Fixture, rule: &Id, expires_at: Option<i64>) -> String {
     let end = expires_at.map_or_else(String::new, |end| format!("&expires_at={end}"));
     let path = format!(
         "/automatic/review?agent=launcher&repositories=&extras=&cap=15m&replace={rule}{end}"

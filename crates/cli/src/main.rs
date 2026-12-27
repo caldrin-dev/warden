@@ -1,6 +1,7 @@
 //! `warden` command-line client: request approval for access, then use it.
 
 mod agent;
+mod check;
 mod cli;
 mod client;
 mod commands;
@@ -23,6 +24,7 @@ mod keychain;
 mod launch;
 mod list;
 mod login;
+mod needs;
 mod prime;
 mod recover;
 mod release;
@@ -181,7 +183,7 @@ fn parse_failure_exit(e: &clap::Error) -> ExitCode {
     }
 }
 
-/// Whether the housekeeping runs before `cmd`. Doctor, list and prime change
+/// Whether the housekeeping runs before `cmd`. Check, doctor, list and prime change
 /// nothing, so not even the housekeeping runs before them, and a hook runs on
 /// every shell command, so it has to stay fast.
 const fn runs_housekeeping(cmd: &Cmd) -> bool {
@@ -197,7 +199,11 @@ const fn runs_housekeeping(cmd: &Cmd) -> bool {
     }
     !matches!(
         cmd,
-        Cmd::Doctor { .. } | Cmd::List { .. } | Cmd::Prime { .. } | Cmd::Hook { .. }
+        Cmd::Doctor { .. }
+            | Cmd::Check(_)
+            | Cmd::List { .. }
+            | Cmd::Prime { .. }
+            | Cmd::Hook { .. }
     )
 }
 
@@ -253,6 +259,7 @@ async fn run(cmd: Cmd) -> Result<()> {
             login_with_key(login).await
         }
         Cmd::Request { kind } => run_request(kind).await,
+        Cmd::Check(check) => check::run(check).await,
         Cmd::Setup { what } => run_setup(what).await,
         Cmd::Github { what } => run_github(what).await,
         Cmd::Http {
@@ -293,15 +300,7 @@ async fn run(cmd: Cmd) -> Result<()> {
             );
             Ok(())
         }
-        Cmd::Release { what } => match what {
-            ReleaseCmd::Tag { repository, tag } => release::run_tag(repository, tag).await,
-            ReleaseCmd::SignManifest {
-                repository,
-                tag,
-                file,
-            } => release::run_sign_manifest(repository, tag, &file).await,
-            ReleaseCmd::Publish { repository, tag } => release::run_publish(repository, tag).await,
-        },
+        Cmd::Release { what } => run_release(what).await,
         Cmd::List { json, repo } => list::run(json, repo).await,
         // It needs no configuration, and exits 0 whatever happens.
         Cmd::Prime { brief } => {
@@ -371,45 +370,67 @@ async fn run_hook(what: HookCmd) {
     }
 }
 
+async fn run_release(what: ReleaseCmd) -> Result<()> {
+    match what {
+        ReleaseCmd::Tag { repository, tag } => release::run_tag(repository, tag).await,
+        ReleaseCmd::SignManifest {
+            repository,
+            tag,
+            file,
+        } => release::run_sign_manifest(repository, tag, &file).await,
+        ReleaseCmd::Publish { repository, tag } => release::run_publish(repository, tag).await,
+    }
+}
+
 async fn run_request(kind: RequestKind) -> Result<()> {
     match kind {
         #[cfg(target_os = "macos")]
         RequestKind::Launch { operation, options } => launch::run(options, Some(operation)).await,
         RequestKind::Ssh {
-            target,
-            user,
-            window,
+            need,
             goal,
             context,
-        } => request_ssh(target, user, window, goal, context).await,
+        } => request_ssh(need.target, need.user, need.window, goal, context).await,
         RequestKind::Api {
-            secret,
-            methods,
-            path,
-            window,
+            need,
             goal,
             context,
-        } => request_api(secret, methods, path, window, goal, context).await,
+        } => {
+            request_api(
+                need.secret,
+                need.methods,
+                need.path,
+                need.window,
+                goal,
+                context,
+            )
+            .await
+        }
         RequestKind::Signing {
-            window,
+            need,
             goal,
             context,
-        } => request_signing(window, goal, context).await,
+        } => request_signing(need.window, goal, context).await,
         RequestKind::Github {
-            repositories,
-            window,
-            extra_permissions,
+            need,
             goal,
             context,
-        } => request_github(repositories, window, extra_permissions, goal, context).await,
+        } => request_github(need, goal, context).await,
         RequestKind::Release {
-            repository,
-            tag,
-            commit,
-            window,
+            need,
             goal,
             context,
-        } => request_release(repository, tag, commit, window, goal, context).await,
+        } => {
+            request_release(
+                need.repository,
+                need.tag,
+                need.commit,
+                need.window,
+                goal,
+                context,
+            )
+            .await
+        }
         RequestKind::Cancel { id } => cancel(&id).await,
         RequestKind::Collect { grant } => recover::collect(&grant).await,
     }
@@ -518,6 +539,7 @@ mod tests {
             (&["warden", "prime", "--brief"], false),
             (&["warden", "list"], false),
             (&["warden", "list", "--json"], false),
+            (&["warden", "check", "signing"], false),
             (&["warden", "status"], true),
         ] {
             let cli = Cli::try_parse_from(args).unwrap();

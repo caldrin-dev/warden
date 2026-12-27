@@ -246,6 +246,32 @@ impl Requests {
             .collect()
     }
 
+    /// The grants of `agent` that cover `repository` and hold what a request with `extras`
+    /// asks for, each with its end. One made for the permissions of one call, a scheduled
+    /// read and one from which the owner left a permission out hold less.
+    pub(super) async fn whole_github_grants(
+        &self,
+        agent: &AgentName,
+        repository: &RepoName,
+        extras: Option<&PermissionSet>,
+    ) -> Result<Vec<(Id, i64)>, RequestError> {
+        let mut whole = Vec::new();
+        for held in self.stored_github_grants(agent).await? {
+            if held.is_narrow
+                || held.trimmed
+                || held.grant.scheduled.is_some()
+                || held.grant.repositories.covering(repository).is_none()
+            {
+                continue;
+            }
+            let permissions = super::github_permissions_of(&held.grant)?;
+            if extras.is_none_or(|extras| permissions.covers_all(extras)) {
+                whole.push((held.grant_id, held.not_after));
+            }
+        }
+        Ok(whole)
+    }
+
     pub(crate) async fn github_lookup(
         &self,
         agent: &AgentName,

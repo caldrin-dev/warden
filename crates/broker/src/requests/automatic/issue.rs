@@ -98,6 +98,17 @@ impl Requests {
             .is_some())
     }
 
+    /// The enabled rule for exactly `access` that can still give `agent` with `key` a grant.
+    pub(super) async fn usable_rule(
+        &self,
+        agent: &AgentName,
+        key: &str,
+        access: &Access,
+    ) -> Result<Option<Rule>, RequestError> {
+        let rule = self.matching_rule(agent, access).await?;
+        Ok(rule.filter(|rule| rule.scope.is_usable(key, self.clock.now())))
+    }
+
     pub(in crate::requests) async fn automatic_request(
         &self,
         agent: &AgentName,
@@ -106,10 +117,7 @@ impl Requests {
         checked: &Checked,
     ) -> Result<Option<CreatedResponse>, RequestError> {
         // One that has ended does not stand in the way of a rule for the installation.
-        let exact = self
-            .matching_rule(agent, &request.access)
-            .await?
-            .filter(|rule| rule.scope.is_usable(key, self.clock.now()));
+        let exact = self.usable_rule(agent, key, &request.access).await?;
         let rule = if let Some(rule) = exact {
             rule
         } else if let (Access::GithubToken(access), Some(permissions)) =

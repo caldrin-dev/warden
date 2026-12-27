@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use ssh_key::{Algorithm, PrivateKey};
 use warden_broker::agents::{AgentPublicKey, set_key_audited};
 use warden_broker::testkit::{CapturingNotifier, TEST_START, TestBroker, TestResponse};
-use warden_broker_proto::{CreateRequest, CreatedResponse, Id};
+use warden_broker_proto::{Access, CreateRequest, CreatedResponse, Id};
 
 pub(crate) const AGENT: &str = "bot";
 
@@ -124,9 +124,13 @@ pub(crate) async fn sign_reviewed_rule(
     let page = broker.get(&format!("/approve/{token}")).await;
     assert!(page.body.contains("Always approve…"));
     let review = broker.get(&format!("/approve/{token}/automatic")).await;
+    let repositories = match &request.access {
+        Access::GithubToken(github) => github.repositories.as_slice(),
+        _ => &[],
+    };
     let input = json!({
         "approval":{"token":token,"window":request.window},
-        "rule":{"agent":AGENT,"repositories":[],"cap":"15m","extras":null,"expires_at":null,"replace":null}
+        "rule":{"agent":AGENT,"repositories":repositories,"cap":"15m","extras":null,"expires_at":null,"replace":null}
     });
     let begun = begin(broker, &input, &review).await;
     let (ceremony, credential) = TestBroker::sign(&mut authenticator, &begun);

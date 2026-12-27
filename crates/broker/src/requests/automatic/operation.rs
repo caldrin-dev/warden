@@ -47,7 +47,37 @@ pub(crate) struct CallType<'a> {
     pub logs: bool,
 }
 
+/// The revision and the origin of the launcher policy that lets `agent` with the signing key
+/// or device `key` launch in `place`: a project, a repository and a target.
+pub(crate) async fn launcher_policy(
+    conn: &mut PgConnection,
+    agent: &AgentName,
+    key: &str,
+    (project, repository, target): (&Id, &RepoName, &TargetName),
+) -> Result<Option<(i64, String)>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT p.revision,p.origin FROM proxy_launcher_policy p
+        JOIN agent_identities a ON a.name=p.agent AND a.key_fingerprint=p.fingerprint
+        WHERE a.name=$1 AND a.auth_kind IN ('ssh-key','device') AND a.revoked_at IS NULL
+          AND p.fingerprint=$2 AND p.project=$3 AND p.repository=$4 AND p.target=$5",
+    )
+    .bind(agent.as_str())
+    .bind(key)
+    .bind(project.as_str())
+    .bind(repository.as_str())
+    .bind(target.as_str())
+    .fetch_optional(conn)
+    .await
+}
+
 impl CallType<'_> {
+    /// The calls whose rules can cover this one: a rule that allows a log covers a
+    /// deployment without one.
+    pub(super) fn with_rules(self) -> impl Iterator<Item = Self> {
+        let with_logs = (!self.logs).then_some(CallType { logs: true, ..self });
+        std::iter::once(self).chain(with_logs)
+    }
+
     /// Where its rule is found.
     fn slot(self) -> Result<String, RequestError> {
         let matched = (
@@ -76,6 +106,12 @@ impl OperationScope {
             logs: self.logs,
         }
         .slot()
+    }
+
+    /// Whether a rule saved for this covers all of `wanted`.
+    pub(super) fn covers(&self, wanted: Self) -> bool {
+        let logs = wanted.logs || self.logs;
+        *self == Self { logs, ..wanted }
     }
 }
 
@@ -123,18 +159,12 @@ impl Requests {
         key: &str,
         call: CallType<'_>,
     ) -> Result<Option<Rule>, RequestError> {
-        // A rule that allows a log covers a deployment without one.
-        let with_logs = (!call.logs).then_some(CallType { logs: true, ..call });
-        let now = self.clock.now();
         let kind = DailyUse::LaunchCall {
             target: call.target.clone(),
         };
         let mut used_up = Vec::new();
-        for call in std::iter::once(call).chain(with_logs) {
-            let index = (call.slot()?, extras_slot(None));
-            let found = self.rule_in_slot(agent, index).await?;
-            let usable = |rule: &Rule| rule.scope.key_fingerprint == key && !rule.ended(now);
-            let Some(rule) = found.filter(usable) else {
+        for call in call.with_rules() {
+            let Some(rule) = self.rule_for_call(agent, key, call).await? else {
                 continue;
             };
             if self.take_daily_use(&rule.id, &kind).await? {
@@ -148,10 +178,29 @@ impl Requests {
         for rule in &used_up {
             self.daily_limit_reached(agent, rule, &kind).await;
         }
-        Err(RequestError::Limited(LimitRefusal::LaunchCalls {
-            max: self.daily_limit(&kind),
+        Err(self.launch_calls_used_up())
+    }
+
+    /// The enabled rule of `agent` with `key` for exactly the type `call`, if it has not
+    /// ended.
+    pub(super) async fn rule_for_call(
+        &self,
+        agent: &AgentName,
+        key: &str,
+        call: CallType<'_>,
+    ) -> Result<Option<Rule>, RequestError> {
+        let index = (call.slot()?, extras_slot(None));
+        let found = self.rule_in_slot(agent, index).await?;
+        let now = self.clock.now();
+        Ok(found.filter(|rule| rule.scope.key_fingerprint == key && !rule.ended(now)))
+    }
+
+    /// The refusal of a call whose rules have no room today.
+    pub(super) fn launch_calls_used_up(&self) -> RequestError {
+        RequestError::Limited(LimitRefusal::LaunchCalls {
+            max: self.launch_calls_per_day,
             retry_after_secs: self.secs_to_next_day(),
-        }))
+        })
     }
 
     /// `rule`, which was found for a call, if it covers all of `wanted`. One whose
@@ -166,7 +215,7 @@ impl Requests {
         wanted: OperationScope,
     ) -> Result<Option<Rule>, RequestError> {
         let covers = matches!(&rule.scope.target, RuleTarget::Operation(saved)
-            if **saved == OperationScope { logs: wanted.logs || saved.logs, ..wanted });
+            if saved.covers(wanted));
         if covers {
             return Ok(Some(rule));
         }

@@ -355,10 +355,7 @@ fn request_release_sends_access() {
     use warden_broker_proto::{Access, SessionLabel, Window};
 
     let crate::cli::RequestKind::Release {
-        repository,
-        tag,
-        commit,
-        window,
+        need,
         goal,
         context,
     } = parse_release(&[
@@ -376,10 +373,10 @@ fn request_release_sends_access() {
         panic!("not a release request");
     };
     let request = crate::release::release_request(
-        repository,
-        tag,
-        commit,
-        window,
+        need.repository,
+        need.tag,
+        need.commit,
+        need.window,
         goal,
         context.session.clone(),
         None,

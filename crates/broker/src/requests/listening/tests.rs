@@ -66,6 +66,24 @@ async fn a_waiter_that_returns_before_its_request_is_cancelled_keeps_it() {
     }
 }
 
+/// A client that was refused its wait for one of a set is there for all of it.
+#[tokio::test]
+async fn a_refused_wait_counts_for_the_set() {
+    let broker = TestBroker::new().await;
+    let requests = broker.state().requests.clone();
+    let unit = Unit {
+        id: Id::random(),
+        requests: vec![Id::random(), Id::random()],
+    };
+    drop(requests.listening.count(&unit));
+    let quiet = || locked(&requests.listening.heard).by_id[&unit.id].quiet_since;
+    let before = quiet();
+    requests.refused_wait(&Id::random());
+    assert_eq!(quiet(), before);
+    requests.refused_wait(&unit.requests[1]);
+    assert!(quiet() > before);
+}
+
 #[tokio::test]
 async fn a_request_that_ended_otherwise_is_forgotten() {
     let broker = TestBroker::new().await;
@@ -78,6 +96,7 @@ async fn a_request_that_ended_otherwise_is_forgotten() {
     requests.deny(&token).await.unwrap();
     assert_eq!(requests.cancel_unheard().await.unwrap(), 0);
     assert!(locked(&requests.listening.heard).by_id.is_empty());
+    assert!(locked(&requests.listening.heard).units.is_empty());
     let status: String = sqlx::query_scalar("SELECT status FROM requests")
         .fetch_one(&requests.pool)
         .await

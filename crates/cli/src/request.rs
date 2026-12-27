@@ -64,6 +64,20 @@ fn resolve_context(context: RequestContext) -> Result<(Option<SessionLabel>, Opt
         .map_err(|message| Exit::new(EXIT_USAGE, message).into())
 }
 
+/// A new key for one SSH grant, and its public half as a request sends it.
+pub(crate) fn new_ssh_key() -> Result<(PrivateKey, String)> {
+    let mut seed = Zeroizing::new([0; 32]);
+    getrandom::fill(seed.as_mut())
+        .map_err(|_| anyhow!("OS random number generator unavailable"))?;
+    let key = PrivateKey::new(Ed25519Keypair::from_seed(&seed).into(), "")
+        .map_err(|e| anyhow!("cannot generate a key: {e}"))?;
+    let public_key = key
+        .public_key()
+        .to_openssh()
+        .map_err(|e| anyhow!("cannot encode the public key: {e}"))?;
+    Ok((key, public_key))
+}
+
 pub(crate) async fn request_ssh(
     target: TargetName,
     user: UnixUser,
@@ -74,17 +88,7 @@ pub(crate) async fn request_ssh(
     let (session, link) = resolve_context(context)?;
     let (config, client) = client()?;
     agent::prepare().context("cannot hold an SSH grant here, so the owner was not asked")?;
-    let key = {
-        let mut seed = Zeroizing::new([0; 32]);
-        getrandom::fill(seed.as_mut())
-            .map_err(|_| anyhow!("OS random number generator unavailable"))?;
-        PrivateKey::new(Ed25519Keypair::from_seed(&seed).into(), "")
-            .map_err(|e| anyhow!("cannot generate a key: {e}"))?
-    };
-    let public_key = key
-        .public_key()
-        .to_openssh()
-        .map_err(|e| anyhow!("cannot encode the public key: {e}"))?;
+    let (key, public_key) = new_ssh_key()?;
     let req = CreateRequest {
         goal,
         access: Access::Ssh {
@@ -123,11 +127,6 @@ pub(crate) async fn request_api(
     let (session, link) = resolve_context(context)?;
     let (config, client) = client()?;
     http::prepare().context("cannot record an API grant here, so the owner was not asked")?;
-    let methods: Option<Vec<String>> = methods.map(|m| {
-        m.iter()
-            .map(|method| method.trim().to_ascii_uppercase())
-            .collect()
-    });
     let req = CreateRequest {
         goal,
         access: Access::Api {
@@ -645,7 +644,7 @@ mod github;
 mod leftover;
 mod wait;
 
-pub(crate) use github::{request_github, request_github_for_tool};
+pub(crate) use github::{default_window, request_github, request_github_for_tool};
 use leftover::{unrecorded, used_or_revoked};
 pub(crate) use wait::OLD_BROKER_PENDING_SECS;
 use wait::{
