@@ -277,6 +277,22 @@ not at all, refuses while a broker runs, and waits 5 seconds for one that just l
 0.38.0 refuses the database after it. Without it, the new release refuses what it refuses
 [without 0010](#migration-0010), and names this file.
 
+### Migration 0013
+
+[0013_federation_kinds.sql](../crates/broker/postgres/0013_federation_kinds.sql) lets the policy
+catalog hold two more kinds of entry: `warden:issuer`, [warden's own issuer](1password-items.md#issuer),
+and `warden:tailscale`, which nothing uses yet. It changes one constraint of
+`warden_catalog.entries`, and no row. The catalog's digest stays the same.
+
+It does nothing where there is no catalog, as with a file-backed installation, or where the catalog
+has the two kinds already. So it can be applied again, and one that `stage-catalog` of the new
+release made has it. It does not depend on the search path, leaves the state version as it is, and needs
+no new grant.
+
+For an existing installation, apply it as the owner of the schema `warden_catalog`, after 0012 and before
+you start the new broker, as [Upgrading from 0.38.0](upgrading.md#upgrading-from-0380) says. Without it,
+the new release refuses what it refuses [without 0010](#migration-0010), and names this file.
+
 ## Proxy operation records
 
 Fresh installations and offline SQLite imports create the operation tables.
@@ -357,6 +373,7 @@ complete versioned JSON document. Each entry key is an item ID. Slots map
 a credential role to its exact field ID and type. A certificate-only SSH
 target or AWS role has no slots and uses a stable alphanumeric record ID.
 Nomad binds a JWT signing key and the mutual TLS client identity.
+An [issuer](1password-items.md#issuer) binds its signing key as `jwt_key`.
 For a filtered read use a dedicated `warden:nomad` entry with `mode` set to
 `health`, a unique title and `health_policy` set to one policy name.
 Bind its JWT claim `policy:<name>` only to a policy with `list-jobs` on

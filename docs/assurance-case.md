@@ -406,6 +406,7 @@ the signed data to `p256`, and the CLI has its own small `ssh-agent` client
 | Bearer keys | 256 random bits; stored as SHA-256 | 256 bits | `getrandom`, `sha2` | `AgentKey::generate` in [`agents.rs`](../crates/broker/src/agents.rs) |
 | Enrollment codes | 60 random bits; stored as SHA-256; single use, 10 minutes | 60 bits, online only | `getrandom`, `sha2` | `create_enrollment_code` in [`approval/passkeys.rs`](../crates/broker/src/approval/passkeys.rs) |
 | Ids, nonces, audience | 128 random bits | 128 bits | `getrandom` | `Id::random` in [`proto/src/lib.rs`](../crates/proto/src/lib.rs); `Audience::random` in [`proto/src/signing.rs`](../crates/proto/src/signing.rs) |
+| Passes of warden's issuer | RSA with SHA-256 (`RS256`), 60 seconds, for one audience | about 112 bits at 2048 bits, the least accepted | `aws-lc-rs` | `Issuer::pass` in [`issuer.rs`](../crates/broker/src/issuer.rs) |
 | Audit chain, destination digest | SHA-256, unkeyed | detects changes only | `sha2` | `compute_hash` in [`audit.rs`](../crates/broker/src/audit.rs) |
 
 Plain SHA-256 is right for tokens and keys here because they are long and random,
@@ -443,9 +444,9 @@ Points you should know about:
 
 `crypto_keylength`. Every key warden generates or requires by default meets the
 NIST minimum through 2030 (112 bits of security): see "Strength" above. The keys
-warden holds are Ed25519, and other types are refused rather than warned about, with one
-exception: the GitHub Apps' keys (the agent's and the release App's), which GitHub makes RSA, and which warden refuses below 2048
-bits. Otherwise RSA keys appear only as pinned host keys of targets. **warden does not check their
+warden holds are Ed25519, and other types are refused rather than warned about, with these
+exceptions, which are RSA and which warden refuses below 2048 bits: the GitHub Apps' keys (the agent's
+and the release App's), which GitHub makes, and the keys that sign for Nomad and for warden's own issuer. Otherwise RSA keys appear only as pinned host keys of targets. **warden does not check their
 length**: `ssh-key` parses the item's key without a check, and the `rsa` crate, used
 for verifying, refuses only a key under 1024 bits. So the operator can pin an RSA key that is too short, and must not: pin
 one of at least 2048 bits, or a better type. The operator can weaken only what the
@@ -497,6 +498,7 @@ a live deployment**. Try one before you need it.
 | **GitHub App's private key** | The account’s 1Password item tagged `warden:github-app` | Add a key to the App on GitHub, replace `private_key` in the item, then delete the old key on GitHub. | Read for each mint, so no restart. Every agents' App key is also read at each release request, approval check and step, and at a repository question that a release signing key matches, to compare it with the release App's. Grants stay: the key is not part of the destination digest. Tokens already minted last until GitHub ends them, at most an hour. Changing the App id or installation blocks grants for that binding. The mint tests ([during a mint](../crates/broker/tests/it/github_token/mint.rs), [against the approval](../crates/broker/tests/it/github_token/mint/approved.rs)) cover transfers and changes during a mint. |
 | **Release signing key** | The 1Password item tagged `warden:release-signing`, one per repository | Generate a new key, replace `private_key` in the item, and list the new public key in `docs/release-signers` (and the tap's copy) before the next release. | Read for each step. The key, the tagger, the manifest name and the publish setting are part of what a release grant is bound to: a grant still open fails its remaining steps with `policy changed; request access again`. Tags and manifests already signed stay valid for those who trust the old key. |
 | **Release App's private key** | The matching owner’s 1Password item tagged `warden:github-release-app` | Add a key to the App on GitHub, replace `private_key` in the item, then delete the old key on GitHub. | Read for each step, so no restart. A grant follows the App, not the key, so replacing only the key keeps open grants; changing the App id makes them fail with `policy changed; request access again`. |
+| **Issuer's key** | The 1Password item tagged `warden:issuer` | [Publish the new key beside the old one](deployment.md#publish-the-issuers-files), replace `jwt_key` in the item, then publish the files without the old key. | Read for each pass, so no restart. Services accept the old key until it is out of the published files and their caches. |
 | **API secret** | Its 1Password item | Change the value in the item. | The next call uses it: the value is not part of the destination digest. Changing the origin, prefix, methods, header, format or CA invalidates the grants. |
 | **Relay target's key or password** | Its 1Password item | Change it on the target and in the item. | The next session uses it. Open sessions are unaffected. |
 | **Target host keys** | Its 1Password item | Change `host_keys`. | Part of the destination digest: open grants stop working and the agent asks again. |

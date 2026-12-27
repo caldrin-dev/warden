@@ -15,6 +15,8 @@ use warden_broker::server_cli::{Wait, open_database_or_tell};
 use warden_broker::store::{self, Deployment};
 use warden_broker::testkit::{CapturingNotifier, ManualClock, hold_all};
 
+use crate::common::own_database::OwnDatabase;
+
 const HOUR: u64 = 3_600;
 const DAY: u64 = 24 * HOUR;
 /// How long the database cannot be opened before the owner is told.
@@ -331,6 +333,36 @@ async fn a_database_that_lacks_a_migration_stops_the_server_at_once_and_names_it
         assert!(said.contains(file), "{said}");
         assert!(said.contains(guide), "{said}");
         assert_eq!(start.told(), 0);
+    }
+}
+
+/// 0013 is about the policy catalog, of which a database has one: this has a database of its
+/// own, and runs the real binary.
+#[test]
+fn without_0013_the_server_does_not_start_and_doctor_says_why() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let database = runtime.block_on(OwnDatabase::new());
+    let made = database.run(&[], &["init-database"]);
+    assert!(made.status.success(), "{made:?}");
+    runtime.block_on(database.change(include_str!("../../postgres/0002_catalog.sql")));
+    let setting = String::from_utf8(made.stdout).unwrap();
+    let mut settings = vec![setting.trim_end().split_once('=').unwrap()];
+    settings.extend(SETTINGS);
+    // Doctor looks no further than a catalog that it cannot read, so there is one, as the
+    // shared database has it.
+    runtime.block_on(database.change(
+        "INSERT INTO warden_catalog.entries VALUES ('ca1','vault0000000000000000000a1', \
+             'warden:ssh-ca','warden-ssh-ca','{}'); \
+         INSERT INTO warden_catalog.bindings \
+             VALUES ('ca1','private_key','private_key','CONCEALED')",
+    ));
+    settings.push(("WARDEN_CATALOG_REVISION", crate::doctor::REVISION));
+    for command in ["serve", "doctor"] {
+        let output = database.run(&settings, &[command]);
+        assert!(!output.status.success(), "{command}: {output:?}");
+        let said = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        assert!(said.contains("0013_federation_kinds.sql"), "{said}");
+        assert!(said.contains("Upgrading from 0.38.0"), "{said}");
     }
 }
 

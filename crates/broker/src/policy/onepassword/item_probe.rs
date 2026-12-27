@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use warden_broker_proto::{SecretName, TargetName};
 
 use super::{API_TAG, ItemSummary, OnePasswordConnect, TARGET_TAG, invalid, with_tag};
+use crate::issuer::Published;
 use crate::policy::{Listing, PolicyError};
 
 /// What doctor found in SSH, API and Nomad items. No text holds a field's
@@ -23,6 +24,8 @@ pub struct ItemsProbe {
     pub aws_targets: usize,
     /// A unique, structurally valid AWS issuer was configured.
     pub aws_issuer: bool,
+    /// What the public files of warden's own issuer must say, if there is a valid one.
+    pub issuer: Option<Published>,
     /// What is wrong, each naming the item and the field.
     pub problems: Vec<String>,
     /// What Connect could not answer for, so that nothing is known of it.
@@ -70,7 +73,14 @@ impl OnePasswordConnect {
             .filter(|i| i.withdrawn() == Some(true))
             .filter(|i| i.tags.iter().any(|tag| tag.starts_with(TAG_PREFIX)))
             .count();
-        probe.aws_targets = self.probe_kind(Kind::Aws, &items, &mut probe).await;
+        probe.aws_targets = self
+            .probe_kind(
+                Kind::Aws,
+                &items,
+                super::nomad::Batch::default(),
+                &mut probe,
+            )
+            .await;
         match self.read_aws_key(&items).await {
             Ok(Some(_)) => probe.aws_issuer = true,
             Ok(None) if probe.aws_targets > 0 => {
@@ -80,15 +90,40 @@ impl OnePasswordConnect {
             Err(PolicyError::Unavailable(reason)) => probe.unread.push(reason),
             Err(e) => probe.problems.push(e.to_string()),
         }
-        probe.nomad = self.probe_kind(Kind::Nomad, &items, &mut probe).await;
-        probe.targets = self.probe_kind(Kind::Target, &items, &mut probe).await;
-        probe.api_secrets = self.probe_kind(Kind::ApiSecret, &items, &mut probe).await;
+        // Read once, for the issuer to compare its key with and for the Nomad items.
+        let nomad = self.nomad_batch(&items).await;
+        match self.read_issuer(&items, &nomad).await {
+            Ok(issuer) => probe.issuer = issuer.map(|issuer| issuer.published()),
+            Err(PolicyError::Unavailable(reason)) => probe.unread.push(reason),
+            Err(e) => probe.problems.push(e.to_string()),
+        }
+        match nomad {
+            Ok(batch) => {
+                probe.nomad = self
+                    .probe_kind(Kind::Nomad, &items, batch, &mut probe)
+                    .await;
+            }
+            Err(e) => probe.unread.push(e.to_string()),
+        }
+        let none = super::nomad::Batch::default;
+        probe.targets = self
+            .probe_kind(Kind::Target, &items, none(), &mut probe)
+            .await;
+        probe.api_secrets = self
+            .probe_kind(Kind::ApiSecret, &items, none(), &mut probe)
+            .await;
         probe
     }
 
     /// Validate the items of one kind among `items`, adding what is wrong to `probe`.
-    /// Returns how many are valid.
-    async fn probe_kind(&self, kind: Kind, items: &[ItemSummary], probe: &mut ItemsProbe) -> usize {
+    /// Returns how many are valid. `nomad` holds the Nomad items, for those.
+    async fn probe_kind(
+        &self,
+        kind: Kind,
+        items: &[ItemSummary],
+        mut nomad: super::nomad::Batch,
+        probe: &mut ItemsProbe,
+    ) -> usize {
         let tag = kind.tag();
         let summaries = match with_tag(items, tag) {
             Ok(summaries) => summaries,
@@ -104,16 +139,6 @@ impl OnePasswordConnect {
                 .entry(summary.title)
                 .or_default()
                 .push(summary.id);
-        }
-        let mut nomad = super::nomad::Batch::default();
-        if matches!(kind, Kind::Nomad) {
-            match self.nomad_batch(items).await {
-                Ok(batch) => nomad = batch,
-                Err(e) => {
-                    probe.unread.push(e.to_string());
-                    return 0;
-                }
-            }
         }
         let mut valid = 0;
         for (title, ids) in ids_by_title {

@@ -11,7 +11,7 @@ mod edit;
 
 use super::{
     API_TAG, CA_TAG, COMMIT_SIGNING_TAG, GITHUB_APP_TAG, ItemSummary, ItemUrl, OnePasswordConnect,
-    PolicyError, RELEASE_APP_TAG, RELEASE_SIGNING_TAG, TARGET_TAG, check_id, nomad,
+    PolicyError, RELEASE_APP_TAG, RELEASE_SIGNING_TAG, TARGET_TAG, check_id, issuer, nomad,
 };
 
 #[derive(Deserialize)]
@@ -83,6 +83,7 @@ fn public_fields(tag: &str) -> Result<&'static [&'static str]> {
             "max_window",
             "list",
         ],
+        issuer::TAG => issuer::POLICY_FIELDS,
         nomad::TAG => nomad::POLICY_FIELDS,
         super::aws::KEY => &["region"],
         super::aws::TARGET => super::aws::ROLE_FIELDS,
@@ -111,6 +112,7 @@ fn is_slot(tag: &str, label: &str) -> bool {
     match tag {
         TARGET_TAG => matches!(label, "private_key" | "password"),
         API_TAG => label == "credential",
+        issuer::TAG => label == issuer::CREDENTIAL,
         nomad::TAG => nomad::CREDENTIALS.contains(&label),
         super::aws::KEY => matches!(label, "access_key_id" | "secret_access_key"),
         super::aws::TARGET => false,
@@ -370,9 +372,12 @@ impl Catalog {
     }
 
     async fn insert(&self, db: &mut PgConnection) -> Result<(), sqlx::Error> {
-        sqlx::raw_sql(include_str!("../../../postgres/0002_catalog.sql"))
-            .execute(&mut *db)
-            .await?;
+        for migration in [
+            include_str!("../../../postgres/0002_catalog.sql"),
+            include_str!("../../../postgres/0013_federation_kinds.sql"),
+        ] {
+            sqlx::raw_sql(migration).execute(&mut *db).await?;
+        }
         self.write_rows(db).await
     }
 

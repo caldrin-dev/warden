@@ -25,6 +25,7 @@ use crate::relay::host_key::HostKeyError;
 use crate::store::Deployment;
 
 mod github_flag;
+mod issuer;
 mod relay_key;
 mod release;
 
@@ -89,6 +90,8 @@ struct Fake {
     asked_for_ca: Mutex<bool>,
     github_app: GithubAppProbe,
     asked_github: Mutex<bool>,
+    /// What reads a public file.
+    public: Option<reqwest::Client>,
 }
 
 impl Fake {
@@ -111,6 +114,7 @@ impl Fake {
             asked_for_ca: Mutex::new(false),
             github_app: GithubAppProbe::NotConfigured,
             asked_github: Mutex::new(false),
+            public: None,
         }
     }
 }
@@ -123,6 +127,10 @@ impl Environment for Fake {
 
     async fn items(&self) -> ItemsProbe {
         self.items.clone()
+    }
+
+    async fn fetch_public(&self, url: &reqwest::Url) -> Result<Vec<u8>, String> {
+        super::issuer::fetch(self.public.as_ref().unwrap(), url).await
     }
 
     async fn commit_signing(&self) -> CommitSigningProbe {
