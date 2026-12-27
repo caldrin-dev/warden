@@ -238,6 +238,24 @@ async fn a_grant_that_cannot_be_set_up_costs_the_others_nothing() {
     exited(&cli.run(&["check", "ssh", "pi", "--user", "alice"]), 0);
 }
 
+/// Its grant would be for the key of the command that asked first.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_ssh_request_of_another_command_is_left_to_it() {
+    let (broker, cli) = broker_and_cli().await;
+    let first = Asking::start(&cli, &list(&cli, &json!([ssh()]))).await;
+    let file = cli.root.path().join("more.json");
+    write_private(&file, &json!([ssh(), signing()]).to_string());
+    let second = Asking::start(&cli, file.to_str().unwrap()).await;
+    approve_id(&broker, &second.request("commit signing")).await;
+    let (results, _) = second.end(EXIT_ERROR).await;
+    assert_eq!(results[0]["result"], "failed", "{results}");
+    assert_eq!(results[1]["result"], "approved", "{results}");
+
+    approve_id(&broker, &first.request("ssh alice@pi")).await;
+    let (results, _) = first.end(0).await;
+    assert_eq!(results[0]["result"], "approved", "{results}");
+}
+
 /// What is set up stays. An approval that this command had not seen yet is revoked, as nobody
 /// will use it.
 #[tokio::test(flavor = "multi_thread")]
