@@ -4,7 +4,7 @@
 use warden_broker::requests::Clock as _;
 
 use super::deploy::execute;
-use super::rules::{always, asked, call, project, proposal, relaunch, state};
+use super::rules::{always, asked, call, deployment, project, proposal, relaunch, state};
 use super::{Fixture, StatusCode, TestResponse, Value, device, json, request};
 
 const DAY: i64 = 86_400;
@@ -47,6 +47,14 @@ async fn assert_requests_left(f: &Fixture, left: usize) {
 /// The calls that the one rule approved today.
 async fn used(f: &Fixture) -> i64 {
     sqlx::query_scalar("SELECT use_count FROM automatic_rules")
+        .fetch_one(&f.broker.state().pool)
+        .await
+        .unwrap()
+}
+
+/// How many requests are stored.
+async fn requests(f: &Fixture) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM requests")
         .fetch_one(&f.broker.state().pool)
         .await
         .unwrap()
@@ -165,18 +173,16 @@ async fn a_rule_at_its_daily_limit_refuses_until_the_next_day_and_tells_the_owne
     let rung = f.broker.capture.rung().len();
     let reads = f.catalog.received_requests().await.unwrap().len();
     let left = DAY - f.broker.clock.now().rem_euclid(DAY);
+    let stored = requests(&f).await;
     for _ in 0..3 {
         let refused = f.post("create", &body).await;
         assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(refused.headers["retry-after"], left.to_string().as_str());
-        for said in [
-            "100000 calls today",
-            "until 00:00 UTC",
-            "the owner was told",
-        ] {
+        for said in ["100000 calls today", "until 00:00 UTC"] {
             assert!(refused.body.contains(said), "{said}: {}", refused.body);
         }
     }
+    assert_eq!(requests(&f).await, stored, "a refused call is not stored");
     let told = f.broker.capture.next().await;
     assert_eq!(
         told.title,
@@ -207,6 +213,65 @@ async fn a_rule_at_its_daily_limit_refuses_until_the_next_day_and_tells_the_owne
     let body = proposal(&f, &request());
     assert_eq!(asked(&f, "create", &body).await, "approved");
     assert_eq!(used(&f).await, 1);
+}
+
+/// A rule for deployments with a log also covers one without. While one of the two rules has
+/// room, the owner's choice stands, and nobody is told of a limit.
+#[tokio::test]
+async fn a_rule_with_room_approves_what_a_used_up_one_covers_too() {
+    let mut f = Fixture::new().await;
+    let project = project(&f).await;
+    for logs in [false, true] {
+        always(&f, "deploy", &deployment(&f, "web:1", logs)).await;
+        relaunch(&mut f, &project, "example/service").await;
+    }
+    let left = async |f: &Fixture| -> Vec<i64> {
+        sqlx::query_scalar(
+            "SELECT $1 - r.use_count FROM automatic_rules r
+             JOIN automatic_rule_versions v ON (v.rule_id, v.revision) = (r.id, r.revision)
+             ORDER BY v.scope LIKE '%\"logs\":true%'",
+        )
+        .bind(LIMIT)
+        .fetch_all(&f.broker.state().pool)
+        .await
+        .unwrap()
+    };
+    leave(&f, 1).await;
+    let rung = f.broker.capture.rung().len();
+    for expected in [[0, 1], [0, 0]] {
+        let body = deployment(&f, "web:2", false);
+        assert_eq!(asked(&f, "deploy", &body).await, "approved");
+        assert_eq!(left(&f).await, expected, "one of the two is charged");
+        relaunch(&mut f, &project, "example/service").await;
+    }
+    let reached = f.broker.audit_events("launch_call_limit_reached").await;
+    assert_eq!(reached.len(), 0, "{reached:?}");
+    assert_eq!(f.broker.capture.rung().len(), rung);
+
+    let body = deployment(&f, "web:2", false);
+    for _ in 0..2 {
+        let refused = f.post("deploy", &body).await;
+        assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    }
+    let reached = f.broker.audit_events("launch_call_limit_reached").await;
+    assert_eq!(reached.len(), 2, "one for each rule: {reached:?}");
+    assert_ne!(reached[0]["rule_id"], reached[1]["rule_id"]);
+}
+
+/// The tool gives up on a call that the rule approved, before it was sent.
+#[tokio::test]
+async fn a_call_of_a_rule_that_ends_as_a_caller_timeout_takes_no_place() {
+    let f = Fixture::new().await;
+    let body = proposal(&f, &request());
+    always(&f, "create", &body).await;
+    for nth in 0..10 {
+        let made = f.post("create", &body).await.json();
+        assert_eq!(made["status"], "approved", "{nth}");
+        let call = json!({"operation_b64":made["operation_b64"]});
+        let left = f.post("abandon", &call).await.json();
+        assert_eq!(left["ended"]["by"], "caller timeout", "{nth}: {left}");
+    }
+    assert_requests_left(&f, 9).await;
 }
 
 #[tokio::test]

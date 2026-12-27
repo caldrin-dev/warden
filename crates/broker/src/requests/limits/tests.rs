@@ -11,6 +11,7 @@ use super::{
     history_link, wait_until,
 };
 use crate::requests::Clock as _;
+use crate::requests::tests::{rows_read, seed_calls_of_a_rule};
 use crate::store;
 use crate::testkit::TestBroker;
 
@@ -169,7 +170,7 @@ fn refusals_say_what_to_do_and_when() {
     assert_eq!(calls.retry_after_secs(), 42);
     assert_eq!(
         calls.to_string(),
-        "the automatic approval rule for this call approved 7 calls today, its limit; such calls fail until 00:00 UTC, in 42 s, and the owner was told"
+        "the automatic approval rule for this call was used for 7 calls today, its limit; such calls fail until 00:00 UTC, in 42 s. warden tries once a day to notify the owner"
     );
 }
 
@@ -217,9 +218,6 @@ async fn limit_lookups_read_through_the_agent_index() {
         "INSERT INTO agents(name,key_hash,created_at) VALUES('bot','bot-hash',-10000);
         UPDATE requests SET agent='bot', status='pending', expires_at=300 WHERE rowid BETWEEN 2000 AND 2250;
         UPDATE automatic_checks SET agent='bot' WHERE rowid BETWEEN 2000 AND 2250;
-        -- Most of its recent requests are calls that a rule approved, which do not count.
-        UPDATE requests SET agent='bot', status='approved', dedupe_key='bot|operation|' || id,
-            approval_token_hash='automatic:' || id WHERE rowid BETWEEN 1000 AND 1999;
         ANALYZE requests; ANALYZE automatic_checks;",
     )
     .execute(&pool)
@@ -232,7 +230,6 @@ async fn limit_lookups_read_through_the_agent_index() {
         .unwrap();
     for (sql, index) in [
         (PENDING_AT_LIMIT, "requests_pending_agent_created_at"),
-        (NEW_AT_LIMIT, "requests_counted"),
         (NEW_AT_LIMIT, "automatic_checks_recent"),
         (MINTS_AT_LIMIT, "automatic_checks_recent"),
     ] {
@@ -266,6 +263,35 @@ async fn limit_lookups_read_through_the_agent_index() {
         }
         assert!(indexed, "{plan:?}");
     }
+}
+
+/// However many calls of rules the agent made in the window.
+#[tokio::test]
+async fn the_limit_is_checked_without_reading_the_calls_of_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = store::open(&dir.path().join("warden.db")).await.unwrap();
+    seed_calls_of_a_rule(&pool).await;
+    sqlx::raw_sql(
+        "INSERT INTO requests(id,agent,fingerprint,dedupe_key,body,approval_token_hash,status,
+                              created_at,expires_at)
+            SELECT 'asked-'||i,'bot','f','bot|'||i,'{}','t'||i,'approved',i*100,i*100+900
+            FROM generate_series(1,20) i;
+        ANALYZE;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    // Test-only: the statement is one of this module's constant queries.
+    let explained = sqlx::AssertSqlSafe(format!("EXPLAIN (ANALYZE, FORMAT JSON) {NEW_AT_LIMIT}"));
+    let query = sqlx::query_scalar(explained)
+        .bind("bot")
+        .bind(0_i64)
+        .bind(9_i64)
+        .bind(6_000_i64)
+        .bind(true)
+        .bind(None::<i64>);
+    let read = rows_read(&pool, query).await;
+    assert!(read < 100.0, "{read} rows");
 }
 
 #[tokio::test]
