@@ -1,9 +1,29 @@
 # Security assessment
 
+**2026-12-26, release 0.37.0: one approval path.** Reviewed the changes since 0.36.0. The entries
+below, down to the one for release 0.36.0, are part of this release. Every kind of request that asks
+the owner now goes through the same checks, approval page and passkey, and warden leaves to the owner several choices
+that it used to refuse. So more depends on the owner reading the page, on the limits that the owner
+sets (`extra_permissions`, `methods` and rulesets on GitHub) and on the rules that the owner saves.
+Risks 1, 2 and 9 name this, and their ratings do not change.
+
+The upgrade needs migration 0010 with the broker stopped. It sets a new state version last, in one
+statement, so 0.36.0 refuses the migrated database, and the new broker refuses one without the
+migration. Going back means restoring the backup, which makes live again the access and the agent keys
+that were ended since, also a key that was replaced because it leaked. The [upgrade
+guide](upgrading.md#going-back-to-0360) says to end them again before traffic is opened. The migration
+deletes the old saved rules for `warden launch`, and no saved rule or live grant gets wider in what it
+holds. But a plain GitHub token now carries all that its live grant holds, also for a grant approved
+before the upgrade.
+
+A new key for an agent now also ends, for good, the calls of `warden launch` that its rules had
+approved. The launcher's errors and the approval page say what warden withholds from Nomad's answers,
+and disclose nothing more of them.
+
 **2026-12-26, rules for types of operations.** The owner can always approve a type of call of
 `warden launch`, such as deploying one job or running commands, whatever its arguments. The
-rules of 0.36.0 ended after at most a day and 100 uses; these last as long as the owner chooses. Within such a rule, a compromised agent (risk 9 for a
-copied key) acts on Nomad with no prompt, and a rule for exec, logs or another call by ID reaches
+rules of 0.36.0 ended after at most a day and 100 uses; these last as long as the owner chooses.
+Within such a rule, a compromised agent (risk 9 for a copied key) acts on Nomad with no prompt, and a rule for exec, logs or another call by ID reaches
 every namespace. A rule for a list with a filter lets it find out stored secrets that the broker
 withholds, so a rule for the plain list does not cover one. A rule to plan a job lets it confirm a
 guess of a value stored in that job. The review says so in red, and so does every page that shows
@@ -100,6 +120,9 @@ push result for the tagged commit. Without it, CI runs in the release workflow
 before attestation. Neither path imports CI binaries into release builds.
 Only main saves native dependency caches. Test workers verify the archive
 against the digest from their own build job before extracting it.
+A pull request that changes only known prose skips the Rust checks, and its CodeQL
+run may take the Rust database from main's analysis of the commit it merges into.
+A change to code is always checked and extracted afresh.
 
 **2026-12-26, release artifacts.** The local demo now requires a source build.
 The release no longer distributes a binary that trusts every local caller.
