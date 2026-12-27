@@ -7,6 +7,7 @@ use std::process::{Output, Stdio};
 
 use serde_json::{Value, json};
 use warden_broker::testkit::{CapturingNotifier, FakeBackend, TestBroker};
+use warden_broker_proto::Window;
 
 use crate::common::{Cli, approve, approved_grant, now, write_private};
 
@@ -61,6 +62,27 @@ async fn check_exits_0_only_while_it_is_allowed_for_the_asked_time() {
     assert!(stdout.starts_with("allowed until "), "{stdout}");
     assert_eq!(stderr, "");
     exited(&cli.run(&ssh("1d")), EXIT_NO_GRANT);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grant_just_approved_for_an_hour_covers_an_hour() {
+    let (broker, cli) = setup().await;
+    let asking = cli
+        .command()
+        .args(["request", "ssh", "pi", "--user", "alice", "--for", "1h"])
+        .args(["--goal", "run the e2e test"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let token = CapturingNotifier::token(&broker.capture.next().await);
+    let approved = broker.approve(&token, Window::H1).await;
+    assert!(approved.status.is_success(), "{}", approved.body);
+    approved_grant(asking).await;
+    exited(
+        &cli.run(&["check", "ssh", "pi", "--user", "alice", "--for", "1h"]),
+        0,
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
