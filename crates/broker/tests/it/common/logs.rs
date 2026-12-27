@@ -22,10 +22,20 @@ impl io::Write for Logs {
 impl Logs {
     /// Keep what this process logs from now on, on any of its threads.
     pub(crate) fn capture() -> Self {
+        Self::capture_from(tracing::Level::INFO)
+    }
+
+    /// As [`Self::capture`], with every level and what the libraries log.
+    pub(crate) fn capture_all() -> Self {
+        Self::capture_from(tracing::Level::TRACE)
+    }
+
+    fn capture_from(level: tracing::Level) -> Self {
         let logs = Self::default();
         let writer = logs.clone();
         tracing_subscriber::fmt()
             .with_writer(move || writer.clone())
+            .with_max_level(level)
             .with_ansi(false)
             .init();
         logs

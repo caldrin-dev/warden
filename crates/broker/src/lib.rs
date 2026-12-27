@@ -52,6 +52,7 @@ pub mod shutdown;
 pub mod signed;
 pub mod ssh_ca;
 pub mod store;
+pub mod tailscale;
 #[cfg(any(test, feature = "testkit"))]
 #[expect(clippy::expect_used, reason = "test helpers: a panic fails the test")]
 pub mod test_keys;

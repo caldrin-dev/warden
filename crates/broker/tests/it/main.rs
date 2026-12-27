@@ -133,6 +133,8 @@ mod signed;
 #[cfg(test)]
 mod signed_refusals;
 #[cfg(test)]
+mod tailscale;
+#[cfg(test)]
 mod unconfirmed;
 #[cfg(test)]
 mod unreadable_request_logs;

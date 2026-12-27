@@ -33,6 +33,10 @@ pub enum ApiTransport {
 pub mod onepassword;
 mod release_app;
 mod release_signing;
+mod tailscale;
+
+pub use tailscale::TailscaleTarget;
+pub(crate) use tailscale::is_identity_id;
 
 pub use api::{AllowedMethods, ApiScope, ApiSecretPolicy, ValueFormat, is_reserved_header};
 pub(crate) use api::{
