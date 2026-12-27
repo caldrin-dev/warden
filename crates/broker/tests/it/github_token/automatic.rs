@@ -549,9 +549,9 @@ async fn an_approval_with_a_rule_says_that_the_agent_stopped_waiting() {
     let page = broker.get(&format!("/approve/{token}/automatic")).await;
     assert_eq!(page.status, StatusCode::NOT_FOUND, "{}", page.body);
     assert!(page.body.contains("<h1>"), "not a page: {}", page.body);
-    let begun = broker.post_json("/automatic/begin", &begin).await;
-    assert_eq!(begun.status, StatusCode::CONFLICT, "{}", begun.body);
-    for answer in [page, begun] {
+    let late = broker.post_json("/automatic/begin", &begin).await;
+    assert_eq!(late.status, StatusCode::CONFLICT, "{}", late.body);
+    for answer in [page, late] {
         assert!(answer.body.contains("stopped waiting"), "{}", answer.body);
     }
 }
