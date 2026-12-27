@@ -127,11 +127,39 @@
 
   // --- approval page ------------------------------------------------------------
 
+  /** What an approval page warns of. The sensitive line of a GitHub token stands for the note
+   *  with the details, which follows its list. */
+  const WARNINGS = '.danger-note, .badge.modify, .sensitive-line, .sensitive-note[role="note"], .replaces';
+
+  /** Lets the decision follow the rest of the page if a warning would be out of sight while the
+   *  buttons are not: under the pinned panel, or below the screen beside it. It then has to be
+   *  passed on the way to them, whatever the size of the screen and of the text. */
+  const keepWarningsInView = (approval) => {
+    // The server knows already that what this page names is too long for a pinned panel.
+    if (approval.classList.contains('unpinned')) return;
+    const panel = approval.lastElementChild;
+    let width = null;
+    const look = () => {
+      // A phone also changes its height, while it scrolls: the page must not move then.
+      if (window.innerWidth === width || !document.getElementById('approve')) return;
+      width = window.innerWidth;
+      approval.classList.remove('unpinned');
+      const pinnedBelow = window.getComputedStyle(panel).bottom === '0px';
+      const fold = window.innerHeight - (pinnedBelow ? panel.offsetHeight : 0);
+      const hidden = [...approval.querySelectorAll(WARNINGS)].some((warning) =>
+        warning.getBoundingClientRect().bottom + window.scrollY > fold);
+      approval.classList.toggle('unpinned', hidden);
+    };
+    look();
+    window.addEventListener('resize', look);
+  };
+
   const setupApproval = () => {
     const approve = document.getElementById('approve');
     const deny = document.getElementById('deny');
     const approval = document.getElementById('approval');
     if (!deny || !approval) return;
+    keepWarningsInView(approval);
     const base = window.location.pathname.replace(/\/+$/, '');
 
     const duration = document.getElementById('grant-window');

@@ -28,6 +28,8 @@ All notable changes to this project are recorded here. The format follows
 
 - A release request is answered with `503` instead of `400` when GitHub cannot be asked about
   it, as a GitHub token request is. The message is the same.
+- An approval page never shows its buttons while one of its warnings is out of sight, also on a
+  small screen or in large text. The buttons then follow the rest of the page.
 
 ## [0.37.0] - 2026-12-26
 
