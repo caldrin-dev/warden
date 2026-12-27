@@ -125,6 +125,12 @@ fn a_known_app_is_told_apart_from_a_new_one() {
     assert!(other_role.contains("knows this app"), "{other_role}");
     let renewed = page(Some((id(9), Some(NOW + 60))));
     assert!(renewed.contains("replaces the one it has now"), "{renewed}");
+    // A role whose end has passed has no end left to replace, also at that very second.
+    for over in [NOW - 60, NOW] {
+        let ended = page(Some((id(9), Some(over))));
+        assert!(ended.contains("in this role ended: "), "{ended}");
+        assert!(!ended.contains("replaces the one it has now"), "{ended}");
+    }
     for known in [other_role, renewed] {
         assert!(!known.contains("does not know this app"), "{known}");
     }

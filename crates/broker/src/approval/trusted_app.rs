@@ -2,7 +2,7 @@
 
 use warden_broker_proto::{Id, Window};
 
-use super::checked::Recorded;
+use super::checked::{Gave, Recorded};
 use super::passkeys::Assertion;
 use crate::AppState;
 use crate::requests::{LinkHash, RequestError, TrustedAppTerms};
@@ -25,8 +25,6 @@ pub(super) async fn approve(
     tracing::info!(request = %id, app = %terms.app, role = terms.role.as_str(), "app trusted");
     Ok(Recorded {
         message: format!("Trusted for {window}."),
-        not_after: None,
-        rule: None,
-        trusted_until: Some(ends_at),
+        gave: Gave::Role { ends_at },
     })
 }

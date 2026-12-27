@@ -128,7 +128,8 @@ macro_rules! select_history {
            d.rule_id AS saved_rule, r.status = 'approved' AS is_approved,
            EXISTS (SELECT 1 FROM automatic_rules a JOIN automatic_rule_versions v ON v.rule_id = a.id
                    WHERE a.id = d.rule_id AND v.revision = d.revision) AS has_rule,
-           d.revision, d.reused=1 AS reused, f.reason, g.id AS grant_id, g.request_id AS grant_request, g.window_secs,
+           d.revision, d.reused=1 AS reused, f.reason, g.id AS grant_id, g.request_id AS grant_request,
+           COALESCE(g.window_secs, a.ends_at - a.approved_at) AS window_secs,
            COALESCE(g.not_after, CASE WHEN o.phase = 'approved' THEN o.live_until END) AS not_after,
            COALESCE(g.revoked_at, CASE WHEN o.phase = 'revoked' THEN o.changed END) AS revoked_at,
            COALESCE(g.revoked_by, CASE WHEN o.phase = 'revoked' THEN o.ended_by END) AS revoked_by, g.unused_secs,
@@ -147,6 +148,7 @@ macro_rules! select_history {
     LEFT JOIN trimmed_approvals t ON t.request_id = r.id AND g.request_id = r.id
     LEFT JOIN github_request_refusals f ON f.request_id = r.id
     LEFT JOIN proxy_operations o ON o.request_id = r.id
+    LEFT JOIN trusted_app_roles a ON a.request_id = r.id
     LEFT JOIN LATERAL (
         SELECT count(*) AS steps, max(c.phase) AS last_step,
                max(c.http_status) AS step_status, count(c.http_status) AS steps_answered

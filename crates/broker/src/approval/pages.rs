@@ -281,6 +281,7 @@ fn destination_access(
     request: &CreateRequest,
     destination: &Destination,
     github: Option<&GithubPending>,
+    now: i64,
 ) -> Html {
     match destination {
         Destination::Ssh(target) => html! {
@@ -315,7 +316,7 @@ fn destination_access(
             (operation_rule::permission(agent, &terms.scope))
             (operation_rule::replaced(terms.replaces.as_ref()))
         },
-        Destination::TrustedApp(terms) => trusted_app::access(terms),
+        Destination::TrustedApp(terms) => trusted_app::access(terms, now),
         Destination::Operation(_) => html! {
             @if let Access::Operation(call) = &request.access {
                 (operation_details::stored_warning(call))

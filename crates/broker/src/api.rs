@@ -240,9 +240,10 @@ const fn status_of(e: &RequestError) -> Option<StatusCode> {
         RequestError::UnknownTarget(_)
         | RequestError::UnknownSecret(_)
         | RequestError::NotFound => Some(StatusCode::NOT_FOUND),
-        RequestError::AlreadyDecided | RequestError::KeyInUse | RequestError::ReplacedChanged => {
-            Some(StatusCode::CONFLICT)
-        }
+        RequestError::AlreadyDecided
+        | RequestError::KeyInUse
+        | RequestError::ReplacedChanged
+        | RequestError::PasskeyOnly => Some(StatusCode::CONFLICT),
         RequestError::AgentRevoked => Some(StatusCode::UNAUTHORIZED),
         RequestError::Limited(_) => Some(StatusCode::TOO_MANY_REQUESTS),
         RequestError::Unavailable(_)
@@ -257,7 +258,6 @@ const fn status_of(e: &RequestError) -> Option<StatusCode> {
         | RequestError::Corrupt(_)
         | RequestError::UnreadableGrant(_)
         | RequestError::PasskeyRemoved
-        | RequestError::PasskeyOnly
         | RequestError::Internal(_) => None,
     }
 }
@@ -567,6 +567,10 @@ mod tests {
         );
         assert_eq!(status_of(&RequestError::Db(sqlx::Error::PoolClosed)), None);
         assert_eq!(status_of(&RequestError::Internal("rng")), None);
+        assert_eq!(
+            status_of(&RequestError::PasskeyOnly),
+            Some(StatusCode::CONFLICT)
+        );
         assert_eq!(
             status_of(&RequestError::Rejected("bad".to_owned())),
             Some(StatusCode::BAD_REQUEST)

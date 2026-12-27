@@ -101,7 +101,7 @@ pub(super) fn technical_details(view: &PendingView) -> Html {
 }
 
 /// What approving `view` would give, with its warnings. A call has more to show than this.
-pub(super) fn access_asked(view: &PendingView) -> Html {
+pub(super) fn access_asked(view: &PendingView, now: i64) -> Html {
     html! {
         div.field.tight {
             @if let (Destination::Api(policy), Some(part)) = (&view.destination, &view.api) {
@@ -109,7 +109,7 @@ pub(super) fn access_asked(view: &PendingView) -> Html {
             } @else if let Destination::Release(policy) = &view.destination {
                 (release::access(&view.request, policy, view.release.as_ref()))
             } @else {
-                (destination_access(&view.agent, &view.request, &view.destination, view.github.as_ref()))
+                (destination_access(&view.agent, &view.request, &view.destination, view.github.as_ref(), now))
             }
             @if matches!(view.destination, Destination::Permission(_)) {
                 // How long is said beside the buttons, which is in view on every phone.
@@ -172,7 +172,7 @@ pub(in crate::approval) fn for_identity(
                     // Not in the decision panel, which would then cover the call on a small phone.
                     (technical_details(view))
                 } @else {
-                    (access_asked(view))
+                    (access_asked(view, now))
                     (choose::on_approval(view, token))
                     (reason)
                 }

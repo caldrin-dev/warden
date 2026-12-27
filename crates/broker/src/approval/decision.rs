@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use warden_broker_proto::{Access, CreateRequest, Id, UnixUser, Window};
 
-use super::checked::{self, Recorded};
+use super::checked::{self, Gave, Recorded};
 use super::passkeys::ApprovalBinding;
 use super::refusal::{Refusal, ended};
 use super::{
@@ -185,20 +185,16 @@ pub(super) async fn approve_finish(
 
 /// The answer to an approval that was committed.
 fn told_approved(recorded: Recorded) -> Response {
-    let Recorded {
-        message,
-        not_after,
-        rule,
-        trusted_until,
-    } = recorded;
-    let body = if let Some(ends) = trusted_until {
-        serde_json::json!({ "message": message, "trusted_until": ends })
-    } else if let Some((_, ends)) = rule {
-        serde_json::json!({ "message": message, "rule_ends": ends })
-    } else if let Some(not_after) = not_after {
-        serde_json::json!({ "message": message, "not_after": not_after })
-    } else {
-        return done(message);
+    let Recorded { message, gave } = recorded;
+    let body = match gave {
+        Gave::Role { ends_at } => {
+            serde_json::json!({ "message": message, "trusted_until": ends_at })
+        }
+        Gave::Rule { ends } => serde_json::json!({ "message": message, "rule_ends": ends }),
+        Gave::Grant { not_after } => {
+            serde_json::json!({ "message": message, "not_after": not_after })
+        }
+        Gave::Call => return done(message),
     };
     Json(body).into_response()
 }

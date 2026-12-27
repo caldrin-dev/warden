@@ -49,12 +49,19 @@ pub(crate) struct Checked {
 /// What a committed approval gave.
 pub(crate) struct Recorded {
     pub(crate) message: String,
-    /// The end of the grant, if it gave one.
-    pub(crate) not_after: Option<i64>,
-    /// The rule that it saved, and the end of that rule.
-    pub(crate) rule: Option<(Id, Option<i64>)>,
-    /// The end of the role that it gave an app.
-    pub(crate) trusted_until: Option<i64>,
+    pub(crate) gave: Gave,
+}
+
+/// The one thing that an approval gave, and when that ends.
+pub(crate) enum Gave {
+    /// The one call that was asked for.
+    Call,
+    /// A grant.
+    Grant { not_after: i64 },
+    /// A rule that it saved, which may have no end.
+    Rule { ends: Option<i64> },
+    /// A role for an app.
+    Role { ends_at: i64 },
 }
 
 /// Every check that refuses an approval whatever its proof: the request of `binding` is still
@@ -163,9 +170,7 @@ pub(crate) async fn record(
                 tracing::info!(request = %view.id, grant = %grant_id, "request approved");
                 Recorded {
                     message: format!("Approved for {window}."),
-                    not_after: Some(not_after),
-                    rule: None,
-                    trusted_until: None,
+                    gave: Gave::Grant { not_after },
                 }
             })
     };
@@ -195,8 +200,6 @@ async fn record_call(
     tracing::info!(request = %id, "call approved");
     Ok(Recorded {
         message: message.to_owned(),
-        not_after: None,
-        rule: None,
-        trusted_until: None,
+        gave: Gave::Call,
     })
 }

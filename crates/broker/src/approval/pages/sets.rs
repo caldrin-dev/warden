@@ -44,7 +44,14 @@ const fn always_means(view: &PendingView) -> &'static str {
 
 /// The permission `at` of `count`, counted from 1, which can be approved unless there is a
 /// `refusal`.
-fn entry(at: usize, count: usize, entry: &SetEntry, refusal: Option<&str>, offer: &Offer) -> Html {
+fn entry(
+    at: usize,
+    count: usize,
+    entry: &SetEntry,
+    refusal: Option<&str>,
+    offer: &Offer,
+    now: i64,
+) -> Html {
     let title = format!("entry-{at}");
     let shown = entry.view.as_ref().ok();
     let approvable = shown.filter(|_| refusal.is_none());
@@ -65,7 +72,7 @@ fn entry(at: usize, count: usize, entry: &SetEntry, refusal: Option<&str>, offer
                 }
             }
             @if let Some(view) = shown {
-                (access_asked(view))
+                (access_asked(view, now))
                 @if let (Destination::Release(policy), Some(facts)) = (&view.destination, &view.release) {
                     (super::release::facts(&view.request, policy, facts))
                 }
@@ -134,7 +141,7 @@ pub(in crate::approval) fn page(
                 }
             }
             @for (at, ((one, refusal), offer)) in set.entries.iter().zip(refusals).zip(offers).enumerate() {
-                (entry(at + 1, count, one, refusal.as_deref(), offer))
+                (entry(at + 1, count, one, refusal.as_deref(), offer, now))
             }
             div.actions {
                 p.result #result role="status" {}

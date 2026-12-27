@@ -3,8 +3,8 @@
 
 use serde_json::{Value, json};
 use ssh_key::Algorithm;
-use warden_broker::testkit::TestBroker;
-use warden_broker_proto::Window;
+use warden_broker::testkit::{TestBroker, TrustedAppKey};
+use warden_broker_proto::{AppRole, Window};
 
 use super::pending;
 use crate::common::automatic::{AGENT, sign_approval_with_rule};
@@ -64,6 +64,27 @@ async fn signed_rule() -> (TestBroker, String, Value) {
     let (ceremony, credential) = TestBroker::sign(&mut auth, &begin);
     let finish = json!({"input": input, "ceremony": ceremony, "credential": credential});
     (broker, "/automatic/finish".to_owned(), finish)
+}
+
+/// A signed approval of a request to trust an app.
+async fn signed_app_approval() -> (TestBroker, String, Value) {
+    let broker = TestBroker::new().await;
+    broker.add_agent(AGENT).await;
+    let app = TrustedAppKey::new(&broker, "desk-app");
+    let request = app.ask(AppRole::Launcher, Window::D1);
+    let (_, token) = broker.create_request(AGENT, request).await;
+    broker.wait_for_audit_kind("notified", 1).await;
+    let mut auth = broker.enroll_soft_passkey().await;
+    let begin = broker.begin_approval(&token, Window::D1).await;
+    let (ceremony, credential) = TestBroker::sign(&mut auth, &begin);
+    let finish = json!({"ceremony": ceremony, "credential": credential});
+    (broker, format!("/approve/{token}/finish"), finish)
+}
+
+#[tokio::test]
+async fn an_app_approval_needs_its_passkey_when_it_is_recorded() {
+    let (broker, path, finish) = signed_app_approval().await;
+    assert_refused_once_removed(&broker, broker.post_json(&path, &finish)).await;
 }
 
 #[tokio::test]

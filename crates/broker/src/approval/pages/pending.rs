@@ -43,11 +43,11 @@ fn stored_access(entry: &PendingEntry) -> Html {
 }
 
 /// What `entry` asks for.
-fn access(entry: &PendingEntry) -> Html {
+fn access(entry: &PendingEntry, now: i64) -> Html {
     html! {
         div.field.tight {
             @match &entry.destination {
-                Some(destination) => (destination_access(&entry.agent, &entry.request, destination, None)),
+                Some(destination) => (destination_access(&entry.agent, &entry.request, destination, None, now)),
                 None => (stored_access(entry)),
             }
         }
@@ -110,7 +110,7 @@ fn card(entry: &PendingEntry, hosts: &LinkHosts, now: i64) -> Html {
                     " → " bdi { (call.target) }
                 }
             }
-            (access(entry))
+            (access(entry, now))
             (reason(entry))
             details.disclosure {
                 summary { "Request details" }
@@ -244,7 +244,7 @@ fn set_card(
                 (stated_fields(&first.request, hosts))
                 @for entry in &set.entries {
                     div.one-asked role="group" aria-labelledby={ "member-" (entry.id) } {
-                        (access(entry))
+                        (access(entry, now))
                         div.field {
                             span.detail { "Asks for " (window_words(entry.request.window)) }
                             span { "Fingerprint " (fingerprint_forms(&entry.fingerprint)) }

@@ -121,9 +121,10 @@ pub(super) async fn set_up(
             let steps = used_or_revoked(client, session, grant, created_here, checked).await?;
             Ok(Some(release::steps_line(steps)))
         }
-        Access::Operation(_) | Access::Permission(_) | Access::TrustedApp(_) => {
+        Access::Operation(_) | Access::Permission(_) => {
             bail!("this command cannot use a grant for `warden launch`")
         }
+        Access::TrustedApp(_) => bail!("trusting an app gives no grant for a command to use"),
     }
 }
 

@@ -121,6 +121,11 @@ async fn the_owner_chooses_how_long_and_can_deny() {
         status(&broker, &created.id).await,
         RequestStatus::Allowed { until }
     );
+    // History says how long the owner gave, not how long was asked, and nothing for the denial.
+    let history = broker.get("/history").await;
+    let granted = format!("Granted {}", Window::D1);
+    assert_eq!(history.body.matches("Granted ").count(), 1);
+    assert!(history.body.contains(&granted), "{}", history.body);
 }
 
 /// The proof is bound to the key, the role, the app, the broker and the purpose, and has one
@@ -175,7 +180,6 @@ async fn an_ask_without_a_proof_by_its_key_is_refused() {
                 STANDARD.encode(blob)
             }
         };
-        println!("{change:?}");
         refused(&broker, &key, &request, "the proof is not a signature").await;
     }
     // The same request with its own proof is taken, also by a P-256 key.
@@ -284,7 +288,7 @@ async fn of_two_asks_with_one_key_only_the_first_is_approved() {
     assert_eq!(broker.audit_events("trusted_app_enabled").await.len(), 1);
 }
 
-/// An agent can take the name after the ask, and the passkey can be removed after the ceremony.
+/// An agent can take the name after the ask.
 #[tokio::test]
 async fn what_changed_since_the_ask_refuses_the_approval() {
     let broker = TestBroker::new().await;
