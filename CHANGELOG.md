@@ -6,9 +6,18 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
-**Schedule a stopped upgrade.** Stop the broker, back up the database, apply [migration
-0012](docs/postgres.md#migration-0012), then start the new version. The new broker does not start
-without it, and 0.38.0 refuses the database once it is applied.
+**Schedule a stopped upgrade.** Stop the broker, back up the database, apply migrations 0012 and 0013,
+then start the new version, as [Upgrading from
+0.38.0](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380) says. The new broker does not start
+without them, and 0.38.0 refuses the database once 0012 is applied.
+
+### Added
+
+- warden can have a signing identity of its own, an [issuer](https://github.com/caldrin-dev/warden/blob/main/docs/1password-items.md#issuer)
+  that other services can trust without a stored secret. It is one 1Password item. `warden-server issuer
+  files <dir>` writes its two public files, for you to publish, and `warden-server doctor` checks what is
+  published. Nothing uses it yet. An issuer item that cannot be used, such as one with a key that another
+  item has, stops the whole broker at its next start: run doctor after you add or change it.
 
 ### Added
 

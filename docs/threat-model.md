@@ -213,7 +213,16 @@ names. Revoking Warden access cannot undo a dispatch. Protect the JWT
 signing key and client certificate as authority over all mapped roles.
 Use a separate audience and dedicated key for each trust domain.
 
-The management identity is reserved for the broker. Its resolver checks
+For services that trust [warden's own issuer](1password-items.md#issuer), two things stand for
+warden. The issuer's private key signs for every one of them, so whoever copies it can pose as
+warden to all of them, until the key is out of the published files and out of the services' caches. And whoever can
+change the published files, through the web host, its pipeline or the domain's DNS, can add a key of
+their own, with the same result. warden cannot prevent the second. `warden-server doctor` reports a
+file that lacks the key or lists another one, but only when it runs, and only as the host answers it.
+warden refuses an issuer whose key a Nomad target or a GitHub App in the catalog also has. It cannot see a copy of the key
+elsewhere. Nothing asks warden for a pass yet.
+
+The Nomad management identity is reserved for the broker. Its resolver checks
 both public keys against active Nomad entries, including when resolving
 clients. Connect reads are not atomic. Quiesce traffic during rotations and
 remove old cluster trust before allowing access again. The operator must

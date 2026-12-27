@@ -180,10 +180,10 @@ impl OnePasswordConnect {
             .ok_or(PolicyError::NoReleaseKey)
     }
 
-    /// The id and key of every agents' App among `items`, to tell a release App from
-    /// them. Nothing else of their items is read, so nothing else in one refuses a
-    /// release.
-    async fn agent_app_keys_among(
+    /// The id and key of every agents' App among `items`, to tell a release App or the
+    /// issuer's key from them. Nothing else of their items is read, so nothing else in one
+    /// refuses a release.
+    pub(super) async fn agent_app_keys_among(
         &self,
         items: &[ItemSummary],
     ) -> Result<Vec<ReleaseAppKey>, PolicyError> {
@@ -211,11 +211,20 @@ impl OnePasswordConnect {
         &self,
     ) -> Result<Vec<(Option<String>, ReleaseAppKey)>, PolicyError> {
         let items = self.summaries().await?;
-        let summaries = with_tag(&items, RELEASE_APP_TAG)?;
-        if summaries.is_empty() {
+        if with_tag(&items, RELEASE_APP_TAG)?.is_empty() {
             return Err(PolicyError::NoReleaseApp);
         }
         let agent_apps = self.agent_app_keys_among(&items).await?;
+        self.release_apps_among(&items, &agent_apps).await
+    }
+
+    /// The release Apps among `items`, none of which may be one of `agent_apps`.
+    pub(super) async fn release_apps_among(
+        &self,
+        items: &[ItemSummary],
+        agent_apps: &[ReleaseAppKey],
+    ) -> Result<Vec<(Option<String>, ReleaseAppKey)>, PolicyError> {
+        let summaries = with_tag(items, RELEASE_APP_TAG)?;
         let multiple = summaries.len() > 1;
         let mut apps = Vec::new();
         let mut owners = std::collections::HashSet::new();

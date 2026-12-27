@@ -68,6 +68,9 @@ enum Command {
     /// that `WARDEN_RELAY_HOST_KEY_FILE` names, and its fingerprint on stderr. Needs
     /// no setting.
     RelayKey,
+    /// Publish warden's own signing identity.
+    #[command(subcommand)]
+    Issuer(IssuerCommand),
     /// Manage agent API keys.
     #[command(subcommand)]
     Agent(AgentCommand),
@@ -113,6 +116,20 @@ enum Command {
         /// of two versions: run without this first, and read what it would allow.
         #[arg(long, conflicts_with = "from")]
         accept_unverified: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum IssuerCommand {
+    /// Write the issuer's two public files under a directory, to publish at its URL,
+    /// which this prints. Replaces those that are there.
+    Files {
+        /// The directory. The files go to `.well-known` in it.
+        dir: PathBuf,
+        /// Also list this RSA public key, a PEM file, so that a new key is published
+        /// before it signs.
+        #[arg(long, value_name = "PUBLIC_KEY_PEM")]
+        also: Option<PathBuf>,
     },
 }
 
@@ -350,6 +367,9 @@ async fn run(command: Command) -> Result<u8> {
         }
         Command::Serve => startup::serve().await?,
         Command::RelayKey => server_cli::relay_key()?,
+        Command::Issuer(IssuerCommand::Files { dir, also }) => {
+            server_cli::issuer_files(dir, also).await?;
+        }
         Command::Enroll => enroll().await?,
         Command::Passkey(command) => passkey(command).await?,
         Command::SealPolicy {

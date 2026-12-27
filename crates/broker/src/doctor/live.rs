@@ -12,11 +12,12 @@ use warden_broker_proto::doctor::Report;
 
 use super::{
     Asked, AuditLogProbe, AuditTable, Environment, GithubAccess, ListenerProbe, PasskeyProbe,
-    audit_log, audit_table, examine, github, invalid_config_report, unusable_client_report,
+    audit_log, audit_table, examine, github, invalid_config_report, issuer, unusable_client_report,
 };
 use crate::approval::passkeys;
 use crate::config::{BackendSettings, Config};
 use crate::github_app::GithubApi;
+use crate::github_http;
 use crate::health::probe_target;
 use crate::notify::{ChannelSettings, Doorbell, NotifyError};
 use crate::policy::{
@@ -106,6 +107,12 @@ impl Environment for Live {
             Self::OnePassword(connect) => connect.probe_vault().await,
             Self::Local(_) => VaultProbe::Unhealthy(NOT_CONFIGURED.to_owned()),
         }
+    }
+
+    async fn fetch_public(&self, url: &reqwest::Url) -> Result<Vec<u8>, String> {
+        let client = github_http::client(None)
+            .map_err(|_| "cannot be read, as no TLS client could be made".to_owned())?;
+        issuer::fetch(&client, url).await
     }
 
     async fn items(&self) -> ItemsProbe {

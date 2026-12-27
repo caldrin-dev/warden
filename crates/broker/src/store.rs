@@ -201,6 +201,10 @@ pub async fn initialize() -> Result<(PgPool, Deployment)> {
     sqlx::raw_sql(include_str!("../postgres/0012_operation_not_sent.sql"))
         .execute(&mut *tx)
         .await?;
+    // For a catalog that an earlier version staged: this version applies it with 0002.
+    sqlx::raw_sql(include_str!("../postgres/0013_federation_kinds.sql"))
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("INSERT INTO broker_run_time (id,secs) VALUES(1,0)")
         .execute(&mut *tx)
         .await?;
@@ -344,6 +348,14 @@ pub enum MissingMigration {
         self.upgrade_section()
     )]
     OperationNotSent,
+    /// The policy catalog is that of 0.38.0, which knows neither an issuer nor a tailnet.
+    #[error(
+        "the database lacks migration 0013. With warden stopped, apply \
+         crates/broker/postgres/0013_federation_kinds.sql as the owner of the schema: see \
+         \"{}\" in docs/upgrading.md",
+        self.upgrade_section()
+    )]
+    FederationKinds,
 }
 
 impl MissingMigration {
@@ -353,18 +365,19 @@ impl MissingMigration {
             Self::AuditEntries | Self::AuditCutover => "The audit log moves to PostgreSQL",
             Self::OneApprovalPath => "Upgrading from 0.36.0",
             Self::RequestSets => "Upgrading from 0.37.0",
-            Self::OperationNotSent => "Upgrading from 0.38.0",
+            Self::OperationNotSent | Self::FederationKinds => "Upgrading from 0.38.0",
         }
     }
 }
 
 /// The first migration that the database `pool` lacks. This reads the catalog, so a missing grant
 /// is not taken for a missing table. For 0010 and 0011 it reads the version, which each changes
-/// last.
+/// last. For 0013 it reads which kinds the policy catalog takes, if there is a catalog.
 pub(crate) async fn missing_migration(
     pool: &PgPool,
 ) -> Result<Option<MissingMigration>, sqlx::Error> {
-    let (has_entries, has_cutover, has_one_path, has_sets, has_unsent): (
+    let (has_entries, has_cutover, has_one_path, has_sets, has_unsent, has_kinds): (
+        bool,
         bool,
         bool,
         bool,
@@ -376,7 +389,12 @@ pub(crate) async fn missing_migration(
              AND attrelid = to_regclass(quote_ident(current_schema()) || '.unwritten_audit')), \
          EXISTS (SELECT 1 FROM broker_identity WHERE version >= 3), \
          EXISTS (SELECT 1 FROM broker_identity WHERE version >= 4), \
-         EXISTS (SELECT 1 FROM broker_identity WHERE version = 5)",
+         EXISTS (SELECT 1 FROM broker_identity WHERE version = 5), \
+         NOT EXISTS (SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = 'warden_catalog' AND c.relname = 'entries' \
+             AND NOT EXISTS (SELECT 1 FROM pg_constraint k WHERE k.conrelid = c.oid \
+                 AND k.conname = 'entries_kind_check' \
+                 AND strpos(pg_get_constraintdef(k.oid), '''warden:issuer''') > 0))",
     )
     .fetch_one(pool)
     .await?;
@@ -390,6 +408,8 @@ pub(crate) async fn missing_migration(
         Some(MissingMigration::RequestSets)
     } else if !has_unsent {
         Some(MissingMigration::OperationNotSent)
+    } else if !has_kinds {
+        Some(MissingMigration::FederationKinds)
     } else {
         None
     })
@@ -438,7 +458,8 @@ pub async fn open_audit_log(deployment: &Deployment, read_only: bool) -> Result<
             MissingMigration::AuditCutover
             | MissingMigration::OneApprovalPath
             | MissingMigration::RequestSets
-            | MissingMigration::OperationNotSent,
+            | MissingMigration::OperationNotSent
+            | MissingMigration::FederationKinds,
         ) => Ok(pool),
     }
 }

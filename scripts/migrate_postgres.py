@@ -150,6 +150,8 @@ def stage(source, target):
     target.execute((BROKER / "postgres" / "0010_one_approval_path.sql").read_text())
     target.execute((BROKER / "postgres" / "0011_request_sets.sql").read_text())
     target.execute((BROKER / "postgres" / "0012_operation_not_sent.sql").read_text())
+    # For a catalog that an earlier version staged. It changes nothing in any other.
+    target.execute((BROKER / "postgres" / "0013_federation_kinds.sql").read_text())
     target.execute("ANALYZE requests, automatic_checks, grants")
     return counts
 

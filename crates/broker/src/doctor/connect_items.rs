@@ -44,10 +44,15 @@ pub(super) fn check(probe: Option<ItemsProbe>) -> Check {
     } else {
         String::new()
     };
+    let issuer = if probe.issuer.is_some() {
+        ", warden's own issuer"
+    } else {
+        ""
+    };
     Check::pass(
         NAME,
         format!(
-            "{} SSH target item(s) and {} API secret item(s), {} Nomad target(s){aws}, all valid{withdrawn}",
+            "{} SSH target item(s) and {} API secret item(s), {} Nomad target(s){aws}{issuer}, all valid{withdrawn}",
             probe.targets, probe.api_secrets, probe.nomad
         ),
     )
@@ -68,6 +73,7 @@ mod tests {
             nomad: 0,
             aws_targets: 0,
             aws_issuer: false,
+            issuer: None,
             problems: owned(problems),
             unread: owned(unread),
             withdrawn: 0,

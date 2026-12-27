@@ -289,6 +289,37 @@ A binding rule for one existing role looks like this. For a policy, use
 }
 ```
 
+## Issuer
+
+warden's own signing identity. A service that trusts it, by OpenID Connect
+federation, accepts a *pass* that warden signs for one call and that lives 60
+seconds, so warden needs no stored credential of that service.
+
+Tag one item `warden:issuer`. Only one item in the vault may carry this tag, and none is
+needed without such a service.
+
+| Field | Meaning |
+| --- | --- |
+| `issuer` | The `https` URL that services know the issuer by, such as `https://issuer.example.org`. It may have a path. No user, query, fragment or slash at the end, and written exactly as it is given to those services. |
+| `jwt_key` | Concealed RSA private key in unencrypted PEM form, at least 2048 bits. Use it for nothing else. |
+
+The key must differ from both keys of every [Nomad target](#nomad-target) and from
+the key of every GitHub App. If one is the same, or cannot be read to compare, warden refuses the
+issuer, and `connect.items` in `warden-server doctor` names the field.
+
+As with any item that cannot be used, **the broker then does not start**: an issuer item that is
+refused, for its key, a field or because there are two, stops SSH, Nomad, GitHub and the rest at the
+next start, and `stage-catalog` refuses it too. A broker that runs goes on. So run doctor after you
+change the item, and before you restart.
+
+To add the item to a catalog that is pinned already, export the catalog, add the item's entry and
+[replace the policy](postgres.md#replacing-policy) with
+`warden-server stage-catalog --from FILE --replace OLD_DIGEST`: `--extend` does not take it.
+
+Services verify a pass with two public files under the issuer's URL. `warden-server
+issuer files` writes them from this item, and you publish them: see [Publish the issuer's
+files](deployment.md#publish-the-issuers-files), also for how to replace the key.
+
 ## Commit signing key
 
 Tag: `warden:commit-signing`. Optional: with no such item, commit signing is off. More
