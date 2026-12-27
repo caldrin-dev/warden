@@ -70,7 +70,7 @@ jobs:
           fi
       # Keep the extractor's Cargo target outside the checkout and database.
       # Cargo checks dependency fingerprints against each revision. Exclude
-      # workspace builds, incremental state and everything CodeQL produces.
+      # workspace fingerprints, incremental state and CodeQL databases.
       - name: Restore Rust extractor dependencies
         if: matrix.language == 'rust' && steps.changes.outputs.scope != 'docs'
         id: cargo
