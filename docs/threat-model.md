@@ -1016,10 +1016,12 @@ These were recorded during implementation and are accepted for this release.
     still gets as many notifications as before, and more to read behind each.
   - One place also allows more reads of the secret backend, and of GitHub for releases and extra
     permissions, where it allowed those of one request. For one answer warden reads the policy of
-    an SSH target, of an API secret or of a GitHub App once, so asking for the same one 20 times
-    costs one read. 20 different ones cost the reads of 20 requests, with the default limits up to
-    200 requests' worth every 10 minutes for each agent, and Pending and the page of the set read
-    them again each time the owner opens them.
+    an SSH target, of an API secret or of a GitHub App once for the check of all of them, so
+    asking for the same one 20 times costs one read, and one more for each request that an
+    automatic approval rule approves, which is checked against the policy of that moment. 20
+    different ones cost the reads of 20 requests, with the default limits up to 200 requests'
+    worth every 10 minutes for each agent, and Pending and the page of the set read them again
+    each time the owner opens them.
   - The owner may approve all without reading. A dangerous permission can hide among harmless
     ones: the notification names only the first five, and **Approve all** takes one tap. Against that, each
     permission has a card with the warnings of a page of its own, the sensitive GitHub

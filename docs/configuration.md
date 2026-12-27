@@ -150,7 +150,8 @@ together](agent-usage.md#asking-for-several-permissions-at-once), at most 20, co
 as one new request, also those that a rule approves or the policy refuses at once, and as one
 that waits until the last of them ends. For that one place warden can read up to 20 policies: the
 policy of an SSH target or an API secret, and the GitHub App and permissions for an owner, once
-however many of them need it, and that of a release for each release.
+for the check of all of them however many of them need it, and once more for each request that a
+rule approves. It reads the policy of a release for each release.
 
 `POST /v1/github-token` calls that check an automatic approval rule because no live
 grant covers them have an allowance of their own, as large as the one for new

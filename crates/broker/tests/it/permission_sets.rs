@@ -389,6 +389,36 @@ async fn a_policy_that_several_of_a_set_share_is_read_once() {
     }
 }
 
+/// Two repositories of one owner share its App and the permissions that warden allows there.
+#[tokio::test]
+async fn the_github_app_that_several_of_a_set_share_is_read_once() {
+    let (broker, key, github) = crate::github_token::configured_on_fake().await;
+    broker.enroll_soft_passkey().await;
+    let repositories = [
+        (1001, "example-owner/example-repo"),
+        (1002, "example-owner/homebrew-tap"),
+    ];
+    let needs = repositories
+        .map(|(_, name)| need(&TestBroker::github_token_request("x", Window::D1, &[name])));
+    let before = broker.backend.github_item_reads();
+    let asked = ask(&broker, &key, needs.to_vec()).await;
+    assert_eq!(asked.status, StatusCode::CREATED, "{}", asked.body);
+    assert_eq!(broker.backend.github_item_reads() - before, 1, "asking");
+
+    let token = CapturingNotifier::token(&broker.capture.next().await);
+    for page in ["/pending".to_owned(), format!("/sets/{token}")] {
+        // The page of the set asks GitHub which repository each name is.
+        for repository in repositories {
+            github.script_github_token(crate::github_token::resolved(&broker, &[repository]));
+        }
+        let before = broker.backend.github_item_reads();
+        let shown = broker.get(&page).await;
+        assert_eq!(shown.status, StatusCode::OK, "{}", shown.body);
+        assert_eq!(broker.backend.github_item_reads() - before, 1, "{page}");
+        github.clear_github_tokens();
+    }
+}
+
 /// Another request takes the agent's last place while a rule approves one of the set.
 #[tokio::test]
 async fn a_set_over_the_limit_keeps_what_a_rule_approved_and_can_be_asked_again() {
