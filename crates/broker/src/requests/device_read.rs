@@ -11,6 +11,7 @@ use super::{
 use crate::audit::AuditEvent;
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row as _};
+use url::Url;
 use warden_broker_proto::{
     Access, AgentName, ApiGrant, AutomaticApproval, CreateRequest, CreatedResponse, GrantAccess,
     GrantView, Id, Window, fingerprint,
@@ -63,6 +64,14 @@ fn url(scope: &ApiGrant) -> String {
     format!("{}{}", scope.origin, scope.path_prefix)
 }
 
+/// The reads `d` that are enrolled for the device `$1` with the secret `$2`.
+macro_rules! enrolled_reads {
+    () => {
+        " FROM device_reads d JOIN agent_identities a ON a.name=d.agent
+          WHERE a.auth_kind='device' AND a.revoked_at IS NULL AND d.agent=$1 AND d.secret=$2"
+    };
+}
+
 /// Whether the read `scope` is enrolled for the device `agent`, with no request pending
 /// in its `slot`.
 async fn allowed(
@@ -71,11 +80,12 @@ async fn allowed(
     scope: &ApiGrant,
     slot: &str,
 ) -> Result<bool, RequestError> {
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM device_reads d JOIN agent_identities a ON a.name=d.agent
-                 WHERE a.auth_kind='device' AND a.revoked_at IS NULL AND d.agent=$1 AND d.secret=$2 AND d.url=$3)
+    Ok(sqlx::query_scalar(concat!(
+        "SELECT EXISTS(SELECT 1",
+        enrolled_reads!(),
+        " AND d.url=$3)
                  AND NOT EXISTS(SELECT 1 FROM requests WHERE dedupe_key=$4 AND status='pending')"
-    )
+    ))
     .bind(agent.as_str())
     .bind(scope.secret.as_str())
     .bind(url(scope))
@@ -135,6 +145,36 @@ impl Requests {
             }
         }
         Ok(None)
+    }
+
+    /// Whether `access` is a read that is enrolled for the device `agent`, which it then gets
+    /// whenever it asks. The backend is not read, so the origin is the one that was enrolled.
+    pub(super) async fn is_enrolled_read(
+        &self,
+        agent: &AgentName,
+        access: &Access,
+    ) -> Result<bool, RequestError> {
+        let Access::Api {
+            secret,
+            methods: Some(methods),
+            path_prefix: Some(path),
+        } = access
+        else {
+            return Ok(false);
+        };
+        if methods != &["GET"] {
+            return Ok(false);
+        }
+        let urls: Vec<String> = sqlx::query_scalar(concat!("SELECT d.url", enrolled_reads!()))
+            .bind(agent.as_str())
+            .bind(secret.as_str())
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(urls.iter().any(|url| {
+            url.strip_suffix(path.as_str()).is_some_and(|origin| {
+                Url::parse(origin).is_ok_and(|url| url.origin().ascii_serialization() == origin)
+            })
+        }))
     }
 
     pub(super) async fn device_read(

@@ -30,6 +30,9 @@ fn question(view: &PendingView) -> Html {
                 Access::CommitSigning {} => " to sign commits",
                 Access::Release { .. } if is_unmerged(view) => " to release unmerged code",
                 Access::Release { .. } => " to publish a release",
+                Access::Permission(permission) => {
+                    " to send calls to " em { bdi { (permission.target) } }
+                }
                 Access::Operation(call) => {
                     @if call.deployment { " to make one deployment on " } @else { " to send one call to " }
                     em { bdi { (call.target) } }

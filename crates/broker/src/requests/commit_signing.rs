@@ -64,6 +64,19 @@ impl Requests {
         Ok(taken > 0)
     }
 
+    /// Whether [`Self::take_signature`] would take one now. A read.
+    pub(super) async fn has_signature(&self, grant: &Id) -> Result<bool, RequestError> {
+        let left: Option<bool> = sqlx::query_scalar(
+            "SELECT signing_day IS DISTINCT FROM $1 OR signing_count < $3 FROM grants WHERE id = $2",
+        )
+        .bind(self.clock.now().div_euclid(86_400))
+        .bind(grant.as_str())
+        .bind(i64::from(self.commit_signing_per_day))
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(left.unwrap_or(false))
+    }
+
     /// Record that `grant` of `agent` reached its limit and tell the owner, once a day
     /// per grant, without holding up the refusal. One try: a failure is logged and
     /// recorded, and the refusals keep being recorded either way.

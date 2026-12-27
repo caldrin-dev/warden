@@ -61,7 +61,7 @@ async fn requests(f: &Fixture) -> i64 {
 }
 
 /// As if the one rule had approved all but `left` of the calls it can today.
-async fn leave(f: &Fixture, left: i64) {
+pub(super) async fn leave(f: &Fixture, left: i64) {
     sqlx::query("UPDATE automatic_rules SET use_day = $1, use_count = $2")
         .bind(f.broker.clock.now().div_euclid(DAY))
         .bind(LIMIT - left)

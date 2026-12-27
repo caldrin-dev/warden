@@ -197,6 +197,7 @@ fn access(access: &Access) -> Html {
                 code { "release " (tag) " of " (repository) }
                 code { (commit) }
             }
+            Access::Permission(permission) => { code { (permission.kind()) } }
             Access::Operation(call) => {
                 span {
                     (call.provider.name())

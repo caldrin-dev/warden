@@ -647,6 +647,7 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
 | `GET /v1/requests/{id}[?wait=N]` | A request's state; long poll. |
 | `POST /v1/requests/{id}/cancel` | Withdraw a pending request. |
 | `GET /v1/grants` | The agent's live grants. |
+| `POST /v1/permissions/check` | What the agent is allowed now, without asking. |
 | `GET /v1/offers` | What the agent may request: targets, API secrets, GitHub, commit signing, releases. |
 | `GET /v1/offers/repository/{owner}/{name}` | Whether GitHub tokens, commit signing and releases work for one repository. |
 | `POST /v1/grants/{id}/revoke` | End a grant. |
@@ -1177,6 +1178,47 @@ approval link then shows "Cancelled by the agent." and cannot be approved.
   cancelled or expired). If it was approved in the meantime, read its state
   and revoke the grant you no longer want.
 - `400`, and section 5.
+
+### `POST /v1/permissions/check`
+
+What the agent would get if it asked now. Signed like every agent route. It only
+reads the agent's own grants, pending requests and rules, and the reads enrolled
+for a device: it notifies nobody, stores and counts nothing, and reads no secret
+backend.
+
+```json
+{"needs":[{"access":{"kind":"commit_signing"},"secs":28800}]}
+```
+
+`needs` holds 1 to 20 entries. `access` is the one of `POST /v1/requests`, or a
+permission for calls of `warden launch`, which can only be checked:
+
+```json
+{"kind":"permission","target":"scheduler","project":"<project ID>","repository":"example/service",
+ "action":{"nomad":"list_jobs"},"provider":{"nomad":{"namespace":"default","region":"global"}}}
+```
+
+It may also name a `resource`, and `"logs":true`. A field of `access` that its
+kind does not have is refused with `400` and named, where `POST /v1/requests`
+ignores it: the answer would be about something else. `secs` is whole minutes, from
+60 to 365 days. `200` answers each need in order:
+
+```json
+{"answers":[{"answer":"allowed","until":1793092512},{"answer":"pending","id":"5e1c…"},
+  {"answer":"needs_approval"},{"answer":"impossible","reason":"…"}]}
+```
+
+- `allowed`: a live grant or a rule covers it. `until` is the true end, and is
+  absent for a rule or an enrolled read without one. An SSH grant counts only if
+  the need carries that grant's `public_key`.
+- `pending`: a request like it waits for the owner.
+- `needs_approval`: ask with `POST /v1/requests`.
+- `impossible`: a request now would not give it, for the `reason` stated.
+
+A grant or rule covers a need if it lasts until
+`now + secs - min(secs / 10, 300)`. The answer is a snapshot: see [the limits of
+checking ahead](agent-usage.md#checking-ahead). `400` for a body that is not such
+a list. A broker without this route answers `404`.
 
 ### `GET /v1/grants`
 

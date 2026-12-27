@@ -70,6 +70,14 @@ grant only if your own request printed it.
 
 Otherwise ask right before the task needs it, for only what it needs.
 
+At the start of long work, check what the task needs, so that the person is not
+needed in the middle of it. `warden check` asks nobody and takes the arguments of
+`warden request` without `--goal`, `--session` and `--link`, such as
+`warden check ssh build-01 --user deploy --for 8h` (also `api`, `signing`,
+`github` and `release`). It exits 0 if all of it is allowed, and 5 if not: then
+ask for what is missing with `warden request` before you start. The answer is a
+snapshot, and a grant can still be revoked.
+
 <!-- warden:section ssh -->
 SSH, as the least privileged user that can do the work:
 
@@ -366,6 +374,7 @@ their phone. It covers:
 Never use other credentials, and never look for another way in.
 Run `warden prime` before your first request: it prints how to ask.
 Run `warden status` before each request, and use a live grant that covers the work.
+Before long work, `warden check` what it needs and request what is missing.
 <!-- warden:end -->
 ````
 

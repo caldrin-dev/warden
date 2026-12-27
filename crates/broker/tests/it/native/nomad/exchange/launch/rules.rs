@@ -97,7 +97,7 @@ pub(super) async fn always(f: &Fixture, action: &str, body: &Value) -> (Id, Stri
 }
 
 /// Enable the saved `rule` again, or change its end. Returns the page of the review.
-async fn enable(f: &Fixture, rule: &Id, expires_at: Option<i64>) -> String {
+pub(super) async fn enable(f: &Fixture, rule: &Id, expires_at: Option<i64>) -> String {
     let end = expires_at.map_or_else(String::new, |end| format!("&expires_at={end}"));
     let path = format!(
         "/automatic/review?agent=launcher&repositories=&extras=&cap=15m&replace={rule}{end}"
@@ -439,6 +439,19 @@ enum Changed {
     Policy,
 }
 
+/// Replace the launcher policy by the same one, which has a new revision.
+pub(super) async fn replace_policy(pool: &sqlx::PgPool) {
+    sqlx::query(
+        "WITH old AS (DELETE FROM proxy_launcher_policy RETURNING *)
+         INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
+         SELECT agent,fingerprint,project,repository,target,origin FROM old
+         ON CONFLICT DO NOTHING",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 impl Changed {
     /// Make the change where the operator makes it.
     async fn make(self, f: &mut Fixture) {
@@ -454,17 +467,7 @@ impl Changed {
                     .await
                     .unwrap();
             }
-            Self::Policy => {
-                sqlx::query(
-                    "WITH old AS (DELETE FROM proxy_launcher_policy RETURNING *)
-                     INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
-                     SELECT agent,fingerprint,project,repository,target,origin FROM old
-                     ON CONFLICT DO NOTHING",
-                )
-                .execute(&pool)
-                .await
-                .unwrap();
-            }
+            Self::Policy => replace_policy(&pool).await,
         }
         replace_single_item(&f.catalog, &f.item).await;
     }

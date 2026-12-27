@@ -174,6 +174,26 @@ impl Requests {
         Ok(row.try_get::<Option<i64>, _>(column)?.is_some())
     }
 
+    /// Whether a step that the owner approved in `release` was not claimed yet. A read.
+    ///
+    /// # Errors
+    /// Storage failures.
+    pub(super) async fn has_step_left(
+        &self,
+        release: &ActiveRelease,
+    ) -> Result<bool, RequestError> {
+        for step in [
+            ReleaseStep::Tag,
+            ReleaseStep::Manifest,
+            ReleaseStep::Publish,
+        ] {
+            if step.covered_by(&release.grant.steps) && !self.step_claimed(release, step).await? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// Claim `step` of `release` at `now`. True for exactly one caller, ever: in one
     /// statement, so that two at once cannot both claim, and in the database, so
     /// that a restart does not forget it.

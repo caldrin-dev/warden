@@ -89,6 +89,26 @@ pub(super) struct StoredGithubGrant {
 }
 
 impl StoredGithubGrant {
+    /// Its id and its end, if it covers `repository` and holds what a request with `extras`
+    /// asks for. One made for the permissions of one call, a scheduled read and one from
+    /// which the owner left a permission out hold less.
+    pub(super) fn whole_for(
+        &self,
+        repository: &RepoName,
+        extras: Option<&PermissionSet>,
+    ) -> Result<Option<(&Id, i64)>, RequestError> {
+        if self.is_narrow
+            || self.trimmed
+            || self.grant.scheduled.is_some()
+            || self.grant.repositories.covering(repository).is_none()
+        {
+            return Ok(None);
+        }
+        let permissions = super::github_permissions_of(&self.grant)?;
+        let holds = extras.is_none_or(|extras| permissions.covers_all(extras));
+        Ok(holds.then_some((&self.grant_id, self.not_after)))
+    }
+
     /// Read `row`, one of `agent`'s [`Requests::active_rows`], strictly.
     ///
     /// # Errors

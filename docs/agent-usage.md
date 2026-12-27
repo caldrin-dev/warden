@@ -17,6 +17,7 @@ Contents:
 - [One-time setup](#one-time-setup)
 - [What warden offers here](#what-warden-offers-here)
 - [Rules for requesting access](#rules-for-requesting-access)
+- [Checking ahead](#checking-ahead)
 - [Requesting access](#requesting-access)
 - [Using a grant](#using-a-grant)
 - [Ending a grant](#ending-a-grant)
@@ -628,7 +629,8 @@ These rules keep the owner's approval meaningful and the audit trail true.
   give the goal, and then a session uses only its own grants. It never uses
   another session's grant that can do harm, and asks for its own. Otherwise it requests
   access for the task in front of it, right before it needs it, and never "in
-  case it is needed".
+  case it is needed". Long or unattended work is the exception: see
+  [Checking ahead](#checking-ahead).
 - **Revoke what can do harm, let the rest run out.** See
   [Ending a grant](#ending-a-grant).
 - **An honest, precise goal.** The owner decides on the goal alone. Say what
@@ -646,6 +648,80 @@ These rules keep the owner's approval meaningful and the audit trail true.
   them, so they can compare it with the approval page.
 - **Never work around warden.** If access is denied, ask what to change. If
   the broker is unreachable, stop and tell the owner.
+
+## Checking ahead
+
+At the start of long work, check what the task needs, so that nobody has to be
+woken in the middle of it. Ask for what is missing with `warden request` before
+you start. `warden check` asks nobody: the owner is not notified, nothing is
+stored or counted, and no secret is read.
+
+```sh
+warden check ssh build-01 --user deploy --for 8h
+warden check api home-api --methods GET,POST --path /api/ --for 2h
+warden check signing --for 1d
+warden check github example-owner/example-repo --for 1d
+warden check release example-owner/example-repo v1.2.3 --commit <sha> --for 2h
+warden check --file needs.json
+```
+
+Each takes the arguments of the matching `warden request`, without `--goal`,
+`--session` and `--link`. A file, or standard input with `--file -`, lists 1 to
+20 needs as [`POST /v1/permissions/check`](agent-protocol.md#post-v1permissionscheck)
+takes them. An SSH need may leave out `public_key`: `warden check` then uses the
+key of this machine's longest live grant for that user and target.
+
+```json
+[
+  {"access": {"kind": "ssh", "target": "build-01", "user": "deploy"}, "secs": 28800},
+  {"access": {"kind": "commit_signing"}, "secs": 28800}
+]
+```
+
+It prints one line for each need, or with `--json` the broker's answer:
+
+| Line starts with | Meaning |
+|---|---|
+| `allowed` | A live grant or a rule covers it. `allowed until` gives the true end. |
+| `waiting for the owner` | A request like it is pending. |
+| `needs the owner's approval` | Ask for it with `warden request`. |
+| `not possible` | Asking the owner now would not give it; the line says why. |
+
+It exits 0 only if every need is allowed, 5 if not, 1 on an error or a broker too
+old to check, and 64 for wrong arguments.
+
+A grant or a rule covers a need if it ends no earlier than the asked time less a
+tenth of it, and at most 5 minutes early. So a grant just approved for an hour
+covers `--for 1h`.
+
+The answer is a snapshot, and its limits are these:
+
+- A grant can be revoked, and a rule paused, right after.
+- The secret backend is not read. A rule whose destination changed since it was
+  saved still answers `allowed`, and the real request then asks the owner. A
+  target or secret that does not exist answers `needs the owner's approval`. A
+  live API grant still answers `allowed` after its secret's settings changed,
+  though its calls are then refused.
+- A provider's limit on the time of a grant is not looked at. Each request must
+  stay within it: a longer one is refused, also when a rule answers `allowed` for
+  the whole time.
+- A live API grant that was asked for with `--methods` or `--path` does not cover
+  a check without them, as only the secret's settings say what the default is.
+  Give both, as you did in the request.
+- `waiting for the owner` matches as a new request would: for SSH by target only,
+  so the pending request may be for another user, and for a release by
+  repository and tag, not commit.
+- A rule for a whole GitHub installation answers `needs the owner's approval`,
+  though the request may be approved at once.
+- A grant whose daily calls, sessions or signatures are used up does not count,
+  although they return the next day. If a rule would only hand out that same
+  signing grant again, the answer is `not possible`, with the reason. So it is
+  when a rule for calls through `warden launch` has none left today.
+- A rule that approves again and again answers `allowed` even if each grant is
+  shorter than the asked time: ask again when one ends.
+- A read [enrolled for a trusted device](trusted-devices.md#use-and-revoke)
+  answers `allowed` for any time, though each request for it has the limits above.
+- The limits on how many requests an agent makes are not looked at.
 
 ## Requesting access
 
@@ -1773,7 +1849,7 @@ is reported once on stderr and never stops the command.
 | 2 | The request was denied. Do not retry the same request. Ask the owner what to change. |
 | 3 | The request expired without a decision, or `warden request` stopped waiting while it was still pending. The owner may be away. Retry later, not in a loop. If the broker could not be reached when the wait ended, the exit is 1 instead: the owner may have decided. |
 | 4 | The grant was revoked: reported by `warden request`, or by `warden http` when the broker says the grant it used was revoked. `warden http` then removes the stale local record; request access again. |
-| 5 | Called by git to sign a commit, with no active commit signing grant. `warden github token` or git's credential helper could not get a GitHub token without going around the owner: the request they filed ended without a grant, the grant ended or was revoked, or the App changed. `warden ssh`, `warden ssh-config` or `warden http` found no active grant (for `warden http`, none that covers the method and path; for `warden ssh-config --min-remaining`, none that stays valid that long), or the broker said the grant `warden http` used has expired, whose local record is then removed. The message gives the `warden request …` command to run if the task needs it. `warden request collect` exits 5 too, when the grant is not live or is an SSH grant whose key is lost. |
+| 5 | Called by git to sign a commit, with no active commit signing grant. `warden github token` or git's credential helper could not get a GitHub token without going around the owner: the request they filed ended without a grant, the grant ended or was revoked, or the App changed. `warden ssh`, `warden ssh-config` or `warden http` found no active grant (for `warden http`, none that covers the method and path; for `warden ssh-config --min-remaining`, none that stays valid that long), or the broker said the grant `warden http` used has expired, whose local record is then removed. The message gives the `warden request …` command to run if the task needs it. `warden request collect` exits 5 too, when the grant is not live or is an SSH grant whose key is lost. `warden check` exits 5 when not all it was asked about is [allowed](#checking-ahead). |
 | 6 | The request was cancelled before the owner decided: withdrawn with `warden request cancel` from another terminal, or ended as a caller timeout because `warden request` had lost contact with the broker for two minutes. The message says which. |
 | 7 | `warden doctor --strict` found no failure, but could not check everything: see [Checking an agent machine](configuration.md#checking-an-agent-machine). Without `--strict` it exits 0 and lists those items. It exits 1 when a check failed. |
 | 8 | The broker stopped a `warden http` call that was out, because it could not read the grant's state. No response came back, and the API may have acted on the call: find out before repeating one that changes something. The grant stays; if this repeats, tell the owner. |

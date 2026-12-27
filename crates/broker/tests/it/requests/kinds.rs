@@ -20,6 +20,8 @@ const fn kind(access: &Access) -> &'static str {
         Access::GithubToken(_) => "github_token",
         Access::Release { .. } => "release",
         Access::Operation(_) => "operation",
+        // Refused by every route that makes a request, so it is not in `KINDS`.
+        Access::Permission(_) => "permission",
     }
 }
 

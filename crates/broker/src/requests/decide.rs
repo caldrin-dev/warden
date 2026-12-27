@@ -156,6 +156,7 @@ impl Requests {
             | Access::CommitSigning {}
             | Access::Release { .. }
             | Access::Operation(_)
+            | Access::Permission(_)
                 if choice.is_some() =>
             {
                 return Err(RequestError::Rejected(NOT_IN_PART.to_owned()));

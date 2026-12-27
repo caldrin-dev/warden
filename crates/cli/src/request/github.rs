@@ -15,11 +15,12 @@ use warden_broker_proto::{
 
 use super::leftover::used_or_revoked;
 use super::{Pending, announce, approved, not_granted, request_grant, resolve_context};
+use crate::client;
 use crate::client::{Client, fetch_info, require_permissions, require_scoped, scoped_or_refuse};
 use crate::config::Config;
 use crate::github_token;
+use crate::needs::GithubNeed;
 use crate::request_context::RequestContext;
-use crate::{EXIT_USAGE, Exit, client};
 
 /// What completes "a request …" for a GitHub token request.
 const SUBJECT: &str = "for a github token";
@@ -28,18 +29,16 @@ const SUBJECT: &str = "for a github token";
 const ANOTHER_KIND: &str = "the broker returned another kind of grant for a github token request";
 
 pub(crate) async fn request_github(
-    repositories: Vec<RepoName>,
-    window: Option<Window>,
-    extra_permissions: Option<PermissionSet>,
+    need: GithubNeed,
     goal: Goal,
     context: RequestContext,
 ) -> Result<()> {
-    let window = window.unwrap_or_else(|| default_window(extra_permissions.as_ref()));
-    let access = GithubTokenAccess::new(repositories.clone(), None, extra_permissions.clone())
-        .map_err(|e| Exit::new(EXIT_USAGE, format!("{e}")))?;
+    let window = need.window();
+    let access = need.access()?;
+    let repositories = access.repositories.clone();
     let (session, link) = resolve_context(context)?;
     let (config, client) = client()?;
-    if extra_permissions.is_some() {
+    if access.extra_permissions.is_some() {
         require_permissions(&config.server).await?;
     } else {
         require_scoped(&config.server).await?;
@@ -67,7 +66,7 @@ pub(crate) async fn request_github(
 }
 
 /// Ask for a shorter default when the request includes a sensitive extra.
-fn default_window(extras: Option<&PermissionSet>) -> Window {
+pub(crate) fn default_window(extras: Option<&PermissionSet>) -> Window {
     if extras.is_some_and(|set| set.sensitive().next().is_some()) {
         Window::M15
     } else {
@@ -93,7 +92,7 @@ fn several_notice(count: usize) -> Option<String> {
 /// the same.
 ///
 /// # Errors
-/// [`Exit`] with [`EXIT_NO_GRANT`](crate::EXIT_NO_GRANT) when the request ends
+/// [`Exit`](crate::Exit) with [`EXIT_NO_GRANT`](crate::EXIT_NO_GRANT) when the request ends
 /// without a grant (denied, expired, cancelled, revoked, or no decision in time),
 /// saying not to work around it; a broker that cannot be reached, does not scope
 /// GitHub grants to repositories, or refuses the request as it is.

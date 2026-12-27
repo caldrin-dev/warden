@@ -54,6 +54,7 @@ pub(crate) use self::transition::{
 pub(crate) use self::transition::{LOCK_TIMEOUT_MS, lock_writes};
 
 pub(crate) mod active_operations;
+mod ahead;
 mod audit_notices;
 pub(crate) mod automatic;
 mod bus;
