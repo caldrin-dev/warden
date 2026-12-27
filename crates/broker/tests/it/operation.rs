@@ -257,7 +257,11 @@ async fn the_ledger_holds_no_contradiction() {
         let refused = error.as_database_error().unwrap().constraint();
         assert_eq!(refused, Some(constraint), "{change}: {error}");
     }
-    for by in ["owner", "automatic approval rule stopped"] {
+    for by in [
+        "owner",
+        "automatic approval rule stopped",
+        "agent key changed",
+    ] {
         let revoked = "UPDATE proxy_operations SET deployment=true, phase='revoked',
                                stopped=true, ended_by=$1, http_status=200";
         sqlx::query(revoked).bind(by).execute(pool).await.unwrap();

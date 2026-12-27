@@ -21,6 +21,7 @@ use warden_broker_proto::signing::{SigningKeyError, SigningPublicKey};
 use zeroize::Zeroizing;
 
 use crate::audit::{AuditError, AuditEvent, AuditLog};
+use crate::operation::stop_of_changed_key;
 use crate::requests::{
     Clock, StoredEntries, SystemClock, begin_recorded, commit_recorded, write_entries,
 };
@@ -503,15 +504,16 @@ pub async fn add_key_audited(
     Ok(())
 }
 
-/// Switch an existing agent to signing with `key`, recording
+/// Switch an existing agent to signing with `key` at `now` (unix seconds), recording
 /// [`AuditEvent::AgentKeySet`]. Its bearer key (if it had one) is deleted,
-/// so it stops working at once. The change is made only if the audit entry
-/// was written.
+/// so it stops working at once. The change is made only if its audit entries
+/// were written.
 ///
-/// A new key also stops the agent's automatic approval rules and ends what they approved.
-/// The database stores the entries of that to wait for the log, in the same transaction,
-/// and they are moved to the log right after it. That fails nothing: if entries still
-/// wait, this returns why, and a running server moves them later.
+/// A new key also stops the agent's automatic approval rules and ends what they approved. The
+/// operations of `warden launch` among that are ended here, with an entry each. A trigger of the
+/// database stops the rules and ends the grants. It stores the entries of that to wait for the
+/// log, in the same transaction, and they are moved to the log right after it. That fails
+/// nothing: if entries still wait, this returns why, and a running server moves them later.
 ///
 /// # Errors
 ///
@@ -525,6 +527,7 @@ pub async fn set_key_audited(
     audit: &AuditLog,
     name: &AgentName,
     key: &AgentPublicKey,
+    now: i64,
 ) -> Result<Option<String>, AgentError> {
     // Checked here so a refusal writes nothing, and again where it is stored.
     let mut conn = pool.acquire().await?;
@@ -535,9 +538,20 @@ pub async fn set_key_audited(
         fingerprint: key.fingerprint().to_owned(),
     };
 
-    let events = vec![event];
+    let mut events = vec![event];
     let mut tx = begin_recorded(audit, pool, &events).await?;
     check_can_set_key(&mut tx, name, key).await?;
+    // The same condition as that of the trigger: setting the key it has stops nothing.
+    let is_new: bool = sqlx::query_scalar(
+        "SELECT key_fingerprint IS DISTINCT FROM $1 FROM agents WHERE name = $2",
+    )
+    .bind(key.fingerprint())
+    .bind(name.as_str())
+    .fetch_one(&mut *tx)
+    .await?;
+    if is_new {
+        events.extend(stop_of_changed_key(&mut tx, name, now).await?);
+    }
     sqlx::query(
         "UPDATE agents SET auth_kind = 'ssh-key', key_hash = NULL, public_key = $1, \
                      key_fingerprint = $2 WHERE name = $3",

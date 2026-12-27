@@ -72,13 +72,13 @@ ALTER TABLE proxy_operations
         WHEN 'completed' THEN http_status IS NOT NULL
         WHEN 'revoked' THEN http_status IS NULL
             OR (deployment AND ended_by IN ('owner','agent revoked','broker restarted',
-                                            'automatic approval rule stopped'))
+                                            'automatic approval rule stopped','agent key changed'))
         ELSE http_status IS NULL END),
     -- Who or what stopped it. Nothing changes it after that, so `changed` is then the time.
     ADD COLUMN ended_by TEXT
         CHECK (ended_by IN ('owner','agent','launch closed','launch not renewed',
                             'agent revoked','broker restarted','caller timeout',
-                            'automatic approval rule stopped')),
+                            'automatic approval rule stopped','agent key changed')),
     ADD CONSTRAINT proxy_operations_ended CHECK (
         stopped = (ended_by IS NOT NULL) AND (stopped OR phase <> 'revoked')),
     -- Only a step that the broker derives from an approved deployment has no request.

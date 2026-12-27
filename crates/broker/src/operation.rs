@@ -27,7 +27,9 @@ pub mod nomad;
 pub mod permission;
 pub(crate) use by_rule::approved_by_rule;
 pub use dispatch::{Answer, Dispatch, Guard};
-pub(crate) use ending::{EndedBy, ending_of, keeps_causes, stop_agent, stop_launch, stop_of_rule};
+pub(crate) use ending::{
+    EndedBy, ending_of, keeps_causes, stop_agent, stop_launch, stop_of_changed_key, stop_of_rule,
+};
 
 type Tx = crate::requests::WriteTx;
 

@@ -29,8 +29,9 @@ and nothing else stops you. In a public repository, such a commit can come from 
 - **Always approve…** on an operation of `warden launch` saves a rule for [that type of
   call](docs/proxy-operation.md#always-approve-a-type-of-call), such as deploying one job, whatever
   its arguments. A rule for exec, logs or another call by ID reaches every namespace, and the
-  page says so. Pausing or removing the rule stops its calls. A Nomad list with a `filter` needs
-  a rule of its own, because repeated searches can find out secrets that warden withholds.
+  page says so. Pausing or removing the rule, or a new key for the agent, stops its calls. A Nomad
+  list with a `filter` needs a rule of its own, because repeated searches can find out secrets that
+  warden withholds.
 - An operation that such a rule approves does not count against the agent's [request
   limits](docs/configuration.md#request-limits), because it rings nobody. One rule approves up to
   100000 operations a day, which `WARDEN_LAUNCH_MAX_CALLS_PER_DAY` changes. At that limit they are
