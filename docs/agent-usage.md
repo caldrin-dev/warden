@@ -394,18 +394,22 @@ once the tool has ended. Do not stop it then. The error says what the provider a
 the outcome is unknown: check what the call did before you run the command again, or it may be
 done twice.
 
-A launch can also fail after some of its calls were answered: `nomad job run` registers the job
-first and then watches it. The error then names the calls that may have changed something, by
-method and path, at most ten of them. Check what they did before you run the command again.
-When the broker refuses a call, the error has its reason, and for a
-[limit](configuration.md#request-limits) also when to try again. The tool gets the same text, with
-status 429 for a limit.
+A launch can also fail after some of its calls were sent: `nomad job run` registers the job
+first and then watches it. However the launch ends, the error names those calls by method and path,
+at most ten of each kind: the ones that were answered and may have changed something, and every one
+that was sent, or may have been, and has no answer. The outcome of these is unknown. Check what they
+did before you run the command again.
 
-warden withholds the free text and the error messages of Nomad. So `Description = <none>` under a
-deployment does not mean that Nomad gave no reason. The launcher says so on stderr, once per
-launch, when an answer lacks such a text. Warnings about a job that was registered are withheld
-too, and the launcher cannot tell when there were any. Ask the owner to look in Nomad when you need
-the reason.
+When the broker refuses a call, the launch ends. The error on stderr names that call and has the
+broker's reason, and for a [limit](configuration.md#request-limits) also when to try again. The
+tool is stopped at once, so its own output rarely shows the reason.
+
+warden withholds the free text and the error messages of Nomad, why a group could not be placed,
+such as too little memory, and in a plan the values of the changed fields. So `Description = <none>`
+under a deployment does not mean that Nomad gave no reason. The launcher says so on stderr, once per
+launch, when an answer lacks one of these. Warnings about a job that was planned or registered are
+withheld too, and the launcher cannot tell when there were any. Ask the owner to look in Nomad when
+you need the reason.
 
 For [blocking reads](proxy-operation.md#nomad-blocking-reads), allow
 time for Nomad to respond before the two-minute token expires. A timeout spends

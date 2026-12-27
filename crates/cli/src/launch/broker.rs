@@ -412,7 +412,8 @@ impl Broker {
 
     pub(super) async fn execute(&self, signed: Use) -> Result<Reply> {
         self.check_controller()?;
-        Self::decode(Self::send(signed.0).await?).await
+        let answer = Self::decode(Self::send(signed.0).await?).await;
+        answer.map_err(Refused::after_send)
     }
 }
 

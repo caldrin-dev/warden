@@ -19,6 +19,8 @@ pub(in crate::launch) struct Refused {
     reason: Option<String>,
     /// How long to wait before another try, in seconds.
     pub(in crate::launch) retry_after: Option<u64>,
+    /// Whether the broker may have sent the call before it answered this.
+    pub(in crate::launch) may_be_sent: bool,
 }
 
 impl Refused {
@@ -52,18 +54,36 @@ impl Refused {
                 .map(|reason| shorten(&reason, REASON))
                 .filter(|reason| !reason.is_empty()),
             retry_after,
+            may_be_sent: false,
+        }
+    }
+
+    /// `why` an exchange failed that has the broker send a call.
+    pub(in crate::launch) fn after_send(why: anyhow::Error) -> anyhow::Error {
+        match why.downcast::<Self>() {
+            Ok(refused) => Self {
+                may_be_sent: true,
+                ..refused
+            }
+            .into(),
+            Err(why) => why,
         }
     }
 }
 
 impl fmt::Display for Refused {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "broker refused the launch operation ({})", self.status)?;
+        let what = if self.may_be_sent {
+            "the broker gave no result for a call that it may have sent"
+        } else {
+            "broker refused the launch operation"
+        };
+        write!(f, "{what} ({})", self.status)?;
         match (&self.reason, self.retry_after) {
             // The broker's reason has the time to wait.
             (Some(reason), _) => write!(f, ": {reason}"),
-            (None, Some(seconds)) => write!(f, ": try again in {seconds} s"),
-            (None, None) => Ok(()),
+            (None, Some(seconds)) if !self.may_be_sent => write!(f, ": try again in {seconds} s"),
+            (None, _) => Ok(()),
         }
     }
 }

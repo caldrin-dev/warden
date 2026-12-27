@@ -29,6 +29,9 @@ fn a_name_has_no_query_and_is_bounded() {
 fn only_a_call_that_is_known_to_read_changes_nothing() {
     for (method, target, can_change) in [
         ("GET", "/v1/jobs", false),
+        ("GET", "/v1/client/gc?node_id=1", true),
+        ("GET", "/v1/client/allocation/1/gc", true),
+        ("GET", "/v1/client/allocation/1/stats", false),
         ("PUT", "/v1/jobs", true),
         ("PUT", "/v1/job/demo/plan", false),
         ("DELETE", "/v1/job/demo?purge=true", true),

@@ -102,13 +102,13 @@ impl Broker {
             .await
             .map_err(|_| anyhow::anyhow!("stream unavailable"))?;
         if response.status() != 101 {
-            return Err(Refused::read(response).await.into());
+            return Err(Refused::after_send(Refused::read(response).await.into()));
         }
         let headers = response.headers();
         ensure!(
             single(headers, "sec-websocket-accept")?
                 == derive_accept_key(key.as_bytes()).as_bytes(),
-            "upgrade refused"
+            "invalid upgrade"
         );
         check_upgrade(headers)?;
         let mut stream = WebSocketStream::from_raw_socket(

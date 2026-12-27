@@ -757,7 +757,10 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
   The reply contains numeric HTTP `status`, projected `headers` in the
   same pair format, and `body_b64`. An uncertain outcome, including
   disconnect after submission, requires independent reconciliation.
-  Never automatically resubmit. The launcher allows 310 seconds for this
+  Never automatically resubmit. An answer other than 200 does not say that nothing was sent.
+  502 with a message of the broker means that the call was sent and answered, but the answer
+  ends the deployment, for example because the plan cannot place every group of the job.
+  The launcher allows 310 seconds for this
   exchange to cover the broker's operation window and response delivery.
   The [Nomad token deadline](proxy-operation.md#nomad-blocking-reads)
   can end a blocking request earlier.

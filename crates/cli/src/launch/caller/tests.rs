@@ -28,25 +28,59 @@ async fn a_tool_that_ended_has_left_whatever_its_connection_shows() {
     assert!(!caller.left().await.unwrap());
     assert!(caller.gone().now_or_never().is_none());
     assert!(!sent.look().await);
-    assert!(sent.to_check().is_none());
+    let stopped = "stopped waiting";
+    assert!(!sent.to_check().unwrap().contains(stopped));
 
     exit.send_replace(true);
     assert!(caller.left().await.unwrap());
     assert!(caller.gone().now_or_never().is_some());
-    // The look that refuses the next call also has the end of the launch name this one.
+    // The look that refuses the next call also has the end of the launch say that it was left.
     assert!(sent.look().await);
-    assert!(sent.to_check().is_some());
+    assert!(sent.to_check().unwrap().contains(stopped));
 }
 
-/// Record the call `name` of a new caller, answered with `status`.
-async fn answered(sent: &Sent, name: &str, can_change: bool, status: u16) -> Arc<Caller> {
+/// Send the call `name` of a new caller.
+async fn sent_by(sent: &Sent, name: &str, can_change: bool) -> Arc<Caller> {
     let (caller, _) = caller(watch::channel(false).1).await;
     let name = name.to_owned();
     caller.call.set(Call { name, can_change }).unwrap();
     sent.begin(&caller);
+    caller
+}
+
+/// Record the call `name` of a new caller, answered with `status`.
+async fn answered(sent: &Sent, name: &str, can_change: bool, status: u16) -> Arc<Caller> {
+    let caller = sent_by(sent, name, can_change).await;
     caller.answered.set(status).unwrap();
     sent.finish(&caller);
     caller
+}
+
+#[tokio::test]
+async fn a_call_without_an_answer_is_named_beside_those_that_had_one() {
+    let sent = Sent::default();
+    answered(&sent, "PUT /done", true, 200).await;
+    // A stream that ended well has no status.
+    let exec = sent_by(&sent, "GET /exec", true).await;
+    sent.finish(&exec);
+    sent_by(&sent, "PUT /lost", true).await;
+    sent_by(&sent, "GET /read", false).await;
+    // The launcher could not pass this answer on.
+    let unusable = sent_by(&sent, "PUT /unusable", true).await;
+    unusable.answered.set(200).unwrap();
+    let said = sent.to_check().unwrap();
+    for part in [
+        "did not get its answer: the outcome is unknown for PUT /lost, the outcome is unknown \
+         for GET /read (only reads), the provider answered 200 to PUT /unusable. Also",
+        "may have changed something: PUT /done (answered 200), GET /exec. Check",
+    ] {
+        assert!(said.contains(part), "{said}");
+    }
+
+    // Once the tool left it, it is named with those that were left, and only there.
+    sent.leave(&unusable);
+    let said = sent.to_check().unwrap();
+    assert_eq!(said.matches("PUT /unusable").count(), 1, "{said}");
 }
 
 #[tokio::test]

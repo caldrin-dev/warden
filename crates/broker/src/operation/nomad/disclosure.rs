@@ -67,7 +67,10 @@ impl Projection {
                 "HTTP status, query metadata, evaluation ID and indexes. Warnings and error messages withheld."
             }
             Self::Plan => {
-                "HTTP status, query metadata, job and group names, change types, scheduling counts and indexes. Field values, warnings and error messages withheld."
+                "HTTP status, query metadata, job and group names, change types, scheduling counts and indexes. Field values, warnings, why a group could not be placed and error messages withheld."
+            }
+            Self::Evaluation | Self::Evaluations => {
+                "HTTP status, query metadata, group names, operational IDs, states, counts, timestamps and indexes. Descriptions, why a group could not be placed and error messages withheld."
             }
             Self::Allocation => {
                 "HTTP status, query metadata, job, task and group names, operational IDs, states, timestamps and indexes. Task events, descriptions, such as why a task failed, and error messages withheld."

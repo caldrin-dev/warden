@@ -117,7 +117,7 @@ pub(super) const STOP_EVERYWHERE: Call = Call {
 pub(super) const PLAN: Call = Call {
     texts: Texts {
         effects: "Job ID worker.",
-        disclosure: "HTTP status, query metadata, job and group names, change types, scheduling counts and indexes. Field values, warnings and error messages withheld.",
+        disclosure: "HTTP status, query metadata, job and group names, change types, scheduling counts and indexes. Field values, warnings, why a group could not be placed and error messages withheld.",
         ..DEPLOY.texts
     },
     deployment: false,
@@ -157,7 +157,7 @@ pub(super) const DEPLOY: Call = Call {
         job: Some("worker"),
         details: "accept: */*\nBody: {\\\"Job\\\":{\\\"ID\\\":\\\"worker\\\"}}\n\nRegistration PUT /v1/jobs\naccept: */*\nBody: {\\\"Job\\\":{\\\"ID\\\":\\\"worker\\\"}}",
         effects: "Plan job worker, then register this exact job once at modify index 8. Allow up to 24 reads from returned IDs for at most five minutes. This includes two cleanup lookups limited to the registered job ID, namespace and revision. Deletion requires separate approval.",
-        disclosure: "Plan changes and counts, evaluation and deployment status, allocation and task names, IDs, timestamps and indexes. Field values, warnings, descriptions, such as why the deployment failed, and error messages withheld.",
+        disclosure: "Plan changes and counts, evaluation and deployment status, allocation and task names, IDs, timestamps and indexes. Field values, warnings, descriptions, such as why the deployment failed, why a group could not be placed and error messages withheld.",
     },
     deployment: true,
 };

@@ -221,8 +221,9 @@ pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<
         (Err(primary), Err(_)) => Err(primary.context("generation close unconfirmed")),
         (outcome, close) => outcome.and(close),
     };
-    // Whatever ended the launch: a call that the tool left may have taken effect.
-    let result = if sent.has_left_any() {
+    // Whatever ended the launch: a call without its answer may have taken effect.
+    let is_open = sent.is_open();
+    let result = if is_open || sent.has_left_any() {
         result.and_then(|()| anyhow::bail!("incomplete call"))
     } else {
         result
@@ -232,10 +233,8 @@ pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<
         Some(check) => why.context(check),
         None => why,
     });
-    if sent.is_open() {
-        return result
-            .and_then(|()| anyhow::bail!("incomplete stream"))
-            .context("dispatch outcome uncertain, reconcile before retrying");
+    if is_open {
+        return result.context("dispatch outcome uncertain, reconcile before retrying");
     }
     result
 }

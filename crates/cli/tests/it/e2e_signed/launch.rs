@@ -563,6 +563,8 @@ async fn terminate_held_request(during_use: bool) {
         .unwrap();
     let error = String::from_utf8(output.stderr).unwrap();
     assert_eq!(error.contains("uncertain"), during_use, "{error}");
+    let named = error.contains("the outcome is unknown for GET /v1/jobs (only reads)");
+    assert_eq!(named, during_use, "{error}");
     assert!(
         error.contains("terminated") && error.contains("unconfirmed"),
         "{error}"

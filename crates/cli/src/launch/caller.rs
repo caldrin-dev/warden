@@ -29,7 +29,7 @@ use super::{call::Call, lsof};
 #[cfg(test)]
 mod tests;
 
-/// How many calls that may have changed something the end of a launch names.
+/// How many calls of each kind the end of a launch names.
 const NAMED: usize = 10;
 
 /// How often to look whether a tool that closed its sending side still holds its socket.
@@ -90,6 +90,21 @@ impl Caller {
 
     pub(super) fn name(&self) -> &str {
         self.call.get().map_or("a call", |call| &call.name)
+    }
+
+    /// What to say of its call, which was sent, when the tool did not get the answer.
+    fn outcome(&self) -> String {
+        let name = self.name();
+        let reads = match self.call.get() {
+            Some(Call {
+                can_change: false, ..
+            }) => " (only reads)",
+            _ => "",
+        };
+        match self.answered.get() {
+            Some(status) => format!("the provider answered {status} to {name}{reads}"),
+            None => format!("the outcome is unknown for {name}{reads}"),
+        }
     }
 
     /// What to say of its call if that was answered and may have changed something. A provider
@@ -260,43 +275,44 @@ impl Sent {
         self.has_left_any()
     }
 
+    /// Whether the call of `caller` was sent, or may have been.
+    pub(super) fn has(&self, caller: &Arc<Caller>) -> bool {
+        has(&self.open, caller) || caller.answered.get().is_some()
+    }
+
     /// What to check before the command of a launch that failed is run again: the calls that the
-    /// tool left, and the others that may have changed something.
+    /// tool left, those without an answer, and the others that may have changed something.
     pub(super) fn to_check(&self) -> Option<String> {
-        let outcomes: Vec<String> = lock(&self.left)
+        let left: Vec<String> = lock(&self.left).iter().map(|one| one.outcome()).collect();
+        let open = lock(&self.open).clone();
+        let open: Vec<String> = open
             .iter()
-            .map(|caller| match caller.answered.get() {
-                Some(status) => format!("the provider answered {status} to {}", caller.name()),
-                None => format!("the outcome is unknown for {}", caller.name()),
-            })
+            .filter(|caller| !self.has_left(caller))
+            .map(|caller| caller.outcome())
             .collect();
         let changes: Vec<String> = self
             .changes()
             .iter()
             .map(|(_, said)| said.clone())
             .collect();
-        let mut said = Vec::new();
-        if !outcomes.is_empty() {
-            said.push(format!(
-                "the call was sent, but the command stopped waiting before it had the answer: {}",
-                outcomes.join(", ")
-            ));
-        }
-        if !changes.is_empty() {
-            let mut named = changes
-                .iter()
-                .take(NAMED)
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .join(", ");
-            if let Some(more @ 1..) = changes.len().checked_sub(NAMED) {
-                let _ = write!(named, " and {more} more");
-            }
-            said.push(format!(
-                "before the launch failed, calls were answered that may have changed something: \
-                 {named}"
-            ));
-        }
+        let said: Vec<String> = [
+            (
+                "the call was sent, but the command stopped waiting before it had the answer",
+                left,
+            ),
+            (
+                "a call was sent, or may have been, and the command did not get its answer",
+                open,
+            ),
+            (
+                "before the launch failed, calls were answered that may have changed something",
+                changes,
+            ),
+        ]
+        .iter()
+        .filter(|(_, calls)| !calls.is_empty())
+        .map(|(what, calls)| format!("{what}: {}", list(calls)))
+        .collect();
         if said.is_empty() {
             return None;
         }
@@ -305,4 +321,14 @@ impl Sent {
             said.join(". Also, ")
         ))
     }
+}
+
+/// The first of `calls`, and how many more there are.
+fn list(calls: &[String]) -> String {
+    let (named, more) = calls.split_at(calls.len().min(NAMED));
+    let mut said = named.join(", ");
+    if !more.is_empty() {
+        let _ = write!(said, " and {} more", more.len());
+    }
+    said
 }

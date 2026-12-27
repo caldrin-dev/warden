@@ -5,17 +5,23 @@ use super::{
 use serde_json::Value;
 use warden_broker::operation::nomad::Reply;
 
+const UNPLACED: &str = "why a group could not be placed";
+
+fn body(method: &Method) -> &'static [u8] {
+    if method == Method::PUT {
+        br#"{"Job":{"ID":"demo"}}"#
+    } else {
+        b""
+    }
+}
+
 async fn send(method: &Method, route: &str, data: Value) -> Option<Reply> {
     let path: PathAndQuery = format!("/v1/{route}?namespace=build&region=west")
         .parse()
         .unwrap();
     let request = Request {
         method,
-        body: if method == Method::PUT {
-            br#"{"Job":{"ID":"demo"}}"#
-        } else {
-            b""
-        },
+        body: body(method),
         ..jobs(&path)
     };
     let (_server, upstream, broker, scope, _) = setup(request).await;
@@ -50,12 +56,15 @@ fn the_owner_reads_which_text_is_withheld() {
     for (method, route, withheld) in [
         (Method::GET, "deployment/1", "why a deployment failed"),
         (Method::GET, "allocation/1", "why a task failed"),
-        (Method::GET, "evaluation/1", "Descriptions"),
+        (Method::GET, "evaluation/1", UNPLACED),
+        (Method::GET, "job/demo/evaluations", UNPLACED),
+        (Method::PUT, "job/demo/plan", UNPLACED),
         (Method::DELETE, "job/demo", "Warnings"),
     ] {
         let path: PathAndQuery = format!("/v1/{route}").parse().unwrap();
         let request = Request {
             method: &method,
+            body: body(&method),
             ..jobs(&path)
         };
         let told = classify(request).unwrap().disclosure;

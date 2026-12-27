@@ -35,7 +35,11 @@ impl Call {
 fn only_reads(method: &str, path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').skip(2).collect();
     match method {
-        "GET" | "HEAD" => true,
+        // Nomad deletes what these name, whatever the method.
+        "GET" | "HEAD" => !matches!(
+            parts.as_slice(),
+            ["client", "gc"] | ["client", "allocation", _, "gc"]
+        ),
         // Nomad takes the body of these as a question.
         "POST" | "PUT" => matches!(
             parts.as_slice(),

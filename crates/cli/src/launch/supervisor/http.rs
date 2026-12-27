@@ -252,9 +252,10 @@ async fn call(
     generation.sent.finish(caller);
     if withheld::is_partial(target, reply.body()) && generation.sent.is_first_partial() {
         crate::tell(&format!(
-            "warden: the answer to {} lacks what warden withholds, such as descriptions and \
-             error messages. An empty one does not mean that there is none. This is said once, \
-             and holds for later answers too",
+            "warden: the answer to {} lacks what warden withholds, such as descriptions, error \
+             messages, changed values and why a group could not be placed. If one is missing or \
+             empty, that does not mean that there is none. This is said once, and holds for later \
+             answers too",
             caller.name()
         ));
     }
@@ -373,15 +374,16 @@ async fn dispatch(
     Ok(reply.map(|body| Full::new(body).boxed_unsync()))
 }
 
-/// What the tool gets for a call that failed because of `why`. It learns the reason only of a
-/// refusal by the broker. `is_sent` says that a call was sent whose outcome is not known.
+/// What the tool gets for a call that failed because of `why`. It learns the reason only from
+/// the broker. `is_sent` says that a call was sent whose outcome is not known.
 fn denial(why: &anyhow::Error, is_sent: bool) -> Response<Body> {
     let refused = why.downcast_ref::<Refused>();
     let mut denial = Response::new(match refused {
         Some(refused) => Full::new(format!("warden: {refused}").into()).boxed_unsync(),
         None => Full::new(Bytes::new()).boxed_unsync(),
     });
-    let limited = refused.filter(|refused| refused.status == StatusCode::TOO_MANY_REQUESTS);
+    let limited = refused
+        .filter(|refused| refused.status == StatusCode::TOO_MANY_REQUESTS && !refused.may_be_sent);
     *denial.status_mut() = if limited.is_some() {
         StatusCode::TOO_MANY_REQUESTS
     } else if is_sent && !why.is::<Gone>() {
@@ -460,7 +462,6 @@ pub(super) async fn serve(
         Ok::<_, anyhow::Error>(())
     }
     .await;
-    let refused = "launch operation refused";
     let failure = failed.lock().unwrap_or_else(PoisonError::into_inner).take();
     // A tool that gave up on a call that was not sent may go on, and says itself how it ends.
     if let Some(why) = failure {
@@ -468,8 +469,14 @@ pub(super) async fn serve(
             generation.leave(why);
             return Ok(());
         }
+        // Several calls can be under way, so this names the one that ends the launch.
+        let what = if generation.sent.has(caller) {
+            "failed"
+        } else {
+            "was not sent"
+        };
         // Before `result`: the refusal cannot reach a tool that left, which says less.
-        return Err(why.context(refused));
+        return Err(why.context(format!("{} {what}", caller.name())));
     }
     if let Err(why) = result {
         if !streamed && caller.left().await.unwrap_or(false) {
@@ -482,7 +489,10 @@ pub(super) async fn serve(
         }
         return Err(why);
     }
-    ensure!(sender.lock().is_ok_and(|v| v.is_none()), refused);
+    ensure!(
+        sender.lock().is_ok_and(|v| v.is_none()),
+        "the command connected without making a call"
+    );
     generation.pending.fetch_sub(1, Ordering::AcqRel);
     Ok(())
 }
