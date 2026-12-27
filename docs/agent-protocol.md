@@ -393,7 +393,8 @@ except a busy broker or one whose own clock is unusable (503), an oversized body
    and no `Authorization` header is present.
 2. The public key in the signature is registered to an agent that is not
    revoked, or to a [trusted app](trusted-apps.md#calling-warden) that is not
-   removed. In the steps below, such an app counts as the agent. Whether the name in `Warden-Agent` exists is not looked at here.
+   removed. In the steps below, such an app counts as the agent. Whether the
+   name in `Warden-Agent` exists is not looked at here.
 3. The timestamp is within 60 seconds of the broker's clock.
 4. The body is read, if the broker has room for it now (503 if not, see
    [section 5](#5-api-conventions)), within the endpoint's size limit and

@@ -85,8 +85,9 @@ The app signs its calls like [an agent that has a signing key](agent-protocol.md
 own name in `Warden-Agent`. The same rules apply: a signature is good for one call, to one broker, for about
 a minute. An app needs no `Tailscale-User-Login`.
 
-An app is not an agent. Every other call of the agent API answers it with `401 {"error":"unauthorized"}`,
-and this one answers an agent with the same:
+An app is not an agent. Every other call of the agent API that asks who is calling answers it with
+`401 {"error":"unauthorized"}` (`GET /healthz` and `GET /v1/info` ask nobody). This one answers an agent with
+the same:
 
 `GET /v1/apps/self` gives the app's name and the roles that it holds now, with their ends in Unix seconds:
 

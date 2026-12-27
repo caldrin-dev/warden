@@ -144,10 +144,10 @@ impl WaitSlots {
     }
 }
 
-/// Counts the bodies each agent has being read before their signature is
-/// verified, and their bytes. The agent is the one whose enrolled key the
-/// signature carries, never a name the caller only claims, so the agents
-/// counted are enrolled ones.
+/// Counts the bodies each signer, an agent or a trusted app, has being read
+/// before their signature is verified, and their bytes. The signer is the one
+/// whose enrolled key the signature carries, never a name the caller only
+/// claims, so those counted are enrolled ones.
 #[derive(Clone, Debug)]
 pub struct BodyShares {
     bytes: AgentCounts,

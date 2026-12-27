@@ -24,7 +24,7 @@ use warden_broker_proto::{
 use warden_broker_proto::release::MAX_MANIFEST_BYTES;
 
 use crate::AppState;
-use crate::identity::{AuthedAgent, refuse_funnel, require_usable_clock};
+use crate::identity::{AuthRejection, AuthedAgent, refuse_funnel, require_usable_clock};
 use crate::load::{ApiLoad, WaitSlots};
 use crate::proxy::CallEnd;
 use crate::requests::{BACKEND_UNAVAILABLE, CLOCK_WRONG, KnownKinds, RequestError};
@@ -224,6 +224,13 @@ impl From<RequestError> for Failure {
             ),
             e => Self::Request(e),
         }
+    }
+}
+
+impl From<AuthRejection> for Failure {
+    fn from(rejection: AuthRejection) -> Self {
+        let (status, message) = rejection.answer();
+        Self::Client(status, message.to_owned())
     }
 }
 

@@ -14,7 +14,7 @@ use crate::AppState;
 use crate::agents::{self, AgentError};
 use crate::delegate;
 use crate::requests::CLOCK_WRONG;
-use crate::signed::{self, SignedAgent};
+use crate::signed::{self, SignedAgent, SignedApp};
 
 mod app;
 
@@ -57,13 +57,20 @@ pub enum AuthRejection {
     Internal,
 }
 
-impl IntoResponse for AuthRejection {
-    fn into_response(self) -> Response {
-        let (status, message) = match self {
+impl AuthRejection {
+    /// The status and the message of the answer.
+    pub(crate) const fn answer(self) -> (StatusCode, &'static str) {
+        match self {
             Self::Forbidden => (StatusCode::FORBIDDEN, "forbidden"),
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
             Self::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal error"),
-        };
+        }
+    }
+}
+
+impl IntoResponse for AuthRejection {
+    fn into_response(self) -> Response {
+        let (status, message) = self.answer();
         (
             status,
             Json(ApiError {
@@ -115,6 +122,20 @@ pub(crate) fn clock_wrong() -> Response {
         }),
     )
         .into_response()
+}
+
+/// Refuse a request with signing headers that no agent signed, naming in the log
+/// the trusted app that did.
+pub(crate) fn refuse_signed_by_no_agent(parts: &Parts) -> Result<(), AuthRejection> {
+    if parts.extensions.get::<SignedAgent>().is_some()
+        || !signed::has_signing_headers(&parts.headers)
+    {
+        return Ok(());
+    }
+    if let Some(app) = parts.extensions.get::<SignedApp>() {
+        tracing::warn!(app = %app.name(), "signed request refused: a trusted app is not an agent");
+    }
+    Err(AuthRejection::Unauthorized)
 }
 
 /// Extractor: the request comes from the configured owner login.
@@ -217,9 +238,7 @@ impl FromRequestParts<AppState> for AuthedAgent {
             parts.extensions.insert(identity);
             return Ok(Self(name));
         }
-        if signed::has_signing_headers(&parts.headers) {
-            return Err(AuthRejection::Unauthorized);
-        }
+        refuse_signed_by_no_agent(parts)?;
         let mut auth = parts.headers.get_all(http::header::AUTHORIZATION).iter();
         let first = auth.next();
         if auth.next().is_some() {

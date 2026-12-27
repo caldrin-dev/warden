@@ -7,10 +7,9 @@ mod reviews;
 use crate::{
     AppState,
     audit::AuditEvent,
-    identity::{AuthRejection, AuthedAgent, RuleIdentity},
+    identity::{AuthRejection, AuthedAgent, RuleIdentity, refuse_signed_by_no_agent},
     operation::{Error, Ledger},
     requests::{FAR_FUTURE, automatic::launcher_policy, begin, commit_recorded},
-    signed::has_signing_headers,
 };
 use axum::{
     Json,
@@ -64,6 +63,8 @@ impl FromRequestParts<AppState> for Launcher {
     type Rejection = Failure;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Failure> {
+        // A trusted app is refused before anything of the launch protocol is looked at.
+        refuse_signed_by_no_agent(parts)?;
         let auth = parts.headers.get("authorization");
         if parts.uri.query().is_some()
             || auth.is_some_and(|v| !v.as_bytes().starts_with(b"WardenDevice "))
@@ -74,10 +75,6 @@ impl FromRequestParts<AppState> for Launcher {
             .await
             .map_err(|e| match e {
                 AuthRejection::Internal => unavailable(),
-                // Signed, but not by an agent: the same answer as for any other such signature.
-                AuthRejection::Unauthorized if has_signing_headers(&parts.headers) => {
-                    Failure::Client(StatusCode::UNAUTHORIZED, "unauthorized".into())
-                }
                 _ => denied(),
             })?;
         let binding = parts

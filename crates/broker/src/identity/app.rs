@@ -11,7 +11,7 @@ use warden_broker_proto::{AppName, AppRole, Id};
 
 use super::{AuthRejection, clock_wrong};
 use crate::AppState;
-use crate::signed::SignedApp;
+use crate::signed::{SignedAgent, SignedApp};
 
 /// A role that an app holds now.
 #[derive(Serialize)]
@@ -77,10 +77,15 @@ impl FromRequestParts<AppState> for TrustedApp {
         parts: &mut Parts,
         state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let signed = parts
-            .extensions
-            .get::<SignedApp>()
-            .ok_or_else(|| AuthRejection::Unauthorized.into_response())?;
+        let signed = parts.extensions.get::<SignedApp>().ok_or_else(|| {
+            if let Some(agent) = parts.extensions.get::<SignedAgent>() {
+                tracing::warn!(
+                    agent = %agent.agent(),
+                    "signed request refused: an agent is not a trusted app"
+                );
+            }
+            AuthRejection::Unauthorized.into_response()
+        })?;
         let now = state.clock.usable_now().ok_or_else(clock_wrong)?;
         // Read again for each request, also whether the app was removed since its signature was
         // checked.
@@ -98,3 +103,6 @@ impl FromRequestParts<AppState> for TrustedApp {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

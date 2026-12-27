@@ -5,11 +5,17 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode};
 use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
 use ssh_key::Algorithm;
 use warden_broker::agents::{self, AgentError, AgentPublicKey};
 use warden_broker::requests::{Clock as _, FAR_FUTURE};
 use warden_broker::test_keys::{self, P256};
-use warden_broker::testkit::{TEST_OWNER, TestBroker, TestResponse, TrustedAppKey, proof_by};
+use warden_broker::testkit::{
+    TEST_OWNER, TestBroker, TestResponse, TrustedAppKey, proof_by, request_signature,
+};
+use warden_broker_proto::signing::{
+    AGENT_HEADER, NONCE_HEADER, Nonce, SIGNATURE_HEADER, SignedRequestParts, TIMESTAMP_HEADER,
+};
 use warden_broker_proto::{
     Access, AgentName, AppRole, CreateRequest, ENROLMENT_NAMESPACE, Id, RequestStatus, Window,
 };
@@ -629,6 +635,10 @@ async fn an_app_is_not_an_agent() {
         ("GET", "/v1/requests"),
         ("POST", "/v1/requests"),
         ("POST", "/v1/launch/register"),
+        // Refused as an app, not as a malformed launch call.
+        ("POST", "/v1/launch/register?x=1"),
+        ("POST", "/v1/launch/close"),
+        ("GET", "/v1/delegate/requests"),
         ("GET", "/v1/offers"),
     ] {
         unauthorized(&call(&broker, &app, method, path).await, path);
@@ -699,4 +709,46 @@ async fn an_app_call_is_replay_protected() {
     broker.clock.set(FAR_FUTURE);
     let answer = call(&broker, &app, "GET", SELF).await;
     assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn a_call_of_an_app_uses_its_nonce_also_where_an_agent_is_asked_for() {
+    let broker = TestBroker::new().await;
+    broker.add_agent(AGENT).await;
+    let app = TrustedAppKey::new(&broker, "desk-app");
+    trust(&broker, &app, AppRole::Launcher, Window::D1).await;
+    let nonce = Nonce::random();
+    let signed = |target: &str| {
+        let parts = SignedRequestParts {
+            audience: &broker.state().audience,
+            agent: &"desk-app".parse().unwrap(),
+            method: "GET",
+            target,
+            timestamp: broker.clock.now(),
+            nonce: &nonce,
+            body_sha256: Sha256::digest(b"").into(),
+        };
+        Request::get(target)
+            .header(AGENT_HEADER, "desk-app")
+            .header(TIMESTAMP_HEADER, parts.timestamp.to_string())
+            .header(NONCE_HEADER, nonce.as_str())
+            .header(SIGNATURE_HEADER, request_signature(&app.key, &parts))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let stored = async || -> Vec<String> {
+        sqlx::query_scalar("SELECT agent FROM agent_nonces WHERE nonce = $1")
+            .bind(nonce.as_str())
+            .fetch_all(&broker.state().pool)
+            .await
+            .unwrap()
+    };
+
+    let refused = broker.api_send(signed("/v1/grants")).await;
+    unauthorized(&refused, "a route for agents");
+    assert_eq!(stored().await, ["desk-app"]);
+    unauthorized(&broker.api_send(signed("/v1/grants")).await, "repeated");
+    // The nonce is used up: a call that would be answered is refused with it.
+    unauthorized(&broker.api_send(signed(SELF)).await, "the nonce again");
+    assert_eq!(stored().await, ["desk-app"]);
 }
