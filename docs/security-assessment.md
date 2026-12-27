@@ -1,5 +1,19 @@
 # Security assessment
 
+**2026-12-27, release 0.38.0: asking ahead.** Reviewed the changes since 0.37.0. The entries
+below, down to the one for release 0.37.0, are part of this release. An agent can now check what it
+is allowed, ask for several permissions on one page, and ask for calls of `warden launch` before it
+makes them. Nothing is allowed that the owner could not allow before, but more can be decided at
+once and ahead of any call, so more depends on the owner reading the page. An approval page now keeps
+its buttons hidden while one of its warnings is out of sight, also on a small screen or in large
+text, which helps against risk 1. The audit log has a new event, `permission_approved`. The
+dependencies are those of 0.37.0. Risks 1, 9 and 13 are touched, and no rating changes.
+
+The upgrade needs migration 0011 with the broker stopped. It sets state version 4 last, so 0.37.0
+refuses the migrated database, and the new broker refuses one without the migration. Going back means
+restoring the backup, which undoes what was ended since, as for 0.37.0: the [upgrade
+guide](upgrading.md#going-back-to-0370) says to end it again before traffic is opened.
+
 **2026-12-27, asking ahead for calls of `warden launch`.** An agent can ask for a type of call to
 Nomad before it makes one. Approving saves an ordinary rule for that type of call, which ends after the
 approved time or, if the owner chooses always, has no end. It allows nothing that the owner could not

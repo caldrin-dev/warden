@@ -17,20 +17,23 @@ GitHub and choose **Custom**, then **Releases**.
 
 ## Upgrading from 0.37.0
 
-**The new release needs [migration 0011](postgres.md#migration-0011).** Without it the new broker does
-not start, and says so. It deletes nothing. It prepares the tables for permissions that an agent asks for
-together or ahead of a call, and changes the state version from 3 to 4. **0.37.0 then refuses the
-database**, so the way back is the backup that you make in step 1. From 0.36.0 or
-earlier, follow the steps for your version below instead: they apply this migration too.
+**0.38.0 needs [migration 0011](postgres.md#migration-0011), applied while the broker is stopped.**
+Without it the new broker does not start, and says so. It deletes nothing. It prepares the tables for
+permissions that an agent asks for together or ahead of a call, and changes the state version from 3 to
+4. **0.37.0 then refuses the database**, so the way back is the backup that you make in step 1. From
+0.36.0 or earlier, follow the steps for your version below instead: they apply this migration too.
+
+Let running `warden launch` commands end first: an operation in progress is cut off, and may have
+been carried out.
 
 Work in the shell that [Upgrading from 0.36.0](#upgrading-from-0360) sets up, with the same variables
-and functions. There, `broker_identity` must show `3|` instead of `2|`. [Verify the new
-image](verifying-releases.md) and pull it, or with systemd [install the new
-binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one. Get the migration at the tag
-of the new release:
+and functions. There, `broker_identity` must show `3|` instead of `2|`, and read 0.37.0 for 0.36.0.
+[Verify the new image](verifying-releases.md) and pull it, or with systemd [install the new
+binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one without moving the link. Get
+the migration at the tag of 0.38.0:
 
 ```sh
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0011_request_sets.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.38.0/crates/broker/postgres/0011_request_sets.sql"
 ```
 
 **1. Stop the broker and back up**, as in steps 1 and 2 of [Upgrading from
@@ -55,7 +58,8 @@ run it again, or start 0.37.0 again:
 - `lacks migration 0010`: this is a database of 0.36.0. Follow the steps for that version.
 - `already applied`: go on with step 3.
 
-**3. Pin the new release and start it**, then check it as in step 5 of [Upgrading from
+**3. Pin 0.38.0**, or with systemd [move the link](deployment-systemd.md#9-upgrades-and-rollback),
+**and start it**, then check it as in step 5 of [Upgrading from
 0.36.0](#upgrading-from-0360). Change no other setting. Upgrade the CLIs after the broker.
 
 ### Going back to 0.37.0

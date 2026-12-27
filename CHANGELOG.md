@@ -6,23 +6,39 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-27
+
+**Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0011, then
+start the new version. Follow [the upgrade
+steps](https://github.com/caldrin-dev/warden/blob/v0.38.0/docs/upgrading.md#upgrading-from-0370) in order. The new broker does not start without 0011,
+and 0.37.0 refuses the database once it is applied. **The backup made before is the only way back**,
+and going back loses what happened since.
+
+**What can stop a working setup:**
+
+- Let running `warden launch` commands end first: stopping the broker cuts them off.
+- Upgrade the broker before the CLI: `warden check` and the new forms of `warden request` say that an
+  older broker is too old.
+- Requests that an agent makes together take one place in its [request
+  limits](https://github.com/caldrin-dev/warden/blob/v0.38.0/docs/configuration.md#request-limits), so up to 20 times as many can wait for you.
+
 ### Added
 
 - `warden check` and `POST /v1/permissions/check`: an agent asks, before long work,
   which permissions it has for how long, without notifying the owner. It exits 0 only
   if everything is allowed, and 5 if not. Upgrade the broker first: an older one
-  cannot answer. See [Checking ahead](docs/agent-usage.md#checking-ahead).
+  cannot answer. See [Checking ahead](https://github.com/caldrin-dev/warden/blob/v0.38.0/docs/agent-usage.md#checking-ahead).
 - `warden request --file` and `POST /v1/permissions/request`: an agent asks in one go for
   what it lacks of a list of permissions. The owner is notified once and decides them on one
   page. `warden request cancel` also takes the ID of such a set. See [Asking for several
-  permissions at once](docs/agent-usage.md#asking-for-several-permissions-at-once). The new
-  broker needs [migration 0011](docs/upgrading.md#upgrading-from-0370), applied with warden
+  permissions at once](https://github.com/caldrin-dev/warden/blob/v0.38.0/docs/agent-usage.md#asking-for-several-permissions-at-once). The new
+  broker needs [migration 0011](https://github.com/caldrin-dev/warden/blob/v0.38.0/docs/upgrading.md#upgrading-from-0370), applied with warden
   stopped, and 0.37.0 refuses the database after it: **without the backup there is no way back**.
 - `warden check nomad` and `warden request nomad`: an agent asks for a type of call of `warden
   launch`, such as deploying one job, before it makes one. You approve it for a time or always,
   which saves a rule marked **Asked ahead**, and the calls then do not wait for you. Such calls can
   also be in the list of `warden request --file`. See [Calls of `warden launch`
-  ahead](docs/agent-usage.md#calls-of-warden-launch-ahead).
+  ahead](https://github.com/caldrin-dev/warden/blob/v0.38.0/docs/agent-usage.md#calls-of-warden-launch-ahead).
 
 ### Changed
 
@@ -37,6 +53,8 @@ All notable changes to this project are recorded here. The format follows
   nothing.
 - A page that was open when its request ended no longer says how twice, as in "Cancelled. Cancelled
   by the agent."
+- `warden request cancel` prints `cancelled: <id>` instead of `cancelled: request <id>`, as the ID can
+  be that of a set.
 
 ## [0.37.0] - 2026-12-26
 
