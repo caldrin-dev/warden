@@ -10,7 +10,7 @@ use warden_broker_proto::release::{ReleaseTag, RepoName};
 use warden_broker_proto::signing::Audience;
 use warden_broker_proto::{AgentName, Goal, Id, SecretName, SessionLabel, TargetName};
 
-use crate::needs::{ApiNeed, GithubNeed, ReleaseNeed, SigningNeed, SshNeed};
+use crate::needs::{ApiNeed, GithubNeed, NomadNeed, ReleaseNeed, SigningNeed, SshNeed};
 use crate::request::SetArgs;
 use crate::request_context::RequestContext;
 use crate::{http, ssh_config};
@@ -395,6 +395,19 @@ pub(crate) enum RequestKind {
     Release {
         #[command(flatten)]
         need: ReleaseNeed,
+        /// What the access is for, shown to the owner.
+        #[arg(long)]
+        goal: Goal,
+        #[command(flatten)]
+        context: RequestContext,
+    },
+    /// Calls to Nomad that `warden launch` will make, asked for before it makes one, so that it
+    /// does not stop to wait for the owner. An approval covers any number of calls that do this
+    /// one thing, until it ends. Run it in the root of the checkout that is enrolled for
+    /// `warden launch`, or name the target, the project and the repository.
+    Nomad {
+        #[command(flatten)]
+        need: NomadNeed,
         /// What the access is for, shown to the owner.
         #[arg(long)]
         goal: Goal,

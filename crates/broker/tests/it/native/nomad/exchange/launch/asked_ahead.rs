@@ -62,6 +62,7 @@ async fn change(f: &Fixture, sql: &'static str) {
 
 const GRANTS: &str = "SELECT count(*) FROM grants";
 const RULES: &str = "SELECT count(*) FROM automatic_rules";
+const LIVE: &str = "SELECT count(*) FROM proxy_operations WHERE phase = 'approved'";
 
 #[tokio::test]
 async fn an_approved_permission_lets_the_nomad_call_through() {
@@ -390,7 +391,6 @@ async fn a_decision_that_lost_its_call_is_damaged() {
     assert!(!rules.contains("Asked ahead"), "{rules}");
 
     // Removing the rule still ends the call that it was saved with and the one it approved.
-    const LIVE: &str = "SELECT count(*) FROM proxy_operations WHERE phase = 'approved'";
     let before = count(&f, LIVE).await;
     stop(&f, &rule, "delete").await;
     assert_eq!((before, count(&f, LIVE).await), (2, 0));

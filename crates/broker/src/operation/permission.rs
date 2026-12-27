@@ -5,6 +5,8 @@
 //! What the owner is told that a call or a rule can do comes from the action alone, so that
 //! no two pages differ. It is stored with the request, because its query is not.
 
+use std::sync::LazyLock;
+
 use serde::{Deserialize, Serialize};
 use warden_broker_proto::operation::{OperationAccess, Provider};
 use warden_broker_proto::permissions::OperationPermission;
@@ -153,8 +155,11 @@ impl Permission {
     /// # Errors
     /// Why no call can need it, for the agent.
     pub fn asked(wanted: &OperationPermission) -> Result<Self, &'static str> {
-        let action =
-            Action::deserialize(&wanted.action).map_err(|_| "warden does not know this action")?;
+        static UNKNOWN: LazyLock<String> = LazyLock::new(|| {
+            let names = nomad::Action::names();
+            format!("warden does not know this action. Those of Nomad are: {names}")
+        });
+        let action = Action::deserialize(&wanted.action).map_err(|_| UNKNOWN.as_str())?;
         let Action::Nomad(known) = &action;
         let Provider::Nomad { namespace, .. } = &wanted.provider;
         known.check(wanted.resource.as_deref(), namespace)?;

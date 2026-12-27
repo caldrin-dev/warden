@@ -12,7 +12,8 @@ use warden_broker_proto::{Access, TargetName, UnixUser, Window};
 use crate::agent::{is_gone, load_grants, state_dir_path};
 use crate::client::Client;
 use crate::needs::{
-    ApiNeed, GithubNeed, ReleaseNeed, SigningNeed, SshNeed, describe, from_file, one,
+    ApiNeed, GithubNeed, Launches, NomadNeed, ReleaseNeed, SigningNeed, SshNeed, describe,
+    from_file, one,
 };
 use crate::request::new_ssh_key;
 use crate::ssh_agent::AgentClient;
@@ -45,6 +46,8 @@ enum Kind {
     Github(GithubNeed),
     /// A release made by the broker.
     Release(ReleaseNeed),
+    /// Calls to Nomad through `warden launch`.
+    Nomad(NomadNeed),
 }
 
 impl Kind {
@@ -58,6 +61,7 @@ impl Kind {
             Self::Signing(need) => need.asked(),
             Self::Github(need) => need.asked()?,
             Self::Release(need) => need.asked(),
+            Self::Nomad(need) => need.asked(Launches::here)?,
         })
     }
 }
@@ -72,7 +76,7 @@ pub(crate) async fn run(check: Check) -> Result<()> {
             let (access, window) = kind.asked().await?;
             one(access, window)?
         }
-        (None, Some(file)) => from_file(&file, held_or_new_key).await?,
+        (None, Some(file)) => from_file(&file, held_or_new_key, Launches::here).await?,
         _ => bail!(Exit::new(
             EXIT_USAGE,
             "name one permission or give --file, not both"
@@ -119,7 +123,7 @@ pub(crate) async fn ask(client: &Client, needs: &Needs) -> Result<Option<(Value,
 }
 
 /// It names no version: the one of this CLI may be that of a broker without the route.
-const TOO_OLD: &str = "this broker is too old to check permissions. The owner can upgrade it. \
+pub(crate) const TOO_OLD: &str = "this broker is too old to check permissions. The owner can upgrade it. \
                        Until then, see what you have with `warden status`";
 
 /// What the broker answered about one need. It has text of the broker and of the file, so it

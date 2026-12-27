@@ -94,7 +94,8 @@ impl Proposal {
         };
         format!(
             "warden: {what} waits for the owner's approval{time}. Let this command run: once it \
-             stops waiting, the request is over"
+             stops waiting, the request is over. `warden request nomad` asks for such calls \
+             before you start long work"
         )
     }
 }

@@ -2,6 +2,7 @@
 //! would match no call, while its page says that the agent can do something.
 
 use http::Method;
+use serde::de::{self, Deserialize as _, Deserializer, IntoDeserializer as _, Visitor, value};
 use warden_broker_proto::signing::MAX_TARGET_LEN;
 
 use super::{Action, variable};
@@ -17,7 +18,53 @@ enum Named {
     Variable,
 }
 
+/// Reads nothing, and keeps the names that a derived type would take.
+struct Names(&'static [&'static str]);
+
+impl<'de> Deserializer<'de> for &mut Names {
+    type Error = value::Error;
+
+    fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Self::Error> {
+        Err(de::Error::custom("only names are read"))
+    }
+
+    fn deserialize_enum<V: Visitor<'de>>(
+        self,
+        _: &'static str,
+        variants: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        self.0 = variants;
+        self.deserialize_any(visitor)
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf
+        option unit unit_struct newtype_struct seq tuple tuple_struct map struct identifier
+        ignored_any
+    }
+}
+
 impl Action {
+    /// Each action that an agent can ask for by its name alone, with what its resource is.
+    pub(in crate::operation) fn names() -> String {
+        let mut names = Names(&[]);
+        // It always fails, once it has the names.
+        let _ = Self::deserialize(&mut names);
+        let known = names.0.iter().filter_map(|name| {
+            let read: value::StrDeserializer<'_, value::Error> = name.into_deserializer();
+            // One that takes more than its name is not among them.
+            let resource = match Self::deserialize(read).ok()?.named() {
+                Named::Nothing => "",
+                Named::Job => " JOB",
+                Named::Node => " NODE",
+                Named::Variable => " VARIABLE",
+            };
+            Some(format!("{name}{resource}"))
+        });
+        known.collect::<Vec<_>>().join(", ")
+    }
+
     const fn named(&self) -> Named {
         match self {
             Self::ReadJob
@@ -124,6 +171,30 @@ mod tests {
             let named = action.check(resource.as_deref(), "default");
             assert_eq!(named, Ok(()), "{line}");
         }
+    }
+
+    /// An agent that gives a wrong name learns the right ones from this.
+    #[test]
+    fn every_action_but_an_unknown_call_is_listed_by_its_name() {
+        let names = Action::names();
+        for (line, _, action, resource) in KNOWN {
+            let name = serde_json::to_value(action).unwrap();
+            let name = name.as_str().unwrap();
+            let listed = names
+                .split(", ")
+                .find_map(|listed| listed.strip_prefix(name))
+                .filter(|rest| rest.is_empty() || rest.starts_with(' '));
+            assert_eq!(
+                listed.map(str::is_empty),
+                Some(resource.is_none()),
+                "{line}"
+            );
+        }
+        assert!(
+            names.starts_with("list_jobs, search_jobs, read_job JOB,"),
+            "{names}"
+        );
+        assert!(!names.contains("unclassified"), "{names}");
     }
 
     #[test]

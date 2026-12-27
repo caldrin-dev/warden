@@ -170,8 +170,35 @@ enum Pending {
     AnyOfKind,
 }
 
-/// Create `req`, wait for the owner's decision and return the approved
-/// grant. `subject` completes "a request …" in messages. Denied, expired,
+/// What the owner approved.
+enum Approval {
+    /// A grant, and whether the broker says that this command's request created it: `false`
+    /// for one reused from an earlier request or made elsewhere, and when the broker does
+    /// not say.
+    Grant(GrantView, bool),
+    /// Calls of `warden launch`, by a rule that ends at this time, if it has an end.
+    Calls { until: Option<i64> },
+}
+
+/// [`decision`] for an access that comes with a grant.
+///
+/// # Errors
+/// Those of [`decision`], and an approval without a grant.
+async fn request_grant(
+    config: &Config,
+    client: &Client,
+    req: &CreateRequest,
+    subject: &str,
+    pending: Pending,
+) -> Result<(GrantView, bool)> {
+    match decision(config, client, req, subject, pending).await? {
+        Approval::Grant(grant, created_here) => Ok((grant, created_here)),
+        Approval::Calls { .. } => bail!("the broker approved this request without a grant"),
+    }
+}
+
+/// Create `req`, wait for the owner's decision and return what they
+/// approved. `subject` completes "a request …" in messages. Denied, expired,
 /// revoked, cancelled and failed requests end the process with their own exit
 /// codes. Ctrl-C while waiting cancels the request (best effort, for at most
 /// [`CANCEL_TIMEOUT`]) and exits 130; a second Ctrl-C during that, or a
@@ -183,17 +210,13 @@ enum Pending {
 /// another fingerprint, is waited on instead. Ctrl-C withdraws only a request
 /// this command made ([`made_here`]): never such a request, nor one with the
 /// same fingerprint that the broker says was already pending.
-///
-/// Returns the grant, and whether the broker says this command's request created it:
-/// `false` for one reused from an earlier request or made elsewhere, and when the
-/// broker does not say.
-async fn request_grant(
+async fn decision(
     config: &Config,
     client: &Client,
     req: &CreateRequest,
     subject: &str,
     pending: Pending,
-) -> Result<(GrantView, bool)> {
+) -> Result<Approval> {
     // Registered before anything is sent, so an interruption is never lost.
     let mut interrupt = Interruption::listen()?;
     let create = client.create(req);
@@ -283,8 +306,9 @@ async fn request_grant(
                     revoke::command(&grant.grant_id, req.session.as_ref())
                 ),
             );
-            Ok((grant, created.created == Some(true)))
+            Ok(Approval::Grant(grant, created.created == Some(true)))
         }
+        RequestStatus::Allowed { until } => Ok(Approval::Calls { until }),
         RequestStatus::Error { message } => {
             Err(Exit::new(EXIT_ERROR, format!("request failed: {message}")).into())
         }
@@ -423,6 +447,9 @@ async fn cancel_or_revoke(client: &Client, id: &Id, left: &str) -> String {
                 grant.grant_id
             ),
         },
+        Ok(RequestStatus::Allowed { .. }) => {
+            format!("interrupted; {}", permission::approved_first(id))
+        }
         Ok(other) => format!(
             "interrupted; request {id} was already {}; nothing to cancel",
             status_word(&other)
@@ -446,11 +473,13 @@ pub(crate) const fn status_word(status: &RequestStatus) -> &'static str {
 
 mod github;
 mod leftover;
+mod permission;
 mod set;
 mod setup;
 mod wait;
 
 pub(crate) use github::{default_window, request_github_for_tool};
+pub(crate) use permission::request_permission;
 pub(crate) use set::{SetArgs, request_set};
 pub(crate) use setup::api_scope;
 #[cfg(test)]

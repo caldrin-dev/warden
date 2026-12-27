@@ -153,6 +153,7 @@ impl Default for Gate {
 ///
 /// Its origin is the address it listens on, not `localhost`: that name is also `::1`,
 /// which clients try first on macOS, and where the same port can be another process's.
+/// The certificate has that name too, for a test that forwards both addresses to it.
 ///
 /// Routes (any method):
 /// - `/echo`: every request header and the body, raw and in several
@@ -499,8 +500,11 @@ fn certificates() -> (String, Vec<CertificateDer<'static>>, PrivateKeyDer<'stati
     let ca = ca_params.self_signed(&ca_key).expect("CA certificate");
     let issuer = Issuer::new(ca_params, ca_key);
 
-    let leaf_params = CertificateParams::new(vec![std::net::Ipv4Addr::LOCALHOST.to_string()])
-        .expect("server params");
+    let names = vec![
+        std::net::Ipv4Addr::LOCALHOST.to_string(),
+        "localhost".to_owned(),
+    ];
+    let leaf_params = CertificateParams::new(names).expect("server params");
     let leaf_key = KeyPair::generate().expect("server key");
     let leaf = leaf_params
         .signed_by(&leaf_key, &issuer)
