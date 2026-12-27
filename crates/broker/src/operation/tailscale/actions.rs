@@ -13,6 +13,7 @@ mod named;
 mod routes;
 mod scopes;
 mod words;
+use scopes::ALL_TAGS;
 pub use scopes::{Needs, Tags};
 
 /// The parts of the path that lists and creates keys, around the tailnet.
@@ -118,7 +119,7 @@ impl Action {
 pub(super) struct Found {
     pub(super) permission: Permission,
     pub(super) needs: Needs,
-    /// What the body asks of a new key, or nothing.
+    /// What the body asks of a new key, or that the token has every tag, or nothing.
     pub(super) effects: String,
     pub(super) returns_secret: bool,
 }
@@ -145,14 +146,16 @@ pub(super) fn find(request: Request<'_>) -> Found {
 /// A call whose path says what it does.
 fn on_path(request: Request<'_>, parts: &[&str]) -> Option<Found> {
     let known = routes::known(request, parts)?;
+    let tags = known.action.tags(known.scopes);
+    let effects = if tags == Tags::Ceiling { ALL_TAGS } else { "" };
     Some(Found {
         returns_secret: known.action.returns_secret(),
+        effects: effects.to_owned(),
         needs: Needs::Known {
             scopes: known.scopes.to_vec(),
-            tags: known.action.tags(),
+            tags,
         },
         permission: known.action.on(known.resource),
-        effects: String::new(),
     })
 }
 

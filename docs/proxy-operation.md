@@ -375,6 +375,12 @@ actions, by the names that an agent uses for them, as in `{"tailscale":"delete_d
 | `delete_service` | the service | `services` |
 | `unclassified` | the exact method and path | all that warden can give in the tailnet, except making identities |
 
+The token of a call on devices has every tag that warden can give in the tailnet, because a device is
+reached only with one of its own tags. So has that of any other call that needs `devices:core` or
+`auth_keys`, which Tailscale gives to no identity without a tag: `delete_key`, and reading or
+approving the devices of a service. The page says so. A token that creates an auth key has the tags
+of that key, and any other has none.
+
 The scopes are those that Tailscale publishes for each endpoint. It names no scope for creating
 invites or listing those of users, and takes these calls from a person's own token only, so it may refuse them.
 

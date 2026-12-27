@@ -28,10 +28,12 @@ pub enum Tags {
 }
 
 impl Action {
-    /// The tags of a call whose body names none. A device is only reached with one of its own
-    /// tags, which warden does not know before the call.
-    pub(super) const fn tags(&self) -> Tags {
+    /// The tags of a call that needs `scopes` and whose body names none. A device is only reached
+    /// with one of its own tags, which warden does not know before the call. Tailscale also makes
+    /// no identity with one of [`NEED_A_TAG`] and without a tag, whatever the call is.
+    pub(super) fn tags(&self, scopes: &[&str]) -> Tags {
         match self {
+            _ if scopes.iter().any(|scope| NEED_A_TAG.contains(scope)) => Tags::Ceiling,
             Self::ListDevices
             | Self::ReadDevice
             | Self::RenameDevice
@@ -46,6 +48,12 @@ impl Action {
         }
     }
 }
+
+/// What the owner is told of a call with [`Tags::Ceiling`].
+pub(super) const ALL_TAGS: &str = "Sent with every tag that warden can give in this tailnet.";
+
+/// The scopes that an identity can only have together with a tag.
+const NEED_A_TAG: [&str; 2] = ["auth_keys", "devices:core"];
 
 pub(super) const ACCOUNT_READ: &[&str] = &["account_settings:read"];
 pub(super) const ACCOUNT: &[&str] = &["account_settings"];

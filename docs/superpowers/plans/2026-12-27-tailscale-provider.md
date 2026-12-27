@@ -274,7 +274,7 @@ pub fn classify(request: Request<'_>, tailnet: &str) -> Result<Classification, E
 | Unknown | `unclassified { method, path }` |
 
 - The canonical line of a create-key call, from `actions/keys.rs`: `scopes=a,b;tags=tag:x,tag:y;reusable=no;ephemeral=yes;preauthorized=no;seconds=3600`, lists sorted, absent parts left out. `returns_secret` is true for the four create actions and for `create_webhook`.
-- `Tags::Named` for `create_auth_key` (the body's tags), `Tags::Ceiling` for every device action, `Tags::None` otherwise.
+- `Tags::Named` for `create_auth_key` (the body's tags), `Tags::Ceiling` for every device action and for any other known call whose scopes include `auth_keys` or `devices:core` (write forms), `Tags::None` otherwise. Changed while building: Tailscale makes no identity with one of these scopes and without a tag, so `delete_key` and the service calls that need `devices:core` get the ceiling's tags too. The page says so, in the same words as for a device.
 - `Needs::Ceiling` only for `unclassified`.
 - Words and danger follow the spec's table "What the owner is told". `danger()` is `None` exactly for the `list_`, `read_`, `preview_` and `validate_` actions except `read_policy`, `read_logs` and `read_network_logs`, which carry a note that is not red.
 
@@ -334,6 +334,8 @@ pub async fn sweep(state: &AppState) -> usize; // deleted
 - Audit: `tailscale_child` entries `created`, `deleted`, `swept`, with `request_id` and the child's ID, never a token.
 
 ### Task 1: A call through the launch route
+
+A policy read is rehearsed against the live service in Part 7, because Tailscale's docs name extra scopes for it (`devices:core:read`, `devices:posture_attributes:read`) that the API file does not.
 
 - [ ] Write in `launch.rs` with `FakeTailscale`: `an_approved_read_is_sent_with_a_child_that_has_only_its_scope` (the fake records the child's scopes as `["devices:core:read"]`, the call's bearer as the child's token, and the child deleted afterwards), `the_parent_token_is_never_used_for_the_call`, `the_answer_is_returned_whole_with_its_etag`, `a_call_beyond_the_ceiling_is_refused_before_a_request_exists`, `an_unknown_call_gets_the_ceiling_without_federated_keys`, `an_auth_key_call_gets_the_bodys_tags`.
 - [ ] Run: fail. Implement `send.rs`, and the provider `match` at each call site the Part 1 survey lists: `api/launch/operation.rs:125,290,324,389,425,690,742,757`, `workflow.rs:153,159,174,233,373`, `requests/automatic/operation.rs:304`. Streams and deployments stay Nomad-only: a Tailscale request for either is refused. Run: pass. Commit.

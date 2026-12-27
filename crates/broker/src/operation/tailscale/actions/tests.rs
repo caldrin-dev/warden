@@ -164,6 +164,27 @@ fn undescribed(method: &str, path: &str) -> &'static str {
     }
 }
 
+/// The first line of a call to the operation of the file at `path`.
+fn line_for(method: &str, path: &str) -> String {
+    let mut target = path.to_owned();
+    for (name, value) in [
+        ("{tailnet}", "-"),
+        ("{attributeKey}", "custom:rack"),
+        ("{logType}", "network"),
+        ("{contactType}", "account"),
+        ("{serviceName}", "svc:web"),
+        ("{deviceId}", "n1CNTRL"),
+        ("{keyId}", "k1CNTRL"),
+        ("{userId}", "u1CNTRL"),
+        ("{endpointId}", "w1CNTRL"),
+        ("{appId}", "a1CNTRL"),
+        ("{id}", "p1CNTRL"),
+    ] {
+        target = target.replace(name, value);
+    }
+    format!("{method} /api/v2{target}")
+}
+
 #[test]
 fn every_listed_operation_has_an_action_and_its_scopes() {
     let operations = operations();
@@ -181,23 +202,7 @@ fn every_listed_operation_has_an_action_and_its_scopes() {
         if !ours.iter().any(|start| path.starts_with(start)) {
             continue;
         }
-        let mut target = path.clone();
-        for (name, value) in [
-            ("{tailnet}", "-"),
-            ("{attributeKey}", "custom:rack"),
-            ("{logType}", "network"),
-            ("{contactType}", "account"),
-            ("{serviceName}", "svc:web"),
-            ("{deviceId}", "n1CNTRL"),
-            ("{keyId}", "k1CNTRL"),
-            ("{userId}", "u1CNTRL"),
-            ("{endpointId}", "w1CNTRL"),
-            ("{appId}", "a1CNTRL"),
-            ("{id}", "p1CNTRL"),
-        ] {
-            target = target.replace(name, value);
-        }
-        let line = format!("{method} /api/v2{target}");
+        let line = line_for(&method, &path);
         if LEFT_OUT.contains(&(method.as_str(), path.as_str())) {
             assert_eq!(known(&line, ""), None, "{line}");
             left_out += 1;
@@ -205,7 +210,7 @@ fn every_listed_operation_has_an_action_and_its_scopes() {
         }
         // The body of a new key says which of the scopes it needs. One for attributes of its
         // devices is unknown to warden, with the scope for them.
-        let bodies: &[&str] = if (method.as_str(), target.as_str()) == ("POST", "/tailnet/-/keys") {
+        let bodies: &[&str] = if line == KEYS {
             assert!(scopes.remove("devices:posture_attributes"));
             &[AUTH_KEY, CLIENT, FEDERATED]
         } else {
@@ -235,13 +240,50 @@ fn a_token_gets_the_tags_that_its_call_needs() {
         };
         let expected = if *body == AUTH_KEY {
             Tags::Named(vec!["tag:ci".to_owned(), "tag:web".to_owned()])
-        } else if line.contains("/device") && !line.ends_with("/device-invites") {
+        } else if (line.contains("/device") && !line.ends_with("/device-invites"))
+            || line.starts_with("DELETE /api/v2/tailnet/-/keys/")
+        {
             Tags::Ceiling
         } else {
             Tags::None
         };
         assert_eq!(tags, expected, "{line}");
     }
+}
+
+/// Tailscale makes no identity with one of these scopes and without a tag.
+#[test]
+fn every_token_with_a_scope_that_needs_a_tag_gets_tags() {
+    let listed = operations()
+        .into_iter()
+        .map(|(method, path, _)| (line_for(&method, &path), ""));
+    let known = KNOWN
+        .iter()
+        .map(|(line, body, ..)| ((*line).to_owned(), *body));
+    let mut beyond_devices = BTreeSet::new();
+    for (line, body) in listed.chain(known) {
+        let found = call(&line, body).unwrap();
+        let Needs::Known { scopes, tags } = found.needs else {
+            continue;
+        };
+        if scopes.contains(&"auth_keys") || scopes.contains(&"devices:core") {
+            assert_ne!(tags, Tags::None, "{line}");
+        }
+        assert_eq!(matches!(tags, Tags::Named(_)), body == AUTH_KEY, "{line}");
+        let told = found.effects == ALL_TAGS;
+        assert_eq!(told, tags == Tags::Ceiling, "{line}");
+        if told && !line.contains("/api/v2/device/") {
+            beyond_devices.insert(line.split('?').next().unwrap().to_owned());
+        }
+    }
+    let expected = [
+        "DELETE /api/v2/tailnet/-/keys/k1CNTRL",
+        "GET /api/v2/tailnet/-/devices",
+        "GET /api/v2/tailnet/-/services/svc:web/device/n1CNTRL/approved",
+        "GET /api/v2/tailnet/-/services/svc:web/devices",
+        "POST /api/v2/tailnet/-/services/svc:web/device/n1CNTRL/approved",
+    ];
+    assert_eq!(beyond_devices, expected.map(str::to_owned).into());
 }
 
 #[test]

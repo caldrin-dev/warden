@@ -23,8 +23,8 @@ pub struct Classification {
     pub provider: Provider,
     pub authority: Digest,
     pub output: Digest,
-    /// What the body asks of a new key, in words, or nothing. It quotes the body, so it is held in
-    /// memory only.
+    /// What the body asks of a new key, in words, or that the token has every tag, or nothing. It
+    /// can quote the body, so it is held in memory only.
     pub effects: String,
     /// The type of permission it needs, which a rule can cover. What the owner is told that the
     /// call can do comes from it.

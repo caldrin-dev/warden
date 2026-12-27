@@ -16,6 +16,8 @@ use crate::requests::{ActiveOperations, OperationState};
 
 const ANSWER: &str = "HTTP status and the whole answer of Tailscale.";
 
+const ALL_TAGS: &str = "Sent with every tag that warden can give in this tailnet.";
+
 const READ: Call = Call {
     transport: Transport::Http,
     method: "GET",
@@ -25,7 +27,7 @@ const READ: Call = Call {
         line: "GET /api/v2/tailnet/-/devices",
         job: None,
         details: "accept: application/json\nBody: ",
-        effects: "",
+        effects: ALL_TAGS,
         disclosure: ANSWER,
     },
     deployment: false,
@@ -35,6 +37,7 @@ const READ_POLICY: Call = Call {
     path: "/api/v2/tailnet/-/acl",
     texts: Texts {
         line: "GET /api/v2/tailnet/-/acl",
+        effects: "",
         ..READ.texts
     },
     ..READ
@@ -56,6 +59,7 @@ const REPLACE_POLICY: Call = Call {
     tailscale: Some(r#"{"grants":[]}"#),
     texts: Texts {
         line: "POST /api/v2/tailnet/-/acl",
+        effects: "",
         details: "content-type: application/json\nif-match: \\\"e0b2816b418\\\"\nBody: {\\\"grants\\\":[]}",
         ..READ.texts
     },
@@ -83,6 +87,7 @@ const UNKNOWN: Call = Call {
     path: "/api/v2/tailnet/-",
     texts: Texts {
         line: "DELETE /api/v2/tailnet/-",
+        effects: "",
         ..READ.texts
     },
     ..READ
@@ -380,6 +385,52 @@ fn a_page_names_the_tailnet() {
         for said in ["Nomad", "amespace", "egion"] {
             assert!(!page.contains(said), "{said}: {page}");
             assert!(!rule.contains(said), "{said}: {rule}");
+        }
+    }
+}
+
+const DELETE_KEY: Call = Call {
+    method: "DELETE",
+    path: "/api/v2/tailnet/-/keys/k1CNTRL",
+    texts: Texts {
+        line: "DELETE /api/v2/tailnet/-/keys/k1CNTRL",
+        ..READ.texts
+    },
+    ..READ
+};
+
+const APPROVE_SERVICE_DEVICE: Call = Call {
+    method: "POST",
+    path: "/api/v2/tailnet/-/services/svc:web/device/n1CNTRL/approved",
+    tailscale: Some("{}"),
+    texts: Texts {
+        line: "POST /api/v2/tailnet/-/services/svc:web/device/n1CNTRL/approved",
+        ..READ.texts
+    },
+    ..READ
+};
+
+/// The page of a call, and the review of a rule made from it, say which tags its token has if
+/// those are all that warden can give.
+#[test]
+fn a_page_says_when_the_token_has_every_tag() {
+    for (shown, told) in [
+        (&READ, true),
+        (&DELETE_DEVICE, true),
+        (&DELETE_KEY, true),
+        (&APPROVE_SERVICE_DEVICE, true),
+        (&READ_POLICY, false),
+        (&REPLACE_POLICY, false),
+        (&AUTH_KEY, false),
+        (&UNKNOWN, false),
+    ] {
+        let line = shown.texts.line;
+        let policy = call(line, shown.tailscale.unwrap()).unwrap();
+        assert_eq!(policy.effects, shown.texts.effects, "{line}");
+        let [rule, ..] = pages_of(shown, None);
+        for page in [page(shown), rule] {
+            let page = page.into_string();
+            assert_eq!(page.contains(ALL_TAGS), told, "{line}: {page}");
         }
     }
 }
