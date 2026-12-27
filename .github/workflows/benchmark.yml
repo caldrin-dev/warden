@@ -1,4 +1,4 @@
-name: Rust CodeQL benchmark
+name: Rust extraction benchmark
 on:
   push:
     branches: [bench/warden-aijm]
@@ -22,12 +22,12 @@ jobs:
         env:
           CLI: ${{ steps.init.outputs.codeql-path }}
         run: |
-          time "$CLI" database create --language=rust --build-mode=none --threads=4 --ram=14568 "$RUNNER_TEMP/rust"
+          time "$CLI" database create --language=rust --extractor-option="rust.cargo_target_dir=$RUNNER_TEMP/cargo-build" --build-mode=none --threads=4 --ram=14568 "$RUNNER_TEMP/rust"
       - name: Pack Cargo dependencies
         run: |
-          mkdir -p target fuzz/target
-          du -sh ~/.cargo/registry/{cache,index} target fuzz/target
-          tar -cf - -C "$HOME" .cargo/registry/cache .cargo/registry/index -C "$GITHUB_WORKSPACE" target fuzz/target |
+          test -d "$RUNNER_TEMP/cargo-build/debug"
+          du -sh ~/.cargo/registry/{cache,index,src} "$RUNNER_TEMP/cargo-build"
+          tar -cf - -C "$HOME" .cargo/registry/cache .cargo/registry/index .cargo/registry/src -C "$RUNNER_TEMP" cargo-build |
             zstd -T4 -3 -o "$RUNNER_TEMP/cargo.tar.zst"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -63,85 +63,9 @@ jobs:
       - name: Restore Cargo dependencies
         if: matrix.cache == 'warm'
         run: |
-          tar --zstd -xf "$RUNNER_TEMP/cargo.tar.zst" -C "$HOME" .cargo/registry/cache .cargo/registry/index -C "$GITHUB_WORKSPACE" target fuzz/target
+          tar --zstd -xf "$RUNNER_TEMP/cargo.tar.zst" -C "$HOME" .cargo/registry/cache .cargo/registry/index .cargo/registry/src -C "$RUNNER_TEMP" cargo-build
       - name: Extract Rust
         env:
           CLI: ${{ steps.init.outputs.codeql-path }}
         run: |
-          time "$CLI" database create --language=rust --build-mode=none --threads=4 --ram=14568 "$RUNNER_TEMP/rust"
-      - name: Prepare shared database and diff
-        if: matrix.cache == 'warm' && matrix.sample == 1
-        run: |
-          mkdir "$RUNNER_TEMP/ranges"
-          git diff --unified=0 HEAD^ HEAD -- '*.rs' |
-            awk -v root="$GITHUB_WORKSPACE" '
-              /^\+\+\+ b\// {path=substr($2,3)}
-              /^@@ / {
-                n=split(substr($3,2),a,",")
-                len=n==1?1:a[2]
-                if(len>0) printf "      - [\"%s/%s\", %d, %d]\n", root,path,a[1],a[1]+len-1
-              }' > "$RUNNER_TEMP/lines"
-          cd "$RUNNER_TEMP"
-          test -s lines
-          echo '{"name":"codeql-action/pr-diff-range","version":"0.0.0","library":true,"extensionTargets":{"codeql/util":"*"},"dataExtensions":["ranges.yml"]}' > ranges/qlpack.yml
-          printf 'extensions:\n  - addsTo: {pack: codeql/util, extensible: restrictAlertsTo, checkPresence: false}\n    data:\n' > ranges/ranges.yml
-          cat lines >> ranges/ranges.yml
-          tar --exclude=rust/log --exclude=rust/results -cf - rust ranges | zstd -T4 -3 -o db.tar.zst
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: matrix.cache == 'warm' && matrix.sample == 1
-        with:
-          name: db
-          path: ${{ runner.temp }}/db.tar.zst
-          compression-level: 0
-          retention-days: 1
-          if-no-files-found: error
-  queries:
-    needs: extract
-    runs-on: ubuntu-latest
-    timeout-minutes: 16
-    strategy:
-      fail-fast: false
-      matrix:
-        group: [full, first, second]
-        sample: [1, 2]
-    steps:
-      - uses: github/codeql-action/setup-codeql@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
-        id: init
-        with:
-          languages: rust
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: db
-          path: ${{ runner.temp }}
-      - name: Unpack database and partition suite
-        env:
-          CLI: ${{ steps.init.outputs.codeql-path }}
-          GROUP: ${{ matrix.group }}
-        run: |
-          cd "$RUNNER_TEMP"
-          tar --zstd -xf db.tar.zst
-          "$CLI" resolve queries codeql/rust-queries:codeql-suites/rust-code-scanning.qls > full
-          awk '/\/security\// {s++; print > (s%2?"first":"second"); next}
-               {o++; print > (o%2?"first":"second")}' full
-          diff <(sort full) <(sort first second)
-          test "$(wc -l < full)" -eq 38
-          cp "$GROUP" selection
-      - name: Evaluate queries
-        env:
-          CLI: ${{ steps.init.outputs.codeql-path }}
-        run: |
-          cd "$RUNNER_TEMP"
-          mapfile -t queries < selection
-          time "$CLI" database run-queries --threads=4 --ram=14568 --min-disk-free=1024 --expect-discarded-cache --additional-packs="$PWD/ranges" --extension-packs=codeql-action/pr-diff-range rust "${queries[@]}"
-      - name: Compare by stable result hashes
-        env:
-          CLI: ${{ steps.init.outputs.codeql-path }}
-        run: |
-          cd "$RUNNER_TEMP"
-          shopt -s globstar
-          files=(rust/results/**/*.bqrs)
-          test "${#files[@]}" -eq "$(wc -l < selection)"
-          for f in "${files[@]}"; do
-            hash=$("$CLI" bqrs hash "$f")
-            echo "CHECK ${hash%% *} ${f##*/}"
-          done
+          time "$CLI" database create --language=rust --extractor-option="rust.cargo_target_dir=$RUNNER_TEMP/cargo-build" --build-mode=none --threads=4 --ram=14568 "$RUNNER_TEMP/rust"
