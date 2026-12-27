@@ -33,13 +33,14 @@ pub(super) fn question(terms: &TrustedAppTerms) -> Html {
     }
 }
 
-/// The red warning of what the role allows.
+/// The red warning of what the role allows. It stays on the page whatever the owner decides, so it
+/// says what the request is for, not what will happen.
 pub(super) fn warning(role: AppRole) -> Html {
     html! {
         div.sensitive-note role="note" {
             strong {
                 (icon(14, "2.4", &warning_icon()))
-                "This app will act as " (role.words())
+                "Makes this app " (role.words())
             }
             p { (means(role)) }
         }

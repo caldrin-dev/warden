@@ -45,9 +45,13 @@ fn view(role: AppRole, existing: Option<(Id, Option<i64>)>) -> PendingView {
     )
 }
 
-/// A request that has the role already, with everything that its agent writes as long as it can be.
-fn longest_view() -> PendingView {
-    let app = "desk-app-with-the-longest-name-1";
+/// The longest name of an app, with places to break its line and without one.
+const LONGEST: &str = "desk-app-with-the-longest-name-1";
+const UNBREAKABLE: &str = "deskappwithaveryverylongnameabcd";
+
+/// A request for `app`, which has one of the longest names and the role already, with everything
+/// that its agent writes as long as it can be.
+fn longest_view(app: &str) -> PendingView {
     let agent_name = "build-agent-with-the-longest-nam";
     let mut request = request(AppRole::ApprovalScreen);
     request.goal = goal(&"Show waiting requests at my desk. ".repeat(15)[..500]);
@@ -95,10 +99,23 @@ fn past(n: u8, view: PendingView) -> HistoryEntry {
     }
 }
 
+/// The roles in History that ended: one by itself, one because it was replaced or its app removed.
+fn over() -> [HistoryEntry; 2] {
+    let mut expired = past(16, view(AppRole::ApprovalScreen, None));
+    expired.details.grant_expires = Some(NOW - 60);
+    expired.details.grant_expired = true;
+    let mut revoked = past(17, view(AppRole::Launcher, None));
+    revoked.details.revoked_at = Some(NOW - 120);
+    [expired, revoked]
+}
+
 /// The approval page of each role, for an app that is new, for one that has the role and for one
-/// that had it, and the request on Pending and in History, also with the longest names and texts.
+/// that had it, and the request on Pending and in History, also with the longest names and texts
+/// and, in History, once the role ended.
 pub(super) fn trusted_app_pages() -> Vec<(&'static str, Html)> {
     let hosts = LinkHosts::default();
+    let longest = || longest_view(LONGEST);
+    let unbreakable = longest_view(UNBREAKABLE);
     let new = || view(AppRole::ApprovalScreen, None);
     let launcher = view(AppRole::Launcher, Some((id(9), Some(NOW + 86_400))));
     let ended = view(AppRole::ApprovalScreen, Some((id(9), Some(NOW - 86_400))));
@@ -107,14 +124,16 @@ pub(super) fn trusted_app_pages() -> Vec<(&'static str, Html)> {
         ("approve-app-screen", approve(&new(), &hosts, NOW)),
         ("approve-app-launcher", approve(&launcher, &hosts, NOW)),
         ("approve-app-ended", approve(&ended, &hosts, NOW)),
-        ("approve-app-long", approve(&longest_view(), &hosts, NOW)),
-        ("pending-app", pending(waiting(12, new()))),
-        ("pending-app-long", pending(waiting(14, longest_view()))),
-        ("history-app", history(&[past(13, new())], &hosts)),
+        ("approve-app-long", approve(&longest(), &hosts, NOW)),
         (
-            "history-app-long",
-            history(&[past(15, longest_view())], &hosts),
+            "approve-app-unbreakable",
+            approve(&unbreakable, &hosts, NOW),
         ),
+        ("pending-app", pending(waiting(12, new()))),
+        ("pending-app-long", pending(waiting(14, longest()))),
+        ("history-app", history(&[past(13, new())], &hosts)),
+        ("history-app-long", history(&[past(15, longest())], &hosts)),
+        ("history-app-over", history(&over(), &hosts)),
     ]
 }
 
@@ -180,6 +199,23 @@ fn trusted_app_page_is_red_and_says_what_the_role_allows() {
         }
         // Its receipt leads to History, as Access does not list it.
         assert!(page.contains("data-single=\"yes\""), "{page}");
+    }
+}
+
+/// The note stays on the page once the request is denied or over, so its heading says what was
+/// asked and not what will happen.
+#[test]
+fn the_heading_of_the_warning_is_true_whatever_the_owner_decides() {
+    for (role, heading) in [
+        (
+            AppRole::ApprovalScreen,
+            "Makes this app an approval screen</strong>",
+        ),
+        (AppRole::Launcher, "Makes this app a launcher</strong>"),
+    ] {
+        let page = approve(&view(role, None), &LinkHosts::default(), NOW).into_string();
+        assert!(page.contains(heading), "{heading}: {page}");
+        assert!(!page.contains("will act"), "{page}");
     }
 }
 
