@@ -345,10 +345,7 @@ fn cards(rules: &[Rule], changeable: bool, now: i64) -> Html {
                 dialog.rule-confirm data-rule=(rule.id) aria-labelledby=(format!("remove-{}", rule.id)) {
                     h2 id=(format!("remove-{}", rule.id)) { "Remove this rule?" }
                     (permission(&rule.scope))
-                    p { (super::rule_ending::before(Some(&rule.scope.target)))
-                        @if rule.scope.key_fingerprint.starts_with("device:") {
-                            " Separate device GETs enabled by the operator stay available."
-                        } }
+                    p { (super::rule_ending::before(Some(&rule.scope.target), &rule.scope.key_fingerprint)) }
                     button.btn.deny type="button" data-stop-rule=(format!("/automatic/{}/delete", rule.id)) {
                         "Remove rule and revoke access"
                     }

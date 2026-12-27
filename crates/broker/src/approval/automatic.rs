@@ -572,7 +572,12 @@ pub(super) async fn delete(State(state): State<AppState>, Path(id): Path<Id>) ->
 async fn stop(state: &AppState, id: Id, deleted: bool) -> Response {
     // Only for the words: a rule that cannot be read is stopped all the same.
     let rule = state.requests.automatic_rule(&id).await.ok();
-    let message = pages::rule_ending::after(rule.as_ref().map(|rule| &rule.scope.target), deleted);
+    let scope = rule.as_ref().map(|rule| &rule.scope);
+    let message = pages::rule_ending::after(
+        scope.map(|scope| &scope.target),
+        scope.map_or("", |scope| &scope.key_fingerprint),
+        deleted,
+    );
     match state.requests.stop_automatic_rule(id, deleted).await {
         Ok(AuditOutcome::Recorded) => done(message),
         Ok(AuditOutcome::Missing) => done(format!(

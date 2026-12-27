@@ -4,7 +4,7 @@ Run scripts/playwright-run.sh scripts/check-set-page.py <rendered pages>, with t
 directory that scripts/screenshot-pages.sh wrote (<out-dir>/warden-pages). It checks the
 choices, the button and what is sent, the keyboard, durations that cannot be read, a
 permission that ends while the page is open, a changed set, which permissions a refusal is
-about, denying, opening one permission alone, the live refresh of the card, and what the pages
+about and where it is said, denying, opening one permission alone, the live refresh of the card, and what the pages
 show without JavaScript. The server's answers are mocked, and the page's clock is moved by hand.
 """
 
@@ -208,6 +208,22 @@ def check_refusal(open_page, check):
           and "Permissions denied" in page.locator("main").inner_text(), server.sent)
 
 
+def check_left_over(open_page, check):
+    """A set that is over is answered with a page that has no script, which shows the reason
+    itself. What was kept to say after loading is not said on the page of another set."""
+    page, server = open_page("approve-set")
+    server.finish = (409, {"error": "The agent was revoked."})
+    page.locator('[data-choose="approve"]').click()
+    page.route("**/approve-set.html", lambda route: route.fulfill(
+        content_type="text/html", body="<main>This request has ended</main>"))
+    with page.expect_navigation():
+        page.locator("#approve-set").click()
+    page.goto(page.url.replace("approve-set.html", "approve-set-one.html"))
+    page.locator("#approve-set", has_text="undecided").wait_for()
+    said = page.locator("#result").inner_text()
+    check("a refusal is not said on the page of another set", said == "", said)
+
+
 def without_first(html, count):
     """The page `html` without its first `count` permissions."""
     for _ in range(count):
@@ -285,7 +301,7 @@ def check_alone(open_page, check):
 def check_without_scripts(open_page, check):
     """Nothing can be decided then: the page says so, and offers nothing that would do nothing."""
     for name in ("approve-set", "pending-set", "approve-ssh-cert", "pending", "grants",
-                 "grants-automatic", "automatic-settings", "automatic-changed"):
+                 "grants-automatic", "automatic-settings", "automatic-changed", "enroll"):
         page, _ = open_page(name, scripts=False)
         for summary in page.locator("main summary:visible").all():
             summary.click()
@@ -408,7 +424,7 @@ def main():
             return page, mock
 
         try:
-            for run in (check_choices, check_keyboard, check_ending, check_refusal, check_named,
+            for run in (check_choices, check_keyboard, check_ending, check_refusal, check_named, check_left_over,
                         check_alone, check_without_scripts, check_ended_rule, check_one, check_pending):
                 try:
                     run(open_page, check)

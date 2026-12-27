@@ -19,9 +19,10 @@ fn ending(target: Option<&RuleTarget>) -> (&'static str, &'static str) {
             " Tokens already issued can work for up to an hour.",
         ),
         Some(RuleTarget::Exact(exact)) => match (&exact.access, &exact.details) {
-            (Access::Ssh { .. }, ExactDetails::Ssh { relay: true, .. }) => {
-                ("its SSH grants and closes their open sessions", "")
-            }
+            (Access::Ssh { .. }, ExactDetails::Ssh { relay: true, .. }) => (
+                "its SSH grants and closes their open sessions",
+                " Commands already started on the target can go on.",
+            ),
             (Access::Ssh { .. }, ExactDetails::Ssh { relay: false, .. }) => (
                 "its SSH grants",
                 " Certificates already issued work until they expire, and open sessions can \
@@ -48,15 +49,31 @@ fn ending(target: Option<&RuleTarget>) -> (&'static str, &'static str) {
     }
 }
 
-/// What removing a rule for `target` will do, for the question before it.
-pub(super) fn before(target: Option<&RuleTarget>) -> String {
-    let (revokes, stays) = ending(target);
-    format!("This revokes {revokes}.{stays} Future requests need approval.")
+/// What a rule of a trusted device never covers, so stopping it does not end that either.
+fn device_reads(identity: &str) -> &'static str {
+    if identity.starts_with("device:") {
+        " Separate device GETs enabled by the operator stay available."
+    } else {
+        ""
+    }
 }
 
-/// What stopping a rule for `target` did. It is `deleted`, or else paused.
-pub(in crate::approval) fn after(target: Option<&RuleTarget>, deleted: bool) -> String {
+/// What removing a rule for `target` will do, for the question before it. `identity` is the
+/// key that the rule is bound to, empty if it cannot be read.
+pub(super) fn before(target: Option<&RuleTarget>, identity: &str) -> String {
+    let (revokes, stays) = ending(target);
+    let reads = device_reads(identity);
+    format!("This revokes {revokes}.{stays} Future requests need approval.{reads}")
+}
+
+/// What stopping such a rule did. It is `deleted`, or else paused.
+pub(in crate::approval) fn after(
+    target: Option<&RuleTarget>,
+    identity: &str,
+    deleted: bool,
+) -> String {
     let (revokes, stays) = ending(target);
     let stopped = if deleted { "removed" } else { "paused" };
-    format!("Rule {stopped}. This revokes {revokes}.{stays}")
+    let reads = device_reads(identity);
+    format!("Rule {stopped}. This revokes {revokes}.{stays}{reads}")
 }

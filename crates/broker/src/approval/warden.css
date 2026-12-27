@@ -44,7 +44,7 @@ a{color:var(--primary)}
 .detail{color:var(--muted);font-size:14px}
 /* A browser makes elements of what is in a noscript only without JavaScript: what does nothing then is not shown. */
 body>noscript>p{margin:0;padding:10px 20px;background:var(--soft);color:var(--soft-ink);font-size:15px;font-weight:600;text-align:center}
-body:has(>noscript>p) :is(button[type=button],.choices,.window-field,.window-field+.detail,.seg,.set>.actions,.rule-config,a[href^="/automatic?edit="],main[data-pending]>.lead){display:none!important}
+body:has(>noscript>p) :is(button[type=button],.choices,.window-field,.window-field+.detail,.seg,.set>.actions,.rule-config,a[href^="/automatic?edit="],main[data-pending]>.lead,main.enroll>:is(.lead,.card)){display:none!important}
 .repos.headline{font-size:17px;font-weight:600}
 .repos.headline code{font-size:inherit}
 .legacy{color:var(--muted)}

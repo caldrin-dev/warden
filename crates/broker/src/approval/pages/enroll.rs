@@ -8,7 +8,7 @@ use super::{Nav, icon, key_icon, layout};
 #[must_use]
 pub fn enroll() -> Html {
     let content = html! {
-        main {
+        main.enroll {
             h1 { "Enroll a passkey" }
             p.lead {
                 "Enter the enrollment code from your terminal. On a server, "

@@ -8,7 +8,7 @@
   } = window.wardenParts;
 
   /** Session storage key: the refusal to say after the page was loaded again to show what
-   *  changed. */
+   *  changed, with the path of that page. */
   const SAID = 'warden.set.said';
 
   /** The seconds in a duration such as 2h30m, or null if the server would refuse it. */
@@ -148,7 +148,7 @@
       if (error.status === 409) {
         // The numbers can be others once the page is loaded again.
         try {
-          window.sessionStorage.setItem(SAID, JSON.stringify({ text: error.message, about }));
+          window.sessionStorage.setItem(SAID, JSON.stringify({ path: base, text: error.message, about }));
         } catch (_) {
           // Without session storage the page still shows what waits now.
         }
@@ -278,8 +278,9 @@
       const said = window.sessionStorage.getItem(SAID);
       if (said) {
         window.sessionStorage.removeItem(SAID);
-        const { text, about } = JSON.parse(said);
-        show(named(text, about), false);
+        const { path, text, about } = JSON.parse(said);
+        // A set that is over is answered with a page that says why itself and runs no script.
+        if (path === base) show(named(text, about), false);
       }
     } catch (_) {
       // As above.

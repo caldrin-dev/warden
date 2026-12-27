@@ -83,6 +83,8 @@ fn operation() -> RuleTarget {
     RuleTarget::Operation(Box::new(asked.operation.unwrap().rule_scope()))
 }
 
+const KEY: &str = "SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8";
+
 const TOKENS: &str =
     "This revokes its GitHub token grants. Tokens already issued can work for up to an hour.";
 
@@ -98,7 +100,8 @@ fn each_kind_of_rule_says_what_ends_and_what_does_not() {
         (Some(installation()), TOKENS),
         (
             Some(ssh(true)),
-            "This revokes its SSH grants and closes their open sessions.",
+            "This revokes its SSH grants and closes their open sessions. Commands already started \
+             on the target can go on.",
         ),
         (
             Some(ssh(false)),
@@ -128,11 +131,11 @@ fn each_kind_of_rule_says_what_ends_and_what_does_not() {
     ] {
         let target = target.as_ref();
         assert_eq!(
-            before(target),
+            before(target, KEY),
             format!("{said} Future requests need approval.")
         );
-        assert_eq!(after(target, true), format!("Rule removed. {said}"));
-        assert_eq!(after(target, false), format!("Rule paused. {said}"));
+        assert_eq!(after(target, KEY, true), format!("Rule removed. {said}"));
+        assert_eq!(after(target, KEY, false), format!("Rule paused. {said}"));
     }
 }
 
@@ -146,5 +149,22 @@ fn a_rule_of_mixed_kinds_leaves_out_nothing_that_may_go_on() {
         panic!("not exact")
     };
     mixed.details = signing.details;
-    assert_eq!(before(Some(&RuleTarget::Exact(mixed))), before(None));
+    assert_eq!(
+        before(Some(&RuleTarget::Exact(mixed)), KEY),
+        before(None, KEY)
+    );
+}
+
+/// The question and the answer after it say alike what a device keeps.
+#[test]
+fn a_rule_of_a_device_says_what_the_device_keeps() {
+    let target = api();
+    let kept = "Separate device GETs enabled by the operator stay available.";
+    let said = before(Some(&target), "device:phone");
+    assert!(said.contains(kept), "{said}");
+    for deleted in [true, false] {
+        let said = after(Some(&target), "device:phone", deleted);
+        assert!(said.ends_with(kept), "{said}");
+    }
+    assert!(!before(Some(&target), KEY).contains(kept));
 }
