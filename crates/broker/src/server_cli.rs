@@ -1,7 +1,7 @@
 //! Steps of `warden-server`'s commands.
 
 use std::io::IsTerminal as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -14,7 +14,9 @@ use warden_broker_proto::AgentName;
 use warden_broker_proto::output::{self, Log, Stream, eprintln, println};
 
 use crate::audit::{self, AuditLog};
-use crate::config::{Config, UrlTransport};
+use crate::config::{CatalogConfig, Config, UrlTransport};
+use crate::issuer;
+use crate::policy::{OnePasswordConnect, PolicyError, SecretBackend as _};
 use crate::relay::host_key;
 use crate::requests::{self, AuditOutcome, Clock, StoredEntries, SystemClock, Teller};
 use crate::store::{self, Deployment};
@@ -175,6 +177,39 @@ pub fn relay_key() -> Result<()> {
     output::result(format_args!("{}", text.trim_end()))
         .context("cannot write the key, so run `warden-server relay-key` again")?;
     eprintln!("{}", key.fingerprint());
+    Ok(())
+}
+
+/// `warden-server issuer files`: write the two public files of the issuer in the approved
+/// catalog under `dir`, and print the issuer's URL. `also` names the PEM file of a second
+/// public key to list.
+///
+/// # Errors
+/// There is no issuer, or it cannot be used, or a file cannot be read or written.
+pub async fn issuer_files(dir: PathBuf, also: Option<PathBuf>) -> Result<()> {
+    let settings = CatalogConfig::from_env()?.connect;
+    let connect = OnePasswordConnect::for_diagnostics(&settings).await?;
+    let issuer = connect.issuer().await.map_err(|e| match e {
+        PolicyError::NotFound(tag) => anyhow::anyhow!(
+            "no item in the approved catalog is tagged {tag}: see \"Issuer\" in \
+             docs/1password-items.md"
+        ),
+        other => other.into(),
+    })?;
+    let published = issuer.published();
+    tokio::task::spawn_blocking(move || {
+        let also = also
+            .map(|path| std::fs::read(&path).with_context(|| format!("reading {}", path.display())))
+            .transpose()?;
+        issuer::files::write(&issuer, also.as_deref(), &dir)
+    })
+    .await
+    .context("the task that writes the files failed")??;
+    output::result(format_args!("{}", published.issuer)).context("cannot write the issuer")?;
+    eprintln!(
+        "publish the files as application/json at {} and {}, then run `warden-server doctor`",
+        published.discovery, published.jwks
+    );
     Ok(())
 }
 

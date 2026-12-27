@@ -67,6 +67,8 @@ mod identity;
 #[cfg(test)]
 mod image;
 #[cfg(test)]
+mod issuer_files;
+#[cfg(test)]
 mod launch;
 #[cfg(test)]
 mod listing_logs;

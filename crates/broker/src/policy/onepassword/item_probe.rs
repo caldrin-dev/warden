@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use warden_broker_proto::{SecretName, TargetName};
 
 use super::{API_TAG, ItemSummary, OnePasswordConnect, TARGET_TAG, invalid, with_tag};
+use crate::issuer::Published;
 use crate::policy::{Listing, PolicyError};
 
 /// What doctor found in SSH, API and Nomad items. No text holds a field's
@@ -23,6 +24,8 @@ pub struct ItemsProbe {
     pub aws_targets: usize,
     /// A unique, structurally valid AWS issuer was configured.
     pub aws_issuer: bool,
+    /// What the public files of warden's own issuer must say, if there is a valid one.
+    pub issuer: Option<Published>,
     /// What is wrong, each naming the item and the field.
     pub problems: Vec<String>,
     /// What Connect could not answer for, so that nothing is known of it.
@@ -77,6 +80,11 @@ impl OnePasswordConnect {
                 probe.problems.push("AWS targets require an issuer".into());
             }
             Ok(None) => (),
+            Err(PolicyError::Unavailable(reason)) => probe.unread.push(reason),
+            Err(e) => probe.problems.push(e.to_string()),
+        }
+        match self.read_issuer(&items).await {
+            Ok(issuer) => probe.issuer = issuer.map(|issuer| issuer.published()),
             Err(PolicyError::Unavailable(reason)) => probe.unread.push(reason),
             Err(e) => probe.problems.push(e.to_string()),
         }

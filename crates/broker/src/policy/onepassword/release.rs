@@ -180,10 +180,10 @@ impl OnePasswordConnect {
             .ok_or(PolicyError::NoReleaseKey)
     }
 
-    /// The id and key of every agents' App among `items`, to tell a release App from
-    /// them. Nothing else of their items is read, so nothing else in one refuses a
-    /// release.
-    async fn agent_app_keys_among(
+    /// The id and key of every agents' App among `items`, to tell a release App or the
+    /// issuer's key from them. Nothing else of their items is read, so nothing else in one
+    /// refuses a release.
+    pub(super) async fn agent_app_keys_among(
         &self,
         items: &[ItemSummary],
     ) -> Result<Vec<ReleaseAppKey>, PolicyError> {

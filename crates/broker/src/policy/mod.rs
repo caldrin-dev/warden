@@ -11,6 +11,8 @@ use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{SecretName, TargetName, UnixUser};
 use zeroize::Zeroizing;
 
+use crate::issuer::Issuer;
+
 mod api;
 mod commit_signing_key;
 mod github_app;
@@ -323,6 +325,17 @@ pub trait SecretBackend: Send + Sync + 'static {
     /// Refuses missing, ambiguous or malformed targets.
     async fn aws_target(&self, name: &TargetName) -> Result<AwsTarget, PolicyError> {
         Err(PolicyError::NotFound(name.to_string()))
+    }
+
+    /// Load warden's own issuer, whose key signs its passes. Only the 1Password backend can
+    /// hold one.
+    ///
+    /// # Errors
+    /// [`PolicyError::NotFound`] if none is configured, [`PolicyError::Invalid`] if there are
+    /// several or its key is not known to be a key of its own, or
+    /// [`PolicyError::Unavailable`].
+    async fn issuer(&self) -> Result<Issuer, PolicyError> {
+        Err(PolicyError::NotFound("warden:issuer".to_owned()))
     }
 
     /// Load a dedicated Nomad ACL and TLS identity. Unsupported backends refuse.

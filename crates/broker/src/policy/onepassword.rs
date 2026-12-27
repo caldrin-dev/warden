@@ -13,6 +13,8 @@ use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{SecretName, TargetName};
 use zeroize::Zeroizing;
 
+use crate::issuer::Issuer;
+
 use super::commit_signing_key::{compare_with_ca, compare_with_release_keys};
 use super::{
     ApiSecretPolicy, CaKey, CommitSigningKey, GithubAppKey, GithubPermissionPolicy, LoginSecret,
@@ -40,6 +42,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 
 mod aws;
 mod catalog;
+mod issuer;
 mod item_probe;
 mod items;
 mod listing;
@@ -603,6 +606,11 @@ impl SecretBackend for OnePasswordConnect {
     }
     async fn aws_target(&self, name: &TargetName) -> Result<AwsTarget, PolicyError> {
         self.read_aws_target(name).await
+    }
+    async fn issuer(&self) -> Result<Issuer, PolicyError> {
+        self.read_issuer(&self.summaries().await?)
+            .await?
+            .ok_or_else(|| PolicyError::NotFound(issuer::TAG.to_owned()))
     }
     async fn nomad_target(&self, name: &TargetName) -> Result<super::NomadTarget, PolicyError> {
         self.read_nomad(name).await

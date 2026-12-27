@@ -1,4 +1,4 @@
-//! warden's own signing identity: an OpenID issuer whose two public files the owner
+//! warden's own signing identity: an OIDC issuer whose two public files the owner
 //! publishes, and the passes that it signs.
 //!
 //! Whoever holds the key can pose as warden to every service that trusts the issuer. The
@@ -21,6 +21,8 @@ use url::Url;
 use zeroize::Zeroizing;
 
 use crate::policy::{MIN_MODULUS_BYTES, PolicyError, parse_rsa_key, rsa_key_digest};
+
+pub mod files;
 
 /// How long a pass lives, in seconds.
 const PASS_SECS: i64 = 60;

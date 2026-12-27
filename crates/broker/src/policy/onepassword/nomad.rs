@@ -34,6 +34,18 @@ impl Batch {
             .ok_or_else(|| PolicyError::Unavailable("inconsistent Nomad inventory".into()))?
     }
 
+    /// Whether a target has the key with this digest, in either role. An item that cannot
+    /// be read refuses the answer.
+    pub(super) fn has_key(&self, digest: &[u8; 32]) -> Result<bool, PolicyError> {
+        let mut found = false;
+        for item in self.0.values() {
+            let (Item::Client(target) | Item::Management(NomadManagement(target))) =
+                item.as_ref().map_err(Clone::clone)?;
+            found |= target.keys.contains(digest);
+        }
+        Ok(found)
+    }
+
     fn check(&self, name: &str, id: &str, items: &[super::ItemSummary]) -> Result<(), PolicyError> {
         let item = self
             .0
