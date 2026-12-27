@@ -61,6 +61,17 @@ macro_rules! take_from {
     };
 }
 
+/// Whether [`take_from`] would take one, without taking it.
+macro_rules! left_in {
+    ($table:literal) => {
+        concat!(
+            "SELECT use_day IS DISTINCT FROM $1 OR use_count < $3 FROM ",
+            $table,
+            " WHERE id = $2"
+        )
+    };
+}
+
 /// The statement that claims today's (`$1`) one notice about row `$2` of a table.
 macro_rules! claim_notice_in {
     ($table:literal) => {
@@ -78,6 +89,13 @@ impl DailyUse {
         match self {
             Self::ProxyCall { .. } | Self::RelaySession { .. } => take_from!("grants"),
             Self::LaunchCall { .. } => take_from!("automatic_rules"),
+        }
+    }
+
+    const fn left(&self) -> &'static str {
+        match self {
+            Self::ProxyCall { .. } | Self::RelaySession { .. } => left_in!("grants"),
+            Self::LaunchCall { .. } => left_in!("automatic_rules"),
         }
     }
 
@@ -240,6 +258,21 @@ impl Requests {
             .await?
             .rows_affected();
         Ok(taken > 0)
+    }
+
+    /// Whether [`Self::take_daily_use`] would take one now. A read.
+    pub(crate) async fn has_daily_use(
+        &self,
+        holder: &Id,
+        kind: &DailyUse,
+    ) -> Result<bool, RequestError> {
+        let left: Option<bool> = sqlx::query_scalar(kind.left())
+            .bind(self.clock.now().div_euclid(DAY_SECS))
+            .bind(holder.as_str())
+            .bind(i64::from(self.daily_limit(kind)))
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(left.unwrap_or(false))
     }
 
     /// Record that `holder`, a grant of `agent` or a rule for it, reached its limit and tell

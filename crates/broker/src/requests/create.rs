@@ -56,6 +56,9 @@ fn github_slot(agent: &AgentName, request: &GithubTokenAccess) -> String {
     )
 }
 
+/// Why a window is refused that the provider of a secret does not allow.
+pub(super) const OVER_PROVIDER_LIMIT: &str = "requested window exceeds provider limit";
+
 /// The refusal of a request for what calls through `warden launch` need.
 pub(super) fn not_requested_here(access: &Access) -> RequestError {
     let reason = if matches!(access, Access::Permission(_)) {
@@ -85,7 +88,7 @@ fn known_slot(agent: &AgentName, access: &Access) -> Option<String> {
 }
 
 /// Refuse an access that no policy could allow.
-fn check_form(access: &Access) -> Result<(), RequestError> {
+pub(super) fn check_form(access: &Access) -> Result<(), RequestError> {
     match access {
         Access::Ssh { public_key, .. } => check_ed25519(public_key),
         Access::GithubToken(github) => github_scope::owner(&github.repositories).map(drop),
@@ -95,7 +98,7 @@ fn check_form(access: &Access) -> Result<(), RequestError> {
 }
 
 /// Whether `key` authenticated the enrolled device `agent`.
-fn is_device(agent: &AgentName, key: Option<&str>) -> bool {
+pub(super) fn is_device(agent: &AgentName, key: Option<&str>) -> bool {
     key.is_some_and(|key| key == format!("device:{agent}"))
 }
 
@@ -282,16 +285,15 @@ impl Requests {
         key: Option<&str>,
     ) -> Result<Admission, RequestError> {
         check_form(access)?;
-        let existing = match known_slot(agent, access) {
-            Some(slot) => {
-                // A stale pending row past its expiry must not hold the slot.
-                self.expire_due(Scope::Dedupe(slot.clone())).await?;
-                self.pending_in_slot(&slot).await?
+        if let Some(slot) = known_slot(agent, access) {
+            // A stale pending row past its expiry must not hold the slot.
+            self.expire_due(Scope::Dedupe(slot)).await?;
+        }
+        let existing = match self.pending_like(agent, access).await? {
+            None if matches!(access, Access::Api { .. }) && is_device(agent, key) => {
+                self.live_device_read(agent, access).await?
             }
-            None => match self.pending_for(agent, access).await? {
-                None if is_device(agent, key) => self.live_device_read(agent, access).await?,
-                pending => pending,
-            },
+            pending => pending,
         };
         let Some(existing) = existing else {
             return Ok(Admission::New(self.take_place(agent).await?));
@@ -304,6 +306,18 @@ impl Requests {
             check_key_unbound(&mut conn, agent, target, public_key, self.clock.now()).await?;
         }
         Ok(Admission::Answered(existing))
+    }
+
+    /// The pending request of `agent` that a new one for `access` would join. A read.
+    pub(super) async fn pending_like(
+        &self,
+        agent: &AgentName,
+        access: &Access,
+    ) -> Result<Option<CreatedResponse>, RequestError> {
+        match known_slot(agent, access) {
+            Some(slot) => self.pending_in_slot(&slot).await,
+            None => self.pending_for(agent, access).await,
+        }
     }
 
     /// The pending request of `agent` that asks for exactly `access`, in the same words.
@@ -459,9 +473,7 @@ impl Requests {
                     .await
                     .map_err(RequestError::from_secret_lookup)?;
                 if policy.provider_max.is_some_and(|max| req.window > max) {
-                    return Err(RequestError::Rejected(
-                        "requested window exceeds provider limit".into(),
-                    ));
+                    return Err(RequestError::Rejected(OVER_PROVIDER_LIMIT.to_owned()));
                 }
                 let scope = policy
                     .scope(methods.as_deref(), path_prefix.as_deref())

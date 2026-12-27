@@ -33,6 +33,7 @@ mod commit_signing;
 mod github_token;
 pub(crate) mod launch;
 mod offers;
+mod permissions;
 mod proxy_call;
 mod release;
 
@@ -99,6 +100,10 @@ pub fn router(state: AppState, load: ApiLoad) -> Router {
         .route(
             "/v1/requests/{id}/cancel",
             ending(post(cancel_request), BODY_LIMIT),
+        )
+        .route(
+            "/v1/permissions/check",
+            agent(post(permissions::check), BODY_LIMIT),
         )
         .route("/v1/grants", agent(get(list_grants), BODY_LIMIT))
         .route("/v1/offers", agent(get(offers::list), BODY_LIMIT))

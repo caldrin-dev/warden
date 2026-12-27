@@ -52,9 +52,10 @@ mod operation;
 mod prepare;
 mod scheduled;
 mod scope;
+mod standing;
 
 pub(super) use operation::store_decision;
-pub(crate) use operation::{CallType, OperationScope};
+pub(crate) use operation::{CallType, OperationScope, launcher_policy};
 
 pub(crate) use listed::{RuleList, UnreadableRule};
 pub(crate) use scope::{
