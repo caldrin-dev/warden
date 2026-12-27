@@ -370,7 +370,7 @@ async fn removing_the_rule_under_access_ends_the_permission() {
 async fn a_decision_that_lost_its_call_is_damaged() {
     let f = Fixture::new().await;
     let body = proposal(&f, &request());
-    super::rules::always(&f, "create", &body).await;
+    let (rule, _, _) = Box::pin(super::rules::always(&f, "create", &body)).await;
     let answer = f.post("create", &body).await;
     assert_eq!(answer.json()["status"], "approved");
     change(&f, "UPDATE automatic_decisions SET operation = NULL").await;
@@ -388,4 +388,10 @@ async fn a_decision_that_lost_its_call_is_damaged() {
     assert!(past.contains("cannot be read from the database"), "{past}");
     let rules = f.broker.get("/automatic").await.body;
     assert!(!rules.contains("Asked ahead"), "{rules}");
+
+    // Removing the rule still ends the call that it approved.
+    const LIVE: &str = "SELECT count(*) FROM proxy_operations WHERE phase = 'approved'";
+    let before = count(&f, LIVE).await;
+    stop(&f, &rule, "delete").await;
+    assert_eq!((before, count(&f, LIVE).await), (1, 0));
 }

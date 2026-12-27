@@ -20,7 +20,9 @@ pub(super) async fn recheck(state: &AppState, view: &PendingView) -> Option<Resp
     }
     match state.requests.recheck_release(view).await {
         Ok(()) => None,
-        Err(RequestError::Rejected(message)) => Some(json_error(StatusCode::CONFLICT, message)),
+        Err(e @ (RequestError::Rejected(_) | RequestError::ReleaseUnavailable)) => {
+            Some(json_error(StatusCode::CONFLICT, e.to_string()))
+        }
         Err(e) => Some(request_error(&e)),
     }
 }

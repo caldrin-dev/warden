@@ -38,7 +38,8 @@ fn answer(created: CreatedResponse) -> Requested {
     }
 }
 
-/// Why no approval could give it, for the agent, or `error` if that is not what it says.
+/// Why no approval could give it, for the agent, or `error` if that is not what it says: when
+/// GitHub or the secret backend cannot be asked now, a later try can succeed.
 fn impossible(error: RequestError) -> Result<Requested, RequestError> {
     match error {
         RequestError::Rejected(_)

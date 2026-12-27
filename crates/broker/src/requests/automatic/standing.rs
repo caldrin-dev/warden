@@ -17,9 +17,6 @@ use crate::requests::{RequestError, Requests};
 pub(super) const NOT_ENROLLED: &str = "this agent is not enrolled for launches of this project and \
                             repository on this target";
 
-/// Why the grant for a release that its rule hands out again is of no use.
-const NO_STEP_LEFT: &str = "every step of the live grant for this release was used";
-
 impl RuleScope {
     /// The answer of a rule that approves, if it does not end before `end`. Each grant that it
     /// gives can be shorter: the next request is approved in the same way.
@@ -55,9 +52,8 @@ impl Requests {
         match live {
             Live::NeedsReview => return Ok(None),
             Live::Equivalent(grant) => {
-                if let Some(reason) = self.nothing_left(agent, &grant).await? {
-                    let reason = reason.to_owned();
-                    return Ok(Some(Answer::Impossible { reason }));
+                if let Some(answer) = self.nothing_left(agent, &grant).await? {
+                    return Ok(Some(answer));
                 }
             }
             Live::Vacant => {}
@@ -65,21 +61,27 @@ impl Requests {
         Ok(rule.scope.answer_until(end))
     }
 
-    /// Why `grant` of `agent`, which its rule would hand out again, is of no use now, if it is
-    /// not.
+    /// The answer when `grant` of `agent`, which its rule would hand out again, is of no use
+    /// now.
     async fn nothing_left(
         &self,
         agent: &AgentName,
         grant: &GrantView,
-    ) -> Result<Option<&'static str>, RequestError> {
+    ) -> Result<Option<Answer>, RequestError> {
         Ok(match &grant.access {
             GrantAccess::CommitSigning(_) if !self.has_signature(&grant.grant_id).await? => {
-                Some(DAILY_LIMIT)
+                Some(Answer::Impossible {
+                    reason: DAILY_LIMIT.to_owned(),
+                })
             }
             GrantAccess::Release(held) => {
                 let (repository, tag) = (&held.repository, &held.tag);
                 match self.active_release(agent, repository, tag).await? {
-                    Some(release) if !self.has_step_left(&release).await? => Some(NO_STEP_LEFT),
+                    // Its tag is on GitHub by now, so the rule no longer fits and the owner
+                    // is asked.
+                    Some(release) if !self.has_step_left(&release).await? => {
+                        Some(Answer::NeedsApproval)
+                    }
                     _ => None,
                 }
             }

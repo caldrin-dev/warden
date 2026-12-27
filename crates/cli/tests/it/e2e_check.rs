@@ -211,4 +211,6 @@ async fn an_older_broker_is_named_as_the_reason() {
     assert_eq!(broker.join().unwrap(), ["POST /v1/permissions/check"]);
     assert_eq!(stdout, "");
     assert!(stderr.contains("too old to check permissions"), "{stderr}");
+    // A broker of this very version can lack the route.
+    assert!(!stderr.contains(env!("CARGO_PKG_VERSION")), "{stderr}");
 }

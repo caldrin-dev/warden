@@ -274,8 +274,10 @@ defends against it.
 - **An approval is forged, replayed, widened or applied to a different request
   than the one displayed.** Approval needs a WebAuthn assertion from an
   enrolled passkey. The approval token is at least 128 bits of randomness,
-  stored only as a SHA-256 hash, single use, tied to one request and expiring
-  with it. A request has one valid token at a time. The owner can choose 1 minute through 365 days
+  stored only as a SHA-256 hash, single use, tied to one request, or to the requests
+  that an agent made together, and expiring with them. A request has one valid token at a
+  time. One made together with others has the one of all of them too, and gets a link of its
+  own only when the owner opens it alone. The owner can choose 1 minute through 365 days
   for any grant. An approval is
   valid only on the approved target: the certificate's single principal is
   `warden:<target>:<user>`, which only that target's host maps to the account
@@ -402,6 +404,16 @@ could show one thing and have the passkey sign another, and needs no signature t
   the first completion attempt.
 - The assertion is verified against that stored state, so it cannot be used
   for another request or another window, and a replay finds no state.
+- **Several requests made together** are ordinary requests, each with its own fingerprint, that
+  share a link and [one page](agent-usage.md#asking-for-several-permissions-at-once). One
+  passkey decides all that wait. The choices are sent once, when the ceremony begins, and the
+  end takes none from the browser. The server keeps a digest of the set, the hash of the link's
+  token and, for each request, its ID, its fingerprint, the destination shown, the choice, the
+  duration and the rule that is saved. It works the digest out again from the stored requests and
+  the current policy before it checks the assertion. Any difference refuses all of it: another destination, a changed
+  request, one that ended or was decided alone, or a new link from Pending. The approvals, the
+  rules, the denials of what was left out and their audit entries are one commit, or nothing
+  changes. The agent has no part in the choices, and nothing is chosen when the page opens.
 - What an assertion approves, a request, an operation or a rule, is committed only if its
   passkey is enrolled at that moment. The transaction that records the decision checks it
   while it holds the write lock, which removing a passkey takes too. Otherwise nothing is
@@ -997,6 +1009,20 @@ These were recorded during implementation and are accepted for this release.
   request is taken. Like the other calls that only read warden's state, it has no
   limit on how often it is made. An answer of `allowed` gives nothing: the real
   request or call is checked again.
+- **An agent can ask for up to 20 permissions with one notification.**
+  `POST /v1/permissions/request` makes an ordinary request for each one that is missing.
+  - They take one place in the request limits. So with the default of 5 places an agent can
+    have 100 requests waiting, and make 200 every 10 minutes, where it was 5 and 10. The owner
+    still gets as many notifications as before, and more to read behind each.
+  - The owner may approve all without reading. A dangerous permission can hide among harmless
+    ones: the notification names only the first five, and **Approve all** takes one tap. Against that, each
+    permission has a card with the warnings of a page of its own, the sensitive GitHub
+    permissions are also named at the top, nothing is chosen beforehand, and the button says how
+    many of how many it approves. This rests on the owner reading the page, as for one request.
+  - A request of the set that is damaged in the database cannot be approved. The page says so,
+    and the others can be decided: it is denied with them. If its ID is damaged, the page of the
+    set does not open, and Pending shows each of the others alone. The damaged one can then not
+    be denied, and it ends for good only when its time is over, as for a request made alone.
 - **A client dies with a request pending.** Once a client has waited for a request with a
     long poll, the broker cancels the request two minutes after the last such wait ended,
     and the approval page, Pending, the history and the audit log call it a caller timeout.

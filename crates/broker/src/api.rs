@@ -247,6 +247,7 @@ const fn status_of(e: &RequestError) -> Option<StatusCode> {
         RequestError::Limited(_) => Some(StatusCode::TOO_MANY_REQUESTS),
         RequestError::Unavailable(_)
         | RequestError::GithubUnavailable
+        | RequestError::ReleaseUnavailable
         | RequestError::Contended => Some(StatusCode::SERVICE_UNAVAILABLE),
         RequestError::UnknownAgent(_)
         | RequestError::Agent(_)

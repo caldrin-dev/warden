@@ -199,7 +199,10 @@ impl Requests {
         Ok(rule.unwrap_or(Answer::NeedsApproval))
     }
 
-    /// The live grants of `agent` that can cover any of `needs`.
+    /// The live grants that can cover one of `needs`.
+    ///
+    /// # Errors
+    /// As [`Self::check_needs`].
     pub(super) async fn live_grants(
         &self,
         agent: &AgentName,

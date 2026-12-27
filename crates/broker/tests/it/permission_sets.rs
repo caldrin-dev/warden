@@ -3,6 +3,7 @@
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use warden_broker::requests::RequestLimits;
+use warden_broker::testkit::upstream::Scripted;
 use warden_broker::testkit::wait::within_hang;
 use warden_broker::testkit::{
     CapturingNotifier, FakeBackend, TEST_START, TestBroker, TestResponse,
@@ -128,6 +129,35 @@ async fn what_waits_or_cannot_be_given_is_not_requested() {
     let again = ask(&broker, &key, vec![api(1), api(2)]).await;
     assert_eq!(again.status, StatusCode::OK, "{}", again.body);
     assert!(again.json()["set"].is_null(), "{}", again.body);
+}
+
+/// What cannot be looked up now is not impossible: the agent is told to try again, and nothing
+/// waits for the owner until it does.
+#[tokio::test]
+async fn an_outage_is_no_answer_about_a_permission() {
+    let (broker, key, github) = crate::release::ready().await;
+    let secret = FakeBackend::example_api_secret();
+    broker.backend.set_api_secret(secret, "not-a-real-secret");
+    let needs = vec![api(1), need(&crate::release::asked("nightly run")), ssh()];
+    let github = github.unwrap();
+
+    let down = Scripted::with_body(500, "{}");
+    github.github_release().answer_everything_with(down);
+    let refused = ask(&broker, &key, needs.clone()).await;
+    assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(refused.body.contains("try again"), "{}", refused.body);
+    github.github_release().answer_normally();
+
+    broker.backend.set_target_outage(Some("connect down"));
+    let refused = ask(&broker, &key, needs.clone()).await;
+    assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(refused.body.contains("try again"), "{}", refused.body);
+    broker.backend.set_target_outage(None);
+    assert_eq!(stored(&broker).await, 0);
+
+    let asked = ask(&broker, &key, needs).await;
+    assert_eq!(asked.status, StatusCode::CREATED, "{}", asked.body);
+    assert_eq!(stored(&broker).await, 3);
 }
 
 #[tokio::test]

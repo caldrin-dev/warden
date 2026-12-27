@@ -1254,17 +1254,21 @@ requests were made, `200` if none was, with a result for each need in order:
 `set` is absent if no request was made for the owner. `POST
 /v1/requests/{set}/cancel` withdraws all of the set that is pending. A wait for one
 request of a set counts for all of them: when nobody waits for any, [they end
-together](#what-ended-a-request).
+together](#what-ended-a-request). So keep one long poll open, on any that is still
+pending, and ask for the others with `wait=0` every few seconds: a long poll for each
+could use up the agent's 16 waits.
 
 - `400`: a need that no request may have, two needs that replace each other or have
   the same key, or a permission for `warden launch` that is not allowed already.
   The error names the need by its place, from 1.
 - `409`: an SSH key that another grant or request has.
 - `429`: the agent's [limits](configuration.md#request-limits).
+- `503`: GitHub or the secret backend could not be asked about one of them. That is
+  never answered as `impossible`: ask for all of them again shortly.
 - `404`: a broker without this route.
 
 After an error no request of the call waits for the owner. A grant that a rule gave
-before a `429` stays.
+before a `429` or a `503` stays.
 
 ### `GET /v1/grants`
 

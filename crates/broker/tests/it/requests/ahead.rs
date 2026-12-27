@@ -350,6 +350,23 @@ async fn sign_times(broker: &TestBroker, day: i64, used: i64) {
         .unwrap();
 }
 
+/// What the rule was saved for, and with which key, is not known any more.
+#[tokio::test]
+async fn a_grant_that_the_decision_of_its_rule_lost_is_of_no_use() {
+    let asker = Asker::of("commit_signing").await;
+    let (broker, key) = (&asker.broker, &asker.key);
+    enable(broker, key, &asker.request(Window::M15)).await;
+    let path = "/v1/commit-signing/key";
+    let read = async || broker.api_signed(key, AGENT, "GET", path, b"").await.status;
+    assert_eq!(read().await, StatusCode::OK);
+    let lost = sqlx::query("UPDATE automatic_decisions SET grant_id = NULL")
+        .execute(&broker.state().pool)
+        .await
+        .unwrap();
+    assert_eq!(lost.rows_affected(), 1);
+    assert_eq!(read().await, StatusCode::FORBIDDEN);
+}
+
 #[tokio::test]
 async fn a_rule_hands_out_the_same_used_up_signing_grant() {
     let broker = TestBroker::with_commit_signing_per_day(2).await;

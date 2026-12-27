@@ -91,6 +91,15 @@ fn set_of(row: &PgRow) -> Option<Id> {
     set?.parse().ok()
 }
 
+/// The sets of `rows` in which the id of a request is damaged. Neither the page of such a set nor
+/// its link can be made, so its requests count as made alone: the owner decides each by itself.
+fn broken_sets(rows: &[PgRow]) -> Vec<Id> {
+    rows.iter()
+        .filter(|row| parse::<Id>(row, "id").is_err())
+        .filter_map(set_of)
+        .collect()
+}
+
 /// A pending request that cannot be read, because the database is damaged. It holds what
 /// can still be told and is needed to deny it, each `None` if that is damaged too.
 #[derive(Debug, Clone)]
@@ -148,6 +157,7 @@ impl Requests {
         // Once the backend is out, one wait for it is enough: the list must still
         // come up, for the owner to deny from.
         let mut backend_out = false;
+        let broken = broken_sets(&rows);
         for row in &rows {
             let Ok(mut entry) = read_pending(row) else {
                 list.unreadable.push(UnreadableRequest::of(row));
@@ -162,7 +172,7 @@ impl Requests {
                     }
                 }
             }
-            list.add(entry, set_of(row));
+            list.add(entry, set_of(row).filter(|set| !broken.contains(set)));
         }
         Ok(list)
     }
@@ -182,11 +192,12 @@ impl Requests {
         .fetch_all(&self.pool)
         .await?;
         let mut waiting: Vec<PendingExpiry> = Vec::with_capacity(rows.len());
+        let broken = broken_sets(&rows);
         for row in &rows {
             let Ok(id) = parse::<Id>(row, "id") else {
                 continue;
             };
-            let set = set_of(row);
+            let set = set_of(row).filter(|set| !broken.contains(set));
             let known = set
                 .as_ref()
                 .and_then(|set| waiting.iter_mut().find(|one| one.id == *set));
