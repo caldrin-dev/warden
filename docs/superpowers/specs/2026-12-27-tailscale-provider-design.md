@@ -134,7 +134,7 @@ sessions may ever be given. That list is the ceiling. Warden never changes the p
 
 Doctor exchanges a pass for a parent token, reads the parent's own entry, and reports
 its scopes and tags. It warns when `federated_keys` is missing. `warden list` shows the
-target, and `warden-server` shows the ceiling in the catalog page.
+target and the ceiling that the broker last read.
 
 The running broker reads the ceiling itself, since doctor keeps nothing for it: at
 start, every ten minutes with the sweep, and again after Tailscale refuses a scope. It
@@ -257,7 +257,14 @@ gives them one that is worth nothing:
   tool reads it from the environment.
 - It removes the `Authorization` header of every request before the request is bound
   and shown, so nothing that the tool sends as a credential reaches the broker or
-  Tailscale. A real key that a session puts there is dropped the same way.
+  Tailscale. A real key that a session puts there is dropped the same way. For a Nomad
+  target the launcher keeps refusing such a request, as it does today.
+- It passes `If-Match` on, and returns `ETag`, because Tailscale's policy file is
+  changed safely with them. Today's launcher returns only the content type, Nomad's
+  own headers and `Retry-After`.
+- A checkout's launch profile names one target today. It gains a list of targets, and
+  `warden launch --target` chooses among them, so that one checkout can reach both a
+  Nomad cluster and a tailnet.
 - A tool that is set up with an OAuth client first asks `/api/v2/oauth/token` for a
   token. The launcher answers that call itself with the placeholder and sends nothing
   to Tailscale.
