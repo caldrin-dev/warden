@@ -262,6 +262,21 @@ seconds for one that just lost its connection, and has no other limit but 30 sec
 log. To go back, see [Going back to 0.37.0](upgrading.md#going-back-to-0370). Without 0011, the new
 release refuses what it refuses [without 0010](#migration-0010), and names this file.
 
+### Migration 0012
+
+[0012_operation_not_sent.sql](../crates/broker/postgres/0012_operation_not_sent.sql) lets the table
+`proxy_operations` say that an approved call was never sent: it adds the column `login_status`, the
+HTTP status of warden's refused login, and lets `ended_by` be `login refused`. It deletes nothing and
+needs no new grant. Last, it changes `broker_identity.version` from 4 to 5. Fresh installations and
+offline SQLite imports apply it themselves.
+
+For an existing installation, apply it once, as the schema owner, with the state schema first on the
+search path, while the broker is stopped, after 0011 and before you start the new broker, as
+[Upgrading from 0.38.0](upgrading.md#upgrading-from-0380) says. As 0011 does, it is applied whole or
+not at all, refuses while a broker runs, and waits 5 seconds for one that just lost its connection.
+0.38.0 refuses the database after it. Without it, the new release refuses what it refuses
+[without 0010](#migration-0010), and names this file.
+
 ### Migration 0013
 
 [0013_federation_kinds.sql](../crates/broker/postgres/0013_federation_kinds.sql) lets the policy
@@ -274,10 +289,9 @@ has the two kinds already. So it can be applied again, and one that `stage-catal
 release made has it. It does not depend on the search path, leaves the state version as it is, and needs
 no new grant.
 
-For an existing installation, apply it as the owner of the schema `warden_catalog`, after 0011 and before
+For an existing installation, apply it as the owner of the schema `warden_catalog`, after 0012 and before
 you start the new broker, as [Upgrading from 0.38.0](upgrading.md#upgrading-from-0380) says. Without it,
-the new release refuses what it refuses [without 0010](#migration-0010), and names this file. 0.38.0 works
-after it, as long as the catalog has no entry of the two kinds.
+the new release refuses what it refuses [without 0010](#migration-0010), and names this file.
 
 ## Proxy operation records
 

@@ -2,7 +2,7 @@
 //! tested with the launcher, in `native::nomad::exchange::launch`.
 use http::{Method, uri::PathAndQuery};
 use warden_broker::{
-    operation::{Error, Ledger, Status},
+    operation::{Error, Ledger, Sent, Status},
     requests::{Clock as _, FAR_FUTURE},
     testkit::{TEST_START, TestBroker},
 };
@@ -90,7 +90,7 @@ async fn only_one_consumer_can_dispatch_the_approved_bytes() {
             || async { Some(scope.clone()) },
             async |guard| {
                 guard.before_send().await.unwrap();
-                Some(200)
+                Sent::Answered(200)
             },
         )
         .await;
@@ -128,7 +128,7 @@ async fn restart_cannot_repeat_a_write_with_a_lost_reply() {
                 || async { Some(scope.clone()) },
                 async |guard| {
                     guard.before_send().await.unwrap();
-                    None::<u16>
+                    Sent::<u16>::Unknown
                 }
             )
             .await,
@@ -284,7 +284,7 @@ async fn closing_generation_stops_active_stream_and_future_requests() {
                     .close(&scope.principal, &scope.generation)
                     .await
                     .unwrap();
-                std::future::pending::<Option<u16>>().await
+                std::future::pending::<Sent<u16>>().await
             },
         )
         .await;
@@ -329,7 +329,10 @@ async fn delayed_dispatch_checks_deadline() {
     let dispatch = ledger.consume(&op, scope, request()).await.unwrap();
     broker.clock.advance(300);
     let result = dispatch
-        .run(|| async { Some(scope.clone()) }, async |_| Some(200))
+        .run(
+            || async { Some(scope.clone()) },
+            async |_| Sent::Answered(200),
+        )
         .await;
     assert!(matches!(result, Err(Error::Refused)));
     ledger.revoke(&op).await.unwrap();
@@ -349,7 +352,7 @@ async fn revocation_during_exchange_prevents_the_application_request() {
             async |guard| {
                 ledger.revoke(&op).await.unwrap();
                 assert!(matches!(guard.before_send().await, Err(Error::Refused)));
-                None::<u16>
+                Sent::<u16>::Unknown
             },
         )
         .await;
@@ -366,7 +369,10 @@ async fn changed_policy_after_consumption_refuses_dispatch() {
     let mut changed = scope.clone();
     changed.authority = "1".repeat(64).parse().unwrap();
     let result = dispatch
-        .run(|| async { Some(changed.clone()) }, async |_| Some(200))
+        .run(
+            || async { Some(changed.clone()) },
+            async |_| Sent::Answered(200),
+        )
         .await;
     assert!(matches!(result, Err(Error::Refused)));
 }
@@ -423,7 +429,7 @@ async fn revocation_during_final_launch_check_blocks_send() {
             async |guard| {
                 exchanged.store(true, Ordering::SeqCst);
                 assert!(matches!(guard.before_send().await, Err(Error::Refused)));
-                None::<u16>
+                Sent::<u16>::Unknown
             },
         )
         .await;
@@ -450,7 +456,7 @@ async fn lost_launch_during_exchange_blocks_application_send() {
             async |guard| {
                 active.store(false, std::sync::atomic::Ordering::SeqCst);
                 assert!(matches!(guard.before_send().await, Err(Error::Refused)));
-                None::<u16>
+                Sent::<u16>::Unknown
             },
         )
         .await;

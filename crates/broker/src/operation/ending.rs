@@ -43,11 +43,13 @@ pub(crate) enum EndedBy {
     NoRepositories,
     /// The approved call was not sent in time. Never stored: the time alone says it.
     NotSent,
+    /// The provider refused warden's own login or setup, so the approved call was never sent.
+    LoginRefused,
 }
 
 impl EndedBy {
     /// Each of them. [`Self::of`] finds only what is here.
-    pub(crate) const ALL: [Self; 13] = [
+    pub(crate) const ALL: [Self; 14] = [
         Self::Owner,
         Self::Agent,
         Self::LaunchClosed,
@@ -61,6 +63,7 @@ impl EndedBy {
         Self::NotNotified,
         Self::NoRepositories,
         Self::NotSent,
+        Self::LoginRefused,
     ];
 
     /// The one that `word` names.
@@ -85,6 +88,7 @@ impl EndedBy {
             Self::NotNotified => "not notified",
             Self::NoRepositories => "no repositories named",
             Self::NotSent => "not sent in time",
+            Self::LoginRefused => "login refused",
         }
     }
 }

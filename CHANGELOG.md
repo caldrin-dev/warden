@@ -6,10 +6,10 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
-**Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0013, then
-start the new version, as [Upgrading from
-0.38.0](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380) says. The new broker does not start without 0013
-if it has a policy catalog.
+**Schedule a stopped upgrade.** Stop the broker, back up the database, apply migrations 0012 and 0013,
+then start the new version, as [Upgrading from
+0.38.0](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380) says. The new broker does not start
+without them, and 0.38.0 refuses the database once 0012 is applied.
 
 ### Added
 
@@ -17,6 +17,13 @@ if it has a policy catalog.
   that other services can trust without a stored secret. It is one 1Password item. `warden-server issuer
   files <dir>` writes its two public files, for you to publish, and `warden-server doctor` checks what is
   published. Nothing uses it yet.
+
+### Changed
+
+- An approved call that was never sent, because Nomad refused or did not answer warden's own
+  login, or warden could not set the call up, now says `Not sent: … Nothing was changed, and you
+  can ask again.` in History, to the agent and to the launcher. It used to read as one that may
+  have been carried out.
 
 ## [0.38.0] - 2026-12-27
 

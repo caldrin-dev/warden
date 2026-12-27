@@ -31,10 +31,10 @@ pub(crate) async fn management_login(
     guard: &crate::operation::Guard<'_>,
     target: &crate::policy::NomadManagement,
     state: &crate::AppState,
-) -> Option<(Zeroizing<String>, i64)> {
+) -> Result<(Zeroizing<String>, i64), Option<u16>> {
     let scope = guard.scope();
     if scope.destination.as_str() != target.destination() {
-        return None;
+        return Err(None);
     }
     let now = state.clock.now();
     let claims = json!({
@@ -43,9 +43,21 @@ pub(crate) async fn management_login(
         "iat":now, "exp":now.saturating_add(60).min(guard.live_until()),
         "jti":guard.digest()
     });
-    let request = login_request(&target.0, &claims, state.config.proxy.timeout).ok()?;
-    let body = bounded(request.send().await.ok()?, 65536).await.ok()?;
-    let login: Login<'_> = serde_json::from_slice(&body).ok()?;
+    let request =
+        login_request(&target.0, &claims, state.config.proxy.timeout).map_err(|_| None)?;
+    let response = request.send().await.map_err(|_| None)?;
+    let status = response.status().as_u16();
+    if status != 200 {
+        return Err(Some(status));
+    }
+    let body = bounded(response, 65536).await.map_err(|_| None)?;
+    management_token(&body, state).ok_or(None)
+}
+
+/// The secret and the end of the management token that a login answered with, if it is one
+/// that warden may use.
+fn management_token(body: &[u8], state: &crate::AppState) -> Option<(Zeroizing<String>, i64)> {
+    let login: Login<'_> = serde_json::from_slice(body).ok()?;
     let issued = login.create_time?.parse::<jiff::Timestamp>().ok()?;
     let expires = login.expiration_time.parse::<jiff::Timestamp>().ok()?;
     let now = state.clock.now();
