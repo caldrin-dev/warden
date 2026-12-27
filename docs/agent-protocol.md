@@ -1121,10 +1121,10 @@ brokers of 0.36.0 and earlier.
 
 An [operation of `warden launch`](#launcher-operations) that still waits is also `cancelled`
 when its launch ends or the broker restarts. It gives no grant, so it is never `approved` here.
-Once the owner approved it, the state is:
+Once the owner or a rule approved it, the state is:
 
 - `error` while the launch can still use the approval, and once it used it. This does not mean
-  that anything failed: `message` says that the owner approved the operation, and which of
+  that anything failed: `message` says that the operation was approved, and which of
   these holds. The launch can still use the approval, or it used it. Then `message` says how far
   the operation went, in the words that the owner reads in History: completed, refused by the
   provider, answered with a redirect or an error, or outcome unknown, and for a

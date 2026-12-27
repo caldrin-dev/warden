@@ -387,14 +387,10 @@ limit longer than the owner's time to answer, or none. The launch has no time li
 ends with the tool, or when the launcher has not reached the broker for 15 minutes.
 
 If the tool leaves after its call was sent, the launch fails, whatever the exit status of the
-tool. The launcher first waits for the outcome, for at most 310 seconds, and says so on stderr
+tool, and takes no further call. The launcher first waits for the outcome, for at most 310 seconds, and says so on stderr
 once the tool has ended. Do not stop it then. The error says what the provider answered, or that
 the outcome is unknown: check what the call did before you run the command again, or it may be
 done twice.
-
-If the tool gives up on a call that was already sent, the launch takes no further call and fails,
-even when the tool exits with 0. The error says that the call was sent and what the provider
-answered, or that the outcome is unknown: check what the call did before you run the command again.
 
 For [blocking reads](proxy-operation.md#nomad-blocking-reads), allow
 time for Nomad to respond before the two-minute token expires. A timeout spends
