@@ -9,7 +9,7 @@ use ssh_key::{Algorithm, PrivateKey};
 use warden_broker::policy::{ReleaseAppKey, ReleaseSigningKey};
 use warden_broker::testkit::CapturingNotifier;
 use warden_broker::testkit::github_app::{RSA2048_PKCS8, token_answer};
-use warden_broker::testkit::upstream::Scripted;
+use warden_broker::testkit::github_release::INSTALLATION_ID;
 use warden_broker_proto::release::RepoName;
 
 use super::{REPO, REPO_ID, Setup, now, setup, text, wait};
@@ -29,14 +29,18 @@ fn offer_releases(s: &Setup) {
     let repository: RepoName = REPO.to_owned().try_into().unwrap();
     let github = s.upstream.github_release();
     github.install(&repository);
-    github.add_commit(
-        &repository,
-        HEAD,
-        "Fix it\n",
-        "2026-11-07T10:30:00Z",
-        &[],
-    );
+    github.add_commit(&repository, HEAD, "Fix it\n", "2026-11-07T10:30:00Z", &[]);
     github.set_default_branch(&repository, "main", HEAD);
+    // The fake's own token has ended by the real time, which this broker keeps.
+    let token = token_answer(
+        "ghs_example_release_token",
+        now() + 3600,
+        &[(REPO_ID, REPO)],
+        &[("contents", "write"), ("metadata", "read")],
+        "selected",
+    );
+    let route = format!("/{INSTALLATION_ID}/access_tokens");
+    github.answer_path_with(&route, token);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -89,5 +93,4 @@ async fn a_github_token_and_a_release_are_asked_for_together() {
         .output()
         .unwrap();
     assert_eq!(check.status.code(), Some(0), "{}", text(&check.stdout));
-    let _ = Scripted::with_body(200, "");
 }
