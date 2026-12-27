@@ -11,8 +11,8 @@ use warden_broker_proto::{
     Window, fingerprint,
 };
 
+use super::approve::approve_row;
 use super::automatic::{PreparedRules, Rule, RulePlan, store_decision};
-use super::decide::approve_row;
 use super::insert::{Attached, Call};
 use super::limits::Place;
 use super::revocation::{commit_ending, end_access};

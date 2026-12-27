@@ -126,6 +126,7 @@ pub(crate) use self::trimmed::Extent;
 pub(crate) use self::unused::UNUSED;
 pub use self::unused::{UNUSED_DAYS, Unused};
 
+mod approve;
 mod create;
 mod decide;
 mod expiry;
