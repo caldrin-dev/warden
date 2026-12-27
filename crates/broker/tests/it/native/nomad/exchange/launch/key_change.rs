@@ -7,9 +7,10 @@ use warden_broker::requests::{Clock as _, FAR_FUTURE};
 use warden_broker::test_keys::random_key;
 use warden_broker::testkit::upstream::Gate;
 use warden_broker::testkit::wait::until;
+use warden_broker::testkit::{break_audit_log, repair_audit_log};
 use warden_broker_proto::operation::Principal;
 
-use super::access::history;
+use super::access::{assert_none_listed, history, revoke};
 use super::deploy::{execute, propose};
 use super::requests::PATH;
 use super::rules::{always, asked, call, deployment, project, proposal, relaunch, state, stop};
@@ -167,19 +168,49 @@ async fn the_same_key_ends_nothing() {
     assert_eq!(ended(&f).await, []);
 }
 
+/// A key change that the audit log cannot record changes neither the key nor what the rules
+/// approved.
+#[tokio::test]
+async fn a_key_change_that_cannot_be_recorded_ends_nothing() {
+    let f = Fixture::new().await;
+    let body = proposal(&f, &request());
+    let (_, _, unsent) = always(&f, "create", &body).await;
+    let new = random_key(Algorithm::Ed25519);
+    let public = AgentPublicKey::parse(&new.public_key().to_openssh().unwrap()).unwrap();
+    let state_of = f.broker.state();
+    let agent = "launcher".parse().unwrap();
+    let now = f.broker.clock.now();
+
+    break_audit_log(&state_of.pool).await;
+    let refused = set_key_audited(&state_of.pool, &state_of.audit, &agent, &public, now).await;
+    assert!(refused.is_err());
+    repair_audit_log(&state_of.pool).await;
+
+    assert_eq!(state(&f).await, "enabled");
+    // Asked with the old key, which still works.
+    assert_eq!(f.status(&unsent).await, "approved");
+    assert_eq!(ended(&f).await, []);
+}
+
 /// What can end a call again after its launch closed.
 #[derive(Clone, Copy, Debug)]
 enum Later {
     RuleRemoved,
     KeyChanged,
     AgentRevoked,
+    OwnerRevokes,
 }
 
 /// A launch that closes while the clock is wrong records nothing. It ended its call all the
 /// same, and what happens later does not change what the agent reads.
 #[tokio::test]
 async fn a_closed_launch_stays_what_ended_its_call() {
-    for later in [Later::RuleRemoved, Later::KeyChanged, Later::AgentRevoked] {
+    for later in [
+        Later::RuleRemoved,
+        Later::KeyChanged,
+        Later::AgentRevoked,
+        Later::OwnerRevokes,
+    ] {
         let f = Box::pin(Fixture::new()).await;
         let body = proposal(&f, &request());
         let (rule, _, unsent) = Box::pin(always(&f, "create", &body)).await;
@@ -203,6 +234,24 @@ async fn a_closed_launch_stays_what_ended_its_call() {
                 let agent = "launcher".parse().unwrap();
                 let requests = &f.broker.state().requests;
                 requests.revoke_agent(&agent).await.unwrap();
+            }
+            Later::OwnerRevokes => {
+                // Access no longer offers it, but a page that was open before does.
+                assert_none_listed(&f).await;
+                let id: String = sqlx::query_scalar(
+                    "SELECT request_id FROM proxy_operations WHERE operation=$1",
+                )
+                .bind(
+                    operation(&unsent["operation_b64"])
+                        .scope()
+                        .operation
+                        .as_str(),
+                )
+                .fetch_one(&f.broker.state().pool)
+                .await
+                .unwrap();
+                let over = revoke(&f, &id).await;
+                assert_eq!(over.status, StatusCode::CONFLICT, "{}", over.body);
             }
         }
         let left = ("approved".to_owned(), None);

@@ -221,7 +221,7 @@ say it:
 revoked`, `broker restarted`, `automatic approval rule stopped` or `agent key changed`. A single call whose approval
 was used never reads as revoked, whatever stopped it. One whose time is over ended by that, and
 nothing that happens later changes its record, except that the owner can still revoke one that was
-not sent. When a deployment is revoked, each step that was under way or allowed has an entry of
+not sent while its launch is open. When a deployment is revoked, each step that was under way or allowed has an entry of
 its own.
 
 The `approved` entry of a call that a rule approved has `rule_id` and `revision`, and no
