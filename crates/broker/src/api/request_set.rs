@@ -19,12 +19,11 @@ pub(super) async fn create(
     RawQuery(query): RawQuery,
     ApiJson(asked): ApiJson<SetRequest>,
 ) -> Result<(StatusCode, Json<SetResponse>), Failure> {
-    let key = Some(identity.0.as_str());
     // As for a single request.
     let accepts_partial = says(query.as_deref(), "partial", "1");
     let answered = state
         .requests
-        .request_set(&agent, &asked, key, accepts_partial)
+        .request_set(&agent, &asked, &identity.0, accepts_partial)
         .await?;
     let status = match &answered.set {
         Some(set) => {

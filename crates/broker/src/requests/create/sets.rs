@@ -2,10 +2,11 @@
 //! request. They are stored together, ring the owner once, take one place in the agent's
 //! limits, and share the ID and the link of their set.
 
-use warden_broker_proto::permissions::MAX_NEEDS;
+use warden_broker_proto::permissions::{Answer, MAX_NEEDS, Need};
 use warden_broker_proto::request_set::{Requested, SetRequest, SetResponse};
 use warden_broker_proto::{Access, AgentName, CreateRequest, CreatedResponse, Id, fingerprint};
 
+use super::super::ahead::is_same_key;
 use super::super::insert::{InSet, NewRow, check_key_unbound, created_event, store_row};
 use super::super::limits::{self, Place};
 use super::super::{
@@ -51,16 +52,30 @@ fn impossible(error: RequestError) -> Result<Requested, RequestError> {
     }
 }
 
-/// Refuse two needs that cannot both be granted: they are the same request, or approving one
-/// GitHub token would end the other.
+/// Refuse two needs that cannot both be granted: they are the same request or have the same SSH
+/// key, or approving one GitHub token would end the other.
 fn check_apart(missing: &[Missing]) -> Result<(), RequestError> {
     for (at, one) in missing.iter().enumerate() {
         for other in &missing[..at] {
+            if let (
+                Access::Ssh { public_key, .. },
+                Access::Ssh {
+                    public_key: used, ..
+                },
+            ) = (&one.request.access, &other.request.access)
+                && is_same_key(public_key, used)
+            {
+                return Err(RequestError::Rejected(format!(
+                    "permissions {} and {} have the same public key: each needs its own",
+                    other.need + 1,
+                    one.need + 1
+                )));
+            }
             if one.checked.dedupe_key == other.checked.dedupe_key
                 || replaces(&one.request.access, &other.request.access)
             {
                 return Err(RequestError::Rejected(format!(
-                    "permissions {} and {} would replace each other: ask for them as one",
+                    "permissions {} and {} would replace each other: ask for one that covers both",
                     other.need + 1,
                     one.need + 1
                 )));
@@ -99,7 +114,7 @@ impl Requests {
         &self,
         agent: &AgentName,
         asked: &SetRequest,
-        key: Option<&str>,
+        key: &str,
         accepts_partial: bool,
     ) -> Result<SetResponse, RequestError> {
         self.link_hosts.check(asked.link.as_ref())?;
@@ -107,15 +122,14 @@ impl Requests {
             .requests()
             .map_err(|e| RequestError::Rejected(e.to_string()))?;
         let mut answers: Vec<Option<Requested>> = Vec::with_capacity(MAX_NEEDS);
-        for (need, request) in requests.iter().enumerate() {
-            let known = self.repeated(agent, &request.access, key).await;
-            let known = known.map_err(|error| match error {
+        for (at, need) in asked.needs.as_slice().iter().enumerate() {
+            let known = self.known(agent, key, need).await;
+            answers.push(known.map_err(|error| match error {
                 RequestError::Rejected(reason) => {
-                    RequestError::Rejected(format!("permission {}: {reason}", need + 1))
+                    RequestError::Rejected(format!("permission {}: {reason}", at + 1))
                 }
                 other => other,
-            })?;
-            answers.push(known.map(answer));
+            })?);
         }
         let mut set = None;
         if answers.iter().any(Option::is_none) {
@@ -134,6 +148,29 @@ impl Requests {
         Ok(SetResponse { set, results })
     }
 
+    /// The answer for `need` if it is allowed for all of the asked time or requested already,
+    /// from the database.
+    ///
+    /// # Errors
+    /// As [`Self::repeated`].
+    async fn known(
+        &self,
+        agent: &AgentName,
+        key: &str,
+        need: &Need,
+    ) -> Result<Option<Requested>, RequestError> {
+        match Box::pin(self.check_need(agent, key, need)).await {
+            Ok(Answer::Allowed { until }) => return Ok(Some(Requested::Allowed { until })),
+            // The checks of a real request say what becomes of it.
+            Ok(Answer::Pending { .. } | Answer::NeedsApproval | Answer::Impossible { .. })
+            | Err(RequestError::Rejected(_) | RequestError::KeyInUse | RequestError::Limited(_)) => {
+            }
+            Err(error) => return Err(error),
+        }
+        let repeated = self.repeated(agent, &need.access, Some(key)).await?;
+        Ok(repeated.map(answer))
+    }
+
     /// Check each of `requests` that has no answer yet, and answer those that need no owner.
     /// Returns the others.
     async fn missing(
@@ -141,7 +178,7 @@ impl Requests {
         agent: &AgentName,
         requests: Vec<CreateRequest>,
         answers: &mut [Option<Requested>],
-        key: Option<&str>,
+        key: &str,
         place: Place,
     ) -> Result<Vec<Missing>, RequestError> {
         let mut missing = Vec::new();
@@ -167,10 +204,11 @@ impl Requests {
         }
         // Before a rule approves any of them.
         check_apart(&missing)?;
+        self.check_keys_unbound(agent, &missing).await?;
         let mut waiting = Vec::new();
         for mut one in missing {
             let decided = self
-                .try_automatic(agent, &one.request, key, &mut one.checked)
+                .try_automatic(agent, &one.request, Some(key), &mut one.checked)
                 .await;
             match decided {
                 Ok(None) => waiting.push(one),
@@ -179,6 +217,24 @@ impl Requests {
             }
         }
         Ok(waiting)
+    }
+
+    /// The transaction that stores them checks again.
+    async fn check_keys_unbound(
+        &self,
+        agent: &AgentName,
+        missing: &[Missing],
+    ) -> Result<(), RequestError> {
+        let mut conn = self.pool.acquire().await?;
+        for one in missing {
+            if let Access::Ssh {
+                target, public_key, ..
+            } = &one.request.access
+            {
+                check_key_unbound(&mut conn, agent, target, public_key, self.clock.now()).await?;
+            }
+        }
+        Ok(())
     }
 
     /// Store `missing` as one set and ring the owner once. Returns the set, or `None` if all of

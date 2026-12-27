@@ -3,8 +3,13 @@
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 use warden_broker::requests::RequestLimits;
-use warden_broker::testkit::{FakeBackend, TestBroker, TestResponse};
+use warden_broker::testkit::wait::within_hang;
+use warden_broker::testkit::{
+    CapturingNotifier, FakeBackend, TEST_START, TestBroker, TestResponse,
+};
 use warden_broker_proto::{CreateRequest, Window};
+
+use crate::common::automatic;
 
 const PATH: &str = "/v1/permissions/request";
 
@@ -127,8 +132,9 @@ async fn what_waits_or_cannot_be_given_is_not_requested() {
 
 #[tokio::test]
 async fn a_set_that_cannot_be_stored_whole_stores_nothing() {
-    let broker = broker(RequestLimits::default()).await;
-    let key = broker.add_agent("bot").await;
+    let (broker, key, _github) = crate::github_token::configured_on_fake().await;
+    let secret = FakeBackend::example_api_secret();
+    broker.backend.set_api_secret(secret, "not-a-real-secret");
     let tokens = |repositories: &[&str]| {
         need(&TestBroker::github_token_request(
             "nightly run",
@@ -136,6 +142,14 @@ async fn a_set_that_cannot_be_stored_whole_stores_nothing() {
             repositories,
         ))
     };
+    let apart = vec![tokens(&["example/one"]), tokens(&["example/two"])];
+    let asked = ask(&broker, &key, apart).await;
+    assert_eq!(asked.status, StatusCode::CREATED, "{}", asked.body);
+    let set = asked.json()["set"].as_str().unwrap().to_owned();
+    let cancel = format!("/v1/requests/{set}/cancel");
+    let cancelled = broker.api_post(&key, &cancel).await;
+    assert_eq!(cancelled.status, StatusCode::NO_CONTENT);
+    broker.capture.next().await;
 
     let operation = json!({"secs": 900, "access": {
         "kind": "permission", "target": "cluster", "project": "1".repeat(32),
@@ -143,6 +157,9 @@ async fn a_set_that_cannot_be_stored_whole_stores_nothing() {
         "provider": {"nomad": {"namespace": "default", "region": "global"}},
         "action": {"nomad": "deploy_job"},
     }});
+    let pi = ssh();
+    let mut nas = need(&TestBroker::relay_request("nightly run", Window::M15));
+    nas["access"]["public_key"] = pi["access"]["public_key"].clone();
     for (why, needs) in [
         ("none", vec![]),
         ("over 20", (0..21).map(api).collect()),
@@ -154,14 +171,202 @@ async fn a_set_that_cannot_be_stored_whole_stores_nothing() {
                 tokens(&["example/one", "example/two"]),
             ],
         ),
+        ("one key for two targets", vec![pi.clone(), nas.clone()]),
         ("a call through a launch", vec![api(1), operation.clone()]),
         ("a call through a launch alone", vec![operation.clone()]),
     ] {
         let refused = ask(&broker, &key, needs).await;
         assert!(refused.status.is_client_error(), "{why}: {}", refused.body);
-        assert_eq!(stored(&broker).await, 0, "{why}");
+        assert_eq!(stored(&broker).await, 2, "{why}");
     }
-    assert!(broker.capture.rung().is_empty());
+    assert_eq!(broker.capture.rung().len(), 1);
+
+    let alone = ask(&broker, &key, vec![pi]).await;
+    assert_eq!(alone.status, StatusCode::CREATED, "{}", alone.body);
+    let used = ask(&broker, &key, vec![api(1), nas]).await;
+    assert_eq!(used.status, StatusCode::CONFLICT, "{}", used.body);
+    assert_eq!(stored(&broker).await, 3);
+}
+
+/// An automatic approval rule of `bot` for what `request` asks for, which ends at `expires_at`.
+/// The grant that came with it is given up.
+async fn rule(broker: &TestBroker, key: &str, request: &CreateRequest, expires_at: Option<i64>) {
+    let mut authenticator = broker.enroll_soft_passkey().await;
+    automatic::create(broker, &key.to_owned(), request).await;
+    let token = CapturingNotifier::token(&broker.capture.next().await);
+    let end = expires_at.map_or_else(String::new, |end| format!("?expires_at={end}"));
+    let review = broker
+        .get(&format!("/approve/{token}/automatic{end}"))
+        .await;
+    let input = json!({
+        "approval": {"token": token, "window": request.window},
+        "rule": {"agent": "bot", "repositories": [], "cap": "15m", "extras": null,
+            "expires_at": expires_at, "replace": null}
+    });
+    let begun = automatic::begin(broker, &input, &review).await;
+    let (ceremony, credential) = TestBroker::sign(&mut authenticator, &begun);
+    let finish = json!({"input": input, "ceremony": ceremony, "credential": credential});
+    let finished = broker.post_json("/automatic/finish", &finish).await;
+    assert_eq!(finished.status, StatusCode::OK, "{}", finished.body);
+    let grants = broker.api_get(key, "/v1/grants").await.json();
+    let grant = grants["grants"][0]["grant_id"].as_str().unwrap();
+    let revoke = format!("/v1/grants/{grant}/revoke");
+    let revoked = broker.api_post(key, &revoke).await;
+    assert_eq!(revoked.status, StatusCode::NO_CONTENT, "{}", revoked.body);
+}
+
+fn signing_request() -> CreateRequest {
+    TestBroker::commit_signing_request("nightly run", Window::M15)
+}
+
+#[tokio::test]
+async fn what_is_allowed_for_all_of_the_time_is_not_requested() {
+    let broker = broker(RequestLimits::default()).await;
+    let key = broker.add_agent("bot").await;
+    rule(&broker, &key, &signing_request(), None).await;
+
+    let allowed = ask(&broker, &key, vec![signing()]).await;
+    assert_eq!(allowed.status, StatusCode::OK, "{}", allowed.body);
+    assert_eq!(
+        allowed.json(),
+        json!({"results": [{"result": "allowed"}]}),
+        "by a rule without an end"
+    );
+
+    let mut authenticator = broker.enroll_soft_passkey().await;
+    ask(&broker, &key, vec![api(1)]).await;
+    let request = TestBroker::api_request("github", "nightly run", Window::M15);
+    let (_, token) = broker.create_request("bot", request).await;
+    let approved = broker
+        .approve_with(&mut authenticator, &token, Window::M15)
+        .await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    let mut longer = api(2);
+    longer["secs"] = json!(1800);
+    let before = stored(&broker).await;
+    let answer = ask(&broker, &key, vec![api(3), longer]).await.json();
+    let until = TEST_START + 900;
+    let expected = json!({"result": "allowed", "until": until});
+    assert_eq!(answer["results"][0], expected, "by a grant");
+    assert_eq!(answer["results"][1]["result"], "waiting", "{answer}");
+    assert_eq!(stored(&broker).await, before + 1);
+}
+
+/// The rule ends before the asked time does, so the need is requested and the rule approves it.
+#[tokio::test]
+async fn a_rule_approves_one_of_a_set_and_the_owner_is_asked_for_the_others() {
+    let broker = broker(RequestLimits::default()).await;
+    let key = broker.add_agent("bot").await;
+    rule(&broker, &key, &signing_request(), Some(TEST_START + 600)).await;
+    let rung = broker.capture.rung().len();
+
+    let asked = ask(&broker, &key, vec![api(1), signing(), api(2)]).await;
+    assert_eq!(asked.status, StatusCode::CREATED, "{}", asked.body);
+    let answer = asked.json();
+    let results = ["waiting", "approved", "waiting"];
+    for (at, result) in results.into_iter().enumerate() {
+        assert_eq!(answer["results"][at]["result"], result, "{answer}");
+    }
+    let id = answer["results"][1]["id"].as_str().unwrap();
+    let status = broker.api_get(&key, &format!("/v1/requests/{id}")).await;
+    assert_eq!(status.json()["status"], "approved", "{}", status.body);
+    broker.capture.next().await;
+    assert_eq!(broker.capture.rung().len(), rung + 1);
+}
+
+/// Another request takes the agent's last place while a rule approves one of the set.
+#[tokio::test]
+async fn a_set_over_the_limit_keeps_what_a_rule_approved_and_can_be_asked_again() {
+    let limits = RequestLimits {
+        max_pending: 1,
+        max_new: 10,
+        ..LIMITS
+    };
+    let broker = broker(limits).await;
+    let key = broker.add_agent("bot").await;
+    rule(&broker, &key, &signing_request(), Some(TEST_START + 600)).await;
+    let before = stored(&broker).await;
+
+    let reads = broker.backend.commit_signing_reads();
+    let release = broker.backend.hold_next_commit_signing_read();
+    let needs = vec![signing(), api(1)];
+    let (refused, other) = tokio::join!(ask(&broker, &key, needs.clone()), async {
+        within_hang("the rule reading the key", async {
+            while broker.backend.commit_signing_reads() == reads {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        let other = ask(&broker, &key, vec![api(9)]).await;
+        release.send(()).unwrap();
+        other
+    });
+    assert_eq!(other.status, StatusCode::CREATED, "{}", other.body);
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        stored(&broker).await,
+        before + 2,
+        "the other and the rule's"
+    );
+
+    let id = other.json()["set"].as_str().unwrap().to_owned();
+    let cancel = format!("/v1/requests/{id}/cancel");
+    broker.api_post(&key, &cancel).await;
+    let again = ask(&broker, &key, needs).await;
+    assert_eq!(again.status, StatusCode::CREATED, "{}", again.body);
+    let answer = again.json();
+    assert_eq!(answer["results"][0]["result"], "approved", "{answer}");
+    assert_eq!(answer["results"][1]["result"], "waiting", "{answer}");
+    // For as long as the rule lasts, what it approved the first time is enough.
+    let mut shorter = signing();
+    shorter["secs"] = json!(600);
+    let found = ask(&broker, &key, vec![shorter]).await.json();
+    let until = TEST_START + 600;
+    let expected = json!({"result": "allowed", "until": until});
+    assert_eq!(found["results"][0], expected);
+}
+
+#[tokio::test]
+async fn a_set_that_the_owner_was_not_told_of_ends_whole() {
+    let broker = broker(RequestLimits {
+        max_pending: 1,
+        max_new: 10,
+        ..LIMITS
+    })
+    .await;
+    let key = broker.add_agent("bot").await;
+    broker.capture.set_outage(true);
+    let asked = ask(&broker, &key, vec![api(1), signing()]).await.json();
+    broker.wait_for_audit_kind("notify_failed", 2).await;
+    for result in asked["results"].as_array().unwrap() {
+        let id = result["id"].as_str().unwrap();
+        let status = broker.api_get(&key, &format!("/v1/requests/{id}")).await;
+        assert_eq!(status.json()["status"], "error", "{}", status.body);
+    }
+    broker.capture.set_outage(false);
+    let again = ask(&broker, &key, vec![api(1), signing()]).await;
+    assert_eq!(again.status, StatusCode::CREATED, "{}", again.body);
+}
+
+/// Each need is requested once, whoever comes first, and each call is answered for all of its
+/// needs.
+#[tokio::test]
+async fn sets_asked_for_at_once_share_what_they_have_in_common() {
+    let broker = broker(RequestLimits::default()).await;
+    let key = broker.add_agent("bot").await;
+    let (one, two, three) = tokio::join!(
+        ask(&broker, &key, vec![api(1), api(2)]),
+        ask(&broker, &key, vec![api(2), api(3)]),
+        ask(&broker, &key, vec![api(3), api(1)]),
+    );
+    let ids = [&one, &two, &three].map(|asked| {
+        assert!(asked.status.is_success(), "{}", asked.body);
+        [0, 1].map(|at| asked.json()["results"][at]["id"].clone())
+    });
+    assert_eq!(ids[0][0], ids[2][1]);
+    assert_eq!(ids[0][1], ids[1][0]);
+    assert_eq!(ids[1][1], ids[2][0]);
+    assert_eq!(stored(&broker).await, 3);
 }
 
 #[tokio::test]

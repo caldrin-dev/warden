@@ -9,7 +9,7 @@ use crate::{
     audit::AuditEvent,
     identity::{AuthRejection, AuthedAgent, RuleIdentity},
     operation::{Error, Ledger},
-    requests::{FAR_FUTURE, begin, commit_recorded},
+    requests::{FAR_FUTURE, automatic::launcher_policy, begin, commit_recorded},
 };
 use axum::{
     Json,
@@ -21,7 +21,6 @@ pub(super) use operation::{abandon, cancel, create, deploy, execute, status, str
 #[cfg(test)]
 pub(crate) use reviews::{Extent, Texts};
 pub(crate) use reviews::{Review, Reviews};
-use sqlx::Row as _;
 use url::Url;
 use warden_broker_proto::{
     Goal,
@@ -114,23 +113,12 @@ pub(super) async fn register(
     }
     let mut tx = begin(&state.pool).await.map_err(|_| unavailable())?;
     let agent = signer.agent().as_str();
-    let policy = sqlx::query(
-        "SELECT p.revision,p.origin FROM proxy_launcher_policy p
-        JOIN agent_identities a ON a.name=p.agent AND a.key_fingerprint=p.fingerprint
-        WHERE a.name=$1 AND a.auth_kind IN ('ssh-key','device') AND a.revoked_at IS NULL
-          AND p.fingerprint=$2 AND p.project=$3 AND p.repository=$4 AND p.target=$5",
-    )
-    .bind(agent)
-    .bind(signer.key_fingerprint())
-    .bind(request.project.as_str())
-    .bind(request.repository.as_str())
-    .bind(request.target.as_str())
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|_| unavailable())?
-    .ok_or_else(denied)?;
-    let origin: String = policy.try_get("origin").map_err(|_| unavailable())?;
-    let revision: i64 = policy.try_get("revision").map_err(|_| unavailable())?;
+    let place = (&request.project, &request.repository, &request.target);
+    let (revision, origin) =
+        launcher_policy(&mut tx, signer.agent(), signer.key_fingerprint(), place)
+            .await
+            .map_err(|_| unavailable())?
+            .ok_or_else(denied)?;
     if !valid_origin(&origin) {
         return Err(denied());
     }
