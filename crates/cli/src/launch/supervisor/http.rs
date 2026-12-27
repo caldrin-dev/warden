@@ -227,6 +227,7 @@ enum Signed {
 /// leaves, so that its outcome is recorded.
 async fn call(
     signed: Use,
+    reference: &Reference,
     target: &str,
     caller: &Arc<Caller>,
     generation: &Generation<'_>,
@@ -246,7 +247,14 @@ async fn call(
             generation.sent.leave(caller);
             exchange.await
         }
-    }?;
+    };
+    let answer = match answer {
+        // Only the broker's own answer can say that nothing was sent.
+        Err(why) if why.is::<Refused>() => {
+            return Err(explained(why, reference, caller, generation).await);
+        }
+        answer => answer?,
+    };
     let _ = caller.answered.set(answer.status);
     let reply = response(answer)?;
     generation.sent.finish(caller);
@@ -262,23 +270,19 @@ async fn call(
     Ok(reply)
 }
 
-/// What `sending` the call of `reference` gave. If it failed and the broker says that the
-/// call was never sent, the tool is told that, and the launch has no call whose outcome is
-/// unknown.
-async fn explained<T>(
-    sending: Result<T>,
+/// `why` the send of `reference` failed, or that the broker never sent it. The tool is told
+/// the second, and the launch then has no call whose outcome is unknown.
+async fn explained(
+    why: anyhow::Error,
     reference: &Reference,
     caller: &Arc<Caller>,
     generation: &Generation<'_>,
-) -> Result<T> {
-    let Err(why) = sending else {
-        return sending;
-    };
+) -> anyhow::Error {
     let Some(never_sent) = generation.broker.never_sent(reference).await else {
-        return Err(why);
+        return why;
     };
     generation.sent.finish(caller);
-    Err(never_sent)
+    never_sent
 }
 
 async fn dispatch(
@@ -371,14 +375,17 @@ async fn dispatch(
     generation.sent.begin(caller);
     let reply = match signed {
         Signed::Call(signed) => {
-            let sent = call(signed, &body.request.path_and_query, caller, generation).await;
-            explained(sent, &reference, caller, generation).await?
+            let target = &body.request.path_and_query;
+            call(signed, &reference, target, caller, generation).await?
         }
         Signed::Stream(opening) => {
             return tokio::select! {
                 biased;
                 opened = transfer::open(generation, &body, opening, upgrade, input, sender) => {
-                    explained(opened, &reference, caller, generation).await
+                    match opened {
+                        Err(why) => Err(explained(why, &reference, caller, generation).await),
+                        opened => opened,
+                    }
                 }
                 () = caller.gone() => Err(anyhow::anyhow!("stream reader disconnected")),
             };

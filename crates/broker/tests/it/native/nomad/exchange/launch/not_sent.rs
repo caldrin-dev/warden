@@ -1,7 +1,7 @@
 //! A call whose login Nomad refused or never answered was not sent, and everyone is told so.
 
 use super::access::history;
-use super::requests::{PATH, answer};
+use super::requests::PATH;
 use super::{Fixture, Scripted, StatusCode, Value, json, request};
 
 /// Approve a call, have Nomad answer warden's login with `login` and send it. Returns the
@@ -9,7 +9,6 @@ use super::{Fixture, Scripted, StatusCode, Value, json, request};
 async fn refused_login(f: &Fixture, login: Scripted) -> Value {
     let (reference, url, _) = f.propose().await;
     f.approve(&url).await;
-    answer(f);
     f.upstream.script_route("/v1/acl/login", login);
     let call = json!({"operation_b64":reference["operation_b64"],"request":request()});
     let sent = f.post("use", &call).await;
