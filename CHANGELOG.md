@@ -6,20 +6,44 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
-**Agents can ask for more GitHub permissions.** Without `extra_permissions` on the GitHub App's
-item, an agent may request anything that the App holds. Your saved Allow all rules do not grow
-until you review them again.
-[Set a limit before the upgrade](docs/upgrading.md#you-decide-which-github-permissions-an-agent-gets)
-if you want one.
+## [0.37.0] - 2026-12-26
 
-**A release can be of code that was never merged.** You decide which commit and tag name are
-released. The broker no longer refuses a commit off the default branch: the page warns you in red,
-and nothing else stops you. In a public repository, such a commit can come from anyone's fork.
+**Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0010, then
+start the new version. Follow [the upgrade
+steps](https://github.com/caldrin-dev/warden/blob/v0.37.0/docs/upgrading.md#upgrading-from-0360)
+in order. The new broker does not start without 0010, and 0.36.0 refuses the database once it is
+applied. **Without the backup there is no way back**, and going back loses what happened since.
+
+**What can stop a working setup:**
+
+- Remove `WARDEN_GITHUB_REQUEST_ALL` when you change to the new version. The server and `doctor`
+  refuse to run while it is set.
+- Let running `warden launch` commands end first: the upgrade cuts them off.
+- Upgrade the broker before the CLI: `warden launch` of the new CLI does not work with an older
+  broker. Then upgrade every CLI before an agent releases a tag that is not like `v1.2.3`.
+- Migration 0010 deletes your saved rules for `warden launch`. Those calls ask you again.
+- If you ran with `WARDEN_GITHUB_REQUEST_ALL=1`, your saved GitHub rules for a whole installation
+  cover less until you review them, and other requests ask you.
+- A request ends two minutes after its command stops waiting for it, as a caller timeout, and can
+  then no longer be approved. A command that keeps waiting has 30 minutes by default, not 10.
+
+**What agents can now ask for. Check this before the upgrade:**
+
+- **GitHub:** without `extra_permissions` on the GitHub App's item, any permission that the App
+  holds, administration included. A plain `git push` then has every permission that you approved
+  for its grant, in every session of that agent.
+- **APIs:** without `methods` on a secret's item, any method except `CONNECT` and `TRACE`, not only
+  `GET`. A native controller makes such calls without asking you, if its ceiling names them.
+- **Releases:** a commit that was never merged, under any tag name. The page warns you in red, and
+  nothing else in warden stops it. In a public repository, such a commit can come from anyone's fork.
+- **Automatic approvals:** you can now save rules for agents with a bearer key, which whoever copies
+  the key can use, for types of `warden launch` calls, such as running commands, and for grants of
+  more than one hour. The upgrade enables none.
 
 ### Added
 
 - `WARDEN_REQUEST_PENDING_SECS` sets [how long a request
-  waits](docs/configuration.md#how-long-a-request-waits), from 60 to 86400 seconds.
+  waits](https://github.com/caldrin-dev/warden/blob/v0.37.0/docs/configuration.md#how-long-a-request-waits), from 60 to 86400 seconds.
 - The answer to `POST /v1/requests` has `expires_at`, when the pending request expires.
 - `GET /v1/requests?operations=true` also lists the agent's operations of `warden launch`.
 - Access lists each approved operation of `warden launch` until it is over, with Revoke, which
@@ -27,17 +51,18 @@ and nothing else stops you. In a public repository, such a commit can come from 
 - Access links the version of the rule behind each grant and each operation of `warden launch`,
   and marks the operations that a rule approved, as it does for grants.
 - **Always approve…** on an operation of `warden launch` saves a rule for [that type of
-  call](docs/proxy-operation.md#always-approve-a-type-of-call), such as deploying one job, whatever
-  its arguments. A rule for exec, logs or another call by ID reaches every namespace, and the
+  call](https://github.com/caldrin-dev/warden/blob/v0.37.0/docs/proxy-operation.md#always-approve-a-type-of-call),
+  such as deploying one job, whatever its arguments. A rule for exec, logs or another call by ID reaches every namespace, and the
   page says so. Pausing or removing the rule, or a new key for the agent, stops its calls. A Nomad
   list with a `filter` needs a rule of its own, because repeated searches can find out secrets that
   warden withholds.
 - An operation that such a rule approves does not count against the agent's [request
-  limits](docs/configuration.md#request-limits), because it rings nobody. One rule approves up to
+  limits](https://github.com/caldrin-dev/warden/blob/v0.37.0/docs/configuration.md#request-limits), because it rings nobody. One rule approves up to
   100000 operations a day, which `WARDEN_LAUNCH_MAX_CALLS_PER_DAY` changes. At that limit they are
   refused until 00:00 UTC, unless another rule covers them, and warden tries once a day to notify
   you. History and Access stay quick with a million of them in the database.
-- History says [how far an approved operation went](docs/proxy-operation.md#how-long-a-call-lives):
+- History says [how far an approved operation
+  went](https://github.com/caldrin-dev/warden/blob/v0.37.0/docs/proxy-operation.md#how-long-a-call-lives):
   never sent, completed, refused by Nomad, answered with a redirect or an error, or outcome
   unknown, and for a deployment which step that was and how many reads were answered. It also
   says who or what revoked one, and when. The agent reads the same words, and the
@@ -53,7 +78,8 @@ and nothing else stops you. In a public repository, such a commit can come from 
   which the agent writes, and says so when the call is too long to fit on a small phone.
 - `POST /v1/launch/register` takes `protocol`, and `GET /v1/info` says in `launch_protocol`
   which one the broker speaks.
-- The broker keeps [what ended each request](docs/agent-protocol.md#what-ended-a-request): you, no
+- The broker keeps [what ended each
+  request](https://github.com/caldrin-dev/warden/blob/v0.37.0/docs/agent-protocol.md#what-ended-a-request): you, no
   answer in time, a caller timeout, its agent, its launch, a restart or a failed notification, and
   for an approved operation also the end of the rule behind it. History says it and can be
   filtered for caller timeouts, and `GET /v1/requests/{id}` has it in `ended`. Of a caller
@@ -65,12 +91,36 @@ and nothing else stops you. In a public repository, such a commit can come from 
 
 ### Changed
 
-- **Breaking:** a GitHub App item without `extra_permissions` sets no limit: an agent may request
-  any permission that the App's installation holds, and you decide on the approval page. It used
-  to mean no extras. A field that is set limits as before. A permission that the installation
-  lacks is refused by name before you are asked.
-- **Breaking:** `WARDEN_GITHUB_REQUEST_ALL` is gone, and the server and `doctor` refuse to run
-  while it is set. Leaving out `extra_permissions` replaces it.
+- **Breaking:** migration 0010 changes the tables of requests and operations and how a rule is tied
+  to an agent's key. Without it, the commands that give access or change it refuse too. It refuses
+  to run while a broker runs, when it is already applied or when the state schema is not first on the
+  search path, and is applied whole or not at all. To go back to 0.36.0, [restore the backup into a new
+  database](https://github.com/caldrin-dev/warden/blob/v0.37.0/docs/upgrading.md#going-back-to-0360):
+  no earlier version can use the migrated one. The steps also cover a broker that Nomad or another
+  orchestrator runs.
+- **Breaking:** an operation of `warden launch` is [an ordinary
+  request](https://github.com/caldrin-dev/warden/blob/v0.37.0/docs/proxy-operation.md#a-call-is-a-request).
+  It is listed in Pending and History, is approved on the same page as the others, and counts against
+  the same limits unless a rule approves it. `warden status` shows one that waits, and `warden request
+  cancel` withdraws it. Its method, path, namespace, region and type of call are stored with it, and
+  the ID of the job that it registers or plans. Its query, its headers and the rest of its body never
+  are. The page of its own, at `/operation/`, is gone.
+- **Breaking:** `warden launch` of the new CLI needs the new broker, and says so. An older `warden
+  launch` works with the new broker as before.
+- **Breaking:** an API secret whose item sets no `methods` lets an agent ask for any HTTP method
+  except `CONNECT` and `TRACE`, and you decide. Set `methods` to `GET` to keep a secret read-only.
+  Grants and rules made before keep their methods, and a request that names none still gets only
+  `GET`. See [the upgrade
+  note](https://github.com/caldrin-dev/warden/blob/v0.37.0/docs/upgrading.md#api-secrets-without-methods-take-any-method).
+  If you run a [native
+  controller](https://github.com/caldrin-dev/warden/blob/v0.37.0/docs/native-controller.md), check
+  ceiling entries that name a method other than `GET` on such a secret before you upgrade.
+- **Breaking:** a GitHub App item without `extra_permissions` sets no limit, which replaces
+  `WARDEN_GITHUB_REQUEST_ALL`. It used to mean no extras. You decide on the approval page. A field
+  that is set limits as before: [set one before the
+  upgrade](https://github.com/caldrin-dev/warden/blob/v0.37.0/docs/upgrading.md#you-decide-which-github-permissions-an-agent-gets)
+  if you want a limit. A permission that the installation lacks is refused by name before you are
+  asked.
 - **Breaking:** a GitHub token request that names no permissions gets everything its grant holds,
   so a plain `git push` has the extras you approved, in every session of that agent. The approval
   page says so. With several grants, one that another exceeds is not used; of the others, one that
@@ -78,8 +128,7 @@ and nothing else stops you. In a public repository, such a commit can come from 
   `default_permissions` no longer narrows the tokens of live grants.
 - **Breaking:** an Allow all or Selected only rule for a whole installation, saved before this
   version, keeps to the default permissions that are not sensitive and the extras that the GitHub
-  App's item lists. Its card leads to a review of the wider access, which your passkey approves. If
-  you ran with `WARDEN_GITHUB_REQUEST_ALL=1`, such rules cover less until then.
+  App's item lists. Its card leads to a review of the wider access, which your passkey approves.
 - After you take a permission from the GitHub App, a token request that names no permissions gets
   what is left of its grant. It used to be refused. One that names the missing permission still is.
   The answer lists what is lost (`lost`), and `git` and `gh` warn when a push will fail for want of
@@ -97,26 +146,9 @@ and nothing else stops you. In a public repository, such a commit can come from 
   `warden-server doctor` warns of it. It used to make the App unusable.
 - `warden list` and `GET /v1/offers` say when an agent may ask for any permission that the App
   holds (`any_extra_permission`).
-- **Breaking:** apply migration 0010, which changes the tables of requests and operations and how
-  a rule is tied to an agent's key. Without it the broker does not start, and the commands that
-  give access or change it refuse. See [the upgrade
-  steps](docs/upgrading.md#upgrading-from-0360).
-- **Breaking:** once migration 0010 is applied, the database refuses 0.36.0 and earlier. To go back,
-  [restore the backup into a new database](docs/upgrading.md#going-back-to-0360). The migration
-  refuses to run while a broker runs, when it is already applied or when the state schema is not first
-  on the search path, and is applied whole or not at all. The steps also cover a broker that Nomad or
-  another orchestrator runs.
-- **Breaking:** an operation of `warden launch` is [an ordinary
-  request](docs/proxy-operation.md#a-call-is-a-request). It is listed in Pending and History,
-  is approved on the same page as the others, and counts against the same limits. `warden
-  status` shows one that waits, and `warden request cancel` withdraws it. Its method, path,
-  namespace, region and type of call are stored with it, and the ID of the job that it registers or
-  plans. Its query, its headers and the rest of its body never are. The page of
-  its own, at `/operation/`, is gone.
-- **Breaking:** upgrade the broker before the CLI. `warden launch` of the new CLI does not work
-  with an older broker, and says so. An older CLI works with the new broker as before.
 - An operation of `warden launch` [waits for the owner like any other
-  request](docs/proxy-operation.md#how-long-a-call-lives), not five minutes, and must be sent
+  request](https://github.com/caldrin-dev/warden/blob/v0.37.0/docs/proxy-operation.md#how-long-a-call-lives),
+  not five minutes, and must be sent
   within five minutes of its approval. A deployment has five minutes from its approval. The
   launch lasts as long as its tool runs, not 15 minutes: the CLI renews it, and the broker ends
   it 15 minutes after the last renewal.
@@ -125,7 +157,8 @@ and nothing else stops you. In a public repository, such a commit can come from 
 - `warden launch` fails, whatever the tool's exit status, and takes no further call when the tool
   stopped waiting for a call that was sent. It says what became of that call, to check before a rerun.
 - A `warden launch` that fails after some of its calls were sent [names those that may have changed
-  something, and those without an answer](docs/agent-usage.md#standalone-launcher), by method and
+  something, and those without an
+  answer](https://github.com/caldrin-dev/warden/blob/v0.37.0/docs/agent-usage.md#standalone-launcher), by method and
   path, so that the agent does not repeat a deployment. It no longer says that a call was refused
   when it may have been sent.
 - When the answer to a call ends a deployment of `warden launch`, `POST /v1/launch/use` answers 502
@@ -140,55 +173,52 @@ and nothing else stops you. In a public repository, such a commit can come from 
   tells the agent once per launch when an answer lacks one, or a plan its changed values:
   `Description = <none>` does not mean that Nomad gave no reason.
 - One agent can have at most 40 operations and 12 MiB of the 128 and 16 MiB the broker holds.
-  Those that were answered or cancelled no longer count.
+  Those that were answered or cancelled no longer count, but a deployment counts until its time is
+  over, unless the agent cancels it before its plan is answered.
 - `POST /v1/launch/create` and `/v1/launch/deploy` answer before the owner is notified. When
   no notification can be delivered, the operation ends as `cancelled`, where they answered 503.
 - When the broker starts, it cancels the operations that still wait for the owner, and ends the
   approved ones that were not sent, had no answer or have steps left.
 - The audit log has [an entry for each approved
-  operation](docs/proxy-operation.md#a-call-is-a-request) that is ended, also when its launch
-  closes or is not renewed, or its agent is revoked, or its rule stops. It says `by` whom, and `stopped` instead of
+  operation](https://github.com/caldrin-dev/warden/blob/v0.37.0/docs/proxy-operation.md#how-long-a-call-lives)
+  that is ended, also when its launch closes or is not renewed, or its agent is revoked, or its rule
+  stops. It says `by` whom, and `stopped` instead of
   `revoked` when the operation may have been sent. An approved operation that its agent cancelled
   is `revoked` by `agent`, no longer `cancelled`.
 - A request waits for the owner for 30 minutes by default, not 10.
-- A request ends as a [caller timeout](docs/configuration.md#how-long-a-request-waits) two minutes
+- A request ends as a [caller
+  timeout](https://github.com/caldrin-dev/warden/blob/v0.37.0/docs/configuration.md#how-long-a-request-waits) two minutes
   after the broker last heard a client wait for it with a long poll, so that the owner does not
   approve what nobody waits for. When a tool closes its connection to `warden launch` before its
   operation is sent, the operation ends that way at once. The status that the agent reads is
   `cancelled`, or `revoked` for an operation that was approved. Time in which the broker or
   its database could not answer does not count. A request that no client ever waited for this way
   stays until it expires. A request whose time is over is `expired` instead.
-- Build the [local demo](docs/demo.md) from source. Releases no longer include demo archives.
+- Build the [local demo](https://github.com/caldrin-dev/warden/blob/v0.37.0/docs/demo.md) from source. Releases no longer include demo archives.
 - `warden request`, and the `git` and `gh` helpers that ask for a token, wait until the
   request's expiry instead of giving up after 11 minutes, and never give up sooner than that.
   With a broker that sends no expiry they still wait 11 minutes. What they say when they stop,
   and about a request already pending, gives the broker's expiry.
-- A [native controller](docs/native-controller.md)'s GitHub or Git operation no longer asks GitHub
+- A native controller's GitHub or Git operation no longer asks GitHub
   what the App may do before it asks for the token. With `WARDEN_GITHUB_REQUEST_ALL=1` it did so
   six to nine times. When the App lacks the permission, GitHub refuses the token and the operation
   answers `denied`, not `unavailable`.
-- An [automatic approval rule](docs/github-app.md#automatic-approvals) can give grants of more
-  than one hour. The review page warns. The default stays 15 minutes, and the operator's limit
-  on a secret still applies.
-- An agent with a bearer key can have [automatic approval
-  rules](docs/github-app.md#automatic-approvals), GitHub rules from the file and scheduled reads
-  included. The rule is bound to that key. The review and the rule warn in red: whoever copies
-  the key gets what the rule allows, without asking you; to end that, remove the rule or revoke
-  the agent. [What outlives that](docs/github-app.md#if-a-plain-token-was-copied).
+- An [automatic approval
+  rule](https://github.com/caldrin-dev/warden/blob/v0.37.0/docs/github-app.md#automatic-approvals)
+  can give grants of more than one hour. The review page warns. The default stays 15 minutes, and
+  the operator's limit on a secret still applies.
+- An agent with a bearer key can have automatic approval rules, GitHub rules from the file and
+  scheduled reads included. The rule is bound to that key. The review and the rule warn in red:
+  whoever copies the key gets what the rule allows, without asking you; to end that, remove the rule
+  or revoke the agent. [What outlives
+  that](https://github.com/caldrin-dev/warden/blob/v0.37.0/docs/github-app.md#if-a-plain-token-was-copied).
 - A saved rule of any agent says that it gives nothing once the agent has another key, or is
   revoked. A revoked agent's rule no longer offers to be edited.
 - **Always approve…** on a new request replaces the rule that needs review for the same access.
 - The approval page says why when it does not offer **Always approve…**: you are approving part
   of the request, or no passkey is enrolled.
 - Calls to GitHub reuse open connections.
-- **Check your API secrets:** one whose item sets no `methods` now lets an agent ask for any
-  HTTP method except `CONNECT` and `TRACE`, and the owner decides. It allowed only `GET`.
-  Set `methods` to keep a secret read-only. Grants and rules made before keep their methods,
-  and a request that names none still gets only `GET`. See [the upgrade
-  note](docs/upgrading.md#api-secrets-without-methods-take-any-method).
-  A [native controller](docs/native-controller.md) prompts no one: check ceiling entries
-  that name a method other than `GET` on such a secret before you upgrade.
-- `warden list` shows such a secret as `any method except CONNECT and TRACE`; an earlier
+- `warden list` shows an API secret without `methods` as `any method except CONNECT and TRACE`; an earlier
   CLI shows `*`.
 - A method name may hold `-`, as in `M-SEARCH`. The pages and the notification list the
   methods warden knows first, and call any other one unknown.
@@ -198,19 +228,22 @@ and nothing else stops you. In a public repository, such a commit can come from 
   saved rule, also when the two share no history. The approval page, the rule and the grant say so in
   red, and your passkey approves that fact too. If you approved a commit on the default branch and it
   is no longer there, the tag step still refuses. If GitHub does not answer, the request is refused.
-- A release tag can have [any name](docs/agent-usage.md#releases) that git and GitHub accept, such as
-  `2026.12.1`, `cli/v1.2.0` or `nightly`. The link to compare with the release before uses only tags
-  of the same form. A tag ruleset for `v*` does not cover other names: [add
-  yours](docs/github-app.md#the-release-app). [Upgrade every CLI
-  first](docs/upgrading.md#releases-of-any-commit-and-tag-name): an older one cannot list a grant for
-  such a tag.
+- A release tag can have [any
+  name](https://github.com/caldrin-dev/warden/blob/v0.37.0/docs/agent-usage.md#releases) that git and
+  GitHub accept, such as `2026.12.1`, `cli/v1.2.0` or `nightly`. The link to compare with the release
+  before uses only tags of the same form. A tag ruleset for `v*` does not cover other names: [add
+  yours](https://github.com/caldrin-dev/warden/blob/v0.37.0/docs/github-app.md#the-release-app).
+  [Upgrade every CLI
+  first](https://github.com/caldrin-dev/warden/blob/v0.37.0/docs/upgrading.md#releases-of-any-commit-and-tag-name):
+  an older one cannot list a grant for such a tag.
 - A release is refused before you are asked when git cannot hold its tag beside one that exists, such
   as `cli/v1` beside `cli`, or when its manifest's name would be too long for GitHub.
 - When GitHub refuses to put a signed tag in place, the message leads to [the
-  steps](docs/github-app.md#when-github-refuses-the-tag) that use the signed tag already on GitHub, with
-  no new approval. A tag that someone else made meanwhile gets a message of its own.
+  steps](https://github.com/caldrin-dev/warden/blob/v0.37.0/docs/github-app.md#when-github-refuses-the-tag)
+  that use the signed tag already on GitHub, with no new approval. A tag that someone else made
+  meanwhile gets a message of its own.
 - A tag can hold text that a shell runs. If a workflow of yours starts on release tags, [read the name
-  from `$GITHUB_REF_NAME`](docs/github-app.md#the-release-app).
+  from `$GITHUB_REF_NAME`](https://github.com/caldrin-dev/warden/blob/v0.37.0/docs/github-app.md#the-release-app).
 - When an answer of GitHub's about a release is larger than the broker reads, the message no longer says
   to try again.
 
@@ -228,8 +261,9 @@ and nothing else stops you. In a public repository, such a commit can come from 
 
 ### Removed
 
-- **Breaking:** the earlier saved rules for operations of `warden launch`. Migration 0010
-  deletes them. Save a new rule when the operation next asks you.
+- **Breaking:** the earlier saved rules for operations of `warden launch`, and the records of earlier
+  operations. Migration 0010 deletes both. The audit log keeps what became of the operations. Save a
+  new rule when an operation next asks you.
 
 ## [0.36.0] - 2026-12-26
 

@@ -17,7 +17,7 @@ GitHub and choose **Custom**, then **Releases**.
 
 ## Upgrading from 0.36.0
 
-**The release after 0.36.0 needs [migration 0010](postgres.md#migration-0010), applied while the
+**0.37.0 needs [migration 0010](postgres.md#migration-0010), applied while the
 broker is stopped.** Without it the new broker does not start. From 0.35.0 or earlier, follow
 [The audit log moves to PostgreSQL](#the-audit-log-moves-to-postgresql) instead, which applies it
 too.
@@ -281,8 +281,8 @@ database and `backup` to a new directory.
 ## You decide which GitHub permissions an agent gets
 
 **If your GitHub App's item has no `extra_permissions`, agents can ask for more after this
-upgrade.** Until now they could ask for nothing beyond the default. From the release that
-removes `WARDEN_GITHUB_REQUEST_ALL`, they can ask for any permission that the App's
+upgrade.** Up to 0.36.0 they could ask for nothing beyond the default, unless you had set
+`WARDEN_GITHUB_REQUEST_ALL`. From 0.37.0, they can ask for any permission that the App's
 installation holds, administration included. You still approve each request.
 
 **Before you upgrade:**
@@ -325,7 +325,7 @@ installation holds, administration included. You still approve each request.
 
 ## Releases of any commit and tag name
 
-**A release approval can now cover more.** An agent can ask to release a commit that is not on the
+**From 0.37.0, a release approval can cover more.** An agent can ask to release a commit that is not on the
 default branch, under any tag name that git accepts. Existing requests, grants and rules stay as they
 are. Read the red warning on such a request: if you relied on warden to refuse unreviewed code, only
 [your approval and your own rulesets](threat-model.md#phone-approved-releases) do that now.
@@ -343,7 +343,7 @@ grant. The commands work again when the grant ends or the CLI is upgraded.
 
 ## API secrets without `methods` take any method
 
-**From the release after 0.36.0, check your API secrets before you upgrade.** An item,
+**Check your API secrets before you upgrade to 0.37.0.** Up to 0.36.0, an item,
 or a local entry, without `methods` allowed only `GET`. It now allows a request for any
 method except `CONNECT` and `TRACE`, and you decide on the approval page. To keep a
 secret from ever writing, set `methods` to `GET`.
@@ -365,12 +365,12 @@ can remove it.
 
 ## How long a request waits
 
-A request now waits for 30 minutes instead of 10. To keep 10 minutes, set
+From 0.37.0, a request waits for 30 minutes instead of 10. To keep 10 minutes, set
 `WARDEN_REQUEST_PENDING_SECS=600`. Whatever the setting, the broker now ends a request two
 minutes after it last heard the agent wait for it, and calls that a caller timeout. History
 says of earlier requests what their status tells: a cancelled one was withdrawn by its agent, and
 an expired one had no answer, or was a token request that named no repositories and was ended
-before its time was over. A CLI from before this release gives
+before its time was over. A CLI up to 0.36.0 gives
 up after 11 minutes, so its requests end after about 13 minutes. See
 [How long a request waits](configuration.md#how-long-a-request-waits).
 
