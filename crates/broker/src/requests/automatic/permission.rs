@@ -50,7 +50,7 @@ pub struct PermissionTerms {
 }
 
 impl PermissionTerms {
-    fn new(scope: OperationScope, replaces: Option<Rule>) -> Result<Self, RequestError> {
+    pub(crate) fn new(scope: OperationScope, replaces: Option<Rule>) -> Result<Self, RequestError> {
         let earlier = replaces.as_ref().map(|rule| {
             let end = rule.scope.expires_at;
             (&rule.id, rule.generation, rule.revision, &rule.state, end)

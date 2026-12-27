@@ -13,7 +13,7 @@ use super::{
     operation_details, release, server_clock, stated_fields, unreadable, window_words,
 };
 use crate::approval::api_scope;
-use crate::operation::permission::summary;
+use crate::operation::permission::{summary, summary_ahead};
 use crate::requests::{Destination, LinkHosts, PendingEntry, PendingList, PendingSet, is_unusable};
 
 /// What `access` is for, in one line.
@@ -27,7 +27,7 @@ fn subject(access: &Access) -> String {
             repository, tag, ..
         } => format!("release {tag} of {repository}"),
         Access::Operation(call) => summary(call),
-        Access::Permission(permission) => permission.kind(),
+        Access::Permission(permission) => summary_ahead(permission),
     }
 }
 

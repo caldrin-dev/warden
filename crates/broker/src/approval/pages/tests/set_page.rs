@@ -1,5 +1,7 @@
 //! The page of a set: several permissions that the owner decides with one passkey.
 
+pub(super) mod ahead;
+
 use maud::Html;
 use warden_broker_proto::{Access, AgentName, CreateRequest, Goal, TargetName, Window};
 
