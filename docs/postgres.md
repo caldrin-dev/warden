@@ -280,7 +280,23 @@ not at all, refuses while a broker runs, and waits 5 seconds for one that just l
 
 ### Migration 0013
 
-[0013_approvers.sql](../crates/broker/postgres/0013_approvers.sql) adds two tables for the [apps that the
+[0013_federation_kinds.sql](../crates/broker/postgres/0013_federation_kinds.sql) lets the policy
+catalog hold two more kinds of entry: `warden:issuer`, [warden's own issuer](1password-items.md#issuer),
+and `warden:tailscale`, which nothing uses yet. It changes one constraint of
+`warden_catalog.entries`, and no row. The catalog's digest stays the same.
+
+It does nothing where there is no catalog, as with a file-backed installation, or where the catalog
+has the two kinds already. So it can be applied again, and one that `stage-catalog` of the new
+release made has it. It does not depend on the search path, leaves the state version as it is, and needs
+no new grant.
+
+For an existing installation, apply it as the owner of the schema `warden_catalog`, after 0012 and before
+you start the new broker, as [Upgrading from 0.38.0](upgrading.md#upgrading-from-0380) says. Without it,
+the new release refuses what it refuses [without 0010](#migration-0010), and names this file.
+
+### Migration 0014
+
+[0014_approvers.sql](../crates/broker/postgres/0014_approvers.sql) adds two tables for the [apps that the
 owner trusts](trusted-apps.md):
 
 - `trusted_apps` has the name and the public key of each. A row stays when the app is removed, with
@@ -295,18 +311,19 @@ It deletes nothing. The service role needs `SELECT`, `INSERT` and `UPDATE` on bo
 GRANT SELECT, INSERT, UPDATE ON warden.trusted_apps, warden.trusted_app_roles TO run_warden;
 ```
 
-Last, it changes `broker_identity.version` from 5 to 6, the only value that the table then takes: that
-says that all of it is applied. Fresh installations and offline SQLite imports apply it themselves.
+Last, it changes `broker_identity.version` from 5, which 0012 sets, to 6, the only value that the table
+then takes: that says that all of it is applied. Fresh installations and offline SQLite imports apply it
+themselves.
 
 For an existing installation, apply it once, as the schema owner, with the state schema first on the
-search path, while the broker is stopped, after 0012 and before you start the new broker, as [Upgrading
+search path, while the broker is stopped, after 0013 and before you start the new broker, as [Upgrading
 from 0.38.0](upgrading.md#upgrading-from-0380) says. As 0011 does, it is applied whole or not at all,
 refuses while a broker runs, waits 5 seconds for one that just lost its connection, and has no other limit
 but 30 seconds for each lock.
 
 0.38.0, which refuses the database from 0012 on, cannot read a request to trust an app either, nor the
 entry in the audit log for its approval. To go back, see [Going back to
-0.38.0](upgrading.md#going-back-to-0380). Without 0013, the new release refuses what it refuses [without
+0.38.0](upgrading.md#going-back-to-0380). Without 0014, the new release refuses what it refuses [without
 0010](#migration-0010), and names this file.
 
 ## Proxy operation records
@@ -389,6 +406,7 @@ complete versioned JSON document. Each entry key is an item ID. Slots map
 a credential role to its exact field ID and type. A certificate-only SSH
 target or AWS role has no slots and uses a stable alphanumeric record ID.
 Nomad binds a JWT signing key and the mutual TLS client identity.
+An [issuer](1password-items.md#issuer) binds its signing key as `jwt_key`.
 For a filtered read use a dedicated `warden:nomad` entry with `mode` set to
 `health`, a unique title and `health_policy` set to one policy name.
 Bind its JWT claim `policy:<name>` only to a policy with `list-jobs` on

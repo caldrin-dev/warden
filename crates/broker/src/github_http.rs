@@ -166,8 +166,24 @@ pub(crate) async fn send(request: RequestBuilder) -> Result<Response, Failure> {
 /// The whole body of `response`, which must be unencoded and no larger than
 /// `limit` bytes, announced or not.
 pub(crate) async fn read_body(
+    response: Response,
+    limit: usize,
+) -> Result<Zeroizing<Vec<u8>>, Failure> {
+    bounded(response, limit, failed).await
+}
+
+/// [`read_body`], for a public file that is not GitHub's.
+pub(crate) async fn read_public_body(
+    response: Response,
+    limit: usize,
+) -> Result<Zeroizing<Vec<u8>>, Failure> {
+    bounded(response, limit, public_read_failed).await
+}
+
+async fn bounded(
     mut response: Response,
     limit: usize,
+    broke: fn(reqwest::Error) -> Failure,
 ) -> Result<Zeroizing<Vec<u8>>, Failure> {
     refuse_encoded(response.headers())?;
     if response
@@ -177,7 +193,7 @@ pub(crate) async fn read_body(
         return Err(Failure::TooLarge);
     }
     let mut raw = Zeroizing::new(Vec::with_capacity(limit.min(MAX_RESPONSE_BYTES)));
-    while let Some(chunk) = response.chunk().await.map_err(failed)? {
+    while let Some(chunk) = response.chunk().await.map_err(broke)? {
         if chunk.len() > limit - raw.len() {
             return Err(Failure::TooLarge);
         }
@@ -206,6 +222,12 @@ pub(crate) fn checked_token(
 /// without the URL.
 fn failed(e: reqwest::Error) -> Failure {
     tracing::warn!(error = %e.without_url(), "the GitHub call failed");
+    Failure::Unreachable
+}
+
+/// [`failed`], for a read of a public file, which is no call to GitHub.
+fn public_read_failed(e: reqwest::Error) -> Failure {
+    tracing::warn!(error = %e.without_url(), "the read of a public file failed");
     Failure::Unreachable
 }
 

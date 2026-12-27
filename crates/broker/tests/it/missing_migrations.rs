@@ -13,13 +13,14 @@ use warden_broker::requests::{self, Clock, StoredEntries, SystemClock};
 use warden_broker::testkit::{audit_text, break_audit_log, create_database, with_database};
 
 use crate::audit_cutover::UNDO_CUTOVER;
+use crate::common::own_database::OwnDatabase;
 
 const CUTOVER: &str = include_str!("../../postgres/0009_audit_cutover.sql");
 const ONE_PATH: &str = include_str!("../../postgres/0010_one_approval_path.sql");
 const SETS: &str = include_str!("../../postgres/0011_request_sets.sql");
 const UNSENT: &str = include_str!("../../postgres/0012_operation_not_sent.sql");
-const APPROVERS: &str = include_str!("../../postgres/0013_approvers.sql");
-/// The indexes of 0013 go with its tables.
+const APPROVERS: &str = include_str!("../../postgres/0014_approvers.sql");
+/// The indexes of 0014 go with its tables.
 const UNDO_APPROVERS: &str = "DROP TABLE trusted_app_roles, trusted_apps; \
      ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
      UPDATE broker_identity SET version = 5; \
@@ -182,7 +183,7 @@ impl Server {
             "\"Upgrading from 0.36.0\" in docs/upgrading.md"
         } else if file.starts_with("0011") {
             "\"Upgrading from 0.37.0\" in docs/upgrading.md"
-        } else if file.starts_with("0012") || file.starts_with("0013") {
+        } else if file.starts_with("0012") || file.starts_with("0014") {
             "\"Upgrading from 0.38.0\" in docs/upgrading.md"
         } else {
             "docs/postgres.md"
@@ -215,7 +216,7 @@ impl Server {
         });
         let said = refused.to_string();
         let number = match migration {
-            APPROVERS => "0013",
+            APPROVERS => "0014",
             UNSENT => "0012",
             SETS => "0011",
             _ => "0010",
@@ -531,10 +532,10 @@ fn the_database_refuses_0012_where_it_does_not_belong() {
 }
 
 #[test]
-fn without_0013_a_change_that_gives_access_names_it_and_the_others_work() {
+fn without_0014_a_change_that_gives_access_names_it_and_the_others_work() {
     let server = Server::new(&[UNDO_APPROVERS]);
     for args in GIVING {
-        server.names(args, "0013_approvers.sql");
+        server.names(args, "0014_approvers.sql");
     }
     server.succeeds(&["audit", "verify"]);
     server.succeeds(REMOVE_PASSKEY);
@@ -544,7 +545,7 @@ fn without_0013_a_change_that_gives_access_names_it_and_the_others_work() {
 }
 
 #[test]
-fn the_database_refuses_0013_where_it_does_not_belong() {
+fn the_database_refuses_0014_where_it_does_not_belong() {
     let version = "SELECT version FROM broker_identity";
     Server::new(&[]).refuses(APPROVERS, "already applied");
     let earlier = Server::new(&[UNDO_APPROVERS, UNDO_UNSENT]);
@@ -627,9 +628,9 @@ impl Server {
     }
 }
 
-/// A database made by 0001 to 0012 and one made with 0013 have the same.
+/// A database made by 0001 to 0013 and one made with 0014 have the same.
 #[test]
-fn applying_0013_leaves_what_a_new_database_has() {
+fn applying_0014_leaves_what_a_new_database_has() {
     let new = Server::new(&[]).schema();
     let earlier = Server::new(&[UNDO_APPROVERS]);
     assert_ne!(earlier.schema(), new);
@@ -754,4 +755,57 @@ fn without_0008_every_command_that_needs_the_log_names_it() {
         server.names(args, "0008_audit_entries.sql");
     }
     assert_eq!(server.count("SELECT count(*) FROM passkeys"), 1);
+}
+
+/// 0013 changes the policy catalog, which every deployment of a database shares, so this has
+/// a database of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_0013_a_catalog_of_0_38_0_is_named_until_it_is_applied() {
+    const KINDS: &str = include_str!("../../postgres/0013_federation_kinds.sql");
+    let database = OwnDatabase::new().await;
+    let made = database.run(&[], &["init-database"]);
+    assert!(made.status.success(), "{made:?}");
+    let setting = String::from_utf8(made.stdout).unwrap();
+    let settings = [
+        setting.trim_end().split_once('=').unwrap(),
+        ("WARDEN_PUBLIC_URL", "https://warden.example.ts.net"),
+    ];
+    let run = |args: &[&str]| {
+        let output = database.run(&settings, args);
+        let said = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
+        (output.status.success(), said)
+    };
+    // Without a catalog, as with the local backend, nothing is missing.
+    let (done, said) = run(&["agent", "add", "first"]);
+    assert!(done, "{said}");
+
+    database
+        .change(include_str!("../../postgres/0002_catalog.sql"))
+        .await;
+    for args in [&["agent", "add", "second"][..], &["enroll"]] {
+        let (done, said) = run(args);
+        assert!(!done, "{said}");
+        assert!(said.contains("0013_federation_kinds.sql"), "{said}");
+        assert!(said.contains("Upgrading from 0.38.0"), "{said}");
+    }
+    let (done, said) = run(&["agent", "list"]);
+    assert!(done && said.contains("first"), "{said}");
+    assert!(!said.contains("second"), "{said}");
+
+    // Again changes nothing.
+    database.change(KINDS).await;
+    database.change(KINDS).await;
+    let (done, said) = run(&["agent", "add", "second"]);
+    assert!(done, "{said}");
+    let insert = async |kind: &str| {
+        sqlx::query("INSERT INTO warden_catalog.entries VALUES (md5($1), 'vault', $1, $1, '{}')")
+            .bind(kind)
+            .execute(&database.pool)
+            .await
+    };
+    for kind in ["warden:ssh-target", "warden:issuer", "warden:tailscale"] {
+        insert(kind).await.unwrap();
+    }
+    let refused = insert("warden:other").await.unwrap_err().to_string();
+    assert!(refused.contains("entries_kind_check"), "{refused}");
 }

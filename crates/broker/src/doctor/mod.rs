@@ -38,6 +38,7 @@ mod commit_signing;
 mod connect_items;
 mod github;
 mod github_app;
+mod issuer;
 pub mod live;
 mod local;
 mod relay_key;
@@ -102,6 +103,9 @@ pub trait Environment: Send + Sync {
     async fn vault(&self) -> VaultProbe;
     /// Validate every SSH target and API secret item in the vault.
     async fn items(&self) -> ItemsProbe;
+    /// The JSON file that anyone can read at `url`, or what is wrong with it. No redirect is
+    /// followed, and nothing but the URL is sent.
+    async fn fetch_public(&self, url: &reqwest::Url) -> Result<Vec<u8>, String>;
     /// Load the SSH CA key and drop it.
     async fn ca(&self) -> CaProbe;
     /// Load the commit signing key and drop it.
@@ -294,11 +298,16 @@ pub async fn examine(config: &Config, env: &dyn Environment, asked: Asked) -> Re
     match &config.backend {
         BackendSettings::OnePassword(connect) => {
             let vault_found = connect_checks(env.vault().await, &connect.vault, &mut checks);
-            checks.push(connect_items::check(if vault_found {
+            let items = if vault_found {
                 Some(env.items().await)
             } else {
                 None
-            }));
+            };
+            let own_issuer = items.as_ref().and_then(|items| items.issuer.clone());
+            checks.push(connect_items::check(items));
+            if let Some(own_issuer) = own_issuer {
+                checks.push(issuer::check(&own_issuer, env).await);
+            }
             checks.push(ca_check(if vault_found {
                 Some(env.ca().await)
             } else {

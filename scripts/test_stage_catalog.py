@@ -347,7 +347,15 @@ class Catalog(unittest.TestCase):
                 pg.execute("SELECT version FROM broker_identity").fetchall(), [(5,)]
             )
             self.assertEqual(invoke("--verify", revision).returncode, 0)
-            pg.execute((steps / "0013_approvers.sql").read_text())
+            # `stage-catalog` applied this one with 0002, so it changes nothing.
+            kinds = """SELECT pg_get_constraintdef(oid) FROM pg_constraint
+                WHERE conname = 'entries_kind_check'"""
+            staged = pg.execute(kinds).fetchone()[0]
+            self.assertIn("'warden:issuer'", staged)
+            pg.execute((steps / "0013_federation_kinds.sql").read_text())
+            self.assertEqual(pg.execute(kinds).fetchone()[0], staged)
+            self.assertEqual(invoke("--verify", revision).returncode, 0)
+            pg.execute((steps / "0014_approvers.sql").read_text())
             self.assertEqual(
                 pg.execute("SELECT version FROM broker_identity").fetchall(), [(6,)]
             )

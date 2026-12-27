@@ -6,19 +6,24 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
-**Schedule a stopped upgrade.** Stop the broker, back up the database, apply [migration
-0012](docs/postgres.md#migration-0012) and [migration 0013](docs/postgres.md#migration-0013) with its
-grant, then start the new version. Follow [the upgrade steps](docs/upgrading.md#upgrading-from-0380) in
-order. The new broker does not start without both, and 0.38.0 refuses the database once they are applied.
-**The backup made before is the only way back**, and going back loses what happened since.
+**Schedule a stopped upgrade.** Stop the broker, back up the database, apply migrations 0012, 0013 and
+0014, the last with its grant, then start the new version. Follow [the upgrade
+steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380) in order. The new broker does not
+start without all three, and 0.38.0 refuses the database once 0012 is applied. **The backup made before is
+the only way back**, and going back loses what happened since.
 
 ### Added
 
-- An agent can ask you to [trust an app](docs/trusted-apps.md) by the app's own key, as a launcher or as
-  an approval screen, for a time that you choose. Only your passkey can approve it, on a page that says in
-  red what the role allows and shows the whole fingerprint of the key before the button. History says when
-  the role ends. Nothing uses the roles yet. The new broker needs
-  [migration 0013](docs/upgrading.md#upgrading-from-0380).
+- An agent can ask you to [trust an app](https://github.com/caldrin-dev/warden/blob/main/docs/trusted-apps.md) by the app's own
+  key, as a launcher or as an approval screen, for a time that you choose. Only your passkey can approve
+  it, on a page that says in red what the role allows and shows the whole fingerprint of the key before the
+  button. History says when the role ends. Nothing uses the roles yet. The new broker needs
+  [migration 0014](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380).
+- warden can have a signing identity of its own, an [issuer](https://github.com/caldrin-dev/warden/blob/main/docs/1password-items.md#issuer)
+  that other services can trust without a stored secret. It is one 1Password item. `warden-server issuer
+  files <dir>` writes its two public files, for you to publish, and `warden-server doctor` checks what is
+  published. Nothing uses it yet. An issuer item that cannot be used, such as one with a key that another
+  item has, stops the whole broker at its next start: run doctor after you add or change it.
 
 ### Changed
 

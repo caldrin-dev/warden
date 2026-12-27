@@ -6,9 +6,10 @@
 use std::fmt;
 use std::sync::Arc;
 
+use aws_lc_rs::encoding::{AsDer as _, PublicKeyX509Der};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::KeyPair;
-use aws_lc_rs::signature::RSA_PKCS1_SHA256;
+use aws_lc_rs::signature::{KeyPair as _, RSA_PKCS1_SHA256};
 use rustls_pki_types::PrivateKeyDer;
 use rustls_pki_types::pem::PemObject as _;
 use sha2::{Digest as _, Sha256};
@@ -21,7 +22,7 @@ use super::PolicyError;
 use super::onepassword::{SecretField, values_by_label};
 
 /// The shortest RSA modulus accepted, in bytes (2048 bits): GitHub's own minimum.
-const MIN_MODULUS_BYTES: usize = 256;
+pub(crate) const MIN_MODULUS_BYTES: usize = 256;
 
 /// The longest App id accepted. GitHub's are short numbers or `Iv1.`-style client ids.
 const MAX_APP_ID_CHARS: usize = 64;
@@ -280,6 +281,13 @@ pub(crate) fn parse_rsa_key(pem: &str) -> Result<Arc<KeyPair>, &'static str> {
         return Err(NOT_RSA);
     }
     Ok(Arc::new(key))
+}
+
+/// SHA-256 of the public half's `SubjectPublicKeyInfo` in DER, to tell whether two items
+/// hold one key, however each writes it. `None` if the library cannot encode it.
+pub(crate) fn rsa_key_digest(key: &KeyPair) -> Option<[u8; 32]> {
+    let der: PublicKeyX509Der<'_> = key.public_key().as_der().ok()?;
+    Some(Sha256::digest(der.as_ref()).into())
 }
 
 /// Read the GitHub App from the fields of its item, matched by label like every

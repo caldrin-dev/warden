@@ -14,7 +14,7 @@ use aws_lc_rs::signature::{KeyPair as _, RSA_PKCS1_SHA256};
 use sha2::{Digest as _, Sha256};
 
 use super::PolicyError;
-use super::github_app::{check_app_id, parse_rsa_key};
+use super::github_app::{check_app_id, parse_rsa_key, rsa_key_digest};
 use super::onepassword::{SecretField, values_by_label};
 
 const APP_ID_FIELD: &str = "app_id";
@@ -58,6 +58,11 @@ impl ReleaseAppKey {
     pub(super) fn is_agents_app(&self, agents: &Self) -> bool {
         self.app_id.eq_ignore_ascii_case(&agents.app_id)
             || self.key.public_key().as_ref() == agents.key.public_key().as_ref()
+    }
+
+    /// What [`rsa_key_digest`] gives for its key.
+    pub(super) fn key_digest(&self) -> Option<[u8; 32]> {
+        rsa_key_digest(&self.key)
     }
 
     /// An RSASSA-PKCS1-v1_5 signature of `msg` with SHA-256 (JWT `RS256`).

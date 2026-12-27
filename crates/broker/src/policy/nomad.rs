@@ -1,9 +1,5 @@
 //! Nomad accepts a short-lived signed assertion over mutual TLS.
-use super::{PolicyError, github_app::parse_rsa_key};
-use aws_lc_rs::{
-    encoding::{AsDer as _, PublicKeyX509Der},
-    signature::KeyPair as _,
-};
+use super::{PolicyError, parse_rsa_key, rsa_key_digest};
 use http::Method;
 use reqwest::{Certificate, Client, Identity, Url};
 use rustls_pki_types::{CertificateDer, pem::PemObject as _};
@@ -165,9 +161,8 @@ impl NomadTarget {
         let identity = field("identity_pem")?;
         let leaf = CertificateDer::from_pem_slice(identity.as_bytes()).map_err(|_| invalid())?;
         let cert = webpki::EndEntityCert::try_from(&leaf).map_err(|_| invalid())?;
-        let signer: PublicKeyX509Der<'_> = issuer.public_key().as_der().map_err(|_| invalid())?;
         let keys = [
-            Sha256::digest(signer.as_ref()).into(),
+            rsa_key_digest(&issuer).ok_or_else(invalid)?,
             Sha256::digest(cert.subject_public_key_info().as_ref()).into(),
         ];
         let client = Client::builder()
