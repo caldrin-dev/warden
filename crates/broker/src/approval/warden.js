@@ -201,6 +201,7 @@
       // nothing, so it leaves nothing out; the chip stays, as it describes the list below it.
       approval.querySelector('.choice-links')?.remove();
       approval.querySelector('.already-held')?.remove();
+      approval.querySelector('.no-once')?.remove();
       if (!approved) approval.querySelector('.left-out')?.remove();
       // What approving would allow: that is settled now.
       approval.querySelector('.receipt-row')?.remove();

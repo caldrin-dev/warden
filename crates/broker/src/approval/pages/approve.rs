@@ -107,8 +107,8 @@ pub(super) fn access_asked(view: &PendingView) -> Html {
             @if matches!(view.destination, Destination::Permission(_)) {
                 // How long is said beside the buttons, which is in view on every phone.
                 p.detail {
-                    "Approval covers all such calls, whatever else they say. You cannot approve \
-                     just one, as none is made yet."
+                    "Approval covers all such calls, whatever else they say."
+                    span.no-once { " You cannot approve just one, as none is made yet." }
                 }
             }
         }

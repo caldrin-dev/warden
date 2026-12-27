@@ -588,6 +588,7 @@ def check_decisions(browser, origin, check):
     check("the receipt of a permission asked for ahead says when its rule ends",
           "Approved for 8h." in receipt and "Rule added until" in receipt and "Jan 1, 2030" in receipt
           and "No rule added" not in receipt and "Grant expiry" not in receipt
+          and "You cannot approve just one" not in receipt
           and page.locator('a[href="/grants"].btn').count() == 1, receipt)
     page.set_viewport_size({"width": 320, "height": 568})
     page.goto(origin + "/approve-ahead.html")
