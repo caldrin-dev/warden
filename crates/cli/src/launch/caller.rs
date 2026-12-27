@@ -197,13 +197,14 @@ impl Sent {
         !lock(&self.left).is_empty()
     }
 
-    /// Look now whether the tool left any call. One of which that cannot be told counts as left.
+    /// Look now whether the tool left any call, and record it. One of which that cannot be told
+    /// counts as left.
     pub(super) async fn look(&self) -> bool {
         let open = lock(&self.open).clone();
         for caller in open {
             // The tool closes the connection of a call that ended well meanwhile, too.
             if caller.left().await.unwrap_or(true) && has(&self.open, &caller) {
-                return true;
+                self.leave(&caller);
             }
         }
         self.has_left_any()

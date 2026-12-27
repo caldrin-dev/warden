@@ -201,6 +201,22 @@ impl Fixture {
         assert!(done.status.is_success(), "{}", done.body);
     }
 
+    /// Approve the call and wait until the scheduler has it. It answers once the gate opens,
+    /// unless the answer `is_lost`.
+    async fn send(&self, is_lost: bool) -> Gate {
+        let token = self.token().await;
+        let answer = Gate::new();
+        script(&self.upstream, Some(&answer), is_lost);
+        self.approve(&token).await;
+        within_hang("the call", async {
+            while !self.upstream.received().iter().any(is_call) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        answer
+    }
+
     /// What ended the request, once something did.
     async fn cause(&self) -> Value {
         let ended = self
@@ -306,6 +322,14 @@ async fn tool(mode: &str) {
         return;
     }
     leave.recv().await;
+    // Another call, which keeps the launch going after the first one was left and answered.
+    let second = if mode.starts_with("two-") {
+        let second = ask(mode).await;
+        leave.recv().await;
+        Some(second)
+    } else {
+        None
+    };
     let code = match mode {
         "exit-fixture" => Some(7),
         "done-fixture" => Some(0),
@@ -318,13 +342,21 @@ async fn tool(mode: &str) {
     }
     drop(connection);
     println!("\nleft");
-    if mode == "again-fixture" {
+    if mode == "again-fixture" || second.is_some() {
         let mut answer = String::new();
         // The launcher can close the connection without the end of the TLS stream.
         let _ = ask(mode).await.read_to_string(&mut answer).await;
         println!("\nagain {}", answer.lines().next().unwrap());
     }
     end.recv().await;
+    match mode {
+        "two-fail-fixture" => std::process::exit(7),
+        "two-stay-fixture" => {
+            println!("\nmore");
+            std::future::pending::<()>().await;
+        }
+        _ => {}
+    }
 }
 
 /// Connect to the launcher and make the call of `mode`.
@@ -484,16 +516,7 @@ async fn a_call_that_was_sent_and_left_ends_the_launch_with_its_outcome() {
         ("again-fixture", false, "answered 200"),
     ] {
         let (mut f, _) = Fixture::start(mode, false, None).await;
-        let token = f.token().await;
-        let answer = Gate::new();
-        script(&f.upstream, Some(&answer), is_lost);
-        f.approve(&token).await;
-        within_hang("the call", async {
-            while !f.upstream.received().iter().any(is_call) {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await;
+        let answer = f.send(is_lost).await;
         f.leave().await;
         let mut stderr = BufReader::new(f.launcher.stderr.take().unwrap());
         let mut said = String::new();
@@ -526,6 +549,83 @@ async fn a_call_that_was_sent_and_left_ends_the_launch_with_its_outcome() {
         let outcomes: Vec<&Value> = finished.iter().map(|event| &event["outcome"]).collect();
         let is_completed = outcomes.iter().any(|outcome| *outcome == "completed");
         assert_eq!(is_completed, !is_lost, "{outcomes:?}");
+    }
+}
+
+/// What ends a launch whose tool left a call that was sent and waits for another one.
+#[derive(Debug, Clone, Copy)]
+enum End {
+    Signal(Signal),
+    /// The broker does not take the other call.
+    BrokerGone,
+    /// Nobody reads what the tool prints any more.
+    OutputClosed,
+    ToolExit,
+}
+
+/// An agent that reads only why the launch ended has the same change made twice.
+#[tokio::test]
+async fn whatever_ends_a_launch_it_says_that_a_call_was_sent_and_left() {
+    for (mode, end, reason) in [
+        ("two-stay-fixture", End::Signal(Signal::INT), "interrupted"),
+        ("two-stay-fixture", End::Signal(Signal::TERM), "terminated"),
+        ("two-stay-fixture", End::BrokerGone, "404"),
+        ("two-stay-fixture", End::OutputClosed, "Broken pipe"),
+        ("two-done-fixture", End::ToolExit, "tool ended"),
+        ("two-fail-fixture", End::ToolExit, "exit status: 7"),
+    ] {
+        let (mut f, _) = Fixture::start(mode, false, None).await;
+        let answer = f.send(false).await;
+        let second = f.front.hold("create", false);
+        kill_process(f.tool, Signal::USR1).unwrap();
+        within_hang("the second call", second.reached.notified()).await;
+        f.leave().await;
+        // The launcher has noticed that the tool left once it refuses a third call.
+        assert_eq!(heard(&mut f.said, "again ").await, "HTTP/1.1 403 Forbidden");
+        answer.open();
+        within_hang("the answer", async {
+            while f.front.answers("use").is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+
+        let Fixture {
+            front,
+            upstream,
+            launcher,
+            said,
+            tool,
+            _cli,
+        } = f;
+        let mut stdout = Some(said);
+        match end {
+            End::Signal(signal) => {
+                let group = launcher.id().unwrap().try_into().unwrap();
+                kill_process_group(Pid::from_raw(group).unwrap(), signal).unwrap();
+            }
+            End::BrokerGone => {
+                *front.missing.lock().unwrap() = Some("create");
+                second.release.notify_one();
+            }
+            End::OutputClosed => {
+                stdout = None;
+                kill_process(tool, Signal::USR2).unwrap();
+            }
+            End::ToolExit => {
+                kill_process(tool, Signal::USR2).unwrap();
+                second.release.notify_one();
+            }
+        }
+        let output = within_hang("the end", launcher.wait_with_output()).await;
+        let output = output.unwrap();
+        drop(stdout);
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{end:?}: {said}");
+        assert!(said.contains("was sent"), "{end:?}: {said}");
+        assert!(said.contains(reason), "{end:?}: {said}");
+        assert_eq!(front.answers("use").len(), 1, "{end:?}: {said}");
+        assert_eq!(upstream.received().iter().filter(|r| is_call(r)).count(), 1);
     }
 }
 

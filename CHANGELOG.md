@@ -111,6 +111,8 @@ and nothing else stops you. In a public repository, such a commit can come from 
   it 15 minutes after the last renewal.
 - `warden launch` says why an operation was not sent, such as that the owner denied it, and what
   to do next. `warden request` says what to do after a request was cancelled too.
+- `warden launch` fails, whatever the tool's exit status, and takes no further call when the tool
+  stopped waiting for a call that was sent. It says what became of that call, to check before a rerun.
 - One agent can have at most 40 operations and 12 MiB of the 128 and 16 MiB the broker holds.
   Those that were answered or cancelled no longer count.
 - `POST /v1/launch/create` and `/v1/launch/deploy` answer before the owner is notified. When

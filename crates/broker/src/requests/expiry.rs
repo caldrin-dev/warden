@@ -12,6 +12,17 @@ use crate::audit::AuditEvent;
 use crate::audit::Log;
 use crate::background::Background;
 
+/// The entry of a pending request that expired, whose `id` is `None` if it is damaged.
+pub(super) fn expired_entry(id: Option<&Id>) -> AuditEvent {
+    match id {
+        Some(id) => AuditEvent::Expired { id: id.clone() },
+        None => AuditEvent::Error {
+            context: "expiry".to_owned(),
+            message: "a pending request expired, but its id is damaged".to_owned(),
+        },
+    }
+}
+
 impl Requests {
     /// The tasks to finish before the broker exits.
     pub(crate) fn background(&self) -> Background {
@@ -141,15 +152,9 @@ impl Requests {
         let mut ids = Vec::new();
         for row in &rows {
             // One whose id is damaged expires like the others. Nobody waits for it.
-            events.push(if let Ok(id) = parse::<Id>(row, "id") {
-                ids.push(id.clone());
-                AuditEvent::Expired { id }
-            } else {
-                AuditEvent::Error {
-                    context: "expiry".to_owned(),
-                    message: "a pending request expired, but its id is damaged".to_owned(),
-                }
-            });
+            let id = parse::<Id>(row, "id").ok();
+            events.push(expired_entry(id.as_ref()));
+            ids.extend(id);
         }
         let entries = commit_ending(&log, tx, events, now).await?;
         self.settle_entries(&entries).await;

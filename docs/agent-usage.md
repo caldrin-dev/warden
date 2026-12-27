@@ -392,6 +392,10 @@ once the tool has ended. Do not stop it then. The error says what the provider a
 the outcome is unknown: check what the call did before you run the command again, or it may be
 done twice.
 
+If the tool gives up on a call that was already sent, the launch takes no further call and fails,
+even when the tool exits with 0. The error says that the call was sent and what the provider
+answered, or that the outcome is unknown: check what the call did before you run the command again.
+
 For [blocking reads](proxy-operation.md#nomad-blocking-reads), allow
 time for Nomad to respond before the two-minute token expires. A timeout spends
 the approval. The launcher never resubmits the request.
