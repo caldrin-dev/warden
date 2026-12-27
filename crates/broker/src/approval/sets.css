@@ -8,7 +8,8 @@ main.set{flex:1;width:100%;max-width:44rem}
 .set-entry{overflow-wrap:anywhere;scroll-margin-top:12px}
 .set-entry h2{margin:0;font-size:20px;letter-spacing:-.025em}
 .set-entry .place{display:block;font-size:14px;font-weight:600;letter-spacing:normal;color:var(--muted)}
-.set-entry .asked{display:inline-block}
+/* More specific than what makes the text of a card smaller on a short screen. */
+main.set .set-entry h2 .asked{display:inline-block;font-size:inherit}
 .set-entry .asked::first-letter{text-transform:uppercase}
 .set-entry>p{margin:0}
 .set-entry .duration{border-bottom:0}
