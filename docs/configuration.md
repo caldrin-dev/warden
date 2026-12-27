@@ -199,11 +199,14 @@ Each call that is sent and answered adds about 12 KB to the database, audit log 
 nothing deletes that. One rule that reaches the default every day adds about 1.2 GB a day. Lower the
 setting if the disk is small.
 
-At the limit, the calls of that rule are refused until 00:00 UTC with `429`, a `Retry-After` header
-and a message that says so. The first refusal of the day is recorded as
-`launch_call_limit_reached`, and warden tries once to notify you (`launch_call_limit_notified`).
-Other rules and requests go on. The count is in the database, so a restart does not reset it, and
-neither does a new version of the rule.
+The count is of the calls for which the rule was used, those that then failed included. At the
+limit, the calls of that rule are refused until 00:00 UTC with `429`, a `Retry-After` header
+and a message that says so. If another rule covers the call too and has room, that one approves it:
+a rule for deployments with a log also covers those without. The first refusal of the day is
+recorded for each rule as `launch_call_limit_reached`, and warden tries once to notify you
+(`launch_call_limit_notified`). If you do not expect that many calls, remove the rule, or pause it
+to be asked about each call. If you do, raise the setting. Other rules and requests go on. The count
+is in the database, so a restart does not reset it, and neither does a new version of the rule.
 
 ### Secrets in files
 

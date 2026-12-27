@@ -1,7 +1,9 @@
 //! Query plans and results of the request lifecycle's constant queries.
 
+use super::active_operations::ACTIVE;
 use super::grants::{ACTIVE_RELAY_GRANTS, ENDED_GRANTS};
 use super::insert::LIVE_SSH_KEYS;
+use super::operation::REQUEST_OF_OPERATION;
 use crate::store;
 use sqlx::Row as _;
 
@@ -94,6 +96,138 @@ pub(super) async fn seed_history(pool: &sqlx::PgPool) {
         SELECT id,id,agent,300,created_at,created_at+300,'{}' FROM requests;
     INSERT INTO automatic_checks(agent,started_at) SELECT agent,created_at FROM requests;
     ANALYZE requests; ANALYZE grants; ANALYZE automatic_checks;").execute(pool).await.unwrap();
+}
+
+/// 20000 calls of `bot` that a rule approved, one a second from time 1 on, all sent and answered.
+/// Call `i` has the id `call-<i>` and the operation `op-<i>`. The caller adds what is to be found
+/// among them, then runs `ANALYZE`, which reads all rows of tables as small as these: the plans
+/// do not depend on chance.
+pub(super) async fn seed_calls_of_a_rule(pool: &sqlx::PgPool) {
+    sqlx::raw_sql(
+        "INSERT INTO agents(name,key_hash,created_at) VALUES('bot','b',0),('other','o',0);
+        INSERT INTO passkeys(id,label,credential,created_at) VALUES('key','key','{}',0);
+        INSERT INTO automatic_rules(id,agent,repository,extras,revision,state,generation)
+            VALUES(repeat('a',32),'bot','operation:x','',1,'enabled',1);
+        INSERT INTO automatic_rule_versions VALUES(repeat('a',32),1,'{}','key',0);
+        INSERT INTO requests(id,agent,fingerprint,dedupe_key,body,approval_token_hash,status,
+                             created_at,expires_at)
+            SELECT 'call-'||i,'bot','f','bot|operation|op-'||i,
+                '{\"access\":{\"kind\":\"operation\",\"repository\":\"example/service\"}}',
+                'automatic:call-'||i,'approved',i,i+900 FROM generate_series(1,20000) i;
+        INSERT INTO history_repositories(repository,request_id)
+            SELECT 'example/service',id FROM requests ON CONFLICT DO NOTHING;
+        INSERT INTO proxy_operations(operation,nonce,principal,generation,revision,envelope,digest,
+                                     phase,changed,passkey_id,request_id,live_until,deployment,
+                                     http_status)
+            SELECT 'op-'||i,'n'||i,'agent:bot','g',0,'',repeat('0',64),'completed',i,'key',
+                'call-'||i,i+300,false,200 FROM generate_series(1,20000) i;
+        INSERT INTO automatic_decisions(request_id,rule_id,revision,operation,reused)
+            SELECT 'call-'||i,repeat('a',32),1,'op-'||i,0 FROM generate_series(1,20000) i;",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// How many rows of tables PostgreSQL looks at to run `explained`, which is a statement after
+/// `EXPLAIN (ANALYZE, FORMAT JSON)`. The tests bound it, whichever indexes the planner takes.
+pub(super) async fn rows_read(
+    pool: &sqlx::PgPool,
+    explained: sqlx::query::QueryScalar<
+        '_,
+        sqlx::Postgres,
+        sqlx::types::Json<serde_json::Value>,
+        sqlx::postgres::PgArguments,
+    >,
+) -> f64 {
+    let plan = explained.fetch_one(pool).await.unwrap();
+    let mut steps = vec![&plan[0]["Plan"]];
+    let mut read = 0.0;
+    while let Some(step) = steps.pop() {
+        if step["Relation Name"].is_string() {
+            let rows: f64 = [
+                "Actual Rows",
+                "Rows Removed by Filter",
+                "Rows Removed by Index Recheck",
+            ]
+            .iter()
+            .filter_map(|rows| step[rows].as_f64())
+            .sum();
+            read += rows * step["Actual Loops"].as_f64().unwrap();
+        }
+        steps.extend(step["Plans"].as_array().into_iter().flatten());
+    }
+    read
+}
+
+/// Access asks for the live calls every few seconds, and a launcher for the state of a call every
+/// second.
+#[tokio::test]
+async fn a_live_call_is_found_without_reading_those_that_are_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = store::open(&dir.path().join("warden.db")).await.unwrap();
+    seed_calls_of_a_rule(&pool).await;
+    sqlx::raw_sql(
+        "UPDATE proxy_operations SET phase='approved', http_status=NULL, live_until=20001
+            WHERE operation='op-10';
+        UPDATE proxy_operations SET phase='consumed', http_status=NULL, live_until=20002
+            WHERE operation='op-20';
+        -- An answered plan whose steps are left, one whose time is over and one that was stopped.
+        UPDATE proxy_operations SET deployment=true, live_until=20003 WHERE operation='op-30';
+        UPDATE proxy_operations SET deployment=true WHERE operation='op-40';
+        UPDATE proxy_operations SET deployment=true, live_until=20004, phase='revoked',
+            stopped=true, ended_by='owner' WHERE operation='op-50';
+        INSERT INTO requests(id,agent,fingerprint,dedupe_key,body,approval_token_hash,status,
+                             created_at,expires_at)
+            VALUES('waiting','bot','f','bot|operation|op-waiting','{}','t','pending',4000,20000);
+        ANALYZE;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let live: Vec<String> = sqlx::query(ACTIVE)
+        .bind(10_000_i64)
+        .bind(None::<i64>)
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get("id"))
+        .collect();
+    assert_eq!(live, ["call-30", "call-20", "call-10"]);
+    // Test-only: the statements are constant queries of this module's siblings.
+    let explained = |sql| sqlx::AssertSqlSafe(format!("EXPLAIN (ANALYZE, FORMAT JSON) {sql}"));
+    let query = sqlx::query_scalar(explained(ACTIVE))
+        .bind(10_000_i64)
+        .bind(None::<i64>);
+    let read = rows_read(&pool, query).await;
+    assert!(read < 100.0, "{read} rows");
+
+    for (operation, expected) in [
+        ("op-4000", Some("call-4000")),
+        ("op-waiting", Some("waiting")),
+        ("op-none", None),
+    ] {
+        let slot = format!("bot|operation|{operation}");
+        let found: Option<String> = sqlx::query(REQUEST_OF_OPERATION)
+            .bind("bot")
+            .bind(0_i64)
+            .bind(&slot)
+            .bind(operation)
+            .fetch_optional(&pool)
+            .await
+            .unwrap()
+            .map(|row| row.get("id"));
+        assert_eq!(found.as_deref(), expected, "{operation}");
+        let query = sqlx::query_scalar(explained(REQUEST_OF_OPERATION))
+            .bind("bot")
+            .bind(0_i64)
+            .bind(&slot)
+            .bind(operation);
+        let read = rows_read(&pool, query).await;
+        assert!(read < 100.0, "{operation}: {read} rows");
+    }
 }
 
 #[tokio::test]

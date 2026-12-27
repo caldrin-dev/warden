@@ -40,6 +40,7 @@ use sqlx::{PgConnection, Row as _};
 use url::Url;
 use warden_broker_proto::AgentName;
 
+use super::operation::is_call_of_rule;
 use super::{MAX_PENDING_SECS, RequestError, Requests};
 use crate::audit::{AuditEvent, bounded_text};
 use crate::notify::Doorbell;
@@ -59,7 +60,7 @@ const PENDING_AT_LIMIT: &str = "\
     ORDER BY created_at DESC LIMIT 1 OFFSET $4";
 
 /// The requests of an agent (`$1`) made after `$2` and up to now (`$4`), newest first.
-/// `$3` skips to the one that is at the limit, which is found through the indexes
+/// `$3` skips to the one that is at the limit, which is found in the order of the indexes
 /// without counting. If `$5`, those that the policy refused count too, stored or only
 /// holding a place, but not the place in row `$6`. A row dated after now (the clock was
 /// set back) does not count: it would hold the limit until the clock caught up, however
@@ -71,14 +72,15 @@ const PENDING_AT_LIMIT: &str = "\
 /// before this one takes that for a check long past, and deletes it.
 ///
 /// A call that a rule approved does not count. The index `requests_counted` leaves such rows
-/// out by the same words, so that however many there are, none is read here.
-const NEW_AT_LIMIT: &str = "\
-    (SELECT created_at AS at FROM requests \
+/// out, so that a flood of them does not slow this.
+const NEW_AT_LIMIT: &str = concat!(
+    "(SELECT created_at AS at FROM requests \
     WHERE agent = $1 AND created_at > $2 AND created_at <= $4 \
     AND substr(dedupe_key, length($1) + 1, 14) IS DISTINCT FROM '|installation|' \
     AND substr(dedupe_key, length($1) + 1, 11) IS DISTINCT FROM '|scheduled|' \
-    AND (starts_with(approval_token_hash, 'automatic:') \
-         AND starts_with(dedupe_key, agent || '|operation|')) IS NOT TRUE \
+    AND ",
+    is_call_of_rule!(),
+    " IS NOT TRUE \
     AND ($5 OR NOT EXISTS \
         (SELECT 1 FROM github_request_refusals f WHERE f.request_id = requests.id)) \
     ORDER BY created_at DESC LIMIT ($3 + 1)) \
@@ -86,7 +88,8 @@ const NEW_AT_LIMIT: &str = "\
     (SELECT started_at AS at FROM automatic_checks \
     WHERE $5 AND agent = $1 AND started_at > $2 AND started_at <= $4 AND rowid IS DISTINCT FROM $6 \
     ORDER BY started_at DESC LIMIT ($3 + 1)) \
-    ORDER BY at DESC LIMIT 1 OFFSET $3";
+    ORDER BY at DESC LIMIT 1 OFFSET $3"
+);
 
 /// As [`NEW_AT_LIMIT`], for the mints of agent `$1`.
 const MINTS_AT_LIMIT: &str = "\
@@ -196,9 +199,9 @@ pub enum LimitRefusal {
         /// When another will be accepted, in seconds.
         retry_after_secs: u32,
     },
-    /// The rule for this type of call approved all it can today.
+    /// The rules for this type of call were used as often as they can be today.
     #[error(
-        "the automatic approval rule for this call approved {max} calls today, its limit; such calls fail until 00:00 UTC, in {retry_after_secs} s, and the owner was told"
+        "the automatic approval rule for this call was used for {max} calls today, its limit; such calls fail until 00:00 UTC, in {retry_after_secs} s. warden tries once a day to notify the owner"
     )]
     LaunchCalls {
         /// The limit.
