@@ -96,7 +96,13 @@ pub(super) async fn close(f: &Fixture) {
 /// The outcomes of the filter of History that find the one request there is.
 pub(super) async fn found_by(f: &Fixture) -> Vec<&'static str> {
     let mut found = Vec::new();
-    for outcome in ["approved", "revoked", "expired", "cancelled"] {
+    for outcome in [
+        "approved",
+        "revoked",
+        "expired",
+        "cancelled",
+        "caller_timeout",
+    ] {
         let page = f.broker.get(&format!("/history?outcome={outcome}")).await;
         assert_eq!(page.status, StatusCode::OK, "{}", page.body);
         if page.body.contains("<table") {

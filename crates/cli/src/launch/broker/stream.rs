@@ -54,8 +54,16 @@ pub(in crate::launch) fn check_upgrade(headers: &hyper::HeaderMap) -> Result<()>
     Ok(())
 }
 
+/// The signed request to open the stream of one operation.
+pub(in crate::launch) struct Opening {
+    request: reqwest::RequestBuilder,
+    key: String,
+    /// The first message, which the request names by its digest.
+    first: String,
+}
+
 impl Broker {
-    pub(in crate::launch) async fn stream(&self, body: &Execute) -> Result<Stream> {
+    pub(in crate::launch) async fn sign_stream(&self, body: &Execute) -> Result<Opening> {
         let first = serde_json::to_string(body)?;
         ensure!(first.len() <= 65536, "stream request too large");
         let digest = Sha256::digest(first.as_bytes());
@@ -73,6 +81,19 @@ impl Broker {
             .header("sec-websocket-version", "13")
             .header("sec-websocket-key", &key);
         let request = self.authenticate(request, "GET", &path, b"").await?;
+        Ok(Opening {
+            request,
+            key,
+            first,
+        })
+    }
+
+    pub(in crate::launch) async fn stream(&self, opening: Opening) -> Result<Stream> {
+        let Opening {
+            request,
+            key,
+            first,
+        } = opening;
         if let Some(peer) = &self.controller {
             peer.check()?;
         }

@@ -9,6 +9,7 @@ use super::format::secs_label;
 use super::server_clock::{timestamp, warning};
 use super::stated::stated_lines;
 use super::{Chip, Nav, empty_icon, fingerprint_forms, layout, utc_parts};
+use crate::operation::EndedBy;
 use crate::policy::methods_label;
 use crate::requests::history::{Filter, ListedLimited, OUTCOMES};
 use crate::requests::{HistoryEntry, LinkHosts, UNUSED, is_unusable};
@@ -274,7 +275,9 @@ fn decision(entry: &HistoryEntry, clock_wrong: bool) -> Html {
                     "approved" => "Approved",
                     "pending" => "Pending",
                     "cancelled" => "Cancelled",
+                    "caller_timeout" => "Caller timeout",
                     "expired" => "Expired",
+                    "revoked" => "Revoked",
                     other => (other),
                 }
             }
@@ -282,8 +285,10 @@ fn decision(entry: &HistoryEntry, clock_wrong: bool) -> Html {
         @if let Some(withheld) = &details.withheld {
             (super::choose::not_granted(withheld))
         }
-        @if let Some(reason) = details.refused.as_ref().or(details.cancelled.as_ref()) {
+        @if let Some(reason) = &details.refused {
             span.detail { (reason) }
+        } @else if let Some(ended) = details.ended && ended.by != EndedBy::Owner {
+            span.detail { (ended.told_owner()) }
         }
         @if let (Access::Operation(access), Some(call)) = (&entry.request.access, &details.call) {
             span { (call.words(access)) }

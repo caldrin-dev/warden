@@ -113,14 +113,20 @@ it. The [threat model](threat-model.md) says what is checked.
 A request waits for the owner for `WARDEN_REQUEST_PENDING_SECS`, 30 minutes by default. Then
 it expires, and the agent has to ask again. A change of the setting applies to new requests.
 
-It ends sooner when nobody waits for it any more. Once a client has waited for a request with
-a [long poll](agent-protocol.md#get-v1requestsid-long-poll), as the CLI does, or `warden launch` has
-polled the status of its operation, the broker
-cancels the request two minutes after the last such wait ended. The history, the audit log
-(`request_unheard`) and an open approval page say that the agent stopped waiting. The two
-minutes are fixed. They begin again when the broker starts, and after its database did not
-answer or it stood still, so its own downtime ends no request. A request that no client ever waited for this way stays until it expires, such as a
-renewal the owner started.
+It ends sooner when warden no longer hears a client wait for it. Once a client has waited for a
+request with a [long poll](agent-protocol.md#get-v1requestsid-long-poll), as the CLI does, or
+`warden launch` has polled the status of its operation, the broker ends the request two minutes
+after the last such wait ended, as a **caller timeout**: the command stopped waiting, or lost
+contact with warden, before you answered. That is not the same as **expired**, which means that
+you did not answer in time. A request whose time is over is `expired`, also when the broker was
+down at that moment: nothing that happens later changes that. When a tool under `warden launch`
+closes its connection, the launcher tells the broker, and the request ends at once. History,
+Pending, an open approval page
+and the audit log (`request_ended`, with `by`) say which it was, and History has a filter for
+caller timeouts. The two minutes are fixed. They begin again when the broker starts, and after
+its database did not answer or it stood still, so its own downtime ends no request. A request
+that no client ever waited for this way stays until it expires, such as a renewal the owner
+started.
 
 ### Request limits
 

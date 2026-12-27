@@ -379,8 +379,18 @@ owner finds it in **Pending** if the notification was missed. `warden status` sh
 it waits, and `warden request cancel <id>` withdraws it. It [waits as long as any other
 request](proxy-operation.md#how-long-a-call-lives), 30 minutes by default, and is sent as soon as it
 is approved. The operations that still wait are cancelled when the launch ends or the broker
-restarts. The launch has no time limit of its own: it ends with the tool, or when the launcher
-has not reached the broker for 15 minutes.
+restarts. If the tool gives up first and closes its connection, the operation ends at once as a
+caller timeout, and the owner reads that the command stopped waiting, or lost contact with
+warden. The launcher then says `the command stopped waiting before its call was sent, so nothing
+was sent`. If the launcher itself is killed, the end takes two minutes. So give the tool a time
+limit longer than the owner's time to answer, or none. The launch has no time limit of its own: it
+ends with the tool, or when the launcher has not reached the broker for 15 minutes.
+
+If the tool leaves after its call was sent, the launch fails, whatever the exit status of the
+tool, and takes no further call. The launcher first waits for the outcome, for at most 310 seconds, and says so on stderr
+once the tool has ended. Do not stop it then. The error says what the provider answered, or that
+the outcome is unknown: check what the call did before you run the command again, or it may be
+done twice.
 
 For [blocking reads](proxy-operation.md#nomad-blocking-reads), allow
 time for Nomad to respond before the two-minute token expires. A timeout spends
@@ -750,7 +760,8 @@ tool with a time limit on commands does not end it. If you have lost the output,
 
 If the command that made a request is killed, the request stays pending on the broker for
 about two more minutes, and the owner can still approve or deny it. Then the broker cancels
-it, because nobody waits for it any more, and the owner sees that the agent stopped waiting.
+it, because it no longer hears a command wait for it, and the owner sees a caller timeout: the
+command stopped waiting, or lost contact with warden, before they answered.
 Another command waiting on the same request keeps it pending, and the two minutes start when
 the last wait ends. A request whose wait never reached the broker, as when the command was
 killed at once, stays until it expires. An older broker, which sends no expiry, cancels
@@ -836,7 +847,7 @@ A grant that is approved and only cannot be reported, because the output cannot 
 written, stays.
 
 You can cancel only your own requests, and only while they are pending. The
-approval link of a cancelled request shows "Cancelled by the agent." and
+approval link of a request that you cancelled shows "Cancelled by the agent." and
 cannot be approved; the request appears as `cancelled` in the owner's
 history and the audit log.
 
@@ -1743,7 +1754,7 @@ is reported once on stderr and never stops the command.
 | 3 | The request expired without a decision, or `warden request` stopped waiting while it was still pending. The owner may be away. Retry later, not in a loop. If the broker could not be reached when the wait ended, the exit is 1 instead: the owner may have decided. |
 | 4 | The grant was revoked: reported by `warden request`, or by `warden http` when the broker says the grant it used was revoked. `warden http` then removes the stale local record; request access again. |
 | 5 | Called by git to sign a commit, with no active commit signing grant. `warden github token` or git's credential helper could not get a GitHub token without going around the owner: the request they filed ended without a grant, the grant ended or was revoked, or the App changed. `warden ssh`, `warden ssh-config` or `warden http` found no active grant (for `warden http`, none that covers the method and path; for `warden ssh-config --min-remaining`, none that stays valid that long), or the broker said the grant `warden http` used has expired, whose local record is then removed. The message gives the `warden request …` command to run if the task needs it. `warden request collect` exits 5 too, when the grant is not live or is an SSH grant whose key is lost. |
-| 6 | The request was cancelled while `warden request` waited for it (`warden request cancel` from another terminal). |
+| 6 | The request was cancelled before the owner decided: withdrawn with `warden request cancel` from another terminal, or ended as a caller timeout because `warden request` had lost contact with the broker for two minutes. The message says which. |
 | 7 | `warden doctor --strict` found no failure, but could not check everything: see [Checking an agent machine](configuration.md#checking-an-agent-machine). Without `--strict` it exits 0 and lists those items. It exits 1 when a check failed. |
 | 8 | The broker stopped a `warden http` call that was out, because it could not read the grant's state. No response came back, and the API may have acted on the call: find out before repeating one that changes something. The grant stays; if this repeats, tell the owner. |
 | 22 | `warden http --fail` got an upstream status of 400 or more. The body is still written to stdout. |

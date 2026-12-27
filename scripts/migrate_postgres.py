@@ -143,10 +143,11 @@ def stage(source, target):
     # Before the copy, as both are empty here. The copy brings the last entry recorded and
     # no entries, which the broker refuses until `warden-server audit import` adds them.
     target.execute((BROKER / "postgres" / "0009_audit_cutover.sql").read_text())
-    target.execute((BROKER / "postgres" / "0010_one_approval_path.sql").read_text())
     target.execute("ALTER TABLE requests DISABLE TRIGGER history_repository_on_request")
     counts = {name: copy_table(source, target, name) for name in tables}
     target.execute("ALTER TABLE requests ENABLE TRIGGER history_repository_on_request")
+    # After the copy, as it fills in what ended each request, which the source does not have.
+    target.execute((BROKER / "postgres" / "0010_one_approval_path.sql").read_text())
     target.execute("ANALYZE requests, automatic_checks, grants")
     return counts
 

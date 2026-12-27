@@ -6,7 +6,7 @@ use sqlx::postgres::PgRow;
 use url::Url;
 use warden_broker_proto::{Access, AgentName, CreateRequest, Fingerprint, Id, PendingRequest};
 
-use super::decide::NotPending;
+use super::ended::NotPending;
 use super::revocation::end_access;
 use super::transition::detached;
 use super::{
@@ -300,7 +300,7 @@ impl Requests {
         let now = self.clock.now();
         let mut tx = begin(&self.pool).await?;
         let denied = sqlx::query(
-            "UPDATE requests SET status = 'denied', decided_at = $1 \
+            "UPDATE requests SET status = 'denied', ended_by = 'owner', decided_at = $1 \
                                  WHERE id = $2 AND status = 'pending' AND expires_at > $3",
         )
         .bind(now)

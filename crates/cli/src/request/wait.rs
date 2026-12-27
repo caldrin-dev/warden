@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use warden_broker_proto::output::eprintln;
-use warden_broker_proto::{CreatedResponse, RequestStatus};
+use warden_broker_proto::{CreatedResponse, StatusAnswer};
 
 use super::terminal_exit_code;
 use crate::client::CallError;
@@ -140,10 +140,10 @@ pub(super) async fn wait_for_decision<F, Fut>(
     mut poll: F,
     deadline: Instant,
     first_delay: Duration,
-) -> Result<RequestStatus, GaveUp>
+) -> Result<StatusAnswer, GaveUp>
 where
     F: FnMut() -> Fut,
-    Fut: Future<Output = Result<RequestStatus, CallError>>,
+    Fut: Future<Output = Result<StatusAnswer, CallError>>,
 {
     let mut delay = first_delay;
     // Why the last poll failed, if it did.
@@ -156,7 +156,7 @@ where
             return Err(unreachable.map_or(GaveUp::NoDecision, GaveUp::Unreachable));
         };
         match poll().await {
-            Ok(status) if terminal_exit_code(&status).is_some() => return Ok(status),
+            Ok(answer) if terminal_exit_code(&answer.status).is_some() => return Ok(answer),
             Ok(_) => {
                 delay = first_delay;
                 unreachable = None;

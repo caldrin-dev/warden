@@ -17,7 +17,7 @@ use http::{HeaderName, HeaderValue, Method, StatusCode, uri::PathAndQuery};
 use sqlx::Row as _;
 use std::sync::{Arc, atomic::AtomicI64};
 use warden_broker_proto::{
-    AgentName, Goal, Id, TargetName,
+    AgentName, Ended, Goal, Id, TargetName,
     launch::{self, Create, Entry, Execute, LIVE_SECS, Reference, Reply},
     operation::{Digest, Operation, OperationAccess, Principal, Request, Scope, Transport},
     release::RepoName,
@@ -413,10 +413,7 @@ async fn propose(
         Some(admission) => ask(state, access, review, admission).await?,
         None => deliver_step(state, review).await?,
     };
-    Ok(Json(Entry {
-        operation_b64,
-        status,
-    }))
+    Ok(not_ended(operation_b64, status))
 }
 
 /// Charge the rule for calls such as this one of `launch`, if there is one, or take a place
@@ -477,6 +474,15 @@ async fn ask(
 /// approve or send it, whatever became of the change.
 const NOT_HANDED_OUT: &str = "The operation was not handed out, so nothing was sent and nothing \
                               can use it: ask for another one";
+
+/// The answer for an operation that was just made.
+fn not_ended(operation_b64: String, status: launch::Status) -> Json<Entry> {
+    Json(Entry {
+        operation_b64,
+        status,
+        ended: None,
+    })
+}
 
 /// What the launcher is told when its request was not stored, because of `e`.
 fn not_handed_out(e: RequestError) -> Failure {
@@ -558,11 +564,61 @@ async fn withdraw(state: &AppState, signer: &Identity, op: &Operation) -> Result
     Ok(())
 }
 
+/// End `op` as its command stopped waiting. One that was sent goes on, and so does a step of a
+/// deployment, which waits for nobody.
+async fn abandoned(state: &AppState, op: &Operation) -> Result<(), Failure> {
+    let request = state.requests.operation_request(op).await;
+    if let Some((id, _)) = request.map_err(|_| unavailable())? {
+        let look = "The status of the operation shows whether it was ended";
+        let ended = state.requests.abandon_operation(state, &id, op).await;
+        ended.map_err(|e| failed(&Error::from(e), unavailable(), look))?;
+    }
+    Ok(())
+}
+
+/// What ended `op`, whose status is `status`, if its launcher knows the field for it: one of
+/// protocol 1 refuses an answer with a field it does not know.
+async fn ending_of(
+    state: &AppState,
+    signer: &Identity,
+    op: &Operation,
+    status: launch::Status,
+) -> Result<Option<Ended>, Failure> {
+    use launch::Status::{Cancelled, Denied, Expired, Revoked};
+    if !matches!(status, Cancelled | Denied | Expired | Revoked) {
+        return Ok(None);
+    }
+    let knows: Option<bool> = sqlx::query_scalar(
+        "SELECT protocol >= 2 FROM proxy_launches WHERE generation = $1 AND agent = $2",
+    )
+    .bind(op.scope().generation.as_str())
+    .bind(signer.agent().as_str())
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|_| unavailable())?;
+    let request = state.requests.operation_request(op).await;
+    match request.map_err(|_| unavailable())? {
+        Some((id, _)) if knows == Some(true) => {
+            let told = state.requests.ending_told(signer.agent(), &id).await;
+            told.map_err(|_| unavailable())
+        }
+        _ => Ok(None),
+    }
+}
+
+/// What a launcher does with an operation that it names.
+#[derive(Clone, Copy)]
+enum Act {
+    Look,
+    Cancel,
+    Abandon,
+}
+
 async fn entry(
     state: &AppState,
     signer: &Identity,
     body: Body<Reference>,
-    cancel: bool,
+    act: Act,
 ) -> Result<Json<Entry>, Failure> {
     let Json(Reference { operation_b64 }) = body.map_err(|_| denied())?;
     // From the envelope and the database: the call itself is forgotten once its request
@@ -572,13 +628,17 @@ async fn entry(
     if op.scope().principal != Principal::Agent(signer.agent().clone()) {
         return Err(denied());
     }
-    if cancel {
-        withdraw(state, signer, &op).await?;
+    match act {
+        Act::Look => {}
+        Act::Cancel => withdraw(state, signer, &op).await?,
+        Act::Abandon => abandoned(state, &op).await?,
     }
     let status = status_of(state, &op).await?;
+    let ended = ending_of(state, signer, &op, status).await?;
     Ok(Json(Entry {
         operation_b64,
         status,
+        ended,
     }))
 }
 
@@ -587,7 +647,7 @@ pub(in crate::api) async fn status(
     Launcher(signer): Launcher,
     body: Body<Reference>,
 ) -> Result<Json<Entry>, Failure> {
-    entry(&state, &signer, body, false).await
+    entry(&state, &signer, body, Act::Look).await
 }
 
 pub(in crate::api) async fn cancel(
@@ -595,7 +655,16 @@ pub(in crate::api) async fn cancel(
     Launcher(signer): Launcher,
     body: Body<Reference>,
 ) -> Result<Json<Entry>, Failure> {
-    entry(&state, &signer, body, true).await
+    entry(&state, &signer, body, Act::Cancel).await
+}
+
+/// The command stopped waiting for the operation, so an answer would reach nobody.
+pub(in crate::api) async fn abandon(
+    State(state): State<AppState>,
+    Launcher(signer): Launcher,
+    body: Body<Reference>,
+) -> Result<Json<Entry>, Failure> {
+    entry(&state, &signer, body, Act::Abandon).await
 }
 
 pub(in crate::api) async fn execute(

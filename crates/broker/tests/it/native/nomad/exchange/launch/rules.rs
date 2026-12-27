@@ -589,6 +589,101 @@ async fn removing_a_rule_stops_its_running_call() {
     assert_eq!(by("revoked"), ["automatic approval rule stopped"]);
 }
 
+/// The tool leaves a call that a rule approved, and the owner stops the rule: the first of the
+/// two is what ended it, and the only one on record.
+#[tokio::test]
+async fn a_call_of_a_rule_keeps_what_ended_it_first() {
+    let left = "the command stopped waiting, or lost contact with warden, after it was approved";
+    let stopped = "the automatic approval rule behind it was stopped";
+    for (leaves_first, by, reason) in [
+        (true, "caller timeout", left),
+        (false, "automatic approval rule stopped", stopped),
+    ] {
+        let f = Fixture::new().await;
+        let body = proposal(&f, &request());
+        let (rule, _, first) = always(&f, "create", &body).await;
+        answer(&f);
+        let send = json!({"operation_b64":first["operation_b64"],"request":request()});
+        assert_eq!(f.post("use", &send).await.status, StatusCode::OK);
+        let made = f.post("create", &body).await.json();
+        assert_eq!(made["status"], "approved");
+        let call = json!({"operation_b64":made["operation_b64"]});
+
+        if leaves_first {
+            assert_eq!(f.post("abandon", &call).await.status, StatusCode::OK);
+            stop(&f, &rule, "delete").await;
+        } else {
+            stop(&f, &rule, "delete").await;
+            assert_eq!(f.post("abandon", &call).await.status, StatusCode::OK);
+        }
+
+        let told = f.post("status", &call).await.json();
+        assert_eq!(told["status"], "revoked", "{by}");
+        let cause = json!({"by": by, "reason": reason});
+        assert_eq!(told["ended"], cause, "{by}");
+        let id: String = sqlx::query_scalar(
+            "SELECT id FROM requests WHERE approval_token_hash LIKE 'automatic:%'",
+        )
+        .fetch_one(&f.broker.state().pool)
+        .await
+        .unwrap();
+        let answer = f.api("GET", &format!("/v1/requests/{id}")).await.json();
+        assert_eq!(answer["status"], "revoked", "{by}");
+        assert_eq!(answer["ended"], cause, "{by}");
+        let page = f.broker.get("/history?outcome=caller_timeout").await.body;
+        assert_eq!(page.contains("/v1/jobs"), leaves_first, "{by}: {page}");
+        assert!(history(&f).await.contains(by), "{by}");
+        let events = f.broker.audit_events("proxy_operation").await;
+        let ended = events.iter().filter(|event| !event["by"].is_null());
+        let causes: Vec<_> = ended.map(|event| &event["by"]).collect();
+        assert_eq!(causes, [by]);
+        assert_eq!(f.broker.audit_events("request_ended").await.len(), 0);
+    }
+}
+
+/// The owner opens the review of a rule, or is on it, when the tool gives up.
+#[tokio::test]
+async fn the_review_of_a_rule_says_that_its_request_ended() {
+    const SAID: &str =
+        "The command stopped waiting, or lost contact with warden, before you answered.";
+    let f = Fixture::new().await;
+    let mut passkey = f.broker.enroll_soft_passkey().await;
+    let (reference, url, _) = f.propose().await;
+    let path = format!("{url}/automatic");
+    let review = f.broker.get(&path).await;
+    assert_eq!(review.status, StatusCode::OK, "{}", review.body);
+    let digest = review.body.split_once("data-digest=\"").unwrap().1;
+    let digest = digest.split_once('"').unwrap().0;
+    let token = url.strip_prefix("/approve/").unwrap();
+    let input = json!({"approval":{"token":token,"window":"15m"},"rule":{"agent":"launcher",
+        "repositories":[],"cap":"15m","extras":null,"expires_at":null,"replace":null}});
+    let begin = json!({"input":input,"digest":digest});
+    let started = f.broker.post_json("/automatic/begin", &begin).await;
+    let (ceremony, credential) = TestBroker::sign(&mut passkey, &started);
+
+    assert_eq!(f.post("abandon", &reference).await.status, StatusCode::OK);
+
+    let page = f.broker.get(&path).await;
+    assert_eq!(page.status, StatusCode::NOT_FOUND, "{}", page.body);
+    assert!(page.body.contains("<h1>"), "not a page: {}", page.body);
+    assert!(page.body.contains(SAID), "{}", page.body);
+    let finish = json!({"input":input,"ceremony":ceremony,"credential":credential});
+    for (step, body) in [("begin", &begin), ("finish", &finish)] {
+        let late = f
+            .broker
+            .post_json(&format!("/automatic/{step}"), body)
+            .await;
+        assert_eq!(late.status, StatusCode::CONFLICT, "{step}: {}", late.body);
+        assert!(late.body.contains(SAID), "{step}: {}", late.body);
+    }
+    let rules: i64 = sqlx::query_scalar("SELECT count(*) FROM automatic_rules")
+        .fetch_one(&f.broker.state().pool)
+        .await
+        .unwrap();
+    assert_eq!(rules, 0);
+    assert_eq!(f.status(&reference).await, "cancelled");
+}
+
 /// The step that changes the cluster is recorded with who approved its deployment: the owner,
 /// or a rule and no passkey.
 #[tokio::test]

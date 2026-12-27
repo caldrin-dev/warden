@@ -87,7 +87,8 @@ async fn waits_as_long_as_configured() {
 
 #[tokio::test]
 async fn ends_when_the_last_listener_leaves() {
-    const WHY: &str = "the agent stopped waiting";
+    const WHY: &str =
+        "The command stopped waiting, or lost contact with warden, before you answered.";
     let (broker, created, token) = pending().await;
     let requests = &broker.state().requests;
     let _still = start_sweeping(requests).await;
@@ -105,9 +106,10 @@ async fn ends_when_the_last_listener_leaves() {
         RequestStatus::Cancelled
     );
     assert_eq!(requests.cancel_unheard().await.unwrap(), 0);
-    let events = broker.audit_events("request_unheard").await;
+    let events = broker.audit_events("request_ended").await;
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["id"], created.id.as_str());
+    assert_eq!(events[0]["by"], "caller timeout");
 
     // History, the approval link, and a page of it that was open already.
     let history = broker.get("/history").await;
@@ -122,6 +124,21 @@ async fn ends_when_the_last_listener_leaves() {
         assert_eq!(answer.status, StatusCode::CONFLICT, "{}", answer.body);
         assert!(answer.body.contains(WHY), "{}", answer.body);
     }
+}
+
+/// The owner had their time and did not answer, so it is not the command's end that counts.
+#[tokio::test]
+async fn one_whose_time_was_over_is_left_to_expire() {
+    let (broker, created, _) = pending().await;
+    let requests = &broker.state().requests;
+    let _still = start_sweeping(requests).await;
+    drop(requests.listen(&created.id).await);
+    broker.clock.advance(1800);
+    assert_eq!(pass_sweeping(requests, 121).await, 0);
+    assert_eq!(requests.sweep_expired().await.unwrap(), 1);
+    assert_eq!(status(requests, &created.id).await, RequestStatus::Expired);
+    assert_eq!(broker.audit_events("expired").await.len(), 1);
+    assert_eq!(broker.audit_events("request_ended").await.len(), 0);
 }
 
 /// What happens to a request before the check for listeners.

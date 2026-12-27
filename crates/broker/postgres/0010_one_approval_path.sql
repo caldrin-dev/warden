@@ -2,6 +2,35 @@
 -- waits for it any more. A broker that starts reads this to begin that time again.
 ALTER TABLE requests ADD COLUMN listened BOOLEAN NOT NULL DEFAULT false;
 
+-- What ended a request that was not approved, in the words of `EndedBy`, which are also those of
+-- `proxy_operations.ended_by`. Earlier brokers ended a request in one way for each status, but
+-- for one that names no repositories, unless its time was over: then nobody had answered it.
+ALTER TABLE requests ADD COLUMN ended_by TEXT;
+UPDATE requests SET ended_by = CASE status
+        WHEN 'denied' THEN 'owner'
+        WHEN 'cancelled' THEN 'agent'
+        WHEN 'expired' THEN CASE
+            WHEN NOT json_valid(body) THEN 'no answer'
+            WHEN json_extract(body, '$.access.kind') = 'github_token'
+             AND COALESCE(json_array_length(body, '$.access.repositories'), 0) = 0
+             AND decided_at < expires_at
+            THEN 'no repositories named' ELSE 'no answer' END
+        WHEN 'revoked' THEN 'agent revoked'
+        WHEN 'error' THEN 'not notified' END
+    WHERE status IN ('denied','cancelled','expired')
+       OR (status = 'revoked' AND NOT EXISTS (SELECT 1 FROM grants g WHERE g.request_id = requests.id)
+           AND NOT EXISTS (SELECT 1 FROM automatic_decisions d WHERE d.request_id = requests.id))
+       OR (status = 'error' AND starts_with(error, 'could not notify the owner: '));
+ALTER TABLE requests ADD CONSTRAINT requests_ended_by_check CHECK (CASE status
+    WHEN 'denied' THEN ended_by IS NOT NULL AND ended_by = 'owner'
+    WHEN 'cancelled' THEN ended_by IS NOT NULL AND ended_by IN
+        ('agent','launch closed','launch not renewed','broker restarted','caller timeout')
+    WHEN 'expired' THEN ended_by IS NOT NULL AND ended_by IN ('no answer','no repositories named')
+    -- Without it, what the request gave was revoked, or it failed otherwise.
+    WHEN 'revoked' THEN ended_by IS NULL OR ended_by = 'agent revoked'
+    WHEN 'error' THEN ended_by IS NULL OR ended_by = 'not notified'
+    ELSE ended_by IS NULL END);
+
 -- A Nomad operation is an ordinary request. A ledger row is made by its approval, so it has
 -- no undecided phase. No operation outlives a restart of the broker, which holds its bytes in
 -- memory only, and the audit log keeps what became of the earlier ones.
@@ -30,7 +59,7 @@ ALTER TABLE proxy_operations
     -- Who or what stopped it. Nothing changes it after that, so `changed` is then the time.
     ADD COLUMN ended_by TEXT
         CHECK (ended_by IN ('owner','agent','launch closed','launch not renewed',
-                            'agent revoked','broker restarted',
+                            'agent revoked','broker restarted','caller timeout',
                             'automatic approval rule stopped')),
     ADD CONSTRAINT proxy_operations_ended CHECK (
         stopped = (ended_by IS NOT NULL) AND (stopped OR phase <> 'revoked')),

@@ -42,7 +42,13 @@ Usage: scripts/playwright-run.sh scripts/check-grants-live.py <out-dir>
   - the list recovers without a reload after its ended cards went while hidden and a
     refresh had failed, having said it was not updating;
   - the overlaid message takes the tap on it and clears, and a plain one fades;
-  - an unchanged note about updating is not written again.
+  - an unchanged note about updating is not written again;
+  - a request that ends says why over its buttons, moves nothing, and stays until the page
+    is hidden, also the last one.
+
+  And open approval pages, which ask GET /pending/live about their request: one that ends
+  says why in place of the buttons and changes nothing else, also under a passkey prompt,
+  which it takes back; an answer of the owner that is on its way comes first.
 
 The browser runs on virtual time (CDP Emulation.setVirtualTimePolicy), so 30 s
 of polling take about a second. It is launched once and every scenario gets a
@@ -80,6 +86,10 @@ PENDING_EMPTY_PAGE = "/pending-empty.html"
 PENDING_WRONG_PAGE = "/pending-clock-wrong.html"
 PENDING_IDS = [f"{n:032x}" for n in (2, 5, 8, 9)]
 NEW_REQUEST = f"{10:032x}"
+# How the mocked answers say that a request ended.
+ENDED_TITLE = "Caller timeout"
+ENDED_TEXT = "The command stopped waiting, or lost contact with warden, before you answered."
+ENDED_SAYS = f"{ENDED_TITLE}. {ENDED_TEXT}"
 FOCUS_PAGE = "/focus.html"
 DENY_PAGE = "/deny.html"
 DENIED_SAYS = "Denied. But the audit log could not be written"
@@ -264,24 +274,30 @@ def live_body(*grant_ids, idle_secs=None, clock_wrong=False):
     return f'{{"clock_wrong":{str(clock_wrong).lower()},"grants":[{grants}]}}'.encode()
 
 
-def pending_body(*ids, remaining=300, clock_wrong=False):
-    remaining = "null" if clock_wrong else remaining
-    requests = ",".join(f'{{"id":"{i}","remaining":{remaining}}}' for i in ids)
-    return f'{{"clock_wrong":{str(clock_wrong).lower()},"requests":[{requests}]}}'.encode()
+def pending_body(*ids, remaining=300, clock_wrong=False, ended=()):
+    """The answer in which `ids` wait and `ended` ended as caller timeouts."""
+    return json.dumps({
+        "clock_wrong": clock_wrong,
+        "requests": [{"id": i, "remaining": None if clock_wrong else remaining} for i in ids],
+        "ended": [{"id": i, "title": ENDED_TITLE, "text": ENDED_TEXT} for i in ended],
+    }).encode()
 
 
 class Mock:
-    """What the live routes and GET /pending answer, and every path requested."""
+    """What the live routes and GET /pending answer, every path requested, and the requests
+    that each poll of the pending route asked about."""
 
     def __init__(self):
         self.lock = threading.Lock()
         self.status, self.body, self.page, self.paths = 200, b"", b"", []
+        self.asked = []
         self.page_status = 200
         self.denied_says = DENIED_SAYS
 
     def set(self, status, body, page=b"", page_status=200, denied_says=DENIED_SAYS):
         with self.lock:
             self.status, self.body, self.page, self.paths = status, body, page, []
+            self.asked = []
             self.page_status, self.denied_says = page_status, denied_says
 
     def count(self, path):
@@ -295,8 +311,12 @@ class Handler(SimpleHTTPRequestHandler):
         super().__init__(*args, **kwargs)
 
     def do_GET(self):
+        path, _, query = self.path.partition("?")
         with self.mock.lock:
-            self.mock.paths.append(self.path)
+            self.mock.paths.append(path)
+            if path == "/pending/live":
+                shown = query.removeprefix("shown=")
+                self.mock.asked.append(shown.split(",") if shown else [])
             status, body = self.mock.status, self.mock.body
         # A callable answers differently on each request.
         if callable(body):
@@ -316,7 +336,7 @@ class Handler(SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(page)
             return
-        if self.path not in ("/grants/live", "/pending/live"):
+        if path not in ("/grants/live", "/pending/live"):
             super().do_GET()
             return
         self.send_response(status)
@@ -459,6 +479,8 @@ def run():
             check_decisions(browser, origin, check)
             check_calls(browser, mock, origin, check)
             check_wrong_clock(browser, mock, origin, url, out, listed, check)
+            check_ended_cards(browser, mock, origin, empty, check)
+            check_ended_approval(browser, mock, origin, check)
         finally:
             browser.close()
             server.shutdown()
@@ -739,6 +761,175 @@ def check_wrong_clock(browser, mock, origin, url, out, listed, check):
     page.close()
 
 
+def poll(page):
+    """Let the time of one poll pass on `page`, whose clock is installed, and see it answered."""
+    with page.expect_response(lambda response: "/pending/live" in response.url):
+        page.clock.run_for(5000)
+
+
+def poll_twice(page, mock):
+    """Let the time of two polls pass on `page`. The second starts only once the page applied
+    the answer to the first."""
+    end = mock.count("/pending/live") + 2
+    for _ in range(1000):
+        if mock.count("/pending/live") >= end:
+            return
+        page.clock.run_for(5000)
+    raise CheckError("the page does not poll twice")
+
+
+def check_ended_cards(browser, mock, origin, empty, check):
+    """A card says why its request ended, and stays until the page is hidden."""
+    page = browser.new_page(viewport={"width": 320, "height": 568})
+    page.clock.install()
+    last = PENDING_IDS[0]
+    mock.set(200, pending_body(ended=[last]), empty)
+    page.goto(f"{origin}/pending-last.html")
+    card = page.locator(f'section.pending[data-request="{last}"]')
+    size = card.bounding_box()
+    why = card.locator(".why")
+    check("pending: nothing is said of a request that waits",
+          why.inner_text() == "" and why.get_attribute("role") == "status", why.inner_text())
+    poll(page)
+    page.wait_for_function("document.querySelector('.why').textContent")
+    fits = "(node, text) => { node.textContent = text; return node.scrollHeight <= node.clientHeight; }"
+    check("pending: the last card says why its request ended before it goes",
+          why.inner_text() == ENDED_SAYS and card.bounding_box() == size
+          and not card.locator(".btn").first.is_visible()
+          and mock.count("/pending") == 0, (why.inner_text(), size, card.bounding_box()))
+    # No other cause is longer.
+    check("pending: the longest cause fits over the buttons at 320", why.evaluate(fits, ENDED_SAYS),
+          why.bounding_box())
+    poll_twice(page, mock)
+    check("pending: it stays while the page is shown, and no poll asks about it again",
+          card.count() == 1 and mock.count("/pending") == 0
+          and mock.asked[0] == [last] and not any(mock.asked[1:]), mock.asked)
+    show = """(state) => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => state });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }"""
+    page.evaluate(show, "hidden")
+    check("pending: it goes when the page is hidden", not card.count(), card.count())
+    page.evaluate(show, "visible")
+    page.locator('main[data-pending="empty"]').wait_for()
+    page.close()
+
+
+def check_ended_approval(browser, mock, origin, check):
+    """An open approval page says how its request ended, and changes nothing else."""
+    page = browser.new_page(viewport={"width": 390, "height": 844})
+    page.clock.install()
+    # The passkey prompt stays open until it is taken back, or answered by `window.answer`.
+    page.add_init_script("""navigator.credentials.get = ({ signal }) => new Promise((resolve, reject) => {
+      window.answer = () => resolve({
+        id: 'fixture', type: 'public-key', rawId: new ArrayBuffer(1),
+        response: {}, getClientExtensionResults: () => ({})
+      });
+      if (!window.deaf) signal.addEventListener('abort', () => reject(signal.reason));
+    })""")
+    posted = []
+    page.on("request", lambda request: posted.append(request.url.rsplit("/", 1)[1])
+            if request.method == "POST" else None)
+    page.route("**/begin", lambda route: route.fulfill(json={
+        "options": {"publicKey": {"challenge": "AAAA"}}, "ceremony": "fixture"
+    }))
+    result, controls = page.locator("#result"), "#approve, #deny, #set-up-rule, #grant-window"
+
+    def opened(name, waits=False):
+        page.goto(f"{origin}/{name}.html")
+        request = page.locator("#approval").get_attribute("data-request")
+        mock.set(200, pending_body(request) if waits else pending_body(ended=[request]))
+        posted.clear()
+        return request
+
+    def said():
+        page.wait_for_function("document.getElementById('result').textContent.startsWith('Caller')")
+        return result.inner_text() == ENDED_SAYS and not page.locator(controls).count()
+
+    asked_for = "[...document.querySelectorAll('#approval .field, #approval .target, .fingerprint')].map((n) => n.textContent)"
+    # The decision follows the rest of the page of the one with long names.
+    for name in ["approve-ssh-cert", "approve-operation", "approve-operation-long-names",
+                 "approve-deployment", "approve-github-token-many"]:
+        request = opened(name, waits=True)
+        before = page.evaluate(asked_for)
+        poll_twice(page, mock)
+        check(f"{name}: a request that waits changes nothing",
+              page.evaluate(asked_for) == before and page.locator("#approve").is_enabled()
+              and page.locator("#set-up-rule").is_enabled()
+              and result.inner_text() == "" and mock.asked == [[request]] * 2, mock.asked)
+        mock.set(200, pending_body(ended=[request]))
+        poll(page)
+        ended = said()
+        check(f"{name}: an ended request says why, without Approve or Deny",
+              ended and result.get_attribute("role") == "status"
+              and page.locator(".receipt-status").inner_text() == ENDED_TITLE
+              and not page.locator("#countdown").count()
+              and page.locator('#approval a[href="/pending"]').count() == 1
+              and page.title() == "Request ended · warden", page.locator("main").inner_text())
+        check(f"{name}: what it asked for stays as it was",
+              page.evaluate(asked_for) == before, page.evaluate(asked_for))
+        check(f"{name}: focus stays where the owner had it",
+              page.evaluate("document.activeElement === document.body"), "it moved")
+        polls = mock.count("/pending/live")
+        page.clock.run_for(15000)
+        check(f"{name}: polling stops with the request", mock.count("/pending/live") == polls,
+              mock.count("/pending/live"))
+
+    opened("approve-ssh-cert")
+    page.locator("#approve").focus()
+    poll(page)
+    check("focus on a button that goes moves to what is said",
+          said() and page.evaluate("document.activeElement.id") == "result",
+          page.evaluate("document.activeElement.outerHTML.slice(0, 80)"))
+
+    for deaf in (False, True):
+        opened("approve-ssh-cert")
+        page.evaluate("(deaf) => { window.deaf = deaf; }", deaf)
+        page.locator("#approve").click()
+        page.get_by_text("Confirm with your passkey").wait_for()
+        poll(page)
+        ended = said()
+        page.evaluate("window.answer()")
+        page.evaluate("new Promise((done) => queueMicrotask(done))")
+        check(f"a request that ends under the passkey prompt gives nothing (prompt stays: {deaf})",
+              ended and said() and posted == ["begin"], (posted, result.inner_text()))
+
+    # The server refuses an approval that came too late, before any poll said so.
+    opened("approve-ssh-cert")
+    page.route("**/finish", lambda route: route.fulfill(status=409, json={"error": ENDED_SAYS}))
+    page.locator("#approve").click()
+    page.get_by_text("Confirm with your passkey").wait_for()
+    page.evaluate("window.answer()")
+    check("a late approval says why at once", said() and posted == ["begin", "finish"], posted)
+    page.unroute("**/finish")
+
+    # A poll hears of the owner's own approval before its answer arrives.
+    opened("approve-ssh-cert")
+    held = []
+    page.route("**/finish", lambda route: held.append(route))
+    page.locator("#approve").click()
+    page.get_by_text("Confirm with your passkey").wait_for()
+    with page.expect_request("**/finish"):
+        page.evaluate("window.answer()")
+    poll(page)
+    while not held:
+        page.wait_for_timeout(10)
+    held[0].fulfill(json={"message": "Approved for 1h.", "not_after": 1893456000})
+    page.locator(".receipt-status").wait_for()
+    receipt = page.locator("#approval").inner_text()
+    check("the owner's own approval comes before how the request ended",
+          "Approved for 1h." in receipt and ENDED_TITLE not in receipt, receipt)
+    page.close()
+
+    context = browser.new_context(java_script_enabled=False)
+    page = context.new_page()
+    page.goto(origin + "/approve-ssh-cert.html")
+    check("without JavaScript the page keeps its question and buttons",
+          page.locator("#approve").is_visible() and page.locator("#deny").is_visible()
+          and page.locator(".expiry").is_visible(), page.locator("main").inner_text())
+    context.close()
+
+
 def run_checks(browser, mock, origin, url, out, listed, with_new, empty, check):
     load = partial(load_dom, browser)
     for status in (401, 403):
@@ -811,7 +1002,7 @@ def run_checks(browser, mock, origin, url, out, listed, with_new, empty, check):
     check("pending: a removal fetches no page", mock.count("/pending") == 0,
           f"{mock.count('/pending')} fetches")
 
-    mock.set(200, pending_body(*PENDING_IDS[1:], NEW_REQUEST), with_new)
+    mock.set(200, pending_body(*PENDING_IDS[1:], NEW_REQUEST, ended=PENDING_IDS[:1]), with_new)
     dom = load(f"{origin}{TAP_PAGE}", 12_000)
     moved = re.search(r"moved:(-?[\d.]+)", dom)
     moved = moved.group(1) if moved else "nothing reported"

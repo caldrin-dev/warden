@@ -165,5 +165,5 @@ async fn killed_client_ends_its_request() {
     .await;
     let history = broker.state().requests.history(10).await.unwrap();
     let statuses: Vec<&str> = history.iter().map(|e| e.status.as_str()).collect();
-    assert_eq!(statuses, ["cancelled"]);
+    assert_eq!(statuses, ["caller_timeout"]);
 }

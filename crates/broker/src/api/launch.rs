@@ -17,7 +17,7 @@ use axum::{
     http::{StatusCode, request::Parts},
 };
 pub(crate) use operation::Step;
-pub(super) use operation::{cancel, create, deploy, execute, status, stream};
+pub(super) use operation::{abandon, cancel, create, deploy, execute, status, stream};
 #[cfg(test)]
 pub(crate) use reviews::{Extent, Texts};
 pub(crate) use reviews::{Review, Reviews};

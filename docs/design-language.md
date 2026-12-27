@@ -162,7 +162,14 @@ WCAG AA contrast in both modes.
   reason, requested duration and expiry, and keeps the fingerprint and
   agent-supplied context in Request details. Deny and Review have equal space.
   A card that ends keeps its place and size, dimmed no further than its text
-  keeps 4.5:1, with both buttons disabled.
+  keeps 4.5:1. How it ended (`.why`, "Caller timeout. The command stopped waiting, or lost
+  contact with warden, before you answered.") takes the place of the buttons, bold in
+  `--soft-ink`, in a live region. An ended card stays until the page is hidden or left, the last
+  one too.
+- **Ended while open**. An approval page whose request ends says the title of the end in place of
+  the countdown, and all of it where Approve and Deny were, in the status line that a screen
+  reader follows. The question becomes "Request for …". What was asked and the fingerprint stay
+  as they are. The one button left, Back to requests, takes no tap for its first second.
 - **Automatic approval**. Use a secondary `--soft` button under the immediate
   decisions. The review shows the exact permission, current grant, future
   cap and rule lifetime before the passkey confirmation. The cap has the presets of

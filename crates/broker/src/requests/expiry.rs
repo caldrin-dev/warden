@@ -12,6 +12,17 @@ use crate::audit::AuditEvent;
 use crate::audit::Log;
 use crate::background::Background;
 
+/// The entry of a pending request that expired, whose `id` is `None` if it is damaged.
+pub(super) fn expired_entry(id: Option<&Id>) -> AuditEvent {
+    match id {
+        Some(id) => AuditEvent::Expired { id: id.clone() },
+        None => AuditEvent::Error {
+            context: "expiry".to_owned(),
+            message: "a pending request expired, but its id is damaged".to_owned(),
+        },
+    }
+}
+
 impl Requests {
     /// The tasks to finish before the broker exits.
     pub(crate) fn background(&self) -> Background {
@@ -116,18 +127,18 @@ impl Requests {
         let mut tx = begin(&self.pool).await?;
         let query = match scope {
             Scope::All => sqlx::query(
-                "UPDATE requests SET status = 'expired', decided_at = $1 \
+                "UPDATE requests SET status = 'expired', ended_by = 'no answer', decided_at = $1 \
                                  WHERE status = 'pending' AND expires_at <= $1 RETURNING id",
             )
             .bind(now),
             Scope::Dedupe(key) => sqlx::query(
-                "UPDATE requests SET status = 'expired', decided_at = $1 \
+                "UPDATE requests SET status = 'expired', ended_by = 'no answer', decided_at = $1 \
                                  WHERE status = 'pending' AND expires_at <= $1 AND dedupe_key = $2 RETURNING id",
             )
             .bind(now)
             .bind(key),
             Scope::Request(id) => sqlx::query(
-                "UPDATE requests SET status = 'expired', decided_at = $1 \
+                "UPDATE requests SET status = 'expired', ended_by = 'no answer', decided_at = $1 \
                                  WHERE status = 'pending' AND expires_at <= $1 AND id = $2 RETURNING id",
             )
             .bind(now)
@@ -141,15 +152,9 @@ impl Requests {
         let mut ids = Vec::new();
         for row in &rows {
             // One whose id is damaged expires like the others. Nobody waits for it.
-            events.push(if let Ok(id) = parse::<Id>(row, "id") {
-                ids.push(id.clone());
-                AuditEvent::Expired { id }
-            } else {
-                AuditEvent::Error {
-                    context: "expiry".to_owned(),
-                    message: "a pending request expired, but its id is damaged".to_owned(),
-                }
-            });
+            let id = parse::<Id>(row, "id").ok();
+            events.push(expired_entry(id.as_ref()));
+            ids.extend(id);
         }
         let entries = commit_ending(&log, tx, events, now).await?;
         self.settle_entries(&entries).await;

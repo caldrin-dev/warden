@@ -45,12 +45,21 @@ and nothing else stops you. In a public repository, such a commit can come from 
   about the same call, also what only its query tells: that a stop deletes the job for good or
   reaches every region, or that a list has a filter. The notification says what the call does,
   without the warning. All of them name the job of a registration, which `nomad job run` puts in
-  the body only. A plan has a warning too, because repeated
-  plans can confirm a guess of a stored value. The
-  approval page then says what the call targets, before the call and the reason, which the agent
-  writes, and says so when the call is too long to fit on a small phone.
+  the body only. A plan has a warning too, because repeated plans can confirm a guess of a stored
+  value.
+- The approval page of an operation says what the call targets, before the call and the reason,
+  which the agent writes, and says so when the call is too long to fit on a small phone.
 - `POST /v1/launch/register` takes `protocol`, and `GET /v1/info` says in `launch_protocol`
   which one the broker speaks.
+- The broker keeps [what ended each request](docs/agent-protocol.md#what-ended-a-request): you, no
+  answer in time, a caller timeout, its agent, its launch, a restart or a failed notification, and
+  for an approved operation also the end of the rule behind it. History says it and can be
+  filtered for caller timeouts, and `GET /v1/requests/{id}` has it in `ended`. Of a caller
+  timeout, you and the agent read that the command stopped waiting, or lost contact with warden:
+  the broker cannot tell which.
+- An approval page that is open when its request ends says why, in place of **Approve once** and
+  **Deny**, and takes back the passkey prompt. A card on Pending says it too, and no longer goes
+  without a word when it is the last one.
 
 ### Changed
 
@@ -106,6 +115,8 @@ and nothing else stops you. In a public repository, such a commit can come from 
   it 15 minutes after the last renewal.
 - `warden launch` says why an operation was not sent, such as that the owner denied it, and what
   to do next. `warden request` says what to do after a request was cancelled too.
+- `warden launch` fails, whatever the tool's exit status, and takes no further call when the tool
+  stopped waiting for a call that was sent. It says what became of that call, to check before a rerun.
 - One agent can have at most 40 operations and 12 MiB of the 128 and 16 MiB the broker holds.
   Those that were answered or cancelled no longer count.
 - `POST /v1/launch/create` and `/v1/launch/deploy` answer before the owner is notified. When
@@ -118,11 +129,13 @@ and nothing else stops you. In a public repository, such a commit can come from 
   `revoked` when the operation may have been sent. An approved operation that its agent cancelled
   is `revoked` by `agent`, no longer `cancelled`.
 - A request waits for the owner for 30 minutes by default, not 10.
-- A request ends as `cancelled` two minutes after the last client that waited for it with a long
-  poll is gone, so that the owner does not approve what nobody waits for. The history, the audit
-  log and an open approval page say that the agent stopped waiting. Time in which the broker or
+- A request ends as a [caller timeout](docs/configuration.md#how-long-a-request-waits) two minutes
+  after the broker last heard a client wait for it with a long poll, so that the owner does not
+  approve what nobody waits for. When a tool closes its connection to `warden launch` before its
+  operation is sent, the operation ends that way at once. The status that the agent reads is
+  `cancelled`, or `revoked` for an operation that was approved. Time in which the broker or
   its database could not answer does not count. A request that no client ever waited for this way
-  stays until it expires.
+  stays until it expires. A request whose time is over is `expired` instead.
 - Build the [local demo](docs/demo.md) from source. Releases no longer include demo archives.
 - `warden request`, and the `git` and `gh` helpers that ask for a token, wait until the
   request's expiry instead of giving up after 11 minutes, and never give up sooner than that.

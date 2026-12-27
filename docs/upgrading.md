@@ -128,16 +128,19 @@ the page says it allows. Before step 1, let running launches end: an operation i
 have been carried out.
 
 To go back to 0.36.0, restore the backup of step 2 into a new database. The new broker writes
-the audit entry types `request_unheard`, `operation_lost`, `launch_call_limit_reached` and
-`launch_call_limit_notified`, and 0.36.0 refuses a log that holds one. Put the CLI back to 0.36.0 too on machines that use `warden launch`: 0.36.0 refuses
-a launch of the new CLI.
+the audit entry types `request_ended`, `launch_call_limit_reached` and
+`launch_call_limit_notified`, and 0.36.0 refuses a log that holds one. Put the CLI back to
+0.36.0 too on machines that use `warden launch`: 0.36.0 refuses a launch of the new CLI.
 
 From 0.35.0 or earlier, follow [the next section](#the-audit-log-moves-to-postgresql), and apply
 0010 the same way right after 0009, in its step 6.
 
 A request now waits for 30 minutes instead of 10. To keep 10 minutes, set
-`WARDEN_REQUEST_PENDING_SECS=600`. Whatever the setting, the broker now cancels a request two
-minutes after the agent that waited for it stops waiting. A CLI from before this release gives
+`WARDEN_REQUEST_PENDING_SECS=600`. Whatever the setting, the broker now ends a request two
+minutes after it last heard the agent wait for it, and calls that a caller timeout. History
+says of earlier requests what their status tells: a cancelled one was withdrawn by its agent, and
+an expired one had no answer, or was a token request that named no repositories and was ended
+before its time was over. A CLI from before this release gives
 up after 11 minutes, so its requests end after about 13 minutes. See
 [How long a request waits](configuration.md#how-long-a-request-waits).
 

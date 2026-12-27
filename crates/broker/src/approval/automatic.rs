@@ -14,7 +14,7 @@ use super::decision::call_ended;
 use super::passkeys::PasskeyError;
 use super::{
     CeremonyStarted, DESTINATION_CHANGED, check_policy, done, grant, internal_page, json_error,
-    not_approved, not_reviewable, pages, passkey_error, request_error,
+    no_page, not_approved, not_reviewable, pages, passkey_error, request_error,
 };
 use crate::AppState;
 use crate::requests::automatic::{REVIEWED_RULE_CHANGED, RuleInput, RuleList, RulePlan};
@@ -246,7 +246,9 @@ pub(super) async fn for_request(
     }
     let view = match state.requests.pending_for_token(&token).await {
         Ok(view) => view,
-        Err(e) => return not_reviewable(&state, &token, &e).await,
+        // A tap on the page of the request leads here, maybe after the request ended.
+        Err(e @ RequestError::NotFound) => return no_page(&state, &token, e).await,
+        Err(e) => return request_error(&e),
     };
     let window = form.window.unwrap_or(view.request.window);
     let rule = rule_from_request(&view, form.cap.unwrap_or(Window::M15), form.expires_at);

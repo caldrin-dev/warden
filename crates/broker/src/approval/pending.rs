@@ -6,10 +6,10 @@
 //! as from a notification.
 
 use axum::Json;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use warden_broker_proto::Id;
 
 use super::{
@@ -37,6 +37,25 @@ struct LivePending {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     clock_wrong: bool,
     requests: Vec<LiveRequest>,
+    /// The requests that the page asked about and that wait no more. Left out if there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    ended: Vec<EndedRequest>,
+}
+
+/// Query of `GET /pending/live`.
+#[derive(Deserialize)]
+pub(super) struct Shown {
+    /// The ids of the requests that the page shows, separated by commas.
+    #[serde(default)]
+    shown: String,
+}
+
+/// How a request ended, in the words of the page.
+#[derive(Serialize)]
+struct EndedRequest {
+    id: Id,
+    title: &'static str,
+    text: String,
 }
 
 /// A request still waiting, in the page's order.
@@ -71,27 +90,46 @@ pub(super) async fn page(State(state): State<AppState>) -> Response {
     }
 }
 
-/// `GET /pending/live`: which requests are waiting right now, for the page to
-/// refresh without reloading. Reads the database only: it changes nothing, and it
-/// reads no policy, so polling costs the secret backend nothing.
-pub(super) async fn live(State(state): State<AppState>) -> Response {
+/// `GET /pending/live`: which requests are waiting right now, and how those that the page
+/// shows ended, for Pending and an open approval page to refresh without reloading. It says
+/// of a request no more than Pending and History do, and nothing of what it asks for. Reads
+/// the database only: it changes nothing, and it reads no policy, so polling costs the
+/// secret backend nothing.
+pub(super) async fn live(State(state): State<AppState>, Query(page): Query<Shown>) -> Response {
+    let shown = page.shown.split(',').filter(|id| !id.is_empty());
+    let Ok(mut shown) = shown.map(str::parse).collect::<Result<Vec<Id>, _>>() else {
+        return json_error(StatusCode::BAD_REQUEST, "invalid request id");
+    };
     let now = state.clock.usable_now();
-    match state.requests.pending_expiries().await {
-        Ok(expiries) => Json(LivePending {
-            clock_wrong: now.is_none(),
-            requests: expiries
-                .into_iter()
-                .map(|(id, expires_at)| LiveRequest {
-                    id,
-                    remaining: now
-                        .zip(expires_at)
-                        .map(|(now, expires_at)| expires_at.saturating_sub(now).max(0)),
-                })
-                .collect(),
-        })
-        .into_response(),
-        Err(e) => internal("pending live", &e),
-    }
+    let expiries = match state.requests.pending_expiries().await {
+        Ok(expiries) => expiries,
+        Err(e) => return internal("pending live", &e),
+    };
+    shown.retain(|id| expiries.iter().all(|(waiting, _)| waiting != id));
+    let ended = match state.requests.why_ended(shown).await {
+        Ok(ended) => ended,
+        Err(e) => return internal("pending live", &e),
+    };
+    Json(LivePending {
+        clock_wrong: now.is_none(),
+        requests: expiries
+            .into_iter()
+            .map(|(id, expires_at)| LiveRequest {
+                id,
+                remaining: now
+                    .zip(expires_at)
+                    .map(|(now, expires_at)| expires_at.saturating_sub(now).max(0)),
+            })
+            .collect(),
+        ended: ended
+            .into_iter()
+            .map(|(id, why)| {
+                let (title, text) = why.told_page();
+                EndedRequest { id, title, text }
+            })
+            .collect(),
+    })
+    .into_response()
 }
 
 /// `POST /pending/{id}/open`: a new approval link for a pending request. Ceremonies

@@ -42,12 +42,12 @@ use warden_broker_proto::{
 
 use super::super::{LiveGrant, LiveProxyCall, LiveRelaySession};
 use super::{
-    approve, cancelled, enroll, grants, history, internal_error, not_found, not_pending,
-    unavailable, unreadable_grant,
+    approve, ended, enroll, grants, history, internal_error, not_found, not_pending, unavailable,
+    unreadable_grant,
 };
 use crate::policy::{AllowedMethods, ApiSecretPolicy, Listing, SshMode, SshTarget, ValueFormat};
 use crate::requests::{
-    ActiveGrant, Cancellation, Destination, HistoryEntry, LinkHosts, PendingEntry, PendingView,
+    ActiveGrant, Destination, Ended, HistoryEntry, LinkHosts, PendingEntry, PendingView,
 };
 
 const NOW: i64 = 1_800_000_000;
@@ -501,10 +501,19 @@ fn kind_pages() -> impl Iterator<Item = (&'static str, Html)> {
 fn end_pages() -> Vec<(&'static str, Html)> {
     vec![
         ("not-pending", not_pending()),
-        ("cancelled", cancelled(&Cancellation(None))),
         (
-            "cancelled-unheard",
-            cancelled(&Cancellation(Some("the agent stopped waiting".to_owned()))),
+            "cancelled",
+            ended(Ended {
+                by: crate::operation::EndedBy::Agent,
+                answer_secs: 1800,
+            }),
+        ),
+        (
+            "caller-timeout",
+            ended(Ended {
+                by: crate::operation::EndedBy::CallerTimeout,
+                answer_secs: 1800,
+            }),
         ),
         ("not-found", not_found()),
         ("unavailable", unavailable("The broker is starting up.")),

@@ -251,20 +251,31 @@ async fn a_damaged_request_is_not_approved_by_its_link() {
 
 #[tokio::test]
 async fn a_request_with_a_damaged_id_is_shown_and_ends_with_its_agent() {
-    let (broker, [(damaged, _), (good, _)]) = two_pending().await;
-    let sql = "UPDATE requests SET id = 'planted' WHERE id = $1";
-    damage(&broker, sql, damaged.as_str()).await;
-    let list = page(&broker, "/pending").await;
-    assert_eq!(list.matches("Unreadable").count(), 1, "{list}");
-    assert_eq!(list.matches(">Deny</button>").count(), 1, "{list}");
-    assert!(list.contains("warden-server agent revoke bot"), "{list}");
-    let listed = live(&broker, "/pending/live", "requests", "id").await;
-    assert_eq!(listed, [json!(good)]);
+    // Also once its time is over, which the log then says.
+    for is_overdue in [false, true] {
+        let (broker, [(damaged, _), (good, _)]) = two_pending().await;
+        let sql = "UPDATE requests SET id = 'planted' WHERE id = $1";
+        damage(&broker, sql, damaged.as_str()).await;
+        let list = page(&broker, "/pending").await;
+        assert_eq!(list.matches("Unreadable").count(), 1, "{list}");
+        assert_eq!(list.matches(">Deny</button>").count(), 1, "{list}");
+        assert!(list.contains("warden-server agent revoke bot"), "{list}");
+        let listed = live(&broker, "/pending/live", "requests", "id").await;
+        assert_eq!(listed, [json!(good)]);
 
-    let requests = &broker.state().requests;
-    requests.revoke_agent(&bot()).await.unwrap();
-    let list = page(&broker, "/pending").await;
-    assert!(!list.contains("Unreadable"), "{list}");
+        if is_overdue {
+            broker.clock.advance(1800);
+        }
+        let requests = &broker.state().requests;
+        requests.revoke_agent(&bot()).await.unwrap();
+        let list = page(&broker, "/pending").await;
+        assert!(!list.contains("Unreadable"), "{list}");
+        requests.flush_waiting_entries().await;
+        let errors = broker.audit_events("error").await;
+        let expired = errors.iter().filter(|event| event["context"] == "expiry");
+        assert_eq!(expired.count(), usize::from(is_overdue), "{errors:?}");
+        assert_eq!(broker.audit_events("agent_revoked").await.len(), 1);
+    }
 }
 
 /// Store a limited request for each of `times`, the first with id 1.

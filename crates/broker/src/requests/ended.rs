@@ -1,0 +1,377 @@
+//! What ended a request that gave nothing, in the words that the owner and the agent read.
+
+use std::collections::HashMap;
+
+use sqlx::Row as _;
+use sqlx::postgres::PgRow;
+use warden_broker_proto::{self as proto, AgentName, Id};
+
+use super::{RequestError, Requests, parse};
+use crate::operation::{EndedBy, ending_of};
+
+/// What ended a request while it waited for the owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Ended {
+    pub by: EndedBy,
+    /// How long the owner had to answer, in seconds.
+    pub answer_secs: i64,
+}
+
+/// `secs` as people say it, and exactly: `30 minutes`, `90 seconds`, `14 minutes and 59 seconds`.
+fn span(secs: i64) -> String {
+    let said = |count: i64, unit: &str| {
+        let s = if count == 1 { "" } else { "s" };
+        format!("{count} {unit}{s}")
+    };
+    match secs {
+        3600.. if secs % 3600 == 0 => said(secs / 3600, "hour"),
+        60.. if secs % 60 == 0 => said(secs / 60, "minute"),
+        120.. => format!(
+            "{} and {}",
+            said(secs / 60, "minute"),
+            said(secs % 60, "second")
+        ),
+        _ => said(secs.max(0), "second"),
+    }
+}
+
+impl Ended {
+    /// Read from a row with the columns `ended_by`, `created_at` and `expires_at` of a request.
+    /// `None` if nothing ended it while it waited.
+    pub(super) fn read(row: &PgRow) -> Result<Option<Self>, RequestError> {
+        let Some(by) = row.try_get::<Option<&str>, _>("ended_by")? else {
+            return Ok(None);
+        };
+        Self::by(EndedBy::of(by)?, row).map(Some)
+    }
+
+    fn by(by: EndedBy, row: &PgRow) -> Result<Self, RequestError> {
+        let (made, expires): (i64, i64) = (row.try_get("created_at")?, row.try_get("expires_at")?);
+        Ok(Self {
+            by,
+            answer_secs: expires.saturating_sub(made),
+        })
+    }
+
+    /// The outcome in one or two words, for a chip.
+    pub(crate) const fn title(self) -> &'static str {
+        match self.by {
+            EndedBy::Owner => "Denied",
+            EndedBy::CallerTimeout => "Caller timeout",
+            EndedBy::Agent
+            | EndedBy::LaunchClosed
+            | EndedBy::LaunchNotRenewed
+            | EndedBy::BrokerRestarted => "Cancelled",
+            EndedBy::AgentRevoked | EndedBy::Rule => "Revoked",
+            EndedBy::NoAnswer | EndedBy::NoRepositories | EndedBy::NotSent => "Expired",
+            EndedBy::NotNotified => "Failed",
+        }
+    }
+
+    /// What happened, for the owner.
+    pub(crate) fn told_owner(self) -> String {
+        let said = match self.by {
+            EndedBy::Owner => "You denied it.",
+            EndedBy::Agent => "Cancelled by the agent.",
+            // The broker can only tell that it no longer heard the command wait.
+            EndedBy::CallerTimeout => {
+                "The command stopped waiting, or lost contact with warden, before you answered."
+            }
+            EndedBy::LaunchClosed => "Its launch ended before you answered.",
+            EndedBy::LaunchNotRenewed => {
+                "Its launch was not renewed, so it ended before you answered."
+            }
+            EndedBy::BrokerRestarted => "The broker restarted before you answered.",
+            EndedBy::AgentRevoked => "Its agent was revoked before you answered.",
+            EndedBy::Rule => "The automatic approval rule behind it was stopped.",
+            EndedBy::NoAnswer => {
+                return format!("You did not answer within {}.", span(self.answer_secs));
+            }
+            EndedBy::NotNotified => "warden could not notify you of it.",
+            EndedBy::NoRepositories => "It named no repositories, which warden no longer accepts.",
+            EndedBy::NotSent => "It was not sent in time.",
+        };
+        said.to_owned()
+    }
+
+    /// What happened, for the agent.
+    fn told_agent(self) -> proto::Ended {
+        let reason = match self.by {
+            EndedBy::Owner => "the owner denied it".to_owned(),
+            EndedBy::Agent => "the agent withdrew it".to_owned(),
+            EndedBy::NoAnswer => {
+                format!("the owner did not answer within {}", span(self.answer_secs))
+            }
+            EndedBy::NotNotified => "the owner could not be notified".to_owned(),
+            EndedBy::NoRepositories => "it named no repositories".to_owned(),
+            EndedBy::NotSent => NOT_SENT.to_owned(),
+            EndedBy::Rule => happened(self.by).to_owned(),
+            by => format!("{} before the owner decided", happened(by)),
+        };
+        proto::Ended {
+            by: self.by.as_str().to_owned(),
+            reason,
+        }
+    }
+}
+
+/// The clause for what can end a request that waits as well as an approved call.
+const fn happened(by: EndedBy) -> &'static str {
+    match by {
+        EndedBy::CallerTimeout => "the command stopped waiting, or lost contact with warden,",
+        EndedBy::LaunchClosed => "its launch ended",
+        EndedBy::LaunchNotRenewed => "its launch was not renewed, so it ended",
+        EndedBy::BrokerRestarted => "the broker restarted",
+        EndedBy::AgentRevoked => "this agent was revoked",
+        EndedBy::Owner => "the owner revoked the approval",
+        EndedBy::Agent => "the agent withdrew it",
+        EndedBy::Rule => "the automatic approval rule behind it was stopped",
+        // These end a request that waits, or come from the time alone.
+        EndedBy::NoAnswer | EndedBy::NotNotified | EndedBy::NoRepositories | EndedBy::NotSent => {
+            "it is over"
+        }
+    }
+}
+
+/// Without the five minutes, as the end of a rule or of a launch can come sooner.
+const NOT_SENT: &str = "it was approved, and not sent in time";
+
+/// What an agent is told of an approval, of the owner or of a rule, that `by` ended before the
+/// call was sent, or before the last step of a deployment.
+fn approval_ended(by: EndedBy) -> proto::Ended {
+    let reason = match by {
+        EndedBy::NotSent => NOT_SENT.to_owned(),
+        EndedBy::Owner | EndedBy::Rule => happened(by).to_owned(),
+        by => format!("{} after it was approved", happened(by)),
+    };
+    proto::Ended {
+        by: by.as_str().to_owned(),
+        reason,
+    }
+}
+
+/// Why an approval link leads to no pending request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotPending {
+    /// No request holds the link's token: it never existed or was replaced.
+    Unknown,
+    /// It ended without the owner.
+    Ended(Ended),
+    /// The owner decided it, or a rule did.
+    Decided(Decided),
+}
+
+/// What became of a request that was decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Decided {
+    Denied,
+    Approved,
+    /// What it gave was revoked since.
+    ApprovedThenRevoked,
+    /// It gave nothing, for a reason that History has.
+    Failed,
+}
+
+impl NotPending {
+    /// The title and the sentence of a page that was open when the request ended.
+    pub(crate) fn told_page(self) -> (&'static str, String) {
+        match self {
+            Self::Ended(how) => (how.title(), how.told_owner()),
+            Self::Decided(what) => {
+                let (title, text) = match what {
+                    Decided::Denied => ("Denied", "You denied it."),
+                    Decided::Approved => ("Approved", "It was approved."),
+                    Decided::ApprovedThenRevoked => {
+                        ("Revoked", "It was approved, and then revoked.")
+                    }
+                    Decided::Failed => ("Failed", "It failed, and History says why."),
+                };
+                (title, text.to_owned())
+            }
+            Self::Unknown => ("Ended", "It no longer waits for you.".to_owned()),
+        }
+    }
+}
+
+/// Why the request in `row`, read with `select_ended`, cannot be decided any more.
+fn reason_in(row: &PgRow) -> Result<NotPending, RequestError> {
+    let status: &str = row.try_get("status")?;
+    if status == "pending" {
+        let by = if row.try_get("agent_active")? {
+            // Past its expiry, and not swept yet.
+            EndedBy::NoAnswer
+        } else {
+            EndedBy::AgentRevoked
+        };
+        return Ok(NotPending::Ended(Ended::by(by, row)?));
+    }
+    if let Some(ended) = Ended::read(row)?
+        && ended.by != EndedBy::Owner
+    {
+        return Ok(NotPending::Ended(ended));
+    }
+    Ok(NotPending::Decided(match status {
+        "denied" => Decided::Denied,
+        "approved" => Decided::Approved,
+        "revoked" => Decided::ApprovedThenRevoked,
+        "error" => Decided::Failed,
+        _ => {
+            return Err(RequestError::Corrupt(
+                "unknown state of a request".to_owned(),
+            ));
+        }
+    }))
+}
+
+macro_rules! select_ended {
+    ($which:literal) => {
+        concat!(
+            "SELECT id, status, ended_by, created_at, expires_at, \
+                    EXISTS (SELECT 1 FROM agents WHERE name = requests.agent \
+                            AND revoked_at IS NULL) AS agent_active \
+             FROM requests WHERE ",
+            $which
+        )
+    };
+}
+
+impl Requests {
+    /// Why the token hashed as `hash` matched no pending request.
+    pub(super) async fn not_pending_reason(&self, hash: &str) -> Result<NotPending, RequestError> {
+        let row = sqlx::query(select_ended!("approval_token_hash = $1"))
+            .bind(hash)
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map_or(Ok(NotPending::Unknown), |row| reason_in(&row))
+    }
+
+    /// Why each request of `ids`, none of which is pending, is not, in the order of `ids`. One
+    /// whose cause cannot be read is [`NotPending::Unknown`], so that it does not hide the others.
+    ///
+    /// # Errors
+    /// Storage failures.
+    pub(crate) async fn why_ended(
+        &self,
+        ids: Vec<Id>,
+    ) -> Result<Vec<(Id, NotPending)>, RequestError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let asked: Vec<&str> = ids.iter().map(Id::as_str).collect();
+        let rows = sqlx::query(select_ended!("id = ANY($1)"))
+            .bind(asked)
+            .fetch_all(&self.pool)
+            .await?;
+        let mut found = HashMap::new();
+        for row in &rows {
+            let id: String = row.try_get("id")?;
+            let why = reason_in(row).unwrap_or_else(|_| {
+                // Without the parser's error, which can quote the record.
+                tracing::warn!(id, "what ended a request cannot be read");
+                NotPending::Unknown
+            });
+            found.insert(id, why);
+        }
+        Ok(ids
+            .into_iter()
+            .map(|id| {
+                let why = found.get(id.as_str()).copied();
+                (id, why.unwrap_or(NotPending::Unknown))
+            })
+            .collect())
+    }
+
+    /// What ended `agent`'s request `id`, or the approval of its call, as the agent is told it.
+    /// `None` if neither ended, or if only the grant that it gave did.
+    ///
+    /// # Errors
+    /// Storage failures.
+    pub(crate) async fn ending_told(
+        &self,
+        agent: &AgentName,
+        id: &Id,
+    ) -> Result<Option<proto::Ended>, RequestError> {
+        let Some(row) = sqlx::query(
+            "SELECT r.ended_by, r.created_at, r.expires_at, o.operation \
+             FROM requests r LEFT JOIN proxy_operations o ON o.request_id = r.id \
+             WHERE r.id = $1 AND r.agent = $2",
+        )
+        .bind(id.as_str())
+        .bind(agent.as_str())
+        .fetch_optional(&self.pool)
+        .await?
+        else {
+            return Ok(None);
+        };
+        if let Some(ended) = Ended::read(&row)? {
+            return Ok(Some(ended.told_agent()));
+        }
+        if row.try_get::<Option<&str>, _>("operation")?.is_none() {
+            return Ok(None);
+        }
+        let operation = parse(&row, "operation")?;
+        let by = ending_of(&self.pool, &operation, self.clock.now()).await?;
+        Ok(by.map(approval_ended))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_time_is_said_exactly() {
+        for (secs, said) in [
+            (1800, "30 minutes"),
+            (60, "1 minute"),
+            (3600, "1 hour"),
+            (5400, "90 minutes"),
+            (86_400, "24 hours"),
+            (45, "45 seconds"),
+            (90, "90 seconds"),
+            (900, "15 minutes"),
+            (899, "14 minutes and 59 seconds"),
+            (121, "2 minutes and 1 second"),
+            (3601, "60 minutes and 1 second"),
+            (-1, "0 seconds"),
+        ] {
+            assert_eq!(span(secs), said);
+        }
+    }
+
+    /// What the owner and the agent read of each cause, and that none is left without words.
+    #[test]
+    fn each_cause_is_named() {
+        for by in EndedBy::ALL {
+            assert_eq!(EndedBy::of(by.as_str()).unwrap(), by);
+            let ended = Ended {
+                by,
+                answer_secs: 1800,
+            };
+            assert!(ended.told_owner().ends_with('.'), "{by:?}");
+            assert!(!ended.told_agent().reason.contains("it is over"), "{by:?}");
+            assert_eq!(approval_ended(by).by, by.as_str());
+        }
+        assert!(EndedBy::of("nobody").is_err());
+    }
+
+    /// The database takes for a request each cause that can end one while it waits, and no other.
+    #[test]
+    fn the_database_knows_the_same_causes() {
+        let migration = include_str!("../../postgres/0010_one_approval_path.sql");
+        let (_, check) = migration
+            .split_once("requests_ended_by_check CHECK")
+            .unwrap();
+        let (check, _) = check.split_once(';').unwrap();
+        let statuses = ["denied", "cancelled", "expired", "revoked", "error"];
+        let mut taken: Vec<&str> = check.split('\'').skip(1).step_by(2).collect();
+        taken.retain(|word| !statuses.contains(word));
+        taken.sort_unstable();
+        let mut known: Vec<&str> = EndedBy::ALL.map(EndedBy::as_str).to_vec();
+        // These end approved calls only.
+        let of_calls = [EndedBy::NotSent, EndedBy::Rule].map(EndedBy::as_str);
+        known.retain(|word| !of_calls.contains(word));
+        known.sort_unstable();
+        assert_eq!(taken, known);
+    }
+}

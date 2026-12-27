@@ -163,6 +163,7 @@ enum Rival {
     Expiry,
     Unheard,
     Cancel,
+    Abandon,
 }
 
 /// A call that waits, with the signed answer that approves it.
@@ -229,6 +230,12 @@ impl Waiting {
                     .unwrap();
                 drop(f.api("POST", &format!("/v1/requests/{id}/cancel")).await);
             }
+            Rival::Abandon => {
+                let ended = f.post("abandon", &self.reference).await;
+                assert_eq!(ended.status, StatusCode::OK, "{}", ended.body);
+                let cause = &ended.json()["ended"]["by"];
+                assert_eq!(cause, "caller timeout", "{}", ended.body);
+            }
         }
     }
 
@@ -240,13 +247,14 @@ impl Waiting {
     }
 }
 
-const RIVALS: [Rival; 6] = [
+const RIVALS: [Rival; 7] = [
     Rival::Close,
     Rival::Deny,
     Rival::Deadline,
     Rival::Expiry,
     Rival::Unheard,
     Rival::Cancel,
+    Rival::Abandon,
 ];
 
 #[tokio::test]
@@ -278,8 +286,8 @@ async fn one_decision_wins() {
             usize::from(approved.is_success()),
             "{rival:?}: {ledger:?}"
         );
-        if matches!(rival, Rival::Close) {
-            assert!(!w.is_usable().await, "a closed launch had its call sent");
+        if matches!(rival, Rival::Close | Rival::Abandon) {
+            assert!(!w.is_usable().await, "{rival:?}: the call was sent");
         }
     }
 }
@@ -311,9 +319,15 @@ async fn closing_a_launch_cancels_its_requests() {
     assert_eq!(stored(&f).await.0, ["cancelled", "cancelled"]);
     let page = f.broker.get(&url).await;
     assert_eq!(page.status, StatusCode::NOT_FOUND);
-    assert!(page.body.contains("the launch ended"), "{}", page.body);
+    assert!(
+        page.body.contains("Its launch ended before you answered."),
+        "{}",
+        page.body
+    );
     assert_eq!(f.status(&reference).await, "cancelled");
-    assert_eq!(f.broker.audit_events("request_cancelled").await.len(), 2);
+    let events = f.broker.audit_events("request_ended").await;
+    let causes: Vec<_> = events.iter().map(|event| &event["by"]).collect();
+    assert_eq!(causes, ["launch closed", "launch closed"]);
     let late = json!({"generation":f.generation,"request":request()});
     assert_eq!(f.post("create", &late).await.status, StatusCode::FORBIDDEN);
 }
@@ -326,12 +340,19 @@ async fn restart_cancels_waiting_operations() {
     assert_eq!(f.pending().await.len(), 0);
     let page = f.broker.get(&url).await;
     assert_eq!(page.status, StatusCode::NOT_FOUND);
-    assert!(page.body.contains("the broker restarted"), "{}", page.body);
+    assert!(
+        page.body
+            .contains("The broker restarted before you answered."),
+        "{}",
+        page.body
+    );
     assert_eq!(f.status(&reference).await, "cancelled");
-    assert_eq!(f.broker.audit_events("operation_lost").await.len(), 1);
+    let events = f.broker.audit_events("request_ended").await;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["by"], "broker restarted");
     // The next start finds nothing to cancel.
     f.broker = f.broker.restart().await;
-    assert_eq!(f.broker.audit_events("operation_lost").await.len(), 1);
+    assert_eq!(f.broker.audit_events("request_ended").await.len(), 1);
 }
 
 #[tokio::test]
