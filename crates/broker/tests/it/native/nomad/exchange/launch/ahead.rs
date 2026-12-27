@@ -80,7 +80,7 @@ async fn check_agrees_with_the_real_call() {
     enable(&f, &rule, Some(end)).await;
     let until_end = Answer::Allowed { until: Some(end) };
     assert_eq!(check(&f, &access, 3600).await, until_end);
-    assert_eq!(check(&f, &access, 3660).await, Answer::NeedsApproval);
+    assert_eq!(check(&f, &access, 3960).await, Answer::NeedsApproval);
 }
 
 #[tokio::test]

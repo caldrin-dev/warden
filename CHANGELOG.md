@@ -6,6 +6,13 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `warden check` and `POST /v1/permissions/check`: an agent asks, before long work,
+  which permissions it has for how long, without notifying the owner. It exits 0 only
+  if everything is allowed, and 5 if not. Upgrade the broker first: an older one
+  cannot answer. See [Checking ahead](docs/agent-usage.md#checking-ahead).
+
 ## [0.37.0] - 2026-12-26
 
 **Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0010, then

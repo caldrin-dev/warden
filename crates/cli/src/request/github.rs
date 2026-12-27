@@ -14,55 +14,54 @@ use warden_broker_proto::{
 };
 
 use super::leftover::used_or_revoked;
-use super::{Pending, announce, approved, not_granted, request_grant, resolve_context};
-use crate::client;
+use super::{Pending, approved, not_granted, request_grant, resolve_context};
 use crate::client::{Client, fetch_info, require_permissions, require_scoped, scoped_or_refuse};
 use crate::config::Config;
 use crate::github_token;
-use crate::needs::GithubNeed;
 use crate::request_context::RequestContext;
 
 /// What completes "a request …" for a GitHub token request.
-const SUBJECT: &str = "for a github token";
+pub(super) const SUBJECT: &str = "for a github token";
 
 /// Why a grant of another kind is not used.
 const ANOTHER_KIND: &str = "the broker returned another kind of grant for a github token request";
 
-pub(crate) async fn request_github(
-    need: GithubNeed,
-    goal: Goal,
-    context: RequestContext,
-) -> Result<()> {
-    let window = need.window();
-    let access = need.access()?;
-    let repositories = access.repositories.clone();
-    let (session, link) = resolve_context(context)?;
-    let (config, client) = client()?;
-    if access.extra_permissions.is_some() {
+/// As [`super::setup::prepare`], for GitHub tokens.
+pub(super) async fn prepare(config: &Config, asked: &GithubTokenAccess) -> Result<()> {
+    if asked.extra_permissions.is_some() {
         require_permissions(&config.server).await?;
     } else {
         require_scoped(&config.server).await?;
     }
-    if let Some(notice) = several_notice(repositories.len()) {
+    if let Some(notice) = several_notice(asked.repositories.len()) {
         eprintln!("{notice}");
     }
-    let req = github_request(goal, window, access, session, link);
-    let (grant, created) = request_grant(&config, &client, &req, SUBJECT, Pending::Same).await?;
-    checked_or_revoked(&client, &req, &grant, created, &repositories).await?;
+    Ok(())
+}
+
+/// As [`super::setup::set_up`], for the GitHub tokens `asked` for.
+pub(super) async fn set_up(
+    config: &Config,
+    client: &Client,
+    req: &CreateRequest,
+    asked: &GithubTokenAccess,
+    grant: &GrantView,
+    created_here: bool,
+) -> Result<Option<String>> {
+    let repositories = &asked.repositories;
+    checked_or_revoked(client, req, grant, created_here, repositories).await?;
     // Tokens minted before the approval were cut to the permissions the grant then
     // had: they are not served in place of one that may hold more now.
     if !config.device
-        && let Err(e) = github_token::discard_repositories(&repositories).await
+        && let Err(e) = github_token::discard_repositories(repositories).await
     {
         eprintln!("warden: warning: cannot clear the cached GitHub tokens: {e:#}");
     }
-    announce(
-        &grant,
-        Some(
-            "git and gh get GitHub tokens under it until then. Set them up with `warden setup \
-             github` if they are not yet set up.",
-        ),
-    )
+    Ok(Some(
+        "git and gh get GitHub tokens under it until then. Set them up with `warden setup \
+         github` if they are not yet set up."
+            .to_owned(),
+    ))
 }
 
 /// Ask for a shorter default when the request includes a sensitive extra.
@@ -92,7 +91,7 @@ fn several_notice(count: usize) -> Option<String> {
 /// the same.
 ///
 /// # Errors
-/// [`Exit`] with [`EXIT_NO_GRANT`](crate::EXIT_NO_GRANT) when the request ends
+/// [`Exit`](crate::Exit) with [`EXIT_NO_GRANT`](crate::EXIT_NO_GRANT) when the request ends
 /// without a grant (denied, expired, cancelled, revoked, or no decision in time),
 /// saying not to work around it; a broker that cannot be reached, does not scope
 /// GitHub grants to repositories, or refuses the request as it is.

@@ -42,7 +42,7 @@ mod ssh_config;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Result, anyhow, bail, ensure};
 use clap::Parser;
 use warden_broker_proto::Id;
 use warden_broker_proto::doctor::EXIT_NOTHING_FAILED;
@@ -53,9 +53,7 @@ use crate::client::Client;
 use crate::commands::{HttpCall, run_http, run_setup_git, run_ssh, status};
 use crate::config::Config;
 use crate::login::{KeyLogin, login, login_with_key};
-use crate::request::{
-    cancel, request_api, request_github, request_release, request_signing, request_ssh,
-};
+use crate::request::{SetArgs, cancel, request_one, request_set};
 
 /// Exit code: any other failure.
 const EXIT_ERROR: u8 = 1;
@@ -192,7 +190,8 @@ const fn runs_housekeeping(cmd: &Cmd) -> bool {
         cmd,
         Cmd::Launch(_)
             | Cmd::Request {
-                kind: RequestKind::Launch { .. }
+                kind: Some(RequestKind::Launch { .. }),
+                ..
             }
     ) {
         return false;
@@ -258,7 +257,7 @@ async fn run(cmd: Cmd) -> Result<()> {
             };
             login_with_key(login).await
         }
-        Cmd::Request { kind } => run_request(kind).await,
+        Cmd::Request { set, kind } => run_request(set, kind).await,
         Cmd::Check(check) => check::run(check).await,
         Cmd::Setup { what } => run_setup(what).await,
         Cmd::Github { what } => run_github(what).await,
@@ -382,7 +381,13 @@ async fn run_release(what: ReleaseCmd) -> Result<()> {
     }
 }
 
-async fn run_request(kind: RequestKind) -> Result<()> {
+/// `warden request`: a list if there is one, or else one `kind`. The parser takes one of them.
+async fn run_request(set: Option<SetArgs>, kind: Option<RequestKind>) -> Result<()> {
+    let kind = match (set, kind) {
+        (None, Some(kind)) => kind,
+        (Some(set), None) => return request_set(set).await,
+        _ => bail!(Exit::new(EXIT_USAGE, "name one permission or give --file")),
+    };
     match kind {
         #[cfg(target_os = "macos")]
         RequestKind::Launch { operation, options } => launch::run(options, Some(operation)).await,
@@ -390,47 +395,27 @@ async fn run_request(kind: RequestKind) -> Result<()> {
             need,
             goal,
             context,
-        } => request_ssh(need.target, need.user, need.window, goal, context).await,
+        } => request_one(need.asked(String::new()), goal, context).await,
         RequestKind::Api {
             need,
             goal,
             context,
-        } => {
-            request_api(
-                need.secret,
-                need.methods,
-                need.path,
-                need.window,
-                goal,
-                context,
-            )
-            .await
-        }
+        } => request_one(need.asked(), goal, context).await,
         RequestKind::Signing {
             need,
             goal,
             context,
-        } => request_signing(need.window, goal, context).await,
+        } => request_one(need.asked(), goal, context).await,
         RequestKind::Github {
             need,
             goal,
             context,
-        } => request_github(need, goal, context).await,
+        } => request_one(need.asked()?, goal, context).await,
         RequestKind::Release {
             need,
             goal,
             context,
-        } => {
-            request_release(
-                need.repository,
-                need.tag,
-                need.commit,
-                need.window,
-                goal,
-                context,
-            )
-            .await
-        }
+        } => request_one(need.asked(), goal, context).await,
         RequestKind::Cancel { id } => cancel(&id).await,
         RequestKind::Collect { grant } => recover::collect(&grant).await,
     }

@@ -3,8 +3,10 @@
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
+use sqlx::AssertSqlSafe;
 use ssh_key::{Algorithm, PrivateKey};
 use warden_broker::agents;
+use warden_broker::policy::RelayCredential;
 use warden_broker::requests::Clock as _;
 use warden_broker::testkit::{CapturingNotifier, FakeBackend, HttpsUpstream, TestBroker};
 use warden_broker_proto::permissions::Answer;
@@ -190,10 +192,11 @@ async fn check_agrees_with_the_real_request() {
         let until = Some(broker.clock.now() + QUARTER);
         let allowed = Answer::Allowed { until };
         assert_eq!(asker.check(access, QUARTER).await, allowed, "{kind}");
-        let longer = asker.check(access, QUARTER + 60).await;
+        let longer = asker.check(access, QUARTER + 120).await;
         assert_eq!(longer, Answer::NeedsApproval, "{kind}");
         broker.clock.advance(60);
         assert_eq!(asker.check(access, QUARTER - 60).await, allowed, "{kind}");
+        broker.clock.advance(60);
         asker.assert_asks_the_owner("ends too soon").await;
 
         // Another agent learns nothing of the grant, or that its key is taken, as a request
@@ -242,8 +245,97 @@ async fn check_agrees_with_what_a_rule_does() {
         asker.enable_until(&rule, end).await;
         let until_end = Answer::Allowed { until: Some(end) };
         assert_eq!(asker.check(&access, 2 * QUARTER).await, until_end, "{kind}");
-        let longer = asker.check(&access, 2 * QUARTER + 60).await;
+        let longer = asker.check(&access, 2 * QUARTER + 240).await;
         assert_eq!(longer, Answer::NeedsApproval, "{kind}");
+    }
+}
+
+#[tokio::test]
+async fn a_grant_may_end_a_tenth_of_the_time_early_and_at_most_five_minutes() {
+    // Around a quarter of an hour a tenth of the time may be missing, around an hour 300 s.
+    for (window, granted, covered, refused) in [
+        (Window::M15, QUARTER, 960, 1020),
+        (Window::H1, 3600, 3900, 3960),
+    ] {
+        let asker = Asker::of("api").await;
+        let broker = &asker.broker;
+        let request = asker.request(window);
+        create(broker, &asker.key, &request).await;
+        let token = CapturingNotifier::token(&broker.capture.next().await);
+        let approved = broker.approve(&token, window).await;
+        assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+        let allowed = Answer::Allowed {
+            until: Some(broker.clock.now() + granted),
+        };
+        assert_eq!(asker.check(&request.access, covered).await, allowed);
+        let longer = asker.check(&request.access, refused).await;
+        assert_eq!(longer, Answer::NeedsApproval, "{refused}");
+    }
+}
+
+#[tokio::test]
+async fn a_grant_with_no_use_left_today_needs_approval() {
+    for (kind, day, count) in [
+        ("api", "use_day", "use_count"),
+        ("relay", "use_day", "use_count"),
+        ("commit_signing", "signing_day", "signing_count"),
+    ] {
+        let broker = match kind {
+            "api" => TestBroker::with_proxy_calls_per_day(2).await,
+            "relay" => TestBroker::with_relay_sessions_per_day(2).await,
+            _ => TestBroker::with_commit_signing_per_day(2).await,
+        };
+        let policy = FakeBackend::example_api_secret();
+        broker.backend.set_api_secret(policy, "not-a-real-secret");
+        let credential = RelayCredential::Password("not-a-real-password".to_owned().into());
+        broker
+            .backend
+            .set_relay_target(FakeBackend::relay_target(), credential);
+        let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
+        let request = match kind {
+            "api" => TestBroker::api_request("github", "Read the status", Window::M15),
+            "commit_signing" => TestBroker::commit_signing_request("Sign", Window::M15),
+            _ => {
+                let mut request = TestBroker::pi_request("Copy the backup", Window::M15);
+                if let Access::Ssh { target, user, .. } = &mut request.access {
+                    *target = "nas".to_owned().try_into().unwrap();
+                    *user = "backup".to_owned().try_into().unwrap();
+                }
+                request
+            }
+        };
+        let asker = Asker {
+            kind,
+            broker,
+            key,
+            github: None,
+        };
+        let broker = &asker.broker;
+        create(broker, &asker.key, &request).await;
+        let token = CapturingNotifier::token(&broker.capture.next().await);
+        let approved = broker.approve(&token, Window::M15).await;
+        assert_eq!(approved.status, StatusCode::OK, "{kind}: {}", approved.body);
+        let now = broker.clock.now();
+        let allowed = Answer::Allowed {
+            until: Some(now + QUARTER),
+        };
+        let today = now.div_euclid(DAY);
+        for (used_on, used, expected) in [
+            (today, 1, allowed.clone()),
+            (today, 2, Answer::NeedsApproval),
+            (today - 1, 2, allowed),
+        ] {
+            let update = format!("UPDATE grants SET {day} = $1, {count} = $2");
+            let updated = sqlx::query(AssertSqlSafe(update))
+                .bind(used_on)
+                .bind(used)
+                .execute(&broker.state().pool)
+                .await
+                .unwrap();
+            assert_eq!(updated.rows_affected(), 1, "{kind}");
+            let answer = asker.check(&request.access, QUARTER).await;
+            assert_eq!(answer, expected, "{kind}: {used} used on {used_on}");
+        }
     }
 }
 

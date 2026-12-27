@@ -9,40 +9,11 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use warden_broker_proto::doctor::sanitize;
 use warden_broker_proto::release::{
-    CommitId, MAX_MANIFEST_BYTES, NO_ACTIVE_GRANT, ReleaseSteps, ReleaseTag, RepoName,
-    SignManifestRequest,
+    MAX_MANIFEST_BYTES, NO_ACTIVE_GRANT, ReleaseSteps, ReleaseTag, RepoName, SignManifestRequest,
 };
-use warden_broker_proto::{
-    Access, CreateRequest, Goal, GrantAccess, GrantView, SessionLabel, SessionLink, Window,
-};
+use warden_broker_proto::{GrantAccess, GrantView};
 
 use crate::tell_done;
-
-/// What `what` of a release request is for, to complete "a request …".
-pub(crate) const SUBJECT: &str = "for a release";
-
-/// The request for the release of `tag` at `commit` in `repository`.
-pub(crate) fn release_request(
-    repository: RepoName,
-    tag: ReleaseTag,
-    commit: CommitId,
-    window: Window,
-    goal: Goal,
-    session: Option<SessionLabel>,
-    link: Option<SessionLink>,
-) -> CreateRequest {
-    CreateRequest {
-        goal,
-        access: Access::Release {
-            repository,
-            tag,
-            commit,
-        },
-        window,
-        session,
-        link,
-    }
-}
 
 /// The steps of `grant`, or an error if it is not a release grant.
 pub(crate) fn approved_steps(grant: &GrantView) -> Result<&ReleaseSteps> {
