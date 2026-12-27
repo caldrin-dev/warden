@@ -45,6 +45,7 @@ pub use commit_signing_key::{
 pub use github_app::{
     AccountProbe, GithubAppKey, GithubAppProbe, GithubPermissionPolicy, GithubTokenPolicy,
 };
+pub(crate) use github_app::{MIN_MODULUS_BYTES, parse_rsa_key, rsa_key_digest};
 pub use listing::Listing;
 pub use local::{LocalBackend, LocalProbe};
 pub use onepassword::{AwsKey, AwsTarget, CaProbe, ItemsProbe, OnePasswordConnect, VaultProbe};
