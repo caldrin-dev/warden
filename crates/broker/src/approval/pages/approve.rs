@@ -1,12 +1,15 @@
-//! The approval page for a pending request.
+//! The approval page for a pending request, and the parts of it that the page of a set has for
+//! each of its permissions.
 
 use maud::{Html, html};
-use warden_broker_proto::{Access, Window};
+use warden_broker_proto::operation::OperationAccess;
+use warden_broker_proto::{Access, AgentName, CreateRequest, Window};
 
 use super::{
     choose, destination_access, github_token, icon, layout, operation_details, release,
     stated_fields, window_words,
 };
+use crate::api::launch::Review;
 use crate::requests::automatic::{ENROLL_COMMAND, Eligibility};
 use crate::requests::{Destination, LinkHosts, PendingView};
 
@@ -17,27 +20,35 @@ fn is_unmerged(view: &PendingView) -> bool {
         .is_some_and(|facts| !facts.on_default_branch)
 }
 
+/// What `request` asks to be allowed to do, after the name of its agent. `view` is what
+/// warden read of it, if it could.
+pub(super) fn asks(request: &CreateRequest, view: Option<&PendingView>) -> Html {
+    html! {
+        @match &request.access {
+            Access::Ssh { target, .. } => {
+                " to run commands on " em { bdi { (target) } }
+            }
+            Access::Api { .. } => " to make API calls",
+            Access::GithubToken(_) => " to get GitHub tokens",
+            Access::CommitSigning {} => " to sign commits",
+            Access::Release { .. } if view.is_some_and(is_unmerged) => " to release unmerged code",
+            Access::Release { .. } => " to publish a release",
+            Access::Permission(permission) => {
+                " to send calls to " em { bdi { (permission.target) } }
+            }
+            Access::Operation(call) => {
+                @if call.deployment { " to make one deployment on " } @else { " to send one call to " }
+                em { bdi { (call.target) } }
+            }
+        }
+    }
+}
+
 fn question(view: &PendingView) -> Html {
     html! {
         h1 {
             span.prompt { "Allow " } em { bdi { (view.agent) } }
-            @match &view.request.access {
-                Access::Ssh { target, .. } => {
-                    " to run commands on " em { bdi { (target) } }
-                }
-                Access::Api { .. } => " to make API calls",
-                Access::GithubToken(_) => " to get GitHub tokens",
-                Access::CommitSigning {} => " to sign commits",
-                Access::Release { .. } if is_unmerged(view) => " to release unmerged code",
-                Access::Release { .. } => " to publish a release",
-                Access::Permission(permission) => {
-                    " to send calls to " em { bdi { (permission.target) } }
-                }
-                Access::Operation(call) => {
-                    @if call.deployment { " to make one deployment on " } @else { " to send one call to " }
-                    em { bdi { (call.target) } }
-                }
-            }
+            (asks(&view.request, Some(view)))
             span.prompt { "?" }
         }
     }
@@ -53,6 +64,62 @@ pub(super) fn approve(view: &PendingView, hosts: &LinkHosts, now: i64) -> Html {
     for_identity(view, TOKEN, hosts, now, Eligibility::of(view, true))
 }
 
+/// The call that `view` is for, if it is for one.
+fn call_in(view: &PendingView) -> Option<(&OperationAccess, &Review)> {
+    match (&view.request.access, &view.operation) {
+        (Access::Operation(access), Some(review)) => Some((access, review)),
+        _ => None,
+    }
+}
+
+/// Why `agent` says it needs what `request` asks for.
+pub(super) fn reason(agent: &AgentName, request: &CreateRequest) -> Html {
+    html! {
+        div.field.reason {
+            span { "Reason from " bdi { (agent) } }
+            bdi.said { (request.goal) }
+        }
+    }
+}
+
+pub(super) fn technical_details(view: &PendingView) -> Html {
+    html! {
+        details.disclosure {
+            summary { "Technical details" }
+            (super::connection_details(&view.request, &view.destination))
+            @if let Some((_, review)) = call_in(view) { (operation_details::details(review)) }
+            span.fp-hex { "In hex " code { (view.fingerprint) } }
+        }
+    }
+}
+
+/// What approving `view` would give, with its warnings. A call has more to show than this.
+pub(super) fn access_asked(view: &PendingView) -> Html {
+    html! {
+        div.field.tight {
+            @if let (Destination::Api(policy), Some(part)) = (&view.destination, &view.api) {
+                (super::scope_access(policy, &part.kept))
+            } @else if let Destination::Release(policy) = &view.destination {
+                (release::access(&view.request, policy, view.release.as_ref()))
+            } @else {
+                (destination_access(&view.agent, &view.request, &view.destination, view.github.as_ref()))
+            }
+        }
+    }
+}
+
+/// What the agent says about itself beside its reason, if anything.
+pub(super) fn context(request: &CreateRequest, hosts: &LinkHosts) -> Html {
+    html! {
+        @if request.session.is_some() || request.link.is_some() {
+            details.disclosure {
+                summary { "Agent context" }
+                (stated_fields(request, hosts))
+            }
+        }
+    }
+}
+
 /// The page of `view`, which `token` leads to: a whole request or what the owner kept of
 /// it. The request and reason scroll independently of the decision on phones.
 pub(in crate::approval) fn for_identity(
@@ -64,24 +131,8 @@ pub(in crate::approval) fn for_identity(
 ) -> Html {
     let remaining = (view.expires_at - now).max(0);
     let not_approvable = github_token::not_approvable(view);
-    let call = match (&view.request.access, &view.operation) {
-        (Access::Operation(access), Some(review)) => Some((access, review)),
-        _ => None,
-    };
-    let reason = html! {
-        div.field.reason {
-            span { "Reason from " bdi { (view.agent) } }
-            bdi.said { (view.request.goal) }
-        }
-    };
-    let technical_details = html! {
-        details.disclosure {
-            summary { "Technical details" }
-            (super::connection_details(&view.request, &view.destination))
-            @if let Some((_, review)) = call { (operation_details::details(review)) }
-            span.fp-hex { "In hex " code { (view.fingerprint) } }
-        }
-    };
+    let call = call_in(view);
+    let reason = reason(&view.agent, &view.request);
     // The script sends data-target back when approval begins, binding
     // the decision to the destination shown here, and data-keep with it when
     // the page shows a part of the request. A single call is over before the owner could
@@ -102,26 +153,13 @@ pub(in crate::approval) fn for_identity(
                 @if let Some((access, review)) = call {
                     (operation_details::request(access, review, &reason))
                     // Not in the decision panel, which would then cover the call on a small phone.
-                    (technical_details)
+                    (technical_details(view))
                 } @else {
-                    div.field.tight {
-                        @if let (Destination::Api(policy), Some(part)) = (&view.destination, &view.api) {
-                            (super::scope_access(policy, &part.kept))
-                        } @else if let Destination::Release(policy) = &view.destination {
-                            (release::access(&view.request, policy, view.release.as_ref()))
-                        } @else {
-                            (destination_access(&view.agent, &view.request, &view.destination, view.github.as_ref()))
-                        }
-                    }
+                    (access_asked(view))
                     (choose::on_approval(view, token))
                     (reason)
                 }
-                @if view.request.session.is_some() || view.request.link.is_some() {
-                    details.disclosure {
-                        summary { "Agent context" }
-                        (stated_fields(&view.request, hosts))
-                    }
-                }
+                (context(&view.request, hosts))
                 @if let (Destination::Release(policy), Some(facts)) = (&view.destination, &view.release) {
                     (release::facts(&view.request, policy, facts))
                 }
@@ -133,13 +171,13 @@ pub(in crate::approval) fn for_identity(
                     // The script sends the window of the request, which says nothing here.
                     input #grant-window type="hidden" value=(view.request.window);
                 } @else {
-                    (window_picker(view))
+                    (window_picker(view, view.request.window, ""))
                 }
                 section.fp {
                     span { "Fingerprint · match with the agent" }
                     code.fingerprint { (view.fingerprint.words()) }
                 }
-                @if call.is_none() { (technical_details) }
+                @if call.is_none() { (technical_details(view)) }
                 div.actions {
                     div.btns {
                         button.btn.deny #deny type="button" { "Deny" }
@@ -169,9 +207,11 @@ pub(in crate::approval) fn for_identity(
     layout("Approve access", None, true, &content)
 }
 
-/// The editable window starts at what the agent asked for.
-fn window_picker(view: &PendingView) -> Html {
-    let requested = view.request.window;
+/// The editable window, which starts at `start`. `suffix` keeps its ids apart from those of
+/// the others on a page.
+pub(super) fn window_picker(view: &PendingView, start: Window, suffix: &str) -> Html {
+    let field = format!("grant-window{suffix}");
+    let range = format!("window-range{suffix}");
     html! {
         details.duration {
             summary {
@@ -179,25 +219,25 @@ fn window_picker(view: &PendingView) -> Html {
                     circle cx="12" cy="12" r="9" {}
                     path d="M12 7v5l3 2" {}
                 }))
-                "Access for " strong #window-value { (window_words(requested)) }
+                "Access for " strong #{ "window-value" (suffix) } { (window_words(start)) }
             }
             fieldset {
-                legend.label { "Asked for " (window_words(requested)) "." }
+                legend.label { "Asked for " (window_words(view.request.window)) "." }
                 div.seg {
                     @for preset in [Window::M15, Window::D1, Window::D30] {
                         button type="button" data-window=(preset.to_string())
-                            aria-pressed=(if preset == requested { "true" } else { "false" }) {
+                            aria-pressed=(if preset == start { "true" } else { "false" }) {
                             (window_words(preset))
                         }
                     }
                 }
                 div.window-field {
-                    label.label for="grant-window" { "Duration" }
-                    input #grant-window type="text" value=(requested.to_string())
+                    label.label for=(field) { "Duration" }
+                    input #(field) type="text" value=(start.to_string())
                         spellcheck="false" autocapitalize="off" autocomplete="off"
-                        aria-describedby="window-range";
+                        aria-describedby=(range);
                 }
-                p.detail #window-range { "Use 1m to 365d, e.g. 2h30m." }
+                p.detail #(range) { "Use 1m to 365d, e.g. 2h30m." }
             }
         }
     }

@@ -133,11 +133,13 @@ mod expiry;
 mod grants;
 pub(crate) mod history;
 mod insert;
+mod set_decision;
 
 pub use self::expiry::sweep_loop;
 #[cfg(feature = "testkit")]
 pub use self::expiry::sweep_with_step;
 pub use self::grants::{ActiveGrants, AgentRevoked, UnreadableGrant, revoke_agent};
+pub(crate) use self::set_decision::{Chosen, SetEntry, SetReview};
 
 /// Why a relay target cannot be requested or approved on a broker without
 /// `WARDEN_RELAY_PUBLIC_ADDR`.

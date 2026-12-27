@@ -1,0 +1,325 @@
+//! Deciding several permissions of a set on one page, with one passkey.
+
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+use url::Url;
+use warden_broker::testkit::{
+    CapturingNotifier, FakeBackend, SoftAuthenticator, TestBroker, TestResponse,
+};
+use warden_broker_proto::{Id, Window};
+
+/// A set of three that waits: SSH and two paths of one API secret.
+struct Set {
+    broker: TestBroker,
+    auth: SoftAuthenticator,
+    key: String,
+    token: String,
+    ids: Vec<String>,
+}
+
+fn needs(slot: usize) -> Vec<Value> {
+    let need = |access: Value| json!({"access": access, "secs": 900});
+    let ssh = TestBroker::pi_request("nightly run", Window::M15).access;
+    let api = |path: usize| {
+        let mut access = json!(TestBroker::api_request("github", "x", Window::M15).access);
+        access["path_prefix"] = json!(format!("/repos/{path}"));
+        access
+    };
+    vec![need(json!(ssh)), need(api(slot)), need(api(slot + 1))]
+}
+
+/// Ask for `needs` as the agent with `key`: the ids of the requests and the token of the set.
+async fn ask(broker: &TestBroker, key: &str, needs: Vec<Value>) -> (Vec<String>, String) {
+    let body = json!({"goal": "nightly run", "needs": needs});
+    let asked = broker
+        .api_post_json(key, "/v1/permissions/request", &body)
+        .await;
+    assert_eq!(asked.status, StatusCode::CREATED, "{}", asked.body);
+    let ids = asked.json()["results"].as_array().unwrap().clone();
+    let ids = ids.iter().map(|one| one["id"].as_str().unwrap().to_owned());
+    (
+        ids.collect(),
+        CapturingNotifier::token(&broker.capture.next().await),
+    )
+}
+
+impl Set {
+    async fn waiting() -> Self {
+        let broker = TestBroker::new().await;
+        let secret = FakeBackend::example_api_secret();
+        broker.backend.set_api_secret(secret, "not-a-real-secret");
+        let key = broker.add_agent("bot").await;
+        let auth = broker.enroll_soft_passkey().await;
+        let (ids, token) = ask(&broker, &key, needs(1)).await;
+        Self {
+            broker,
+            auth,
+            key,
+            token,
+            ids,
+        }
+    }
+
+    async fn page(&self) -> TestResponse {
+        self.broker.get(&format!("/sets/{}", self.token)).await
+    }
+
+    /// What the page's script would send for `choices`, one for each card, in order. The rule
+    /// of an "always" is filled in from the page.
+    async fn entries(&self, choices: &[Value]) -> Vec<Value> {
+        let page = self.page().await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        let cards: Vec<&str> = page.body.split("data-request=\"").skip(1).collect();
+        assert_eq!(cards.len(), choices.len(), "{}", page.body);
+        let value = |card: &str, name: &str| {
+            let (_, rest) = card.split_once(&format!("{name}=\"")).unwrap();
+            rest.split_once('"').unwrap().0.to_owned()
+        };
+        cards
+            .iter()
+            .zip(choices)
+            .map(|(card, choice)| {
+                let mut choice = choice.clone();
+                if choice.get("always").is_some() {
+                    choice["always"]["rule"] = json!(value(card, "data-rule"));
+                }
+                json!({
+                    "id": card.split_once('"').unwrap().0,
+                    "target": value(card, "data-target"),
+                    "choice": choice,
+                })
+            })
+            .collect()
+    }
+
+    async fn post(&self, step: &str, body: &Value) -> TestResponse {
+        let path = format!("/sets/{}/{step}", self.token);
+        self.broker.post_json(&path, body).await
+    }
+
+    async fn begin(&self, entries: &[Value]) -> TestResponse {
+        self.post("begin", &json!({"entries": entries})).await
+    }
+
+    /// Sign the challenge of `begin`: the body of `finish`.
+    fn signed(&mut self, begin: &TestResponse) -> Value {
+        let (ceremony, credential) = TestBroker::sign(&mut self.auth, begin);
+        json!({"ceremony": ceremony, "credential": credential})
+    }
+
+    /// The status of each request.
+    async fn statuses(&self) -> Vec<String> {
+        let mut statuses = Vec::new();
+        for id in &self.ids {
+            let path = format!("/v1/requests/{id}");
+            let status = self.broker.api_get(&self.key, &path).await;
+            statuses.push(status.json()["status"].as_str().unwrap().to_owned());
+        }
+        statuses
+    }
+
+    async fn count(&self, query: &'static str) -> i64 {
+        let pool = &self.broker.state().pool;
+        sqlx::query_scalar(query).fetch_one(pool).await.unwrap()
+    }
+
+    /// Nothing was approved, and the requests are as `statuses` says.
+    async fn assert_nothing_approved(&self, statuses: &[&str]) {
+        assert_eq!(self.statuses().await, statuses);
+        assert_eq!(self.count("SELECT count(*) FROM grants").await, 0);
+        assert_eq!(self.count("SELECT count(*) FROM automatic_rules").await, 0);
+        assert!(self.broker.audit_events("approved").await.is_empty());
+    }
+}
+
+fn approve(window: &str) -> Value {
+    json!({"approve": {"window": window}})
+}
+
+fn always(window: &str) -> Value {
+    json!({"always": {"window": window}})
+}
+
+fn leave_out() -> Value {
+    json!("leave_out")
+}
+
+const PENDING: [&str; 3] = ["pending"; 3];
+
+#[tokio::test]
+async fn approves_only_the_chosen() {
+    let mut set = Set::waiting().await;
+    let entries = set
+        .entries(&[approve("30m"), leave_out(), always("1h")])
+        .await;
+    let begin = set.begin(&entries).await;
+    let signed = set.signed(&begin);
+    let done = set.post("finish", &signed).await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+
+    assert_eq!(set.statuses().await, ["approved", "denied", "approved"]);
+    let mut windows = Vec::new();
+    for entry in set.broker.audit_events("approved").await {
+        windows.push((entry["id"].clone(), entry["window_secs"].clone()));
+    }
+    assert_eq!(
+        windows,
+        [
+            (json!(set.ids[0]), json!(1800)),
+            (json!(set.ids[2]), json!(3600))
+        ]
+    );
+    let denied = set.broker.audit_events("denied").await;
+    assert_eq!(denied.len(), 1);
+    assert_eq!(denied[0]["id"], json!(set.ids[1]));
+
+    // The rule is for the third alone, with the duration chosen for it.
+    let rules = set.broker.audit_events("automatic_rule_enabled").await;
+    assert_eq!(rules.len(), 1);
+    let scope: Value = serde_json::from_str(rules[0]["scope"].as_str().unwrap()).unwrap();
+    assert_eq!(scope["cap"], json!("1h"));
+    assert!(scope.to_string().contains("/repos/2"), "{scope}");
+    assert_eq!(set.page().await.status, StatusCode::NOT_FOUND);
+}
+
+/// The owner signed for the destinations on the page. The secret of the two API permissions
+/// now leads elsewhere, and the SSH one, which did not change, is not approved either. So it is
+/// for a page that was open before the change, and for one the owner had left out.
+#[tokio::test]
+async fn a_changed_destination_refuses_the_whole_set() {
+    let mut set = Set::waiting().await;
+    let entries = set
+        .entries(&[approve("15m"), leave_out(), leave_out()])
+        .await;
+    let begin = set.begin(&entries).await;
+    let signed = set.signed(&begin);
+    let mut moved = FakeBackend::example_api_secret();
+    moved.origin = Url::parse("https://other.example.com").unwrap().origin();
+    set.broker
+        .backend
+        .set_api_secret(moved, "not-a-real-secret");
+
+    let refused = set.post("finish", &signed).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    let refused = set.begin(&entries).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    set.assert_nothing_approved(&PENDING).await;
+}
+
+/// The list must be the whole set in its order, and the rule the one shown. What is chosen is
+/// fixed when the ceremony begins: `finish` takes no other choice from the browser.
+#[tokio::test]
+async fn a_tampered_decision_is_refused() {
+    let mut set = Set::waiting().await;
+    let (_, other) = ask(&set.broker, &set.key, needs(7)).await;
+    let good = set
+        .entries(&[approve("15m"), leave_out(), always("15m")])
+        .await;
+    let changed = |change: &dyn Fn(&mut Vec<Value>)| {
+        let mut entries = good.clone();
+        change(&mut entries);
+        entries
+    };
+    for (why, entries) in [
+        ("one missing", changed(&|e| drop(e.pop()))),
+        ("one twice", changed(&|e| e[1] = e[0].clone())),
+        ("another order", changed(&|e| e.swap(0, 2))),
+        ("one more", changed(&|e| e.push(e[0].clone()))),
+        (
+            "a foreign request",
+            changed(&|e| e[1]["id"] = json!(Id::random())),
+        ),
+        (
+            "the target of another",
+            changed(&|e| e[0]["target"] = e[1]["target"].clone()),
+        ),
+        ("no target", changed(&|e| e[0]["target"] = Value::Null)),
+        (
+            "another rule",
+            changed(&|e| e[2]["choice"]["always"]["rule"] = json!("0".repeat(64))),
+        ),
+        (
+            "no duration",
+            changed(&|e| e[0]["choice"] = json!({"approve": {}})),
+        ),
+        ("too long", changed(&|e| e[0]["choice"] = approve("366d"))),
+        (
+            "nothing chosen",
+            changed(&|e| {
+                e[0]["choice"] = leave_out();
+                e[2]["choice"] = leave_out();
+            }),
+        ),
+    ] {
+        let refused = set.begin(&entries).await;
+        assert!(refused.status.is_client_error(), "{why}: {}", refused.body);
+    }
+
+    let begin = set.begin(&good).await;
+    let mut signed = set.signed(&begin);
+    signed["entries"] = json!(changed(&|e| e[1]["choice"] = approve("1d")));
+    let refused = set.post("finish", &signed).await;
+    assert!(refused.status.is_client_error(), "{}", refused.body);
+
+    // A passkey prompt of this set approves nothing on the link of another.
+    let begin = set.begin(&good).await;
+    let signed = set.signed(&begin);
+    let path = format!("/sets/{other}/finish");
+    let refused = set.broker.post_json(&path, &signed).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    set.assert_nothing_approved(&PENDING).await;
+}
+
+/// One of the set ends after the owner's passkey prompt began: nothing is approved, and the
+/// page then shows the others, which can still be decided.
+#[tokio::test]
+async fn a_member_that_ends_meanwhile_refuses_the_decision() {
+    for (how, status) in [("cancel", "cancelled"), ("deny", "denied")] {
+        let mut set = Set::waiting().await;
+        let entries = set
+            .entries(&[approve("15m"), approve("15m"), leave_out()])
+            .await;
+        let begin = set.begin(&entries).await;
+        let signed = set.signed(&begin);
+        let last = &set.ids[2];
+        let ended = if how == "cancel" {
+            let path = format!("/v1/requests/{last}/cancel");
+            set.broker.api_post(&set.key, &path).await
+        } else {
+            let path = format!("/pending/{last}/deny");
+            set.broker.post_json(&path, &json!({})).await
+        };
+        assert!(ended.status.is_success(), "{how}: {}", ended.body);
+
+        let refused = set.post("finish", &signed).await;
+        assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+        set.assert_nothing_approved(&["pending", "pending", status])
+            .await;
+
+        let entries = set.entries(&[approve("15m"), leave_out()]).await;
+        let begin = set.begin(&entries).await;
+        let signed = set.signed(&begin);
+        let done = set.post("finish", &signed).await;
+        assert_eq!(done.status, StatusCode::OK, "{how}: {}", done.body);
+        assert_eq!(set.statuses().await, ["approved", "denied", status]);
+    }
+}
+
+#[tokio::test]
+async fn denying_ends_all_and_a_later_passkey_does_nothing() {
+    let mut set = Set::waiting().await;
+    let entries = set
+        .entries(&[approve("15m"), leave_out(), leave_out()])
+        .await;
+    let begin = set.begin(&entries).await;
+    let signed = set.signed(&begin);
+    let denied = set.post("deny", &json!({})).await;
+    assert_eq!(denied.status, StatusCode::OK, "{}", denied.body);
+    assert_eq!(set.broker.audit_events("denied").await.len(), 3);
+
+    let refused = set.post("finish", &signed).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    let again = set.post("deny", &json!({})).await;
+    assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.body);
+    set.assert_nothing_approved(&["denied"; 3]).await;
+}

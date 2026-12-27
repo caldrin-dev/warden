@@ -72,6 +72,16 @@ pub(super) struct Prepared<'a> {
 }
 
 impl Prepared<'_> {
+    /// Leave out the grants in `ended`, which approvals before this one in the same
+    /// transaction end already, and add the others that this one ends to them.
+    pub(super) fn leave_ended(&mut self, ended: &mut Vec<Id>) {
+        self.effects.retain(|event| {
+            !matches!(event, AuditEvent::GrantRevoked { grant_id, .. } if ended.contains(grant_id))
+        });
+        self.ending.retain(|grant| !ended.contains(grant));
+        ended.extend(self.ending.iter().cloned());
+    }
+
     /// The entries of this approval by passkey `passkey_id`.
     pub(super) fn entries(&self, passkey_id: &str) -> Vec<AuditEvent> {
         let rules = self.rules.iter().flat_map(|rules| rules.events(passkey_id));
@@ -372,7 +382,7 @@ impl Requests {
 
 /// Mark request `id` approved in `tx` at `now`, which is read after waiting for the write
 /// lock. The token, hashed as `hash`, is checked again too: a link that was replaced
-/// approves nothing.
+/// approves nothing. It is that of the request's own link, or of its set's.
 ///
 /// # Errors
 /// [`RequestError::AlreadyDecided`] if it is no longer pending.
@@ -384,7 +394,7 @@ pub(super) async fn approve_row(
 ) -> Result<(), RequestError> {
     let approved = sqlx::query(
         "UPDATE requests SET status = 'approved', decided_at = $1 \
-                         WHERE id = $2 AND approval_token_hash = $3 \
+                         WHERE id = $2 AND (approval_token_hash = $3 OR set_token_hash = $3) \
                          AND status = 'pending' AND expires_at > $1 \
                          AND EXISTS (SELECT 1 FROM agents \
                                      WHERE agents.name = requests.agent AND agents.revoked_at IS NULL)",

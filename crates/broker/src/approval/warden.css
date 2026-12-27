@@ -121,9 +121,9 @@ fieldset legend{padding:0;margin-bottom:8px}
 .seg button{height:44px;padding:0;border:2px solid transparent;background:transparent;font:inherit;cursor:pointer;border-radius:11px;display:flex;align-items:center;justify-content:center;font-weight:700;color:var(--muted)}
 /* The border, not the fill, gives the selected segment its 3:1 against the track. */
 .seg button[aria-pressed=true]{background:var(--raised);color:var(--ink);border-color:var(--primary);box-shadow:0 1px 3px rgba(0,0,0,.18)}
-.seg button:focus-visible,#grant-window:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
+.seg button:focus-visible,.window-field input:focus-visible{outline:2px solid var(--primary);outline-offset:2px}
 .window-field{display:flex;align-items:center;gap:12px;margin-top:8px}
-#grant-window{flex:1;min-width:0;min-height:44px;padding:0 12px;border:1px solid var(--muted);border-radius:11px;background:var(--surface);color:var(--ink);font:inherit}
+.window-field input{flex:1;min-width:0;min-height:44px;padding:0 12px;border:1px solid var(--muted);border-radius:11px;background:var(--surface);color:var(--ink);font:inherit}
 .window-field~p.detail{margin:4px 0 0}
 .actions{display:grid;gap:14px}
 .btns{display:grid;gap:10px}

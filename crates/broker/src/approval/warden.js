@@ -1086,6 +1086,11 @@
     });
   };
 
+  // For the scripts of single pages that are served after this one.
+  window.wardenParts = Object.freeze({
+    CARD_ARM_MS, busy, el, getAssertion, pollEvery, post, show, wirePresets,
+  });
+
   document.addEventListener('DOMContentLoaded', () => {
     setupApproval();
     setupDenyOnly();

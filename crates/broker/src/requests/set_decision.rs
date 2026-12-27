@@ -1,0 +1,259 @@
+//! What the owner decides about the requests of one set together: reading them behind the
+//! link of the set, approving some of them and denying the others in one transaction, and
+//! denying all of them.
+
+use sqlx::Row as _;
+use sqlx::postgres::PgRow;
+use warden_broker_proto::{AgentName, CreateRequest, Fingerprint, GrantView, Id, Window};
+
+use super::approve::Approval;
+use super::decide::same_ids;
+use super::revocation::end_access;
+use super::transition::detached;
+use super::trimmed::Extent;
+use super::{
+    AuditOutcome, PendingView, RequestError, Requests, begin, commit_recorded, over_by, parse,
+    sha256_hex,
+};
+use crate::approval::passkeys::Assertion;
+use crate::audit::{AuditEvent, Log};
+
+/// The requests of a set that still wait for the owner. There is at least one.
+pub(crate) struct SetReview {
+    pub id: Id,
+    pub agent: AgentName,
+    /// They expire together.
+    pub expires_at: i64,
+    /// In the order in which the agent asked.
+    pub entries: Vec<SetEntry>,
+}
+
+/// One request of a set.
+pub(crate) struct SetEntry {
+    pub id: Id,
+    pub fingerprint: Fingerprint,
+    pub request: CreateRequest,
+    /// What approving it would give, or why it cannot be approved now.
+    pub view: Result<PendingView, String>,
+}
+
+/// One request of a set that the owner approved.
+pub(crate) struct Chosen {
+    pub id: Id,
+    pub window: Window,
+    pub grant: GrantView,
+    /// The GitHub token grants that the page said approving ends.
+    pub replaces: Vec<Id>,
+    pub extent: Extent,
+}
+
+/// Why one request of a set cannot be approved while the others can, or `error` if that says
+/// something about all of them.
+fn why_unapprovable(error: RequestError) -> Result<String, RequestError> {
+    match error {
+        RequestError::UnknownTarget(_)
+        | RequestError::UnknownSecret(_)
+        | RequestError::TargetInvalid { .. }
+        | RequestError::SecretInvalid { .. }
+        | RequestError::Rejected(_) => Ok(error.to_string()),
+        RequestError::UnreadableGrant(what) => {
+            tracing::error!(error = %what, "refused beside an unreadable grant");
+            Ok(what.as_str().to_owned())
+        }
+        other => Err(other),
+    }
+}
+
+impl Requests {
+    /// The requests behind the link of a set with `token`, each with the current policy of
+    /// what it asks for.
+    ///
+    /// # Errors
+    /// [`RequestError::NotFound`] if the token is unknown or none of its requests is pending;
+    /// backend and storage failures.
+    pub(crate) async fn set_for_token(&self, token: &str) -> Result<SetReview, RequestError> {
+        let rows = sqlx::query(
+            "SELECT id, set_id, agent, fingerprint, body, expires_at, \
+                    accepts_partial = 1 AS partial \
+             FROM requests WHERE set_token_hash = $1 AND status = 'pending' AND expires_at > $2 \
+             ORDER BY set_position",
+        )
+        .bind(sha256_hex(token))
+        .bind(self.clock.now())
+        .fetch_all(&self.pool)
+        .await?;
+        let first = rows.first().ok_or(RequestError::NotFound)?;
+        let mut entries = Vec::with_capacity(rows.len());
+        for row in &rows {
+            entries.push(self.set_entry(row).await?);
+        }
+        Ok(SetReview {
+            id: parse(first, "set_id")?,
+            agent: parse(first, "agent")?,
+            expires_at: first.try_get("expires_at")?,
+            entries,
+        })
+    }
+
+    async fn set_entry(&self, row: &PgRow) -> Result<SetEntry, RequestError> {
+        let view = match self.view_of(row, None).await {
+            Ok(view) => Ok(view),
+            Err(error) => Err(why_unapprovable(error)?),
+        };
+        let body: &str = row.try_get("body")?;
+        Ok(SetEntry {
+            id: parse(row, "id")?,
+            fingerprint: parse(row, "fingerprint")?,
+            request: serde_json::from_str(body)?,
+            view,
+        })
+    }
+
+    /// Approve `chosen` and deny `left_out`, which together are every request behind the link
+    /// of a set with `token` that still waits. All of it is one commit, with its audit
+    /// entries, or nothing changes.
+    ///
+    /// # Errors
+    /// Those of [`Requests::mark_approved`], for any of them; [`RequestError::AlreadyDecided`]
+    /// if other requests wait behind the link than these.
+    pub(crate) async fn decide_set(
+        &self,
+        token: &str,
+        chosen: Vec<Chosen>,
+        left_out: Vec<Id>,
+        assertion: Assertion,
+    ) -> Result<(), RequestError> {
+        let this = self.clone();
+        let hash = sha256_hex(token);
+        detached(&self.background, async move {
+            this.decide_set_now(&hash, &chosen, &left_out, assertion)
+                .await
+        })
+        .await
+    }
+
+    async fn decide_set_now(
+        &self,
+        hash: &str,
+        chosen: &[Chosen],
+        left_out: &[Id],
+        assertion: Assertion,
+    ) -> Result<(), RequestError> {
+        let _change = self.recorded_change.lock().await;
+        // Checked here so that a decision that cannot apply writes nothing; the updates in
+        // the transaction check again.
+        let decided: Vec<Id> = chosen
+            .iter()
+            .map(|one| &one.id)
+            .chain(left_out)
+            .cloned()
+            .collect();
+        let agent = self.waiting_in_set(hash, &decided).await?;
+        let mut ending = Vec::new();
+        let mut prepared = Vec::with_capacity(chosen.len());
+        for one in chosen {
+            let approval = Approval::new(one.window, &one.grant, &one.replaces, &one.extent)?;
+            let mut next = self
+                .prepare_approval(one.id.clone(), agent.clone(), hash, approval)
+                .await?;
+            next.leave_ended(&mut ending);
+            prepared.push(next);
+        }
+
+        let (mut tx, passkey, events) = assertion
+            .begin_recorded(&self.audit, &self.pool, |passkey| {
+                let approved = prepared.iter().flat_map(|one| one.entries(passkey));
+                let denied = left_out
+                    .iter()
+                    .map(|id| AuditEvent::Denied { id: id.clone() });
+                approved.chain(denied).collect()
+            })
+            .await?;
+        let mut ended = Vec::with_capacity(prepared.len());
+        for one in &prepared {
+            ended.push(self.apply_approval(&mut tx, &passkey, one).await?);
+        }
+        let now = self.clock.now();
+        let denied = sqlx::query(
+            "UPDATE requests SET status = 'denied', ended_by = 'owner', decided_at = $1 \
+             WHERE id = ANY($2) AND set_token_hash = $3 AND status = 'pending' \
+             AND expires_at > $1",
+        )
+        .bind(now)
+        .bind(left_out.iter().map(Id::as_str).collect::<Vec<_>>())
+        .bind(hash)
+        .execute(&mut *tx)
+        .await?;
+        if usize::try_from(denied.rows_affected()) != Ok(left_out.len()) {
+            return Err(RequestError::AlreadyDecided);
+        }
+        commit_recorded(&self.audit, tx, events).await?;
+
+        for (one, ended) in prepared.iter().zip(ended) {
+            self.publish_approved(ended, one);
+        }
+        for id in left_out {
+            self.publish_ended(id);
+        }
+        Ok(())
+    }
+
+    /// The agent of the set whose link has the token hashed as `hash`, if exactly `decided`
+    /// wait behind it and could be approved.
+    async fn waiting_in_set(&self, hash: &str, decided: &[Id]) -> Result<AgentName, RequestError> {
+        let rows = sqlx::query(
+            "SELECT id, agent FROM requests \
+             WHERE set_token_hash = $1 AND status = 'pending' AND expires_at > $2 \
+             AND EXISTS (SELECT 1 FROM agents \
+                         WHERE agents.name = requests.agent AND agents.revoked_at IS NULL)",
+        )
+        .bind(hash)
+        .bind(self.clock.now())
+        .fetch_all(&self.pool)
+        .await?;
+        let waiting = rows
+            .iter()
+            .map(|row| parse(row, "id"))
+            .collect::<Result<Vec<Id>, _>>()?;
+        match rows.first() {
+            Some(row) if same_ids(&waiting, decided) => parse(row, "agent"),
+            _ => Err(RequestError::AlreadyDecided),
+        }
+    }
+
+    /// Deny every request that waits behind the link of a set with `token`, as
+    /// [`Requests::deny`] does for one.
+    ///
+    /// # Errors
+    /// [`RequestError::AlreadyDecided`] if none is pending any more.
+    pub(crate) async fn deny_set(&self, token: &str) -> Result<AuditOutcome, RequestError> {
+        let this = self.clone();
+        let hash = sha256_hex(token);
+        detached(&self.background, async move {
+            end_access(&this.audit, |log| this.deny_set_once(log, &hash)).await
+        })
+        .await
+    }
+
+    async fn deny_set_once(&self, log: Log, hash: &str) -> Result<AuditOutcome, RequestError> {
+        let now = self.clock.now();
+        let mut tx = begin(&self.pool).await?;
+        let rows = sqlx::query(
+            "UPDATE requests SET status = 'denied', ended_by = 'owner', decided_at = $1 \
+             WHERE set_token_hash = $2 AND status = 'pending' AND expires_at > $3 RETURNING id",
+        )
+        .bind(now)
+        .bind(hash)
+        .bind(over_by(now))
+        .fetch_all(&mut *tx)
+        .await?;
+        if rows.is_empty() {
+            return Err(RequestError::AlreadyDecided);
+        }
+        let denied = rows
+            .iter()
+            .map(|row| parse(row, "id"))
+            .collect::<Result<Vec<Id>, _>>()?;
+        self.finish_denial(&log, tx, &denied, now).await
+    }
+}

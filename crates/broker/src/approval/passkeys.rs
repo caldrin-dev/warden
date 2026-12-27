@@ -12,9 +12,11 @@
 //! passkey is enrolled.
 
 mod assertion;
+mod set;
 
 pub use self::assertion::Assertion;
 pub(crate) use self::assertion::Enrolled;
+pub(super) use self::set::SetBinding;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -214,6 +216,10 @@ enum Ceremony {
         digest: String,
         state: PasskeyAuthentication,
     },
+    Set {
+        binding: SetBinding,
+        state: PasskeyAuthentication,
+    },
 }
 
 struct Pending {
@@ -228,8 +234,13 @@ impl Pending {
         matches!(self.ceremony, Ceremony::Registration { .. })
     }
 
-    fn is_approval_of(&self, request: &Id) -> bool {
-        matches!(&self.ceremony, Ceremony::Approval { binding, .. } if binding.request_id == *request)
+    /// Whether it decides the request, or the set, with the id `decided`.
+    fn is_approval_of(&self, decided: &Id) -> bool {
+        match &self.ceremony {
+            Ceremony::Approval { binding, .. } => binding.request_id == *decided,
+            Ceremony::Set { binding, .. } => binding.set == *decided,
+            Ceremony::Registration { .. } | Ceremony::AutomaticRule { .. } => false,
+        }
     }
 }
 
@@ -637,23 +648,21 @@ impl Passkeys {
     fn insert(&self, ceremony: Ceremony, now: i64) -> Result<Id, PasskeyError> {
         let mut map = self.lock()?;
         map.retain(|_, p| p.expires_at > now);
-        match &ceremony {
-            Ceremony::Registration { .. } => {
-                if registrations(&map) >= MAX_REGISTRATION_CEREMONIES {
-                    return Err(PasskeyError::Busy);
-                }
-            }
-            Ceremony::Approval { binding, .. } => {
-                make_room_for_approval(&mut map, &binding.request_id);
-                if map.len() - registrations(&map) >= MAX_APPROVAL_CEREMONIES {
-                    return Err(PasskeyError::Busy);
-                }
-            }
-            Ceremony::AutomaticRule { .. } => {
-                if map.len() - registrations(&map) >= MAX_APPROVAL_CEREMONIES {
-                    return Err(PasskeyError::Busy);
-                }
-            }
+        let decided = match &ceremony {
+            Ceremony::Approval { binding, .. } => Some(&binding.request_id),
+            Ceremony::Set { binding, .. } => Some(&binding.set),
+            Ceremony::Registration { .. } | Ceremony::AutomaticRule { .. } => None,
+        };
+        if let Some(decided) = decided {
+            make_room_for_approval(&mut map, decided);
+        }
+        let full = if matches!(ceremony, Ceremony::Registration { .. }) {
+            registrations(&map) >= MAX_REGISTRATION_CEREMONIES
+        } else {
+            map.len() - registrations(&map) >= MAX_APPROVAL_CEREMONIES
+        };
+        if full {
+            return Err(PasskeyError::Busy);
         }
         let id = Id::random();
         map.insert(

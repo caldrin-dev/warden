@@ -314,7 +314,8 @@ impl Requests {
         if denied == 0 {
             return Err(RequestError::NotFound);
         }
-        self.finish_denial(&log, tx, id, now).await
+        self.finish_denial(&log, tx, std::slice::from_ref(id), now)
+            .await
     }
 }
 

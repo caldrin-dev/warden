@@ -226,22 +226,24 @@ impl Requests {
                 return Err(self.not_pending(&hash).await);
             };
         let id: Id = parse(&row, "id")?;
-        self.finish_denial(&log, tx, &id, now).await
+        self.finish_denial(&log, tx, &[id], now).await
     }
 
-    /// Commit the denial of `id` made in `tx`, with its audit entry, and tell
-    /// whoever waits on the request.
+    /// Commit the denial of the requests `ids` made in `tx`, with an audit entry for each,
+    /// and tell whoever waits on them.
     pub(super) async fn finish_denial(
         &self,
         log: &Log,
         tx: crate::requests::WriteTx,
-        id: &Id,
+        ids: &[Id],
         now: i64,
     ) -> Result<AuditOutcome, RequestError> {
-        let denied = AuditEvent::Denied { id: id.clone() };
-        let entries = commit_ending(log, tx, vec![denied], now).await?;
+        let denied = ids.iter().cloned().map(|id| AuditEvent::Denied { id });
+        let entries = commit_ending(log, tx, denied.collect(), now).await?;
         let outcome = self.settle_entries(&entries).await;
-        self.publish_ended(id);
+        for id in ids {
+            self.publish_ended(id);
+        }
         Ok(outcome)
     }
 

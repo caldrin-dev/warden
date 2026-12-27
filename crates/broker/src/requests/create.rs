@@ -551,7 +551,7 @@ impl Requests {
     }
 
     /// The link to the owner's page of the kind `page` that `token` opens.
-    fn owner_link(&self, page: &str, token: &str) -> Result<Url, RequestError> {
+    pub(super) fn owner_link(&self, page: &str, token: &str) -> Result<Url, RequestError> {
         let mut url = self.public_url.clone();
         url.path_segments_mut()
             .map_err(|()| RequestError::Internal("public URL cannot be a base"))?
