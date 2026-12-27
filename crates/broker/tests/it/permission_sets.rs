@@ -158,6 +158,7 @@ async fn a_set_that_cannot_be_stored_whole_stores_nothing() {
         "action": {"nomad": "deploy_job"},
     }});
     let pi = ssh();
+    broker.backend.set_target(FakeBackend::relay_target());
     let mut nas = need(&TestBroker::relay_request("nightly run", Window::M15));
     nas["access"]["public_key"] = pi["access"]["public_key"].clone();
     for (why, needs) in [
@@ -209,7 +210,7 @@ async fn rule(broker: &TestBroker, key: &str, request: &CreateRequest, expires_a
     let finished = broker.post_json("/automatic/finish", &finish).await;
     assert_eq!(finished.status, StatusCode::OK, "{}", finished.body);
     let grants = broker.api_get(key, "/v1/grants").await.json();
-    let grant = grants["grants"][0]["grant_id"].as_str().unwrap();
+    let grant = grants[0]["grant_id"].as_str().unwrap();
     let revoke = format!("/v1/grants/{grant}/revoke");
     let revoked = broker.api_post(key, &revoke).await;
     assert_eq!(revoked.status, StatusCode::NO_CONTENT, "{}", revoked.body);
@@ -234,7 +235,6 @@ async fn what_is_allowed_for_all_of_the_time_is_not_requested() {
     );
 
     let mut authenticator = broker.enroll_soft_passkey().await;
-    ask(&broker, &key, vec![api(1)]).await;
     let request = TestBroker::api_request("github", "nightly run", Window::M15);
     let (_, token) = broker.create_request("bot", request).await;
     let approved = broker
@@ -303,15 +303,14 @@ async fn a_set_over_the_limit_keeps_what_a_rule_approved_and_can_be_asked_again(
     });
     assert_eq!(other.status, StatusCode::CREATED, "{}", other.body);
     assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(
-        stored(&broker).await,
-        before + 2,
-        "the other and the rule's"
-    );
+    assert_eq!(stored(&broker).await, before + 1, "only the other");
+    let grants = broker.api_get(&key, "/v1/grants").await.json();
+    assert_eq!(grants.as_array().unwrap().len(), 1, "{grants}");
 
     let id = other.json()["set"].as_str().unwrap().to_owned();
     let cancel = format!("/v1/requests/{id}/cancel");
-    broker.api_post(&key, &cancel).await;
+    let cancelled = broker.api_post(&key, &cancel).await;
+    assert_eq!(cancelled.status, StatusCode::NO_CONTENT);
     let again = ask(&broker, &key, needs).await;
     assert_eq!(again.status, StatusCode::CREATED, "{}", again.body);
     let answer = again.json();

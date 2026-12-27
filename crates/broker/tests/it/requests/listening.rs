@@ -3,9 +3,10 @@
 use std::time::Duration;
 
 use axum::http::StatusCode;
+use serde_json::json;
 use warden_broker::requests::{Clock as _, FAR_FUTURE, RequestError, Requests, sweep_loop};
-use warden_broker::testkit::TestBroker;
 use warden_broker::testkit::wait::within_hang;
+use warden_broker::testkit::{FakeBackend, TestBroker};
 use warden_broker_proto::{CreatedResponse, Id, RequestStatus, Window};
 
 use super::{
@@ -123,6 +124,96 @@ async fn ends_when_the_last_listener_leaves() {
     ] {
         assert_eq!(answer.status, StatusCode::CONFLICT, "{}", answer.body);
         assert!(answer.body.contains(WHY), "{}", answer.body);
+    }
+}
+
+/// Three requests that `bot` made together.
+async fn pending_set() -> (TestBroker, String, [Id; 3]) {
+    let broker = TestBroker::new().await;
+    let key = broker.add_agent("bot").await;
+    let secret = FakeBackend::example_api_secret();
+    broker.backend.set_api_secret(secret, "not-a-real-secret");
+    let needs = ["/one", "/two", "/three"].map(|path| {
+        let request = TestBroker::api_request("github", "nightly run", Window::M15);
+        let mut need = json!({"access": request.access, "secs": 900});
+        need["access"]["path_prefix"] = json!(path);
+        need
+    });
+    let body = json!({"goal": "nightly run", "needs": needs});
+    let asked = broker
+        .api_post_json(&key, "/v1/permissions/request", &body)
+        .await;
+    assert_eq!(asked.status, StatusCode::CREATED, "{}", asked.body);
+    let answer = asked.json();
+    let ids = [0, 1, 2].map(|at| {
+        let id = answer["results"][at]["id"].as_str().unwrap();
+        id.parse().unwrap()
+    });
+    (broker, key, ids)
+}
+
+async fn withdraw(broker: &TestBroker, key: &str, id: &Id) {
+    let cancel = format!("/v1/requests/{id}/cancel");
+    let withdrawn = broker.api_post(key, &cancel).await;
+    assert_eq!(withdrawn.status, StatusCode::NO_CONTENT);
+}
+
+#[tokio::test]
+async fn a_client_that_waits_for_one_of_a_set_keeps_all_of_it() {
+    let (broker, key, ids) = pending_set().await;
+    let requests = &broker.state().requests;
+    let _still = start_sweeping(requests).await;
+    // As the CLI waits: for one after the other.
+    drop(requests.listen(&ids[0]).await);
+    withdraw(&broker, &key, &ids[0]).await;
+    let second = requests.listen(&ids[1]).await;
+    assert_eq!(pass_sweeping(requests, 135).await, 0);
+    for id in &ids[1..] {
+        assert_eq!(status(requests, id).await, RequestStatus::Pending);
+    }
+
+    drop(second);
+    assert_eq!(pass_sweeping(requests, 110).await, 0);
+    assert_eq!(pass_sweeping(requests, 10).await, 2);
+    let events = broker.audit_events("request_ended").await;
+    let mut ended: Vec<&str> = events.iter().map(|e| e["id"].as_str().unwrap()).collect();
+    let mut expected = [ids[1].as_str(), ids[2].as_str()];
+    ended.sort_unstable();
+    expected.sort_unstable();
+    assert_eq!(ended, expected);
+    for event in &events {
+        assert_eq!(event["by"], "caller timeout");
+    }
+    for id in &ids {
+        assert_eq!(status(requests, id).await, RequestStatus::Cancelled);
+    }
+}
+
+/// Also when the one that was waited for has ended since.
+#[tokio::test]
+async fn a_set_that_was_listened_to_is_listened_to_as_one_after_a_restart() {
+    let (broker, key, ids) = pending_set().await;
+    drop(broker.state().requests.listen(&ids[0]).await);
+    withdraw(&broker, &key, &ids[0]).await;
+    let broker = broker.restart().await;
+    let requests = &broker.state().requests;
+    let _still = start_sweeping(requests).await;
+    assert_eq!(pass_sweeping(requests, 110).await, 0);
+    drop(requests.listen(&ids[2]).await);
+    assert_eq!(pass_sweeping(requests, 110).await, 0);
+    assert_eq!(pass_sweeping(requests, 10).await, 2);
+    assert_eq!(broker.audit_events("request_ended").await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_set_that_nobody_listened_to_waits_until_its_deadline() {
+    let (broker, _, ids) = pending_set().await;
+    let broker = broker.restart().await;
+    let requests = &broker.state().requests;
+    let _still = start_sweeping(requests).await;
+    assert_eq!(pass_sweeping(requests, 300).await, 0);
+    for id in &ids {
+        assert_eq!(status(requests, id).await, RequestStatus::Pending);
     }
 }
 
