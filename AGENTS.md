@@ -107,6 +107,9 @@ run in workflows of their own.
   Both partitions verify the digest from that job before running the archive.
   Only a tag with successful push CI for the same commit on main reuses CI.
   Native dependency caches belong to CI alone. Release builds stay clean.
+- Warden uses advanced CodeQL setup in `.github/workflows/codeql.yml`.
+  Keep GitHub default setup off because it blocks uploads from this workflow.
+  Add new supported languages to the matrix when adding them to the repository.
 - Coverage is for investigating a specific gap. A manual dispatch of `coverage.yml`
   produces the report. There is no percentage target or merge gate.
 - The toolchain is pinned in `rust-toolchain.toml`. Clippy `all` and
