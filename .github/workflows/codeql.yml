@@ -81,9 +81,9 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
             ~/.cargo/registry/src
-            ${{ runner.temp }}/codeql-cargo/debug/build
-            ${{ runner.temp }}/codeql-cargo/debug/deps
-            ${{ runner.temp }}/codeql-cargo/debug/.fingerprint
+            ${{ runner.temp }}/codeql-cargo/debug/build/*
+            ${{ runner.temp }}/codeql-cargo/debug/deps/*
+            ${{ runner.temp }}/codeql-cargo/debug/.fingerprint/*
             !${{ runner.temp }}/codeql-cargo/debug/build/warden-*
             !${{ runner.temp }}/codeql-cargo/debug/deps/*warden*
             !${{ runner.temp }}/codeql-cargo/debug/.fingerprint/warden-*
