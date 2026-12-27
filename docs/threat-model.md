@@ -988,6 +988,15 @@ These were recorded during implementation and are accepted for this release.
   neither the approval link, which only the owner is sent, nor its token's hash. It
   only reads: no notification, no audit entry and no use of the request limits, so
   polling it cannot pester the owner or fill the log.
+- **An agent can ask what it is allowed, and learns only its own state.**
+  `POST /v1/permissions/check` is signed like every agent route and answers from the
+  authenticated agent's grants, pending requests, rules and launch enrolment, and a
+  device's enrolled reads. It reads no secret backend, so it says nothing about which
+  targets or secrets exist, and it notifies nobody, stores and counts nothing and
+  writes no audit entry. Like a new request, it says that an SSH key of another
+  request is taken. Like the other calls that only read warden's state, it has no
+  limit on how often it is made. An answer of `allowed` gives nothing: the real
+  request or call is checked again.
 - **A client dies with a request pending.** Once a client has waited for a request with a
     long poll, the broker cancels the request two minutes after the last such wait ended,
     and the approval page, Pending, the history and the audit log call it a caller timeout.

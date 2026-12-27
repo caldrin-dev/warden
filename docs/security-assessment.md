@@ -1,5 +1,12 @@
 # Security assessment
 
+**2026-12-27, checking permissions ahead.** A new signed, read-only route,
+`POST /v1/permissions/check`, tells an agent which of up to 20 permissions its own grants,
+rules and pending requests give now. It reads no secret backend, notifies nobody and changes
+nothing but the nonce of the signed call. An agent learns nothing it could not learn by
+asking. Like the other calls that only read warden's state, it has no rate limit. No ranked
+risk changes.
+
 **2026-12-26, release 0.37.0: one approval path.** Reviewed the changes since 0.36.0. The entries
 below, down to the one for release 0.36.0, are part of this release. Every kind of request that asks
 the owner now goes through the same checks, approval page and passkey, and warden leaves to the owner several choices
