@@ -108,14 +108,15 @@ impl Rule {
 }
 
 impl Requests {
-    /// The enabled rule for a call of `agent` with `key`, charged for it. Reads the database
-    /// only, and at most two of its rows. The charge stays whatever becomes of the call: it
-    /// is what allows the call to read the secret backend without a place among the agent's
-    /// requests.
+    /// An enabled rule for a call of `agent` with `key`, charged for it: the first with room
+    /// today of the two that can cover it. Reads the database only. The charge stays whatever
+    /// becomes of the call: it is what allows the call to read the secret backend without a
+    /// place among the agent's requests.
     ///
     /// # Errors
-    /// [`RequestError::Limited`] if the rule approved all it can today, of which the owner is
-    /// told once a day; storage failures, and a rule that cannot be read.
+    /// [`RequestError::Limited`] if there are such rules and none has room today, of which
+    /// warden tries to tell the owner once a day for each; storage failures, and a rule that
+    /// cannot be read.
     pub(crate) async fn charged_rule(
         &self,
         agent: &AgentName,
@@ -125,6 +126,10 @@ impl Requests {
         // A rule that allows a log covers a deployment without one.
         let with_logs = (!call.logs).then_some(CallType { logs: true, ..call });
         let now = self.clock.now();
+        let kind = DailyUse::LaunchCall {
+            target: call.target.clone(),
+        };
+        let mut used_up = Vec::new();
         for call in std::iter::once(call).chain(with_logs) {
             let index = (call.slot()?, extras_slot(None));
             let found = self.rule_in_slot(agent, index).await?;
@@ -132,19 +137,21 @@ impl Requests {
             let Some(rule) = found.filter(usable) else {
                 continue;
             };
-            let kind = DailyUse::LaunchCall {
-                target: call.target.clone(),
-            };
             if self.take_daily_use(&rule.id, &kind).await? {
                 return Ok(Some(rule));
             }
-            self.daily_limit_reached(agent, &rule.id, &kind).await;
-            return Err(RequestError::Limited(LimitRefusal::LaunchCalls {
-                max: self.daily_limit(&kind),
-                retry_after_secs: self.secs_to_next_day(),
-            }));
+            used_up.push(rule.id);
         }
-        Ok(None)
+        if used_up.is_empty() {
+            return Ok(None);
+        }
+        for rule in &used_up {
+            self.daily_limit_reached(agent, rule, &kind).await;
+        }
+        Err(RequestError::Limited(LimitRefusal::LaunchCalls {
+            max: self.daily_limit(&kind),
+            retry_after_secs: self.secs_to_next_day(),
+        }))
     }
 
     /// `rule`, which was found for a call, if it covers all of `wanted`. One whose

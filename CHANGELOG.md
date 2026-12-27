@@ -34,7 +34,8 @@ and nothing else stops you. In a public repository, such a commit can come from 
 - An operation that such a rule approves does not count against the agent's [request
   limits](docs/configuration.md#request-limits), because it rings nobody. One rule approves up to
   100000 operations a day, which `WARDEN_LAUNCH_MAX_CALLS_PER_DAY` changes. At that limit they are
-  refused until 00:00 UTC, and you are told once a day.
+  refused until 00:00 UTC, unless another rule covers them, and warden tries once a day to notify
+  you. History and Access stay quick with a million of them in the database.
 - History says [how far an approved operation went](docs/proxy-operation.md#how-long-a-call-lives):
   never sent, completed, refused by Nomad, answered with a redirect or an error, or outcome
   unknown, and for a deployment which step that was and how many reads were answered. It also

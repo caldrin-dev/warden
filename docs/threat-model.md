@@ -2010,7 +2010,7 @@ bound it:
   and is not a safeguard against misuse. A call that is sent and answered took about 12 KB of the
   database in a test, the audit log and indexes included, so one rule can add about 1.2 GB a day.
   Nothing deletes that. At the limit its calls fail until 00:00 UTC, without a look at the
-  target, and the owner is told once a day (`launch_call_limit_reached` and
+  target, and warden tries once a day to notify the owner (`launch_call_limit_reached` and
   `launch_call_limit_notified`). The refused calls are not recorded one by one. Several rules have a
   limit each.
 - An agent holds at most 40 calls and 12 MiB of the 128 and 16 MiB the broker has room for, so it

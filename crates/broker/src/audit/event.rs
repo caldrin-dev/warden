@@ -652,7 +652,7 @@ pub enum AuditEvent {
         /// Name of the channel that delivered the notification.
         channel: String,
     },
-    /// A rule approved all the calls of `warden launch` that it can in one day. Written
+    /// A rule was used for all the calls of `warden launch` that it can be in one day. Written
     /// once a day per rule. The refusals until the next day are not recorded.
     LaunchCallLimitReached {
         /// The rule.

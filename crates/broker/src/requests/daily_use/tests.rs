@@ -155,9 +155,10 @@ async fn a_rule_stops_at_its_own_limit_and_is_told_once_a_day() {
         let bell = f.notifier.next().await;
         assert_eq!(
             bell.message,
-            "An automatic approval rule approved 2 of its calls to scheduler today, so further \
-             calls of that type fail until 00:00 UTC. If you do not expect this many, remove \
-             the rule."
+            "An automatic approval rule was used for 2 of its calls to scheduler today, so \
+             further calls of that type fail until 00:00 UTC. If you do not expect this many, \
+             remove the rule, or pause it to be asked about each call. If you do, raise \
+             WARDEN_LAUNCH_MAX_CALLS_PER_DAY on the server."
         );
         assert_eq!(bell.url.as_str(), "https://warden.example.ts.net/automatic");
         assert_eq!(f.notifier.rung().len(), day);

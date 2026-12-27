@@ -18,7 +18,8 @@ const ONE_PATH: &str = include_str!("../../postgres/0010_one_approval_path.sql")
 /// Back to what the earlier migrations made, but for what 0007 adds, which is applied again
 /// after this.
 const UNDO_ONE_PATH: &str = "ALTER TABLE requests DROP COLUMN listened, DROP COLUMN ended_by; \
-     DROP INDEX requests_counted; ALTER TABLE automatic_rules DROP COLUMN use_day, \
+     DROP INDEX requests_counted; DROP STATISTICS requests_of_rules_stats; \
+     DROP INDEX proxy_operations_stopped_or_deployment; ALTER TABLE automatic_rules DROP COLUMN use_day, \
          DROP COLUMN use_count, DROP COLUMN use_limit_noticed_day; \
      ALTER TABLE automatic_decisions DROP COLUMN operation, ALTER COLUMN grant_id SET NOT NULL; \
      DROP INDEX proxy_operations_running; ALTER TABLE proxy_launches DROP COLUMN protocol; \
