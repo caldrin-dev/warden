@@ -1,19 +1,22 @@
 //! What the owner decides: the passkey ceremony that approves a request, denying
 //! one, revoking a grant, and the policy checks an approval has to pass.
 
+use std::sync::Arc;
+
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use warden_broker_proto::{Access, CreateRequest, Id, UnixUser, Window};
 
-use super::passkeys::ApprovalBinding;
+use super::passkeys::{ApprovalBinding, Assertion};
 use super::{
     BeginApproval, CeremonyStarted, DENIED_UNAUDITED, DESTINATION_CHANGED, FinishApproval,
     LINK_REPLACED, REVOKED_BY_OWNER, REVOKED_UNAUDITED, done, github_token, grant, json_error,
     passkey_error, permission, release, request_error,
 };
 use crate::AppState;
+use crate::api::launch::Review;
 use crate::operation::{CHANGED, EndedBy};
 use crate::policy::{ApiScope, ApiSecretPolicy, SshMode, SshTarget};
 use crate::relay::RelayEndpoint;
@@ -137,6 +140,27 @@ pub(super) async fn approve_begin(
     }
 }
 
+/// Approve the one call of the request `id` behind `token`.
+async fn approve_call(
+    state: &AppState,
+    token: &str,
+    id: &Id,
+    review: Arc<Review>,
+    assertion: Assertion,
+) -> Result<Response, RequestError> {
+    let deployment = review.deployment();
+    state
+        .requests
+        .approve_operation(state, token, id, review, assertion, None)
+        .await?;
+    tracing::info!(request = %id, "call approved");
+    Ok(done(if deployment {
+        "Approved for one deployment."
+    } else {
+        "Approved for one call."
+    }))
+}
+
 pub(super) async fn approve_finish(
     State(state): State<AppState>,
     Path(token): Path<String>,
@@ -213,38 +237,17 @@ pub(super) async fn approve_finish(
         Err(e) => return passkey_error(&e),
     };
     if let Some(review) = view.operation {
-        let requests = &state.requests;
-        let deployment = review.deployment();
-        return match requests
-            .approve_operation(&state, &token, &view.id, review, assertion, None)
-            .await
-        {
-            Ok(()) => {
-                tracing::info!(request = %view.id, "call approved");
-                done(if deployment {
-                    "Approved for one deployment."
-                } else {
-                    "Approved for one call."
-                })
-            }
+        return match approve_call(&state, &token, &view.id, review, assertion).await {
+            Ok(approved) => approved,
             Err(e) => not_approved(&state, &token, binding.request_expires_at, e).await,
         };
     }
     if let Some(rule) = rule {
-        let ends = rule.scopes.iter().find_map(|scope| scope.expires_at);
-        let requests = &state.requests;
-        let approved = requests
-            .approve_permission(&token, &view.id, rule, assertion)
-            .await;
-        if let Err(e) = approved {
-            return not_approved(&state, &token, binding.request_expires_at, e).await;
-        }
-        tracing::info!(request = %view.id, "permission approved");
-        return Json(serde_json::json!({
-            "message": format!("Approved for {}.", binding.window),
-            "rule_ends": ends,
-        }))
-        .into_response();
+        let request = (token.as_str(), &view.id);
+        return match permission::approve(&state, request, binding.window, rule, assertion).await {
+            Ok(approved) => approved,
+            Err(e) => not_approved(&state, &token, binding.request_expires_at, e).await,
+        };
     }
     let grant = match grant::build_grant(&state, &view, binding.window, now).await {
         Ok(grant) => grant,

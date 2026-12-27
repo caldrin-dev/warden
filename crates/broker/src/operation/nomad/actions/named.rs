@@ -59,7 +59,7 @@ impl Action {
         }
     }
 
-    /// Whether [`permission`](super::permission) can give this action with `resource` for a
+    /// Whether [`permission`](super::permission()) can give this action with `resource` for a
     /// call in `namespace`.
     ///
     /// # Errors
