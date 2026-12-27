@@ -246,12 +246,13 @@ only value that the table then takes: that says that all of it is applied. Fresh
 offline SQLite imports apply it themselves.
 
 For an existing installation, apply it once, as the schema owner, with the state schema first on the
-search path, after 0010 and before you start the new broker, as [Upgrading from
-0.37.0](upgrading.md#upgrading-from-0370) says. It is one statement, so it is applied whole or not at
+search path, while the broker is stopped, after 0010 and before you start the new broker, as [Upgrading
+from 0.37.0](upgrading.md#upgrading-from-0370) says. It is one statement, so it is applied whole or not at
 all. It waits at most 30 seconds for each lock.
 
 0.37.0 refuses the database after 0011, as it cannot read these requests and their entries in the audit
-log: see [Going back to 0.37.0](upgrading.md#going-back-to-0370). Without 0011, the new release refuses what it refuses [without 0010](#migration-0010), and names this file.
+log. It looks at the version on each new connection, so one that still runs serves on until it loses its
+connections: stop it first. To go back, see [Going back to 0.37.0](upgrading.md#going-back-to-0370). Without 0011, the new release refuses what it refuses [without 0010](#migration-0010), and names this file.
 
 ## Proxy operation records
 

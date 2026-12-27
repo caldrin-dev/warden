@@ -326,8 +326,9 @@ pub enum MissingMigration {
     OneApprovalPath,
     /// The table of requests is that of 0.37.0, which knows no requests made together.
     #[error(
-        "the database lacks migration 0011. Apply crates/broker/postgres/0011_request_sets.sql as \
-         the owner of the schema: see \"{}\" in docs/upgrading.md",
+        "the database lacks migration 0011. With warden stopped, apply \
+         crates/broker/postgres/0011_request_sets.sql as the owner of the schema: see \
+         \"{}\" in docs/upgrading.md",
         self.upgrade_section()
     )]
     RequestSets,
