@@ -138,7 +138,7 @@ and `claimed_at`: a waiting entry is now moved in one transaction, so no process
 claim it first. It adds the column `counted`, which tells the entries that are always kept
 from those of which only 1000 wait. It also lets `broker_identity` hold an audience before
 the first start has stored a catalog. Last, it changes `broker_identity.version` from 1 to 2, the
-only value that the table then takes. Fresh installations and offline SQLite imports apply
+only value that the table then takes until 0010. Fresh installations and offline SQLite imports apply
 it themselves. It needs no new grant.
 
 For an existing installation, apply it once, as the schema owner, with the state schema
@@ -192,19 +192,34 @@ provider answered (`http_status`, empty without an answer) and who or what ended
 became of the earlier operations. The column `protocol` of `proxy_launches` records which
 launch protocol a launcher speaks. The table `automatic_decisions` can then name an operation in
 place of a grant (`operation`), for the ordinary rules that approve operations. The table
-`automatic_rules` counts [the calls that a rule approved
-today](configuration.md#calls-that-a-rule-approves) (`use_day`, `use_count`) and records when the
-owner was told of the limit (`use_limit_noticed_day`). The index `requests_counted` leaves those
-calls out, so that they do not slow the check of an agent's request limits. The
+`automatic_rules` counts [the calls for which a rule was used
+today](configuration.md#calls-that-a-rule-approves) (`use_day`, `use_count`) and records when
+warden last tried to tell the owner of the limit (`use_limit_noticed_day`). There can be a million
+such calls. The index `requests_counted`, with the statistics `requests_of_rules_stats`, leaves
+them out, so that they do not slow the check of an agent's request limits, the status of a call or
+the search in History for a rare outcome, such as a denied request. The index
+`proxy_operations_stopped_or_deployment` finds the operations that did not simply end with an
+answer, for History and Access. An ordinary call adds nothing to either index. The
 migration also adds the column
 `rule_identity` to the view `agent_identities`, which ties an automatic approval rule to an
 agent's present key, and makes the trigger that stops an agent's rules notice a changed bearer
-key too. Fresh installations and
+key too. Last, it changes `broker_identity.version` from 2 to 3, the only value that the table then
+takes: that says that all of it is applied. Fresh installations and
 offline SQLite imports apply it themselves. It needs no new grant.
 
 For an existing installation, apply it once, as the schema owner, with the state schema first
 on the search path, while the broker is stopped. Apply it after 0009 and before you start the
-new broker, as [Upgrading](upgrading.md#how-long-a-request-waits) says. Without it:
+new broker, as [Upgrading from 0.36.0](upgrading.md#upgrading-from-0360) says, with how long it takes
+and when it refuses. All that changes the database is one statement, so it is applied whole or not at
+all, and only once. A `statement_timeout` or `lock_timeout` of the role or the database does not cut
+it off: it has no limit of its own but 30 seconds for each lock.
+
+After 0010, the database refuses 0.36.0 and earlier: 0.36.0 looks for version 1 or 2 on each new
+connection. As after 0009, the `stage-catalog` of an earlier release is not refused without `--replace`
+or `--extend` if `WARDEN_DEPLOYMENT` is not set, because it then checks no deployment. It uses only the
+catalog's own schema. To go back, follow [Going back to 0.36.0](upgrading.md#going-back-to-0360).
+
+Without 0010:
 
 - `warden-server serve` stops at once, before it serves anything, and `warden-server doctor`
   fails. Both name the file to apply.

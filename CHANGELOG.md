@@ -29,12 +29,14 @@ and nothing else stops you. In a public repository, such a commit can come from 
 - **Always approve…** on an operation of `warden launch` saves a rule for [that type of
   call](docs/proxy-operation.md#always-approve-a-type-of-call), such as deploying one job, whatever
   its arguments. A rule for exec, logs or another call by ID reaches every namespace, and the
-  page says so. Pausing or removing the rule stops its calls. A Nomad list with a `filter` needs
-  a rule of its own, because repeated searches can find out secrets that warden withholds.
+  page says so. Pausing or removing the rule, or a new key for the agent, stops its calls. A Nomad
+  list with a `filter` needs a rule of its own, because repeated searches can find out secrets that
+  warden withholds.
 - An operation that such a rule approves does not count against the agent's [request
   limits](docs/configuration.md#request-limits), because it rings nobody. One rule approves up to
   100000 operations a day, which `WARDEN_LAUNCH_MAX_CALLS_PER_DAY` changes. At that limit they are
-  refused until 00:00 UTC, and you are told once a day.
+  refused until 00:00 UTC, unless another rule covers them, and warden tries once a day to notify
+  you. History and Access stay quick with a million of them in the database.
 - History says [how far an approved operation went](docs/proxy-operation.md#how-long-a-call-lives):
   never sent, completed, refused by Nomad, answered with a redirect or an error, or outcome
   unknown, and for a deployment which step that was and how many reads were answered. It also
@@ -98,7 +100,12 @@ and nothing else stops you. In a public repository, such a commit can come from 
 - **Breaking:** apply migration 0010, which changes the tables of requests and operations and how
   a rule is tied to an agent's key. Without it the broker does not start, and the commands that
   give access or change it refuse. See [the upgrade
-  steps](docs/upgrading.md#how-long-a-request-waits).
+  steps](docs/upgrading.md#upgrading-from-0360).
+- **Breaking:** once migration 0010 is applied, the database refuses 0.36.0 and earlier. To go back,
+  [restore the backup into a new database](docs/upgrading.md#going-back-to-0360). The migration
+  refuses to run while a broker runs, when it is already applied or when the state schema is not first
+  on the search path, and is applied whole or not at all. The steps also cover a broker that Nomad or
+  another orchestrator runs.
 - **Breaking:** an operation of `warden launch` is [an ordinary
   request](docs/proxy-operation.md#a-call-is-a-request). It is listed in Pending and History,
   is approved on the same page as the others, and counts against the same limits. `warden

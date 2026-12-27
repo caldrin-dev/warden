@@ -940,7 +940,7 @@ pg_dump --format=custom --file=/backup/warden.pg
 docker compose start warden
 ```
 
-The backup holds goals, verifiers and history, and whoever can start a broker on a copy of it
+Before an upgrade, leave out the last line, which starts the old broker again. The backup holds goals, verifiers and history, and whoever can start a broker on a copy of it
 gets the access it recorded, revoked since or not. Protect it like the database.
 
 warden usually stops within a few seconds. It lets requests in flight,
@@ -1166,6 +1166,9 @@ passkeys that you ended since the backup are live again, and spent uses can be s
 4. Verify the credential bindings, then restore service.
 
 ### Upgrades
+
+The release after 0.36.0 needs migration 0010, applied while the broker is stopped: follow
+[Upgrading from 0.36.0](upgrading.md#upgrading-from-0360), which also has the way back.
 
 0.36.0 moves the audit log, the audience and the deployment marker into PostgreSQL and the
 settings. It needs an

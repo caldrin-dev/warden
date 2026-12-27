@@ -15,6 +15,269 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
+## Upgrading from 0.36.0
+
+**The release after 0.36.0 needs [migration 0010](postgres.md#migration-0010), applied while the
+broker is stopped.** Without it the new broker does not start. From 0.35.0 or earlier, follow
+[The audit log moves to PostgreSQL](#the-audit-log-moves-to-postgresql) instead, which applies it
+too.
+
+**The migration deletes the saved rules for operations of `warden launch`**, and the records of
+earlier operations. To replace a deleted rule, choose **Always approve…** when the operation next
+asks you. Such a rule now covers [a type of
+call](proxy-operation.md#always-approve-a-type-of-call), whatever its arguments, so read what
+the page says it allows.
+
+First read what changes for [GitHub permissions](#you-decide-which-github-permissions-an-agent-gets)
+and [API secrets](#api-secrets-without-methods-take-any-method): some settings are better changed
+before the upgrade. Then let running launches end: an operation in progress is cut off, and may have
+been carried out.
+
+Work in one shell, on a machine that reaches the database, with Compose in the directory of your
+Compose file. If you open a new shell, set all of this again. You need `psql`, `pg_dump` and
+`pg_restore` of the server's major version: a newer `pg_restore` can fail on an older server.
+
+**Name your installation**, with the values of your settings. Where `PGHOST` is a directory inside the
+container, give the host's directory that is mounted there. For a database over the network, also export
+`PGSSLMODE=verify-full`, `PGSSLROOTCERT` and, if the schema owner logs in with a certificate,
+`PGSSLCERT` and `PGSSLKEY`, with absolute paths:
+
+```sh
+export PGHOST=<PGHOST of your settings>
+export PGPORT=<PGPORT of your settings, or 5432>
+export PGDATABASE=<PGDATABASE of your settings>
+export PGUSER=<schema owner>
+runtime=<PGUSER of your settings, the service role>
+deployment=<WARDEN_DEPLOYMENT of your settings>
+schema=${deployment%%:*}
+backup=<absolute path of a directory that does not exist yet>
+psql -XAt -c "SELECT version, deployment FROM $schema.broker_identity" -c "SHOW server_version"
+pg_restore --version
+```
+
+What is before the colon of `WARDEN_DEPLOYMENT` is the name of the state schema. The first line printed
+must be `2|` and what is after the colon. If it is not, stop: this is not the database of this
+installation, or it is not one of 0.36.0. The other two must have the same major version.
+
+**Say how your broker runs**, with one of these three blocks. The steps use its functions.
+
+With Docker Compose:
+
+```sh
+broker_stop() { docker compose stop warden; }
+broker_start() { docker compose up -d --wait warden; }
+broker_exec() { docker compose exec -T warden /warden-server "$@"; }
+broker_run() { docker compose run --rm -T warden "$@"; }
+broker_log() { docker compose logs --tail 20 warden; }
+settings_save() { sudo cp -a compose.yaml warden.env "$backup/"; }
+settings_back() {
+  sudo cp -a compose.yaml compose.yaml.new && sudo cp -a warden.env warden.env.new &&
+    sudo cp -a "$backup/compose.yaml" "$backup/warden.env" .
+}
+```
+
+With systemd, which also needs [`warden_admin` and
+`warden_doctor`](deployment-systemd.md#7-server-commands):
+
+```sh
+broker_stop() { sudo systemctl disable --now warden.service; }
+broker_start() { sudo systemctl enable --now warden.service; }
+broker_exec() { if [ "$1" = doctor ]; then warden_doctor; else warden_admin "$@"; fi; }
+broker_run() { warden_admin "$@"; }
+broker_log() { sudo journalctl -u warden.service -n 20; }
+settings_save() {
+  sudo cp -a /etc/warden /etc/systemd/system/warden.service* "$backup/" &&
+    readlink -f /usr/local/bin/warden-server | sudo tee "$backup/old-binary"
+}
+settings_back() {
+  sudo cp -a /etc/warden /etc/warden.new && sudo cp -a "$backup/warden/." /etc/warden/ &&
+    sudo cp -a "$backup"/warden.service* /etc/systemd/system/ &&
+    sudo ln -sfn "$(sudo cat "$backup/old-binary")" /usr/local/bin/warden-server &&
+    sudo systemctl daemon-reload
+}
+```
+
+With another orchestrator, such as Nomad. Here the job and its task are named `warden`, and its
+settings are in the job file. `broker_run` runs a command while the job is stopped, on this machine and
+as the schema owner, so `tls` must hold the files that the `PGSSL` variables name:
+
+```sh
+job=<the job file>
+tls=<absolute path of the directory of the TLS files>
+image=<the image that runs now, with its digest>
+broker_stop() { nomad job stop warden; }
+broker_start() { nomad job run "$job"; }
+broker_exec() { nomad alloc exec -task warden -job warden /warden-server "$@"; }
+broker_run() {
+  docker run --rm --user "$(id -u)" -v "${tls}:${tls}:ro" \
+    -e PGHOST -e PGPORT -e PGDATABASE -e PGUSER \
+    -e PGSSLMODE -e PGSSLROOTCERT -e PGSSLCERT -e PGSSLKEY \
+    -e WARDEN_DEPLOYMENT="$deployment" "$image" "$@"
+}
+broker_log() {
+  nomad alloc logs -tail -n 20 -task warden -job warden
+  nomad alloc logs -stderr -tail -n 20 -task warden -job warden
+}
+settings_save() { cp -a "$job" "$backup/job"; }
+settings_back() { cp -a "$job" "$job.new" && cp -a "$backup/job" "$job"; }
+```
+
+[Verify the new image](verifying-releases.md) and pull it. With systemd, [install the new
+binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one without moving the link.
+Get the migration at the tag of the new release:
+
+```sh
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0010_one_approval_path.sql"
+```
+
+**1. Stop, and check the log.** Close traffic. Turn off whatever starts the broker again or runs
+`warden-server` commands, such as a pipeline that deploys the job. Then:
+
+```sh
+broker_exec doctor
+broker_stop
+broker_run audit verify
+psql -XAt -c "SELECT seq, hash FROM $schema.audit_head"
+```
+
+*Check:* `audit verify` passes. Note its count, the last line, and what `doctor` says fails, if anything.
+
+*If it fails:* `broker_start` starts 0.36.0 again. Find out why before you upgrade.
+
+**2. Back up** the database and your settings:
+
+```sh
+mkdir -m 0700 "$backup" &&
+  pg_dump --format=custom --schema="$schema" --schema=warden_catalog --file="$backup/warden.pg" &&
+  pg_restore --file=/dev/null "$backup/warden.pg" &&
+  pg_restore --list "$backup/warden.pg" | grep 'TABLE DATA .* audit_entries' &&
+  settings_save &&
+  echo "the backup is complete"
+```
+
+*Check:* the last line is `the backup is complete`. Move a copy off the host.
+
+*If it fails:* set `backup` to a new name and run it again, or start 0.36.0 again.
+
+**3. Apply the migration**, once, as the schema owner:
+
+```sh
+psql -X -v ON_ERROR_STOP=1 --single-transaction \
+  -c "SET search_path TO $schema" -f 0010_one_approval_path.sql
+psql -XAt -c "SELECT version FROM $schema.broker_identity"
+```
+
+*Check:* the first command ends with `DO`, and the second prints `3`. The migration waits 5 seconds, so
+that a broker that just lost its connection has ended. Then it locks the table `requests`, for under 2
+seconds with 100,000 requests.
+
+*If it fails:* it is applied whole or not at all, so while the second command prints `2`, nothing has
+changed. Do what the error says and run it again, or start 0.36.0 again:
+
+- `a broker … is running`: it has not stopped yet, or something started it again.
+- `canceling statement due to lock timeout`: another session uses the table. Close that session.
+- `put the state schema … first`: `schema` is not set, or not to this installation's.
+- `already applied`: go on with step 4.
+
+**From here on, the database refuses 0.36.0**, whose server and commands say that it `belongs to
+another deployment or a later version of warden`, and change nothing.
+
+**4. Pin the new release** in your Compose or job file, and for Nomad set `image` to it in your shell
+too. With systemd, [move the link](deployment-systemd.md#9-upgrades-and-rollback). Remove
+`WARDEN_GITHUB_REQUEST_ALL` if you have it: the new broker refuses to start with it. Change nothing
+else: `WARDEN_DEPLOYMENT` and `WARDEN_CATALOG_REVISION` stay the same.
+
+**5. Start one broker with traffic closed**, and check it:
+
+```sh
+broker_start
+broker_exec doctor
+broker_exec audit verify
+broker_exec agent list
+```
+
+*Check:* `doctor` fails nothing that it did not fail in step 1, `audit verify` counts at least the
+entries of step 1, and `agent list` shows your agents. The broker takes 5 seconds to answer: if
+`doctor` says that nothing listens, run it again. Look at **Access** and **Automatic approvals**, then
+open traffic. Upgrade the CLIs after the broker.
+
+*If it fails:* `broker_log` says why. Correct the settings and start it again, or go back.
+
+### Going back to 0.36.0
+
+While step 3 of the upgrade has not printed `3`, start 0.36.0 again: nothing has changed. After that,
+the way back is the backup, in a **new database**.
+
+**You lose what happened since the backup.**
+
+- Requests, approvals, rules, agents and passkeys added since are gone, and the audit log ends at the
+  backup.
+- What you ended since is live again. **A key that you replaced works again**, also one that you
+  replaced because it leaked.
+- 0.36.0 does not know what was approved since. An SSH certificate or a token handed out since can work
+  until it expires. So if the new broker still runs, first revoke on **Access** what you approved since
+  the upgrade.
+
+Use the shell of the upgrade, or set its variables and functions again, with the `backup` that you made
+and, for Nomad, the new `image`. The upgraded database keeps its content, so if a step fails you can
+also start the new release on it again: open it again if step 3 shut it, and put back the `.new`
+settings if step 4 replaced them.
+
+**1. Stop the new broker**, and turn off what starts it again. Close traffic. Save what happened since
+the backup:
+
+```sh
+broker_stop
+broker_run audit export > "$backup/after.jsonl"
+```
+
+*If the export fails*, go on without the file: the upgraded database still has the log.
+
+**2. [Restore the backup into a new database](#restoring-a-backup-into-a-new-database).** Then:
+
+```sh
+psql -XAt -d "$restored" -c "SELECT version FROM $schema.broker_identity" \
+  -c "SELECT seq, hash FROM $schema.audit_head"
+```
+
+*Check:* it prints `2`, then the last entry that you noted in step 1 of the upgrade.
+
+*If it differs,* stop: this is not the backup of this upgrade.
+
+**3. [Shut the upgraded database](#shut-the-other-database).**
+
+**4. Put back the old settings**, which also name the old image:
+
+```sh
+settings_back
+export PGDATABASE="$restored"
+```
+
+**In the settings that this put back, set `PGDATABASE` to the new database's name**, the value of
+`$restored`. For Nomad, set `image` to the old image in your shell too.
+
+**5. Check and start 0.36.0**, with traffic closed:
+
+```sh
+broker_run audit verify
+broker_start
+broker_exec doctor
+broker_exec agent list
+```
+
+*Check:* the count is that of step 1 of the upgrade, and `doctor` says what it said there.
+
+*If it fails:* `broker_log` says why. `is not currently accepting connections` means that the settings
+still name the upgraded database.
+
+**6. End again what you had ended**, before you open traffic. `$backup/after.jsonl` says what: grants,
+rules, agents, passkeys and replaced agent keys. Look at **Access**, **Automatic approvals**, the
+passkeys and `agent list`. Then open traffic. Put the CLI back to 0.36.0 too on machines that use
+`warden launch`: 0.36.0 refuses a launch of the new CLI.
+
+To upgrade again, start at the first command of the upgrade, with `PGDATABASE` set to the restored
+database and `backup` to a new directory.
+
 ## You decide which GitHub permissions an agent gets
 
 **If your GitHub App's item has no `extra_permissions`, agents can ask for more after this
@@ -78,9 +341,6 @@ such a tag, an older CLI that uses the same agent identity:
 SSH, HTTPS calls, commit signing and GitHub tokens keep working, and so do agents without such a
 grant. The commands work again when the grant ends or the CLI is upgraded.
 
-**To go back to 0.36.0** after an agent asked for such a tag, restore the backup of the database: that
-release cannot read the stored request.
-
 ## API secrets without `methods` take any method
 
 **From the release after 0.36.0, check your API secrets before you upgrade.** An item,
@@ -104,36 +364,6 @@ review. A request that names no methods still gets only `GET` on such a secret.
 can remove it.
 
 ## How long a request waits
-
-**The release after 0.36.0 needs [migration 0010](postgres.md#migration-0010).** Without it the
-new broker does not start. From 0.36.0:
-
-1. Stop the broker, and everything that starts it again or runs `warden-server` commands.
-2. Back up PostgreSQL.
-3. Get `0010_one_approval_path.sql` from `crates/broker/postgres` at the tag of the new release,
-   and apply it as the schema owner, with `schema` set to the state schema:
-
-    ```sh
-    psql -X -v ON_ERROR_STOP=1 --single-transaction \
-      -c "SET search_path TO $schema" -f 0010_one_approval_path.sql
-    ```
-
-4. Start the new broker and run `warden-server doctor`.
-
-The migration deletes the saved rules for operations of `warden launch`, and the records of
-earlier operations. To replace a deleted rule, choose **Always approve…** when the operation next
-asks you. Such a rule now covers [a type of
-call](proxy-operation.md#always-approve-a-type-of-call), whatever its arguments, so read what
-the page says it allows. Before step 1, let running launches end: an operation in progress is cut off, and may
-have been carried out.
-
-To go back to 0.36.0, restore the backup of step 2 into a new database. The new broker writes
-the audit entry types `request_ended`, `launch_call_limit_reached` and
-`launch_call_limit_notified`, and 0.36.0 refuses a log that holds one. Put the CLI back to
-0.36.0 too on machines that use `warden launch`: 0.36.0 refuses a launch of the new CLI.
-
-From 0.35.0 or earlier, follow [the next section](#the-audit-log-moves-to-postgresql), and apply
-0010 the same way right after 0009, in its step 6.
 
 A request now waits for 30 minutes instead of 10. To keep 10 minutes, set
 `WARDEN_REQUEST_PENDING_SECS=600`. Whatever the setting, the broker now ends a request two
@@ -205,11 +435,12 @@ the network, also export the [TLS settings](postgres.md#isolation-and-provisioni
 
 [Verify the new image](verifying-releases.md) and pull it. With systemd,
 [install the new binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one
-without moving the link. Get the two migrations at the tag of the new release:
+without moving the link. Get the three migrations at the tag of the new release:
 
 ```sh
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0008_audit_entries.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0009_audit_cutover.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0010_one_approval_path.sql"
 ```
 
 **1. Stop, and check the old log.** Close traffic. Stop the broker and everything that
@@ -244,7 +475,8 @@ that no earlier backup is overwritten:
 ```sh
 sudo mkdir -p "$(dirname "$backup")"
 sudo mkdir -m 0700 "$backup" && sudo chown "$(id -u)" "$backup" &&
-  pg_dump --format=custom --file="$backup/warden.pg" &&
+  pg_dump --format=custom --schema="$(sudo cat "$marker" | cut -d: -f1)" \
+    --schema=warden_catalog --file="$backup/warden.pg" &&
   pg_restore --file=/dev/null "$backup/warden.pg" &&
   pg_restore --list "$backup/warden.pg" | grep 'TABLE DATA .* audit_head' &&
   sudo rsync -a "$data/" "$backup/data/" &&
@@ -256,14 +488,14 @@ With systemd, replace the `cp` line. This also keeps the old unit, its drop-ins 
 the old binary, which the way back needs:
 
 ```sh
-  sudo cp -a /etc/warden /etc/systemd/system/warden.service "$backup/" &&
-  sudo cp -a /etc/systemd/system/warden.service.d "$backup/" &&
+  sudo cp -a /etc/warden /etc/systemd/system/warden.service* "$backup/" &&
   readlink -f /usr/local/bin/warden-server | sudo tee "$backup/old-binary" &&
 ```
 
 **Go on only if the last line is `the backup is complete`.** The first `pg_restore` reads the
 whole archive, so it fails on one that was cut short. `PGUSER` must be a role that can read both
-schemas, such as their owner. After a failure, look at the error, then set `backup` to a new
+schemas, such as their owner. Use `pg_dump` and `pg_restore` of the server's major version: a newer
+`pg_restore` can fail on an older server. After a failure, look at the error, then set `backup` to a new
 name and run it again. Move a copy off the host.
 
 **3. Read the values that move.** The marker's content is the value of `WARDEN_DEPLOYMENT`,
@@ -334,16 +566,22 @@ writes them after the imported ones, with a note that they are late. If the old 
 stopped between writing such an entry and clearing it, the log then has the entry twice, the
 second time as late. That is harmless.
 
-**6. Apply [migration 0009](postgres.md#migration-0009)**, as the schema owner:
+**6. Apply [migration 0009](postgres.md#migration-0009), then
+[migration 0010](postgres.md#migration-0010)**, as the schema owner:
 
 ```sh
 psql -X -v ON_ERROR_STOP=1 --single-transaction \
-  -c "SET search_path TO $schema" -f 0009_audit_cutover.sql
+  -c "SET search_path TO $schema" -f 0009_audit_cutover.sql -f 0010_one_approval_path.sql
+psql -XAt -c "SELECT version FROM $schema.broker_identity"
 ```
 
-From here on, the database refuses the old release: see [Going back](#going-back-to-0350).
+The second command must print `3`. Both migrations are applied, or neither is: while it prints `1`,
+nothing has changed. Do what the error says and run them again.
 
-It refuses to run until the import is done. If it refuses after that, the log was cut or
+From here on, the database refuses the old release: see [Going back](#going-back-to-0350).
+[Upgrading from 0.36.0](#upgrading-from-0360) says what 0010 deletes, and what to read before.
+
+0009 refuses to run until the import is done. If it refuses after that, the log was cut or
 changed: the same section says what to do. Only if the database had no audience in step 3,
 store the file's now:
 
@@ -414,7 +652,7 @@ volume and the backup where only root can read them: the volume holds the relay'
 
 If the new broker does not start, its log says why: `docker compose logs --tail 20 warden`, or the
 journal. When the database does not have the deployment that `WARDEN_DEPLOYMENT` names, it stays up,
-serves nothing and tries again until you correct the settings. Without 0008 or 0009 it names the missing file.
+serves nothing and tries again until you correct the settings. Without 0008, 0009 or 0010 it names the missing file.
 So do the commands that give access or change it, and `passkey remove` while 0008 is missing.
 `warden-server agent revoke` and `delegate revoke` still end access: their entry waits in the
 database, [as Migration 0009 says](postgres.md#migration-0009).
@@ -445,27 +683,13 @@ With systemd, stop it with `sudo systemctl disable --now warden.service` and exp
 `warden_admin`. If the new broker never started, or the export fails, go on without the file: the
 upgraded database still has the log.
 
-**2. Restore into a new database**, as a database administrator who may create one. Give it the
-same access as [the first](postgres.md#isolation-and-provisioning). A managed service may have
-its own way to create it:
+**2. [Restore the backup into a new database](#restoring-a-backup-into-a-new-database).** Then read
+the name of the state schema from the old marker:
 
 ```sh
-admin=<database administrator>
-restored=${PGDATABASE}_restored
 deployment=$(sudo cat "$backup/data/$(basename "$marker")")
 schema=${deployment%%:*}
-psql -X -v ON_ERROR_STOP=1 -U "$admin" -d postgres \
-  -c "CREATE DATABASE \"$restored\" TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'" \
-  -c "REVOKE ALL ON DATABASE \"$restored\" FROM PUBLIC" \
-  -c "GRANT CONNECT ON DATABASE \"$restored\" TO $PGUSER, $runtime" &&
-  pg_restore --exit-on-error --single-transaction -U "$admin" --dbname="$restored" \
-    "$backup/warden.pg" &&
-  echo "restored"
 ```
-
-Go on only if it prints `restored`. The restore is one transaction, so after a failure the new
-database is empty. If the name is taken, choose another `restored`: never restore over a
-database that exists.
 
 **3. Check it before you change anything.** These must show the `seq` and `hash` of step 1 of the
 upgrade, twice, and then the same audience twice:
@@ -500,23 +724,14 @@ release's `warden_admin` function again:
 ```sh
 sudo cp -a /etc/warden /etc/warden.new
 sudo cp -a "$backup/warden/." /etc/warden/
-sudo cp -a "$backup/warden.service" "$backup/warden.service.d" /etc/systemd/system/
+sudo cp -a "$backup"/warden.service* /etc/systemd/system/
 sudo ln -sfn "$(cat "$backup/old-binary")" /usr/local/bin/warden-server
 sudo systemctl daemon-reload
 ```
 
 **In the old settings, set `PGDATABASE` to the new database's name**, the value of `$restored`.
-If your database server lists databases in its access rules, add it there.
 
-**5. Shut the upgraded database**, as the administrator. Each database has its own lock, so two
-brokers would not see each other:
-
-```sh
-psql -X -v ON_ERROR_STOP=1 -U "$admin" -d postgres \
-  -c "ALTER DATABASE \"$PGDATABASE\" WITH ALLOW_CONNECTIONS false"
-```
-
-It deletes nothing. The same command with `true` opens the database again.
+**5. [Shut the upgraded database](#shut-the-other-database).**
 
 **6. Check and start the old release**, with traffic closed:
 
@@ -540,13 +755,57 @@ warden_admin agent list
 The count of `audit verify` must be that of step 1 of the upgrade.
 
 **7. Check what the backup brought back** before you open traffic: **Access**, the passkeys and
-`agent list`. The backup can hold a grant, a rule, an agent or a passkey that you have ended since.
-`$backup/after.jsonl` says which.
+`agent list`. The backup can hold a grant, a rule, an agent or a passkey that you have ended since, and
+the old key of an agent whose key you replaced. `$backup/after.jsonl` says which.
 
 Remove the upgraded database only when you are sure that you need nothing from it. To upgrade again,
 start at step 1 of the upgrade, with `PGDATABASE` set to the restored database and `backup` to a new
 directory. For step 8 you can use the `.new` settings again, with the restored database's name in
 them.
+
+## Restoring a backup into a new database
+
+[Going back to 0.36.0](#going-back-to-0360) and [to 0.35.0](#going-back-to-0350) use these commands, in
+the shell of their steps. `admin` is the owner of the database, who may create another one and need not
+be a superuser. If they log in with a certificate, add ` sslcert=<file> sslkey=<file>` inside the
+quotes. The schema owner then restores what it owns, with all rights as they were. A managed service
+may have its own way to create the database.
+
+**If your database server lists databases in its access rules**, such as `pg_hba.conf`, first allow the
+new name there for the schema owner and the service role. Then:
+
+```sh
+admin="dbname=postgres user=<database administrator>"
+restored=${PGDATABASE}_restored
+psql "$admin" -X -v ON_ERROR_STOP=1 \
+  -c "CREATE DATABASE \"$restored\" TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C'" \
+  -c "REVOKE ALL ON DATABASE \"$restored\" FROM PUBLIC" \
+  -c "GRANT CONNECT ON DATABASE \"$restored\" TO \"$runtime\"" \
+  -c "GRANT CONNECT, CREATE ON DATABASE \"$restored\" TO \"$PGUSER\"" &&
+  pg_restore --exit-on-error --single-transaction --dbname="$restored" "$backup/warden.pg" &&
+  psql -X -v ON_ERROR_STOP=1 -d "$restored" \
+    -c "SET client_min_messages TO error" -c "ANALYZE" &&
+  psql "$admin" -X -v ON_ERROR_STOP=1 \
+    -c "REVOKE CREATE ON DATABASE \"$restored\" FROM \"$PGUSER\"" &&
+  echo "restored"
+```
+
+Go on only if it prints `restored`. After a failure, change the line `restored=` to another name and run
+it all again: never restore over a database that exists. If `pg_restore` stops at `unrecognized configuration
+parameter`, it is newer than the server: use the one of the server's version.
+
+### Shut the other database
+
+Do this before a broker starts on the restored one. Each database has its own lock, so two brokers
+would not see each other:
+
+```sh
+psql "$admin" -X -v ON_ERROR_STOP=1 \
+  -c "ALTER DATABASE \"$PGDATABASE\" WITH ALLOW_CONNECTIONS false"
+```
+
+It must print `ALTER DATABASE`. It deletes nothing, and the same command with `true` opens the database
+again.
 
 ## Upgrading to 0.35.0
 

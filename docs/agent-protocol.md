@@ -1121,6 +1121,7 @@ brokers of 0.36.0 and earlier.
 | `not notified` | No notification could be delivered. |
 | `launch closed`, `launch not renewed`, `broker restarted` | Only for an operation: its launch ended, its launcher did not renew the launch, or the broker restarted. |
 | `automatic approval rule stopped` | Only for an operation: the [rule](proxy-operation.md#always-approve-a-type-of-call) behind its approval was paused, removed or changed, or needs the owner's review. It never ends an operation that still waits for the owner. |
+| `agent key changed` | Only for an operation: the agent got a new key, which stopped the rule behind the approval. It never ends an operation that still waits for the owner. |
 | `not sent in time` | Only for an operation: it was approved, and not sent within five minutes, or before the rule that approved it reached its end date. |
 | `no repositories named` | A request of an earlier version for a GitHub token that named no repositories. |
 

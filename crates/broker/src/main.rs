@@ -450,7 +450,7 @@ async fn agent(command: AgentCommand) -> Result<()> {
             let key =
                 agents::AgentPublicKey::parse(&public_key).context("refusing the public key")?;
             let audit = open_audit(&pool).await?;
-            let waiting = agents::set_key_audited(&pool, &audit, &name, &key)
+            let waiting = agents::set_key_audited(&pool, &audit, &name, &key, SystemClock.now())
                 .await
                 .with_context(|| format!("setting the key of agent {name}"))?;
             eprintln!(

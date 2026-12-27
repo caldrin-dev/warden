@@ -53,6 +53,32 @@ macro_rules! is_operation {
 }
 pub(super) use is_operation;
 
+/// SQL for whether a row of `requests` is for a call that a rule approved, of which there can be
+/// a million. The index `requests_counted` holds the rows for which this `IS NOT TRUE`, and
+/// PostgreSQL uses it only for a query with the same words.
+macro_rules! is_call_of_rule {
+    () => {
+        "(starts_with(approval_token_hash, 'automatic:') \
+          AND starts_with(dedupe_key, agent || '|operation|'))"
+    };
+}
+pub(super) use is_call_of_rule;
+
+/// The request of agent `$1` in slot `$3`, which is for operation `$4` and was made after `$2`.
+/// An approved one is found by its row in the ledger, and any other among the requests that no
+/// rule approved, so that this reads none of the calls of rules.
+pub(super) const REQUEST_OF_OPERATION: &str = concat!(
+    "SELECT id, status, expires_at, body FROM requests \
+     WHERE id = (SELECT request_id FROM proxy_operations WHERE operation = $4) \
+       AND dedupe_key = $3 \
+     UNION ALL \
+     SELECT id, status, expires_at, body FROM requests \
+     WHERE ",
+    is_call_of_rule!(),
+    " IS NOT TRUE AND agent = $1 AND created_at > $2 AND dedupe_key = $3 \
+     LIMIT 1"
+);
+
 /// What let a call read the secret backend, before which one of these is taken.
 pub(crate) enum Admission {
     /// A rule that was charged for it, and approves it.
@@ -296,16 +322,14 @@ impl Requests {
         let Principal::Agent(agent) = &scope.principal else {
             return Ok(None);
         };
-        // The bound on the time lets the index find it. It allows for a clock set back.
-        let row = sqlx::query(
-            "SELECT id, status, expires_at, body FROM requests \
-             WHERE agent = $1 AND created_at > $2 AND dedupe_key = $3",
-        )
-        .bind(agent.as_str())
-        .bind(scope.issued.saturating_sub(i64::from(MAX_PENDING_SECS)))
-        .bind(slot(agent, &scope.operation))
-        .fetch_optional(&self.pool)
-        .await?;
+        // The bound on the time keeps the lookup short. It allows for a clock set back.
+        let row = sqlx::query(REQUEST_OF_OPERATION)
+            .bind(agent.as_str())
+            .bind(scope.issued.saturating_sub(i64::from(MAX_PENDING_SECS)))
+            .bind(slot(agent, &scope.operation))
+            .bind(scope.operation.as_str())
+            .fetch_optional(&self.pool)
+            .await?;
         let Some(row) = row else { return Ok(None) };
         let request: CreateRequest = serde_json::from_str(row.try_get("body")?)?;
         match request.access {

@@ -18,6 +18,7 @@ mod causes;
 mod deploy;
 mod device;
 mod endings;
+mod key_change;
 #[expect(
     clippy::async_yields_async,
     reason = "a change is prepared, then refused something, and only then made"

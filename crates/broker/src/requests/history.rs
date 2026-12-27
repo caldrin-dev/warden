@@ -9,6 +9,7 @@ use warden_broker_proto::{Access, AgentName, CreateRequest, Id, fingerprint};
 
 use super::call_outcome::CallOutcome;
 use super::ended::Ended;
+use super::operation::is_call_of_rule;
 use super::revocation::{commit_refusal, end_access};
 use super::{HistoryEntry, LinkedRule, RequestError, Requests, begin, limits, parse};
 use crate::audit::AuditEvent;
@@ -106,9 +107,14 @@ pub(crate) struct Limited {
     pub rate: i64,
 }
 
-// `e.ended` says how a call ended that was approved and not sent.
-const SELECT_HISTORY: &str = concat!(
-    "
+/// The requests from `$requests` that pass the filters, newest first. `$in_repository` is the
+/// condition for the filter by repository.
+///
+/// `e.ended` says how a call ended that was approved and not sent.
+macro_rules! select_history {
+    ($requests:expr, $in_repository:expr) => {
+        concat!(
+            "
     SELECT r.device_read=1 AS device_read, r.id, r.agent, r.fingerprint, r.body, r.created_at, r.decided_at,
            CASE WHEN f.request_id IS NOT NULL THEN 'refused'
                 WHEN g.id IS NOT NULL AND g.revoked_at IS NOT NULL THEN 'revoked'
@@ -125,10 +131,12 @@ const SELECT_HISTORY: &str = concat!(
            o.phase AS call_phase, o.http_status, e.is_over AS call_over,
            o.ended_by IS NOT DISTINCT FROM 'broker restarted' AS restarted,
            s.steps, s.steps_answered, s.last_step, s.step_status
-    FROM requests r
+    FROM ",
+            $requests,
+            " r
     LEFT JOIN automatic_decisions d ON d.request_id = r.id
     LEFT JOIN grants g ON g.agent = r.agent AND
-        (g.id = d.grant_id OR (d.grant_id IS NULL AND g.request_id = r.id))
+        g.id = COALESCE(d.grant_id, (SELECT own.id FROM grants own WHERE own.request_id = r.id))
     LEFT JOIN trimmed_approvals t ON t.request_id = r.id AND g.request_id = r.id
     LEFT JOIN github_request_refusals f ON f.request_id = r.id
     LEFT JOIN proxy_operations o ON o.request_id = r.id
@@ -143,10 +151,12 @@ const SELECT_HISTORY: &str = concat!(
                     WHEN o.phase = 'approved' AND o.live_until <= $6 THEN 'expired'
                     WHEN o.phase = 'approved' AND over.is_over THEN 'revoked' END AS ended
         FROM (SELECT ",
-    is_over!("$6"),
-    " AS is_over) over) e ON true
+            is_over!("$6"),
+            " AS is_over) over) e ON true
     WHERE ($1 IS NULL OR r.agent = $1)
-      AND ($2 IS NULL OR r.id IN (SELECT request_id FROM history_repositories WHERE repository_folded = lower($2 COLLATE \"C\")))
+      AND ",
+            $in_repository,
+            "
       AND ($3 IS NULL OR d.rule_id = $3)
       AND ($4 IS NULL OR (r.created_at, r.id) <
         ((SELECT created_at FROM requests WHERE id = $4), $4))
@@ -158,12 +168,58 @@ const SELECT_HISTORY: &str = concat!(
             OR e.ended = 'expired'
         WHEN 'caller_timeout' THEN 'caller timeout' IN (r.ended_by, o.ended_by)
         WHEN 'approved' THEN r.status IN ('approved', 'revoked') AND (g.id IS NOT NULL OR o.operation IS NOT NULL)
-        ELSE (CASE WHEN f.request_id IS NOT NULL THEN 'refused'
-                   WHEN g.id IS NOT NULL AND g.revoked_at IS NOT NULL THEN 'revoked'
-                   ELSE COALESCE(e.ended, r.status) END) = $5 END
+        WHEN 'refused' THEN f.request_id IS NOT NULL
+        WHEN 'revoked' THEN f.request_id IS NULL
+            AND (g.revoked_at IS NOT NULL OR COALESCE(e.ended, r.status) = 'revoked')
+        ELSE r.status = $5 AND f.request_id IS NULL AND g.revoked_at IS NULL AND e.ended IS NULL END
       AND ($8 IS NULL OR r.id = $8)
     ORDER BY r.created_at DESC, r.id DESC LIMIT $7"
-);
+        )
+    };
+}
+
+/// SQL for the requests that can have an outcome other than an automatic or a plain approval:
+/// all but the calls that a rule approved and that were sent and answered. There can be a
+/// million of those, among which the others would have to be looked for one by one. Each arm
+/// reads through partial indexes that hold none of those calls.
+macro_rules! not_plainly_approved {
+    () => {
+        concat!(
+            "(SELECT * FROM requests WHERE ",
+            is_call_of_rule!(),
+            " IS NOT TRUE
+      UNION ALL
+      SELECT requests.* FROM proxy_operations o JOIN requests ON requests.id = o.request_id
+      WHERE ",
+            is_call_of_rule!(),
+            " AND (o.stopped OR (o.phase IN ('approved','consumed') AND NOT o.stopped)))"
+        )
+    };
+}
+
+/// SQL for the filter by repository.
+macro_rules! in_repository {
+    () => {
+        "r.id IN (SELECT request_id FROM history_repositories
+                  WHERE repository_folded = lower($2 COLLATE \"C\"))"
+    };
+}
+
+/// The statement for `filter`. They differ only in where they look, for speed: a condition that
+/// is not needed would keep PostgreSQL from starting with the few requests that can match.
+fn history_statement(filter: &Filter, in_repository: bool) -> &'static str {
+    const EVERY: &str = select_history!("requests", "$2::text IS NULL");
+    const EVERY_IN: &str = select_history!("requests", in_repository!());
+    const SOME: &str = select_history!(not_plainly_approved!(), "$2::text IS NULL");
+    const SOME_IN: &str = select_history!(not_plainly_approved!(), in_repository!());
+    let every = matches!(filter.outcome.as_str(), "" | "automatic" | "approved");
+    match (every, in_repository) {
+        (true, false) => EVERY,
+        (true, true) => EVERY_IN,
+        (false, false) => SOME,
+        (false, true) => SOME_IN,
+    }
+}
 
 /// A stored request as History shows it: its entry, or for one that cannot be read back,
 /// its id if that can be told.
@@ -224,7 +280,7 @@ impl Requests {
             .collect())
     }
 
-    /// The rows of [`SELECT_HISTORY`], and the time they are to be read at.
+    /// The rows that [`history_statement`] finds, and the time they are to be read at.
     async fn history_rows(
         &self,
         filter: &Filter,
@@ -246,7 +302,14 @@ impl Requests {
         }
         // An unusable clock cannot say that a grant has expired.
         let now = super::over_by(self.clock.now());
-        let rows = sqlx::query(SELECT_HISTORY)
+        // No request is stored for these: they are in `limited_history`.
+        if filter.outcome == "limited" {
+            return Ok((Vec::new(), now));
+        }
+        let rows = sqlx::query(history_statement(filter, repo.is_some()))
+            // Planned for these filters each time. PostgreSQL plans a kept statement for any,
+            // and such a plan reads everything.
+            .persistent(false)
             .bind(agent.as_ref().map(AgentName::as_str))
             .bind(repo.as_ref().map(RepoName::as_str))
             .bind(filter.rule.as_ref().map(Id::as_str))
@@ -456,3 +519,6 @@ async fn save_refusal(
         .await?;
     Ok(Some(id))
 }
+
+#[cfg(test)]
+mod tests;

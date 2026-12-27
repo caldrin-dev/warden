@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use tempfile::TempDir;
 use warden_broker::audit::AuditLog;
+use warden_broker::lease::BrokerLease;
 use warden_broker::requests::{self, Clock, StoredEntries, SystemClock};
 use warden_broker::testkit::{audit_text, break_audit_log, create_database, with_database};
 
@@ -18,7 +19,8 @@ const ONE_PATH: &str = include_str!("../../postgres/0010_one_approval_path.sql")
 /// Back to what the earlier migrations made, but for what 0007 adds, which is applied again
 /// after this.
 const UNDO_ONE_PATH: &str = "ALTER TABLE requests DROP COLUMN listened, DROP COLUMN ended_by; \
-     DROP INDEX requests_counted; ALTER TABLE automatic_rules DROP COLUMN use_day, \
+     DROP INDEX requests_counted; DROP STATISTICS requests_of_rules_stats; \
+     DROP INDEX proxy_operations_stopped_or_deployment; ALTER TABLE automatic_rules DROP COLUMN use_day, \
          DROP COLUMN use_count, DROP COLUMN use_limit_noticed_day; \
      ALTER TABLE automatic_decisions DROP COLUMN operation, ALTER COLUMN grant_id SET NOT NULL; \
      DROP INDEX proxy_operations_running; ALTER TABLE proxy_launches DROP COLUMN protocol; \
@@ -49,7 +51,11 @@ const UNDO_ONE_PATH: &str = "ALTER TABLE requests DROP COLUMN listened, DROP COL
      DROP TRIGGER automatic_agent_key_changed ON agents; \
      CREATE TRIGGER automatic_agent_key_changed AFTER UPDATE OF key_fingerprint ON agents \
          FOR EACH ROW WHEN (OLD.key_fingerprint IS DISTINCT FROM NEW.key_fingerprint) \
-         EXECUTE FUNCTION invalidate_agent_rules()";
+         EXECUTE FUNCTION invalidate_agent_rules(); \
+     ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
+     UPDATE broker_identity SET version = 2; \
+     ALTER TABLE broker_identity \
+         ADD CONSTRAINT broker_identity_version_check CHECK (version = 2)";
 const PROXY_RULES: &str = include_str!("../../postgres/0007_proxy_rules.sql");
 const OLD_LOG: &str = include_str!("../fixtures/audit-0.34.0.jsonl");
 
@@ -136,10 +142,38 @@ impl Server {
         let output = self.run(args);
         let said = String::from_utf8(output.stderr).unwrap();
         assert!(!output.status.success(), "{args:?}: {said}");
-        for part in [file, "docs/postgres.md"] {
+        let guide = if file.starts_with("0010") {
+            "\"Upgrading from 0.36.0\" in docs/upgrading.md"
+        } else {
+            "docs/postgres.md"
+        };
+        for part in [file, guide] {
             assert!(said.contains(part), "{args:?}: {said}");
         }
         assert!(!said.contains("error returned"), "{args:?}: {said}");
+    }
+
+    /// Apply 0010, which must refuse because of `reason`.
+    fn refuses_one_path(&self, reason: &str) {
+        self.refuses_one_path_after("SELECT 1", reason);
+    }
+
+    /// The same, in a session that ran `before`.
+    fn refuses_one_path_after(&self, before: &'static str, reason: &str) {
+        let (limit, block) = ONE_PATH.split_at(ONE_PATH.find("DO $migration$").unwrap());
+        let refused = with_database(&self.db(), async |pool| {
+            let mut session = pool.acquire().await.unwrap();
+            for sql in [before, limit, block] {
+                if let Err(refused) = sqlx::query(sql).execute(&mut *session).await {
+                    assert_eq!(sql, block, "{refused}");
+                    return refused;
+                }
+            }
+            panic!("0010 was applied")
+        });
+        let said = refused.to_string();
+        assert!(said.contains("0010 changed nothing"), "{said}");
+        assert!(said.contains(reason), "{said}");
     }
 
     fn succeeds(&self, args: &[&str]) -> String {
@@ -244,11 +278,12 @@ fn whatever_migration_is_missing_access_can_be_listed() {
 
 #[test]
 fn without_0009_a_change_that_gives_access_names_it_and_works_once_it_is_applied() {
-    let server = Server::new(&[UNDO_CUTOVER]);
+    let server = Server::new(&[UNDO_ONE_PATH, PROXY_RULES, UNDO_CUTOVER]);
     for args in GIVING {
         server.names(args, "0009_audit_cutover.sql");
     }
     server.change(CUTOVER);
+    server.change(ONE_PATH);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -290,6 +325,69 @@ fn without_0010_a_change_that_gives_access_names_it_and_the_others_work() {
     assert_eq!(server.logged("agent_revoked"), 1);
     server.change(ONE_PATH);
     server.succeeds(&["agent", "add", "other"]);
+}
+
+/// Each time in an operator's words, and nothing has changed after it. The database prepares no
+/// more than one statement at a time, so this also checks that the file is one after the limit that
+/// it lifts first: `psql -f` goes on after an error, and would run whatever else there was.
+#[test]
+fn the_database_refuses_0010_where_it_does_not_belong() {
+    let version = "SELECT version FROM broker_identity";
+    // What 0010 would make of this request again is `agent`.
+    let request = "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body,
+             approval_token_hash, status, created_at, expires_at, decided_at, ended_by)
+         VALUES ('ended', 'bot', '', 'd', '{}', 't', 'cancelled', 1, 3, 2, 'caller timeout')";
+    let kept = "SELECT count(*) FROM requests WHERE ended_by = 'caller timeout'";
+
+    let server = Server::new(&[request]);
+    server.refuses_one_path("already applied");
+    assert_eq!((server.count(version), server.count(kept)), (3, 1));
+
+    let server = Server::new(&[UNDO_ONE_PATH, PROXY_RULES, UNDO_CUTOVER]);
+    server.refuses_one_path("lacks migration 0009");
+    assert_eq!(server.count(version), 1);
+
+    let server = Server::new(&[UNDO_ONE_PATH, PROXY_RULES]);
+    with_database(&server.db(), async |pool| {
+        let running = BrokerLease::claim(pool, || ()).await.unwrap();
+        server.refuses_one_path("a broker");
+        drop(running);
+    });
+    // The tables are found on both of the first paths, and the views would go to the wrong schema.
+    let not_first = "put the state schema";
+    for path in [
+        "SELECT set_config('search_path', 'public,' || current_schema(), false)",
+        "SELECT set_config('search_path', 'missing_schema,public,' || current_schema(), false)",
+        "SELECT set_config('search_path', 'missing_schema', false)",
+    ] {
+        server.refuses_one_path_after(path, not_first);
+    }
+    assert_eq!(server.count(version), 2);
+    let added = "SELECT count(*) FROM pg_attribute WHERE attrelid = 'requests'::regclass
+                 AND attname = 'listened' AND NOT attisdropped";
+    assert_eq!(server.count(added), 0);
+}
+
+/// A role or a database can have limits that are shorter than what 0010 waits for.
+#[test]
+fn a_limit_on_statements_or_locks_does_not_stop_0010() {
+    let server = Server::new(&[UNDO_ONE_PATH, PROXY_RULES]);
+    let lock = with_database(&server.db(), async |pool| {
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::raw_sql("SET LOCAL statement_timeout TO '2s'; SET LOCAL lock_timeout TO '1ms'")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::raw_sql(ONE_PATH).execute(&mut *tx).await.unwrap();
+        let lock: String = sqlx::query_scalar("SELECT current_setting('lock_timeout')")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        lock
+    });
+    assert_eq!(lock, "30s");
+    assert_eq!(server.count("SELECT version FROM broker_identity"), 3);
 }
 
 /// What ended the requests of an earlier version is read from what it stored of them.

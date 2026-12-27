@@ -1,3 +1,31 @@
+-- A limit of the role or the database would cut off the wait below. It counts from the start of a
+-- statement, so only a statement before the block can lift it.
+SET statement_timeout TO 0;
+-- All the rest of this file is one statement, so that it is applied whole or not at all, however it
+-- is run. In here, a query whose result nobody needs is a PERFORM.
+DO $migration$
+BEGIN
+    -- The lock and the views go by the first schema of the search path, the tables by any.
+    IF to_regclass(quote_ident(current_schema()) || '.broker_identity') IS NULL THEN
+        RAISE EXCEPTION 'migration 0010 changed nothing: put the state schema, which WARDEN_DEPLOYMENT names before its colon, first on the search path';
+    END IF;
+    -- In place of a limit of the role or the database: long enough for a query that ends by itself,
+    -- and it does not wait for ever for a session that was left open.
+    SET LOCAL lock_timeout TO '30s';
+    -- A broker holds this lock for as long as it runs: see `lease.rs`.
+    IF NOT pg_try_advisory_xact_lock(hashtextextended(current_schema(), 1)) THEN
+        RAISE EXCEPTION 'migration 0010 changed nothing: a broker, or a command that needs it stopped, is running on this database. Stop it, then apply 0010 again';
+    END IF;
+    -- A database that is being made has no row yet.
+    IF EXISTS (SELECT FROM broker_identity WHERE version < 2) THEN
+        RAISE EXCEPTION 'migration 0010 changed nothing: this database lacks migration 0009. Apply 0009 first';
+    ELSIF EXISTS (SELECT FROM broker_identity WHERE version > 2) THEN
+        RAISE EXCEPTION 'migration 0010 changed nothing: it is already applied to this database';
+    END IF;
+    -- A broker that just lost the lock can run for 4 s more. A database that is being made has
+    -- no broker, and no row to wait for.
+    PERFORM pg_sleep(5) FROM broker_identity;
+
 -- Whether a client has waited on the request with a long poll. Such a request ends once nobody
 -- waits for it any more. A broker that starts reads this to begin that time again.
 ALTER TABLE requests ADD COLUMN listened BOOLEAN NOT NULL DEFAULT false;
@@ -54,13 +82,13 @@ ALTER TABLE proxy_operations
         WHEN 'completed' THEN http_status IS NOT NULL
         WHEN 'revoked' THEN http_status IS NULL
             OR (deployment AND ended_by IN ('owner','agent revoked','broker restarted',
-                                            'automatic approval rule stopped'))
+                                            'automatic approval rule stopped','agent key changed'))
         ELSE http_status IS NULL END),
     -- Who or what stopped it. Nothing changes it after that, so `changed` is then the time.
     ADD COLUMN ended_by TEXT
         CHECK (ended_by IN ('owner','agent','launch closed','launch not renewed',
                             'agent revoked','broker restarted','caller timeout',
-                            'automatic approval rule stopped')),
+                            'automatic approval rule stopped','agent key changed')),
     ADD CONSTRAINT proxy_operations_ended CHECK (
         stopped = (ended_by IS NOT NULL) AND (stopped OR phase <> 'revoked')),
     -- Only a step that the broker derives from an approved deployment has no request.
@@ -107,14 +135,34 @@ FOR EACH ROW WHEN (OLD.key_hash IS DISTINCT FROM NEW.key_hash
                 OR OLD.key_fingerprint IS DISTINCT FROM NEW.key_fingerprint)
 EXECUTE FUNCTION invalidate_agent_rules();
 
--- How many calls a rule approved on the UTC day `use_day`, and the last day on which the owner
--- was told that it reached its limit. The same columns as in `grants`.
+-- How often a rule was used for a call on the UTC day `use_day`, and the last day on which
+-- warden tried to tell the owner that it reached its limit. The same columns as in `grants`.
 ALTER TABLE automatic_rules
     ADD COLUMN use_day BIGINT,
     ADD COLUMN use_count BIGINT NOT NULL DEFAULT 0,
     ADD COLUMN use_limit_noticed_day BIGINT;
--- The requests that count against an agent's limit on new ones: all but the calls that a rule
--- approved, of which there can be many. The broker's query has the same words.
-CREATE INDEX requests_counted ON requests (agent, created_at)
+-- All requests but the calls that a rule approved, of which there can be a million. The limit on
+-- an agent's new requests, the status of a call and History read it, with the same words. A call
+-- of a rule adds nothing to it. The order is that of History. The other readers look at a short
+-- time only, in which the agents make few requests.
+CREATE INDEX requests_counted ON requests (created_at DESC, id DESC)
     WHERE (starts_with(approval_token_hash, 'automatic:')
            AND starts_with(dedupe_key, agent || '|operation|')) IS NOT TRUE;
+-- Tells the planner how few requests that index holds. Without it, PostgreSQL takes an index on
+-- all of them and leaves out the calls of rules one by one.
+CREATE STATISTICS requests_of_rules_stats
+    ON (starts_with(approval_token_hash, 'automatic:')
+        AND starts_with(dedupe_key, agent || '|operation|')) FROM requests;
+-- With `proxy_operations_running`, every operation that can still do something or did not end
+-- with an answer, for Access and History. An ordinary call adds nothing to it.
+CREATE INDEX proxy_operations_stopped_or_deployment ON proxy_operations (live_until)
+    WHERE stopped OR deployment;
+
+    -- Keep this last: version 3 says that all of the above is done. 0.36.0 looks for version 1
+    -- or 2, and without it uses no table of this schema.
+    ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check;
+    UPDATE broker_identity SET version = 3;
+    ALTER TABLE broker_identity
+        ADD CONSTRAINT broker_identity_version_check CHECK (version = 3);
+END;
+$migration$;

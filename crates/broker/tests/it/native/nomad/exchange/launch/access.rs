@@ -39,7 +39,7 @@ async fn only_call(f: &Fixture) -> (String, bool) {
     (request, running)
 }
 
-async fn revoke(f: &Fixture, request: &str) -> TestResponse {
+pub(super) async fn revoke(f: &Fixture, request: &str) -> TestResponse {
     let path = format!("/requests/{request}/revoke");
     f.broker.post_json(&path, &json!({})).await
 }

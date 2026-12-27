@@ -1,6 +1,7 @@
 //! What ends an approved operation before its time: its owner, its agent, the end of its
-//! launch, of its agent or of the rule that approved it, or a restart of the broker. The ledger
-//! keeps which, and the audit log has an entry for each operation that was ended.
+//! launch, of its agent or of the rule that approved it, a new key of its agent, or a restart of
+//! the broker. The ledger keeps which, and the audit log has an entry for each operation that was
+//! ended.
 
 use sqlx::{PgConnection, Row as _, postgres::PgRow};
 use warden_broker_proto::{
@@ -31,6 +32,9 @@ pub(crate) enum EndedBy {
     /// The automatic approval rule behind it was paused, removed, changed or put in review.
     /// Never ends a request that waits, as no rule approved that one.
     Rule,
+    /// Its agent got another key, which stopped the automatic approval rule behind it. Never
+    /// ends a request that waits.
+    KeyChanged,
     /// The owner did not answer in time.
     NoAnswer,
     /// The owner could not be told of the request.
@@ -43,7 +47,7 @@ pub(crate) enum EndedBy {
 
 impl EndedBy {
     /// Each of them. [`Self::of`] finds only what is here.
-    pub(crate) const ALL: [Self; 12] = [
+    pub(crate) const ALL: [Self; 13] = [
         Self::Owner,
         Self::Agent,
         Self::LaunchClosed,
@@ -52,6 +56,7 @@ impl EndedBy {
         Self::BrokerRestarted,
         Self::CallerTimeout,
         Self::Rule,
+        Self::KeyChanged,
         Self::NoAnswer,
         Self::NotNotified,
         Self::NoRepositories,
@@ -75,6 +80,7 @@ impl EndedBy {
             Self::BrokerRestarted => "broker restarted",
             Self::CallerTimeout => "caller timeout",
             Self::Rule => "automatic approval rule stopped",
+            Self::KeyChanged => "agent key changed",
             Self::NoAnswer => "no answer",
             Self::NotNotified => "not notified",
             Self::NoRepositories => "no repositories named",
@@ -89,18 +95,22 @@ impl EndedBy {
 /// One whose time is over ended by that, so it is left alone. Only the owner still ends one
 /// that was not sent, or a deployment with steps left, as a clock set back would make it
 /// usable again. The end of a launch leaves an answered plan as it is.
+///
+/// Nor is one that was not sent when its launch closed ended again: that is what ended it, also
+/// if the clock was unusable then and [`stop_launch`] recorded nothing.
 macro_rules! stop_those {
     ($which:literal) => {
         concat!(
             "UPDATE proxy_operations o SET stopped=true, changed=$1, ended_by=$3,
                 phase=CASE WHEN phase='consumed' THEN phase ELSE 'revoked' END
              WHERE NOT stopped
+               AND (phase='consumed' OR $3 IN ('launch closed','launch not renewed')
+                    OR NOT EXISTS (SELECT 1 FROM proxy_closed c
+                                   WHERE (c.principal,c.generation)=(o.principal,o.generation)))
                AND (phase IN ('approved','consumed') OR (phase='completed' AND ",
             steps_left!(),
             "       AND $3 IN ('owner','agent revoked','broker restarted',
-                               'automatic approval rule stopped')
-                    AND NOT EXISTS (SELECT 1 FROM proxy_closed c
-                                    WHERE (c.principal,c.generation)=(o.principal,o.generation))
+                               'automatic approval rule stopped','agent key changed')
                     AND NOT ",
             lease_over!("o.principal", "o.generation", "$2"),
             ")) AND (live_until>$2 OR ($3='owner' AND phase<>'consumed')) AND ",
@@ -157,7 +167,7 @@ pub(crate) async fn keeps_causes(tx: &mut Tx) -> Result<bool, RequestError> {
 
 /// The entry for the operation in `row`, which [`stop_those`] returned. One that was perhaps
 /// sent was stopped, and only one that was not, or a deployment with steps left, was revoked.
-fn stopped_event(row: &PgRow, by: EndedBy) -> Result<AuditEvent, RequestError> {
+fn stopped_event(row: &PgRow, by: EndedBy) -> Result<AuditEvent, sqlx::Error> {
     let outcome = match row.try_get("phase")? {
         "consumed" => "stopped",
         _ => "revoked",
@@ -174,7 +184,7 @@ fn stopped_event(row: &PgRow, by: EndedBy) -> Result<AuditEvent, RequestError> {
     Ok(entry(&op, outcome, None, None, Some(by)))
 }
 
-fn stopped_events(rows: &[PgRow], by: EndedBy) -> Result<Vec<AuditEvent>, RequestError> {
+fn stopped_events(rows: &[PgRow], by: EndedBy) -> Result<Vec<AuditEvent>, sqlx::Error> {
     rows.iter().map(|row| stopped_event(row, by)).collect()
 }
 
@@ -201,7 +211,7 @@ pub(crate) async fn stop_launch(
         .bind(generation.as_str())
         .fetch_all(&mut **tx)
         .await?;
-    stopped_events(&stopped, by)
+    Ok(stopped_events(&stopped, by)?)
 }
 
 /// End in `tx`, at `now`, the approved operations of `agent`, which was revoked, and the steps
@@ -229,7 +239,7 @@ pub(crate) async fn stop_agent(
         .bind(principal(&Principal::Agent(agent.clone())))
         .fetch_all(&mut **tx)
         .await?;
-    stopped_events(&stopped, by)
+    Ok(stopped_events(&stopped, by)?)
 }
 
 /// Stop, in the transaction of `conn`, what the rule `rule` approved: calls that were not
@@ -254,6 +264,31 @@ pub(crate) async fn stop_of_rule(
     .bind(over_by(now))
     .bind(by.as_str())
     .bind(rule.as_str())
+    .fetch_all(conn)
+    .await?;
+    Ok(stopped_events(&stopped, by)?)
+}
+
+/// As [`stop_of_rule`], for every rule of `agent`, which gets another key. That stops its rules
+/// and, by a trigger, ends their grants. An operation that no rule is behind is left as it is,
+/// like such a grant.
+///
+/// # Errors
+/// Storage failures.
+pub(crate) async fn stop_of_changed_key(
+    conn: &mut PgConnection,
+    agent: &AgentName,
+    now: i64,
+) -> Result<Vec<AuditEvent>, sqlx::Error> {
+    let by = EndedBy::KeyChanged;
+    let stopped = sqlx::query(stop_those!(
+        "principal=$4 AND EXISTS (SELECT 1 FROM automatic_decisions d
+                                  WHERE d.operation IN (o.operation,o.parent))"
+    ))
+    .bind(now)
+    .bind(over_by(now))
+    .bind(by.as_str())
+    .bind(principal(&Principal::Agent(agent.clone())))
     .fetch_all(conn)
     .await?;
     stopped_events(&stopped, by)

@@ -110,10 +110,10 @@ async fn connect(deployment: &Deployment, used: For, new: bool) -> Result<PgPool
                 }
                 let exists: bool = sqlx::query_scalar(HAS_IDENTITY)
                     .bind(expected.schema()).fetch_one(&mut *conn).await?;
-                // Migration 0009 makes version 2 of version 1, and some commands run before it.
-                // The table has one row, so only this looks at the version.
+                // Migration 0009 makes version 2 of version 1, and 0010 version 3 of that. Some
+                // commands run before them: `missing_migration` stops the others.
                 let ours = exists && sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM broker_identity WHERE version IN (1,2) AND deployment=$1)")
+                    "SELECT EXISTS (SELECT 1 FROM broker_identity WHERE version IN (1,2,3) AND deployment=$1)")
                     .bind(expected.id().as_str()).fetch_one(&mut *conn).await?;
                 if !ours {
                     // An unrecognized connection must never resolve a broker table, even
@@ -197,7 +197,7 @@ pub async fn initialize() -> Result<(PgPool, Deployment)> {
     sqlx::query("INSERT INTO broker_run_time (id,secs) VALUES(1,0)")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("INSERT INTO broker_identity (version,deployment,audience) VALUES(2,$1,$2)")
+    sqlx::query("INSERT INTO broker_identity (version,deployment,audience) VALUES(3,$1,$2)")
         .bind(deployment.id().as_str())
         .bind(Audience::random().as_str())
         .execute(&mut *tx)
@@ -313,17 +313,29 @@ pub enum MissingMigration {
          owner of the schema: see \"Migration 0009\" in docs/postgres.md"
     )]
     AuditCutover,
-    /// A request cannot record that a client waits for it.
+    /// The tables of requests and operations are those of 0.36.0, or not all of 0010 is there.
     #[error(
         "the database lacks migration 0010. With warden stopped, apply \
          crates/broker/postgres/0010_one_approval_path.sql as the owner of the schema: see \
-         \"Migration 0010\" in docs/postgres.md"
+         \"{}\" in docs/upgrading.md",
+        self.upgrade_section()
     )]
     OneApprovalPath,
 }
 
-/// The first migration that the database `pool` lacks. This reads the catalog, so a missing
-/// grant is not taken for a missing table.
+impl MissingMigration {
+    /// The section of `docs/upgrading.md` whose steps apply it.
+    pub(crate) fn upgrade_section(self) -> &'static str {
+        match self {
+            Self::AuditEntries | Self::AuditCutover => "The audit log moves to PostgreSQL",
+            Self::OneApprovalPath => "Upgrading from 0.36.0",
+        }
+    }
+}
+
+/// The first migration that the database `pool` lacks. For 0008 and 0009 this reads the catalog,
+/// so a missing grant is not taken for a missing table. For 0010 it reads the version, which that
+/// migration changes last.
 pub(crate) async fn missing_migration(
     pool: &PgPool,
 ) -> Result<Option<MissingMigration>, sqlx::Error> {
@@ -331,8 +343,7 @@ pub(crate) async fn missing_migration(
         "SELECT to_regclass(quote_ident(current_schema()) || '.audit_entries') IS NOT NULL, \
          EXISTS (SELECT 1 FROM pg_attribute WHERE attname = 'counted' AND NOT attisdropped \
              AND attrelid = to_regclass(quote_ident(current_schema()) || '.unwritten_audit')), \
-         EXISTS (SELECT 1 FROM pg_attribute WHERE attname = 'listened' AND NOT attisdropped \
-             AND attrelid = to_regclass(quote_ident(current_schema()) || '.requests'))",
+         EXISTS (SELECT 1 FROM broker_identity WHERE version = 3)",
     )
     .fetch_one(pool)
     .await?;
