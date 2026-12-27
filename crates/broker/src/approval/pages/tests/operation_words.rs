@@ -78,7 +78,8 @@ pub(super) fn shown_as(
     review.permission = permission.clone();
     line.clone_into(&mut review.line);
     review.job = job;
-    let scope = review.rule_scope();
+    let mut scope = review.rule_scope();
+    scope.place = permission.action.place(&kept.provider);
     let rule = pages_of_rule(&asked, scope);
     let page = approve(&asked, &LinkHosts::default(), NOW).into_string();
     let pages = [("approve", page)].into_iter().chain(lists(&kept));

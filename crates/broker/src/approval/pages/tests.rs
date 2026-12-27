@@ -29,6 +29,7 @@ mod self_contained;
 mod set_page;
 mod signing_fixtures;
 mod stacked_text;
+mod tailscale_page;
 mod wrong_clock_page;
 
 use automatic_fixtures::{automatic_pages, plain_token_pages, remembered_ssh_pages};

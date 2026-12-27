@@ -231,13 +231,13 @@ impl Action {
             Self::ChangeCredential => {
                 "Can widen access that lives outside warden and that warden cannot end."
             }
-            _ => return self.other_danger(),
+            _ => self.other_danger(),
         })
     }
 
     /// The danger of the actions that [`Self::other_words`] has, and that change something.
-    const fn other_danger(&self) -> Option<&'static str> {
-        Some(match self {
+    const fn other_danger(&self) -> &'static str {
+        match self {
             Self::ChangeUserRole => "Can make this user an admin, or take that away.",
             Self::SuspendUser => "Cuts this user and their devices off.",
             Self::RestoreUser => "Gives this user and their devices access again.",
@@ -261,7 +261,7 @@ impl Action {
                 "Unknown to warden: sent with all that warden can give in this tailnet, except \
                  making identities. Can change anything there and return secrets."
             }
-        })
+        }
     }
 
     /// See [`crate::operation::permission::Action::note`].

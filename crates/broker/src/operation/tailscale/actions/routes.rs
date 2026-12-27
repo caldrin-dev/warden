@@ -148,10 +148,11 @@ pub(super) fn known<'a>(request: Request<'_>, parts: &[&'a str]) -> Option<Known
     ROUTES_KNOWN
         .iter()
         .find_map(|(method, pattern, action, scopes, takes)| {
-            let resource = (request.method.as_str() == *method)
-                .then(|| matched(pattern, parts))
-                .flatten()?;
-            takes.allow(request).then(|| Known {
+            if request.method.as_str() != *method || !takes.allow(request) {
+                return None;
+            }
+            let Matched(resource) = matched(pattern, parts)?;
+            Some(Known {
                 action: action.clone(),
                 resource,
                 scopes,
@@ -159,9 +160,11 @@ pub(super) fn known<'a>(request: Request<'_>, parts: &[&'a str]) -> Option<Known
         })
 }
 
-/// What the action of the endpoint `pattern` names, if it names something, in a path with
-/// `parts`. `None` if that is no path of this endpoint.
-fn matched<'a>(pattern: &str, parts: &[&'a str]) -> Option<Option<&'a str>> {
+/// A path that is one of an endpoint, with what the action of that endpoint names, if anything.
+struct Matched<'a>(Option<&'a str>);
+
+/// The match of a path with `parts`, unless it is no path of the endpoint `pattern`.
+fn matched<'a>(pattern: &str, parts: &[&'a str]) -> Option<Matched<'a>> {
     let mut named = None;
     let mut left = parts.iter();
     for expected in pattern.split('/') {
@@ -177,7 +180,7 @@ fn matched<'a>(pattern: &str, parts: &[&'a str]) -> Option<Option<&'a str>> {
             return None;
         }
     }
-    left.next().is_none().then_some(named)
+    left.next().is_none().then_some(Matched(named))
 }
 
 /// What a part of a pattern stands for, if it is not a fixed word.
