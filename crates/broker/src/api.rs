@@ -2,7 +2,8 @@
 //! grants, and make HTTP calls with an api grant. Every route except
 //! `/healthz` and `/v1/info` requires an authenticated agent: a signed
 //! request ([`signed::verify`]) or the owner's Tailscale identity with a
-//! bearer key (see [`AuthedAgent`]). Every route, those two included,
+//! bearer key (see [`AuthedAgent`]). `/v1/apps/self` takes a trusted app
+//! instead, and only that (`identity::TrustedApp`). Every route
 //! refuses requests that came through Tailscale Funnel ([`refuse_funnel`]).
 
 use std::time::Duration;
@@ -29,6 +30,7 @@ use crate::proxy::CallEnd;
 use crate::requests::{BACKEND_UNAVAILABLE, CLOCK_WRONG, KnownKinds, RequestError};
 use crate::signed;
 
+mod apps;
 mod commit_signing;
 mod github_token;
 pub(crate) mod launch;
@@ -110,6 +112,7 @@ pub fn router(state: AppState, load: ApiLoad) -> Router {
             "/v1/permissions/request",
             agent(post(request_set::create), request_set::BODY_LIMIT),
         )
+        .route("/v1/apps/self", agent(get(apps::own), BODY_LIMIT))
         .route("/v1/grants", agent(get(list_grants), BODY_LIMIT))
         .route("/v1/offers", agent(get(offers::list), BODY_LIMIT))
         .route(

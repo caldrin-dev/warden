@@ -392,7 +392,8 @@ except a busy broker or one whose own clock is unusable (503), an oversized body
    `Warden-Signature` is at most 4096 characters; no other `Warden-*` header
    and no `Authorization` header is present.
 2. The public key in the signature is registered to an agent that is not
-   revoked. Whether the name in `Warden-Agent` exists is not looked at here.
+   revoked, or to a [trusted app](trusted-apps.md#calling-warden) that is not
+   removed. In the steps below, such an app counts as the agent. Whether the name in `Warden-Agent` exists is not looked at here.
 3. The timestamp is within 60 seconds of the broker's clock.
 4. The body is read, if the broker has room for it now (503 if not, see
    [section 5](#5-api-conventions)), within the endpoint's size limit and
@@ -646,6 +647,7 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
 | `GET /v1/requests` | The agent's own pending requests. |
 | `GET /v1/requests/{id}[?wait=N]` | A request's state; long poll. |
 | `POST /v1/requests/{id}/cancel` | Withdraw a pending request. |
+| `GET /v1/apps/self` | Only for a [trusted app](trusted-apps.md#calling-warden): its name and the roles it holds now. |
 | `GET /v1/grants` | The agent's live grants. |
 | `POST /v1/permissions/check` | What the agent is allowed now, without asking. |
 | `POST /v1/permissions/request[?partial=1]` | Ask for several permissions at once. |

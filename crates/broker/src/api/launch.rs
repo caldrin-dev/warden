@@ -10,6 +10,7 @@ use crate::{
     identity::{AuthRejection, AuthedAgent, RuleIdentity},
     operation::{Error, Ledger},
     requests::{FAR_FUTURE, automatic::launcher_policy, begin, commit_recorded},
+    signed::has_signing_headers,
 };
 use axum::{
     Json,
@@ -73,6 +74,10 @@ impl FromRequestParts<AppState> for Launcher {
             .await
             .map_err(|e| match e {
                 AuthRejection::Internal => unavailable(),
+                // Signed, but not by an agent: the same answer as for any other such signature.
+                AuthRejection::Unauthorized if has_signing_headers(&parts.headers) => {
+                    Failure::Client(StatusCode::UNAUTHORIZED, "unauthorized".into())
+                }
                 _ => denied(),
             })?;
         let binding = parts

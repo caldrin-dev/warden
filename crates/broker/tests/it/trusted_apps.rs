@@ -2,13 +2,14 @@
 
 use std::time::Duration;
 
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{HeaderMap, Request, StatusCode};
 use serde_json::{Value, json};
 use ssh_key::Algorithm;
 use warden_broker::agents::{self, AgentError, AgentPublicKey};
-use warden_broker::requests::Clock as _;
-use warden_broker::test_keys::P256;
-use warden_broker::testkit::{TestBroker, TrustedAppKey, proof_by};
+use warden_broker::requests::{Clock as _, FAR_FUTURE};
+use warden_broker::test_keys::{self, P256};
+use warden_broker::testkit::{TEST_OWNER, TestBroker, TestResponse, TrustedAppKey, proof_by};
 use warden_broker_proto::{
     Access, AgentName, AppRole, CreateRequest, ENROLMENT_NAMESPACE, Id, RequestStatus, Window,
 };
@@ -85,7 +86,6 @@ async fn the_passkey_makes_an_app_trusted_until_its_end() {
         0
     );
 
-    // Neither the app nor its key can call the API yet.
     let body = broker.api_get(&key, "/v1/requests").await;
     assert_eq!(body.status, StatusCode::OK, "{}", body.body);
     let history = broker.get("/history").await;
@@ -296,11 +296,7 @@ async fn an_ask_without_a_proof_by_its_key_is_refused() {
         refused(&broker, &key, &request, "the proof is not a signature").await;
     }
     // The same request with its own proof is taken, also by a P-256 key.
-    let p256 = TrustedAppKey::with(
-        &broker,
-        "other-app",
-        warden_broker::test_keys::random_key(P256),
-    );
+    let p256 = TrustedAppKey::with(&broker, "other-app", test_keys::random_key(P256));
     for app in [app, p256] {
         let asked = json!(app.ask(role, Window::D30));
         let created = broker.api_post_json(&key, "/v1/requests", &asked).await;
@@ -532,4 +528,175 @@ async fn an_agent_lists_such_a_request_only_if_it_says_it_knows_the_kind() {
         let list = broker.api_get(&key, &format!("/v1/requests{query}")).await;
         assert_eq!(list.json().as_array().unwrap().len(), listed, "{query}");
     }
+}
+
+const SELF: &str = "/v1/apps/self";
+
+const UNAUTHORIZED: &str = r#"{"error":"unauthorized"}"#;
+
+/// The call `method path` signed by `app` as `desk-app`, with no body.
+async fn call(broker: &TestBroker, app: &TrustedAppKey, method: &str, path: &str) -> TestResponse {
+    broker
+        .api_signed(&app.key, "desk-app", method, path, b"")
+        .await
+}
+
+#[track_caller]
+fn unauthorized(answer: &TestResponse, what: &str) {
+    assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{what}");
+    assert_eq!(answer.body, UNAUTHORIZED, "{what}");
+}
+
+#[tokio::test]
+async fn a_trusted_app_sees_its_live_roles() {
+    let broker = TestBroker::new().await;
+    broker.add_agent(AGENT).await;
+    for (name, algorithm) in [("desk-app", Algorithm::Ed25519), ("other-app", P256)] {
+        let app = TrustedAppKey::with(&broker, name, test_keys::random_key(algorithm));
+        trust(&broker, &app, AppRole::ApprovalScreen, Window::D30).await;
+        let ends = broker.clock.now() + 30 * 86_400;
+        let seen = broker.api_signed(&app.key, name, "GET", SELF, b"").await;
+        assert_eq!(seen.status, StatusCode::OK, "{}", seen.body);
+        let expected = format!(
+            r#"{{"app":"{name}","roles":[{{"role":"approval_screen","ends_at":{ends}}}]}}"#
+        );
+        assert_eq!(seen.body, expected);
+    }
+    // An approval that another took the place of is not listed.
+    let app = TrustedAppKey::new(&broker, "third-app");
+    trust(&broker, &app, AppRole::Launcher, Window::D30).await;
+    trust(&broker, &app, AppRole::Launcher, Window::D1).await;
+    trust(&broker, &app, AppRole::ApprovalScreen, Window::D30).await;
+    let now = broker.clock.now();
+    let seen = broker
+        .api_signed(&app.key, "third-app", "GET", SELF, b"")
+        .await;
+    assert_eq!(
+        seen.json()["roles"],
+        json!([
+            {"role": "approval_screen", "ends_at": now + 30 * 86_400},
+            {"role": "launcher", "ends_at": now + 86_400},
+        ])
+    );
+}
+
+#[tokio::test]
+async fn a_role_ends_at_its_end_and_with_its_app() {
+    let broker = TestBroker::new().await;
+    broker.add_agent(AGENT).await;
+    let app = TrustedAppKey::new(&broker, "desk-app");
+    trust(&broker, &app, AppRole::Launcher, Window::D1).await;
+    broker.clock.advance(86_400 - 1);
+    let seen = call(&broker, &app, "GET", SELF).await;
+    let ends = broker.clock.now() + 1;
+    assert_eq!(
+        seen.json()["roles"],
+        json!([{"role": "launcher", "ends_at": ends}])
+    );
+    // The app can still learn that it holds no role, so that it can ask again.
+    broker.clock.advance(1);
+    let seen = call(&broker, &app, "GET", SELF).await;
+    assert_eq!(seen.status, StatusCode::OK, "{}", seen.body);
+    assert_eq!(seen.body, r#"{"app":"desk-app","roles":[]}"#);
+
+    // Removed while it holds a role: the same answer as for a key that nobody enrolled.
+    trust(&broker, &app, AppRole::Launcher, Window::D1).await;
+    let seen = call(&broker, &app, "GET", SELF).await;
+    assert_eq!(seen.status, StatusCode::OK, "{}", seen.body);
+    sqlx::query("UPDATE trusted_apps SET removed_at = $1")
+        .bind(broker.clock.now())
+        .execute(&broker.state().pool)
+        .await
+        .unwrap();
+    unauthorized(&call(&broker, &app, "GET", SELF).await, "removed");
+    let next = TrustedAppKey::new(&broker, "desk-app");
+    unauthorized(&call(&broker, &next, "GET", SELF).await, "never enrolled");
+    // Another key under the freed name does not bring the old one back.
+    trust(&broker, &next, AppRole::Launcher, Window::D1).await;
+    let seen = call(&broker, &next, "GET", SELF).await;
+    assert_eq!(seen.status, StatusCode::OK, "{}", seen.body);
+    unauthorized(&call(&broker, &app, "GET", SELF).await, "replaced");
+}
+
+#[tokio::test]
+async fn an_app_is_not_an_agent() {
+    let broker = TestBroker::new().await;
+    broker.add_agent(AGENT).await;
+    let app = TrustedAppKey::new(&broker, "desk-app");
+    trust(&broker, &app, AppRole::Launcher, Window::D1).await;
+    for (method, path) in [
+        ("GET", "/v1/grants"),
+        ("GET", "/v1/requests"),
+        ("POST", "/v1/requests"),
+        ("POST", "/v1/launch/register"),
+        ("GET", "/v1/offers"),
+    ] {
+        unauthorized(&call(&broker, &app, method, path).await, path);
+    }
+    let seen = call(&broker, &app, "GET", SELF).await;
+    assert_eq!(seen.status, StatusCode::OK, "{}", seen.body);
+}
+
+#[tokio::test]
+async fn an_agent_is_not_an_app() {
+    let broker = TestBroker::new().await;
+    let bearer = broker.add_agent(AGENT).await;
+    let key = broker
+        .add_signing_agent("signing-agent", Algorithm::Ed25519)
+        .await;
+    let signed = broker
+        .api_signed(&key, "signing-agent", "GET", SELF, b"")
+        .await;
+    unauthorized(&signed, "a signing agent");
+    unauthorized(&broker.api_get(&bearer, SELF).await, "a bearer agent");
+    let owner = Request::get(SELF).header("Tailscale-User-Login", TEST_OWNER);
+    let owner = broker.api_send(owner.body(Body::empty()).unwrap()).await;
+    unauthorized(&owner, "the owner");
+}
+
+#[tokio::test]
+async fn an_app_call_is_replay_protected() {
+    let broker = TestBroker::new().await;
+    broker.add_agent(AGENT).await;
+    broker
+        .add_signing_agent("signing-agent", Algorithm::Ed25519)
+        .await;
+    let app = TrustedAppKey::new(&broker, "desk-app");
+    let other = TrustedAppKey::new(&broker, "other-app");
+    for app in [&app, &other] {
+        trust(&broker, app, AppRole::Launcher, Window::D1).await;
+    }
+    let sign = || {
+        let signed = broker.signed_request(&app.key, "desk-app", "GET", SELF, Vec::new());
+        signed.into_parts().0.headers
+    };
+    let send = async |headers: &HeaderMap, target: &str, body: &'static str| {
+        let mut request = Request::get(target).body(Body::from(body)).unwrap();
+        headers.clone_into(request.headers_mut());
+        broker.api_send(request).await
+    };
+
+    let once = sign();
+    unauthorized(&send(&once, "/v1/apps/self?x=1", "").await, "other target");
+    unauthorized(&send(&once, SELF, "{}").await, "other body");
+    let seen = send(&once, SELF, "").await;
+    assert_eq!(seen.status, StatusCode::OK, "{}", seen.body);
+    unauthorized(&send(&once, SELF, "").await, "the same request twice");
+
+    let stale = sign();
+    broker.clock.advance(61);
+    unauthorized(&send(&stale, SELF, "").await, "61 s late");
+    let early = sign();
+    broker.clock.advance(-61);
+    unauthorized(&send(&early, SELF, "").await, "61 s early");
+
+    for named in ["signing-agent", AGENT, "other-app", "nobody"] {
+        let answer = broker.api_signed(&app.key, named, "GET", SELF, b"").await;
+        unauthorized(&answer, named);
+    }
+
+    // Neither the time of the call nor the end of a role can be judged.
+    broker.clock.set(FAR_FUTURE);
+    let answer = call(&broker, &app, "GET", SELF).await;
+    assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE);
 }

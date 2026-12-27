@@ -3,8 +3,8 @@
 A trusted app is a program that you trust for one or two roles, by a key of its own. An agent on the
 app's machine asks for it, and you approve it with your passkey, for a time that you choose.
 
-**Nothing uses the roles yet.** This version keeps the app, its key and its roles. It takes no call signed
-by an app, and has no page that lists the apps.
+**Nothing uses the roles yet.** This version keeps the app, its key and its roles. An app can sign one
+call, which [reads its own roles](#calling-warden). There is no page that lists the apps.
 
 ## Roles
 
@@ -79,7 +79,29 @@ When you approve, warden checks the proof, the name and the key again. If someth
 loaded, nothing is approved. The app, its role and an entry `trusted_app_enabled` in the audit log are
 stored together, or not at all.
 
+## Calling warden
+
+The app signs its calls like [an agent that has a signing key](agent-protocol.md#3-signing-requests), with its
+own name in `Warden-Agent`. The same rules apply: a signature is good for one call, to one broker, for about
+a minute. An app needs no `Tailscale-User-Login`.
+
+An app is not an agent. Every other call of the agent API answers it with `401 {"error":"unauthorized"}`,
+and this one answers an agent with the same:
+
+`GET /v1/apps/self` gives the app's name and the roles that it holds now, with their ends in Unix seconds:
+
+```json
+{"app":"desk-app","roles":[{"role":"approval_screen","ends_at":1800000000}]}
+```
+
+- `200` with `"roles":[]`: every role of the app has ended. It has to ask again.
+- `401`: no app has this key, or the app was removed. The answer does not say which.
+- `503`: the broker's clock is unusable, so it cannot tell which roles have ended.
+
 ## When it ends
+
+A role stops at its end. **An app whose roles have all ended can still sign calls and read itself until it is
+removed, and holds no role.** A removed app can do neither.
 
 The agent that asked reads the state of the role [by the ID of its
 request](agent-protocol.md#get-v1requestsid-long-poll): `allowed` with its end, `expired` after that, and

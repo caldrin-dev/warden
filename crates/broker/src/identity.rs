@@ -1,5 +1,6 @@
-//! Caller identity: the Tailscale-authenticated owner, and agents
-//! authenticated by a signed request or a bearer key.
+//! Caller identity: the Tailscale-authenticated owner, agents
+//! authenticated by a signed request or a bearer key, and trusted apps
+//! authenticated by a signed request.
 
 use axum::Json;
 use axum::extract::{FromRequestParts, Request, State};
@@ -14,6 +15,10 @@ use crate::agents::{self, AgentError};
 use crate::delegate;
 use crate::requests::CLOCK_WRONG;
 use crate::signed::{self, SignedAgent};
+
+mod app;
+
+pub(crate) use self::app::{HeldRole, TrustedApp};
 
 /// Header set by Tailscale Serve with the authenticated user's login.
 const TAILSCALE_LOGIN_HEADER: &str = "Tailscale-User-Login";
@@ -194,8 +199,8 @@ async fn device(
 ///   `Authorization: Bearer wdn_…` agent key.
 ///
 /// A request with any `Warden-*` header that [`signed::verify`] did not
-/// accept is refused here as well, so a route without that middleware fails
-/// closed.
+/// accept as an agent's is refused here as well, so a route without that
+/// middleware fails closed, and a trusted app is never an agent.
 #[derive(Debug, Clone)]
 pub struct AuthedAgent(pub AgentName);
 
