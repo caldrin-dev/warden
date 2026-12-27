@@ -389,9 +389,9 @@ async fn a_decision_that_lost_its_call_is_damaged() {
     let rules = f.broker.get("/automatic").await.body;
     assert!(!rules.contains("Asked ahead"), "{rules}");
 
-    // Removing the rule still ends the call that it approved.
+    // Removing the rule still ends the call that it was saved with and the one it approved.
     const LIVE: &str = "SELECT count(*) FROM proxy_operations WHERE phase = 'approved'";
     let before = count(&f, LIVE).await;
     stop(&f, &rule, "delete").await;
-    assert_eq!((before, count(&f, LIVE).await), (1, 0));
+    assert_eq!((before, count(&f, LIVE).await), (2, 0));
 }
