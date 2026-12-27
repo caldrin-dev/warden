@@ -3,8 +3,8 @@
 Run scripts/playwright-run.sh scripts/check-set-page.py <rendered pages>, with the
 directory that scripts/screenshot-pages.sh wrote (<out-dir>/warden-pages). It checks the
 choices, the button and what is sent, the keyboard, durations that cannot be read, a
-permission that ends while the page is open, a changed set, denying, and the live refresh of
-the card. The server's answers are mocked, and the page's clock is moved by hand.
+permission that ends while the page is open, a changed set, which permission a refusal is
+about, denying, opening one permission alone, and the live refresh of the card. The server's answers are mocked, and the page's clock is moved by hand.
 """
 
 import sys
@@ -13,6 +13,7 @@ from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
 # Request ids of the fixtures in crates/broker/src/approval/pages/tests/set_page.rs.
@@ -39,19 +40,26 @@ class Server:
         self.ended = {}
         self.requests = None
         self.sent = {}
+        self.started = (200, {"options": {"publicKey": {"challenge": "AAAA"}}, "ceremony": "fixture"})
         self.finish = (200, {"message": "Approved 2 of 4. The rest is denied."})
+        # A link that keeps the page, so that what it does next can be seen.
+        self.opened = (200, {"link": "#alone"})
+        # The request that a refusal says it is about.
+        self.about = None
         page.route("**/pending/live*", self.live)
-        page.route("**/begin", self.begin)
+        page.route("**/begin", lambda route: self.answer("begin", route, *self.started))
         page.route("**/finish", lambda route: self.answer("finish", route, *self.finish))
         page.route("**/deny", lambda route: self.answer("deny", route, 200, {"message": "Denied."}))
+        page.route("**/pending/*/open", self.open)
 
     def answer(self, step, route, status, body):
         self.sent[step] = route.request.post_data_json
-        route.fulfill(status=status, json=body)
+        headers = {"warden-request": self.about} if self.about else {}
+        route.fulfill(status=status, json=body, headers=headers)
 
-    def begin(self, route):
-        self.answer("begin", route, 200,
-                    {"options": {"publicKey": {"challenge": "AAAA"}}, "ceremony": "fixture"})
+    def open(self, route):
+        self.answer("open", route, *self.opened)
+        self.sent["open"] = urlparse(route.request.url).path
 
     def live(self, route):
         shown = parse_qs(urlparse(route.request.url).query).get("shown", [""])[0].split(",")
@@ -199,6 +207,99 @@ def check_refusal(open_page, check):
           and "Permissions denied" in page.locator("main").inner_text(), server.sent)
 
 
+def without_first(html, count):
+    """The page `html` without its first `count` permissions."""
+    for _ in range(count):
+        start = html.index('<section class="card set-entry"')
+        html = html[:start] + html[html.index("</section>", start) + len("</section>"):]
+    return html
+
+
+def check_named(open_page, check):
+    """The page keeps its numbers when a permission ends, while the server counts anew."""
+    page, server = open_page("approve-set")
+    server.waiting = IDS[1:]
+    server.ended = {IDS[0]: ("Cancelled", "Cancelled by the agent.")}
+    poll(page)
+    page.locator('[data-choose="approve"]').click()
+    server.started = (400, {"error": "Choose a shorter duration for it."})
+    server.about = IDS[2]
+    page.locator("#approve-set").click()
+    result = page.locator("#result")
+    page.locator("#result", has_text="shorter").wait_for()
+    check("a refusal names its permission as the page does",
+          result.inner_text() == "3 of 4 (to sign commits): Choose a shorter duration for it.",
+          result.inner_text())
+    check("and the choices stay", button(page) == ("Approve 2 of 3", True), button(page))
+
+    for gone, about, wanted in (
+        (0, IDS[2], "3 of 4 (to sign commits): It changed."),
+        (2, IDS[1], "To make API calls: It changed."),
+    ):
+        page, server = open_page("approve-set")
+        if gone:
+            # What the server shows after the reload: the permissions before the third ended.
+            page.route("**/approve-set.html", lambda route: route.fulfill(
+                content_type="text/html", body=without_first(route.fetch().text(), gone)))
+        server.finish = (409, {"error": "It changed."})
+        server.about = about
+        page.locator('[data-choose="approve"]').click()
+        with page.expect_navigation():
+            page.locator("#approve-set").click()
+        page.locator("#result", has_text="It changed.").wait_for()
+        said = page.locator("#result").inner_text()
+        check(f"and after the page loaded again, with {gone} gone", said == wanted, said)
+
+
+def check_alone(open_page, check):
+    page, server = open_page("approve-set")
+    choose(page, 1, "always")
+    alone = page.locator(".set-entry").nth(1).locator(".open-alone")
+    alone.click()
+    page.wait_for_url("**#alone")
+    check("a permission can be opened alone", server.sent == {"open": f"/pending/{IDS[1]}/open"},
+          server.sent)
+    check("nothing can be chosen while it opens",
+          not page.locator("main :is(button,input):enabled").count(), "")
+    page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))")
+    check("back on the page, it can be decided as it was left",
+          button(page) == ("2 undecided", True) and alone.is_enabled()
+          and page.locator('input[name="choice-1"][value="always"]').is_checked(), button(page))
+
+    server.opened = (404, {"error": "It is not waiting any more."})
+    alone.click()
+    page.locator("#result", has_text="not waiting").wait_for()
+    said = page.locator("#result").inner_text()
+    check("one that cannot be opened is named",
+          said == "2 of 4 (to make API calls): It is not waiting any more.", said)
+    server.waiting = [IDS[0], IDS[2], IDS[3]]
+    server.ended = {IDS[1]: ("Cancelled", "Cancelled by the agent.")}
+    poll(page)
+    check("one that ended cannot be opened alone", alone.is_disabled()
+          and page.locator(".open-alone:enabled").count() == 3, "")
+
+    for name in ("approve-set", "pending-set"):
+        page, _ = open_page(name, scripts=False)
+        for summary in page.locator("summary:visible").all():
+            summary.click()
+        check(f"without scripts, {name} does not offer it",
+              page.locator("[data-open]").count() == 4
+              and not page.locator("[data-open]:visible").count(), "")
+
+
+def check_ended_rule(open_page, check):
+    page, server = open_page("approve-set")
+    choose(page, 1, "always")
+    card = page.locator(".set-entry").first
+    height = card.bounding_box()["height"]
+    server.waiting = IDS[1:]
+    server.ended = {IDS[0]: ("Expired", "You did not answer within 30 minutes.")}
+    poll(page)
+    check("one that ended promises no rule any more, and keeps its size",
+          not card.locator(".set-rule").is_visible() and card.bounding_box()["height"] == height,
+          card.inner_text())
+
+
 def check_one(open_page, check):
     page, _ = open_page("approve-set-one")
     check("one permission has no buttons for all",
@@ -217,16 +318,45 @@ def check_pending(open_page, check):
     card = page.locator(f'section[data-request="{SET}"]')
     height = card.bounding_box()["height"]
     check("a set that waits is one live card",
-          page.locator("section.pending").count() == 3 and card.locator("button:enabled").count() == 2
+          page.locator("section.pending").count() == 3 and card.locator(".btns button:enabled").count() == 2
           and not card.locator("li.over").count(), card.inner_text())
     server.requests = [*alone, {**together, "members": MEMBERS[1:]}]
     poll(page)
     check("a permission of it that ended is struck through where it is",
           card.locator("li.over").count() == 1 and card.bounding_box()["height"] == height
-          and card.locator("button:enabled").count() == 2, card.inner_text())
+          and card.locator(".btns button:enabled").count() == 2, card.inner_text())
+    card.locator(".disclosure summary").click()
+    openers = card.locator(".open-alone")
+
+    def offered():
+        return [one.is_enabled() for one in openers.all()]
+
+    check("one that ended cannot be opened alone from Pending",
+          offered() == [False, True, True, True], offered())
+    server.opened = (404, {"error": "It is not waiting any more."})
+    openers.nth(3).click()
+    page.locator("#result", has_text="not waiting").wait_for()
+    check("one that cannot be opened leaves the card to the others",
+          offered() == [False, True, True, False] and card.locator("li.over").count() == 2
+          and card.locator(".btns button:enabled").count() == 2, offered())
+    page.locator("#result").click()
+    held = offered()
+    page.clock.run_for(1100)
+    check("what wakes up after a message leaves out what ended",
+          held == [False] * 4 and offered() == [False, True, True, False], (held, offered()))
     card.locator("button.deny").click()
     page.locator("#result", has_text="Denied.").wait_for()
-    check("Deny all ends the card", "ended" in card.get_attribute("class"), card.get_attribute("class"))
+    check("Deny all ends the card", "ended" in card.get_attribute("class")
+          and offered() == [False] * 4, card.get_attribute("class"))
+
+    page, server = open_page("pending-set")
+    card = page.locator(f'section[data-request="{SET}"]')
+    card.locator(".disclosure summary").click()
+    card.locator(".open-alone").nth(2).click()
+    page.wait_for_url("**#alone")
+    check("one of a set can be opened alone from Pending",
+          server.sent == {"open": f"/pending/{MEMBERS[2]}/open"}
+          and not card.locator("button:enabled").count(), server.sent)
 
     page, server = open_page("pending-set")
     server.requests = alone
@@ -254,8 +384,9 @@ def main():
         # Only Playwright's own headless shell, never an installed Chrome.
         browser = p.chromium.launch()
 
-        def open_page(name):
-            page = browser.new_page(viewport={"width": 390, "height": 844})
+        def open_page(name, scripts=True):
+            page = browser.new_page(viewport={"width": 390, "height": 844},
+                                    java_script_enabled=scripts)
             page.on("pageerror", lambda error: check(f"no script error on {name}", False, error))
             page.add_init_script(PASSKEY)
             page.clock.install()
@@ -264,9 +395,12 @@ def main():
             return page, mock
 
         try:
-            for run in (check_choices, check_keyboard, check_ending, check_refusal, check_one,
-                        check_pending):
-                run(open_page, check)
+            for run in (check_choices, check_keyboard, check_ending, check_refusal, check_named,
+                        check_alone, check_ended_rule, check_one, check_pending):
+                try:
+                    run(open_page, check)
+                except PlaywrightError as error:
+                    check(f"{run.__name__} ran to its end", False, error)
         finally:
             browser.close()
             server.shutdown()

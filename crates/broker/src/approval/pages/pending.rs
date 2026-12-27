@@ -161,10 +161,12 @@ fn buttons(deny: &str, described_by: &str, now: i64) -> Html {
 }
 
 /// Opens the request `id` of a set on its own page, with all that can be decided there. The
-/// element `described_by` says which one it is.
+/// element `described_by` says which one it is. Only the script can follow it, so it is hidden
+/// until the script shows it.
 pub(super) fn open_alone(id: &Id, described_by: &str) -> Html {
     html! {
-        button.btn.ghost.open-alone type="button" data-open=(id) aria-describedby=(described_by) {
+        button.btn.ghost.open-alone type="button" data-open=(id) aria-describedby=(described_by)
+            hidden {
             "Open alone"
         }
     }
