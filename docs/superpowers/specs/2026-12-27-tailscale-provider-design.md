@@ -251,9 +251,28 @@ Two things are different:
 
 ### What the session does
 
-A session uses `warden launch` with an enrolled tool, such as `curl` against the API's
-address, and sends no credential. The launcher refuses a request that carries an
-`Authorization` header. Asking ahead works as for Nomad:
+A session uses `warden launch` with an enrolled tool, and the tool needs no change. This
+covers whatever calls Tailscale's web API: `curl`, the Terraform and OpenTofu provider,
+`gitops-pusher`, a script that uses Tailscale's client library.
+
+Unlike the Nomad CLI, these tools refuse to start without a credential, so the launcher
+gives them one that is worth nothing:
+
+- It sets `TAILSCALE_API_KEY` to a fixed placeholder, and the tailnet's name where the
+  tool reads it from the environment.
+- It removes the `Authorization` header of every request before the request is bound
+  and shown, so nothing that the tool sends as a credential reaches the broker or
+  Tailscale. A real key that a session puts there is dropped the same way.
+- A tool that is set up with an OAuth client first asks `/api/v2/oauth/token` for a
+  token. The launcher answers that call itself with the placeholder and sends nothing
+  to Tailscale.
+
+The `tailscale` command itself is not such a tool. It talks to the Tailscale service
+on its own machine, not to the web API, so `tailscale up`, `status` or `serve` never
+pass through warden. A session that has to join a machine asks for the API call that
+creates an auth key.
+
+Asking ahead works as for Nomad:
 `warden check tailscale read_devices --for 8h`, then `warden request tailscale …`.
 `warden prime` lists the target and how to ask.
 
