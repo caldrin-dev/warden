@@ -27,13 +27,11 @@ The tests changed one thing since you chose. Warden's standing identity must hol
 
 My calls, which you can override:
 
-- **[call]** A call beyond the ceiling is refused at once, naming the missing scope, and does not ring you.
+- **[call]** A call beyond the ceiling is refused at once, naming the missing scope.
 - **[call]** Answers come back whole, not filtered as Nomad's are. The page says so when an answer carries a new secret, such as an auth key.
 - **[call]** Creating a key shows what the new key can do, and a rule covers only that same kind of key.
-- **[call]** Each call approved by a rule gets its own identity too.
 - **[call]** History gains "not sent: the provider refused warden's own login", for Nomad too.
 - **[call]** You publish warden's two public key files yourself. Warden writes and checks them, and holds no right to change them.
-- **[call]** Warden's passes live 60 seconds, because Tailscale accepts the same pass twice.
 
 ## What it costs
 
