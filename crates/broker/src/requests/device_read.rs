@@ -291,8 +291,8 @@ impl Requests {
         limits::give_up(&mut tx, &read.agent, read.place).await?;
         sqlx::query(
             "INSERT INTO requests (id,agent,fingerprint,dedupe_key,body,approval_token_hash,
-                         status,created_at,expires_at,decided_at,device_read)
-                         VALUES ($1,$2,$3,$4,$5,$6,'approved',$7,$8,$9,1)",
+                         status,created_at,expires_at,decided_at,device_read,counted_by_set)
+                         VALUES ($1,$2,$3,$4,$5,$6,'approved',$7,$8,$9,1,$10)",
         )
         .bind(response.id.as_str())
         .bind(read.agent.as_str())
@@ -303,6 +303,7 @@ impl Requests {
         .bind(now)
         .bind(grant.not_after)
         .bind(now)
+        .bind(Place::counts_by_set(read.place))
         .execute(&mut *tx)
         .await?;
         sqlx::query(

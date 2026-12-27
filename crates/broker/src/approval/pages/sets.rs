@@ -85,6 +85,8 @@ fn entry(at: usize, count: usize, entry: &SetEntry, refusal: Option<&str>, offer
                 p.detail { "Fingerprint " code.fp-words { (fingerprint.words()) } }
             }
             @if let Some(view) = shown { (technical_details(view)) }
+            // There it can also be approved in part, or with another rule.
+            (super::pending::open_alone(&entry.id, &title))
         }
     }
 }

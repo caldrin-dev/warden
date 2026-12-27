@@ -130,13 +130,19 @@ pub(super) fn access(
             "Release " code { bdi { (tag) } } " of " code { bdi { (repository) } }
             " at " code { (commit) }
         }
-        strong.badge.modify {
-            (icon(14, "2.4", &warning_icon())) " Signs with your release key, and publishes"
-        }
+        (badge())
         (look_alike_note(tag))
         span.detail {
             "Key " code { (policy.key_fingerprint) }
             ". warden does each step when this agent asks, once, and records it."
+        }
+    }
+}
+
+pub(super) fn badge() -> Html {
+    html! {
+        strong.badge.modify {
+            (icon(14, "2.4", &warning_icon())) " Signs with your release key, and publishes"
         }
     }
 }

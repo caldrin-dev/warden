@@ -1,9 +1,12 @@
 //! What the owner's pending screen needs: the list of requests waiting for a
 //! decision, a new approval link for one, and denying one by its id.
 
+use std::collections::HashMap;
+
 use sqlx::Row as _;
 use sqlx::postgres::PgRow;
 use url::Url;
+use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::{Access, AgentName, CreateRequest, Fingerprint, Id, PendingRequest};
 
 use super::create::not_requested_here;
@@ -52,6 +55,8 @@ pub struct PendingList {
     pub readable: Vec<PendingEntry>,
     /// The sets, with the requests that can be read.
     pub sets: Vec<PendingSet>,
+    /// What each GitHub token request of a set would give, by its id, if that can be read.
+    pub permissions: HashMap<Id, PermissionSet>,
     /// The others, of a set or not, which can only be denied.
     pub unreadable: Vec<UnreadableRequest>,
 }
@@ -159,13 +164,14 @@ impl Requests {
         // come up, for the owner to deny from.
         let mut backend_out = false;
         let broken = broken_sets(&rows);
+        let once = self.reading_once();
         for row in &rows {
             let Ok(mut entry) = read_pending(row) else {
                 list.unreadable.push(UnreadableRequest::of(row));
                 continue;
             };
             if !backend_out {
-                match self.destination(&entry.request.access).await {
+                match once.destination(&entry.request.access).await {
                     Ok(destination) => entry.destination = Some(destination),
                     Err(e) => {
                         backend_out = matches!(e, RequestError::Unavailable(_));
@@ -173,7 +179,15 @@ impl Requests {
                     }
                 }
             }
-            list.add(entry, set_of(row).filter(|set| !broken.contains(set)));
+            let set = set_of(row).filter(|set| !broken.contains(set));
+            // The card of a set warns of them. Without them it says to review the request.
+            if set.is_some() && matches!(entry.request.access, Access::GithubToken(_)) {
+                match self.stored_permissions(&entry.id).await {
+                    Ok(stored) => drop(list.permissions.insert(entry.id.clone(), stored.full)),
+                    Err(e) => tracing::warn!(error = %e, "permissions of a request unreadable"),
+                }
+            }
+            list.add(entry, set);
         }
         Ok(list)
     }
@@ -279,10 +293,9 @@ impl Requests {
     /// The current policy of what `access` names.
     pub(super) async fn destination(&self, access: &Access) -> Result<Destination, RequestError> {
         Ok(match access {
-            Access::Ssh { target, .. } => Destination::Ssh(self.backend.ssh_target(target).await?),
+            Access::Ssh { target, .. } => Destination::Ssh(self.ssh_policy(target).await?),
             Access::Api { secret, .. } => Destination::Api(
-                self.backend
-                    .api_secret(secret)
+                self.api_policy(secret)
                     .await
                     .map_err(RequestError::from_secret_lookup)?,
             ),

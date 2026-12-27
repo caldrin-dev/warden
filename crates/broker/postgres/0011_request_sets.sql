@@ -25,6 +25,10 @@ BEGIN
         ADD COLUMN set_position BIGINT,
         -- The hash of the token in the link to the page of the set, the same for all of it.
         ADD COLUMN set_token_hash TEXT,
+        -- Whether a rule approved it, or the policy refused it, when it was asked for with others.
+        -- It never waited in their set, and the place of the set in the limit on new requests
+        -- counts for it.
+        ADD COLUMN counted_by_set BOOLEAN NOT NULL DEFAULT FALSE,
         ADD CONSTRAINT requests_set_check CHECK (CASE WHEN set_id IS NULL
             THEN set_position IS NULL AND set_token_hash IS NULL
             ELSE set_position IS NOT NULL AND set_position BETWEEN 0 AND 19

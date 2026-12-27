@@ -383,6 +383,12 @@ impl Requests {
         let asker = limits::Asker::Agent(place);
         limits::check_new(&mut tx, &self.limits, agent, asker, now).await?;
         if let Some(id) = save_refusal(&mut tx, agent, request, slot, reason, now).await? {
+            if limits::Place::counts_by_set(place) {
+                sqlx::query("UPDATE requests SET counted_by_set = TRUE WHERE id = $1")
+                    .bind(id.as_str())
+                    .execute(&mut *tx)
+                    .await?;
+            }
             limits::give_up(&mut tx, agent, place).await?;
             let event = AuditEvent::GithubTokenRefused {
                 agent: agent.clone(),

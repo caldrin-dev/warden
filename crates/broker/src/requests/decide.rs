@@ -149,7 +149,7 @@ impl Requests {
                 } else {
                     super::github_scope::owner(&access.repositories)?
                 };
-                let app = self.backend.github_app(owner).await?;
+                let app = self.github_app_of(owner).await?;
                 let partial = row.try_get("partial")?;
                 let pending = self
                     .github_pending(&id, &agent, access, &app, choice, partial)

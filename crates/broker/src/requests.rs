@@ -80,6 +80,7 @@ mod methods;
 pub(crate) mod operation;
 mod pending;
 mod pending_view;
+mod read_once;
 mod release;
 mod release_approval;
 mod release_outcome;
@@ -443,6 +444,8 @@ pub struct Requests {
     pool: PgPool,
     audit: Arc<AuditLog>,
     backend: Arc<dyn SecretBackend>,
+    /// The policies read so far, if each is to be read once: [`Requests::reading_once`].
+    seen: Option<Arc<read_once::Seen>>,
     notifier: Arc<dyn Notifier>,
     /// What is under way without a caller to wait for it, finished before the broker
     /// exits.
@@ -621,6 +624,7 @@ impl Requests {
             pool,
             audit,
             backend,
+            seen: None,
             notifier,
             background: Background::default(),
             bus: StatusBus::new(),

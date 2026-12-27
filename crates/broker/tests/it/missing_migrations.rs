@@ -19,7 +19,7 @@ const ONE_PATH: &str = include_str!("../../postgres/0010_one_approval_path.sql")
 const SETS: &str = include_str!("../../postgres/0011_request_sets.sql");
 /// The constraint and the indexes of 0011 go with its columns.
 const UNDO_SETS: &str = "ALTER TABLE requests DROP COLUMN set_id, DROP COLUMN set_position, \
-     DROP COLUMN set_token_hash";
+     DROP COLUMN set_token_hash, DROP COLUMN counted_by_set";
 /// Back to what the earlier migrations made, but for what 0007 adds, which is applied again
 /// after this.
 const UNDO_ONE_PATH: &str = "ALTER TABLE requests DROP COLUMN listened, DROP COLUMN ended_by; \
