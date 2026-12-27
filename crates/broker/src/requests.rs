@@ -510,6 +510,8 @@ pub struct Requests {
     pub(crate) device_tokens: Arc<device_tokens::Cache>,
     /// The calls through `warden launch`, by the request for each.
     pub(crate) reviews: Arc<crate::api::launch::Reviews>,
+    /// What warden can give a call to each tailnet, which the sweep reads.
+    ceilings: Arc<crate::tailscale::Ceilings>,
     /// Failed rule checks for permissions without a GitHub refusal record.
     automatic_refusals: Arc<Throttle<AgentName, u64>>,
     /// What has been recorded of refusals to sign.
@@ -671,6 +673,7 @@ impl Requests {
             token_calls: Arc::new(github_token::token_calls()),
             device_tokens: Arc::default(),
             reviews: Arc::default(),
+            ceilings: Arc::default(),
             automatic_refusals,
             signing_refusals,
             github_refusals,

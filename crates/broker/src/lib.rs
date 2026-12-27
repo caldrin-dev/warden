@@ -133,6 +133,9 @@ pub struct AppState {
     /// Recent answers of `GET /v1/offers/repository/{owner}/{name}`, and the last one
     /// of `GET /v1/offers`.
     pub repository_offers: Arc<RepositoryOfferCache>,
+    /// What warden can give a call to each tailnet, as last read; the same as the sweep of
+    /// [`AppState::requests`] reads.
+    pub ceilings: Arc<tailscale::Ceilings>,
 }
 
 /// The two routers of the broker: the agent API and the approval UI, each

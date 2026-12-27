@@ -392,6 +392,7 @@ impl Prepared {
             audience,
             github: GithubApi::public(),
             repository_offers: Arc::new(RepositoryOfferCache::new()),
+            ceilings: requests.ceilings(),
         };
         let (api, approval) = build_routers(state);
 

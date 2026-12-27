@@ -15,7 +15,8 @@ use super::{NAS_HOST, PI_HOST};
 use crate::policy::SecretBackend;
 use crate::policy::{
     AllowedMethods, ApiSecretPolicy, GithubAppKey, GithubPermissionPolicy, Listing, PolicyError,
-    RelayCredential, ReleaseAppKey, ReleaseSigningKey, SshMode, SshTarget, ValueFormat,
+    RelayCredential, ReleaseAppKey, ReleaseSigningKey, SshMode, SshTarget, TailscaleTarget,
+    ValueFormat,
 };
 
 mod secret_backend;
@@ -25,6 +26,8 @@ mod secret_backend;
 /// and target or CA lookups can be made to fail as if the backend were down.
 pub struct FakeBackend {
     nomad: Mutex<HashMap<String, Zeroizing<String>>>,
+    has_issuer: std::sync::atomic::AtomicBool,
+    tailscale: Mutex<std::collections::BTreeMap<String, TailscaleTarget>>,
     targets: Mutex<HashMap<String, (SshTarget, Option<RelayCredential>)>>,
     api_secrets: Mutex<HashMap<String, (ApiSecretPolicy, Zeroizing<String>)>>,
     api_swap: Mutex<Option<(ApiSecretPolicy, Zeroizing<String>)>>,
@@ -71,6 +74,24 @@ impl FakeBackend {
         *self.nomad.lock().unwrap() = fields;
     }
 
+    /// Whether warden's own issuer is configured: that of [`super::tailscale::issuer`].
+    pub fn set_issuer(&self, configured: bool) {
+        self.has_issuer
+            .store(configured, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Set the Tailscale target `name`, or remove it with `None`.
+    ///
+    /// # Panics
+    /// If the lock is poisoned.
+    pub fn set_tailscale(&self, name: &str, target: Option<TailscaleTarget>) {
+        let mut targets = self.tailscale.lock().expect("fake backend lock poisoned");
+        match target {
+            Some(target) => targets.insert(name.to_owned(), target),
+            None => targets.remove(name),
+        };
+    }
+
     /// A backend holding [`FakeBackend::pi_target`] and a fresh Ed25519 CA.
     ///
     /// # Panics
@@ -80,6 +101,8 @@ impl FakeBackend {
         let pi = Self::pi_target();
         Self {
             nomad: Mutex::default(),
+            has_issuer: std::sync::atomic::AtomicBool::new(false),
+            tailscale: Mutex::default(),
             targets: Mutex::new(HashMap::from([(pi.name.as_str().to_owned(), (pi, None))])),
             api_secrets: Mutex::new(HashMap::new()),
             api_swap: Mutex::new(None),

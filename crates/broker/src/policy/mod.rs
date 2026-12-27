@@ -342,6 +342,23 @@ pub trait SecretBackend: Send + Sync + 'static {
         Err(PolicyError::NotFound("warden:issuer".to_owned()))
     }
 
+    /// Look up a tailnet by name. Only the 1Password backend can hold one.
+    ///
+    /// # Errors
+    /// [`PolicyError::NotFound`], [`PolicyError::Invalid`] or [`PolicyError::Unavailable`].
+    async fn tailscale(&self, name: &TargetName) -> Result<TailscaleTarget, PolicyError> {
+        Err(PolicyError::NotFound(name.to_string()))
+    }
+
+    /// Every valid tailnet, in name order, as [`SecretBackend::list_ssh_targets`] lists SSH
+    /// targets.
+    ///
+    /// # Errors
+    /// [`PolicyError::Unavailable`] when the backend cannot be read.
+    async fn list_tailscale(&self) -> Result<Vec<(TargetName, TailscaleTarget)>, PolicyError> {
+        Ok(Vec::new())
+    }
+
     /// Load a dedicated Nomad ACL and TLS identity. Unsupported backends refuse.
     ///
     /// # Errors

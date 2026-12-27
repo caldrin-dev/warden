@@ -10,4 +10,4 @@ mod api;
 mod ceiling;
 
 pub use api::{Api, Child, Listed, Refusal, Token};
-pub use ceiling::Ceiling;
+pub use ceiling::{Ceiling, Ceilings};

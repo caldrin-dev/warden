@@ -13,7 +13,10 @@ use crate::policy::{ApiSecretPolicy, PolicyError, SshTarget};
 /// What to do with the outcome of reading one item for the listing: keep the
 /// value, leave the item out (logged with the reason, which names a field and
 /// never quotes its value), or fail the listing.
-fn kept<T>(title: &str, result: Result<T, PolicyError>) -> Result<Option<T>, PolicyError> {
+pub(super) fn kept<T>(
+    title: &str,
+    result: Result<T, PolicyError>,
+) -> Result<Option<T>, PolicyError> {
     match result {
         Ok(value) => Ok(Some(value)),
         Err(PolicyError::Unavailable(detail)) => Err(PolicyError::Unavailable(detail)),
@@ -27,7 +30,7 @@ fn kept<T>(title: &str, result: Result<T, PolicyError>) -> Result<Option<T>, Pol
 /// The summaries whose title no other summary shares, in title order. An item
 /// whose title another item shares is left out, logged by its title only, as
 /// reading it by name would refuse it.
-fn uniquely_titled(summaries: Vec<ItemSummary>) -> Vec<ItemSummary> {
+pub(super) fn uniquely_titled(summaries: Vec<ItemSummary>) -> Vec<ItemSummary> {
     let mut by_title: BTreeMap<String, Vec<ItemSummary>> = BTreeMap::new();
     for summary in summaries {
         by_title

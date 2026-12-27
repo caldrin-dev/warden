@@ -12,6 +12,7 @@ mod edit;
 use super::{
     API_TAG, CA_TAG, COMMIT_SIGNING_TAG, GITHUB_APP_TAG, ItemSummary, ItemUrl, OnePasswordConnect,
     PolicyError, RELEASE_APP_TAG, RELEASE_SIGNING_TAG, TARGET_TAG, check_id, issuer, nomad,
+    tailscale,
 };
 
 #[derive(Deserialize)]
@@ -85,6 +86,7 @@ fn public_fields(tag: &str) -> Result<&'static [&'static str]> {
         ],
         issuer::TAG => issuer::POLICY_FIELDS,
         nomad::TAG => nomad::POLICY_FIELDS,
+        tailscale::TAG => tailscale::POLICY_FIELDS,
         super::aws::KEY => &["region"],
         super::aws::TARGET => super::aws::ROLE_FIELDS,
         GITHUB_APP_TAG => &[
@@ -115,7 +117,7 @@ fn is_slot(tag: &str, label: &str) -> bool {
         issuer::TAG => label == issuer::CREDENTIAL,
         nomad::TAG => nomad::CREDENTIALS.contains(&label),
         super::aws::KEY => matches!(label, "access_key_id" | "secret_access_key"),
-        super::aws::TARGET => false,
+        super::aws::TARGET | tailscale::TAG => false,
         _ => label == "private_key",
     }
 }
@@ -205,7 +207,7 @@ impl Entry {
             TARGET_TAG if policy.get("mode").is_some_and(|v| v.trim() == "cert") => 0,
             nomad::TAG => nomad::CREDENTIALS.len(),
             super::aws::KEY => 2,
-            super::aws::TARGET => 0,
+            super::aws::TARGET | tailscale::TAG => 0,
             _ => 1,
         };
         ensure!(slots.len() == expected, "wrong credential count");

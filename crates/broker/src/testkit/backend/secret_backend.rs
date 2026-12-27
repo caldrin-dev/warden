@@ -9,11 +9,35 @@ use super::{CaState, FakeBackend};
 use crate::policy::{
     ApiSecretPolicy, CaKey, CommitSigningKey, GithubAppKey, GithubPermissionPolicy, PolicyError,
     RelayCredential, ReleaseAppKey, ReleaseSigningKey, SecretBackend, SecretValue, SshMode,
-    SshTarget, check_distinct, not_a_relay_target,
+    SshTarget, TailscaleTarget, check_distinct, not_a_relay_target,
 };
 
 #[async_trait]
 impl SecretBackend for FakeBackend {
+    async fn issuer(&self) -> Result<crate::issuer::Issuer, PolicyError> {
+        if self.has_issuer.load(std::sync::atomic::Ordering::SeqCst) {
+            Ok(crate::testkit::tailscale::issuer())
+        } else {
+            Err(PolicyError::NotFound("warden:issuer".to_owned()))
+        }
+    }
+
+    async fn tailscale(&self, name: &TargetName) -> Result<TailscaleTarget, PolicyError> {
+        let targets = self.list_tailscale().await?;
+        let found = targets.into_iter().find(|(target, _)| target == name);
+        found
+            .map(|(_, target)| target)
+            .ok_or_else(|| PolicyError::NotFound(name.to_string()))
+    }
+
+    async fn list_tailscale(&self) -> Result<Vec<(TargetName, TailscaleTarget)>, PolicyError> {
+        Self::outage(&self.target_outage)?;
+        let targets = self.tailscale.lock().unwrap();
+        let named =
+            |(name, target): (&String, &TailscaleTarget)| (name.parse().unwrap(), target.clone());
+        Ok(targets.iter().map(named).collect())
+    }
+
     async fn nomad_management(
         &self,
         name: &TargetName,
