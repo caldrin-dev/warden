@@ -41,17 +41,34 @@ jobs:
           git show HEAD^1:.github/scripts/ci_scope.py > "$RUNNER_TEMP/ci_scope.py"
           git diff --no-renames --name-only -z HEAD^1 HEAD -- |
             python3 -I "$RUNNER_TEMP/ci_scope.py" >> "$GITHUB_OUTPUT"
-      - name: Explain why Rust has no new analysis
-        if: steps.changes.outputs.scope == 'docs'
-        run: echo "Only allowlisted prose changed. Rust analysis runs on main." >> "$GITHUB_STEP_SUMMARY"
       - name: Initialize CodeQL
-        if: &scan steps.changes.outputs.scope != 'docs'
+        id: init
         uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           languages: ${{ matrix.language }}
           build-mode: none
+          db-location: ${{ runner.temp }}/warden-codeql
+      # GitHub requires every category present on main, even on prose PRs.
+      # The published database is only a shortcut for extraction. A miss
+      # leaves init's fresh database in place for the normal analysis.
+      - name: Try the exact main Rust database
+        if: steps.changes.outputs.scope == 'docs'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.init.outputs.codeql-version }}
+        run: |
+          base=$(git rev-parse HEAD^1)
+          endpoint="repos/$GITHUB_REPOSITORY/code-scanning/codeql/databases/rust"
+          archive="$RUNNER_TEMP/rust.zip"
+          if published=$(gh api "$endpoint" --jq '.commit_oid') &&
+             [[ "$published" == "$base" ]] &&
+             timeout 90 gh api -H 'Accept: application/zip' "$endpoint" > "$archive"; then
+            python3 -I .github/scripts/rust_database.py "$archive" "$RUNNER_TEMP/warden-codeql/rust" "$base" "$VERSION"
+          else
+            echo "No matching published database. Extracting Rust from the PR."
+          fi
       - name: Analyze and report to GitHub
-        if: *scan
         uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           category: /language:${{ matrix.language }}
