@@ -29,8 +29,8 @@ been carried out.
 Work in the shell that [Upgrading from 0.36.0](#upgrading-from-0360) sets up, with the same variables
 and functions. There, `broker_identity` must show `3|` instead of `2|`, and read 0.37.0 for 0.36.0.
 [Verify the new image](verifying-releases.md) and pull it, or with systemd [install the new
-binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one. Get the migration at the tag
-of 0.38.0:
+binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one without moving the link. Get
+the migration at the tag of 0.38.0:
 
 ```sh
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.38.0/crates/broker/postgres/0011_request_sets.sql"
@@ -58,7 +58,8 @@ run it again, or start 0.37.0 again:
 - `lacks migration 0010`: this is a database of 0.36.0. Follow the steps for that version.
 - `already applied`: go on with step 3.
 
-**3. Pin 0.38.0 and start it**, then check it as in step 5 of [Upgrading from
+**3. Pin 0.38.0**, or with systemd [move the link](deployment-systemd.md#9-upgrades-and-rollback),
+**and start it**, then check it as in step 5 of [Upgrading from
 0.36.0](#upgrading-from-0360). Change no other setting. Upgrade the CLIs after the broker.
 
 ### Going back to 0.37.0

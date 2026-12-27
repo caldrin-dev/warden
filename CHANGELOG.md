@@ -53,6 +53,8 @@ and going back loses what happened since.
   nothing.
 - A page that was open when its request ended no longer says how twice, as in "Cancelled. Cancelled
   by the agent."
+- `warden request cancel` prints `cancelled: <id>` instead of `cancelled: request <id>`, as the ID can
+  be that of a set.
 
 ## [0.37.0] - 2026-12-26
 
