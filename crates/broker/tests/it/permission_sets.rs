@@ -258,6 +258,16 @@ async fn a_rule_approves_one_of_a_set_and_the_owner_is_asked_for_the_others() {
     let broker = broker(RequestLimits::default()).await;
     let key = broker.add_agent("bot").await;
     rule(&broker, &key, &signing_request(), Some(TEST_START + 600)).await;
+    // Nothing is approved of a set that is refused for a key that is in use.
+    let other = broker.add_agent("other").await;
+    let pi = ssh();
+    let used = ask(&broker, &other, vec![pi.clone()]).await;
+    assert_eq!(used.status, StatusCode::CREATED, "{}", used.body);
+    broker.capture.next().await;
+    let refused = ask(&broker, &key, vec![signing(), pi]).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    let grants = broker.api_get(&key, "/v1/grants").await.json();
+    assert_eq!(grants, json!([]));
     let rung = broker.capture.rung().len();
 
     let asked = ask(&broker, &key, vec![api(1), signing(), api(2)]).await;
@@ -380,7 +390,7 @@ async fn another_agent_cannot_withdraw_a_set() {
 
     let refused = broker.api_post(&other, &cancel).await;
     assert_eq!(refused.status, StatusCode::NOT_FOUND);
-    assert!(broker.audit_events("request_cancelled").await.is_empty());
+    assert_eq!(broker.audit_events("request_cancelled").await.len(), 0);
 
     let withdrawn = broker.api_post(&key, &cancel).await;
     assert_eq!(withdrawn.status, StatusCode::NO_CONTENT);

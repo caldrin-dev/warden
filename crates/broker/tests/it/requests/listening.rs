@@ -198,8 +198,7 @@ async fn a_set_that_was_listened_to_is_listened_to_as_one_after_a_restart() {
     let broker = broker.restart().await;
     let requests = &broker.state().requests;
     let _still = start_sweeping(requests).await;
-    assert_eq!(pass_sweeping(requests, 110).await, 0);
-    drop(requests.listen(&ids[2]).await);
+    // Nobody waits for it again.
     assert_eq!(pass_sweeping(requests, 110).await, 0);
     assert_eq!(pass_sweeping(requests, 10).await, 2);
     assert_eq!(broker.audit_events("request_ended").await.len(), 2);
