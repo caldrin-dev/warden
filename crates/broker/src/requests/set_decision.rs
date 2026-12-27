@@ -312,6 +312,27 @@ impl Requests {
         Ok(())
     }
 
+    /// Which of `shown` are of the set with `token` and do not wait any more, in its order.
+    ///
+    /// # Errors
+    /// [`RequestError::Corrupt`] if one of their ids is damaged; storage failures.
+    pub(crate) async fn ended_of_set(
+        &self,
+        token: &str,
+        shown: &[Id],
+    ) -> Result<Vec<Id>, RequestError> {
+        let rows = sqlx::query(
+            "SELECT id FROM requests WHERE set_token_hash = $1 AND id = ANY($2) \
+             AND (status <> 'pending' OR expires_at <= $3) ORDER BY set_position",
+        )
+        .bind(sha256_hex(token))
+        .bind(shown.iter().map(Id::as_str).collect::<Vec<_>>())
+        .bind(self.clock.now())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.iter().map(|row| parse(row, "id")).collect()
+    }
+
     /// Deny every request that waits behind the link of a set with `token`, as
     /// [`Requests::deny`] does for one.
     ///

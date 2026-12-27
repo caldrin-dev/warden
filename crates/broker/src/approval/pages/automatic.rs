@@ -213,7 +213,6 @@ fn picker(installation: bool) -> Html {
         button.btn.ghost.picker-open type="button" aria-haspopup="dialog" aria-controls=(id) {
             @if installation { "Choose GitHub permissions" } @else { "Add GitHub permissions" }
         }
-        noscript { p.detail { "The live permission list needs JavaScript." } }
         dialog.github-picker id=(id) aria-labelledby=(format!("{id}-title")) {
             div.picker-layout {
                 div.picker-top {
@@ -346,10 +345,7 @@ fn cards(rules: &[Rule], changeable: bool, now: i64) -> Html {
                 dialog.rule-confirm data-rule=(rule.id) aria-labelledby=(format!("remove-{}", rule.id)) {
                     h2 id=(format!("remove-{}", rule.id)) { "Remove this rule?" }
                     (permission(&rule.scope))
-                    p { "This revokes what this rule approved. What was already sent may still take effect. Future requests need approval."
-                        @if rule.scope.key_fingerprint.starts_with("device:") {
-                            " Separate device GETs enabled by the operator stay available."
-                        } }
+                    p { (super::rule_ending::before(Some(&rule.scope.target), &rule.scope.key_fingerprint)) }
                     button.btn.deny type="button" data-stop-rule=(format!("/automatic/{}/delete", rule.id)) {
                         "Remove rule and revoke access"
                     }

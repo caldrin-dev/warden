@@ -1,10 +1,12 @@
 //! Deciding several permissions of a set on one page, with one passkey.
 
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
 use url::Url;
 use warden_broker::testkit::{
-    CapturingNotifier, FakeBackend, SoftAuthenticator, TestBroker, TestResponse,
+    CapturingNotifier, FakeBackend, SoftAuthenticator, TEST_ORIGIN, TEST_OWNER, TestBroker,
+    TestResponse,
 };
 use warden_broker_proto::{Id, Window};
 
@@ -182,10 +184,15 @@ async fn a_changed_destination_refuses_the_whole_set() {
         .backend
         .set_api_secret(moved, "not-a-real-secret");
 
-    let refused = set.post("finish", &signed).await;
-    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
-    let refused = set.begin(&entries).await;
-    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    for refused in [set.post("finish", &signed).await, set.begin(&entries).await] {
+        assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+        // The page loads itself again before it says this.
+        assert_eq!(
+            refused.json()["error"],
+            "What this page showed has changed, so nothing was approved. This is how it is now."
+        );
+        assert_eq!(refused.header("warden-request"), set.ids[1]);
+    }
     set.assert_nothing_approved(&PENDING).await;
 }
 
@@ -205,6 +212,7 @@ async fn a_request_changed_during_the_ceremony_refuses_the_whole_set() {
         .unwrap();
     let refused = set.post("finish", &signed).await;
     assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert!(!refused.body.contains("reload"), "{}", refused.body);
     set.assert_nothing_approved(&PENDING).await;
 }
 
@@ -360,6 +368,91 @@ async fn one_of_a_set_can_be_opened_and_decided_alone() {
     let done = set.post("finish", &signed).await;
     assert_eq!(done.status, StatusCode::OK, "{}", done.body);
     assert_eq!(set.statuses().await, ["approved", "approved", "denied"]);
+}
+
+/// The page had not heard yet that some were decided alone, and sends them too. It is told
+/// which, as it knows best how it called them.
+#[tokio::test]
+async fn a_refusal_names_each_that_was_decided_alone_meanwhile() {
+    let mut set = Set::waiting().await;
+    let entries = set
+        .entries(&[approve("15m"), approve("15m"), approve("15m")])
+        .await;
+    let begin = set.begin(&entries).await;
+    let signed = set.signed(&begin);
+    let denied = set.on_pending(&set.ids[1], "deny").await;
+    assert_eq!(denied.status, StatusCode::OK, "{}", denied.body);
+    for refused in [set.post("finish", &signed).await, set.begin(&entries).await] {
+        assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+        assert_eq!(refused.header("warden-request"), set.ids[1]);
+        assert_eq!(
+            refused.json()["error"],
+            "It ended or was decided meanwhile, so nothing was approved. This is what still waits."
+        );
+    }
+
+    let denied = set.on_pending(&set.ids[0], "deny").await;
+    assert_eq!(denied.status, StatusCode::OK, "{}", denied.body);
+    let refused = set.begin(&entries).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(
+        refused.header("warden-request"),
+        format!("{},{}", set.ids[0], set.ids[1])
+    );
+    assert_eq!(
+        refused.json()["error"],
+        "They ended or were decided meanwhile, so nothing was approved. This is what still waits."
+    );
+    set.assert_nothing_approved(&["denied", "denied", "pending"])
+        .await;
+}
+
+/// Which requests ended is for the owner on the page of their set. Another login or an agent
+/// gets nothing, and the link of one set tells nothing about the requests of another.
+#[tokio::test]
+async fn a_refusal_tells_nobody_else_which_requests_ended() {
+    let set = Set::waiting().await;
+    let entries = set
+        .entries(&[approve("15m"), approve("15m"), approve("15m")])
+        .await;
+    let (_, other) = ask(&set.broker, &set.key, needs(7)).await;
+    let denied = set.on_pending(&set.ids[1], "deny").await;
+    assert_eq!(denied.status, StatusCode::OK, "{}", denied.body);
+
+    let begin = |token: &str| {
+        Request::post(format!("/sets/{token}/begin"))
+            .header("Origin", TEST_ORIGIN)
+            .header("Content-Type", "application/json")
+    };
+    let body = json!({"entries": entries}).to_string();
+    let bearer = format!("Bearer {}", set.key);
+    for (who, request, status) in [
+        (
+            "another login",
+            begin(&set.token).header("Tailscale-User-Login", "mallory@example.com"),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "the agent",
+            begin(&set.token).header("Authorization", bearer),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "the owner on the link of another set",
+            begin(&other).header("Tailscale-User-Login", TEST_OWNER),
+            StatusCode::CONFLICT,
+        ),
+    ] {
+        let request = request.body(Body::from(body.clone())).unwrap();
+        let refused = set.broker.send(request).await;
+        assert_eq!(refused.status, status, "{who}: {}", refused.body);
+        assert!(!refused.headers.contains_key("warden-request"), "{who}");
+        for id in &set.ids {
+            assert!(!refused.body.contains(id), "{who}: {}", refused.body);
+        }
+    }
+    let told = set.begin(&entries).await;
+    assert_eq!(told.header("warden-request"), set.ids[1]);
 }
 
 /// One of the set ends after the owner's passkey prompt began: nothing is approved, and the

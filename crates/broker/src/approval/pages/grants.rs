@@ -244,7 +244,7 @@ pub(in crate::approval) fn access_page(
                 (grant_card(grant, live.iter().find(|l| l.grant_id == grant.grant_id), hosts, now))
             }
             @for grant in &grants.unreadable { (unreadable::grant(grant)) }
-            h2 #saved { "Always approved" }
+            h2 #saved { "Saved rules" }
             (rules)
             p.result #result role="status" {}
         }

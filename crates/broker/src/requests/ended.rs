@@ -190,10 +190,17 @@ fn together(whys: &[NotPending]) -> NotPending {
 }
 
 impl NotPending {
-    /// The title and the sentence of a page that was open when the request ended.
+    /// The title, and the whole line, for a page that was open when the request ended. The line
+    /// has the title too, unless its sentence says that already.
     pub(crate) fn told_page(self) -> (&'static str, String) {
         match self {
-            Self::Ended(how) => (how.title(), how.told_owner()),
+            Self::Ended(how) => {
+                let (title, text) = (how.title(), how.told_owner());
+                match how.by {
+                    EndedBy::Owner | EndedBy::Agent | EndedBy::AgentRevoked => (title, text),
+                    _ => (title, format!("{title}. {text}")),
+                }
+            }
             Self::Decided(what) => {
                 let (title, text) = match what {
                     Decided::Denied => ("Denied", "You denied it."),

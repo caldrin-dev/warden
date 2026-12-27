@@ -3,8 +3,9 @@
 Run scripts/playwright-run.sh scripts/check-set-page.py <rendered pages>, with the
 directory that scripts/screenshot-pages.sh wrote (<out-dir>/warden-pages). It checks the
 choices, the button and what is sent, the keyboard, durations that cannot be read, a
-permission that ends while the page is open, a changed set, which permission a refusal is
-about, denying, opening one permission alone, and the live refresh of the card. The server's answers are mocked, and the page's clock is moved by hand.
+permission that ends while the page is open, a changed set, which permissions a refusal is
+about and where it is said, denying, opening one permission alone, the live refresh of the card, and what the pages
+show without JavaScript. The server's answers are mocked, and the page's clock is moved by hand.
 """
 
 import sys
@@ -44,7 +45,7 @@ class Server:
         self.finish = (200, {"message": "Approved 2 of 4. The rest is denied."})
         # A link that keeps the page, so that what it does next can be seen.
         self.opened = (200, {"link": "#alone"})
-        # The request that a refusal says it is about.
+        # The requests that a refusal says it is about, with commas between them.
         self.about = None
         page.route("**/pending/live*", self.live)
         page.route("**/begin", lambda route: self.answer("begin", route, *self.started))
@@ -170,7 +171,7 @@ def check_ending(open_page, check):
     poll(page)
     ended = page.locator(".set-entry").nth(1)
     check("a permission that ends says how in its place",
-          "Cancelled by the agent." in ended.locator(".why").inner_text()
+          ended.locator(".why").inner_text() == "Cancelled by the agent."
           and not ended.locator("input:enabled").count(), ended.inner_text())
     check("and moves no card", page.locator(".set-entry").evaluate_all(tops) == before, before)
     check("and is no longer counted", button(page) == ("Approve 2 of 3", True), button(page))
@@ -207,6 +208,22 @@ def check_refusal(open_page, check):
           and "Permissions denied" in page.locator("main").inner_text(), server.sent)
 
 
+def check_left_over(open_page, check):
+    """A set that is over is answered with a page that has no script, which shows the reason
+    itself. What was kept to say after loading is not said on the page of another set."""
+    page, server = open_page("approve-set")
+    server.finish = (409, {"error": "The agent was revoked."})
+    page.locator('[data-choose="approve"]').click()
+    page.route("**/approve-set.html", lambda route: route.fulfill(
+        content_type="text/html", body="<main>This request has ended</main>"))
+    with page.expect_navigation():
+        page.locator("#approve-set").click()
+    page.goto(page.url.replace("approve-set.html", "approve-set-one.html"))
+    page.locator("#approve-set", has_text="undecided").wait_for()
+    said = page.locator("#result").inner_text()
+    check("a refusal is not said on the page of another set", said == "", said)
+
+
 def without_first(html, count):
     """The page `html` without its first `count` permissions."""
     for _ in range(count):
@@ -235,6 +252,8 @@ def check_named(open_page, check):
     for gone, about, wanted in (
         (0, IDS[2], "3 of 4 (to sign commits): It changed."),
         (2, IDS[1], "To make API calls: It changed."),
+        (0, f"{IDS[1]},{IDS[2]}", "2 of 4 (to make API calls) and 3 of 4 (to sign commits): It changed."),
+        (2, f"{IDS[0]},{IDS[1]}", "To get GitHub tokens and to make API calls: It changed."),
     ):
         page, server = open_page("approve-set")
         if gone:
@@ -278,13 +297,23 @@ def check_alone(open_page, check):
     check("one that ended cannot be opened alone", alone.is_disabled()
           and page.locator(".open-alone:enabled").count() == 3, "")
 
-    for name in ("approve-set", "pending-set"):
+
+def check_without_scripts(open_page, check):
+    """Nothing can be decided then: the page says so, and offers nothing that would do nothing."""
+    for name in ("approve-set", "pending-set", "approve-ssh-cert", "pending", "grants",
+                 "grants-automatic", "automatic-settings", "automatic-changed", "enroll"):
         page, _ = open_page(name, scripts=False)
-        for summary in page.locator("summary:visible").all():
+        for summary in page.locator("main summary:visible").all():
             summary.click()
-        check(f"without scripts, {name} does not offer it",
-              page.locator("[data-open]").count() == 4
-              and not page.locator("[data-open]:visible").count(), "")
+        line = page.locator("noscript")
+        check(f"without scripts, {name} says that deciding needs them",
+              line.count() == 1 and line.is_visible() and "needs JavaScript" in line.inner_text(),
+              page.locator("body").inner_text())
+        idle = page.locator('button:visible, input:visible, select:visible, a[href*="edit="]:visible')
+        check(f"without scripts, {name} offers nothing that does nothing", not idle.count(),
+              idle.all_inner_texts())
+    page, _ = open_page("approve-set")
+    check("with scripts, no page says so", not page.locator("noscript").is_visible(), "")
 
 
 def check_ended_rule(open_page, check):
@@ -395,8 +424,8 @@ def main():
             return page, mock
 
         try:
-            for run in (check_choices, check_keyboard, check_ending, check_refusal, check_named,
-                        check_alone, check_ended_rule, check_one, check_pending):
+            for run in (check_choices, check_keyboard, check_ending, check_refusal, check_named, check_left_over,
+                        check_alone, check_without_scripts, check_ended_rule, check_one, check_pending):
                 try:
                     run(open_page, check)
                 except PlaywrightError as error:

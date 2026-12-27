@@ -160,7 +160,7 @@ pub(super) fn rule(rule: &UnreadableRule) -> Html {
                 }
                 dialog.rule-confirm data-rule=(id) aria-labelledby=(format!("remove-{id}")) {
                     h2 id=(format!("remove-{id}")) { "Remove this rule?" }
-                    p { "This revokes what this rule approved. What was already sent may still take effect. Future requests need approval." }
+                    p { (super::rule_ending::before(None, "")) }
                     button.btn.deny type="button" data-stop-rule=(format!("/automatic/{id}/delete")) {
                         "Remove rule and revoke access"
                     }

@@ -46,6 +46,13 @@ and going back loses what happened since.
   it, as a GitHub token request is. The message is the same.
 - An approval page never shows its buttons while one of its warnings is out of sight, also on a
   small screen or in large text. The buttons then follow the rest of the page.
+- **Access** lists your rules under **Saved rules**, not Always approved, as some have an end date
+  or are paused. When you pause or remove a rule, the page says what ends for that kind of rule, and
+  what can go on, such as a GitHub token that is already issued.
+- Without JavaScript, the pages that need it say so, and hide the buttons and forms that would do
+  nothing.
+- A page that was open when its request ended no longer says how twice, as in "Cancelled. Cancelled
+  by the agent."
 
 ## [0.37.0] - 2026-12-26
 
