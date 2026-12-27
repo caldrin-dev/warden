@@ -83,7 +83,8 @@ stored together, or not at all.
 
 The agent that asked reads the state of the role [by the ID of its
 request](agent-protocol.md#get-v1requestsid-long-poll): `allowed` with its end, `expired` after that, and
-`revoked` once a later approval of the same role replaced it. Revoking that agent does not end the role: it
-is the app's, not the agent's.
+`revoked` if a later approval of the same role replaced it before its end. A role that expired stays
+`expired`, also when you approve it again. Revoking that agent does not end the role: it is the app's, not
+the agent's.
 
 History shows you the same: when the role expires or expired, or when it was revoked.

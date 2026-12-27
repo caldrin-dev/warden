@@ -12,6 +12,7 @@ use super::call_outcome::CallOutcome;
 use super::ended::Ended;
 use super::operation::is_call_of_rule;
 use super::revocation::{commit_refusal, end_access};
+use super::trusted_app::given_roles;
 use super::{HistoryEntry, LinkedRule, RequestError, Requests, begin, limits, parse};
 use crate::audit::AuditEvent;
 use crate::audit::Log;
@@ -131,7 +132,7 @@ macro_rules! select_history {
            d.revision, d.reused=1 AS reused, f.reason, g.id AS grant_id, g.request_id AS grant_request,
            COALESCE(g.window_secs, a.ends_at - a.approved_at) AS window_secs,
            COALESCE(g.not_after, CASE WHEN o.phase = 'approved' THEN o.live_until END, a.ends_at) AS not_after,
-           COALESCE(g.revoked_at, CASE WHEN o.phase = 'revoked' THEN o.changed END, a.removed_at) AS revoked_at,
+           COALESCE(g.revoked_at, CASE WHEN o.phase = 'revoked' THEN o.changed END, a.revoked_at) AS revoked_at,
            COALESCE(g.revoked_by, CASE WHEN o.phase = 'revoked' THEN o.ended_by END) AS revoked_by, g.unused_secs,
            CASE WHEN json_valid(g.view) THEN json_extract(g.view, '$.access.permissions') END
                AS permissions,
@@ -148,11 +149,9 @@ macro_rules! select_history {
     LEFT JOIN trimmed_approvals t ON t.request_id = r.id AND g.request_id = r.id
     LEFT JOIN github_request_refusals f ON f.request_id = r.id
     LEFT JOIN proxy_operations o ON o.request_id = r.id
-    LEFT JOIN (
-        SELECT role.request_id, role.approved_at, role.ends_at,
-               LEAST(role.removed_at, (SELECT app.removed_at FROM trusted_apps app
-                                       WHERE app.id = role.app_id)) AS removed_at
-        FROM trusted_app_roles role) a ON a.request_id = r.id
+    LEFT JOIN ",
+            given_roles!(),
+            " a ON a.request_id = r.id
     LEFT JOIN LATERAL (
         SELECT count(*) AS steps, max(c.phase) AS last_step,
                max(c.http_status) AS step_status, count(c.http_status) AS steps_answered
@@ -178,7 +177,7 @@ macro_rules! select_history {
         WHEN 'automatic' THEN r.device_read=1 OR (d.rule_id IS NOT NULL AND d.reused=0 AND r.approval_token_hash LIKE 'automatic:%')
         WHEN 'reused' THEN d.reused=1
         WHEN 'expired' THEN r.status = 'expired' OR (g.revoked_at IS NULL AND g.not_after <= $6)
-            OR e.ended = 'expired' OR (a.removed_at IS NULL AND a.ends_at <= $6)
+            OR e.ended = 'expired' OR (a.revoked_at IS NULL AND a.ends_at <= $6)
         WHEN 'caller_timeout' THEN 'caller timeout' IN (r.ended_by, o.ended_by)
         WHEN 'approved' THEN r.status IN ('approved', 'revoked') AND (g.id IS NOT NULL OR o.operation IS NOT NULL
             OR (d.request_id IS NOT NULL AND d.grant_id IS NULL AND d.operation IS NULL)
@@ -187,7 +186,7 @@ macro_rules! select_history {
             ")
         WHEN 'refused' THEN f.request_id IS NOT NULL
         WHEN 'revoked' THEN f.request_id IS NULL
-            AND (g.revoked_at IS NOT NULL OR a.removed_at IS NOT NULL OR COALESCE(e.ended, r.status) = 'revoked')
+            AND (g.revoked_at IS NOT NULL OR a.revoked_at IS NOT NULL OR COALESCE(e.ended, r.status) = 'revoked')
         ELSE r.status = $5 AND f.request_id IS NULL AND g.revoked_at IS NULL AND e.ended IS NULL END
       AND ($8 IS NULL OR r.id = $8)
     ORDER BY r.created_at DESC, r.id DESC LIMIT $7"

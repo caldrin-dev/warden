@@ -271,7 +271,8 @@ owner trusts](trusted-apps.md):
 - `trusted_apps` has the name and the public key of each. A row stays when the app is removed, with
   `removed_at`, so that its key is never trusted again. Its name is then free for a new key.
 - `trusted_app_roles` has a row for each approval: the request, the app, the role, the passkey, and when
-  the role ends. An app has at most one row without `removed_at` for each role.
+  the role ends. An app has at most one row without `removed_at` for each role: a later approval sets it on
+  the earlier row, also on one whose end has passed. The role ended at the earlier of the two times.
 
 It deletes nothing. The service role needs `SELECT`, `INSERT` and `UPDATE` on both, and no `DELETE`:
 

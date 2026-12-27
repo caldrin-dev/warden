@@ -186,6 +186,61 @@ async fn history_says_when_the_role_ends_or_ended() {
     assert!(shown.contains(&revoked), "{shown}");
 }
 
+/// The role of request `id` ended by itself at `end`, for its agent and in History.
+async fn assert_expired(broker: &TestBroker, id: &Id, end: i64) {
+    assert_eq!(status(broker, id).await, RequestStatus::Expired);
+    let expired = format!("Expired {}", utc(end));
+    for outcome in ["", "approved", "expired"] {
+        let shown = listed(broker, id, outcome).await.unwrap();
+        assert!(shown.contains(&expired), "{outcome}: {shown}");
+        assert!(!shown.contains("Revoked"), "{outcome}: {shown}");
+    }
+    assert_eq!(listed(broker, id, "revoked").await, None);
+}
+
+#[tokio::test]
+async fn a_role_that_expired_stays_expired_whatever_comes_later() {
+    // How long after its end the role is given again, or the app removed.
+    for late in [0, 60] {
+        let broker = TestBroker::new().await;
+        broker.add_agent(AGENT).await;
+        let app = TrustedAppKey::new(&broker, "desk-app");
+        let end = broker.clock.now() + 86_400;
+        let first = trust(&broker, &app, AppRole::Launcher, Window::D1).await;
+        broker.clock.advance(86_400 + late);
+        assert_expired(&broker, &first, end).await;
+
+        let renewed = trust(&broker, &app, AppRole::Launcher, Window::D1).await;
+        let renewed_end = broker.clock.now() + 86_400;
+        assert_expired(&broker, &first, end).await;
+
+        broker.clock.advance(86_400 + late);
+        sqlx::query("UPDATE trusted_apps SET removed_at = $1")
+            .bind(broker.clock.now())
+            .execute(&broker.state().pool)
+            .await
+            .unwrap();
+        assert_expired(&broker, &renewed, renewed_end).await;
+        assert_expired(&broker, &first, end).await;
+    }
+}
+
+#[tokio::test]
+async fn a_role_that_was_replaced_stays_revoked_past_its_own_end() {
+    let broker = TestBroker::new().await;
+    broker.add_agent(AGENT).await;
+    let app = TrustedAppKey::new(&broker, "desk-app");
+    let replaced = trust(&broker, &app, AppRole::Launcher, Window::D1).await;
+    broker.clock.advance(86_399);
+    let revoked = format!("Revoked {}", utc(broker.clock.now()));
+    trust(&broker, &app, AppRole::Launcher, Window::D30).await;
+    broker.clock.advance(86_400);
+    assert_eq!(status(&broker, &replaced).await, RequestStatus::Revoked);
+    let shown = listed(&broker, &replaced, "revoked").await.unwrap();
+    assert!(shown.contains(&revoked), "{shown}");
+    assert_eq!(listed(&broker, &replaced, "expired").await, None);
+}
+
 /// The proof is bound to the key, the role, the app, the broker and the purpose, and has one
 /// encoding.
 #[derive(Debug, Clone, Copy)]

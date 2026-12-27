@@ -62,6 +62,21 @@ impl TrustedAppTerms {
     }
 }
 
+/// SQL for the role that each approval gave, by `request_id`, and how it ends: at `ends_at`, or
+/// before that at `revoked_at`, when a later approval replaced it or its app was removed. What
+/// happens to the row or the app once the role is over revokes nothing, so `revoked_at` is NULL
+/// then. Whatever says how a role ended reads this, not the `removed_at` columns.
+macro_rules! given_roles {
+    () => {
+        "(SELECT role.request_id, role.approved_at, role.ends_at,
+               NULLIF(LEAST(role.ends_at, role.removed_at,
+                            (SELECT app.removed_at FROM trusted_apps app WHERE app.id = role.app_id)),
+                      role.ends_at) AS revoked_at
+        FROM trusted_app_roles role)"
+    };
+}
+pub(super) use given_roles;
+
 /// The slot of a pending request of `agent` for `asked`.
 pub(super) fn slot(agent: &AgentName, asked: &TrustedAppAccess) -> String {
     format!("{agent}|trusted_app|{}|{}", asked.app, asked.role.as_str())
@@ -362,18 +377,18 @@ impl Requests {
         &self,
         id: &Id,
     ) -> Result<RequestStatus, RequestError> {
-        let role: Option<(i64, bool)> = sqlx::query_as(
-            "SELECT r.ends_at, r.removed_at IS NOT NULL OR a.removed_at IS NOT NULL
-             FROM trusted_app_roles r JOIN trusted_apps a ON a.id = r.app_id
-             WHERE r.request_id = $1",
-        )
+        let role: Option<(i64, bool)> = sqlx::query_as(concat!(
+            "SELECT given.ends_at, given.revoked_at IS NOT NULL FROM ",
+            given_roles!(),
+            " given WHERE given.request_id = $1"
+        ))
         .bind(id.as_str())
         .fetch_optional(&self.pool)
         .await?;
-        let (ends_at, is_removed) = role.ok_or_else(|| {
+        let (ends_at, is_revoked) = role.ok_or_else(|| {
             RequestError::Corrupt("an approved request to trust an app gave no role".to_owned())
         })?;
-        Ok(if is_removed {
+        Ok(if is_revoked {
             RequestStatus::Revoked
         } else if ends_at <= self.clock.now() {
             RequestStatus::Expired
