@@ -43,7 +43,7 @@ jobs:
           if [[ $MODE == retained ]]; then
             flags=(--no-expect-discarded-cache --keep-full-cache)
           fi
-          time "$CLI" database run-queries --threads=0 --min-disk-free=1024 "${flags[@]}" rust "$SUITE"
+          time "$CLI" database run-queries --threads=4 --ram=14568 --min-disk-free=1024 "${flags[@]}" rust "$SUITE"
       - name: Pack database without results
         if: matrix.mode == 'retained'
         run: |
@@ -105,7 +105,7 @@ jobs:
           echo '{"name":"codeql-action/pr-diff-range","version":"0.0.0","library":true,"extensionTargets":{"codeql/util":"*"},"dataExtensions":["ranges.yml"]}' > ranges/qlpack.yml
           printf 'extensions:\n  - addsTo: {pack: codeql/util, extensible: restrictAlertsTo, checkPresence: false}\n    data:\n      - ["%s/README.md", 509, 517]\n' "$GITHUB_WORKSPACE" > ranges/ranges.yml
           flags=(--additional-packs="$PWD/ranges" --extension-packs=codeql-action/pr-diff-range)
-          time "$CLI" database run-queries --threads=0 --min-disk-free=1024 --expect-discarded-cache "${flags[@]}" rust "$SUITE"
+          time "$CLI" database run-queries --threads=4 --ram=14568 --min-disk-free=1024 --expect-discarded-cache "${flags[@]}" rust "$SUITE"
           "$CLI" database interpret-results "${flags[@]}" --format=sarifv2.1.0 --output=trial.sarif rust "$SUITE"
           jq -e 'all(.runs[].invocations[]; .executionSuccessful)' trial.sarif
           jq -cS '.runs[] | {rules:[.tool.extensions[]?.rules[]?.id,.tool.driver.rules[]?.id]|sort,results:(.results|sort_by(.ruleId))}' trial.sarif | sha256sum
