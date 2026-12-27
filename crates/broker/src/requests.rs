@@ -198,6 +198,9 @@ pub enum RequestError {
     /// later try asks again.
     #[error("{}", GITHUB_UNAVAILABLE)]
     GithubUnavailable,
+    /// The same for what a release request names.
+    #[error("{}", release::GITHUB_UNAVAILABLE)]
+    ReleaseUnavailable,
     /// No such request or grant (or it belongs to another agent).
     #[error("not found")]
     NotFound,

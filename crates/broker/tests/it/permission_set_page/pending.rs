@@ -16,7 +16,7 @@ impl Set {
         sqlx::query_scalar(query).fetch_one(pool).await.unwrap()
     }
 
-    async fn live(&self, shown: &str) -> Value {
+    pub(super) async fn live(&self, shown: &str) -> Value {
         let live = self
             .broker
             .get(&format!("/pending/live?shown={shown}"))
@@ -25,7 +25,7 @@ impl Set {
         live.json()
     }
 
-    async fn on_pending(&self, id: &str, action: &str) -> TestResponse {
+    pub(super) async fn on_pending(&self, id: &str, action: &str) -> TestResponse {
         let path = format!("/pending/{id}/{action}");
         self.broker.post_json(&path, &json!({})).await
     }

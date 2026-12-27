@@ -110,7 +110,7 @@ pub(super) fn is_same_key(one: &str, other: &str) -> bool {
 
 /// The live grants that can cover the needs of one check, read once for all of them. Those
 /// that end last come first.
-struct Grants {
+pub(super) struct Grants {
     held: Vec<Held>,
     github: Vec<StoredGithubGrant>,
 }
@@ -193,7 +193,15 @@ impl Requests {
         Ok(rule.unwrap_or(Answer::NeedsApproval))
     }
 
-    async fn live_grants(&self, agent: &AgentName, needs: &Needs) -> Result<Grants, RequestError> {
+    /// The live grants that can cover one of `needs`.
+    ///
+    /// # Errors
+    /// As [`Self::check_needs`].
+    pub(super) async fn live_grants(
+        &self,
+        agent: &AgentName,
+        needs: &Needs,
+    ) -> Result<Grants, RequestError> {
         let needs = needs.as_slice().iter().map(|need| &need.access);
         let is_held = |access: &Access| matches!(access, Access::Ssh { .. } | Access::Api { .. });
         let mut grants = Grants {

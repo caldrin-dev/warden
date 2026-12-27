@@ -6,7 +6,7 @@ use warden_broker_proto::permissions::{Answer, MAX_NEEDS, Need};
 use warden_broker_proto::request_set::{Requested, SetRequest, SetResponse};
 use warden_broker_proto::{Access, AgentName, CreateRequest, CreatedResponse, Id, fingerprint};
 
-use super::super::ahead::is_same_key;
+use super::super::ahead::{Grants, is_same_key};
 use super::super::insert::{InSet, NewRow, check_key_unbound, created_event, store_row};
 use super::super::limits::{self, Place};
 use super::super::{
@@ -38,7 +38,8 @@ fn answer(created: CreatedResponse) -> Requested {
     }
 }
 
-/// Why no approval could give it, for the agent, or `error` if that is not what it says.
+/// Why no approval could give it, for the agent, or `error` if that is not what it says: when
+/// GitHub or the secret backend cannot be asked now, a later try can succeed.
 fn impossible(error: RequestError) -> Result<Requested, RequestError> {
     match error {
         RequestError::Rejected(_)
@@ -122,8 +123,9 @@ impl Requests {
             .requests()
             .map_err(|e| RequestError::Rejected(e.to_string()))?;
         let mut answers: Vec<Option<Requested>> = Vec::with_capacity(MAX_NEEDS);
+        let grants = self.live_grants(agent, &asked.needs).await?;
         for (at, need) in asked.needs.as_slice().iter().enumerate() {
-            let known = self.known(agent, key, need).await;
+            let known = self.known(agent, key, need, &grants).await;
             answers.push(known.map_err(|error| match error {
                 RequestError::Rejected(reason) => {
                     RequestError::Rejected(format!("permission {}: {reason}", at + 1))
@@ -158,8 +160,9 @@ impl Requests {
         agent: &AgentName,
         key: &str,
         need: &Need,
+        grants: &Grants,
     ) -> Result<Option<Requested>, RequestError> {
-        match Box::pin(self.check_need(agent, key, need)).await {
+        match Box::pin(self.check_need(agent, key, need, grants)).await {
             Ok(Answer::Allowed { until }) => return Ok(Some(Requested::Allowed { until })),
             // The checks of a real request say what becomes of it.
             Ok(Answer::Pending { .. } | Answer::NeedsApproval | Answer::Impossible { .. })

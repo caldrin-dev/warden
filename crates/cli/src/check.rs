@@ -80,7 +80,7 @@ pub(crate) async fn run(check: Check) -> Result<()> {
     };
     let (_, client) = client()?;
     let Some((body, answers)) = ask(&client, &needs).await? else {
-        bail!(Exit::new(EXIT_ERROR, too_old_message()));
+        bail!(Exit::new(EXIT_ERROR, TOO_OLD));
     };
     if check.json {
         let text = serde_json::to_string_pretty(&body).context("cannot write the answer")?;
@@ -118,13 +118,9 @@ pub(crate) async fn ask(client: &Client, needs: &Needs) -> Result<Option<(Value,
     Ok(Some((body, answers)))
 }
 
-fn too_old_message() -> String {
-    format!(
-        "this broker is too old to check permissions; upgrade it to at least {}, or see what you \
-         have with `warden status`",
-        env!("CARGO_PKG_VERSION")
-    )
-}
+/// It names no version: the one of this CLI may be that of a broker without the route.
+const TOO_OLD: &str = "this broker is too old to check permissions. The owner can upgrade it. \
+                       Until then, see what you have with `warden status`";
 
 /// What the broker answered about one need. It has text of the broker and of the file, so it
 /// is made safe to print.

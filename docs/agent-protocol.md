@@ -1261,10 +1261,12 @@ together](#what-ended-a-request).
   The error names the need by its place, from 1.
 - `409`: an SSH key that another grant or request has.
 - `429`: the agent's [limits](configuration.md#request-limits).
+- `503`: GitHub or the secret backend could not be asked about one of them. That is
+  never answered as `impossible`: ask for all of them again shortly.
 - `404`: a broker without this route.
 
 After an error no request of the call waits for the owner. A grant that a rule gave
-before a `429` stays.
+before a `429` or a `503` stays.
 
 ### `GET /v1/grants`
 

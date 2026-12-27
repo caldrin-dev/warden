@@ -2,6 +2,7 @@
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
+use warden_broker_proto::Window;
 
 use super::{Set, approve, leave_out};
 
@@ -120,5 +121,44 @@ async fn a_set_with_a_damaged_request_can_be_denied() {
         let denied = set.post("deny", &json!({})).await;
         assert_eq!(denied.status, StatusCode::OK, "{how}: {}", denied.body);
         set.assert_stored(["denied"; 3], how).await;
+    }
+}
+
+/// Nothing can be done to a request whose ID is damaged, and the page of its set does not open.
+/// So Pending shows the others each alone, where the owner decides them.
+#[tokio::test]
+async fn beside_a_damaged_id_the_others_are_decided_from_pending() {
+    for at in [0, 2] {
+        let set = Set::waiting().await;
+        set.damage("UPDATE requests SET id = 'not an id' WHERE id = $1", at)
+            .await;
+        assert_eq!(set.page().await.status, StatusCode::INTERNAL_SERVER_ERROR);
+
+        let left: Vec<&String> = set.ids.iter().filter(|id| **id != set.ids[at]).collect();
+        let page = set.broker.get("/pending").await;
+        assert_eq!(page.body.matches("data-request=").count(), 2, "{at}");
+        let live = set.live("").await;
+        assert_eq!(live["requests"].as_array().unwrap().len(), 2, "{live}");
+        for (id, live) in left.iter().zip(live["requests"].as_array().unwrap()) {
+            let card = format!("data-request=\"{id}\"");
+            assert!(page.body.contains(&card), "{}", page.body);
+            assert_eq!(live["id"], json!(id));
+        }
+
+        let opened = set.on_pending(left[0], "open").await;
+        assert_eq!(opened.status, StatusCode::OK, "{}", opened.body);
+        let link = opened.json()["link"].as_str().unwrap().to_owned();
+        let (_, token) = link.rsplit_once("/approve/").unwrap();
+        let approved = set.broker.approve(token, Window::M15).await;
+        assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+        let denied = set.on_pending(left[1], "deny").await;
+        assert_eq!(denied.status, StatusCode::OK, "{}", denied.body);
+        for (id, expected) in left.iter().zip(["approved", "denied"]) {
+            let status = set
+                .broker
+                .api_get(&set.key, &format!("/v1/requests/{id}"))
+                .await;
+            assert_eq!(status.json()["status"], expected, "{}", status.body);
+        }
     }
 }
