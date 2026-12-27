@@ -241,7 +241,8 @@ impl Requests {
         Ok(outcome)
     }
 
-    /// Withdraw `agent`'s own pending request `id`. The request becomes
+    /// Withdraw `agent`'s own pending request `id`, or all that are pending of its set `id`: the
+    /// requests it made together. The request becomes
     /// `cancelled` and its approval link stops working; nothing else about
     /// it changes.
     ///
@@ -265,32 +266,48 @@ impl Requests {
     async fn cancel_once(&self, log: Log, agent: &AgentName, id: &Id) -> Result<(), RequestError> {
         let now = self.clock.now();
         let mut tx = begin(&self.pool).await?;
-        let cancelled = sqlx::query(
-                "UPDATE requests SET status = 'cancelled', ended_by = 'agent', decided_at = $1 \
-                             WHERE id = $2 AND agent = $3 AND status = 'pending' AND expires_at > $4",
-            )
-            .bind(now)
-            .bind(id.as_str())
-            .bind(agent.as_str())
-            .bind(over_by(now))
-            .execute(&mut *tx)
-            .await?
-            .rows_affected();
-        if cancelled == 0 {
+        let rows = sqlx::query(
+            "UPDATE requests SET status = 'cancelled', ended_by = 'agent', decided_at = $1 \
+             WHERE (id = $2 OR set_id = $2) AND agent = $3 AND status = 'pending' \
+             AND expires_at > $4 RETURNING id",
+        )
+        .bind(now)
+        .bind(id.as_str())
+        .bind(agent.as_str())
+        .bind(over_by(now))
+        .fetch_all(&mut *tx)
+        .await?;
+        if rows.is_empty() {
             drop(tx);
             // Existence is only revealed for the agent's own requests.
-            return Err(match self.status_row(agent, id).await {
-                Ok(_) => RequestError::AlreadyDecided,
-                Err(e) => e,
+            let known =
+                sqlx::query("SELECT 1 FROM requests WHERE (id = $1 OR set_id = $1) AND agent = $2")
+                    .bind(id.as_str())
+                    .bind(agent.as_str())
+                    .fetch_optional(&self.pool)
+                    .await?;
+            return Err(if known.is_some() {
+                RequestError::AlreadyDecided
+            } else {
+                RequestError::NotFound
             });
         }
-        let event = AuditEvent::RequestCancelled {
-            id: id.clone(),
-            agent: agent.clone(),
-        };
-        let entries = commit_ending(&log, tx, vec![event], now).await?;
+        let cancelled = rows
+            .iter()
+            .map(|row| parse::<Id>(row, "id"))
+            .collect::<Result<Vec<_>, _>>()?;
+        let events = cancelled
+            .iter()
+            .map(|id| AuditEvent::RequestCancelled {
+                id: id.clone(),
+                agent: agent.clone(),
+            })
+            .collect();
+        let entries = commit_ending(&log, tx, events, now).await?;
         self.settle_entries(&entries).await;
-        self.publish_ended(id);
+        for id in &cancelled {
+            self.publish_ended(id);
+        }
         Ok(())
     }
 

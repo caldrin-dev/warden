@@ -148,6 +148,7 @@ def stage(source, target):
     target.execute("ALTER TABLE requests ENABLE TRIGGER history_repository_on_request")
     # After the copy, as it fills in what ended each request, which the source does not have.
     target.execute((BROKER / "postgres" / "0010_one_approval_path.sql").read_text())
+    target.execute((BROKER / "postgres" / "0011_request_sets.sql").read_text())
     target.execute("ANALYZE requests, automatic_checks, grants")
     return counts
 

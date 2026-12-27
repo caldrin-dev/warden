@@ -53,10 +53,14 @@ const NOTICE_EVERY_SECS: i64 = 3600;
 
 /// The expiry of the pending request of an agent (`$1`) that is at the limit: `$4` skips the
 /// newer ones, through the index. No pending request was made before `$2`, and one that
-/// expired by now (`$3`) counts no more.
+/// expired by now (`$3`) counts no more. Those made together count as one: only the first of
+/// them that is still pending does.
 const PENDING_AT_LIMIT: &str = "\
     SELECT expires_at FROM requests \
     WHERE agent = $1 AND created_at > $2 AND status = 'pending' AND expires_at > $3 \
+    AND (set_id IS NULL OR NOT EXISTS \
+        (SELECT 1 FROM requests earlier WHERE earlier.set_id = requests.set_id \
+         AND earlier.set_position < requests.set_position AND earlier.status = 'pending')) \
     ORDER BY created_at DESC LIMIT 1 OFFSET $4";
 
 /// The requests of an agent (`$1`) made after `$2` and up to now (`$4`), newest first.
@@ -71,11 +75,14 @@ const PENDING_AT_LIMIT: &str = "\
 /// approvals. A mint's is told apart by its time, stored as a negative number: a broker
 /// before this one takes that for a check long past, and deletes it.
 ///
+/// Requests made together count as one, whatever became of each.
+///
 /// A call that a rule approved does not count. The index `requests_counted` leaves such rows
 /// out, so that a flood of them does not slow this.
 const NEW_AT_LIMIT: &str = concat!(
     "(SELECT created_at AS at FROM requests \
     WHERE agent = $1 AND created_at > $2 AND created_at <= $4 \
+    AND (set_position IS NULL OR set_position = 0) \
     AND substr(dedupe_key, length($1) + 1, 14) IS DISTINCT FROM '|installation|' \
     AND substr(dedupe_key, length($1) + 1, 11) IS DISTINCT FROM '|scheduled|' \
     AND ",
@@ -272,6 +279,22 @@ pub(super) async fn check(
     }
     check_pending(conn, limits, agent, now).await?;
     check_new(conn, limits, agent, asker, now).await
+}
+
+/// As [`check`], for new requests that `agent` makes together and that hold `place`. They take
+/// one place, however many they are.
+///
+/// # Errors
+/// [`RequestError::Limited`], or storage failures, which also refuse them.
+pub(super) async fn check_set(
+    conn: &mut PgConnection,
+    limits: &RequestLimits,
+    agent: &AgentName,
+    place: Place,
+    now: i64,
+) -> Result<(), RequestError> {
+    check_pending(conn, limits, agent, now).await?;
+    check_new(conn, limits, agent, Asker::Agent(Some(place)), now).await
 }
 
 async fn check_pending(

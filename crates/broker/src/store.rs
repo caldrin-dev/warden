@@ -194,6 +194,9 @@ pub async fn initialize() -> Result<(PgPool, Deployment)> {
     sqlx::raw_sql(include_str!("../postgres/0010_one_approval_path.sql"))
         .execute(&mut *tx)
         .await?;
+    sqlx::raw_sql(include_str!("../postgres/0011_request_sets.sql"))
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("INSERT INTO broker_run_time (id,secs) VALUES(1,0)")
         .execute(&mut *tx)
         .await?;
@@ -321,6 +324,13 @@ pub enum MissingMigration {
         self.upgrade_section()
     )]
     OneApprovalPath,
+    /// The table of requests is that of 0.37.0, which knows no requests made together.
+    #[error(
+        "the database lacks migration 0011. Apply crates/broker/postgres/0011_request_sets.sql as \
+         the owner of the schema: see \"{}\" in docs/upgrading.md",
+        self.upgrade_section()
+    )]
+    RequestSets,
 }
 
 impl MissingMigration {
@@ -329,30 +339,36 @@ impl MissingMigration {
         match self {
             Self::AuditEntries | Self::AuditCutover => "The audit log moves to PostgreSQL",
             Self::OneApprovalPath => "Upgrading from 0.36.0",
+            Self::RequestSets => "Upgrading from 0.37.0",
         }
     }
 }
 
-/// The first migration that the database `pool` lacks. For 0008 and 0009 this reads the catalog,
-/// so a missing grant is not taken for a missing table. For 0010 it reads the version, which that
-/// migration changes last.
+/// The first migration that the database `pool` lacks. This reads the catalog, so a missing grant
+/// is not taken for a missing table. For 0010 it reads the version, which that migration changes
+/// last.
 pub(crate) async fn missing_migration(
     pool: &PgPool,
 ) -> Result<Option<MissingMigration>, sqlx::Error> {
-    let (has_entries, has_cutover, has_one_path): (bool, bool, bool) = sqlx::query_as(
-        "SELECT to_regclass(quote_ident(current_schema()) || '.audit_entries') IS NOT NULL, \
+    let (has_entries, has_cutover, has_one_path, has_sets): (bool, bool, bool, bool) =
+        sqlx::query_as(
+            "SELECT to_regclass(quote_ident(current_schema()) || '.audit_entries') IS NOT NULL, \
          EXISTS (SELECT 1 FROM pg_attribute WHERE attname = 'counted' AND NOT attisdropped \
              AND attrelid = to_regclass(quote_ident(current_schema()) || '.unwritten_audit')), \
-         EXISTS (SELECT 1 FROM broker_identity WHERE version = 3)",
-    )
-    .fetch_one(pool)
-    .await?;
+         EXISTS (SELECT 1 FROM broker_identity WHERE version = 3), \
+         EXISTS (SELECT 1 FROM pg_attribute WHERE attname = 'set_id' AND NOT attisdropped \
+             AND attrelid = to_regclass(quote_ident(current_schema()) || '.requests'))",
+        )
+        .fetch_one(pool)
+        .await?;
     Ok(if !has_entries {
         Some(MissingMigration::AuditEntries)
     } else if !has_cutover {
         Some(MissingMigration::AuditCutover)
     } else if !has_one_path {
         Some(MissingMigration::OneApprovalPath)
+    } else if !has_sets {
+        Some(MissingMigration::RequestSets)
     } else {
         None
     })
@@ -396,7 +412,12 @@ pub async fn open_audit_log(deployment: &Deployment, read_only: bool) -> Result<
     let pool = existing(deployment, used).await?;
     match missing_migration(&pool).await? {
         Some(missing @ MissingMigration::AuditEntries) => Err(missing.into()),
-        None | Some(MissingMigration::AuditCutover | MissingMigration::OneApprovalPath) => Ok(pool),
+        None
+        | Some(
+            MissingMigration::AuditCutover
+            | MissingMigration::OneApprovalPath
+            | MissingMigration::RequestSets,
+        ) => Ok(pool),
     }
 }
 

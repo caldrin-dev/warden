@@ -268,7 +268,7 @@ impl Requests {
             .insert(agent, request, subject, &slot, &token, attached)
             .await?;
         drop(change);
-        self.spawn_notify(id.clone(), doorbell(agent, subject, request, link));
+        self.spawn_notify(vec![id.clone()], doorbell(agent, subject, request, link));
         Ok(created)
     }
 

@@ -21,6 +21,8 @@ use crate::audit::{AuditEvent, bounded_text};
 use crate::notify::{Doorbell, doorbell};
 use crate::policy::SshMode;
 
+mod sets;
+
 /// What checking a request against policy found.
 #[derive(Clone)]
 pub(super) struct Checked {
@@ -249,7 +251,7 @@ impl Requests {
                     if let Some(permissions) = &permissions {
                         notice = notice.naming_sensitive(&permissions.full);
                     }
-                    this.spawn_notify(created.id.clone(), notice);
+                    this.spawn_notify(vec![created.id.clone()], notice);
                     Ok(created)
                 })
                 .await
@@ -281,6 +283,23 @@ impl Requests {
         access: &Access,
         key: Option<&str>,
     ) -> Result<Admission, RequestError> {
+        Ok(match self.repeated(agent, access, key).await? {
+            Some(existing) => Admission::Answered(existing),
+            None => Admission::New(self.take_place(agent).await?),
+        })
+    }
+
+    /// What `agent` has already, from the database, that a request for `access` repeats.
+    ///
+    /// # Errors
+    /// [`RequestError::Rejected`] for an access no policy could allow,
+    /// [`RequestError::KeyInUse`], or storage failures.
+    async fn repeated(
+        &self,
+        agent: &AgentName,
+        access: &Access,
+        key: Option<&str>,
+    ) -> Result<Option<CreatedResponse>, RequestError> {
         check_form(access)?;
         let existing = match known_slot(agent, access) {
             Some(slot) => {
@@ -293,17 +312,15 @@ impl Requests {
                 pending => pending,
             },
         };
-        let Some(existing) = existing else {
-            return Ok(Admission::New(self.take_place(agent).await?));
-        };
-        if let Access::Ssh {
-            target, public_key, ..
-        } = access
+        if existing.is_some()
+            && let Access::Ssh {
+                target, public_key, ..
+            } = access
         {
             let mut conn = self.pool.acquire().await?;
             check_key_unbound(&mut conn, agent, target, public_key, self.clock.now()).await?;
         }
-        Ok(Admission::Answered(existing))
+        Ok(existing)
     }
 
     /// The pending request of `agent` that asks for exactly `access`, in the same words.
@@ -530,66 +547,86 @@ impl Requests {
     }
 
     pub(super) fn approval_link(&self, token: &str) -> Result<Url, RequestError> {
+        self.owner_link("approve", token)
+    }
+
+    /// The link to the owner's page of the kind `page` that `token` opens.
+    fn owner_link(&self, page: &str, token: &str) -> Result<Url, RequestError> {
         let mut url = self.public_url.clone();
         url.path_segments_mut()
             .map_err(|()| RequestError::Internal("public URL cannot be a base"))?
             .pop_if_empty()
-            .extend(["approve", token]);
+            .extend([page, token]);
         Ok(url)
     }
 
-    pub(super) fn spawn_notify(&self, id: Id, bell: Doorbell) {
+    /// Tell the owner once of the requests `ids`, in the background.
+    pub(super) fn spawn_notify(&self, ids: Vec<Id>, bell: Doorbell) {
         let this = self.clone();
         self.background.spawn(async move {
-            if let Err(e) = this.notify(&id, &bell).await {
-                tracing::error!(request = %id, error = %e, "recording notification outcome failed");
+            if let Err(e) = this.notify(&ids, &bell).await {
+                tracing::error!(requests = ?ids, error = %e, "recording notification outcome failed");
             }
         });
     }
 
-    /// Ring the owner; on failure end the request in `error`.
-    async fn notify(&self, id: &Id, bell: &Doorbell) -> Result<(), RequestError> {
+    /// Ring the owner; on failure end the requests in `error`.
+    async fn notify(&self, ids: &[Id], bell: &Doorbell) -> Result<(), RequestError> {
         let result = match self.notifier.ring(bell).await {
             Ok(channel) => {
-                let notified = AuditEvent::Notified {
-                    id: id.clone(),
-                    channel: channel.to_owned(),
-                };
-                self.audit.append_late(notified).await;
+                for id in ids {
+                    let notified = AuditEvent::Notified {
+                        id: id.clone(),
+                        channel: channel.to_owned(),
+                    };
+                    self.audit.append_late(notified).await;
+                }
                 Ok(())
             }
             Err(e) => {
-                tracing::warn!(request = %id, error = %e, "owner notification failed");
-                {
-                    let reason = e.to_string();
-                    end_access(&self.audit, |log| self.fail_notification(log, id, &reason)).await
-                }
+                tracing::warn!(requests = ?ids, error = %e, "owner notification failed");
+                let reason = e.to_string();
+                end_access(&self.audit, |log| self.fail_notification(log, ids, &reason)).await
             }
         };
-        self.bus.publish(id);
+        for id in ids {
+            self.bus.publish(id);
+        }
         result
     }
 
-    async fn fail_notification(&self, log: Log, id: &Id, reason: &str) -> Result<(), RequestError> {
+    async fn fail_notification(
+        &self,
+        log: Log,
+        ids: &[Id],
+        reason: &str,
+    ) -> Result<(), RequestError> {
         let now = self.clock.now();
         let mut tx = begin(&self.pool).await?;
-        let ended = sqlx::query(
-            "UPDATE requests SET status = 'error', ended_by = 'not notified', error = $1, decided_at = $2 \
-                         WHERE id = $3 AND status = 'pending'",
-        )
-        .bind(format!("could not notify the owner: {reason}"))
-        .bind(now)
-        .bind(id.as_str())
-        .execute(&mut *tx)
-        .await?;
-        let failed = AuditEvent::NotifyFailed {
-            id: id.clone(),
-            channel: self.notifier.name().to_owned(),
-            reason: bounded_text(reason.to_owned()),
-        };
-        let entries = commit_ending(&log, tx, vec![failed], now).await?;
+        let mut ended = Vec::with_capacity(ids.len());
+        let mut failed = Vec::with_capacity(ids.len());
+        for id in ids {
+            let one = sqlx::query(
+                "UPDATE requests SET status = 'error', ended_by = 'not notified', error = $1, decided_at = $2 \
+                             WHERE id = $3 AND status = 'pending'",
+            )
+            .bind(format!("could not notify the owner: {reason}"))
+            .bind(now)
+            .bind(id.as_str())
+            .execute(&mut *tx)
+            .await?;
+            if one.rows_affected() > 0 {
+                ended.push(id);
+            }
+            failed.push(AuditEvent::NotifyFailed {
+                id: id.clone(),
+                channel: self.notifier.name().to_owned(),
+                reason: bounded_text(reason.to_owned()),
+            });
+        }
+        let entries = commit_ending(&log, tx, failed, now).await?;
         // One that the owner found and approved all the same is still needed.
-        if ended.rows_affected() > 0 {
+        for id in ended {
             self.reviews.end(id);
         }
         self.settle_entries(&entries).await;

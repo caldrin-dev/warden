@@ -35,6 +35,7 @@ pub(crate) mod launch;
 mod offers;
 mod proxy_call;
 mod release;
+mod request_set;
 
 /// Largest accepted request body, in bytes.
 const BODY_LIMIT: usize = 16 * 1024;
@@ -99,6 +100,10 @@ pub fn router(state: AppState, load: ApiLoad) -> Router {
         .route(
             "/v1/requests/{id}/cancel",
             ending(post(cancel_request), BODY_LIMIT),
+        )
+        .route(
+            "/v1/permissions/request",
+            agent(post(request_set::create), request_set::BODY_LIMIT),
         )
         .route("/v1/grants", agent(get(list_grants), BODY_LIMIT))
         .route("/v1/offers", agent(get(offers::list), BODY_LIMIT))

@@ -3,7 +3,7 @@
 use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row as _};
 use warden_broker_proto::{
-    Access, AgentName, CreateRequest, CreatedResponse, Id, TargetName, fingerprint,
+    Access, AgentName, CreateRequest, CreatedResponse, Fingerprint, Id, TargetName, fingerprint,
 };
 
 use super::github_permissions::{self, StoredPermissions};
@@ -59,9 +59,118 @@ impl Attached<'_> {
     }
 }
 
+/// A pending request to store, with what must never be missing from it.
+pub(super) struct NewRow<'a> {
+    pub id: &'a Id,
+    pub fingerprint: &'a Fingerprint,
+    pub request: &'a CreateRequest,
+    pub dedupe_key: &'a str,
+    /// The token in the link to its own page.
+    pub token: &'a str,
+    pub now: i64,
+    pub expires_at: i64,
+    pub accepts_partial: bool,
+    pub release: Option<&'a ReleaseFacts>,
+    pub resolution: Option<&'a Resolution>,
+    pub permissions: Option<&'a StoredPermissions>,
+    pub set: Option<InSet<'a>>,
+}
+
+/// The place of a request in the set it was made in.
+pub(super) struct InSet<'a> {
+    pub id: &'a Id,
+    pub position: i64,
+    /// The hash of the token in the link to the page of the set.
+    pub token_hash: &'a str,
+}
+
+/// The audit entry of a new request for `subject`.
+pub(super) fn created_event(
+    id: &Id,
+    agent: &AgentName,
+    fingerprint: &Fingerprint,
+    subject: &str,
+    req: &CreateRequest,
+    by_owner: bool,
+) -> AuditEvent {
+    let how_long = match req.access {
+        // Its window has no meaning.
+        Access::Operation(_) => "once".to_owned(),
+        _ => format!("for {}", req.window),
+    };
+    AuditEvent::RequestCreated {
+        id: id.clone(),
+        agent: agent.clone(),
+        fingerprint: fingerprint.clone(),
+        summary: format!("{subject} {how_long}: {}", req.goal),
+        session: req.session.as_ref().map(ToString::to_string),
+        by: by_owner.then(|| OWNER.to_owned()),
+    }
+}
+
+/// Store `row` as a pending request of `agent`.
+///
+/// # Errors
+/// [`RequestError::AgentRevoked`], or storage failures.
+pub(super) async fn store_row(
+    conn: &mut PgConnection,
+    agent: &AgentName,
+    row: &NewRow<'_>,
+) -> Result<(), RequestError> {
+    let accepts_partial =
+        row.accepts_partial && matches!(row.request.access, Access::GithubToken(_));
+    let inserted = sqlx::query(
+        "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, \
+         approval_token_hash, status, created_at, expires_at, accepts_partial, \
+         set_id, set_position, set_token_hash) \
+         SELECT $1, $2, $3, $4, $5, $6, 'pending', $7, $8, $9, $10, $11, $12 \
+         WHERE EXISTS (SELECT 1 FROM agents WHERE name = $2 AND revoked_at IS NULL)",
+    )
+    .bind(row.id.as_str())
+    .bind(agent.as_str())
+    .bind(row.fingerprint.as_str())
+    .bind(row.dedupe_key)
+    .bind(serde_json::to_string(row.request)?)
+    .bind(sha256_hex(row.token))
+    .bind(row.now)
+    .bind(row.expires_at)
+    .bind(i64::from(accepts_partial))
+    .bind(row.set.as_ref().map(|set| set.id.as_str()))
+    .bind(row.set.as_ref().map(|set| set.position))
+    .bind(row.set.as_ref().map(|set| set.token_hash))
+    .execute(&mut *conn)
+    .await?;
+    if inserted.rows_affected() == 0 {
+        return Err(RequestError::AgentRevoked);
+    }
+    if let Some(facts) = row.release {
+        // With the request, so a release request never exists without
+        // what the owner is shown.
+        sqlx::query("INSERT INTO release_facts (request_id, facts) VALUES ($1, $2)")
+            .bind(row.id.as_str())
+            .bind(serde_json::to_string(facts)?)
+            .execute(&mut *conn)
+            .await?;
+    }
+    if let Some(resolution) = row.resolution {
+        // With the request, so a page opened in between never resolves it
+        // by name first.
+        sqlx::query("INSERT INTO github_repositories (request_id, resolution) VALUES ($1, $2)")
+            .bind(row.id.as_str())
+            .bind(serde_json::to_string(resolution)?)
+            .execute(&mut *conn)
+            .await?;
+    }
+    if let Some(permissions) = row.permissions {
+        // With the request, so it never exists without the set it grants.
+        github_permissions::store(conn, row.id, permissions).await?;
+    }
+    Ok(())
+}
+
 impl Requests {
     /// Refuse a request of an agent that is unknown or revoked.
-    async fn require_active(&self, agent: &AgentName) -> Result<(), RequestError> {
+    pub(super) async fn require_active(&self, agent: &AgentName) -> Result<(), RequestError> {
         sqlx::query("SELECT 1 FROM agents WHERE name = $1 AND revoked_at IS NULL")
             .bind(agent.as_str())
             .fetch_optional(&self.pool)
@@ -83,7 +192,6 @@ impl Requests {
             .call
             .map_or_else(Id::random, |call| call.request.clone());
         let fp = fingerprint(agent, req);
-        let body = serde_json::to_string(req)?;
         self.require_active(agent).await?;
         let asker = attached.asker();
         let Attached {
@@ -95,28 +203,13 @@ impl Requests {
             accepts_partial,
             call,
         } = attached;
-        let accepts_partial = accepts_partial && matches!(req.access, Access::GithubToken(_));
         // Checked here so a refused request writes nothing; the transaction that
         // stores one checks again.
         let mut conn = self.pool.acquire().await?;
         let now = self.clock.now();
         limits::check(&mut conn, &self.limits, agent, asker, dedupe_key, now).await?;
         drop(conn);
-        let how_long = match req.access {
-            // Its window has no meaning.
-            Access::Operation(_) => "once".to_owned(),
-            _ => format!("for {}", req.window),
-        };
-        let created = AuditEvent::RequestCreated {
-            id: id.clone(),
-            agent: agent.clone(),
-            fingerprint: fp.clone(),
-            summary: format!("{subject} {how_long}: {}", req.goal),
-            session: req.session.as_ref().map(ToString::to_string),
-            by: by_owner.then(|| OWNER.to_owned()),
-        };
-
-        let mut events = vec![created];
+        let mut events = vec![created_event(&id, agent, &fp, subject, req, by_owner)];
         if let Some(resolution) = resolution {
             events.push(resolution_event(&id, resolution));
         }
@@ -143,49 +236,21 @@ impl Requests {
             check_launch_open(&mut tx, agent, call.generation).await?;
             expires_at = expires_at.min(call.waits_until);
         }
-        let inserted = sqlx::query(
-            "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, \
-                             approval_token_hash, status, created_at, expires_at, accepts_partial) \
-                             SELECT $1, $2, $3, $4, $5, $6, 'pending', $7, $8, $9 \
-                             WHERE EXISTS (SELECT 1 FROM agents WHERE name = $10 AND revoked_at IS NULL)",
-        )
-        .bind(id.as_str())
-        .bind(agent.as_str())
-        .bind(fp.as_str())
-        .bind(dedupe_key)
-        .bind(&body)
-        .bind(sha256_hex(token))
-        .bind(now)
-        .bind(expires_at)
-        .bind(i64::from(accepts_partial))
-        .bind(agent.as_str())
-        .execute(&mut *tx)
-        .await?;
-        if inserted.rows_affected() == 0 {
-            return Err(RequestError::AgentRevoked);
-        }
-        if let Some(facts) = release {
-            // With the request, so a release request never exists without
-            // what the owner is shown.
-            sqlx::query("INSERT INTO release_facts (request_id, facts) VALUES ($1, $2)")
-                .bind(id.as_str())
-                .bind(serde_json::to_string(facts)?)
-                .execute(&mut *tx)
-                .await?;
-        }
-        if let Some(resolution) = resolution {
-            // With the request, so a page opened in between never resolves it
-            // by name first.
-            sqlx::query("INSERT INTO github_repositories (request_id, resolution) VALUES ($1, $2)")
-                .bind(id.as_str())
-                .bind(serde_json::to_string(resolution)?)
-                .execute(&mut *tx)
-                .await?;
-        }
-        if let Some(permissions) = permissions {
-            // With the request, so it never exists without the set it grants.
-            github_permissions::store(&mut tx, &id, permissions).await?;
-        }
+        let row = NewRow {
+            id: &id,
+            fingerprint: &fp,
+            request: req,
+            dedupe_key,
+            token,
+            now,
+            expires_at,
+            accepts_partial,
+            release,
+            resolution,
+            permissions,
+            set: None,
+        };
+        store_row(&mut tx, agent, &row).await?;
         commit_recorded(&self.audit, tx, events).await?;
 
         Ok(CreatedResponse {
