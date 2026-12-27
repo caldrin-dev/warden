@@ -63,15 +63,20 @@ impl Projection {
         match self {
             Self::Status => "HTTP status only.",
             Self::NodeStatus => "HTTP status only. Node address, headers and body withheld.",
-            Self::Write => "HTTP status, query metadata, evaluation ID and indexes.",
+            Self::Write => {
+                "HTTP status, query metadata, evaluation ID and indexes. Warnings and error messages withheld."
+            }
             Self::Plan => {
-                "HTTP status, query metadata, job and group names, change types, scheduling counts and indexes. Field values and warnings withheld."
+                "HTTP status, query metadata, job and group names, change types, scheduling counts and indexes. Field values, warnings, why a group could not be placed and error messages withheld."
+            }
+            Self::Evaluation | Self::Evaluations => {
+                "HTTP status, query metadata, group names, operational IDs, states, counts, timestamps and indexes. Descriptions, why a group could not be placed and error messages withheld."
             }
             Self::Allocation => {
-                "HTTP status, query metadata, job, task and group names, operational IDs, states, timestamps and indexes."
+                "HTTP status, query metadata, job, task and group names, operational IDs, states, timestamps and indexes. Task events, descriptions, such as why a task failed, and error messages withheld."
             }
             _ => {
-                "HTTP status, query metadata, workload, group, pool and datacenter names, operational IDs, states, counts, timestamps and indexes."
+                "HTTP status, query metadata, workload, group, pool and datacenter names, operational IDs, states, counts, timestamps and indexes. Descriptions, such as why a deployment failed, and error messages withheld."
             }
         }
     }

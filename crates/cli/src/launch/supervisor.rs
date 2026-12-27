@@ -221,17 +221,20 @@ pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<
         (Err(primary), Err(_)) => Err(primary.context("generation close unconfirmed")),
         (outcome, close) => outcome.and(close),
     };
-    // Whatever ended the launch: a call that the tool left may have taken effect.
-    let result = match sent.left_behind() {
-        Some(left) => result
-            .and_then(|()| anyhow::bail!("incomplete call"))
-            .context(left),
-        None => result,
+    // Whatever ended the launch: a call without its answer may have taken effect.
+    let is_open = sent.is_open();
+    let result = if is_open || sent.has_left_any() {
+        result.and_then(|()| anyhow::bail!("incomplete call"))
+    } else {
+        result
     };
-    if sent.is_open() {
-        return result
-            .and_then(|()| anyhow::bail!("incomplete stream"))
-            .context("dispatch outcome uncertain, reconcile before retrying");
+    // An agent that reads only why it failed runs the command again, with its earlier changes.
+    let result = result.map_err(|why| match sent.to_check() {
+        Some(check) => why.context(check),
+        None => why,
+    });
+    if is_open {
+        return result.context("dispatch outcome uncertain, reconcile before retrying");
     }
     result
 }

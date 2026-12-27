@@ -328,14 +328,20 @@ fn verify_calls(case: Case, state: &Broker, result: &std::process::Output) {
             );
             assert!(state.calls[index + 3].contains("purge=true"));
         }
-        Case::FailedMonitor => assert_eq!(
-            state.calls,
-            [
-                "/v1/job/demo/plan",
-                "/v1/jobs",
-                "/v1/evaluation/11111111-1111-4111-8111-111111111111?related=true"
-            ]
-        ),
+        Case::FailedMonitor => {
+            assert_eq!(
+                state.calls,
+                [
+                    "/v1/job/demo/plan",
+                    "/v1/jobs",
+                    "/v1/evaluation/11111111-1111-4111-8111-111111111111?related=true"
+                ]
+            );
+            // The job runs, so nothing may read as if it had been refused.
+            let said = String::from_utf8_lossy(&result.stderr);
+            assert!(said.contains("PUT /v1/jobs (answered 200)"), "{said}");
+            assert!(!said.contains("refused"), "{said}");
+        }
         Case::Complete => assert_eq!(
             state.calls,
             [

@@ -207,7 +207,7 @@ async fn workflow_refuses_changed_job_disabled_cas_and_stale_plan() {
     );
     assert_eq!(
         execute(&f, &root, &body["plan"], plan(9)).await,
-        StatusCode::FORBIDDEN
+        StatusCode::BAD_GATEWAY
     );
     assert_eq!(
         propose(&f, &body["run"]).await.status,
@@ -222,10 +222,11 @@ async fn failed_placement_cannot_unlock_registration() {
     let root = approve(&f, &body).await;
     let mut failed = plan(8);
     failed["FailedTGAllocs"] = json!({"app":{"NodesFiltered":2}});
-    assert_eq!(
-        execute(&f, &root, &body["plan"], failed).await,
-        StatusCode::FORBIDDEN
-    );
+    let reply = response(&f, &root, &body["plan"], failed).await;
+    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
+    // The plan was sent: neither its reason nor its status reads as a refusal.
+    let told = "was sent and answered, but Nomad cannot place every group";
+    assert!(reply.body.contains(told), "{}", reply.body);
     assert_eq!(
         propose(&f, &body["run"]).await.status,
         StatusCode::FORBIDDEN
@@ -275,7 +276,7 @@ async fn result_ids_require_the_registered_job_revision_and_matching_evaluation(
     ] {
         let mut mismatch = result.clone();
         mismatch[key] = value;
-        assert_eq!(step(&f, &eval, mismatch).await, StatusCode::FORBIDDEN);
+        assert_eq!(step(&f, &eval, mismatch).await, StatusCode::BAD_GATEWAY);
         for path in [&next, &deployment] {
             assert_eq!(propose(&f, path).await.status, StatusCode::FORBIDDEN);
         }
@@ -291,8 +292,8 @@ async fn result_ids_require_the_registered_job_revision_and_matching_evaluation(
         StatusCode::OK
     );
     for (id, index, status) in [
-        (EVAL, 9, StatusCode::FORBIDDEN),
-        (DEPLOYMENT, 8, StatusCode::FORBIDDEN),
+        (EVAL, 9, StatusCode::BAD_GATEWAY),
+        (DEPLOYMENT, 8, StatusCode::BAD_GATEWAY),
         (DEPLOYMENT, 9, StatusCode::OK),
     ] {
         assert_eq!(
@@ -337,7 +338,7 @@ async fn log_access_is_limited_to_first_allocation_matching_task_and_stream() {
     let list = get(&format!("/v1/allocations?prefix={ALLOC}"));
     assert_eq!(
         step(&f, &allocations, json!([row, other])).await,
-        StatusCode::FORBIDDEN
+        StatusCode::BAD_GATEWAY
     );
     assert_eq!(propose(&f, &list).await.status, StatusCode::FORBIDDEN);
     other["EvalID"] = json!(EVAL);
@@ -347,11 +348,11 @@ async fn log_access_is_limited_to_first_allocation_matching_task_and_stream() {
     );
     assert_eq!(
         step(&f, &list, json!([row, other])).await,
-        StatusCode::FORBIDDEN
+        StatusCode::BAD_GATEWAY
     );
     assert_eq!(step(&f, &list, json!([row])).await, StatusCode::OK);
     let detail = get(&format!("/v1/allocation/{ALLOC}?namespace=default"));
-    assert_eq!(step(&f, &detail, other).await, StatusCode::FORBIDDEN);
+    assert_eq!(step(&f, &detail, other).await, StatusCode::BAD_GATEWAY);
     assert_eq!(step(&f, &detail, row).await, StatusCode::OK);
     for (id, task, stream) in [
         (NEXT, "app", "stdout"),
@@ -535,7 +536,7 @@ async fn ambiguous_or_failed_lookup_cannot_advance_cleanup() {
         let encoded = child(&f, &raw).await;
         assert_eq!(
             scripted(&f, &encoded, &raw, reply).await.status,
-            StatusCode::FORBIDDEN
+            StatusCode::BAD_GATEWAY
         );
         assert_eq!(
             propose(&f, &get(DETAIL)).await.status,
@@ -584,7 +585,7 @@ async fn cleanup_rejects_other_jobs_and_revision_changes() {
                 );
                 step(&f, &get(DETAIL), wrong).await
             };
-            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(status, StatusCode::BAD_GATEWAY);
         }
     }
 }

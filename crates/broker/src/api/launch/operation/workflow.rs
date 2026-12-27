@@ -1,7 +1,8 @@
 //! Only the owner-approved plan can start a workflow. A successful response
 //! adds authority only for IDs read on the broker's authenticated connection.
 use super::{
-    Bytes, Digest, Failure, Method, Operation, Request, Review, Transport, denied, launch, nomad,
+    Bytes, Digest, Failure, Method, Operation, Request, Review, Transport, answered, denied,
+    launch, nomad, unfit,
 };
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
@@ -204,7 +205,7 @@ impl Workflow {
         if deploy.cleanup {
             policy.effects.push_str(" This includes two cleanup lookups limited to the registered job ID, namespace and revision. Deletion requires separate approval.");
         }
-        policy.disclosure = "Plan changes and counts, evaluation and deployment status, allocation and task names, IDs, timestamps and indexes.".into();
+        policy.disclosure = "Plan changes and counts, evaluation and deployment status, allocation and task names, IDs, timestamps and indexes. Field values, warnings, descriptions, such as why the deployment failed, why a group could not be placed and error messages withheld.".into();
         if let Some(log) = &deploy.logs
             && (!identifier(&log.task) || !matches!(log.stream.as_str(), "stdout" | "stderr"))
         {
@@ -230,7 +231,7 @@ impl Workflow {
     }
 
     pub(super) fn planned(&self, reply: &nomad::Reply) -> Result<(), Failure> {
-        let data: Value = serde_json::from_slice(&reply.body).map_err(|_| denied())?;
+        let data: Value = serde_json::from_slice(&reply.body).map_err(|_| unfit())?;
         if reply.status != 200
             || data["JobModifyIndex"].as_u64() != Some(self.index)
             || data["Diff"]["ID"] != self.job
@@ -238,14 +239,16 @@ impl Workflow {
                 data["Diff"]["Type"].as_str(),
                 Some("Added" | "Edited" | "None")
             )
-            || !(data["FailedTGAllocs"].is_null()
-                || data["FailedTGAllocs"]
-                    .as_object()
-                    .is_some_and(serde_json::Map::is_empty))
         {
-            return Err(denied());
+            return Err(unfit());
         }
-        self.state.lock().map_err(|_| denied())?.planned = true;
+        let unplaced = &data["FailedTGAllocs"];
+        if !(unplaced.is_null() || unplaced.as_object().is_some_and(serde_json::Map::is_empty)) {
+            return Err(answered(
+                "Nomad cannot place every group of the job. Warden withholds why",
+            ));
+        }
+        self.state.lock().map_err(|_| unfit())?.planned = true;
         Ok(())
     }
 

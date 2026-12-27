@@ -97,7 +97,7 @@ pub(super) async fn open(
     let (reply, client) = if let Some(upgrade) = upgrade {
         ensure!(
             status == 101 && headers.is_empty(),
-            "exec handshake refused"
+            "the exec did not open (status {status})"
         );
         let reply = Response::builder()
             .status(101)
@@ -107,7 +107,10 @@ pub(super) async fn open(
             .body(Full::new(Bytes::new()).boxed_unsync())?;
         (reply, Client::Exec(upgrade.connection, input))
     } else {
-        ensure!(status == 200, "log stream refused");
+        ensure!(
+            status == 200,
+            "the log stream did not open (status {status})"
+        );
         let head = response(Reply {
             status,
             headers,

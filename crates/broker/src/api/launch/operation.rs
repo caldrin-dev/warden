@@ -698,7 +698,8 @@ pub(in crate::api) async fn execute(
         workflow.planned(&reply)?;
     }
     if let Some(step) = &review.step {
-        step.observe(&mut reply)?;
+        // Its own refusals read as if nothing had been sent.
+        step.observe(&mut reply).map_err(|_| unfit())?;
     }
     Ok(Json(Reply {
         status: reply.status,
@@ -709,6 +710,18 @@ pub(in crate::api) async fn execute(
             .collect(),
         body_b64: STANDARD.encode(reply.body),
     }))
+}
+
+/// The end of a deployment whose call was sent and answered, because of `why`.
+fn answered(why: &str) -> Failure {
+    Failure::Client(
+        StatusCode::BAD_GATEWAY,
+        format!("the call was sent and answered, but {why}"),
+    )
+}
+
+fn unfit() -> Failure {
+    answered("the answer does not allow the next step of the deployment")
 }
 
 /// Give up the bytes of the call in `review`, which was sent and is over. A deployment keeps

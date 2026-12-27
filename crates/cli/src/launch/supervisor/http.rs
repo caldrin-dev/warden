@@ -12,7 +12,7 @@ use http_body_util::{BodyExt, Full, Limited, combinators::UnsyncBoxBody};
 use hyper::{
     Request, Response, StatusCode,
     body::{Bytes, Incoming},
-    header::{HeaderName, HeaderValue},
+    header::{CONTENT_TYPE, HeaderName, HeaderValue, RETRY_AFTER},
     server::conn::http1,
     service::service_fn,
 };
@@ -20,10 +20,14 @@ use hyper_util::rt::TokioIo;
 use warden_broker_proto::launch::{self, Reference, Reply, Transport};
 
 use super::{Generation, Step};
-use crate::launch::broker::{Use, stream};
+use crate::launch::broker::{Refused, Use, stream};
+use crate::launch::call::Call;
 use crate::launch::caller::{Caller, Gone};
 use tokio::sync::oneshot;
+#[cfg(test)]
+mod tests;
 mod transfer;
+mod withheld;
 type Body = UnsyncBoxBody<Bytes, Infallible>;
 type JobSender = oneshot::Sender<transfer::Job>;
 use crate::launch::tls::{Channel, host_matches};
@@ -223,6 +227,7 @@ enum Signed {
 /// leaves, so that its outcome is recorded.
 async fn call(
     signed: Use,
+    target: &str,
     caller: &Arc<Caller>,
     generation: &Generation<'_>,
 ) -> Result<Response<Bytes>> {
@@ -245,6 +250,15 @@ async fn call(
     let _ = caller.answered.set(answer.status);
     let reply = response(answer)?;
     generation.sent.finish(caller);
+    if withheld::is_partial(target, reply.body()) && generation.sent.is_first_partial() {
+        crate::tell(&format!(
+            "warden: the answer to {} lacks what warden withholds, such as descriptions, error \
+             messages, changed values and why a group could not be placed. If one is missing or \
+             empty, that does not mean that there is none. This is said once, and holds for later \
+             answers too",
+            caller.name()
+        ));
+    }
     Ok(reply)
 }
 
@@ -266,6 +280,7 @@ async fn dispatch(
         None
     };
     let request = capture(req, expected, upgrade.is_some(), input.is_some()).await?;
+    let _ = caller.call.set(Call::of(&request));
     // It can be the same call again, which must not be done twice.
     if generation.sent.look().await {
         return Err(Gone::Afterwards.into());
@@ -336,7 +351,9 @@ async fn dispatch(
     }
     generation.sent.begin(caller);
     let reply = match signed {
-        Signed::Call(signed) => call(signed, caller, generation).await?,
+        Signed::Call(signed) => {
+            call(signed, &body.request.path_and_query, caller, generation).await?
+        }
         Signed::Stream(opening) => {
             return tokio::select! {
                 biased;
@@ -357,6 +374,35 @@ async fn dispatch(
     Ok(reply.map(|body| Full::new(body).boxed_unsync()))
 }
 
+/// What the tool gets for a call that failed because of `why`. It learns the reason only from
+/// the broker. `is_sent` says that a call was sent whose outcome is not known.
+fn denial(why: &anyhow::Error, is_sent: bool) -> Response<Body> {
+    let refused = why.downcast_ref::<Refused>();
+    let mut denial = Response::new(match refused {
+        Some(refused) => Full::new(format!("warden: {refused}").into()).boxed_unsync(),
+        None => Full::new(Bytes::new()).boxed_unsync(),
+    });
+    let limited = refused
+        .filter(|refused| refused.status == StatusCode::TOO_MANY_REQUESTS && !refused.may_be_sent);
+    *denial.status_mut() = if limited.is_some() {
+        StatusCode::TOO_MANY_REQUESTS
+    } else if is_sent && !why.is::<Gone>() {
+        StatusCode::BAD_GATEWAY
+    } else {
+        // Many tools repeat a call by themselves after a bad gateway.
+        StatusCode::FORBIDDEN
+    };
+    let headers = denial.headers_mut();
+    if refused.is_some() {
+        let text = HeaderValue::from_static("text/plain; charset=utf-8");
+        headers.insert(CONTENT_TYPE, text);
+    }
+    if let Some(seconds) = limited.and_then(|refused| refused.retry_after) {
+        headers.insert(RETRY_AFTER, seconds.into());
+    }
+    denial
+}
+
 pub(super) async fn serve(
     channel: Channel,
     caller: &Arc<Caller>,
@@ -364,7 +410,7 @@ pub(super) async fn serve(
 ) -> Result<()> {
     let (tx, mut rx) = oneshot::channel();
     let sender = Mutex::new(Some(tx));
-    // Why a request was refused. The tool learns only that it was.
+    // Why a request was refused.
     let failed = Mutex::new(None);
     let service = service_fn(|req| async {
         generation.pending.fetch_add(1, Ordering::AcqRel);
@@ -375,13 +421,7 @@ pub(super) async fn serve(
             Err(anyhow::anyhow!("unexpected pipelining"))
         };
         let response = result.unwrap_or_else(|e| {
-            let mut denial = Response::new(Full::new(Bytes::new()).boxed_unsync());
-            // Many tools repeat a call by themselves after a bad gateway.
-            *denial.status_mut() = if generation.sent.is_open() && !e.is::<Gone>() {
-                StatusCode::BAD_GATEWAY
-            } else {
-                StatusCode::FORBIDDEN
-            };
+            let denial = denial(&e, generation.sent.is_open());
             failed
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -422,7 +462,6 @@ pub(super) async fn serve(
         Ok::<_, anyhow::Error>(())
     }
     .await;
-    let refused = "launch operation refused";
     let failure = failed.lock().unwrap_or_else(PoisonError::into_inner).take();
     // A tool that gave up on a call that was not sent may go on, and says itself how it ends.
     if let Some(why) = failure {
@@ -430,8 +469,14 @@ pub(super) async fn serve(
             generation.leave(why);
             return Ok(());
         }
+        // Several calls can be under way, so this names the one that ends the launch.
+        let what = if generation.sent.has(caller) {
+            "failed"
+        } else {
+            "was not sent"
+        };
         // Before `result`: the refusal cannot reach a tool that left, which says less.
-        return Err(why.context(refused));
+        return Err(why.context(format!("{} {what}", caller.name())));
     }
     if let Err(why) = result {
         if !streamed && caller.left().await.unwrap_or(false) {
@@ -444,7 +489,10 @@ pub(super) async fn serve(
         }
         return Err(why);
     }
-    ensure!(sender.lock().is_ok_and(|v| v.is_none()), refused);
+    ensure!(
+        sender.lock().is_ok_and(|v| v.is_none()),
+        "the command connected without making a call"
+    );
     generation.pending.fetch_sub(1, Ordering::AcqRel);
     Ok(())
 }
