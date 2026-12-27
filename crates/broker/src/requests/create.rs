@@ -7,6 +7,7 @@ use warden_broker_proto::{
     Access, AgentName, CreateRequest, CreatedResponse, GithubTokenAccess, Id,
 };
 
+use super::automatic::permission_slot;
 use super::github_permissions::{self, StoredPermissions};
 use super::insert::{Attached, check_key_unbound, existing_request};
 use super::limits::Place;
@@ -73,12 +74,13 @@ pub(super) fn not_requested_here(access: &Access) -> RequestError {
 }
 
 /// The slot that a pending request of `agent` for `access` holds, or `None` for an API
-/// secret, whose slot depends on the methods and the path its policy allows, and for a call
-/// or the permission for calls, which are not requested here.
+/// secret, whose slot depends on the methods and the path its policy allows, for a call, which
+/// is not requested here, and for a permission that no call can need.
 fn known_slot(agent: &AgentName, access: &Access) -> Option<String> {
     match access {
         Access::Ssh { target, .. } => Some(format!("{agent}|ssh|{target}")),
-        Access::Api { .. } | Access::Operation(_) | Access::Permission(_) => None,
+        Access::Api { .. } | Access::Operation(_) => None,
+        Access::Permission(wanted) => permission_slot(agent, wanted),
         Access::CommitSigning {} => Some(format!("{agent}|commit_signing")),
         // One pending request per repositories and extra permissions, as approving
         // compares them: the owner's default is not part of it.
