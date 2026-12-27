@@ -655,6 +655,23 @@ pub enum AuditEvent {
         /// Name of the channel that delivered the notification.
         channel: String,
     },
+    /// A rule approved all the calls of `warden launch` that it can in one day. Written
+    /// once a day per rule. The refusals until the next day are not recorded.
+    LaunchCallLimitReached {
+        /// The rule.
+        rule_id: Id,
+        /// The agent.
+        agent: AgentName,
+        /// The limit.
+        limit: u32,
+    },
+    /// The owner was told that a rule reached its daily limit of calls.
+    LaunchCallLimitNotified {
+        /// The rule.
+        rule_id: Id,
+        /// Name of the channel that delivered the notification.
+        channel: String,
+    },
     /// Sessions refused for one grant were counted over one minute instead of
     /// recorded one by one.
     RelaySessionsRefusedHeld {

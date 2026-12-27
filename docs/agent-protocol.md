@@ -714,7 +714,9 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
   name) and `body_b64` (at most 1 MiB decoded). Limit methods to 32 bytes.
   Include the effective `accept` header, inserting `*/*` if absent before
   sorting. Proposals share the agent's [pending and sliding-window limits](configuration.md#request-limits)
-  before catalog lookup. Cancellation and failed delivery leave the rate charge intact.
+  before catalog lookup. Cancellation and failed delivery leave the rate charge intact. One that
+  a rule approves counts against the [daily limit of that
+  rule](configuration.md#calls-that-a-rule-approves) instead.
   Omit `accept-encoding`, `sec-websocket-*`
   and [reserved headers](proxy-operation.md#request-and-operation-hashes).
   All base64 uses standard padding. The result contains `operation_b64`
@@ -753,7 +755,9 @@ lease ends. The envelope's `dispatch_before` and `end_before` are the latest tim
 the end of the approval. A renewal keeps the launch alive and extends no approval. Expired or
 lost review state can return a refusal instead of a status. No operation
 survives a broker restart as usable authority. `create` and `deploy` answer 429 when the broker
-[holds too many calls](proxy-operation.md#a-call-is-a-request) of the agent.
+[holds too many calls](proxy-operation.md#a-call-is-a-request) of the agent. They also do when the
+agent is over a request limit or the rule for the call reached its daily limit. `Retry-After` then
+gives the wait in seconds, and the message says which limit it is.
 
 ### Launcher streams
 

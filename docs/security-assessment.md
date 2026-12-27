@@ -9,8 +9,10 @@ withholds, so a rule for the plain list does not cover one. A rule to plan a job
 guess of a value stored in that job. The review says so in red, and so does every page that shows
 such a call. A call that could be read in two ways never matches
 a rule for a known action, a changed destination or launcher policy stops the rule, and
-removing it stops its running calls. No rule exists until the owner signs it, so the ratings do
-not change. See [the threat model](threat-model.md#automatic-approvals).
+removing it stops its running calls. The calls that a rule approves do not count against the agent's
+request limits, only against 100000 a day per rule, which bounds the disk (about 1.2 GB a day) and
+not misuse: secrets can be searched for through a filter that much faster. No rule exists until the
+owner signs it, so the ratings do not change. See [the threat model](threat-model.md#automatic-approvals).
 
 **2026-12-26, one GitHub client.** Calls to GitHub share one HTTP client, with the same
 TLS, redirect, proxy and time limits, that keeps idle connections for 30 seconds. It holds

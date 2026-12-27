@@ -160,7 +160,10 @@ the owner.
   job and a body that names another object than the path. The page warns in red that the call
   is unknown to warden.
 - **When the target's address, credentials or TLS settings, or the launcher policy, change,** the
-  rule stops and shows **Needs review**, and the call asks the owner.
+  rule stops and shows **Needs review**, and the call asks the owner. It then counts as a request.
+- **These calls do not count against the agent's [request
+  limits](configuration.md#request-limits),** because they ring nobody. One rule approves up to
+  [100000 calls a day](configuration.md#calls-that-a-rule-approves). A deployment counts as one.
 - **Pausing or removing the rule, or its end date,** ends what it approved. A call that is waiting for
   its answer is cut off, and a deployment gets no further step. What was already sent may
   still take effect.

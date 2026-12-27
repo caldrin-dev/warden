@@ -128,8 +128,8 @@ the page says it allows. Before step 1, let running launches end: an operation i
 have been carried out.
 
 To go back to 0.36.0, restore the backup of step 2 into a new database. The new broker writes
-the audit entry types `request_unheard` and `operation_lost`, and 0.36.0 refuses a log that
-holds one. Put the CLI back to 0.36.0 too on machines that use `warden launch`: 0.36.0 refuses
+the audit entry types `request_unheard`, `operation_lost`, `launch_call_limit_reached` and
+`launch_call_limit_notified`, and 0.36.0 refuses a log that holds one. Put the CLI back to 0.36.0 too on machines that use `warden launch`: 0.36.0 refuses
 a launch of the new CLI.
 
 From 0.35.0 or earlier, follow [the next section](#the-audit-log-moves-to-postgresql), and apply

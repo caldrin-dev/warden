@@ -14,7 +14,7 @@ use warden_broker_proto::{
 use super::automatic::{PreparedRules, Rule, RulePlan, store_decision};
 use super::decide::approve_row;
 use super::insert::{Attached, Call};
-use super::limits::{self, Place};
+use super::limits::Place;
 use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
 use super::{
@@ -54,6 +54,14 @@ macro_rules! is_operation {
 }
 pub(super) use is_operation;
 
+/// What let a call read the secret backend, before which one of these is taken.
+pub(crate) enum Admission {
+    /// A rule that was charged for it, and approves it.
+    Rule(Box<Rule>),
+    /// A place among the agent's requests: it asks the owner.
+    Place(Place),
+}
+
 /// The slot of `agent`'s request for operation `id`. Each operation has its own, and
 /// [`is_operation`] tells it from the slots of other requests.
 fn slot(agent: &AgentName, id: &Id) -> String {
@@ -61,23 +69,23 @@ fn slot(agent: &AgentName, id: &Id) -> String {
 }
 
 impl Requests {
-    /// Store a request of `agent` for the call in `review`, which `access` describes. The rule
-    /// in `by_rule` approves it at once if it still stands. Else the owner is notified in the
-    /// background. `place` was taken before the backend was read.
+    /// Store a request of `agent` for the call in `review`, which `access` describes. A rule
+    /// that let it in approves it at once if it still stands. Else the owner is notified in
+    /// the background.
     ///
     /// # Errors
     /// [`RequestError::Limited`]; [`RequestError::Rejected`] if the launch ended or has a
     /// deployment already; storage failures. The review is not kept then.
     pub(crate) async fn create_operation(
         &self,
+        state: &AppState,
         agent: &AgentName,
         access: OperationAccess,
         goal: &Goal,
         review: Review,
-        place: Place,
-        by_rule: Option<(AppState, Rule)>,
+        admission: Admission,
     ) -> Result<CreatedResponse, RequestError> {
-        let this = self.clone();
+        let (this, state) = (self.clone(), state.clone());
         let agent = agent.clone();
         let subject = summary(&access);
         let request = CreateRequest {
@@ -92,21 +100,9 @@ impl Requests {
         detached(&self.background, async move {
             let id = Id::random();
             this.reviews.insert(&id, review)?;
-            let approved = match &by_rule {
-                Some(by_rule) => {
-                    this.approve_by_rule(by_rule, &request, &subject, &id, place)
-                        .await
-                }
-                None => Ok(None),
-            };
-            let stored = match approved {
-                Ok(Some(approved)) => Ok(approved),
-                Ok(None) => {
-                    this.store_operation(&agent, &request, &subject, &id, place)
-                        .await
-                }
-                Err(e) => Err(e),
-            };
+            let stored = this
+                .decide_or_ask(&state, &agent, &request, &subject, &id, admission)
+                .await;
             if let Err(e) = &stored {
                 this.reviews.end(&id);
                 if let RequestError::Limited(refusal) = e {
@@ -118,18 +114,45 @@ impl Requests {
         .await
     }
 
-    /// Store the request `id` for a held call and approve it by the rule in `by_rule`, in one
-    /// commit with the entries for both, as an approval of the owner does it. `None`, with
-    /// nothing stored, if the rule stands no more.
-    async fn approve_by_rule(
+    /// Store the request `id` for a held call: approved by the rule that let it in, or waiting
+    /// for the owner.
+    async fn decide_or_ask(
         &self,
-        by_rule: &(AppState, Rule),
+        state: &AppState,
+        agent: &AgentName,
         request: &CreateRequest,
         subject: &str,
         id: &Id,
-        place: Place,
+        admission: Admission,
+    ) -> Result<CreatedResponse, RequestError> {
+        let place = match admission {
+            Admission::Place(place) => place,
+            Admission::Rule(rule) => {
+                let approved = self.approve_by_rule(state, &rule, request, subject, id);
+                if let Some(approved) = approved.await? {
+                    return Ok(approved);
+                }
+                // The rule was stopped meanwhile, so this counts like any request that asks
+                // the owner.
+                self.reserve_place(agent).await?
+            }
+        };
+        self.store_operation(agent, request, subject, id, place)
+            .await
+    }
+
+    /// Store the request `id` for a held call and approve it by `rule`, in one commit with
+    /// the entries for both, as an approval of the owner does it. `None`, with nothing
+    /// stored, if the rule stands no more. It takes no place among the agent's requests, as
+    /// nobody is asked: the rule was charged for it.
+    async fn approve_by_rule(
+        &self,
+        state: &AppState,
+        rule: &Rule,
+        request: &CreateRequest,
+        subject: &str,
+        id: &Id,
     ) -> Result<Option<CreatedResponse>, RequestError> {
-        let (state, rule) = by_rule;
         let agent = &rule.scope.agent;
         let review = self.held(id)?;
         let scope = review.op.scope();
@@ -153,10 +176,8 @@ impl Requests {
         let Some(passkey) = rule.standing(&mut tx, now).await? else {
             return Ok(None);
         };
-        let asker = limits::Asker::Agent(Some(place));
-        limits::check(&mut tx, &self.limits, agent, asker, &slot, now).await?;
-        limits::give_up(&mut tx, agent, Some(place)).await?;
-        // History tells by this that a rule decided. No link has it as its token.
+        // History and the request limits tell by this that a rule decided. No link has it as
+        // its token.
         let hash = format!("automatic:{id}");
         sqlx::query(
             "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, \

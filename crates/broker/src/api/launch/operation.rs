@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     operation::{Status, nomad},
-    requests::{Place, RequestError},
+    requests::{Admission, RequestError, automatic::CallType},
 };
 use axum::{
     Json,
@@ -344,8 +344,8 @@ async fn propose(
         .reserve(signer.agent(), issued, line.len() + details.len())
         .map_err(no_room)?;
     // Before the backend is read. A step of an approved deployment asks nobody.
-    let place = match &step {
-        None => Some(state.requests.take_place(signer.agent()).await?),
+    let admission = match &step {
+        None => Some(admit(state, &launch, &policy, workflow.as_ref()).await?),
         Some(_) => None,
     };
     let destination = launch.proposal_destination(state, step.as_ref()).await?;
@@ -409,8 +409,8 @@ async fn propose(
         details,
     };
     let operation_b64 = review.encoded.clone();
-    let status = match place {
-        Some(place) => ask(state, signer.agent(), access, review, place).await?,
+    let status = match admission {
+        Some(admission) => ask(state, access, review, admission).await?,
         None => deliver_step(state, review).await?,
     };
     Ok(Json(Entry {
@@ -419,24 +419,52 @@ async fn propose(
     }))
 }
 
-/// Have a rule approve the call in `review`, which `access` describes, or ask the owner.
+/// Charge the rule for calls such as this one of `launch`, if there is one, or take a place
+/// among the agent's requests. Only the second can ring the owner, so only that counts against
+/// the request limits.
+async fn admit(
+    state: &AppState,
+    launch: &Launch,
+    policy: &nomad::Classification,
+    deploy: Option<&Workflow>,
+) -> Result<Admission, Failure> {
+    let call = CallType {
+        target: &launch.target,
+        project: &launch.project,
+        repository: &launch.repository,
+        place: &policy.permission.action.place(&policy.provider),
+        permission: &policy.permission,
+        logs: deploy.is_some_and(|deploy| deploy.log.is_some()),
+    };
+    let (requests, agent) = (&state.requests, &launch.agent);
+    let rule = requests.charged_rule(agent, &launch.fingerprint, call);
+    Ok(match Box::pin(rule).await.map_err(not_handed_out)? {
+        Some(rule) => Admission::Rule(Box::new(rule)),
+        None => Admission::Place(requests.take_place(agent).await?),
+    })
+}
+
+/// Have the rule that let the call in `review` in approve it, or ask the owner. `access`
+/// describes the call.
 async fn ask(
     state: &AppState,
-    agent: &AgentName,
     access: OperationAccess,
     review: Review,
-    place: Place,
+    admission: Admission,
 ) -> Result<launch::Status, Failure> {
-    let goal = review.goal().clone();
-    let key = &review.launch.fingerprint;
-    let rule = state
-        .requests
-        .operation_rule(agent, key, review.rule_scope());
-    let rule = Box::pin(rule).await.map_err(not_handed_out)?;
-    let by_rule = rule.map(|rule| (state.clone(), rule));
-    let created = state
-        .requests
-        .create_operation(agent, access, &goal, review, place, by_rule);
+    let (goal, agent) = (review.goal().clone(), review.agent().clone());
+    let requests = &state.requests;
+    let admission = match admission {
+        Admission::Rule(rule) => {
+            let rule = requests.covering_rule(*rule, review.rule_scope());
+            match Box::pin(rule).await.map_err(not_handed_out)? {
+                Some(rule) => Admission::Rule(Box::new(rule)),
+                None => Admission::Place(requests.take_place(&agent).await?),
+            }
+        }
+        place @ Admission::Place(_) => place,
+    };
+    let created = requests.create_operation(state, &agent, access, &goal, review, admission);
     let created = Box::pin(created).await.map_err(not_handed_out)?;
     Ok(if created.automatic.is_some() {
         launch::Status::Approved

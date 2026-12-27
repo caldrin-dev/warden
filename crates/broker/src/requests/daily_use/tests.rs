@@ -121,6 +121,57 @@ async fn take_daily_use_counts_per_grant() {
     assert!(f.requests.take_daily_use(&second, &call()).await.unwrap());
 }
 
+/// A rule has columns and a limit of its own, whatever a grant with the same ID used.
+#[tokio::test]
+async fn a_rule_stops_at_its_own_limit_and_is_told_once_a_day() {
+    let mut f = fixture(1).await;
+    f.requests = f.requests.with_launch_calls_per_day(2);
+    let rule = grant(&f.requests, "11111111111111111111111111111111").await;
+    let mut conn = f.requests.pool.acquire().await.unwrap();
+    sqlx::raw_sql(
+        "SET session_replication_role = replica;
+         INSERT INTO automatic_rules (id, agent, repository, extras, revision, state, generation)
+         VALUES ('11111111111111111111111111111111', 'a', 'operation:x', '', 1, 'enabled', 1)",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    drop(conn);
+    let kind = DailyUse::LaunchCall {
+        target: "scheduler".parse().unwrap(),
+    };
+    assert!(f.requests.take_daily_use(&rule, &call()).await.unwrap());
+    for left in [true, true, false, false] {
+        let taken = f.requests.take_daily_use(&rule, &kind).await.unwrap();
+        assert_eq!(taken, left);
+    }
+    assert_eq!(f.requests.secs_to_next_day(), 86_395);
+
+    let agent = AgentName::try_from("build-agent".to_owned()).unwrap();
+    for day in 1..=2 {
+        for _ in 0..2 {
+            f.requests.daily_limit_reached(&agent, &rule, &kind).await;
+        }
+        let bell = f.notifier.next().await;
+        assert_eq!(
+            bell.message,
+            "An automatic approval rule approved 2 of its calls to scheduler today, so further \
+             calls of that type fail until 00:00 UTC. If you do not expect this many, remove \
+             the rule."
+        );
+        assert_eq!(bell.url.as_str(), "https://warden.example.ts.net/automatic");
+        assert_eq!(f.notifier.rung().len(), day);
+        let log = crate::testkit::audit_text(&f.requests.pool).await;
+        assert_eq!(
+            log.matches("launch_call_limit_reached").count(),
+            day,
+            "{log}"
+        );
+        f.clock.advance(DAY);
+    }
+    assert!(f.requests.take_daily_use(&rule, &kind).await.unwrap());
+}
+
 #[tokio::test]
 async fn the_limit_is_recorded_and_told_once_a_day() {
     let f = fixture(7).await;

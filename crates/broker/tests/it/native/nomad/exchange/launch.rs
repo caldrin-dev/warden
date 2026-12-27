@@ -23,6 +23,7 @@ mod endings;
 mod recorded;
 mod removed_passkey;
 mod requests;
+mod rule_limits;
 mod rules;
 mod streaming;
 mod times;
