@@ -64,10 +64,11 @@ impl Requests {
             self.expire_due(Scope::Request(id.clone())).await?;
             row = self.status_row(agent, id).await?;
         }
-        if is_approved_call(&row)? {
-            return self.approved_call(id).await;
+        match approved_without_grant(&row)? {
+            Some(Access::Operation(_)) => self.approved_call(id).await,
+            Some(Access::Permission(_)) => self.approved_permission(id).await,
+            _ => to_status(&row),
         }
-        to_status(&row)
     }
 
     async fn status_row(&self, agent: &AgentName, id: &Id) -> Result<PgRow, RequestError> {
@@ -165,7 +166,7 @@ impl Requests {
             {
                 return Err(RequestError::Rejected(NOT_IN_PART.to_owned()));
             }
-            _ => (self.destination(&request.access).await?, None),
+            _ => (self.destination(&agent, &request.access).await?, None),
         };
         let api = match (&destination, choice) {
             (super::Destination::Api(_), Some(choice)) => {
@@ -395,16 +396,16 @@ pub(super) async fn end_grants(
     Ok(requests)
 }
 
-/// Whether the request in `row` is for a call through `warden launch` that the owner approved.
-/// It has no grant: the ledger of the calls says what became of it.
-fn is_approved_call(row: &PgRow) -> Result<bool, RequestError> {
+/// What the request in `row` asks for, if it was approved and has no grant. The ledger says what
+/// became of a call through `warden launch`, and its rule what became of a permission.
+fn approved_without_grant(row: &PgRow) -> Result<Option<Access>, RequestError> {
     if row.try_get::<&str, _>("status")? != "approved"
         || row.try_get::<Option<&str>, _>("view")?.is_some()
     {
-        return Ok(false);
+        return Ok(None);
     }
     let request: CreateRequest = serde_json::from_str(row.try_get("body")?)?;
-    Ok(matches!(request.access, Access::Operation(_)))
+    Ok(Some(request.access))
 }
 
 fn to_status(row: &PgRow) -> Result<RequestStatus, RequestError> {

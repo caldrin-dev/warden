@@ -3,22 +3,18 @@
 //! backend is not read, so a destination that changed since the rule was saved is found out
 //! by the real request, which then asks the owner.
 
-use serde::Deserialize as _;
 use warden_broker_proto::permissions::{Answer, OperationPermission};
 use warden_broker_proto::{Access, AgentName, Window};
 
 use super::operation::{CallType, OperationScope, launcher_policy};
 use super::{RuleScope, RuleTarget, refused};
-use crate::operation::permission::{Action, Permission};
+use crate::operation::permission::Permission;
 use crate::requests::create::OVER_PROVIDER_LIMIT;
 use crate::requests::{DailyUse, RequestError, Requests};
 
 /// Why no call can be made, whoever approves. It does not say which part is not enrolled.
-const NOT_ENROLLED: &str = "this agent is not enrolled for launches of this project and \
+pub(super) const NOT_ENROLLED: &str = "this agent is not enrolled for launches of this project and \
                             repository on this target";
-
-/// Why no call can need the permission.
-const UNKNOWN_ACTION: &str = "warden does not know this action";
 
 impl RuleScope {
     /// The answer of a rule that approves, if it does not end before `end`. Each grant that it
@@ -72,12 +68,8 @@ impl Requests {
         wanted: &OperationPermission,
         end: i64,
     ) -> Result<Answer, RequestError> {
-        let action = Action::deserialize(&wanted.action).map_err(|_| refused(UNKNOWN_ACTION))?;
-        let place = action.place(&wanted.provider);
-        let permission = Permission {
-            action,
-            resource: wanted.resource.clone(),
-        };
+        let permission = Permission::asked(wanted).map_err(refused)?;
+        let place = permission.action.place(&wanted.provider);
         let call = CallType {
             target: &wanted.target,
             project: &wanted.project,

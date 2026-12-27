@@ -7,7 +7,7 @@ use warden_broker_proto::github_token::GrantRepository;
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{Access, AgentName, ApiGrant, CommitSigningGrant, Window};
 
-use super::{ENABLED, NEEDS_REVIEW, OperationScope, Rule, RuleScope, extras_slot, refused};
+use super::{ENABLED, NEEDS_REVIEW, OperationScope, PAUSED, Rule, RuleScope, extras_slot, refused};
 use crate::policy::{GithubPermissionPolicy, SshMode};
 use crate::requests::{Destination, ReleaseFacts, RequestError, Requests, sha256_hex};
 
@@ -348,7 +348,7 @@ impl Requests {
         agent: &AgentName,
         index: (String, String),
     ) -> Result<Option<Rule>, RequestError> {
-        self.rule_in_state(agent, index, ENABLED).await
+        self.rule_in_state(agent, index, &[ENABLED]).await
     }
 
     /// The rule of `agent` that needs review in the slot of `target`, which a new version
@@ -358,7 +358,18 @@ impl Requests {
         agent: &AgentName,
         target: &RuleTarget,
     ) -> Result<Option<Rule>, RequestError> {
-        self.rule_in_state(agent, target.slot()?, NEEDS_REVIEW)
+        self.rule_in_state(agent, target.slot()?, &[NEEDS_REVIEW])
+            .await
+    }
+
+    /// The rule of `agent` for calls of the type in `scope`, in whatever state it is.
+    pub(super) async fn rule_for_slot_of(
+        &self,
+        agent: &AgentName,
+        scope: &OperationScope,
+    ) -> Result<Option<Rule>, RequestError> {
+        let index = (scope.slot()?, extras_slot(None));
+        self.rule_in_state(agent, index, &[ENABLED, NEEDS_REVIEW, PAUSED])
             .await
     }
 
@@ -366,15 +377,15 @@ impl Requests {
         &self,
         agent: &AgentName,
         index: (String, String),
-        state: &'static str,
+        states: &[&'static str],
     ) -> Result<Option<Rule>, RequestError> {
         let row = sqlx::query(rules_where!(
-            "agent = $1 AND repository = $2 AND extras = $3 AND state = $4"
+            "agent = $1 AND repository = $2 AND extras = $3 AND state = ANY($4)"
         ))
         .bind(agent.as_str())
         .bind(&index.0)
         .bind(&index.1)
-        .bind(state)
+        .bind(states)
         .fetch_optional(&self.pool)
         .await?;
         let Some(row) = row else { return Ok(None) };

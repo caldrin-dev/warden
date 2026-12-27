@@ -65,7 +65,10 @@ impl CurrentSettings {
                 settings: policy.settings.clone(),
             }),
             Destination::GithubToken(policy) => Some(Self::github_app(policy)),
-            Destination::Api(_) | Destination::CommitSigning(_) | Destination::Operation(_) => None,
+            Destination::Api(_)
+            | Destination::CommitSigning(_)
+            | Destination::Operation(_)
+            | Destination::Permission(_) => None,
         })
     }
 

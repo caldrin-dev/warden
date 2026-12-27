@@ -6,7 +6,6 @@ use sqlx::postgres::PgRow;
 use url::Url;
 use warden_broker_proto::{Access, AgentName, CreateRequest, Fingerprint, Id, PendingRequest};
 
-use super::create::not_requested_here;
 use super::ended::NotPending;
 use super::revocation::end_access;
 use super::transition::detached;
@@ -155,7 +154,7 @@ impl Requests {
                 continue;
             };
             if !backend_out {
-                match self.destination(&entry.request.access).await {
+                match self.destination(&entry.agent, &entry.request.access).await {
                     Ok(destination) => entry.destination = Some(destination),
                     Err(e) => {
                         backend_out = matches!(e, RequestError::Unavailable(_));
@@ -216,8 +215,8 @@ impl Requests {
     /// Their number is bounded by its pending limit. This only reads: it asks
     /// nobody, records nothing and uses up no limit. The approval token's hash is
     /// not among the columns read, so it cannot reach the agent from here. The calls through
-    /// `warden launch` are listed only with `operations`: a client that does not know that
-    /// kind could not read the list.
+    /// `warden launch` are listed only with `operations`, and the permissions for such calls
+    /// only with `permissions`: a client that does not know a kind could not read the list.
     ///
     /// # Errors
     /// Storage failures, or stored requests of which none can be read. When some can, the
@@ -226,16 +225,19 @@ impl Requests {
         &self,
         agent: &AgentName,
         operations: bool,
+        permissions: bool,
     ) -> Result<Vec<PendingRequest>, RequestError> {
         let rows = sqlx::query(concat!(
             "SELECT id, fingerprint, body, created_at, expires_at FROM requests \
              WHERE agent = $1 AND status = 'pending' AND expires_at > $2 AND ($3 OR NOT ",
             super::operation::is_operation!(),
-            ") ORDER BY expires_at, rowid"
+            ") AND ($4 OR starts_with(dedupe_key, agent || '|permission|') IS NOT TRUE) \
+             ORDER BY expires_at, rowid"
         ))
         .bind(agent.as_str())
         .bind(self.clock.now())
         .bind(operations)
+        .bind(permissions)
         .fetch_all(&self.pool)
         .await?;
         super::grants::readable(&rows, "request", |row| {
@@ -265,8 +267,12 @@ impl Requests {
         })
     }
 
-    /// The current policy of what `access` names.
-    pub(super) async fn destination(&self, access: &Access) -> Result<Destination, RequestError> {
+    /// The current policy of what `access` names, for `agent`.
+    pub(super) async fn destination(
+        &self,
+        agent: &AgentName,
+        access: &Access,
+    ) -> Result<Destination, RequestError> {
         Ok(match access {
             Access::Ssh { target, .. } => Destination::Ssh(self.backend.ssh_target(target).await?),
             Access::Api { secret, .. } => Destination::Api(
@@ -285,7 +291,9 @@ impl Requests {
                 repository, tag, ..
             } => Destination::Release(self.release_policy(repository, tag).await?),
             Access::Operation(call) => Destination::Operation(call.digest.clone()),
-            Access::Permission(_) => return Err(not_requested_here(access)),
+            Access::Permission(wanted) => {
+                Destination::Permission(Box::new(self.permission_terms(agent, wanted).await?))
+            }
         })
     }
 

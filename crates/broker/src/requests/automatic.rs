@@ -33,7 +33,10 @@ macro_rules! rules_where {
                     EXISTS(SELECT 1 FROM agents a
                            WHERE a.name = c.agent AND a.revoked_at IS NOT NULL) AS agent_revoked,
                     (SELECT i.rule_identity FROM agent_identities i
-                     WHERE i.name = c.agent AND i.revoked_at IS NULL) AS enrolled_key
+                     WHERE i.name = c.agent AND i.revoked_at IS NULL) AS enrolled_key,
+                    EXISTS(SELECT 1 FROM automatic_decisions d
+                           WHERE d.rule_id = c.id
+                             AND d.grant_id IS NULL AND d.operation IS NULL) AS asked_ahead
              FROM current_automatic_rules c WHERE ",
             $condition
         )
@@ -49,6 +52,7 @@ pub(crate) use eligible::{ENROLL_COMMAND, Eligibility};
 pub(crate) use file::FileEntry;
 mod listed;
 mod operation;
+mod permission;
 mod prepare;
 mod scheduled;
 mod scope;
@@ -56,6 +60,8 @@ mod standing;
 
 pub(super) use operation::store_decision;
 pub(crate) use operation::{CallType, OperationScope, launcher_policy};
+pub use permission::PermissionTerms;
+pub(super) use permission::permission_slot;
 
 pub(crate) use listed::{RuleList, UnreadableRule};
 pub(crate) use scope::{
@@ -75,6 +81,7 @@ pub(crate) const NEW_REQUEST_NEEDED: &str = "This rule is for one exact release,
 
 const ENABLED: &str = "enabled";
 const NEEDS_REVIEW: &str = "needs_review";
+const PAUSED: &str = "paused";
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -138,7 +145,12 @@ impl RuleScope {
         {
             return Err(refused("grant cap exceeds the provider limit"));
         }
-        if self.window_at(self.cap, now).is_none() {
+        let is_over = match &self.target {
+            // It gives no grant, so there is no shortest one that has to fit.
+            RuleTarget::Operation(_) => self.expires_at.is_some_and(|end| end <= now),
+            _ => self.window_at(self.cap, now).is_none(),
+        };
+        if is_over {
             return Err(refused("choose an end date in the future"));
         }
         Ok(())
@@ -183,6 +195,7 @@ pub(crate) fn page_fixture() -> (Rule, RulePlan) {
         scope,
         state: "enabled".to_owned(),
         key: BoundKey::Live,
+        asked_ahead: false,
         generation: 1,
     };
     (rule, plan)
@@ -245,6 +258,8 @@ pub(crate) struct Rule {
     pub state: String,
     /// What became of the key that the owner approved.
     pub key: BoundKey,
+    /// Whether an agent asked for a version of it before any call needed it.
+    pub asked_ahead: bool,
     generation: i64,
 }
 
@@ -290,6 +305,7 @@ impl Rule {
             revision: row.try_get("revision")?,
             scope,
             state: row.try_get("state")?,
+            asked_ahead: row.try_get("asked_ahead")?,
             generation: row.try_get("generation")?,
         })
     }
@@ -441,7 +457,7 @@ impl Requests {
         deleted: bool,
     ) -> Result<AuditOutcome, RequestError> {
         let this = self.clone();
-        let state = if deleted { "deleted" } else { "paused" };
+        let state = if deleted { "deleted" } else { PAUSED };
         detached(&self.background, async move {
             this.stop_rule_now(&id, state, None).await
         })

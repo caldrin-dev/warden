@@ -7,6 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 use warden_broker_proto::operation::{OperationAccess, Provider};
+use warden_broker_proto::permissions::OperationPermission;
 
 use super::nomad;
 
@@ -144,6 +145,51 @@ impl Action {
         let Self::Nomad(action) = self;
         action.reach()
     }
+}
+
+impl Permission {
+    /// The permission that an agent asks for ahead of any call, as a call that needs it has it.
+    ///
+    /// # Errors
+    /// Why no call can need it, for the agent.
+    pub fn asked(wanted: &OperationPermission) -> Result<Self, &'static str> {
+        let action =
+            Action::deserialize(&wanted.action).map_err(|_| "warden does not know this action")?;
+        let Action::Nomad(known) = &action;
+        let Provider::Nomad { namespace, .. } = &wanted.provider;
+        known.check(wanted.resource.as_deref(), namespace)?;
+        if wanted.logs && !matches!(known, nomad::Action::DeployJob) {
+            return Err("only a deployment returns the log of a task");
+        }
+        Ok(Self {
+            action,
+            resource: wanted.resource.clone(),
+        })
+    }
+}
+
+/// What an agent asks for ahead, in one line, as [`summary`] is for a call.
+#[must_use]
+pub fn summary_ahead(wanted: &OperationPermission) -> String {
+    let Ok(Permission { action, resource }) = Permission::asked(wanted) else {
+        return wanted.kind();
+    };
+    let (before, after) = action.words().rule;
+    let mut line = format!("{} to {before}", wanted.kind());
+    let call = action
+        .unclassified()
+        .map(|(method, path)| format!("{method} {path}"));
+    let place = action.place(&wanted.provider);
+    let namespace = place.namespace.map(|name| format!("in namespace {name}"));
+    for part in [call, resource, Some(after.to_owned()), namespace]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+    {
+        line.push(' ');
+        line.push_str(&part);
+    }
+    line
 }
 
 /// The call in one line, for the notification, the audit log and the lists. A phone cuts it

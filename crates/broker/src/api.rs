@@ -418,14 +418,17 @@ async fn create_request(
 
 /// `GET /v1/requests`: the agent's own pending requests. It only reads, so it
 /// notifies nobody and counts against no limit. The calls through `warden launch` are among
-/// them only for a client that says it knows that kind, with `operations=true`.
+/// them only for a client that says it knows that kind, with `operations=true`, and the
+/// permissions for such calls only with `permissions=true`.
 async fn list_requests(
     State(state): State<AppState>,
     AuthedAgent(agent): AuthedAgent,
     RawQuery(query): RawQuery,
 ) -> Result<Json<Vec<PendingRequest>>, Failure> {
     let operations = says(query.as_deref(), "operations", "true");
-    let pending = state.requests.pending_for_agent(&agent, operations);
+    let permissions = says(query.as_deref(), "permissions", "true");
+    let requests = &state.requests;
+    let pending = requests.pending_for_agent(&agent, operations, permissions);
     Ok(Json(pending.await?))
 }
 
@@ -506,7 +509,7 @@ async fn cancel_request(
 const fn status_name(status: &RequestStatus) -> &'static str {
     match status {
         RequestStatus::Pending => "pending",
-        RequestStatus::Approved(_) => "approved",
+        RequestStatus::Approved(_) | RequestStatus::Allowed { .. } => "approved",
         RequestStatus::Denied => "denied",
         RequestStatus::Expired => "expired",
         RequestStatus::Cancelled => "cancelled",

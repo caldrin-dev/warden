@@ -97,6 +97,7 @@ pub use self::active_operations::{
 };
 pub use self::audit_notices::Teller;
 pub(crate) use self::audit_notices::{Trouble, trouble_read_only};
+pub use self::automatic::PermissionTerms;
 pub use self::bus::StatusBus;
 pub use self::choice::{ALL_REPOSITORIES, Choice, LEAVE_ONE, LeftOut, NOT_ASKED};
 pub(crate) use self::choice::{LEAVE_A_METHOD, NOT_IN_PART, NOT_RESOLVED};
@@ -335,6 +336,8 @@ pub enum Destination {
     /// One call through `warden launch`, by the digest of all its bytes and of its launch,
     /// the destination included.
     Operation(warden_broker_proto::operation::Digest),
+    /// Calls through `warden launch` asked for ahead: the rule that approving saves.
+    Permission(Box<PermissionTerms>),
 }
 
 impl Destination {
@@ -351,6 +354,7 @@ impl Destination {
             Self::GithubToken(policy) => policy.destination_digest(),
             Self::Release(policy) => policy.digest(),
             Self::Operation(digest) => digest.as_str().to_owned(),
+            Self::Permission(terms) => terms.digest().to_owned(),
         }
     }
 }

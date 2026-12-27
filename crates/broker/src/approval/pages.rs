@@ -258,6 +258,7 @@ fn connection_details(request: &CreateRequest, destination: &Destination) -> Htm
             Destination::GithubToken(policy) => div {
                 "Mints tokens for " (github_token::app(&policy.app_id, policy.installation_id))
             },
+            Destination::Permission(terms) => (operation_rule::identity(&terms.scope)),
             Destination::CommitSigning(_) | Destination::Release(_) | Destination::Operation(_) => {},
         }
     }
@@ -298,6 +299,8 @@ fn destination_access(
             }
         }
         Destination::Release(policy) => release::access(request, policy, None),
+        // The same words and warnings as for the rule that approving saves.
+        Destination::Permission(terms) => operation_rule::permission(agent, &terms.scope),
         Destination::Operation(_) => html! {
             @if let Access::Operation(call) = &request.access {
                 (operation_details::stored_warning(call))

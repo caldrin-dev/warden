@@ -3,7 +3,7 @@
 //! approved like one that the owner approves, once.
 
 use serde::{Deserialize, Serialize};
-use sqlx::{PgConnection, Row as _};
+use sqlx::PgConnection;
 use warden_broker_proto::operation::Digest;
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{AgentName, Id, TargetName};
@@ -79,7 +79,7 @@ impl CallType<'_> {
     }
 
     /// Where its rule is found.
-    fn slot(self) -> Result<String, RequestError> {
+    pub(super) fn slot(self) -> Result<String, RequestError> {
         let matched = (
             self.target,
             self.project,
@@ -138,7 +138,7 @@ impl Rule {
         Ok(passkey.filter(|_| same_key && !self.ended(now)))
     }
 
-    fn ended(&self, now: i64) -> bool {
+    pub(super) fn ended(&self, now: i64) -> bool {
         self.scope.expires_at.is_some_and(|end| end <= now)
     }
 }
@@ -233,31 +233,43 @@ impl Requests {
         saved: &RuleScope,
         scope: &OperationScope,
     ) -> Result<OperationScope, RequestError> {
-        let policy = sqlx::query(
-            "SELECT p.revision, p.origin FROM proxy_launcher_policy p
-             JOIN agent_identities a ON (a.name, a.key_fingerprint) = (p.agent, p.fingerprint)
-             WHERE p.agent = $1 AND p.project = $2 AND p.repository = $3 AND p.target = $4
-               AND a.revoked_at IS NULL",
-        )
-        .bind(saved.agent.as_str())
-        .bind(scope.project.as_str())
-        .bind(scope.repository.as_str())
-        .bind(scope.target.as_str())
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or_else(|| refused(NOT_ALLOWED))?;
-        let origin: String = policy.try_get("origin")?;
-        let management = self.backend.nomad_management(&scope.target).await?;
-        if management.origin() != origin {
-            return Err(refused(NOT_ALLOWED));
-        }
-        let destination = management.destination().parse();
+        let place = (&scope.project, &scope.repository, &scope.target);
+        let launches = self.launches_to(&saved.agent, place).await?;
+        let (policy_revision, origin, destination) =
+            launches.ok_or_else(|| refused(NOT_ALLOWED))?;
         Ok(OperationScope {
-            destination: destination.map_err(|_| refused(NOT_ALLOWED))?,
+            destination,
             origin,
-            policy_revision: policy.try_get("revision")?,
+            policy_revision,
             ..scope.clone()
         })
+    }
+
+    /// Where the launches of `agent` in `place` go now: the revision and the origin of the
+    /// launcher policy that lets it launch there, and the destination of the target. `None` if
+    /// no policy does, or the target has another origin.
+    ///
+    /// # Errors
+    /// Failures of the storage or of the secret backend.
+    pub(super) async fn launches_to(
+        &self,
+        agent: &AgentName,
+        place: (&Id, &RepoName, &TargetName),
+    ) -> Result<Option<(i64, String, Digest)>, RequestError> {
+        let mut conn = self.pool.acquire().await?;
+        let Some(key) = enrolled_key(&mut conn, agent).await? else {
+            return Ok(None);
+        };
+        let Some((revision, origin)) = launcher_policy(&mut conn, agent, &key, place).await? else {
+            return Ok(None);
+        };
+        drop(conn);
+        let management = self.backend.nomad_management(place.2).await?;
+        if management.origin() != origin {
+            return Ok(None);
+        }
+        let destination = management.destination().parse();
+        Ok(destination.ok().map(|found| (revision, origin, found)))
     }
 }
 

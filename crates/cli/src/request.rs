@@ -36,7 +36,7 @@ const FIRST_RETRY_DELAY: Duration = Duration::from_secs(1);
 pub(crate) fn terminal_exit_code(status: &RequestStatus) -> Option<u8> {
     match status {
         RequestStatus::Pending => None,
-        RequestStatus::Approved(_) => Some(0),
+        RequestStatus::Approved(_) | RequestStatus::Allowed { .. } => Some(0),
         RequestStatus::Denied => Some(EXIT_DENIED),
         RequestStatus::Expired => Some(EXIT_EXPIRED),
         RequestStatus::Cancelled => Some(EXIT_CANCELLED),
@@ -435,7 +435,7 @@ async fn cancel_or_revoke(client: &Client, id: &Id, left: &str) -> String {
 pub(crate) const fn status_word(status: &RequestStatus) -> &'static str {
     match status {
         RequestStatus::Pending => "pending",
-        RequestStatus::Approved(_) => "approved",
+        RequestStatus::Approved(_) | RequestStatus::Allowed { .. } => "approved",
         RequestStatus::Denied => "denied",
         RequestStatus::Expired => "expired",
         RequestStatus::Cancelled => "cancelled",
