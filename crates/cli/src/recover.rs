@@ -174,6 +174,7 @@ fn access_summary(access: &Access) -> String {
         } => format!("release {tag} of {repository} --commit {commit}"),
         Access::Operation(call) => sanitize(&call.summary()),
         Access::Permission(permission) => nomad_command(permission),
+        Access::TrustedApp(asked) => asked.summary(),
     }
 }
 

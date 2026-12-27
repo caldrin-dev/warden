@@ -1,0 +1,386 @@
+//! Requests to trust an app for a role. Approving one gives no grant: it stores the app and its
+//! role, with an end. Only the owner's passkey can do that, on the page of the one request: no
+//! rule, no set and no other proof leads here.
+
+use sqlx::{PgConnection, Row as _};
+use warden_broker_proto::signing::Audience;
+use warden_broker_proto::{
+    Access, AgentName, AppName, AppRole, CreateRequest, ENROLMENT_NAMESPACE, Id, RequestStatus,
+    TrustedAppAccess, Window, enrolment_message,
+};
+
+use super::approve::approve_row;
+use super::transition::detached;
+use super::{LinkHash, RequestError, Requests, WriteTx, commit_recorded, parse, sha256_hex};
+use crate::agents::{AgentPublicKey, is_agent_key, is_agent_name};
+use crate::approval::passkeys::Assertion;
+use crate::audit::AuditEvent;
+use crate::signed;
+
+/// Why several requests at once cannot have one for a trusted app among them.
+pub(super) const ON_ITS_OWN: &str = "ask for a trusted app on its own";
+
+/// Why an approval was refused, when what the owner was shown no longer holds.
+const CHANGED: &str = "what warden knows of this app changed, so nothing was approved; reload \
+                       the page";
+
+/// What approving a request to trust an app gives, as the owner is shown it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustedAppTerms {
+    /// The name of the app.
+    pub app: AppName,
+    /// The role that it gets.
+    pub role: AppRole,
+    /// The `SHA256:…` fingerprint of its key.
+    pub key_fingerprint: String,
+    /// The app that has this name and key already, and until when it holds the role, or held it
+    /// if that is over.
+    pub existing: Option<(Id, Option<i64>)>,
+}
+
+impl TrustedAppTerms {
+    /// Lowercase hex SHA-256 of its JSON, for the passkey to commit to.
+    #[must_use]
+    pub fn digest(&self) -> String {
+        // Written out, as serializing to JSON can fail as far as the types say.
+        let Self {
+            app,
+            role,
+            key_fingerprint,
+            existing,
+        } = self;
+        let existing = existing
+            .as_ref()
+            .map(|(id, until)| serde_json::json!([id.as_str(), until]));
+        let json = serde_json::json!({
+            "app": app.as_str(),
+            "role": role.as_str(),
+            "key_fingerprint": key_fingerprint,
+            "existing": existing,
+        });
+        sha256_hex(&json.to_string())
+    }
+}
+
+/// The slot of a pending request of `agent` for `asked`.
+pub(super) fn slot(agent: &AgentName, asked: &TrustedAppAccess) -> String {
+    format!("{agent}|trusted_app|{}|{}", asked.app, asked.role.as_str())
+}
+
+fn refused(reason: &str) -> RequestError {
+    RequestError::Rejected(reason.to_owned())
+}
+
+/// The key that `asked` names, if it is one that may sign requests.
+fn key_of(asked: &TrustedAppAccess) -> Result<AgentPublicKey, RequestError> {
+    AgentPublicKey::parse(&asked.public_key).map_err(|e| RequestError::Rejected(e.to_string()))
+}
+
+/// The app that has the name and the key of `asked` already, and the end of the role it asks
+/// for, if it has or had that. A read.
+async fn existing(
+    conn: &mut PgConnection,
+    asked: &TrustedAppAccess,
+    key: &AgentPublicKey,
+) -> Result<Option<(Id, Option<i64>)>, RequestError> {
+    let row = sqlx::query(
+        "SELECT a.id, r.ends_at FROM trusted_apps a
+         LEFT JOIN trusted_app_roles r ON r.app_id = a.id AND r.role = $3 AND r.removed_at IS NULL
+         WHERE a.name = $1 AND a.key_fingerprint = $2 AND a.removed_at IS NULL",
+    )
+    .bind(asked.app.as_str())
+    .bind(key.fingerprint())
+    .bind(asked.role.as_str())
+    .fetch_optional(conn)
+    .await?;
+    row.map(|row| Ok((parse(&row, "id")?, row.try_get("ends_at")?)))
+        .transpose()
+}
+
+/// Check that whoever made `asked` has its key, and that neither the name nor the key is one of
+/// an agent, of another app or of a removed key. Returns the key.
+///
+/// # Errors
+/// [`RequestError::Rejected`] if not; storage failures.
+async fn check(
+    conn: &mut PgConnection,
+    asked: &TrustedAppAccess,
+) -> Result<AgentPublicKey, RequestError> {
+    let key = key_of(asked)?;
+    let audience: Option<String> = sqlx::query_scalar("SELECT audience FROM broker_identity")
+        .fetch_one(&mut *conn)
+        .await?;
+    let audience = audience
+        .and_then(|stored| Audience::try_from(stored).ok())
+        .ok_or(RequestError::Internal("the broker has no audience"))?;
+    let message = enrolment_message(&audience, &asked.app, asked.role, key.fingerprint());
+    if !signed::proves(
+        key.openssh(),
+        ENROLMENT_NAMESPACE,
+        message.as_bytes(),
+        &asked.proof,
+    ) {
+        return Err(refused(
+            "the proof is not a signature by this key for this broker, app and role",
+        ));
+    }
+    if is_agent_name(conn, &asked.app.signer()).await? {
+        return Err(refused(
+            "an agent has this name, also if it was revoked: choose another name for the app",
+        ));
+    }
+    if is_agent_key(conn, &key).await? {
+        return Err(refused(
+            "this key is of an agent, also if it was revoked: make a new key for the app",
+        ));
+    }
+    let holder: Option<(String, Option<i64>)> =
+        sqlx::query_as("SELECT name, removed_at FROM trusted_apps WHERE key_fingerprint = $1")
+            .bind(key.fingerprint())
+            .fetch_optional(&mut *conn)
+            .await?;
+    match holder {
+        Some((_, Some(_))) => {
+            return Err(refused(
+                "this key was of an app that was removed, and is never trusted again: make a new \
+                 key",
+            ));
+        }
+        Some((name, None)) if name != asked.app.as_str() => {
+            return Err(refused("this key is of a trusted app with another name"));
+        }
+        Some((_, None)) => return Ok(key),
+        None => {}
+    }
+    let is_taken: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM trusted_apps WHERE name = $1 AND removed_at IS NULL)",
+    )
+    .bind(asked.app.as_str())
+    .fetch_one(conn)
+    .await?;
+    if is_taken {
+        return Err(refused(
+            "a trusted app has this name with another key: remove the app first",
+        ));
+    }
+    Ok(key)
+}
+
+/// What the request `id` asks for, read in the transaction that approves it.
+async fn asked_in(tx: &mut WriteTx, id: &Id) -> Result<TrustedAppAccess, RequestError> {
+    let body: String = sqlx::query_scalar("SELECT body FROM requests WHERE id = $1")
+        .bind(id.as_str())
+        .fetch_one(&mut **tx)
+        .await?;
+    match serde_json::from_str::<CreateRequest>(&body)?.access {
+        Access::TrustedApp(asked) => Ok(*asked),
+        _ => Err(RequestError::Internal("a request for another kind")),
+    }
+}
+
+/// An approval of `terms`, made at `now` until `ends_at`.
+struct Enabling<'a> {
+    id: &'a Id,
+    terms: &'a TrustedAppTerms,
+    now: i64,
+    ends_at: i64,
+}
+
+impl Enabling<'_> {
+    /// Store the app with `key`, if it is new, and its role in place of the one it had. The caller
+    /// holds the write lock and checked that nothing else has the name or the key.
+    async fn store(
+        &self,
+        tx: &mut WriteTx,
+        app_id: &Id,
+        key: &AgentPublicKey,
+        passkey_id: &str,
+    ) -> Result<(), RequestError> {
+        if self.terms.existing.is_none() {
+            sqlx::query(
+                "INSERT INTO trusted_apps (id, name, public_key, key_fingerprint, created_at)
+                 VALUES ($1, $2, $3, $4, $5)",
+            )
+            .bind(app_id.as_str())
+            .bind(self.terms.app.as_str())
+            .bind(key.openssh())
+            .bind(key.fingerprint())
+            .bind(self.now)
+            .execute(&mut **tx)
+            .await?;
+        }
+        sqlx::query(
+            "UPDATE trusted_app_roles SET removed_at = $1
+             WHERE app_id = $2 AND role = $3 AND removed_at IS NULL",
+        )
+        .bind(self.now)
+        .bind(app_id.as_str())
+        .bind(self.terms.role.as_str())
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query(
+            "INSERT INTO trusted_app_roles
+                 (request_id, app_id, role, passkey_id, approved_at, ends_at)
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(self.id.as_str())
+        .bind(app_id.as_str())
+        .bind(self.terms.role.as_str())
+        .bind(passkey_id)
+        .bind(self.now)
+        .bind(self.ends_at)
+        .execute(&mut **tx)
+        .await?;
+        Ok(())
+    }
+}
+
+impl Requests {
+    /// Check that the owner can be asked for `asked`, before the request takes a place in the
+    /// limits. The transaction that approves it checks the same again.
+    ///
+    /// # Errors
+    /// [`RequestError::Rejected`] if not; storage failures.
+    pub(super) async fn check_trusted_app(
+        &self,
+        asked: &TrustedAppAccess,
+    ) -> Result<(), RequestError> {
+        let mut conn = self.pool.acquire().await?;
+        check(&mut conn, asked).await.map(drop)
+    }
+
+    /// What approving `asked` gives now.
+    ///
+    /// # Errors
+    /// [`RequestError::Rejected`] if its key cannot be one; storage failures.
+    pub(super) async fn trusted_app_terms(
+        &self,
+        asked: &TrustedAppAccess,
+    ) -> Result<TrustedAppTerms, RequestError> {
+        let key = key_of(asked)?;
+        let mut conn = self.pool.acquire().await?;
+        Ok(TrustedAppTerms {
+            app: asked.app.clone(),
+            role: asked.role,
+            key_fingerprint: key.fingerprint().to_owned(),
+            existing: existing(&mut conn, asked, &key).await?,
+        })
+    }
+
+    /// Trust the app of the pending request `id` behind `link`, as `terms` say, for `window`: the
+    /// request, the app, its role and the audit entry are one commit, made only if the passkey of
+    /// `assertion` is still enrolled. This takes an [`Assertion`], which only a passkey makes, so
+    /// that nothing else can reach it. Returns when the role ends.
+    ///
+    /// # Errors
+    /// Those of [`Requests::mark_approved`], and [`RequestError::Rejected`] if the request could
+    /// not be made now or `terms` no longer hold. Nothing changes then.
+    pub(crate) async fn approve_trusted_app(
+        &self,
+        link: &LinkHash,
+        id: &Id,
+        terms: &TrustedAppTerms,
+        window: Window,
+        assertion: Assertion,
+    ) -> Result<i64, RequestError> {
+        let this = self.clone();
+        let (link, id, terms) = (link.clone(), id.clone(), terms.clone());
+        detached(&self.background, async move {
+            let _change = this.recorded_change.lock().await;
+            this.approve_trusted_app_now(&link, &id, &terms, window, assertion)
+                .await
+        })
+        .await
+    }
+
+    /// The caller holds the lock on recorded changes.
+    async fn approve_trusted_app_now(
+        &self,
+        link: &LinkHash,
+        id: &Id,
+        terms: &TrustedAppTerms,
+        window: Window,
+        assertion: Assertion,
+    ) -> Result<i64, RequestError> {
+        let now = self.clock.now();
+        // Checked here so an approval that cannot apply writes nothing.
+        let (found, _) = self.approvable(link.as_str(), now).await?;
+        if found != *id {
+            return Err(RequestError::Internal("a token changed its request"));
+        }
+        let ends_at = i64::try_from(window.secs())
+            .ok()
+            .and_then(|secs| now.checked_add(secs))
+            .ok_or(RequestError::Internal("window length out of range"))?;
+        let app_id = terms
+            .existing
+            .as_ref()
+            .map_or_else(Id::random, |(app, _)| app.clone());
+        let entry = |passkey_id: &str| AuditEvent::TrustedAppEnabled {
+            id: id.clone(),
+            app_id: app_id.clone(),
+            app: terms.app.clone(),
+            role: terms.role,
+            key_fingerprint: terms.key_fingerprint.clone(),
+            ends_at,
+            passkey_id: passkey_id.to_owned(),
+        };
+        let (mut tx, passkey, events) = assertion
+            .begin_recorded(&self.audit, &self.pool, |passkey| vec![entry(passkey)])
+            .await?;
+        // The time again: waiting for the write lock may have taken long.
+        approve_row(&mut tx, id, link.as_str(), self.clock.now()).await?;
+        let asked = asked_in(&mut tx, id).await?;
+        let key = check(&mut tx, &asked).await?;
+        let current = TrustedAppTerms {
+            existing: existing(&mut tx, &asked, &key).await?,
+            app: asked.app,
+            role: asked.role,
+            key_fingerprint: key.fingerprint().to_owned(),
+        };
+        if current != *terms {
+            return Err(refused(CHANGED));
+        }
+        let enabling = Enabling {
+            id,
+            terms,
+            now,
+            ends_at,
+        };
+        enabling.store(&mut tx, &app_id, &key, passkey.id()).await?;
+        commit_recorded(&self.audit, tx, events).await?;
+        self.bus.publish(id);
+        Ok(ends_at)
+    }
+
+    /// The state of the approved request `id` to trust an app, as its agent is told it: that of
+    /// the role which the approval gave, as it is now.
+    ///
+    /// # Errors
+    /// Storage failures, and [`RequestError::Corrupt`] if the approval gave no role.
+    pub(super) async fn approved_trusted_app(
+        &self,
+        id: &Id,
+    ) -> Result<RequestStatus, RequestError> {
+        let role: Option<(i64, bool)> = sqlx::query_as(
+            "SELECT r.ends_at, r.removed_at IS NOT NULL OR a.removed_at IS NOT NULL
+             FROM trusted_app_roles r JOIN trusted_apps a ON a.id = r.app_id
+             WHERE r.request_id = $1",
+        )
+        .bind(id.as_str())
+        .fetch_optional(&self.pool)
+        .await?;
+        let (ends_at, is_removed) = role.ok_or_else(|| {
+            RequestError::Corrupt("an approved request to trust an app gave no role".to_owned())
+        })?;
+        Ok(if is_removed {
+            RequestStatus::Revoked
+        } else if ends_at <= self.clock.now() {
+            RequestStatus::Expired
+        } else {
+            RequestStatus::Allowed {
+                until: Some(ends_at),
+            }
+        })
+    }
+}

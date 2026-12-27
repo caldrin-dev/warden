@@ -26,7 +26,7 @@ use crate::AppState;
 use crate::identity::{AuthedAgent, refuse_funnel, require_usable_clock};
 use crate::load::{ApiLoad, WaitSlots};
 use crate::proxy::CallEnd;
-use crate::requests::{BACKEND_UNAVAILABLE, CLOCK_WRONG, RequestError};
+use crate::requests::{BACKEND_UNAVAILABLE, CLOCK_WRONG, KnownKinds, RequestError};
 use crate::signed;
 
 mod commit_signing;
@@ -257,6 +257,7 @@ const fn status_of(e: &RequestError) -> Option<StatusCode> {
         | RequestError::Corrupt(_)
         | RequestError::UnreadableGrant(_)
         | RequestError::PasskeyRemoved
+        | RequestError::PasskeyOnly
         | RequestError::Internal(_) => None,
     }
 }
@@ -377,6 +378,7 @@ async fn info(State(state): State<AppState>) -> Json<InfoResponse> {
         scoped_github_tokens: true,
         github_token_permissions: true,
         launch_protocol: warden_broker_proto::launch::LAUNCH_PROTOCOL,
+        trusted_apps: true,
     })
 }
 
@@ -420,17 +422,21 @@ async fn create_request(
 /// `GET /v1/requests`: the agent's own pending requests. It only reads, so it
 /// notifies nobody and counts against no limit. The calls through `warden launch` are among
 /// them only for a client that says it knows that kind, with `operations=true`, and the
-/// permissions for such calls only with `permissions=true`.
+/// permissions for such calls only with `permissions=true`, and the requests to trust an app only
+/// with `trusted_apps=true`.
 async fn list_requests(
     State(state): State<AppState>,
     AuthedAgent(agent): AuthedAgent,
     RawQuery(query): RawQuery,
 ) -> Result<Json<Vec<PendingRequest>>, Failure> {
-    let operations = says(query.as_deref(), "operations", "true");
-    let permissions = says(query.as_deref(), "permissions", "true");
-    let requests = &state.requests;
-    let pending = requests.pending_for_agent(&agent, operations, permissions);
-    Ok(Json(pending.await?))
+    let says = |kind| says(query.as_deref(), kind, "true");
+    let known = KnownKinds {
+        operations: says("operations"),
+        permissions: says("permissions"),
+        trusted_apps: says("trusted_apps"),
+    };
+    let pending = state.requests.pending_for_agent(&agent, known).await?;
+    Ok(Json(pending))
 }
 
 #[derive(Deserialize)]

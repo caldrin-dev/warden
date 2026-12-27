@@ -1,0 +1,63 @@
+//! What the pages say about trusting an app. The role's sentence is warden's own, and comes before
+//! anything that the agent wrote.
+
+use maud::{Html, html};
+use warden_broker_proto::AppRole;
+
+use super::server_clock::timestamp;
+use super::{icon, warning_icon};
+use crate::requests::TrustedAppTerms;
+
+/// What an app may do in `role`, and what it still cannot.
+const fn means(role: AppRole) -> &'static str {
+    match role {
+        AppRole::ApprovalScreen => {
+            "It can read every waiting request, with its commands and data, deny requests, and \
+             carry the answers of your enrolled phones. It cannot approve."
+        }
+        AppRole::Launcher => {
+            "It says which session and project a call comes from, and warden believes it. It \
+             cannot approve or make a rule."
+        }
+    }
+}
+
+/// The question of the approval page.
+pub(super) fn question(terms: &TrustedAppTerms) -> Html {
+    html! {
+        h1 {
+            span.prompt { "Trust " } em { bdi { (terms.app) } }
+            " as " (terms.role.words())
+            span.prompt { "?" }
+        }
+    }
+}
+
+/// The red warning of what the role allows.
+pub(super) fn warning(role: AppRole) -> Html {
+    html! {
+        div.sensitive-note role="note" {
+            strong {
+                (icon(14, "2.4", &warning_icon()))
+                "This app will act as " (role.words())
+            }
+            p { (means(role)) }
+        }
+    }
+}
+
+/// What approving gives, for the approval and pending pages.
+pub(super) fn access(terms: &TrustedAppTerms) -> Html {
+    html! {
+        (warning(terms.role))
+        span { "App " code { bdi { (terms.app) } } }
+        span.detail { "Key " code { (terms.key_fingerprint) } }
+        @match &terms.existing {
+            None => span.detail { "warden does not know this app yet. Check that the key is its own." },
+            Some((_, None)) => span.detail { "warden knows this app with this key already. It does not have this role." },
+            Some((_, Some(until))) => {
+                span.detail { "The end that you choose replaces the one it has now: " (timestamp(*until)) "." }
+            }
+        }
+    }
+}

@@ -40,6 +40,8 @@ pub(super) fn check_policy(
         // Its destination was made from the launcher policy as it is now.
         | (Access::Permission(_), Destination::Permission(_))
         | (Access::CommitSigning {}, Destination::CommitSigning(_))
+        // The transaction that approves it checks its name, its key and its proof.
+        | (Access::TrustedApp(_), Destination::TrustedApp(_))
         | (Access::Release { .. }, Destination::Release(_)) => Ok(()),
         _ => Err("the request does not match its policy kind".to_owned()),
     }
@@ -66,6 +68,7 @@ pub(crate) fn api_scope(
         | Access::GithubToken(_)
         | Access::Operation(_)
         | Access::Permission(_)
+        | Access::TrustedApp(_)
         | Access::Release { .. } => Err("the request does not match its policy kind".to_owned()),
     }
 }
@@ -186,8 +189,11 @@ fn told_approved(recorded: Recorded) -> Response {
         message,
         not_after,
         rule,
+        trusted_until,
     } = recorded;
-    let body = if let Some((_, ends)) = rule {
+    let body = if let Some(ends) = trusted_until {
+        serde_json::json!({ "message": message, "trusted_until": ends })
+    } else if let Some((_, ends)) = rule {
         serde_json::json!({ "message": message, "rule_ends": ends })
     } else if let Some(not_after) = not_after {
         serde_json::json!({ "message": message, "not_after": not_after })

@@ -1,5 +1,16 @@
 # Security assessment
 
+**2026-12-27, trusting an app.** An agent can ask the owner to [trust an app](trusted-apps.md), by the
+app's own key, as a launcher or as an approval screen, until a date. Warden keeps the key and the role, and
+nothing uses them yet, so no access follows from an approval in this version. What is new is that an agent
+can propose an app under a harmless name, and an owner who approves without comparing the key would trust
+whoever holds it. The page has a red warning of what the role allows, before anything that the agent
+wrote, and the whole fingerprint of the key. Only the passkey can approve it, one app and one role at a time:
+no rule and no request for several permissions can. The agent proves that it can sign with the key, for this broker,
+app and role. The audit log has a new event, `trusted_app_enabled`. This is part of risk 1, whose rating does
+not change. The state version rises to 5, so 0.38.0 refuses the database, and going back means restoring
+the backup. See [the threat model](threat-model.md#approval-binding).
+
 **2026-12-27, release 0.38.0: asking ahead.** Reviewed the changes since 0.37.0. The entries
 below, down to the one for release 0.37.0, are part of this release. An agent can now check what it
 is allowed, ask for several permissions on one page, and ask for calls of `warden launch` before it

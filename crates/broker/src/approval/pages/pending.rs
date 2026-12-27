@@ -10,7 +10,7 @@ use warden_broker_proto::{Access, Id};
 use super::{
     Chip, Nav, can_modify_badge, clock, commit_signing, destination_access, empty_icon,
     end_state_parts, fingerprint_forms, github_token, icon, key_icon, layout, modify_line,
-    operation_details, release, server_clock, stated_fields, unreadable, window_words,
+    operation_details, release, server_clock, stated_fields, trusted_app, unreadable, window_words,
 };
 use crate::approval::api_scope;
 use crate::operation::permission::{summary, summary_ahead};
@@ -28,6 +28,7 @@ fn subject(access: &Access) -> String {
         } => format!("release {tag} of {repository}"),
         Access::Operation(call) => summary(call),
         Access::Permission(permission) => summary_ahead(permission),
+        Access::TrustedApp(asked) => asked.summary(),
     }
 }
 
@@ -203,6 +204,7 @@ fn marks(entry: &PendingEntry, permissions: Option<&PermissionSet>) -> Html {
         (Destination::Permission(terms), _) => {
             operation_details::warning(&terms.scope.permission.action, terms.scope.logs)
         }
+        (Destination::TrustedApp(terms), _) => trusted_app::warning(terms.role),
     }
 }
 

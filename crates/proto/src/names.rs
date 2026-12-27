@@ -6,8 +6,8 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::ParseError;
 use crate::free_text::{FreeTextCheck, check_new_free_text, check_stored_free_text};
+use crate::{AppName, ParseError};
 
 fn is_name(s: &str, first: impl Fn(u8) -> bool, rest: impl Fn(u8) -> bool) -> bool {
     let bytes = s.as_bytes();
@@ -23,7 +23,7 @@ fn is_name(s: &str, first: impl Fn(u8) -> bool, rest: impl Fn(u8) -> bool) -> bo
 pub struct AgentName(String);
 
 /// `^[a-z0-9][a-z0-9-]{0,31}$`, the form of agent and delegate names.
-fn is_principal_name(value: &str) -> bool {
+pub(crate) fn is_principal_name(value: &str) -> bool {
     let alnum = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
     is_name(value, alnum, |b| alnum(b) || b == b'-')
 }
@@ -43,6 +43,13 @@ impl TryFrom<String> for AgentName {
     }
 }
 string_newtype!(AgentName);
+
+impl AgentName {
+    /// The name that `app` signs with. The names of both have one form, so none is refused.
+    pub(crate) fn of_app(app: &AppName) -> Self {
+        Self(app.as_str().to_owned())
+    }
+}
 
 /// Name of a delegate approver, an app the owner trusts to decide some
 /// requests: `^[a-z0-9][a-z0-9-]{0,31}$`, like an agent name. A delegate is

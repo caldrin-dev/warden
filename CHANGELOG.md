@@ -6,6 +6,22 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+**Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0012 with its
+grant, then start the new version. Follow [the upgrade steps](docs/upgrading.md#upgrading-from-0380) in
+order. The new broker does not start without 0012, and 0.38.0 refuses the database once it is applied.
+**The backup made before is the only way back**, and going back loses what happened since.
+
+### Added
+
+- An agent can ask you to [trust an app](docs/trusted-apps.md) by the app's own key, as a launcher or as
+  an approval screen, for a time that you choose. Only your passkey can approve it, on a page that says in
+  red what the role allows and shows the whole fingerprint of the key. Nothing uses the roles yet. The new
+  broker needs [migration 0012](docs/upgrading.md#upgrading-from-0380).
+
+### Changed
+
+- An agent or a device cannot be added under the name of a trusted app, nor get the key of one.
+
 ## [0.38.0] - 2026-12-27
 
 **Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0011, then

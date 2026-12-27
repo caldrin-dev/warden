@@ -57,20 +57,20 @@ fn signature_must_be_by_the_key_in_the_namespace_with_an_allowed_hash() {
         let message = b"warden-request-v1\n";
         for hash in [HashAlg::Sha512, HashAlg::Sha256] {
             let good = sign(&key, NAMESPACE, hash, message);
-            check_signature(public, &good, message).unwrap();
+            check_signature(public, &good, NAMESPACE, message).unwrap();
             assert_eq!(
-                reason(check_signature(public, &good, b"other")),
+                reason(check_signature(public, &good, NAMESPACE, b"other")),
                 "signature does not verify"
             );
         }
         let file = sign(&key, "file", HashAlg::Sha512, message);
         assert_eq!(
-            reason(check_signature(public, &file, message)),
+            reason(check_signature(public, &file, NAMESPACE, message)),
             "signature for another namespace"
         );
         let foreign = other.sign(NAMESPACE, HashAlg::Sha512, message).unwrap();
         assert_eq!(
-            reason(check_signature(public, &foreign, message)),
+            reason(check_signature(public, &foreign, NAMESPACE, message)),
             "signed by another key"
         );
     }
@@ -102,7 +102,7 @@ fn published_p256_vector_verifies() {
             .join("\n")
     );
     let signature = SshSig::from_pem(armored).unwrap();
-    check_signature(&public, &signature, message).unwrap();
+    check_signature(&public, &signature, NAMESPACE, message).unwrap();
     assert!(!sshsig_verifies(&public, &signature, other));
     let ed25519 = PublicKey::from_openssh(fixture["public_key"].as_str().unwrap()).unwrap();
     assert!(!sshsig_verifies(&ed25519, &signature, message));

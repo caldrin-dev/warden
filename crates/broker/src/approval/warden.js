@@ -268,8 +268,13 @@
           panel.append(el('p', 'receipt-row', 'Grant expiry', el('strong', '',
             end.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))));
         }
+        // A trusted app gets no grant, and there can be no rule for one.
+        if (Number.isSafeInteger(done.trusted_until)) {
+          const end = new Date(done.trusted_until * 1000);
+          panel.append(el('p', 'receipt-row', 'Trusted until', el('strong', '',
+            end.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))));
         // A permission asked for ahead gives no grant: approving it saved a rule with this end.
-        if (Number.isSafeInteger(done.rule_ends)) {
+        } else if (Number.isSafeInteger(done.rule_ends)) {
           const end = new Date(done.rule_ends * 1000);
           panel.append(el('p', 'receipt-row', 'Rule added until', el('strong', '',
             end.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))));

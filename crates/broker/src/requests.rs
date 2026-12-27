@@ -89,6 +89,7 @@ mod release_steps;
 mod release_version;
 mod renewal;
 mod trimmed;
+mod trusted_app;
 mod unused;
 mod watchdog;
 
@@ -120,7 +121,9 @@ pub(crate) use self::linked_rule::LinkedRule;
 pub use self::listening::{DEFAULT_PENDING_SECS, ListenGuard, MAX_PENDING_SECS, UNHEARD_AFTER};
 pub use self::methods::ApiPart;
 pub(crate) use self::operation::Admission;
-pub use self::pending::{PendingEntry, PendingExpiry, PendingList, PendingSet, UnreadableRequest};
+pub use self::pending::{
+    KnownKinds, PendingEntry, PendingExpiry, PendingList, PendingSet, UnreadableRequest,
+};
 pub use self::pending_view::PendingView;
 pub(crate) use self::release::TAG_CLASHES;
 pub use self::release::{ReleaseFacts, ReleasePolicy, ReleaseSettings};
@@ -128,6 +131,7 @@ pub use self::release_approval::ReleaseProgress;
 pub(crate) use self::release_outcome::PublishChange;
 pub use self::release_steps::{ActiveRelease, RecordedManifest, ReleaseStep, RunningRelease};
 pub(crate) use self::trimmed::Extent;
+pub use self::trusted_app::TrustedAppTerms;
 pub(crate) use self::unused::UNUSED;
 pub use self::unused::{UNUSED_DAYS, Unused};
 
@@ -217,6 +221,9 @@ pub enum RequestError {
          changed; use a passkey that is still enrolled"
     )]
     PasskeyRemoved,
+    /// A rule was asked for what only the passkey gives, each time.
+    #[error("{}", automatic::PASSKEY_ONLY)]
+    PasskeyOnly,
     /// The requesting agent is revoked (or does not exist).
     #[error("agent revoked")]
     AgentRevoked,
@@ -344,6 +351,8 @@ pub enum Destination {
     Operation(warden_broker_proto::operation::Digest),
     /// Calls through `warden launch` asked for ahead: the rule that approving saves.
     Permission(Box<PermissionTerms>),
+    /// Trusting an app for a role: what approving stores.
+    TrustedApp(Box<TrustedAppTerms>),
 }
 
 impl Destination {
@@ -361,6 +370,7 @@ impl Destination {
             Self::Release(policy) => policy.digest(),
             Self::Operation(digest) => digest.as_str().to_owned(),
             Self::Permission(terms) => terms.digest().to_owned(),
+            Self::TrustedApp(terms) => terms.digest(),
         }
     }
 }

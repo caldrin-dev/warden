@@ -38,6 +38,7 @@ mod stated;
 mod stated_tests;
 #[cfg(test)]
 mod tests;
+mod trusted_app;
 mod unreadable;
 
 #[cfg(test)]
@@ -182,6 +183,7 @@ fn access_line(request: &CreateRequest, host: &str, port: u16) -> String {
         } => format!("release {tag} of {repository}"),
         Access::Operation(call) => summary(call),
         Access::Permission(permission) => permission.kind(),
+        Access::TrustedApp(asked) => asked.summary(),
     }
 }
 
@@ -264,7 +266,11 @@ fn connection_details(request: &CreateRequest, destination: &Destination) -> Htm
                 "Mints tokens for " (github_token::app(&policy.app_id, policy.installation_id))
             },
             Destination::Permission(terms) => (operation_rule::identity(&terms.scope)),
-            Destination::CommitSigning(_) | Destination::Release(_) | Destination::Operation(_) => {},
+            // The access itself shows the key of an app.
+            Destination::CommitSigning(_)
+            | Destination::Release(_)
+            | Destination::Operation(_)
+            | Destination::TrustedApp(_) => {},
         }
     }
 }
@@ -309,6 +315,7 @@ fn destination_access(
             (operation_rule::permission(agent, &terms.scope))
             (operation_rule::replaced(terms.replaces.as_ref()))
         },
+        Destination::TrustedApp(terms) => trusted_app::access(terms),
         Destination::Operation(_) => html! {
             @if let Access::Operation(call) = &request.access {
                 (operation_details::stored_warning(call))

@@ -110,10 +110,10 @@ async fn connect(deployment: &Deployment, used: For, new: bool) -> Result<PgPool
                 }
                 let exists: bool = sqlx::query_scalar(HAS_IDENTITY)
                     .bind(expected.schema()).fetch_one(&mut *conn).await?;
-                // Migration 0009 makes version 2 of version 1, 0010 version 3 of that, and 0011
-                // version 4. Some commands run before them: `missing_migration` stops the others.
+                // Migration 0009 makes version 2 of version 1, 0010 version 3 of that, 0011
+                // version 4 and 0012 version 5. Some commands run before them: `missing_migration` stops the others.
                 let ours = exists && sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM broker_identity WHERE version IN (1,2,3,4) AND deployment=$1)")
+                    "SELECT EXISTS (SELECT 1 FROM broker_identity WHERE version IN (1,2,3,4,5) AND deployment=$1)")
                     .bind(expected.id().as_str()).fetch_one(&mut *conn).await?;
                 if !ours {
                     // An unrecognized connection must never resolve a broker table, even
@@ -197,10 +197,13 @@ pub async fn initialize() -> Result<(PgPool, Deployment)> {
     sqlx::raw_sql(include_str!("../postgres/0011_request_sets.sql"))
         .execute(&mut *tx)
         .await?;
+    sqlx::raw_sql(include_str!("../postgres/0012_approvers.sql"))
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("INSERT INTO broker_run_time (id,secs) VALUES(1,0)")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("INSERT INTO broker_identity (version,deployment,audience) VALUES(4,$1,$2)")
+    sqlx::query("INSERT INTO broker_identity (version,deployment,audience) VALUES(5,$1,$2)")
         .bind(deployment.id().as_str())
         .bind(Audience::random().as_str())
         .execute(&mut *tx)
@@ -332,6 +335,14 @@ pub enum MissingMigration {
         self.upgrade_section()
     )]
     RequestSets,
+    /// There are no tables for the apps that the owner trusts.
+    #[error(
+        "the database lacks migration 0012. With warden stopped, apply \
+         crates/broker/postgres/0012_approvers.sql and its grants as the owner of the schema: \
+         see \"{}\" in docs/upgrading.md",
+        self.upgrade_section()
+    )]
+    Approvers,
 }
 
 impl MissingMigration {
@@ -341,36 +352,36 @@ impl MissingMigration {
             Self::AuditEntries | Self::AuditCutover => "The audit log moves to PostgreSQL",
             Self::OneApprovalPath => "Upgrading from 0.36.0",
             Self::RequestSets => "Upgrading from 0.37.0",
+            Self::Approvers => "Upgrading from 0.38.0",
         }
     }
 }
 
 /// The first migration that the database `pool` lacks. This reads the catalog, so a missing grant
-/// is not taken for a missing table. For 0010 and 0011 it reads the version, which each changes
+/// is not taken for a missing table. From 0010 on it reads the version, which each changes
 /// last.
 pub(crate) async fn missing_migration(
     pool: &PgPool,
 ) -> Result<Option<MissingMigration>, sqlx::Error> {
-    let (has_entries, has_cutover, has_one_path, has_sets): (bool, bool, bool, bool) =
-        sqlx::query_as(
-            "SELECT to_regclass(quote_ident(current_schema()) || '.audit_entries') IS NOT NULL, \
+    let (has_entries, has_cutover, version): (bool, bool, Option<i64>) = sqlx::query_as(
+        "SELECT to_regclass(quote_ident(current_schema()) || '.audit_entries') IS NOT NULL, \
          EXISTS (SELECT 1 FROM pg_attribute WHERE attname = 'counted' AND NOT attisdropped \
              AND attrelid = to_regclass(quote_ident(current_schema()) || '.unwritten_audit')), \
-         EXISTS (SELECT 1 FROM broker_identity WHERE version >= 3), \
-         EXISTS (SELECT 1 FROM broker_identity WHERE version = 4)",
-        )
-        .fetch_one(pool)
-        .await?;
+         (SELECT max(version)::bigint FROM broker_identity)",
+    )
+    .fetch_one(pool)
+    .await?;
     Ok(if !has_entries {
         Some(MissingMigration::AuditEntries)
     } else if !has_cutover {
         Some(MissingMigration::AuditCutover)
-    } else if !has_one_path {
-        Some(MissingMigration::OneApprovalPath)
-    } else if !has_sets {
-        Some(MissingMigration::RequestSets)
     } else {
-        None
+        match version {
+            None | Some(..=2) => Some(MissingMigration::OneApprovalPath),
+            Some(3) => Some(MissingMigration::RequestSets),
+            Some(4) => Some(MissingMigration::Approvers),
+            Some(5..) => None,
+        }
     })
 }
 
@@ -416,7 +427,8 @@ pub async fn open_audit_log(deployment: &Deployment, read_only: bool) -> Result<
         | Some(
             MissingMigration::AuditCutover
             | MissingMigration::OneApprovalPath
-            | MissingMigration::RequestSets,
+            | MissingMigration::RequestSets
+            | MissingMigration::Approvers,
         ) => Ok(pool),
     }
 }

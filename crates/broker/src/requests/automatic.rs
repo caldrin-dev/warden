@@ -61,6 +61,7 @@ mod eligible;
 mod file;
 mod issue;
 pub(crate) use current::CurrentSettings;
+pub(super) use eligible::PASSKEY_ONLY;
 pub(crate) use eligible::{ENROLL_COMMAND, Eligibility};
 pub(crate) use file::FileEntry;
 mod listed;

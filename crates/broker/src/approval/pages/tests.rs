@@ -29,6 +29,7 @@ mod self_contained;
 mod set_page;
 mod signing_fixtures;
 mod stacked_text;
+mod trusted_app_page;
 mod wrong_clock_page;
 
 use automatic_fixtures::{automatic_pages, plain_token_pages, remembered_ssh_pages};
@@ -479,6 +480,7 @@ fn kind_pages() -> impl Iterator<Item = (&'static str, Html)> {
         .chain(github_fixtures::github_extras_pages())
         .chain(choose_page::choose_pages())
         .chain(release_fixtures::release_pages())
+        .chain(trusted_app_page::trusted_app_pages())
         .chain(longest_fingerprint_pages())
         .chain(automatic_pages())
         .chain(earlier_reach_page::pages())

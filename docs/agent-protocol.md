@@ -825,7 +825,7 @@ Not signed. `200` with the plain-text body `ok`.
 Not signed (the tailnet policy still decides who can reach it). `200`:
 
 ```json
-{"protocols":["warden-request-v1"],"audience":"40ad20029e94984d193159667b296d8a","github_token_max_window":"30d","scoped_github_tokens":true,"github_token_permissions":true,"launch_protocol":2}
+{"protocols":["warden-request-v1"],"audience":"40ad20029e94984d193159667b296d8a","github_token_max_window":"30d","scoped_github_tokens":true,"github_token_permissions":true,"launch_protocol":2,"trusted_apps":true}
 ```
 
 `protocols` lists the signing protocols the broker accepts; `audience` is
@@ -837,8 +837,9 @@ leaves it out or says `false`). `github_token_permissions` is `true` when a requ
 `extra_permissions` and a mint may name `permissions`; a broker that leaves it out or says
 `false` refuses bodies that hold them, and a client must not send them. `launch_protocol` is the
 latest `protocol` that a [launch](#trusted-launcher-registration) can register with; a broker that leaves
-it out knows only launches without the field. Brokers older than GitHub tokens leave `github_token_max_window`
-out; ignore any field you do not know.
+it out knows only launches without the field. `trusted_apps` is `true` when an agent can ask the owner to
+[trust an app](trusted-apps.md); a broker that leaves it out refuses such a request. Brokers older than
+GitHub tokens leave `github_token_max_window` out; ignore any field you do not know.
 
 ### `POST /v1/requests`
 
@@ -908,6 +909,25 @@ Approving it gives no grant. It saves a [rule for this type of
 call](proxy-operation.md#always-approve-a-type-of-call), which ends after the approved time or has no
 end. A `400` before the owner is asked if no launcher policy of the agent covers it, no call can need
 it, it is allowed already for the whole `window`, or its rule can approve no more calls today.
+
+`access` for a [trusted app](trusted-apps.md), an app that the owner is to trust for one role:
+
+```json
+{"kind":"trusted_app","app":"desk-app","role":"approval_screen","public_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA…","proof":"U1NIU0lH…"}
+```
+
+- `app`: the app's name, `^[a-z0-9][a-z0-9-]{0,31}$`. No agent may have it, also no revoked one.
+- `role`: `launcher` or `approval_screen`. One request is for one role.
+- `public_key`: the app's own key, an OpenSSH `ssh-ed25519` or `ecdsa-sha2-nistp256` public key line. It
+  is no agent's key and was never that of a removed app.
+- `proof`: standard base64 of a signature by that key over [this
+  message](trusted-apps.md#the-proof), which shows that whoever asks has the key.
+- `window`: how long the app has the role, from the approval.
+
+Only the owner's passkey approves it: no rule can, and a [request for several
+permissions](#post-v1permissionsrequest) that names one is refused whole with
+`400 ask for a trusted app on its own`. Approving gives no grant. A `400` before the owner is asked if the
+proof is wrong, or the name or the key is taken: the message says which.
 
 `access` for an HTTPS API (calls the broker makes with a stored secret):
 
@@ -1045,7 +1065,8 @@ link. `created_at` and
   `window` has no meaning. Only the [launcher routes](#launcher-operations) create one:
   `POST /v1/requests` refuses the kind with `400`.
 - Requests of the kind `permission` are left out for the same reason.
-  `GET /v1/requests?permissions=true` lists them too.
+  `GET /v1/requests?permissions=true` lists them too. Those of the kind `trusted_app` need
+  `trusted_apps=true`.
 - Another agent's requests are never listed, as they are `404` by ID.
 - The approval link is never included: it goes to the owner, and the broker keeps
   only a hash of its token.
@@ -1120,10 +1141,12 @@ between: a request that you waited for ends
 - `approved`: the grant is inline (`grant_id`, `not_before`, `not_after`,
   `access` and, if the owner left something out, `withheld`, described in section 7). `not_after` reflects the window the
   owner approved, which may differ from the one asked for.
-- `allowed`: only for the kind `permission`. The owner approved it, and there is no grant: the
-  calls go through without asking until `until`, which is absent if there is no end. Once the
-  rule has ended the answer is `expired`, and `revoked` if the owner paused or removed it or it
-  needs their review.
+- `allowed`: only for the kinds `permission` and `trusted_app`. The owner approved it, and there is no
+  grant. For `permission`, the calls go through without asking until `until`, which is absent if there
+  is no end. Once the rule has ended the answer is `expired`, and `revoked` if the owner paused or removed
+  it or it needs their review. For `trusted_app`, the app has the role until `until`. Then the answer is
+  `expired`, and it is `revoked` once a later approval of the same role replaced this one or the app or
+  its role was removed.
 - `denied`: do not retry the same request; ask the owner what to change.
 - `expired`: the request went unanswered until its `expires_at`, or the grant
   reused by an automatic decision reached its expiry. Retry later if needed.

@@ -9,11 +9,11 @@ use warden_broker_proto::{Fingerprint, Id, Window};
 use super::decision::{call_ended, check_policy};
 use super::passkeys::Assertion;
 use super::refusal::{Refusal, not_approved, undecidable};
-use super::{DESTINATION_CHANGED, grant, permission, release};
+use super::{DESTINATION_CHANGED, grant, permission, release, trusted_app};
 use crate::AppState;
 use crate::api::launch::Review;
 use crate::requests::automatic::RulePlan;
-use crate::requests::{Choice, Extent, LinkHash, PendingView, RequestError};
+use crate::requests::{Choice, Destination, Extent, LinkHash, PendingView, RequestError};
 
 /// What an approval ceremony is bound to, fixed when it begins.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +53,8 @@ pub(crate) struct Recorded {
     pub(crate) not_after: Option<i64>,
     /// The rule that it saved, and the end of that rule.
     pub(crate) rule: Option<(Id, Option<i64>)>,
+    /// The end of the role that it gave an app.
+    pub(crate) trusted_until: Option<i64>,
 }
 
 /// Every check that refuses an approval whatever its proof: the request of `binding` is still
@@ -139,6 +141,8 @@ pub(crate) async fn record(
         record_call(state, &link, &view.id, review, proof).await
     } else if let Some(rule) = rule {
         permission::approve(state, (&link, &view.id), binding.window, rule, proof).await
+    } else if let Destination::TrustedApp(terms) = &view.destination {
+        trusted_app::approve(state, (&link, &view.id), binding.window, terms, proof).await
     } else {
         let grant = grant::build_grant(state, &view, binding.window, now).await?;
         let (grant_id, not_after) = (grant.grant_id.clone(), grant.not_after);
@@ -161,6 +165,7 @@ pub(crate) async fn record(
                     message: format!("Approved for {window}."),
                     not_after: Some(not_after),
                     rule: None,
+                    trusted_until: None,
                 }
             })
     };
@@ -192,5 +197,6 @@ async fn record_call(
         message: message.to_owned(),
         not_after: None,
         rule: None,
+        trusted_until: None,
     })
 }

@@ -52,5 +52,6 @@ pub(super) async fn approve(
         message: format!("Approved for {window}."),
         not_after: None,
         rule: Some((rule, ends)),
+        trusted_until: None,
     })
 }

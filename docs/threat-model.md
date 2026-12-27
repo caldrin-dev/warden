@@ -134,6 +134,18 @@ out. The demo is available only from source.
 
 ## Actors and trust
 
+A [trusted app](trusted-apps.md) is a program that the owner trusts, by its own key, for one role with an
+end. For now warden only keeps the key and the role: no route takes a call signed by an app, so neither
+role can do anything yet.
+
+| Role | What the owner trusts it with | What it cannot do |
+|---|---|---|
+| `launcher` | Saying which session and project a call comes from | Approve, or make a rule |
+| `approval_screen` | Reading every waiting request with its commands and data, denying, and carrying the answers of enrolled phones | Approve |
+
+An agent asks for it, so an agent can propose any app and any name. The name proves nothing: compare the
+fingerprint on the page with the one that the app shows. Whoever has the app's key is the app.
+
 [Named CLI profiles](agent-usage.md#parallel-programs-on-one-host) select
 an enrolled principal and separate local state. The SSH signature proves
 the identity. An environment variable, goal or session label cannot.
@@ -418,6 +430,14 @@ could show one thing and have the passkey sign another, and needs no signature t
   passkey is enrolled at that moment. The transaction that records the decision checks it
   while it holds the write lock, which removing a passkey takes too. Otherwise nothing is
   changed, no approval is audited, and the owner is told (403).
+- **Trusting an app is never automatic.** Each approval needs the passkey, on the page of that one
+  request. No rule can be made of it, a request for several permissions that names it is refused whole,
+  and the function that stores the app takes only a passkey's assertion. The assertion is bound to the
+  app's name, its role, its key's fingerprint and what warden knew of the app. The transaction that
+  approves it checks all of that again from the stored request, with the proof that whoever asked has the
+  key. A name or a key is one of an agent or of an app, never of both, also after a revocation or a
+  removal: every change that adds either checks the other while it holds the write lock. A removed key is
+  never trusted again.
 - The approval page and the CLI both show a short fingerprint of the request
   (a hash of the agent name and the whole request: target, user, requested
   window, goal, public key, and any session label and link). It is 48 bits, for people to compare, so an agent

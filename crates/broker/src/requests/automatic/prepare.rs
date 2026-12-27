@@ -34,6 +34,10 @@ impl Requests {
         input: &RuleInput,
         pending: Option<&PendingView>,
     ) -> Result<RulePlan, RequestError> {
+        // Whoever asks for the rule, and whatever they checked before.
+        if pending.is_some_and(|view| matches!(view.destination, Destination::TrustedApp(_))) {
+            return Err(RequestError::PasskeyOnly);
+        }
         let now = self.clock.now();
         let mut existing = if let Some(id) = &input.replace {
             if pending.is_some() || input.repositories.len() > 1 {

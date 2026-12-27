@@ -1,0 +1,418 @@
+//! Asking to trust an app for a role, and the owner's passkey approving it.
+
+use std::time::Duration;
+
+use axum::http::StatusCode;
+use serde_json::{Value, json};
+use ssh_key::Algorithm;
+use warden_broker::agents::{self, AgentError, AgentPublicKey};
+use warden_broker::requests::Clock as _;
+use warden_broker::test_keys::P256;
+use warden_broker::testkit::{TestBroker, TrustedAppKey, proof_by};
+use warden_broker_proto::{
+    Access, AgentName, AppRole, CreateRequest, ENROLMENT_NAMESPACE, Id, RequestStatus, Window,
+};
+
+const AGENT: &str = "build-agent";
+
+async fn status(broker: &TestBroker, id: &Id) -> RequestStatus {
+    let agent: AgentName = AGENT.parse().unwrap();
+    let requests = &broker.state().requests;
+    requests.status(&agent, id, Duration::ZERO).await.unwrap()
+}
+
+async fn count(broker: &TestBroker, sql: &'static str) -> i64 {
+    let pool = &broker.state().pool;
+    sqlx::query_scalar(sql).fetch_one(pool).await.unwrap()
+}
+
+/// Ask for `request` as the agent with `key`, which must be refused because of `why`, without a
+/// request or a notification.
+async fn refused(broker: &TestBroker, key: &str, request: &CreateRequest, why: &str) {
+    let rung = broker.capture.rung().len();
+    let asked = broker
+        .api_post_json(key, "/v1/requests", &json!(request))
+        .await;
+    assert_eq!(asked.status, StatusCode::BAD_REQUEST, "{}", asked.body);
+    assert!(asked.body.contains(why), "{why}: {}", asked.body);
+    let waiting = "SELECT count(*) FROM requests WHERE status = 'pending'";
+    assert_eq!(count(broker, waiting).await, 0, "{why}");
+    assert_eq!(broker.capture.rung().len(), rung, "{why}");
+}
+
+/// Trust `app` as `role` for `window`, and return the id of the request.
+async fn trust(broker: &TestBroker, app: &TrustedAppKey, role: AppRole, window: Window) -> Id {
+    let (created, token) = broker.create_request(AGENT, app.ask(role, window)).await;
+    let approved = broker.approve(&token, window).await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    created.id
+}
+
+#[tokio::test]
+async fn the_passkey_makes_an_app_trusted_until_its_end() {
+    let broker = TestBroker::new().await;
+    let key = broker.add_agent(AGENT).await;
+    let app = TrustedAppKey::new(&broker, "desk-app");
+    let now = broker.clock.now();
+    let ends = now + 30 * 86_400;
+
+    let request = app.ask(AppRole::ApprovalScreen, Window::D30);
+    let (created, token) = broker.create_request(AGENT, request).await;
+    assert_eq!(status(&broker, &created.id).await, RequestStatus::Pending);
+    let approved = broker.approve(&token, Window::D30).await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    assert_eq!(approved.json()["trusted_until"], ends);
+
+    let until = Some(ends);
+    assert_eq!(
+        status(&broker, &created.id).await,
+        RequestStatus::Allowed { until }
+    );
+    let [enrolled] = <[Value; 1]>::try_from(broker.audit_events("passkey_enrolled").await).unwrap();
+    let entries = broker.audit_events("trusted_app_enabled").await;
+    let [entry] = <[Value; 1]>::try_from(entries).unwrap();
+    assert_eq!(entry["id"], created.id.as_str());
+    assert_eq!(entry["app"], "desk-app");
+    assert_eq!(entry["role"], "approval_screen");
+    assert_eq!(entry["key_fingerprint"], app.fingerprint());
+    assert_eq!(entry["ends_at"], ends);
+    assert_eq!(entry["passkey_id"], enrolled["passkey_id"]);
+    // It gives no grant and no rule.
+    assert_eq!(broker.audit_events("approved").await, [] as [Value; 0]);
+    assert_eq!(count(&broker, "SELECT count(*) FROM grants").await, 0);
+    assert_eq!(
+        count(&broker, "SELECT count(*) FROM automatic_rules").await,
+        0
+    );
+
+    // Neither the app nor its key can call the API yet.
+    let body = broker.api_get(&key, "/v1/requests").await;
+    assert_eq!(body.status, StatusCode::OK, "{}", body.body);
+    let history = broker.get("/history").await;
+    assert!(
+        history
+            .body
+            .contains("trust desk-app as an approval screen"),
+        "{}",
+        history.body
+    );
+    assert!(!history.body.contains("Unreadable"), "{}", history.body);
+
+    broker.clock.advance(30 * 86_400);
+    assert_eq!(status(&broker, &created.id).await, RequestStatus::Expired);
+}
+
+#[tokio::test]
+async fn the_owner_chooses_how_long_and_can_deny() {
+    let broker = TestBroker::new().await;
+    broker.add_agent(AGENT).await;
+    let app = TrustedAppKey::new(&broker, "desk-app");
+    let request = app.ask(AppRole::Launcher, Window::D30);
+    let (denied, token) = broker.create_request(AGENT, request.clone()).await;
+    assert_eq!(broker.deny(&token).await.status, StatusCode::OK);
+    assert_eq!(status(&broker, &denied.id).await, RequestStatus::Denied);
+    assert_eq!(count(&broker, "SELECT count(*) FROM trusted_apps").await, 0);
+
+    let (created, token) = broker.create_request(AGENT, request).await;
+    let approved = broker.approve(&token, Window::D1).await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    let until = Some(broker.clock.now() + 86_400);
+    assert_eq!(
+        status(&broker, &created.id).await,
+        RequestStatus::Allowed { until }
+    );
+}
+
+/// The proof is bound to the key, the role, the app, the broker and the purpose, and has one
+/// encoding.
+#[derive(Debug, Clone, Copy)]
+enum Change {
+    OtherKey,
+    OtherRole,
+    OtherApp,
+    OtherAudience,
+    RequestNamespace,
+    TrailingByte,
+}
+
+#[tokio::test]
+async fn an_ask_without_a_proof_by_its_key_is_refused() {
+    let broker = TestBroker::new().await;
+    let key = broker.add_agent(AGENT).await;
+    let app = TrustedAppKey::new(&broker, "desk-app");
+    let role = AppRole::Launcher;
+    let message = app.message(role);
+    let sign = |message: &str| proof_by(&app.key, ENROLMENT_NAMESPACE, message);
+    for change in [
+        Change::OtherKey,
+        Change::OtherRole,
+        Change::OtherApp,
+        Change::OtherAudience,
+        Change::RequestNamespace,
+        Change::TrailingByte,
+    ] {
+        let mut request = app.ask(role, Window::D30);
+        let Access::TrustedApp(asked) = &mut request.access else {
+            panic!("not a trusted app");
+        };
+        asked.proof = match change {
+            Change::OtherKey => {
+                let other = TrustedAppKey::new(&broker, "desk-app");
+                proof_by(&other.key, ENROLMENT_NAMESPACE, &message)
+            }
+            Change::OtherRole => sign(&app.message(AppRole::ApprovalScreen)),
+            Change::OtherApp => sign(&message.replace("app:desk-app", "app:other-app")),
+            Change::OtherAudience => {
+                let audience = broker.state().audience.as_str();
+                sign(&message.replace(audience, &"0".repeat(32)))
+            }
+            Change::RequestNamespace => proof_by(&app.key, "warden-request-v1", &message),
+            Change::TrailingByte => {
+                use base64::Engine as _;
+                use base64::engine::general_purpose::STANDARD;
+                let mut blob = STANDARD.decode(sign(&message)).unwrap();
+                blob.push(0);
+                STANDARD.encode(blob)
+            }
+        };
+        println!("{change:?}");
+        refused(&broker, &key, &request, "the proof is not a signature").await;
+    }
+    // The same request with its own proof is taken, also by a P-256 key.
+    let p256 = TrustedAppKey::with(
+        &broker,
+        "other-app",
+        warden_broker::test_keys::random_key(P256),
+    );
+    for app in [app, p256] {
+        let asked = json!(app.ask(role, Window::D30));
+        let created = broker.api_post_json(&key, "/v1/requests", &asked).await;
+        assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    }
+}
+
+#[tokio::test]
+async fn a_name_or_key_is_an_agent_or_an_app_never_both() {
+    let broker = TestBroker::new().await;
+    let key = broker.add_agent(AGENT).await;
+    let signer = broker
+        .add_signing_agent("signing-agent", Algorithm::Ed25519)
+        .await;
+    broker.add_agent("old-agent").await;
+    let state = broker.state();
+    let old: AgentName = "old-agent".parse().unwrap();
+    agents::revoke(&state.pool, &old, 1).await.unwrap();
+    let ask = |app: TrustedAppKey| app.ask(AppRole::Launcher, Window::D1);
+
+    for name in [AGENT, "old-agent"] {
+        let request = ask(TrustedAppKey::new(&broker, name));
+        refused(&broker, &key, &request, "an agent has this name").await;
+    }
+    let request = ask(TrustedAppKey::with(&broker, "desk-app", signer));
+    refused(&broker, &key, &request, "this key is of an agent").await;
+
+    // Also the other way around, for an app that is trusted and for one that was removed.
+    let app = TrustedAppKey::new(&broker, "desk-app");
+    trust(&broker, &app, AppRole::Launcher, Window::D1).await;
+    let app_key = AgentPublicKey::parse(&app.public_key()).unwrap();
+    let new_key = TrustedAppKey::new(&broker, "unused").public_key();
+    let new_key = AgentPublicKey::parse(&new_key).unwrap();
+    let name: AgentName = "desk-app".parse().unwrap();
+    let other: AgentName = "other-agent".parse().unwrap();
+    let agent: AgentName = AGENT.parse().unwrap();
+    let (pool, audit) = (&state.pool, &state.audit);
+    for removed in [false, true] {
+        if removed {
+            sqlx::query("UPDATE trusted_apps SET removed_at = 1")
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+        let refusal = agents::add_audited(pool, audit, &name).await.map(drop);
+        assert!(matches!(refusal, Err(AgentError::AlreadyExists)));
+        let refusal = agents::add_device(pool, audit, &name).await;
+        assert!(matches!(refusal, Err(AgentError::AlreadyExists)));
+        let refusal = agents::add_key_audited(pool, audit, &name, &new_key).await;
+        assert!(matches!(refusal, Err(AgentError::AlreadyExists)));
+        let refusal = agents::add_key_audited(pool, audit, &other, &app_key).await;
+        assert!(matches!(refusal, Err(AgentError::KeyTaken)));
+        let refusal = agents::set_key_audited(pool, audit, &agent, &app_key, 1).await;
+        assert!(matches!(refusal, Err(AgentError::KeyTaken)));
+    }
+    assert_eq!(count(&broker, "SELECT count(*) FROM agents").await, 3);
+}
+
+/// Both asks are fine when they are made, so only the transaction of the second approval can find
+/// that the first one took the key.
+#[tokio::test]
+async fn of_two_asks_with_one_key_only_the_first_is_approved() {
+    let broker = TestBroker::new().await;
+    broker.add_agent(AGENT).await;
+    let mut passkey = broker.enroll_soft_passkey().await;
+    let first = TrustedAppKey::new(&broker, "desk-app");
+    let second = TrustedAppKey::with(&broker, "other-app", first.key.clone());
+    let mut waiting = Vec::new();
+    for app in [&first, &second] {
+        let request = app.ask(AppRole::Launcher, Window::D1);
+        let (created, token) = broker.create_request(AGENT, request).await;
+        let begin = broker.begin_approval(&token, Window::D1).await;
+        waiting.push((created.id, token, begin));
+    }
+    let mut answers = Vec::new();
+    for (_, token, begin) in &waiting {
+        let (ceremony, credential) = TestBroker::sign(&mut passkey, begin);
+        let finished = broker.finish_approval(token, &ceremony, &credential).await;
+        answers.push((finished.status, finished.body));
+    }
+    assert_eq!(answers[0].0, StatusCode::OK, "{}", answers[0].1);
+    assert_eq!(answers[1].0, StatusCode::CONFLICT, "{}", answers[1].1);
+    assert!(
+        answers[1].1.contains("a trusted app with another name"),
+        "{}",
+        answers[1].1
+    );
+    assert_eq!(
+        status(&broker, &waiting[1].0).await,
+        RequestStatus::Pending,
+        "nothing was approved"
+    );
+    assert_eq!(count(&broker, "SELECT count(*) FROM trusted_apps").await, 1);
+    assert_eq!(
+        count(&broker, "SELECT count(*) FROM trusted_app_roles").await,
+        1
+    );
+    assert_eq!(broker.audit_events("trusted_app_enabled").await.len(), 1);
+}
+
+/// An agent can take the name after the ask, and the passkey can be removed after the ceremony.
+#[tokio::test]
+async fn what_changed_since_the_ask_refuses_the_approval() {
+    let broker = TestBroker::new().await;
+    broker.add_agent(AGENT).await;
+    let app = TrustedAppKey::new(&broker, "desk-app");
+    let request = app.ask(AppRole::Launcher, Window::D1);
+    let (created, token) = broker.create_request(AGENT, request).await;
+    broker.add_agent("desk-app").await;
+    let refusal = broker.approve(&token, Window::D1).await;
+    assert_eq!(refusal.status, StatusCode::CONFLICT, "{}", refusal.body);
+    assert!(refusal.body.contains("an agent has this name"));
+    assert_eq!(status(&broker, &created.id).await, RequestStatus::Pending);
+    assert_eq!(count(&broker, "SELECT count(*) FROM trusted_apps").await, 0);
+    assert_eq!(
+        broker.audit_events("trusted_app_enabled").await,
+        [] as [Value; 0]
+    );
+}
+
+#[tokio::test]
+async fn no_rule_and_no_set_can_trust_an_app() {
+    let broker = TestBroker::new().await;
+    let key = broker.add_agent(AGENT).await;
+    let app = TrustedAppKey::new(&broker, "desk-app");
+    let request = app.ask(AppRole::Launcher, Window::D1);
+
+    let need = json!({"access": request.access, "secs": 86_400});
+    let signing = json!({"access": {"kind": "commit_signing"}, "secs": 900});
+    let set = json!({"goal": "nightly run", "needs": [signing, need]});
+    let asked = broker
+        .api_post_json(&key, "/v1/permissions/request", &set)
+        .await;
+    assert_eq!(asked.status, StatusCode::BAD_REQUEST, "{}", asked.body);
+    assert!(
+        asked.body.contains("ask for a trusted app on its own"),
+        "{}",
+        asked.body
+    );
+    assert_eq!(count(&broker, "SELECT count(*) FROM requests").await, 0);
+    assert_eq!(broker.capture.rung().len(), 0);
+
+    // Checking ahead says that the owner has to approve it, also once the app has the role.
+    trust(&broker, &app, AppRole::Launcher, Window::D30).await;
+    let checked = broker
+        .api_post_json(&key, "/v1/permissions/check", &json!({"needs": [need]}))
+        .await;
+    assert_eq!(
+        checked.json(),
+        json!({"answers": [{"answer": "needs_approval"}]})
+    );
+
+    let (created, token) = broker.create_request(AGENT, request).await;
+    let page = broker.get(&format!("/approve/{token}")).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    assert!(!page.body.contains("Always approve"), "{}", page.body);
+    let why = "Trusting an app needs your passkey each time.";
+    let review = broker.get(&format!("/approve/{token}/automatic")).await;
+    let rule = json!({"agent": AGENT, "repositories": [], "extras": null, "cap": "15m",
+        "expires_at": null, "replace": null});
+    let input = json!({"rule": rule, "approval": {"token": token, "window": "1d"}});
+    let begin = json!({"input": input, "digest": ""});
+    let begin = broker.post_json("/automatic/begin", &begin).await;
+    for refusal in [review, begin] {
+        assert_eq!(refusal.status, StatusCode::CONFLICT, "{}", refusal.body);
+        assert!(refusal.body.contains(why), "{}", refusal.body);
+    }
+    assert_eq!(
+        count(&broker, "SELECT count(*) FROM automatic_rules").await,
+        0
+    );
+    assert_eq!(status(&broker, &created.id).await, RequestStatus::Pending);
+}
+
+#[tokio::test]
+async fn a_second_role_and_a_renewal_leave_one_live_row_for_each_role() {
+    let broker = TestBroker::new().await;
+    let key = broker.add_agent(AGENT).await;
+    let app = TrustedAppKey::new(&broker, "desk-app");
+    let first = trust(&broker, &app, AppRole::Launcher, Window::D1).await;
+    let screen = trust(&broker, &app, AppRole::ApprovalScreen, Window::D1).await;
+    broker.clock.advance(60);
+    let renewed = trust(&broker, &app, AppRole::Launcher, Window::D30).await;
+
+    assert_eq!(status(&broker, &first).await, RequestStatus::Revoked);
+    let now = broker.clock.now();
+    for (id, until) in [(&screen, now - 60 + 86_400), (&renewed, now + 30 * 86_400)] {
+        let until = Some(until);
+        assert_eq!(status(&broker, id).await, RequestStatus::Allowed { until });
+    }
+    let live = "SELECT count(*) FROM trusted_app_roles WHERE removed_at IS NULL";
+    assert_eq!(count(&broker, live).await, 2);
+    let kept = "SELECT count(*) FROM trusted_app_roles";
+    assert_eq!(count(&broker, kept).await, 3);
+    assert_eq!(count(&broker, "SELECT count(*) FROM trusted_apps").await, 1);
+
+    let other = TrustedAppKey::new(&broker, "desk-app").ask(AppRole::Launcher, Window::D1);
+    refused(&broker, &key, &other, "remove the app first").await;
+
+    sqlx::query("UPDATE trusted_apps SET removed_at = $1")
+        .bind(now)
+        .execute(&broker.state().pool)
+        .await
+        .unwrap();
+    assert_eq!(status(&broker, &renewed).await, RequestStatus::Revoked);
+    broker.clock.advance(400 * 86_400);
+    let again = app.ask(AppRole::Launcher, Window::D1);
+    refused(&broker, &key, &again, "never trusted again").await;
+    // The name is free for another key.
+    let request = TrustedAppKey::new(&broker, "desk-app");
+    trust(&broker, &request, AppRole::Launcher, Window::D1).await;
+}
+
+/// A client that does not know the kind could not read the list.
+#[tokio::test]
+async fn an_agent_lists_such_a_request_only_if_it_says_it_knows_the_kind() {
+    let broker = TestBroker::new().await;
+    let key = broker.add_agent(AGENT).await;
+    let info = broker.api_get(&key, "/v1/info").await;
+    assert_eq!(info.json()["trusted_apps"], true);
+    let app = TrustedAppKey::new(&broker, "desk-app");
+    let request = app.ask(AppRole::Launcher, Window::D1);
+    broker.create_request(AGENT, request).await;
+    for (query, listed) in [
+        ("", 0),
+        ("?operations=true&permissions=true", 0),
+        ("?trusted_apps=true", 1),
+    ] {
+        let list = broker.api_get(&key, &format!("/v1/requests{query}")).await;
+        assert_eq!(list.json().as_array().unwrap().len(), listed, "{query}");
+    }
+}

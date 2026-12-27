@@ -50,6 +50,7 @@ mod refusal;
 mod release;
 mod renew;
 mod sets;
+mod trusted_app;
 
 /// The browser glue, served as `/static/warden.js`.
 const SCRIPT: &str = concat!(
