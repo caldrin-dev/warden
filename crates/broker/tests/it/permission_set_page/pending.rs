@@ -2,6 +2,7 @@
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
+use warden_broker::audit::AuditEvent;
 use warden_broker::testkit::TestResponse;
 use warden_broker_proto::Id;
 
@@ -105,6 +106,34 @@ async fn opening_a_set_replaces_the_link_of_all_of_it() {
     let signed = set.signed(&begin);
     let done = set.post("finish", &signed).await;
     assert_eq!(done.status, StatusCode::OK, "{}", done.body);
+}
+
+/// The link of a set is replaced for exactly the requests that have an entry of it. If one
+/// ends meanwhile nothing is replaced, and the link that the owner has still works.
+#[tokio::test]
+async fn a_set_that_changes_while_it_is_opened_keeps_its_link() {
+    let set = Set::waiting().await;
+    let id = set.id().await;
+    let stall = set
+        .broker
+        .state()
+        .audit
+        .stall_appends(|event| matches!(event, AuditEvent::ApprovalLinkReplaced { .. }));
+    let ending = async {
+        stall.until_holding(1).await;
+        let end = "UPDATE requests SET status = 'cancelled', ended_by = 'agent' WHERE id = $1";
+        sqlx::query(end)
+            .bind(&set.ids[1])
+            .execute(&set.broker.state().pool)
+            .await
+            .unwrap();
+        drop(stall);
+    };
+    let (opened, ()) = tokio::join!(set.on_pending(&id, "open"), ending);
+    assert_eq!(opened.status, StatusCode::NOT_FOUND, "{}", opened.body);
+    let replaced = set.broker.audit_events("approval_link_replaced").await;
+    assert_eq!(replaced, [] as [Value; 0]);
+    assert_eq!(set.page().await.status, StatusCode::OK);
 }
 
 #[tokio::test]
