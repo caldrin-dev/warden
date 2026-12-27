@@ -85,6 +85,17 @@ impl Answer for u16 {
     }
 }
 
+/// What an adapter knows when it returns.
+pub enum Sent<T> {
+    /// The provider answered the call itself.
+    Answered(T),
+    /// The call was never sent: the provider refused warden's own login or setup.
+    /// The status is the provider's, if it gave one.
+    Never(Option<u16>),
+    /// The call may have been sent.
+    Unknown,
+}
+
 /// A single use. Dropping it cannot make another dispatch possible.
 #[must_use]
 pub struct Dispatch<'a> {
@@ -130,17 +141,18 @@ impl Dispatch<'_> {
     /// Send once and supervise the entire exchange. The adapter supplies
     /// current trusted launch and policy state (None on disconnect), limits
     /// the credential lifetime, and disables retries and redirects. It must
-    /// keep any response stream inside `send` and return Some only for a
-    /// known outcome. Dropping this future cancels both futures.
+    /// keep any response stream inside `send` and return [`Sent::Answered`]
+    /// only for a known outcome. Dropping this future cancels both futures.
     ///
     /// # Errors
     /// Refuses stale authorization before send. Once a send may have begun,
     /// cancellation, lost replies and storage errors all leave an uncertain
     /// result. Reconcile with a separate read, never by repeating the write.
+    /// [`Error::NeverSent`] once the record says that nothing was sent.
     pub async fn run<T: Answer, F>(
         self,
         live: impl Fn() -> F + Sync,
-        send: impl AsyncFnOnce(Guard<'_>) -> Option<T>,
+        send: impl AsyncFnOnce(Guard<'_>) -> Sent<T>,
     ) -> Result<T, Error>
     where
         F: Future<Output = Option<Scope>> + Send,
@@ -173,7 +185,19 @@ impl Dispatch<'_> {
             biased;
             () = tokio::time::sleep_until(end) => return Err(Error::Uncertain),
             () = watch => return Err(Error::Uncertain),
-            result = send(Guard { ledger: self.ledger, op: &self.op, live_until: self.live_until, live: &recheck }) => result.ok_or(Error::Uncertain)?,
+            result = send(Guard { ledger: self.ledger, op: &self.op, live_until: self.live_until, live: &recheck }) => result,
+        };
+        let value = match value {
+            Sent::Answered(value) => value,
+            Sent::Never(status) => {
+                // Without the record, the call still reads as one that may have been sent.
+                self.ledger
+                    .never_sent(&self.op, status)
+                    .await
+                    .map_err(|_| Error::Uncertain)?;
+                return Err(Error::NeverSent(status));
+            }
+            Sent::Unknown => return Err(Error::Uncertain),
         };
         timeout(Duration::from_secs(1), self.check(live()))
             .await

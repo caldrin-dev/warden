@@ -5,7 +5,12 @@ use super::{
     AppState, Bytes, Digest, Execute, Failure, Identity, Launcher, Request, Transport, consume,
     denied, nomad, release, unavailable,
 };
-use crate::{load::WaitSlots, operation::Guard, requests::sha256_hex, serve::Connection};
+use crate::{
+    load::WaitSlots,
+    operation::{Guard, Sent},
+    requests::sha256_hex,
+    serve::Connection,
+};
 use axum::{
     Extension,
     extract::{
@@ -153,16 +158,24 @@ async fn control(socket: &mut WebSocket, msg: &Control) -> Option<()> {
         .ok()
 }
 
-async fn exchange(guard: Guard<'_>, request: Request<'_>, socket: &mut WebSocket) -> Option<u16> {
+async fn exchange(guard: Guard<'_>, request: Request<'_>, socket: &mut WebSocket) -> Sent<u16> {
     let (input, rx) = mpsc::channel(2);
     let (tx, output) = mpsc::channel(2);
     let exec = matches!(request.transport, Transport::WebSocket);
-    let (status, ()) = tokio::try_join!(
-        async { nomad::stream(guard, request, rx, tx).await.ok_or(()) },
-        async { relay(socket, exec, input, output).await.ok_or(()) },
-    )
-    .ok()?;
-    Some(status)
+    // The error is what the adapter knows, or nothing when the relay broke off.
+    let done = tokio::try_join!(
+        async {
+            match nomad::stream(guard, request, rx, tx).await {
+                Sent::Answered(status) => Ok(status),
+                unanswered => Err(Some(unanswered)),
+            }
+        },
+        async { relay(socket, exec, input, output).await.ok_or(None) },
+    );
+    match done {
+        Ok((status, ())) => Sent::Answered(status),
+        Err(unanswered) => unanswered.unwrap_or(Sent::Unknown),
+    }
 }
 
 async fn relay(

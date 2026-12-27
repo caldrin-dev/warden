@@ -105,6 +105,21 @@ pub enum Status {
     Revoked,
     Uncertain,
     Completed,
+    /// The approval was used, and the call was never sent: the provider refused warden's own
+    /// login or setup, with this HTTP status if it gave one.
+    NeverSent {
+        status: Option<u16>,
+    },
+}
+
+/// What History, the agent and the launcher say of a call that was never sent.
+#[must_use]
+pub fn not_sent(provider: &str, status: Option<u16>) -> String {
+    let status = status.map_or_else(String::new, |status| format!(" ({status})"));
+    format!(
+        "Not sent: {provider} refused warden's own login{status}. Nothing was changed, and you \
+         can ask again."
+    )
 }
 
 #[derive(Clone, Serialize, Deserialize)]

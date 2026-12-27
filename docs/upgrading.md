@@ -15,6 +15,26 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
+## Upgrading from 0.38.0
+
+**The next release needs [migration 0012](postgres.md#migration-0012), applied while the broker is
+stopped.** Without it the new broker does not start, and says so. It deletes nothing, and changes
+the state version from 4 to 5. **0.38.0 then refuses the database**, so the way back is the backup
+that you make before. From 0.37.0 or earlier, follow the steps for your version below, and apply
+0012 after the migrations named there, before you start the new broker.
+
+Follow [Upgrading from 0.37.0](#upgrading-from-0370) with 0.38.0 for 0.37.0: stop the broker, back
+up, and apply `0012_operation_not_sent.sql` from the tag of the new release, once, as the schema
+owner:
+
+```sh
+psql -X -v ON_ERROR_STOP=1 --single-transaction \
+  -c "SET search_path TO $schema" -f 0012_operation_not_sent.sql
+```
+
+*Check:* it ends with `DO`, and `psql -XAt -c "SELECT version FROM $schema.broker_identity"` prints
+`5`. Then start the new release, and upgrade the CLIs after the broker.
+
 ## Upgrading from 0.37.0
 
 **0.38.0 needs [migration 0011](postgres.md#migration-0011), applied while the broker is stopped.**

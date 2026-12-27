@@ -262,6 +262,25 @@ async fn call(
     Ok(reply)
 }
 
+/// What `sending` the call of `reference` gave. If it failed and the broker says that the
+/// call was never sent, the tool is told that, and the launch has no call whose outcome is
+/// unknown.
+async fn explained<T>(
+    sending: Result<T>,
+    reference: &Reference,
+    caller: &Arc<Caller>,
+    generation: &Generation<'_>,
+) -> Result<T> {
+    let Err(why) = sending else {
+        return sending;
+    };
+    let Some(never_sent) = generation.broker.never_sent(reference).await else {
+        return Err(why);
+    };
+    generation.sent.finish(caller);
+    Err(never_sent)
+}
+
 async fn dispatch(
     mut req: Request<Incoming>,
     expected: &str,
@@ -352,26 +371,36 @@ async fn dispatch(
     generation.sent.begin(caller);
     let reply = match signed {
         Signed::Call(signed) => {
-            call(signed, &body.request.path_and_query, caller, generation).await?
+            let sent = call(signed, &body.request.path_and_query, caller, generation).await;
+            explained(sent, &reference, caller, generation).await?
         }
         Signed::Stream(opening) => {
             return tokio::select! {
                 biased;
-                opened = transfer::open(generation, &body, opening, upgrade, input, sender) => opened,
+                opened = transfer::open(generation, &body, opening, upgrade, input, sender) => {
+                    explained(opened, &reference, caller, generation).await
+                }
                 () = caller.gone() => Err(anyhow::anyhow!("stream reader disconnected")),
             };
         }
     };
-    if !matches!(generation.step, Step::Ordinary(_)) {
-        ensure!(
-            reply.status().is_success(),
-            "unsuccessful deployment operation"
-        );
-        if let Step::Run(monitor) = &generation.step {
-            monitor.observe(&body.request.path_and_query, reply.body())?;
-        }
-    }
+    observe_step(generation, &body.request.path_and_query, &reply)?;
     Ok(reply.map(|body| Full::new(body).boxed_unsync()))
+}
+
+/// Refuse to go on with a deployment whose call `target` did not succeed.
+fn observe_step(generation: &Generation<'_>, target: &str, reply: &Response<Bytes>) -> Result<()> {
+    if matches!(generation.step, Step::Ordinary(_)) {
+        return Ok(());
+    }
+    ensure!(
+        reply.status().is_success(),
+        "unsuccessful deployment operation"
+    );
+    if let Step::Run(monitor) = &generation.step {
+        monitor.observe(target, reply.body())?;
+    }
+    Ok(())
 }
 
 /// What the tool gets for a call that failed because of `why`. It learns the reason only from
