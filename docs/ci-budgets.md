@@ -29,9 +29,11 @@ platform, toolchain, Dockerfile and packaging script. Cargo checks the locked
 graph and rebuilds changed dependencies. Only main saves the result after
 verification. Release builds never use this cache.
 
-CodeQL runs separately from CI. Only the Rust analysis can use the prose
-exception, using the base branch's list. All five analyses run on pushes to
-main and nightly. For the ten successful managed scans sampled on 2026-12-26,
+CodeQL runs all five analyses on PRs, on pushes to main and nightly. GitHub
+requires a report for each category on main. For prose-only PRs the Rust
+job can reuse extraction from the published database for the exact base
+commit and CLI version. It runs fresh queries either way. Other changes
+always extract from source. For the ten successful managed scans sampled on 2026-12-26,
 the slowest Rust job took 704 seconds and the other jobs took at most 84 seconds.
 The new workflow keeps the same analysis categories and default queries.
 
