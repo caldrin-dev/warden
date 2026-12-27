@@ -206,6 +206,11 @@ mod tests {
                 "0010_one_approval_path.sql",
                 "Upgrading from 0.36.0",
             ),
+            (
+                "ALTER TABLE requests DROP COLUMN set_id",
+                "0011_request_sets.sql",
+                "Upgrading from 0.37.0",
+            ),
         ] {
             let files = three_entries().await;
             sqlx::raw_sql(undo).execute(&files.pool).await.unwrap();

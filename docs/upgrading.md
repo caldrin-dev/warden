@@ -15,6 +15,59 @@ warden uses [Semantic Versioning](https://semver.org/). Before 1.0, a release ca
 include breaking changes. To hear about new releases, watch the repository on
 GitHub and choose **Custom**, then **Releases**.
 
+## Upgrading from 0.37.0
+
+**The new release needs migration 0011.** Without it the new broker does not start, and says so. It
+deletes nothing and leaves the state version at 3: it adds three columns and two indexes to the table
+`requests`, for permissions that an agent asks for together. From 0.36.0 or earlier, follow the
+steps for your version below. They end with this migration too: apply it right after 0010.
+
+Work in the shell that [Upgrading from 0.36.0](#upgrading-from-0360) sets up, with the same variables
+and functions. There, `broker_identity` must show `3|` instead of `2|`. [Verify the new
+image](verifying-releases.md) and pull it, or with systemd [install the new
+binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one. Get the migration at the tag
+of the new release:
+
+```sh
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0011_request_sets.sql"
+```
+
+**1. Stop the broker and back up**, as in steps 1 and 2 of [Upgrading from
+0.36.0](#upgrading-from-0360).
+
+**2. Apply the migration**, once, as the schema owner:
+
+```sh
+psql -X -v ON_ERROR_STOP=1 --single-transaction \
+  -c "SET search_path TO $schema" -f 0011_request_sets.sql
+```
+
+*Check:* it ends with `DO`.
+
+*If it fails:* it is applied whole or not at all, so nothing has changed. Do what the error says and
+run it again, or start 0.37.0 again:
+
+- `canceling statement due to lock timeout`: another session uses the table. Close that session.
+- `put the state schema … first`: `schema` is not set, or not to this installation's.
+- `lacks migration 0010`: this is a database of 0.36.0. Follow the steps for that version.
+- `already applied`: go on with step 3.
+
+**3. Pin the new release and start it**, then check it as in step 5 of [Upgrading from
+0.36.0](#upgrading-from-0360). Change no other setting. Upgrade the CLIs after the broker.
+
+### Going back to 0.37.0
+
+**Stop the new broker, put the old image or binary back, and start it on the same database.** You need
+no backup, you lose nothing, and the migration stays applied.
+
+0.37.0 does not know that requests were made together. It lists each of them under **Pending**, where you
+decide them one by one, and it counts each of them in the agent's limits. The link in a notification
+that the new release sent for several requests does not open there. If a command waited for one of them,
+0.37.0 looks at each by itself: the one that nobody waits for any more ends after two minutes, and the
+others wait until their time is over.
+
+To upgrade again, start the new release: the migration is there already.
+
 ## Upgrading from 0.36.0
 
 **0.37.0 needs [migration 0010](postgres.md#migration-0010), applied while the
