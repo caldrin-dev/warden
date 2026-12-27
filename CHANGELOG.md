@@ -131,8 +131,8 @@ and nothing else stops you. In a public repository, such a commit can come from 
 - When the answer to a call ends a deployment of `warden launch`, `POST /v1/launch/use` answers 502
   and says so, where it answered 403 as if nothing had been sent.
 - `warden launch` says on stderr when a call waits for you, and for how long at most.
-- When the broker refuses a call of `warden launch`, the launch ends, and its error on stderr names
-  the call and has the broker's reason, and for a limit when to try again.
+- When the broker refuses a call of `warden launch`, the launch ends, and its error on stderr has
+  the broker's reason, and for a limit when to try again. For a call of the tool it names the call.
 - When a tool stops waiting before its call is sent, `warden launch` also says that the request can
   no longer be approved, and to run the command again with a longer time limit or none.
 - The approval page of a Nomad operation says that descriptions, warnings and error messages are

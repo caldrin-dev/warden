@@ -400,8 +400,9 @@ at most ten of each kind: the ones that were answered and may have changed somet
 that was sent, or may have been, and has no answer. The outcome of these is unknown. Check what they
 did before you run the command again.
 
-When the broker refuses a call, the launch ends. The error on stderr names that call and has the
-broker's reason, and for a [limit](configuration.md#request-limits) also when to try again. The
+When the broker refuses a call, the launch ends. The error on stderr has the broker's reason, and
+for a [limit](configuration.md#request-limits) also when to try again. It names the call, except for
+a whole deployment or an operation that the launcher asked for before it started the tool. The
 tool is stopped at once, so its own output rarely shows the reason.
 
 warden withholds the free text and the error messages of Nomad, why a group could not be placed,
