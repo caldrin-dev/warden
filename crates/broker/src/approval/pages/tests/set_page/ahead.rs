@@ -76,6 +76,20 @@ fn target(view: &PendingView) -> RuleTarget {
     RuleTarget::Operation(Box::new(terms.scope.clone()))
 }
 
+/// `deploy`, where approving replaces the rule that the owner has for the same calls.
+fn replacing() -> PendingView {
+    let mut view = deploy();
+    let (mut rule, _) = page_fixture();
+    rule.scope.target = target(&view);
+    rule.scope.expires_at = Some(NOW + 86_400);
+    let Destination::Permission(terms) = &view.destination else {
+        panic!("not a permission")
+    };
+    let terms = PermissionTerms::new(terms.scope.clone(), Some(rule)).unwrap();
+    view.destination = Destination::Permission(Box::new(terms));
+    view
+}
+
 /// The rule for the calls of `view` that Always approve saves.
 fn always(view: &PendingView) -> RulePlan {
     let (_, mut plan) = page_fixture();
@@ -180,6 +194,7 @@ pub(in crate::approval::pages::tests) fn pages() -> Vec<(&'static str, Html)> {
     vec![
         ("approve-ahead", approve(&deploy(), &hosts, NOW)),
         ("approve-ahead-read", approve(&read(), &hosts, NOW)),
+        ("approve-ahead-replaces", approve(&replacing(), &hosts, NOW)),
         ("approve-ahead-set", set()),
         ("automatic-ahead-review", review()),
         ("pending-ahead", waiting()),
@@ -204,6 +219,18 @@ fn a_permission_says_what_it_allows_and_that_nobody_is_asked() {
     }
     assert!(!alone.contains("Approve once"), "{alone}");
     assert!(alone.contains("You cannot approve just one"), "{alone}");
+}
+
+/// Approving ends what the earlier rule approved, so the page says so before.
+#[test]
+fn a_permission_that_replaces_a_rule_says_that_its_unfinished_calls_end() {
+    let page = approve(&replacing(), &LinkHosts::default(), NOW).into_string();
+    for said in [
+        "Approving this replaces your rule for the same calls",
+        "Calls that it approved and that have not finished end.",
+    ] {
+        assert!(page.contains(said), "{said}: {page}");
+    }
 }
 
 /// No call exists yet, so none is approved now.
