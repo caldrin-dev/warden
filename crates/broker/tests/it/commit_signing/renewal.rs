@@ -152,7 +152,7 @@ async fn a_request_already_waiting_is_what_renewing_opens() {
     assert_ne!(token_of(&link), stale);
     let pending = broker.state().requests.pending_expiries().await.unwrap();
     assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].0, created.id);
+    assert_eq!(pending[0].id, created.id);
     // With the goal and window its agent gave, not the grant's, and the page says so.
     let page = broker.get(&format!("/approve/{}", token_of(&link))).await;
     assert!(page.body.contains("again"), "{}", page.body);

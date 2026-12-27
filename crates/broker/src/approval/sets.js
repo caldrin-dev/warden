@@ -8,9 +8,12 @@
   /** Session storage key: what to say after the page was loaded again to show what changed. */
   const SAID = 'warden.set.said';
 
-  /** The seconds in a duration such as 2h30m. The server checks what it means. */
-  const seconds = (text) => [...text.matchAll(/(\d+)([dhms])/g)]
-    .reduce((sum, [, n, unit]) => sum + Number(n) * { d: 86400, h: 3600, m: 60, s: 1 }[unit], 0);
+  /** The seconds in a duration such as 2h30m, or null if the server would refuse it. */
+  const seconds = (text) => {
+    const [all, d, h, m] = /^(?:(\d+)d)?(?:(\d+)h)?(?:(\d+)m)?$/.exec(text) || [];
+    const sum = Number(d || 0) * 86400 + Number(h || 0) * 3600 + Number(m || 0) * 60;
+    return all && sum >= 60 && sum <= 365 * 86400 ? sum : null;
+  };
 
   const setupSet = () => {
     const page = document.getElementById('set-approval');
@@ -19,6 +22,7 @@
     const deny = document.getElementById('deny-set');
     const base = window.location.pathname.replace(/\/+$/, '');
     const cards = [...page.querySelectorAll('.set-entry')];
+    const forAll = [...page.querySelectorAll('[data-choose]')];
     let deciding = false;
     let over = false;
     let passkey = null;
@@ -27,34 +31,39 @@
     const waiting = () => cards.filter((card) => !card.dataset.ended);
     const field = (card) => card.querySelector('.window-field input');
     const radios = (card) => [...card.querySelectorAll('.choices input')];
+    const controls = (card) => [...radios(card), field(card), ...card.querySelectorAll('button')];
     /** What is chosen for `card`: nothing yet is null. One that cannot be approved has no
      *  choice to make: it is left out. */
     const chosen = (card) => {
       const all = radios(card);
       return all.length ? (all.find((radio) => radio.checked) || { value: null }).value : 'leave_out';
     };
+    const undecided = () => waiting().filter((card) => chosen(card) === null);
 
-    /** Keeps the button and what depends on the choices current. */
+    /** Keeps the button and what depends on the choices current. While a choice is missing
+     *  the button leads to it, as it may be anywhere on a long page. */
     const update = () => {
       for (const card of cards) {
         const rule = card.querySelector('.set-rule');
         if (rule) rule.hidden = chosen(card) !== 'always';
       }
-      const left = waiting().filter((card) => chosen(card) === null).length;
+      const left = undecided().length;
       const approved = waiting().filter((card) => !['leave_out', null].includes(chosen(card))).length;
-      const ready = !left && approved > 0;
-      if (left) approve.textContent = `Choose for ${left} more`;
-      else approve.textContent = approved ? `Approve ${approved} of ${waiting().length}` : 'Nothing to approve';
-      busy([approve], !ready || deciding || over);
+      if (left) approve.textContent = `${left} undecided`;
+      else if (!approved) approve.textContent = 'Nothing to approve';
+      else approve.textContent = cards.length === 1 ? 'Approve' : `Approve ${approved} of ${waiting().length}`;
+      if (left) approve.setAttribute('aria-label', `${left} undecided. Go to the next one`);
+      else approve.removeAttribute('aria-label');
+      approve.classList.toggle('ghost', left > 0);
+      approve.classList.toggle('approve', !left);
+      busy([approve], (!left && !approved) || deciding || over);
     };
 
     /** While an answer is on its way nothing can be changed. */
     const hold = (on) => {
       deciding = on;
-      for (const card of waiting()) {
-        busy([...radios(card), field(card), ...card.querySelectorAll('button')], on);
-      }
-      busy([deny, ...page.querySelectorAll('.set-all button')], on || over);
+      for (const card of waiting()) busy(controls(card), on);
+      busy([deny, ...forAll], on || over);
       update();
     };
 
@@ -64,6 +73,7 @@
       wirePresets(card.querySelectorAll('button[data-window]'), input);
       input.addEventListener('input', () => {
         const value = input.value.trim();
+        input.removeAttribute('aria-invalid');
         card.querySelector('.duration summary strong').textContent = value || 'Choose duration';
         const window_ = card.querySelector('.rule-window');
         if (!window_) return;
@@ -72,18 +82,18 @@
       });
       for (const radio of radios(card)) radio.addEventListener('change', update);
     }
-    const chooseAll = (value) => {
-      for (const card of waiting()) {
-        const radio = radios(card).find((one) => one.value === value);
-        if (radio) radio.checked = true;
-      }
-      update();
-    };
-    document.getElementById('approve-all').addEventListener('click', () => chooseAll('approve'));
-    document.getElementById('leave-out-all').addEventListener('click', () => chooseAll('leave_out'));
+    for (const button of forAll) {
+      button.addEventListener('click', () => {
+        for (const card of waiting()) {
+          const radio = radios(card).find((one) => one.value === button.dataset.choose);
+          if (radio) radio.checked = true;
+        }
+        update();
+      });
+    }
 
-    /** Leaves only `text` and the ways on: nothing is left to decide here. */
-    const finish = (text, approved) => {
+    /** Leaves only `text` under `title` and the ways on: nothing is left to decide here. */
+    const finish = (title, text, approved) => {
       over = true;
       follow.stop();
       passkey?.abort();
@@ -100,7 +110,7 @@
       };
       if (approved) link('/grants', 'View access', 'approve');
       link('/pending', 'Back to requests', approved ? 'ghost' : 'approve');
-      page.replaceChildren(el('h1', '', 'Permissions decided'), status, actions);
+      page.replaceChildren(el('h1', '', title), status, actions);
       status.focus();
       window.scrollTo(0, 0);
     };
@@ -123,7 +133,31 @@
       if (error.status) follow.now();
     };
 
+    /** Leads to the first card without a choice. */
+    const toUndecided = () => {
+      const [card] = undecided();
+      card.scrollIntoView({ block: 'start' });
+      radios(card)[0].focus({ preventScroll: true });
+    };
+
+    /** Whether every duration to approve can be read, else leads to the first that cannot. */
+    const durationsRead = () => {
+      const card = waiting().find((one) => chosen(one) !== 'leave_out' && seconds(field(one).value.trim()) === null);
+      if (!card) return true;
+      const input = field(card);
+      card.querySelector('.duration').open = true;
+      input.setAttribute('aria-invalid', 'true');
+      input.focus();
+      show('This duration cannot be read. Use 1m to 365d, e.g. 2h30m.', false);
+      return false;
+    };
+
     approve.addEventListener('click', async () => {
+      if (undecided().length) {
+        toUndecided();
+        return;
+      }
+      if (!durationsRead()) return;
       const entries = waiting().map((card) => {
         const choice = chosen(card);
         const { request: id, target, rule } = card.dataset;
@@ -144,7 +178,7 @@
         if (over) return;
         const done = await post(`${base}/finish`, { ceremony: begun.ceremony, credential });
         if (!done.message) throw new Error('Decision unknown. Check Access before retrying.');
-        finish(done.message, true);
+        finish('Permissions decided', done.message, true);
       } catch (error) {
         refused(error);
       }
@@ -154,29 +188,38 @@
       try {
         const done = await post(`${base}/deny`, {});
         if (!done.message) throw new Error('Decision unknown. Check Pending before retrying.');
-        finish(done.message, false);
+        finish('Permissions denied', done.message, false);
       } catch (error) {
         refused(error);
       }
     });
 
-    // A permission that ends without this page keeps its place and says how it ended.
+    /** Says in place of the choices of `card` how it ended. */
+    const endCard = (card, { title, text }) => {
+      card.dataset.ended = `${title}. ${text}`;
+      card.classList.add('ended');
+      busy(controls(card), true);
+      card.querySelector('.choices .why, .left-over').textContent = card.dataset.ended;
+    };
+
+    // Asks about each permission, since one can end without the others.
     follow = pollEvery(() => `/pending/live?shown=${waiting().map((card) => card.dataset.request).join(',')}`, (data) => {
       if (over || deciding) return;
-      for (const { id, title, text } of data.ended || []) {
-        const card = waiting().find((one) => one.dataset.request === id);
-        if (!card) continue;
-        card.dataset.ended = 'yes';
-        card.classList.add('ended');
-        busy([...radios(card), field(card), ...card.querySelectorAll('button')], true);
-        card.querySelector('.why-ended').textContent = `${title}. ${text}`;
+      for (const how of data.ended || []) {
+        const card = waiting().find((one) => one.dataset.request === how.id);
+        if (card) endCard(card, how);
       }
-      const left = (data.requests || []).find((one) => waiting().some((card) => card.dataset.request === one.id));
-      if (left && left.remaining !== null) {
-        document.getElementById('set-expiry').textContent = `expires in ${Math.floor(left.remaining / 60)} min`;
+      if (!waiting().length) {
+        const [how, ...others] = new Set(cards.map((card) => card.dataset.ended));
+        finish('Nothing left to decide', others.length ? 'None of these permissions waits for you any more.' : how, false);
+        return;
       }
-      if (waiting().length) update();
-      else finish('None of these permissions waits for you any more.', false);
+      const ids = waiting().map((card) => card.dataset.request);
+      const set = (data.requests || []).find(({ members = [] }) => members.some((id) => ids.includes(id)));
+      if (set && set.remaining !== null) {
+        document.getElementById('set-expiry').textContent = `expires in ${Math.floor(set.remaining / 60)} min`;
+      }
+      update();
     });
 
     try {

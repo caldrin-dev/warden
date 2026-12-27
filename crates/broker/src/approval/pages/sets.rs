@@ -31,8 +31,9 @@ fn choice(at: usize, value: &str, label: &str, means: &str) -> Html {
     }
 }
 
-/// The permission `at`, counted from 1, which can be approved unless there is a `refusal`.
-fn entry(at: usize, entry: &SetEntry, refusal: Option<&str>, offer: &Offer) -> Html {
+/// The permission `at` of `count`, counted from 1, which can be approved unless there is a
+/// `refusal`.
+fn entry(at: usize, count: usize, entry: &SetEntry, refusal: Option<&str>, offer: &Offer) -> Html {
     let title = format!("entry-{at}");
     let shown = entry.view.as_ref().ok();
     let approvable = shown.filter(|_| refusal.is_none());
@@ -43,7 +44,10 @@ fn entry(at: usize, entry: &SetEntry, refusal: Option<&str>, offer: &Offer) -> H
         section.card.set-entry aria-labelledby=(title) data-request=(entry.id)
             data-target=[shown.map(PendingView::destination_digest)]
             data-rule=[rule.map(|(_, digest)| digest)] {
-            h2 #(title) { (asks(&entry.request, shown)) }
+            h2 #(title) {
+                @if count > 1 { span.place { (at) " of " (count) } " " }
+                span.asked { (asks(&entry.request, shown)) }
+            }
             @if let Some(view) = shown {
                 (access_asked(view))
                 @if let (Destination::Release(policy), Some(facts)) = (&view.destination, &view.release) {
@@ -58,6 +62,7 @@ fn entry(at: usize, entry: &SetEntry, refusal: Option<&str>, offer: &Offer) -> H
                         (choice(at, "always", "Always approve", "Now, and later without asking you."))
                     }
                     (choice(at, "leave_out", "Leave out", "It is denied."))
+                    (super::pending::why_ended())
                 }
                 @match offer {
                     Ok((plan, _)) => div.set-rule hidden { (automatic::in_set(plan, offered_window(view))) },
@@ -68,11 +73,11 @@ fn entry(at: usize, entry: &SetEntry, refusal: Option<&str>, offer: &Offer) -> H
                     Some(message) => (message),
                     None => p.cannot { "This cannot be approved: " (refusal.unwrap_or_default()) },
                 }
-                p.detail { "It can only be left out." }
+                // The script says here how it ended.
+                p.left-over role="status" { "It is left out and denied, whatever you choose for the others." }
             }
             p.detail { "Fingerprint " code.fp-words { (entry.fingerprint.words()) } }
             @if let Some(view) = shown { (technical_details(view)) }
-            p.why-ended role="status" {}
         }
     }
 }
@@ -102,18 +107,21 @@ pub(in crate::approval) fn page(
                 (reason(&set.agent, &first.request))
                 (context(&first.request, hosts))
             }
-            div.set-all role="group" aria-label="Choose for all permissions" {
-                button.btn.ghost #approve-all type="button" { "Approve all" }
-                button.btn.ghost #leave-out-all type="button" { "Leave out all" }
+            @if count > 1 {
+                div.set-all role="group" aria-label="Choose for all permissions" {
+                    button.btn.ghost type="button" data-choose="approve" { "Approve all" }
+                    button.btn.ghost type="button" data-choose="leave_out" { "Leave out all" }
+                }
             }
             @for (at, ((one, refusal), offer)) in set.entries.iter().zip(refusals).zip(offers).enumerate() {
-                (entry(at + 1, one, refusal.as_deref(), offer))
+                (entry(at + 1, count, one, refusal.as_deref(), offer))
             }
             div.actions {
                 p.result #result role="status" {}
                 div.btns {
-                    button.btn.deny #deny-set type="button" { "Deny all" }
-                    button.btn.approve #approve-set type="button" disabled { "Choose for each" }
+                    button.btn.deny #deny-set type="button" { @if count == 1 { "Deny" } @else { "Deny all" } }
+                    // The script says here how many still need a choice.
+                    button.btn.approve #approve-set type="button" disabled { "Approve" }
                 }
             }
         }

@@ -81,6 +81,7 @@ fn pending(readable: usize, unreadable: Vec<UnreadableRequest>) -> Html {
     let list = PendingList {
         readable: entries,
         unreadable,
+        ..PendingList::default()
     };
     pending_page(&list, &LinkHosts::default(), NOW)
 }

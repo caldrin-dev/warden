@@ -116,7 +116,7 @@ pub(crate) use self::linked_rule::LinkedRule;
 pub use self::listening::{DEFAULT_PENDING_SECS, ListenGuard, MAX_PENDING_SECS, UNHEARD_AFTER};
 pub use self::methods::ApiPart;
 pub(crate) use self::operation::Admission;
-pub use self::pending::{PendingEntry, PendingList, UnreadableRequest};
+pub use self::pending::{PendingEntry, PendingExpiry, PendingList, PendingSet, UnreadableRequest};
 pub use self::pending_view::PendingView;
 pub(crate) use self::release::TAG_CLASHES;
 pub use self::release::{ReleaseFacts, ReleasePolicy, ReleaseSettings};

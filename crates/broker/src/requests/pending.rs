@@ -35,13 +35,61 @@ pub struct PendingEntry {
     pub expires_at: i64,
 }
 
+/// Requests that an agent made together and that still wait. They expire together, and the
+/// owner decides them on one page.
+#[derive(Debug, Clone)]
+pub struct PendingSet {
+    /// Set id.
+    pub id: Id,
+    /// In the order in which the agent asked. There is at least one.
+    pub entries: Vec<PendingEntry>,
+}
+
 /// The requests waiting for the owner's decision.
 #[derive(Debug, Clone, Default)]
 pub struct PendingList {
-    /// Those that can be read.
+    /// Those made alone that can be read.
     pub readable: Vec<PendingEntry>,
-    /// The others, which can only be denied.
+    /// The sets, with the requests that can be read.
+    pub sets: Vec<PendingSet>,
+    /// The others, of a set or not, which can only be denied.
     pub unreadable: Vec<UnreadableRequest>,
+}
+
+impl PendingList {
+    /// Add `entry` to the set `set`, or to those made alone.
+    fn add(&mut self, entry: PendingEntry, set: Option<Id>) {
+        let Some(id) = set else {
+            self.readable.push(entry);
+            return;
+        };
+        if let Some(known) = self.sets.iter_mut().find(|known| known.id == id) {
+            known.entries.push(entry);
+        } else {
+            self.sets.push(PendingSet {
+                id,
+                entries: vec![entry],
+            });
+        }
+    }
+}
+
+/// What waits for one decision of the owner, and until when: a request, or a set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingExpiry {
+    /// Id of the request or of the set.
+    pub id: Id,
+    /// Unix seconds, or `None` if it cannot be read.
+    pub expires_at: Option<i64>,
+    /// The requests of the set that still wait. Empty for a request made alone.
+    pub members: Vec<Id>,
+}
+
+/// The set of the request in `row`. One whose set cannot be read counts as made alone, so
+/// that it can still be denied.
+fn set_of(row: &PgRow) -> Option<Id> {
+    let set: Option<String> = row.try_get("set_id").ok()?;
+    set?.parse().ok()
 }
 
 /// A pending request that cannot be read, because the database is damaged. It holds what
@@ -90,8 +138,9 @@ impl Requests {
     /// [`PendingEntry::destination`].
     pub async fn pending_requests(&self) -> Result<PendingList, RequestError> {
         let rows = sqlx::query(
-            "SELECT id, agent, fingerprint, body, expires_at FROM requests \
-                         WHERE status = 'pending' AND expires_at > $1 ORDER BY expires_at, rowid",
+            "SELECT id, set_id, agent, fingerprint, body, expires_at FROM requests \
+             WHERE status = 'pending' AND expires_at > $1 \
+             ORDER BY expires_at, set_position, rowid",
         )
         .bind(over_by(self.clock.now()))
         .fetch_all(&self.pool)
@@ -114,29 +163,53 @@ impl Requests {
                     }
                 }
             }
-            list.readable.push(entry);
+            list.add(entry, set_of(row));
         }
         Ok(list)
     }
 
-    /// The id and expiry of every request [`Requests::pending_requests`] lists, soonest
-    /// expiry first. Reads no stored request and no policy. An expiry that cannot be read
-    /// is `None`, and a request whose id cannot be read is left out.
+    /// Every request and set that [`Requests::pending_requests`] lists, soonest expiry first.
+    /// Reads no stored request and no policy. A request whose id cannot be read is left out.
     ///
     /// # Errors
     /// Storage failures.
-    pub async fn pending_expiries(&self) -> Result<Vec<(Id, Option<i64>)>, RequestError> {
+    pub async fn pending_expiries(&self) -> Result<Vec<PendingExpiry>, RequestError> {
         let rows = sqlx::query(
-            "SELECT id, expires_at FROM requests \
-                         WHERE status = 'pending' AND expires_at > $1 ORDER BY expires_at, rowid",
+            "SELECT id, set_id, expires_at FROM requests \
+             WHERE status = 'pending' AND expires_at > $1 \
+             ORDER BY expires_at, set_position, rowid",
         )
         .bind(over_by(self.clock.now()))
         .fetch_all(&self.pool)
         .await?;
-        Ok(rows
-            .iter()
-            .filter_map(|row| Some((parse(row, "id").ok()?, row.try_get("expires_at").ok())))
-            .collect())
+        let mut waiting: Vec<PendingExpiry> = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let Ok(id) = parse::<Id>(row, "id") else {
+                continue;
+            };
+            let set = set_of(row);
+            let known = set
+                .as_ref()
+                .and_then(|set| waiting.iter_mut().find(|one| one.id == *set));
+            if let Some(known) = known {
+                known.members.push(id);
+                continue;
+            }
+            let expires_at = row.try_get("expires_at").ok();
+            waiting.push(match set {
+                Some(set) => PendingExpiry {
+                    id: set,
+                    expires_at,
+                    members: vec![id],
+                },
+                None => PendingExpiry {
+                    id,
+                    expires_at,
+                    members: Vec::new(),
+                },
+            });
+        }
+        Ok(waiting)
     }
 
     /// `agent`'s own requests still waiting for a decision, soonest expiry first.
@@ -224,14 +297,15 @@ impl Requests {
         self.not_pending_reason(&sha256_hex(token)).await
     }
 
-    /// Give pending request `id` a new approval link, which is returned, and
+    /// Give the pending request or set `id` a new approval link, which is returned, and
     /// make the one it had stop working. Only a hash of a token is kept, so this
     /// is the only way to show the owner a link again. Nothing is approved by
     /// this: the link leads to the passkey, like the first one.
     ///
     /// # Errors
-    /// [`RequestError::NotFound`] if no request with that id is pending any more
-    /// (decided, cancelled, past its expiry, or never there);
+    /// [`RequestError::NotFound`] if no request with that id, or of that set, is pending any
+    /// more (decided, cancelled, past its expiry, or never there), or if one of the set
+    /// stopped waiting meanwhile;
     /// [`RequestError::Audit`] if its entry could not be written, in which case
     /// the old link keeps working; storage failures.
     pub async fn replace_link(&self, id: &Id) -> Result<Url, RequestError> {
@@ -246,35 +320,58 @@ impl Requests {
 
     async fn replace_link_now(&self, id: &Id) -> Result<Url, RequestError> {
         let token = approval_token()?;
-        let link = self.approval_link(&token)?;
         // An approval on the old link holds this while it checks and applies, so
         // it finishes first or finds the link gone.
         let _change = self.recorded_change.lock().await;
         // Checked here so a replacement that cannot apply writes nothing; the
         // update below checks again.
-        sqlx::query(
-            "SELECT 1 FROM requests WHERE id = $1 AND status = 'pending' AND expires_at > $2",
+        let waiting = sqlx::query(
+            "SELECT id, set_id FROM requests \
+             WHERE (id = $1 OR set_id = $1) AND status = 'pending' AND expires_at > $2 \
+             ORDER BY set_position",
         )
         .bind(id.as_str())
         .bind(self.clock.now())
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or(RequestError::NotFound)?;
-
-        let replaced = AuditEvent::ApprovalLinkReplaced { id: id.clone() };
-        let events = vec![replaced];
-        let mut tx = begin_recorded(&self.audit, &self.pool, &events).await?;
-        // The time again: waiting for the lock may have taken long.
-        let updated = sqlx::query(
-            "UPDATE requests SET approval_token_hash = $1 \
-                             WHERE id = $2 AND status = 'pending' AND expires_at > $3",
-        )
-        .bind(sha256_hex(&token))
-        .bind(id.as_str())
-        .bind(self.clock.now())
-        .execute(&mut *tx)
+        .fetch_all(&self.pool)
         .await?;
-        if updated.rows_affected() == 0 {
+        let first = waiting.first().ok_or(RequestError::NotFound)?;
+        // The id of a request of a set gives a link to that request alone.
+        let alone = first.try_get::<&str, _>("id")? == id.as_str();
+        let link = if alone {
+            self.approval_link(&token)?
+        } else {
+            self.owner_link("sets", &token)?
+        };
+        let events = waiting
+            .iter()
+            .map(|row| {
+                Ok(AuditEvent::ApprovalLinkReplaced {
+                    id: parse(row, "id")?,
+                })
+            })
+            .collect::<Result<Vec<_>, RequestError>>()?;
+        let mut tx = begin_recorded(&self.audit, &self.pool, &events).await?;
+        // The time again: waiting for the lock may have taken long. A request of the set that
+        // ended keeps the old link, which can say how it ended.
+        let update = if alone {
+            sqlx::query(
+                "UPDATE requests SET approval_token_hash = $1 \
+                 WHERE id = $2 AND status = 'pending' AND expires_at > $3",
+            )
+        } else {
+            sqlx::query(
+                "UPDATE requests SET set_token_hash = $1 \
+                 WHERE set_id = $2 AND status = 'pending' AND expires_at > $3",
+            )
+        };
+        let updated = update
+            .bind(sha256_hex(&token))
+            .bind(id.as_str())
+            .bind(self.clock.now())
+            .execute(&mut *tx)
+            .await?;
+        // Each entry is of a request whose link was replaced.
+        if usize::try_from(updated.rows_affected()) != Ok(events.len()) {
             return Err(RequestError::NotFound);
         }
         commit_recorded(&self.audit, tx, events).await?;
@@ -282,13 +379,13 @@ impl Requests {
         Ok(link)
     }
 
-    /// Deny pending request `id`, as [`Requests::deny`] does for a token: whatever
-    /// state the audit log is in, with [`AuditOutcome::Missing`] saying it is not
-    /// on record yet.
+    /// Deny the pending request `id`, or all that wait of the set `id`, as [`Requests::deny`]
+    /// does for a token: whatever state the audit log is in, with [`AuditOutcome::Missing`]
+    /// saying it is not on record yet.
     ///
     /// # Errors
-    /// [`RequestError::NotFound`] if no request with that id is pending any more;
-    /// storage failures.
+    /// [`RequestError::NotFound`] if no request with that id, or of that set, is pending any
+    /// more; storage failures.
     pub async fn deny_pending(&self, id: &Id) -> Result<AuditOutcome, RequestError> {
         let this = self.clone();
         let id = id.clone();
@@ -303,19 +400,22 @@ impl Requests {
         let mut tx = begin(&self.pool).await?;
         let denied = sqlx::query(
             "UPDATE requests SET status = 'denied', ended_by = 'owner', decided_at = $1 \
-                                 WHERE id = $2 AND status = 'pending' AND expires_at > $3",
+             WHERE (id = $2 OR set_id = $2) AND status = 'pending' AND expires_at > $3 \
+             RETURNING id",
         )
         .bind(now)
         .bind(id.as_str())
         .bind(over_by(now))
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        if denied == 0 {
+        .fetch_all(&mut *tx)
+        .await?;
+        if denied.is_empty() {
             return Err(RequestError::NotFound);
         }
-        self.finish_denial(&log, tx, std::slice::from_ref(id), now)
-            .await
+        let denied = denied
+            .iter()
+            .map(|row| parse(row, "id"))
+            .collect::<Result<Vec<Id>, _>>()?;
+        self.finish_denial(&log, tx, &denied, now).await
     }
 }
 

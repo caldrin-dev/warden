@@ -5,18 +5,31 @@ main.set{flex:1;width:100%;max-width:44rem}
 .set em{font-style:normal;color:var(--primary)}
 .set-all{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .set .btn{font-size:16px;min-height:44px;height:auto;padding:10px 6px}
-.set-entry{overflow-wrap:anywhere}
+.set-entry{overflow-wrap:anywhere;scroll-margin-top:12px}
 .set-entry h2{margin:0;font-size:20px;letter-spacing:-.025em}
-.set-entry h2::first-letter{text-transform:uppercase}
+.set-entry .place{display:block;font-size:14px;font-weight:600;letter-spacing:normal;color:var(--muted)}
+.set-entry .asked{display:inline-block}
+.set-entry .asked::first-letter{text-transform:uppercase}
 .set-entry>p{margin:0}
 .set-entry .duration{border-bottom:0}
+/* What the keyboard reaches stays clear of the pinned buttons. */
+.set-entry :is(summary,input,button){scroll-margin-bottom:110px}
 .set-rule{display:flex;flex-direction:column;gap:10px;border-left:3px solid var(--primary);padding-left:14px}
 .set-rule[hidden]{display:none}
 .set-rule :is(p,h2){margin:0}
 .set-rule .warning{width:auto;max-width:none}
-.set-entry.ended>:not(.why-ended){opacity:.85}
-.why-ended{font-weight:600;color:var(--soft-ink)}
-.why-ended:empty{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+/* How a permission ended takes the place of its choices, so that no card moves under a finger. */
+.set-entry .choices{position:relative}
+.set-entry .choices .why{inset:0;margin:0}
+.choices:has(.why:not(:empty))>.choice{visibility:hidden}
+.set-entry.ended>:not(.choices,.left-over){opacity:.85}
+.set-entry .left-over{min-height:3.2em;font-size:15px;line-height:1.4;font-weight:600;color:var(--soft-ink)}
+/* The card of a set on Pending: a line for each permission, struck through once it ended. */
+.asked-together{margin:0;padding-left:1.2em;gap:6px}
+.asked-together li{overflow-wrap:anywhere}
+.asked-together li.over code{text-decoration:line-through;color:var(--muted)}
+.asked-together .gone{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.asked-together li:not(.over) .gone{display:none}
 .set>.actions{position:sticky;bottom:0;margin-top:auto;padding-block:12px calc(12px + env(safe-area-inset-bottom));
 background:var(--ground);border-top:1px solid var(--line);gap:8px}
 .set .actions .btns{grid-template-columns:repeat(2,minmax(0,1fr))}
