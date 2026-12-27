@@ -128,7 +128,7 @@ impl Set {
         assert_eq!(self.statuses().await, statuses);
         assert_eq!(self.count("SELECT count(*) FROM grants").await, 0);
         assert_eq!(self.count("SELECT count(*) FROM automatic_rules").await, 0);
-        assert!(self.broker.audit_events("approved").await.is_empty());
+        assert_eq!(self.broker.audit_events("approved").await, [] as [Value; 0]);
     }
 }
 
