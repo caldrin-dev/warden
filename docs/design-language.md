@@ -166,6 +166,27 @@ WCAG AA contrast in both modes.
   contact with warden, before you answered.") takes the place of the buttons, bold in
   `--soft-ink`, in a live region. An ended card stays until the page is hidden or left, the last
   one too.
+- **Several permissions at once** (`main.set`). When an agent asks for a set, one page asks
+  "Allow build-agent these 4 permissions?", with the sensitive line and the agent's one reason
+  under it. Each permission is a card, numbered "2 of 4", with the same access, badges and notes as
+  a page of its own, its own **Access for** row, its fingerprint and three choice rows with radio
+  buttons: **Approve**, **Always approve** and **Leave out**. Nothing is chosen beforehand.
+  **Approve all** and **Leave out all** set every card at once, and each can then be changed.
+  Always approve opens what the rule does under the choices, with a `.warning` when each approval
+  lasts longer than an hour. Where no rule can be made, a muted line says why and that choice is
+  not there. A card that cannot be approved says why, has no choices and counts as left out.
+  **Deny all** and one button are pinned at the bottom. While a choice is missing that button is
+  outlined, says "3 undecided" and leads to the next one. After that it is filled, says "Approve 2
+  of 4", and one passkey decides the whole page. It is disabled when nothing would be approved. A
+  duration that cannot be read opens its row and takes the focus. A set of one has no
+  buttons for all, no number and no count.
+  A permission that ends while the page is open says how in place of its choices, and moves no
+  card. If anything changed when the owner confirms, nothing is approved, and the page loads again
+  with the reason and nothing chosen.
+- **A set on Pending** is one card, "build-agent → 4 permissions", with a line for each
+  permission. What each gives and its fingerprint are in Request details. **Deny all** and
+  **Review** act on all that still waits. A permission that ended without the others is struck
+  through in its line, with "no longer waits" for a screen reader, and the card keeps its size.
 - **Ended while open**. An approval page whose request ends says the title of the end in place of
   the countdown, and all of it where Approve and Deny were, in the status line that a screen
   reader follows. The question becomes "Request for …". What was asked and the fingerprint stay

@@ -116,7 +116,7 @@ pub(crate) use self::linked_rule::LinkedRule;
 pub use self::listening::{DEFAULT_PENDING_SECS, ListenGuard, MAX_PENDING_SECS, UNHEARD_AFTER};
 pub use self::methods::ApiPart;
 pub(crate) use self::operation::Admission;
-pub use self::pending::{PendingEntry, PendingList, UnreadableRequest};
+pub use self::pending::{PendingEntry, PendingExpiry, PendingList, PendingSet, UnreadableRequest};
 pub use self::pending_view::PendingView;
 pub(crate) use self::release::TAG_CLASHES;
 pub use self::release::{ReleaseFacts, ReleasePolicy, ReleaseSettings};
@@ -127,17 +127,20 @@ pub(crate) use self::trimmed::Extent;
 pub(crate) use self::unused::UNUSED;
 pub use self::unused::{UNUSED_DAYS, Unused};
 
+mod approve;
 mod create;
 mod decide;
 mod expiry;
 mod grants;
 pub(crate) mod history;
 mod insert;
+mod set_decision;
 
 pub use self::expiry::sweep_loop;
 #[cfg(feature = "testkit")]
 pub use self::expiry::sweep_with_step;
 pub use self::grants::{ActiveGrants, AgentRevoked, UnreadableGrant, revoke_agent};
+pub(crate) use self::set_decision::{Chosen, SetEntry, SetReview};
 
 /// Why a relay target cannot be requested or approved on a broker without
 /// `WARDEN_RELAY_PUBLIC_ADDR`.

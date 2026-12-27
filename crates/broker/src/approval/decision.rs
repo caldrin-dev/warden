@@ -317,13 +317,24 @@ fn ended(how: Ended) -> Response {
 /// A token that matches no request existed when the ceremony began, so a newer link
 /// replaced it, unless the request has expired since.
 async fn undecidable(state: &AppState, token: &str, expires_at: i64) -> Response {
+    let why = state.requests.why_not_pending(token).await;
+    over_since(state, why, expires_at)
+}
+
+/// The answer to an approval of what is over, as `why` says, and would have expired at
+/// `expires_at`.
+pub(super) fn over_since(
+    state: &AppState,
+    why: Result<NotPending, RequestError>,
+    expires_at: i64,
+) -> Response {
     let expired = || {
         json_error(
             StatusCode::GONE,
             "this request expired before it was approved",
         )
     };
-    match state.requests.why_not_pending(token).await {
+    match why {
         Ok(NotPending::Unknown) if state.clock.now() < expires_at => {
             json_error(StatusCode::CONFLICT, LINK_REPLACED)
         }
@@ -343,24 +354,38 @@ async fn undecidable(state: &AppState, token: &str, expires_at: i64) -> Response
 
 pub(super) async fn deny(State(state): State<AppState>, Path(token): Path<String>) -> Response {
     match state.requests.deny(&token).await {
+        Err(RequestError::AlreadyDecided) => {
+            not_denied(state.requests.why_not_pending(&token).await)
+        }
+        denied => told_denied(denied),
+    }
+}
+
+/// The answer to a denial that did not find its request already over.
+pub(super) fn told_denied(denied: Result<AuditOutcome, RequestError>) -> Response {
+    match denied {
         Ok(AuditOutcome::Recorded) => done("Denied."),
         Ok(AuditOutcome::Missing) => done(DENIED_UNAUDITED),
-        Err(e @ RequestError::AlreadyDecided) => {
-            match state.requests.why_not_pending(&token).await {
-                Ok(NotPending::Ended(how)) => match how.by {
-                    EndedBy::NoAnswer => json_error(
-                        StatusCode::GONE,
-                        "this request expired before it was denied",
-                    ),
-                    EndedBy::AgentRevoked => json_error(
-                        StatusCode::CONFLICT,
-                        "the agent that made this request was revoked, which ended the request",
-                    ),
-                    _ => ended(how),
-                },
-                Ok(NotPending::Unknown | NotPending::Decided(_)) => request_error(&e),
-                Err(e) => request_error(&e),
-            }
+        Err(e) => request_error(&e),
+    }
+}
+
+/// The answer to a denial of what was over already, as `why` says.
+pub(super) fn not_denied(why: Result<NotPending, RequestError>) -> Response {
+    match why {
+        Ok(NotPending::Ended(how)) => match how.by {
+            EndedBy::NoAnswer => json_error(
+                StatusCode::GONE,
+                "this request expired before it was denied",
+            ),
+            EndedBy::AgentRevoked => json_error(
+                StatusCode::CONFLICT,
+                "the agent that made this request was revoked, which ended the request",
+            ),
+            _ => ended(how),
+        },
+        Ok(NotPending::Unknown | NotPending::Decided(_)) => {
+            request_error(&RequestError::AlreadyDecided)
         }
         Err(e) => request_error(&e),
     }

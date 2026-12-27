@@ -134,6 +134,8 @@ Include the saved rules and passkey review in the mobile layout checks. Run
 on the rendered pages. It exercises both GitHub pickers with a local
 fixture, including live changes, unavailable data and the exact set sent
 for review. It does not send a grant to GitHub.
+`scripts/playwright-run.sh scripts/check-set-page.py <out-dir>/warden-pages` checks the page
+of several permissions asked for at once, and its card on Pending.
 
 Run the full workspace test suite with the same checks as CI.
 

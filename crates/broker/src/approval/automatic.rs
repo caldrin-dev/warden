@@ -263,7 +263,11 @@ pub(super) async fn for_request(
     .await
 }
 
-fn rule_from_request(view: &PendingView, cap: Window, expires_at: Option<i64>) -> RuleInput {
+pub(super) fn rule_from_request(
+    view: &PendingView,
+    cap: Window,
+    expires_at: Option<i64>,
+) -> RuleInput {
     let (repositories, extras) = match &view.request.access {
         Access::GithubToken(token) => (token.repositories.clone(), token.extra_permissions.clone()),
         _ => (Vec::new(), None),

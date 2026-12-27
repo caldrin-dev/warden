@@ -460,6 +460,35 @@ pub(in crate::approval) fn review(
     )
 }
 
+/// The rule of `plan` as the page of a set shows it beside its permission. The duration that
+/// the owner chooses there, `window` at first, is its longest grant too: the script keeps the
+/// text and the warning current.
+pub(super) fn in_set(plan: &RulePlan, window: Window) -> Html {
+    html! {
+        @for scope in &plan.scopes {
+            (token_warning(scope))
+            p.detail {
+                "Matching requests are approved without asking you, each for up to "
+                strong.rule-window { (window_words(window)) }
+                ", until you pause or remove the rule."
+            }
+            p.warning.rule-long hidden[window <= Window::H1] {
+                "Each automatic approval lasts longer than an hour."
+            }
+            details.disclosure {
+                summary { "What the rule covers" }
+                (permission(scope))
+                (identity(scope))
+            }
+        }
+        @if let Some(replaced) = plan.replaced() {
+            (wider_reach(replaced, &plan.scopes))
+            p { "This replaces the saved rule that needs review." }
+            @for scope in &plan.scopes { (rule_changes::section(replaced, scope, plan.current())) }
+        }
+    }
+}
+
 /// Every GitHub permission that `scopes` name. A rule that allows all names none: its
 /// first sentence says that it includes administration.
 fn named_permissions(scopes: &[RuleScope]) -> PermissionSet {

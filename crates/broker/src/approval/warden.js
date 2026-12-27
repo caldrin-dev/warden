@@ -776,7 +776,9 @@
     };
 
     const apply = async (data) => {
-      const waiting = new Map((data.requests || []).map((r) => [r.id, r.remaining]));
+      const requests = data.requests || [];
+      // By the id of a set, and of each of its requests: one that cannot be read has its own card.
+      const waiting = new Map(requests.flatMap((r) => [r.id, ...(r.members || [])].map((id) => [id, r.remaining])));
       const why = new Map((data.ended || []).map((how) => [how.id, how]));
       for (const card of cards()) {
         const id = card.dataset.request;
@@ -793,11 +795,15 @@
             card.classList.remove('ended');
             busy(buttons(card), false);
           }
+          // One of a set that ended without the others is struck through where it is.
+          for (const line of card.querySelectorAll('[data-member]')) {
+            line.classList.toggle('over', !waiting.has(line.dataset.member));
+          }
         }
       }
       tick();
       const onPage = new Set(cards().map((card) => card.dataset.request));
-      const added = [...waiting.keys()].some((id) => !onPage.has(id) && !over.has(id));
+      const added = requests.some((r) => [r.id, ...(r.members || [])].every((id) => !onPage.has(id) && !over.has(id)));
       const shown = document.querySelector('main[data-pending]');
       const emptied = shown && shown.dataset.pending === 'list' && bare();
       const turned = shown && Boolean(data.clock_wrong) !== (shown.dataset.clock === 'wrong');
@@ -1085,6 +1091,11 @@
       }
     });
   };
+
+  // For the scripts of single pages that are served after this one.
+  window.wardenParts = Object.freeze({
+    CARD_ARM_MS, busy, el, getAssertion, pollEvery, post, show, wirePresets,
+  });
 
   document.addEventListener('DOMContentLoaded', () => {
     setupApproval();

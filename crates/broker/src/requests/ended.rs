@@ -6,7 +6,7 @@ use sqlx::Row as _;
 use sqlx::postgres::PgRow;
 use warden_broker_proto::{self as proto, AgentName, Id};
 
-use super::{RequestError, Requests, parse};
+use super::{RequestError, Requests, parse, sha256_hex};
 use crate::operation::{EndedBy, ending_of};
 
 /// What ended a request while it waited for the owner.
@@ -176,6 +176,17 @@ pub(crate) enum Decided {
     ApprovedThenRevoked,
     /// It gave nothing, for a reason that History has.
     Failed,
+    /// The requests of a set, which did not all end the same way.
+    Separately,
+}
+
+/// What to say of the requests of a set, each of which ended as one of `whys` says.
+fn together(whys: &[NotPending]) -> NotPending {
+    match whys {
+        [] => NotPending::Unknown,
+        [first, others @ ..] if others.iter().all(|why| why == first) => *first,
+        _ => NotPending::Decided(Decided::Separately),
+    }
 }
 
 impl NotPending {
@@ -191,6 +202,9 @@ impl NotPending {
                         ("Revoked", "It was approved, and then revoked.")
                     }
                     Decided::Failed => ("Failed", "It failed, and History says why."),
+                    Decided::Separately => {
+                        ("Decided", "History says what became of each permission.")
+                    }
                 };
                 (title, text.to_owned())
             }
@@ -232,7 +246,7 @@ fn reason_in(row: &PgRow) -> Result<NotPending, RequestError> {
 macro_rules! select_ended {
     ($which:literal) => {
         concat!(
-            "SELECT id, status, ended_by, created_at, expires_at, \
+            "SELECT id, set_id, status, ended_by, created_at, expires_at, \
                     EXISTS (SELECT 1 FROM agents WHERE name = requests.agent \
                             AND revoked_at IS NULL) AS agent_active \
              FROM requests WHERE ",
@@ -251,8 +265,36 @@ impl Requests {
         row.map_or(Ok(NotPending::Unknown), |row| reason_in(&row))
     }
 
-    /// Why each request of `ids`, none of which is pending, is not, in the order of `ids`. One
-    /// whose cause cannot be read is [`NotPending::Unknown`], so that it does not hide the others.
+    /// Why nothing can be decided behind the link of a set with `token`: `None` if one of its
+    /// requests still waits.
+    ///
+    /// # Errors
+    /// Storage failures.
+    pub(crate) async fn why_set_over(
+        &self,
+        token: &str,
+    ) -> Result<Option<NotPending>, RequestError> {
+        let rows = sqlx::query(select_ended!("set_token_hash = $1"))
+            .bind(sha256_hex(token))
+            .fetch_all(&self.pool)
+            .await?;
+        let now = self.clock.now();
+        let mut whys = Vec::with_capacity(rows.len());
+        for row in &rows {
+            if row.try_get::<&str, _>("status")? == "pending"
+                && row.try_get::<i64, _>("expires_at")? > now
+                && row.try_get("agent_active")?
+            {
+                return Ok(None);
+            }
+            whys.push(reason_in(row)?);
+        }
+        Ok(Some(together(&whys)))
+    }
+
+    /// Why each request or set of `ids`, none of which is pending, is not, in the order of
+    /// `ids`. One whose cause cannot be read is [`NotPending::Unknown`], so that it does not
+    /// hide the others.
     ///
     /// # Errors
     /// Storage failures.
@@ -264,11 +306,11 @@ impl Requests {
             return Ok(Vec::new());
         }
         let asked: Vec<&str> = ids.iter().map(Id::as_str).collect();
-        let rows = sqlx::query(select_ended!("id = ANY($1)"))
+        let rows = sqlx::query(select_ended!("id = ANY($1) OR set_id = ANY($1)"))
             .bind(asked)
             .fetch_all(&self.pool)
             .await?;
-        let mut found = HashMap::new();
+        let mut found: HashMap<String, Vec<NotPending>> = HashMap::new();
         for row in &rows {
             let id: String = row.try_get("id")?;
             let why = reason_in(row).unwrap_or_else(|_| {
@@ -276,13 +318,16 @@ impl Requests {
                 tracing::warn!(id, "what ended a request cannot be read");
                 NotPending::Unknown
             });
-            found.insert(id, why);
+            if let Some(set) = row.try_get("set_id")? {
+                found.entry(set).or_default().push(why);
+            }
+            found.entry(id).or_default().push(why);
         }
         Ok(ids
             .into_iter()
             .map(|id| {
-                let why = found.get(id.as_str()).copied();
-                (id, why.unwrap_or(NotPending::Unknown))
+                let why = found.get(id.as_str());
+                (id, why.map_or(NotPending::Unknown, |whys| together(whys)))
             })
             .collect())
     }

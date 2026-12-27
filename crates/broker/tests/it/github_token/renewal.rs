@@ -140,7 +140,7 @@ async fn a_request_already_waiting_is_what_renewing_opens() {
     assert_ne!(token, stale);
     let pending = broker.state().requests.pending_expiries().await.unwrap();
     assert_eq!(pending.len(), 1);
-    assert_eq!(pending[0].0, created.id);
+    assert_eq!(pending[0].id, created.id);
     // With the goal and window its agent gave, not the grant's.
     let page = broker.get(&format!("/approve/{token}")).await;
     assert!(page.body.contains("again"), "{}", page.body);
@@ -262,7 +262,7 @@ async fn stored_resolution(broker: &TestBroker) -> Resolution {
     assert_eq!(pending.len(), 1);
     let text: String =
         sqlx::query_scalar("SELECT resolution FROM github_repositories WHERE request_id = $1")
-            .bind(pending[0].0.as_str())
+            .bind(pending[0].id.as_str())
             .fetch_one(&broker.state().pool)
             .await
             .unwrap();
@@ -291,7 +291,7 @@ async fn renewal_copies_names_and_ids() {
     );
     let pending = broker.state().requests.pending_expiries().await.unwrap();
     let body: String = sqlx::query_scalar("SELECT body FROM requests WHERE id = $1")
-        .bind(pending[0].0.as_str())
+        .bind(pending[0].id.as_str())
         .fetch_one(&broker.state().pool)
         .await
         .unwrap();

@@ -15,6 +15,19 @@ use crate::requests::github_permissions::{check_extras, full_set, not_allowed_te
 use crate::requests::github_scope::{self, Resolution, resolution_of};
 use crate::requests::{PendingView, RequestError, Requests};
 
+impl RulePlan {
+    /// This plan with `cap` as the longest grant each time, which storing it checks again. A
+    /// call gets no grant, so a rule for calls keeps the one it has.
+    pub(crate) fn with_cap(mut self, cap: Window) -> Self {
+        for scope in &mut self.scopes {
+            if !matches!(scope.target, RuleTarget::Operation(_)) {
+                scope.cap = cap;
+            }
+        }
+        self
+    }
+}
+
 impl Requests {
     pub(crate) async fn prepare_rule(
         &self,

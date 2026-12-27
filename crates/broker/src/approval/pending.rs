@@ -58,10 +58,13 @@ struct EndedRequest {
     text: String,
 }
 
-/// A request still waiting, in the page's order.
+/// A request or a set still waiting, in the page's order.
 #[derive(Serialize)]
 struct LiveRequest {
     id: Id,
+    /// The requests of the set that still wait. Left out for a request made alone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    members: Vec<Id>,
     /// Seconds until it expires, unless the server's clock cannot tell or its expiry
     /// cannot be read.
     remaining: Option<i64>,
@@ -105,7 +108,11 @@ pub(super) async fn live(State(state): State<AppState>, Query(page): Query<Shown
         Ok(expiries) => expiries,
         Err(e) => return internal("pending live", &e),
     };
-    shown.retain(|id| expiries.iter().all(|(waiting, _)| waiting != id));
+    shown.retain(|id| {
+        expiries
+            .iter()
+            .all(|waiting| waiting.id != *id && !waiting.members.contains(id))
+    });
     let ended = match state.requests.why_ended(shown).await {
         Ok(ended) => ended,
         Err(e) => return internal("pending live", &e),
@@ -114,10 +121,11 @@ pub(super) async fn live(State(state): State<AppState>, Query(page): Query<Shown
         clock_wrong: now.is_none(),
         requests: expiries
             .into_iter()
-            .map(|(id, expires_at)| LiveRequest {
-                id,
+            .map(|waiting| LiveRequest {
+                id: waiting.id,
+                members: waiting.members,
                 remaining: now
-                    .zip(expires_at)
+                    .zip(waiting.expires_at)
                     .map(|(now, expires_at)| expires_at.saturating_sub(now).max(0)),
             })
             .collect(),
@@ -132,7 +140,7 @@ pub(super) async fn live(State(state): State<AppState>, Query(page): Query<Shown
     .into_response()
 }
 
-/// `POST /pending/{id}/open`: a new approval link for a pending request. Ceremonies
+/// `POST /pending/{id}/open`: a new approval link for a pending request or set. Ceremonies
 /// begun on the old link can no longer finish, so they stop taking up room.
 pub(super) async fn open(State(state): State<AppState>, Path(id): Path<Id>) -> Response {
     let link = match state.requests.replace_link(&id).await {
