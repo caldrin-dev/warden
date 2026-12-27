@@ -6,6 +6,8 @@
 #[cfg(test)]
 mod common;
 #[cfg(test)]
+mod e2e_check;
+#[cfg(test)]
 mod e2e_commit_signing;
 #[cfg(test)]
 mod e2e_demo;
