@@ -244,6 +244,10 @@ request that only saved a rule: a permission that an agent asked for ahead. The 
 of any other request as damaged. The partial index `automatic_decisions_ahead` finds these rows. The
 view `request_repository_names` has the repository of such a request, for the search in History.
 
+A row of `automatic_decisions` that is damaged may have lost its grant. The function
+`invalidate_agent_rules`, which ends the grants of an agent's rules when the agent gets a new key, now
+finds a grant by its request too.
+
 It deletes nothing and needs no new grant. Last, it changes `broker_identity.version` from 3 to 4, the
 only value that the table then takes: that says that all of it is applied. Fresh installations and
 offline SQLite imports apply it themselves.

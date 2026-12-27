@@ -55,6 +55,40 @@ BEGIN
     -- To find these rows of a rule among a million of its calls.
     CREATE INDEX automatic_decisions_ahead ON automatic_decisions (rule_id)
         WHERE grant_id IS NULL AND operation IS NULL;
+    -- A new key of an agent ends the grants of its rules. As in 0001, but found by the request
+    -- too, as a damaged decision may have lost its grant, and now can.
+    CREATE OR REPLACE FUNCTION invalidate_agent_rules() RETURNS trigger LANGUAGE plpgsql AS $$
+    DECLARE
+        changed BIGINT := floor(extract(epoch FROM clock_timestamp()));
+    BEGIN
+        INSERT INTO unwritten_audit (event, took_effect_at)
+            SELECT json_build_object('type', 'automatic_rule_stopped', 'rule_id', id,
+                'revision', revision, 'deleted', false, 'needs_review', true)::text, changed
+            FROM automatic_rules WHERE agent = NEW.name AND state = 'enabled';
+
+        WITH revoked AS (
+            UPDATE grants SET revoked_at = changed, revoked_by = 'agent key changed'
+            WHERE agent = NEW.name AND revoked_at IS NULL AND not_after > changed
+            AND EXISTS (SELECT 1 FROM automatic_decisions d WHERE d.reused = 0
+                AND (d.grant_id = grants.id OR d.request_id = grants.request_id))
+            RETURNING id
+        )
+        INSERT INTO unwritten_audit (event, took_effect_at)
+            SELECT json_build_object('type', 'grant_revoked', 'grant_id', id,
+                'by', 'agent key changed')::text, changed FROM revoked;
+
+        UPDATE requests SET status = 'revoked'
+            WHERE agent = NEW.name AND status = 'approved' AND id IN (
+                SELECT request_id FROM grants WHERE agent = NEW.name AND revoked_by = 'agent key changed'
+            );
+        UPDATE automatic_rules SET state = 'needs_review', generation = generation + 1
+            WHERE agent = NEW.name AND state = 'enabled';
+        RETURN NEW;
+    END;
+    $$;
+    -- The path that 0001 set, with the name that the state schema has here.
+    EXECUTE format('ALTER FUNCTION invalidate_agent_rules() SET search_path = pg_catalog, %I, pg_temp',
+        current_schema());
     -- History can be searched for the repository of such a request too.
     CREATE OR REPLACE VIEW request_repository_names AS
         SELECT id AS request_id, jsonb_array_elements_text(body::jsonb #> '{access,repositories}') AS repository

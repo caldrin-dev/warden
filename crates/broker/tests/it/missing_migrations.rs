@@ -24,6 +24,10 @@ const UNDO_SETS: &str = "ALTER TABLE requests DROP COLUMN set_id, DROP COLUMN se
      ALTER TABLE automatic_decisions DROP CONSTRAINT automatic_decisions_for_one, \
          ADD CONSTRAINT automatic_decisions_for_one \
              CHECK ((grant_id IS NULL) <> (operation IS NULL)); \
+     DO $undo$ BEGIN \
+         EXECUTE replace(pg_get_functiondef('invalidate_agent_rules'::regproc), \
+             ' OR d.request_id = grants.request_id', ''); \
+     END; $undo$; \
      ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
      UPDATE broker_identity SET version = 3; \
      ALTER TABLE broker_identity \
@@ -427,8 +431,36 @@ fn the_database_refuses_0011_where_it_does_not_belong() {
     assert_eq!(server.count(added), 0);
 }
 
+/// A new key ends the grant of a rule whose decision lost it, which only the request still names.
+#[test]
+fn after_0011_a_new_key_ends_a_grant_that_its_decision_lost() {
+    let upgraded = Server::new(&[UNDO_SETS]);
+    upgraded.change(SETS);
+    for server in [Server::new(&[]), upgraded] {
+        server.change(
+            "INSERT INTO automatic_rules (id, agent, repository, extras, revision, state, generation)
+                 VALUES (repeat('1', 32), 'bot', 'nas', '', 1, 'enabled', 1);
+             INSERT INTO automatic_rule_versions (rule_id, revision, scope, passkey_id, created_at)
+                 VALUES (repeat('1', 32), 1, '{}', 'passkey-1', 1);
+             INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, approval_token_hash,
+                                   status, created_at, expires_at, decided_at)
+                 VALUES (repeat('2', 32), 'bot', '', '', '{}', 'automatic:1', 'approved', 1, 2, 1);
+             INSERT INTO grants (id, request_id, agent, window_secs, not_before, not_after, view)
+                 VALUES (repeat('3', 32), repeat('2', 32), 'bot', 60, 1, 99999999999, '{}');
+             INSERT INTO automatic_decisions (request_id, rule_id, revision, reused)
+                 VALUES (repeat('2', 32), repeat('1', 32), 1, 0)",
+        );
+        server.succeeds(&["agent", "set-key", "bot", PUBLIC_KEY]);
+        let ended = "SELECT count(*) FROM grants g JOIN requests r ON r.id = g.request_id
+                     WHERE g.revoked_by = 'agent key changed' AND r.status = 'revoked'";
+        assert_eq!(server.count(ended), 1);
+        assert_eq!(server.logged("grant_revoked"), 1);
+        assert_eq!(server.waiting(), 0);
+    }
+}
+
 /// A database made by 0001 to 0010 and one made with 0011 have the same columns, constraints,
-/// indexes and views.
+/// indexes, views and functions.
 #[test]
 fn applying_0011_leaves_what_a_new_database_has() {
     let schema = |server: &Server| {
@@ -446,7 +478,11 @@ fn applying_0011_leaves_what_a_new_database_has() {
                      SELECT indexdef FROM pg_indexes WHERE schemaname = current_schema()
                      UNION ALL
                      SELECT viewname || ' ' || definition FROM pg_views
-                     WHERE schemaname = current_schema()) AS lines ORDER BY 1",
+                     WHERE schemaname = current_schema()
+                     UNION ALL
+                     SELECT replace(pg_get_functiondef(oid), current_schema(), 'state')
+                     FROM pg_proc WHERE pronamespace = current_schema()::regnamespace
+                         AND prokind = 'f') AS lines ORDER BY 1",
             )
             .fetch_all(pool)
             .await

@@ -5,10 +5,10 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use ssh_key::Algorithm;
 use warden_broker::testkit::{FakeBackend, TestBroker};
-use warden_broker_proto::{Id, Window};
+use warden_broker_proto::{Access, Id, Window};
 
 use super::{bot, grant_count, pending};
-use crate::common::automatic::{AGENT, enable, submit};
+use crate::common::automatic::{AGENT, change_agent_key, enable, submit};
 
 /// Run `sql` with `id` as its parameter, as whatever damages a database keeps to no
 /// foreign key.
@@ -411,6 +411,38 @@ async fn removing_a_rule_ends_its_grant_with_a_damaged_id() {
         assert!(noted.contains(rule.as_str()), "{sql}: {noted}");
         assert!(!noted.contains("planted"), "{sql}: {noted}");
     }
+}
+
+/// The relay admits by the grant alone, so a new key has to end it.
+#[tokio::test]
+async fn a_new_key_ends_the_grant_that_a_damaged_decision_lost() {
+    let broker = TestBroker::new().await;
+    broker.backend.set_target(FakeBackend::relay_target());
+    let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
+    let request = TestBroker::relay_request("Check backups", Window::M15);
+    let Access::Ssh {
+        target, public_key, ..
+    } = &request.access
+    else {
+        panic!("not an SSH request")
+    };
+    let offered = ssh_key::PublicKey::from_openssh(public_key).unwrap();
+    let (_, rule) = enable(&broker, &key, &request).await;
+    let grant = only_grant(&broker).await;
+    let sql = "UPDATE automatic_decisions SET grant_id = NULL WHERE rule_id = $1";
+    damage(&broker, sql, rule.as_str()).await;
+    let requests = &broker.state().requests;
+    let admitted = requests.active_relay_grant(target, &offered).await;
+    assert!(admitted.unwrap().is_some());
+
+    change_agent_key(&broker, AGENT).await;
+    let admitted = requests.active_relay_grant(target, &offered).await;
+    assert!(admitted.unwrap().is_none());
+    requests.flush_waiting_entries().await;
+    let revoked = broker.audit_events("grant_revoked").await;
+    assert_eq!(revoked.len(), 1, "{revoked:?}");
+    assert_eq!(revoked[0]["grant_id"], json!(grant));
+    assert_eq!(revoked[0]["by"], "agent key changed");
 }
 
 /// Without the list of agents no rule can be added, but the saved ones can be removed.
