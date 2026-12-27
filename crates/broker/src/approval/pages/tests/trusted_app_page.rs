@@ -1,10 +1,14 @@
 //! The pages of a request to trust an app.
 
 use maud::Html;
-use warden_broker_proto::{Access, AppRole, CreateRequest, Id, TrustedAppAccess, Window};
+use warden_broker_proto::{
+    Access, AgentName, AppRole, CreateRequest, Id, TrustedAppAccess, Window,
+};
 
+use super::super::super::SCRIPT;
 use super::release_fixtures::KEY;
 use super::{NOW, agent, approve, fingerprint, goal, history, id, pending};
+use crate::requests::history::Details;
 use crate::requests::{
     Destination, HistoryEntry, LinkHosts, PendingEntry, PendingView, TrustedAppTerms,
 };
@@ -41,39 +45,101 @@ fn view(role: AppRole, existing: Option<(Id, Option<i64>)>) -> PendingView {
     )
 }
 
-/// The approval page of each role, for an app that is new and for one that has the role, and the
-/// request on Pending and in History.
-pub(super) fn trusted_app_pages() -> Vec<(&'static str, Html)> {
-    let hosts = LinkHosts::default();
-    let waiting = PendingEntry {
-        id: id(12),
-        agent: agent("build-agent"),
-        fingerprint: fingerprint(12),
-        request: request(AppRole::ApprovalScreen),
-        destination: Some(destination(AppRole::ApprovalScreen, None)),
-        expires_at: NOW + 240,
+/// A request that has the role already, with everything that its agent writes as long as it can be.
+fn longest_view() -> PendingView {
+    let app = "desk-app-with-the-longest-name-1";
+    let agent_name = "build-agent-with-the-longest-nam";
+    let mut request = request(AppRole::ApprovalScreen);
+    request.goal = goal(&"Show waiting requests at my desk. ".repeat(15)[..500]);
+    request.session = Some("s".repeat(64).parse().unwrap());
+    let link = format!("https://example.com/{}", "a".repeat(236));
+    request.link = Some(link.parse().unwrap());
+    let held = Some((id(9), Some(NOW + 86_400)));
+    let mut destination = destination(AppRole::ApprovalScreen, held);
+    let (Access::TrustedApp(asked), Destination::TrustedApp(terms)) =
+        (&mut request.access, &mut destination)
+    else {
+        panic!("not a trusted app");
     };
-    let past = HistoryEntry {
-        id: id(13),
-        agent: agent("build-agent"),
-        fingerprint: fingerprint(13),
-        request: request(AppRole::ApprovalScreen),
+    asked.app = app.parse().unwrap();
+    terms.app = app.parse().unwrap();
+    assert!(format!("{app}x").parse::<AgentName>().is_err());
+    assert!(format!("{agent_name}x").parse::<AgentName>().is_err());
+    pending(agent(agent_name), request, destination)
+}
+
+fn waiting(n: u8, view: PendingView) -> PendingEntry {
+    PendingEntry {
+        id: id(n),
+        agent: view.agent,
+        fingerprint: fingerprint(n),
+        request: view.request,
+        destination: Some(view.destination),
+        expires_at: view.expires_at,
+    }
+}
+
+fn past(n: u8, view: PendingView) -> HistoryEntry {
+    HistoryEntry {
+        id: id(n),
+        agent: view.agent,
+        fingerprint: fingerprint(n),
+        request: view.request,
         status: "approved".to_owned(),
         created_at: NOW - 600,
         granted_secs: Some(30 * 86_400),
-        details: crate::requests::history::Details::default(),
-    };
-    let screen = view(AppRole::ApprovalScreen, None);
+        details: Details {
+            grant_expires: Some(NOW - 540 + 30 * 86_400),
+            ..Details::default()
+        },
+    }
+}
+
+/// The approval page of each role, for an app that is new, for one that has the role and for one
+/// that had it, and the request on Pending and in History, also with the longest names and texts.
+pub(super) fn trusted_app_pages() -> Vec<(&'static str, Html)> {
+    let hosts = LinkHosts::default();
+    let new = || view(AppRole::ApprovalScreen, None);
     let launcher = view(AppRole::Launcher, Some((id(9), Some(NOW + 86_400))));
+    let ended = view(AppRole::ApprovalScreen, Some((id(9), Some(NOW - 86_400))));
+    let pending = |entry| super::super::pending(&[entry], &hosts, NOW);
     vec![
-        ("approve-app-screen", approve(&screen, &hosts, NOW)),
+        ("approve-app-screen", approve(&new(), &hosts, NOW)),
         ("approve-app-launcher", approve(&launcher, &hosts, NOW)),
+        ("approve-app-ended", approve(&ended, &hosts, NOW)),
+        ("approve-app-long", approve(&longest_view(), &hosts, NOW)),
+        ("pending-app", pending(waiting(12, new()))),
+        ("pending-app-long", pending(waiting(14, longest_view()))),
+        ("history-app", history(&[past(13, new())], &hosts)),
         (
-            "pending-app",
-            super::super::pending(&[waiting], &hosts, NOW),
+            "history-app-long",
+            history(&[past(15, longest_view())], &hosts),
         ),
-        ("history-app", history(&[past], &hosts)),
     ]
+}
+
+/// The one thing that the page asks of the owner is whether the key is the app's.
+#[test]
+fn the_script_keeps_the_key_in_view_and_ends_what_is_settled() {
+    let ended = Some((id(9), Some(NOW - 60)));
+    let held = Some((id(9), Some(NOW + 60)));
+    for existing in [None, Some((id(9), None)), ended, held] {
+        let page = approve(
+            &view(AppRole::Launcher, existing),
+            &LinkHosts::default(),
+            NOW,
+        )
+        .into_string();
+        let key = format!(r#"<span class="detail app-key">Key <code>{KEY}</code></span>"#);
+        let standing = r#"<span class="detail app-standing">"#;
+        assert!(page.contains(&format!("{key}{standing}")), "{page}");
+    }
+    let (_, warnings) = SCRIPT.split_once("const WARNINGS = ").unwrap();
+    let (warnings, _) = warnings.split_once(';').unwrap();
+    for class in [".app-key", ".app-standing"] {
+        assert!(warnings.contains(class), "{class}: {warnings}");
+    }
+    assert!(SCRIPT.contains("approval.querySelector('.app-standing')?.remove();"));
 }
 
 #[test]

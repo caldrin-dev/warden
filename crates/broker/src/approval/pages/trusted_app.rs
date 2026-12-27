@@ -46,20 +46,23 @@ pub(super) fn warning(role: AppRole) -> Html {
     }
 }
 
-/// What approving gives, for the approval and pending pages.
+/// What approving gives, for the approval and pending pages. `warden.js` keeps the key and the line
+/// under it in view above Approve, and removes that line once the request is decided.
 pub(super) fn access(terms: &TrustedAppTerms, now: i64) -> Html {
     html! {
         (warning(terms.role))
         span { "App " code { bdi { (terms.app) } } }
-        span.detail { "Key " code { (terms.key_fingerprint) } }
-        @match &terms.existing {
-            None => span.detail { "warden does not know this app yet. Check that the key is its own." },
-            Some((_, None)) => span.detail { "warden knows this app with this key already. It does not have this role." },
-            Some((_, Some(until))) if *until <= now => {
-                span.detail { "Its earlier time in this role ended: " (timestamp(*until)) ". Approving gives it the role again." }
-            }
-            Some((_, Some(until))) => {
-                span.detail { "The end that you choose replaces the one it has now: " (timestamp(*until)) "." }
+        span.detail.app-key { "Key " code { (terms.key_fingerprint) } }
+        span.detail.app-standing {
+            @match &terms.existing {
+                None => "warden does not know this app yet. Check that the key is its own.",
+                Some((_, None)) => "warden knows this app with this key already. It does not have this role.",
+                Some((_, Some(until))) if *until <= now => {
+                    "Its earlier time in this role ended: " (timestamp(*until)) ". Approving gives it the role again."
+                }
+                Some((_, Some(until))) => {
+                    "The end that you choose replaces the one it has now: " (timestamp(*until)) "."
+                }
             }
         }
     }
