@@ -37,19 +37,22 @@ and nothing else stops you. In a public repository, such a commit can come from 
   says who or what revoked one, and when. The agent reads the same words, and the
   audit log has the HTTP status.
 - The pages of an operation say in red the worst it can do, and mark one that only reads. The
-  approval page, Pending, Access, History, the notification and the page of a rule say the same
+  approval page, Pending, Access, History and the page of a rule say the same
   about the same call, also what only its query tells: that a stop deletes the job for good or
-  reaches every region, or that a list has a filter. A plan has a warning too, because repeated
-  plans can confirm a guess of a stored value.
+  reaches every region, or that a list has a filter. The notification says what the call does,
+  without the warning. All of them name the job of a registration, which `nomad job run` puts in
+  the body only. A plan has a warning too, because repeated plans can confirm a guess of a stored
+  value.
 - The approval page of an operation says what the call targets, before the call and the reason,
   which the agent writes, and says so when the call is too long to fit on a small phone.
 - `POST /v1/launch/register` takes `protocol`, and `GET /v1/info` says in `launch_protocol`
   which one the broker speaks.
 - The broker keeps [what ended each request](docs/agent-protocol.md#what-ended-a-request): you, no
   answer in time, a caller timeout, its agent, its launch, a restart or a failed notification, and
-  for an approved operation also the end of the rule behind it. History says it and can be filtered for caller timeouts, and `GET /v1/requests/{id}` has it in
-  `ended`. Of a caller timeout, you and the agent read that the command stopped waiting, or lost
-  contact with warden: the broker cannot tell which.
+  for an approved operation also the end of the rule behind it. History says it and can be
+  filtered for caller timeouts, and `GET /v1/requests/{id}` has it in `ended`. Of a caller
+  timeout, you and the agent read that the command stopped waiting, or lost contact with warden:
+  the broker cannot tell which.
 - An approval page that is open when its request ends says why, in place of **Approve once** and
   **Deny**, and takes back the passkey prompt. A card on Pending says it too, and no longer goes
   without a word when it is the last one.
@@ -96,7 +99,8 @@ and nothing else stops you. In a public repository, such a commit can come from 
   request](docs/proxy-operation.md#a-call-is-a-request). It is listed in Pending and History,
   is approved on the same page as the others, and counts against the same limits. `warden
   status` shows one that waits, and `warden request cancel` withdraws it. Its method, path,
-  namespace, region and type of call are stored with it, and never its query, headers or body. The page of
+  namespace, region and type of call are stored with it, and the ID of the job that it registers or
+  plans. Its query, its headers and the rest of its body never are. The page of
   its own, at `/operation/`, is gone.
 - **Breaking:** upgrade the broker before the CLI. `warden launch` of the new CLI does not work
   with an older broker, and says so. An older CLI works with the new broker as before.
@@ -123,7 +127,7 @@ and nothing else stops you. In a public repository, such a commit can come from 
   after the broker last heard a client wait for it with a long poll, so that the owner does not
   approve what nobody waits for. When a tool closes its connection to `warden launch` before its
   operation is sent, the operation ends that way at once. The status that the agent reads is
-  `cancelled`, or `revoked` for an operation that you had approved. Time in which the broker or
+  `cancelled`, or `revoked` for an operation that was approved. Time in which the broker or
   its database could not answer does not count. A request that no client ever waited for this way
   stays until it expires. A request whose time is over is `expired` instead.
 - Build the [local demo](docs/demo.md) from source. Releases no longer include demo archives.

@@ -1,4 +1,4 @@
-use super::{Operation, Request, Transport};
+use super::{Operation, OperationAccess, Request, Transport};
 use http::{HeaderName, HeaderValue, Method, header::CONTENT_TYPE, uri::PathAndQuery};
 use proptest::prelude::*;
 
@@ -265,6 +265,23 @@ fn refuses_reserved_input_without_echoing_values() {
     ] {
         assert!(Operation::bind(operation.scope(), bad, NOW).is_err());
     }
+}
+
+/// A broker that does not store the name of the job leaves it out.
+#[test]
+fn the_summary_names_the_job_of_the_body() {
+    let scope = approved().scope().clone();
+    let stored = serde_json::json!({"provider":scope.provider,"target":scope.target,
+        "repository":scope.repository,"project":scope.project,"transport":"http","method":"PUT",
+        "path":"/v1/jobs","digest":approved().digest(),"generation":scope.generation,
+        "deployment":false,"logs":false});
+    let mut access: OperationAccess = serde_json::from_value(stored).unwrap();
+    assert_eq!(access.summary(), "Nomad call on cluster: PUT /v1/jobs");
+    access.job = Some("web".to_owned());
+    assert_eq!(
+        access.summary(),
+        "Nomad call on cluster for job web: PUT /v1/jobs"
+    );
 }
 
 proptest! {

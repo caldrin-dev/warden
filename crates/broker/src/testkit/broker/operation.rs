@@ -35,6 +35,7 @@ impl TestBroker {
                 method: "GET".to_owned(),
                 path: "/v1/jobs".to_owned(),
                 action: Action::Nomad(nomad::Action::ListJobs).stored(),
+                job: None,
                 digest: op.digest(),
                 generation: scope.generation.clone(),
                 deployment: scope.deployment.is_some(),

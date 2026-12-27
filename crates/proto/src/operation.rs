@@ -150,8 +150,8 @@ impl Scope {
 }
 
 /// One call an agent asks to make through `warden launch`, as its request stores it. It
-/// holds nothing of the query except the provider's scope, and nothing of the headers or
-/// the body: those can hold secrets.
+/// holds nothing of the query except the provider's scope, nothing of the headers, and nothing
+/// of the body except [`Self::job`]: those can hold secrets.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OperationAccess {
@@ -168,6 +168,10 @@ pub struct OperationAccess {
     /// does not know, the call is unknown to that broker.
     #[serde(default)]
     pub action: serde_json::Value,
+    /// The ID of the job that the call registers or plans, as the broker read it in the body and
+    /// checked it. The path of a registration does not name the job.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
     /// Commits to every byte of the call and to its launch.
     pub digest: Digest,
     /// The launch it belongs to.
@@ -214,7 +218,9 @@ impl OperationAccess {
     /// The call in one line.
     #[must_use]
     pub fn summary(&self) -> String {
-        format!("{}: {}", self.kind(), self.line())
+        let job = self.job.as_ref();
+        let job = job.map_or_else(String::new, |job| format!(" for job {job}"));
+        format!("{}{job}: {}", self.kind(), self.line())
     }
 }
 

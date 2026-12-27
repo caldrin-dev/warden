@@ -53,7 +53,8 @@ still takes one of the agent's 10 new requests per 10 minutes.
 
 - `Access` gains `Operation`. Its stored body holds what can be kept: provider, target,
   namespace, region, repository, project, method, path **without its query**, effects, operation
-  digest and launch generation. No query values, headers or bodies.
+  digest and launch generation. No query values, headers or bodies, except the ID of the job that a
+  body registers or plans.
 - Only the launcher routes create one. `POST /v1/requests` refuses the kind by name.
 - It waits as long as any other request. See "How long a request waits".
 - `dedupe_key` contains the operation ID, so two calls never join.

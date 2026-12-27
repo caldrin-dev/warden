@@ -59,8 +59,48 @@ pub(super) async fn dump(f: &Fixture) -> String {
     all
 }
 
+/// Two calls of `nomad job run` have the same method and path. The name of the job is all that
+/// is kept of their bodies.
 #[tokio::test]
-async fn stores_nothing_of_the_call() {
+async fn a_registration_is_listed_with_its_job_and_nothing_else_of_its_body() {
+    let f = Fixture::new().await;
+    for (id, before) in [("web", None), ("db", Some("web"))] {
+        let mut run = request();
+        run["method"] = json!("PUT");
+        run["path_and_query"] = json!("/v1/jobs");
+        let job = json!({"Job":{"ID":id,"Name":"marker-in-body","Meta":{"marker-in-key":"x"}}});
+        run["body_b64"] = json!(STANDARD.encode(job.to_string()));
+        let (_, url, _) = f.propose_request(&run).await;
+        let said = |id: &str| format!("Deploy a version of job <bdi>{id}</bdi>");
+        let shows = async |path: &str, is_listed: bool| {
+            let page = f.broker.get(path).await.body;
+            assert!(page.contains(&said(id)), "{path}: {page}");
+            assert!(!page.contains("marker-in-"), "{path}: {page}");
+            if let Some(before) = before {
+                assert_eq!(page.contains(&said(before)), is_listed, "{path}: {page}");
+            }
+        };
+        shows("/pending", false).await;
+        let listed = f.api("GET", "/v1/requests?operations=true").await.json();
+        assert_eq!(listed[0]["access"]["job"], json!(id), "{listed}");
+        f.approve(&url).await;
+        shows("/grants", true).await;
+        shows("/history", true).await;
+    }
+    let stored = dump(&f).await;
+    let told = format!("{:?}", f.broker.capture.rung());
+    for id in ["web", "db"] {
+        let said = format!("to deploy a version of job {id}: PUT /v1/jobs");
+        // The audit log has it too.
+        assert!(stored.contains(&format!("{said} once")), "{stored}");
+        assert!(told.contains(&said), "{told}");
+    }
+    assert!(!stored.contains("marker-in-"), "{stored}");
+    assert!(!told.contains("marker-in-"), "{told}");
+}
+
+#[tokio::test]
+async fn stores_nothing_of_the_call_but_the_name_of_its_job() {
     const QUERY: &str = "marker-in-query";
     const HEADER: &str = "marker-in-header";
     const BODY: &str = "marker-in-body";

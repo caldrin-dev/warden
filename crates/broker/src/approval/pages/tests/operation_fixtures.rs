@@ -176,28 +176,63 @@ pub(super) fn long_query(filler: usize) -> Call {
     }
 }
 
-/// A registration in a namespace, a region and of a job with the longest names there are,
-/// each starting with its kind.
-pub(super) fn long_names() -> PendingView {
-    let name = |kind: &str| -> String {
-        let rest = "-of-the-example-service".chars().cycle();
-        kind.chars().chain(rest).take(128).collect()
-    };
-    let register = Call {
+/// What `nomad job run` sends: only its body names `job`.
+pub(super) fn registration(job: &str) -> Call {
+    Call {
         method: "PUT",
         path: "/v1/jobs",
         texts: Texts {
             line: "PUT /v1/jobs",
-            job: Some(Box::leak(name("job").into_boxed_str())),
+            job: Some(Box::leak(job.to_owned().into_boxed_str())),
+            details: "accept: */*\nBody: {\\\"Job\\\":{}}",
+            disclosure: STOP.texts.disclosure,
             ..UNKNOWN.texts
         },
         ..UNKNOWN
-    };
+    }
+}
+
+/// The longest name that a namespace, a region or a job has, starting with `kind`.
+pub(super) fn longest_name(kind: &str) -> String {
+    let rest = "-of-the-example-service".chars().cycle();
+    kind.chars().chain(rest).take(128).collect()
+}
+
+/// A registration in a namespace, a region and of a job with the longest names there are,
+/// each starting with its kind.
+pub(super) fn long_names() -> PendingView {
+    let register = registration(&longest_name("job"));
     let mut view = view(&register, long_goal(), false, None);
     if let Access::Operation(call) = &mut view.request.access {
         call.provider = Provider::Nomad {
-            namespace: name("namespace"),
-            region: name("region"),
+            namespace: longest_name("namespace"),
+            region: longest_name("region"),
+        };
+    }
+    view
+}
+
+/// A deployment with a log and the longest fingerprint, whose names are few letters of the
+/// widest kind.
+pub(super) fn wide_names() -> PendingView {
+    let log = Log {
+        task: "app".into(),
+        stream: "stderr".into(),
+    };
+    let call = Call {
+        texts: Texts {
+            job: Some("WWWWWW"),
+            ..DEPLOY.texts
+        },
+        ..DEPLOY
+    };
+    let mut view = view_of(&"m".repeat(18), &call, long_goal(), false, Some(log));
+    view.fingerprint = "0522-b233-6c22".parse().unwrap();
+    if let Access::Operation(call) = &mut view.request.access {
+        call.target = "wwwwwwwwwwwww-wwww".parse().unwrap();
+        call.provider = Provider::Nomad {
+            namespace: "WWW".to_owned(),
+            region: "WWWW".to_owned(),
         };
     }
     view
@@ -234,25 +269,25 @@ fn operation(call: &Call) -> Operation {
     Operation::bind(&scope, request, 1_700_000_001).unwrap()
 }
 
-/// The permission that `call` needs, by its whole line.
+/// The permission that `call` needs, by its whole line and the job that its body names.
 fn permission(call: &Call) -> Permission {
-    let (method, line, body): (_, _, &[u8]) = if call.deployment {
-        ("PUT", "/v1/jobs", br#"{"Job":{"ID":"worker"}}"#)
+    let body = |job| format!(r#"{{"Job":{{"ID":"{job}"}}}}"#);
+    let (method, line, body) = if call.deployment {
+        ("PUT", "/v1/jobs", body("worker"))
     } else {
         let path = call.texts.line.rsplit(' ').next().unwrap();
-        let body: &[u8] = if path.ends_with("/plan") {
-            br#"{"Job":{"ID":"worker"}}"#
-        } else {
-            b""
-        };
-        (call.method, path, body)
+        (
+            call.method,
+            path,
+            call.texts.job.map_or_else(String::new, body),
+        )
     };
     let policy = crate::operation::nomad::classify(Request {
         transport: call.transport,
         method: &method.parse().unwrap(),
         path_and_query: &line.parse().unwrap(),
         headers: &[],
-        body,
+        body: body.as_bytes(),
     });
     policy.unwrap_or_else(|e| panic!("{e}")).permission
 }
@@ -342,6 +377,7 @@ pub(super) fn stored(call: &Call) -> OperationAccess {
         method: call.method.to_owned(),
         path: call.path.to_owned(),
         action: permission(call).action.stored(),
+        job: call.texts.job.map(str::to_owned),
         digest: op.digest(),
         generation: scope.generation.clone(),
         deployment: call.deployment,
@@ -517,7 +553,13 @@ fn history_page() -> Html {
     let mut expired = past(stored(&LOGS), EXEC_WHY, "expired", Some(unsent));
     expired.details.grant_expires = Some(NOW - 300);
     expired.details.grant_expired = true;
+    let registered = |job: &str| {
+        let call = stored(&registration(job));
+        past(call, DEPLOY_WHY, "approved", Some(ANSWERED))
+    };
     let entries = [
+        registered("web"),
+        registered(&longest_name("job")),
         past(stored(&DEPLOY), DEPLOY_WHY, "approved", Some(deployed)),
         past(stored(&DEPLOY), DEPLOY_WHY, "approved", Some(refused)),
         past(
@@ -536,6 +578,40 @@ fn history_page() -> Html {
     history(&entries, &LinkHosts::default())
 }
 
+/// The calls on the Access page: some that the owner or a rule approved, and damaged ones.
+fn approved_calls() -> ActiveOperations {
+    let damaged = |request, state| UnreadableOperation {
+        request,
+        agent: Some(agent("build-agent")),
+        state,
+        live_until: NOW + 60,
+    };
+    let by_rule = |auto_approved, call| ActiveOperation {
+        auto_approved,
+        automatic_rule: Some(linked(id(21))),
+        ..call
+    };
+    let deployment = active(11, stored(&DEPLOY), DEPLOY_WHY, OperationState::Running);
+    let search = active(14, stored(&SEARCH), READ_WHY, OperationState::Ready);
+    let registers = |n, job: &str| {
+        let call = stored(&registration(job));
+        active(n, call, DEPLOY_WHY, OperationState::Ready)
+    };
+    ActiveOperations {
+        readable: vec![
+            by_rule(true, deployment),
+            active(12, stored(&READ), READ_WHY, OperationState::Ready),
+            by_rule(false, search),
+            registers(15, "web"),
+            registers(16, &longest_name("job")),
+        ],
+        unreadable: vec![
+            damaged(Some(id(13)), OperationState::Running),
+            damaged(None, OperationState::Ready),
+        ],
+    }
+}
+
 pub(super) fn operation_pages() -> Vec<(&'static str, Html)> {
     let hosts = LinkHosts::default();
     let show = |call: &Call, why: Goal, device: bool, log: Option<Log>| {
@@ -550,31 +626,10 @@ pub(super) fn operation_pages() -> Vec<(&'static str, Html)> {
         waiting(5, stored(&EXEC), EXEC_WHY),
         waiting(8, stored(&READ), READ_WHY),
         waiting(9, stored(&LONG), "Stop the old worker"),
+        waiting(15, stored(&registration("web")), DEPLOY_WHY),
+        waiting(16, stored(&registration(&longest_name("job"))), DEPLOY_WHY),
     ];
-    let damaged = |request, state| UnreadableOperation {
-        request,
-        agent: Some(agent("build-agent")),
-        state,
-        live_until: NOW + 60,
-    };
-    let by_rule = |auto_approved, call| ActiveOperation {
-        auto_approved,
-        automatic_rule: Some(linked(id(21))),
-        ..call
-    };
-    let deployment = active(11, stored(&DEPLOY), DEPLOY_WHY, OperationState::Running);
-    let search = active(14, stored(&SEARCH), READ_WHY, OperationState::Ready);
-    let calls = ActiveOperations {
-        readable: vec![
-            by_rule(true, deployment),
-            active(12, stored(&READ), READ_WHY, OperationState::Ready),
-            by_rule(false, search),
-        ],
-        unreadable: vec![
-            damaged(Some(id(13)), OperationState::Running),
-            damaged(None, OperationState::Ready),
-        ],
-    };
+    let calls = approved_calls();
     let mut pages = vec![
         (
             "approve-operation",
@@ -633,7 +688,7 @@ pub(super) fn operation_pages() -> Vec<(&'static str, Html)> {
 }
 
 /// Approval pages whose names or fingerprint are as long as they get.
-fn pages_with_little_room() -> [(&'static str, Html); 3] {
+fn pages_with_little_room() -> [(&'static str, Html); 4] {
     let mut fingerprint = view(&long_query(250), long_goal(), false, None);
     fingerprint.fingerprint = "0522-b233-6c22".parse().unwrap();
     let agent = purge_by(&"a-build-".repeat(4), &"cluster-".repeat(4));
@@ -641,6 +696,7 @@ fn pages_with_little_room() -> [(&'static str, Html); 3] {
     [
         ("approve-operation-long-names", show(&long_names())),
         ("approve-operation-long-agent", show(&agent)),
+        ("approve-operation-wide-names", show(&wide_names())),
         ("approve-operation-longest-fingerprint", show(&fingerprint)),
     ]
 }

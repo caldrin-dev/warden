@@ -351,12 +351,14 @@ can approve it, on the same page and through the same checks as any other reques
 The broker holds the query, headers and body in memory, and sends them to the owner page. It
 forgets them when the request ends without an approval, when the operation was answered or
 cancelled, when the launch or its agent ends, or 5 minutes after the approval. They are never in
-the database, the logs, the audit log or a notification. Keep secrets out of requests.
-What became riskier: the method, the path without its query, the namespace, the region and
-the type of the call are now stored with the request, in the database and its
-backups, and shown in Pending, in History and to the agent that asked. The HTTP status of the
-answer is stored too, in the audit log as well, and nothing else of the answer. The notification
-names the type, the method and the path too. A path can hold a job name or an allocation ID. The
+the database, the logs, the audit log or a notification, except the ID of the job that a body
+registers or plans. Keep secrets out of requests, and out of job IDs.
+What became riskier: the method, the path without its query, the namespace, the region,
+the type of the call and that job ID are now stored with the request, in the database and its
+backups, and shown in Pending, in Access, in History and to the agent that asked. The HTTP status
+of the answer is stored too, in the audit log as well, and nothing else of the answer. The
+notification and the audit log name the type, the job ID, the method and the path too. A path can
+hold a job name or an allocation ID. The
 type says that a list has a filter, or that a stop deletes the job, and never a value of the query.
 Every page says what a call does from that type alone. One that is stored and cannot be read is
 shown as unknown, with the red warning, never as a read.
