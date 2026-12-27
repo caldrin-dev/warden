@@ -15,8 +15,9 @@ order. The new broker does not start without 0012, and 0.38.0 refuses the databa
 
 - An agent can ask you to [trust an app](docs/trusted-apps.md) by the app's own key, as a launcher or as
   an approval screen, for a time that you choose. Only your passkey can approve it, on a page that says in
-  red what the role allows and shows the whole fingerprint of the key. Nothing uses the roles yet. The new
-  broker needs [migration 0012](docs/upgrading.md#upgrading-from-0380).
+  red what the role allows and shows the whole fingerprint of the key before the button. History says when
+  the role ends. Nothing uses the roles yet. The new broker needs
+  [migration 0012](docs/upgrading.md#upgrading-from-0380).
 
 ### Changed
 

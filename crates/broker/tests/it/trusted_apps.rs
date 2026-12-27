@@ -128,6 +128,64 @@ async fn the_owner_chooses_how_long_and_can_deny() {
     assert!(history.body.contains(&granted), "{}", history.body);
 }
 
+/// The status column of the only row in History for `id` that has `outcome`, or nothing if there
+/// is none.
+async fn listed(broker: &TestBroker, id: &Id, outcome: &str) -> Option<String> {
+    let path = format!("/history?request={id}&outcome={outcome}");
+    let page = broker.get(&path).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let (_, cell) = page.body.split_once(r#"<td data-label="Status">"#)?;
+    Some(cell.split_once("</td>").unwrap().0.to_owned())
+}
+
+fn utc(time: i64) -> String {
+    let time = jiff::Timestamp::from_second(time).unwrap();
+    time.strftime("%Y-%m-%d %H:%M:%S UTC").to_string()
+}
+
+#[tokio::test]
+async fn history_says_when_the_role_ends_or_ended() {
+    let broker = TestBroker::new().await;
+    broker.add_agent(AGENT).await;
+    let app = TrustedAppKey::new(&broker, "desk-app");
+    let start = broker.clock.now();
+    let replaced = trust(&broker, &app, AppRole::Launcher, Window::D1).await;
+    let ends = format!("Expires {}", utc(start + 86_400));
+    for outcome in ["", "approved"] {
+        let shown = listed(&broker, &replaced, outcome).await.unwrap();
+        assert!(shown.contains("Approved"), "{outcome}: {shown}");
+        assert!(shown.contains(&ends), "{outcome}: {shown}");
+    }
+    for outcome in ["expired", "revoked"] {
+        assert_eq!(listed(&broker, &replaced, outcome).await, None, "{outcome}");
+    }
+
+    // A later approval of the role ends the earlier one, whose own end no longer counts.
+    broker.clock.advance(60);
+    let renewed = trust(&broker, &app, AppRole::Launcher, Window::D30).await;
+    let shown = listed(&broker, &replaced, "revoked").await.unwrap();
+    let revoked = format!("Revoked {}", utc(start + 60));
+    assert!(shown.contains(&revoked), "{shown}");
+    assert!(!shown.contains("Expires"), "{shown}");
+
+    broker.clock.advance(30 * 86_400);
+    let shown = listed(&broker, &renewed, "expired").await.unwrap();
+    let expired = format!("Expired {}", utc(start + 60 + 30 * 86_400));
+    assert!(shown.contains(&expired), "{shown}");
+    assert_eq!(listed(&broker, &replaced, "expired").await, None);
+
+    // Removing the app ends its roles.
+    let screen = trust(&broker, &app, AppRole::ApprovalScreen, Window::D1).await;
+    sqlx::query("UPDATE trusted_apps SET removed_at = $1")
+        .bind(broker.clock.now())
+        .execute(&broker.state().pool)
+        .await
+        .unwrap();
+    let shown = listed(&broker, &screen, "revoked").await.unwrap();
+    let revoked = format!("Revoked {}", utc(broker.clock.now()));
+    assert!(shown.contains(&revoked), "{shown}");
+}
+
 /// The proof is bound to the key, the role, the app, the broker and the purpose, and has one
 /// encoding.
 #[derive(Debug, Clone, Copy)]

@@ -81,10 +81,10 @@ pub(crate) struct Details {
     pub ended: Option<Ended>,
     pub decided_at: Option<i64>,
     pub permissions: Option<String>,
-    /// When the grant ends, or an approved call that was not sent.
+    /// When the grant ends, an approved call that was not sent, or the role of a trusted app.
     pub grant_expires: Option<i64>,
-    /// When the grant was revoked, or the approved call. One that was perhaps sent never is,
-    /// whatever stopped it: its outcome is unknown.
+    /// When the grant was revoked, the role of a trusted app, or the approved call. A call
+    /// that was perhaps sent never is, whatever stopped it: its outcome is unknown.
     pub revoked_at: Option<i64>,
     pub revoked_by: Option<String>,
     /// How long the grant was unused, in seconds, if it ended for that.
@@ -130,8 +130,8 @@ macro_rules! select_history {
                    WHERE a.id = d.rule_id AND v.revision = d.revision) AS has_rule,
            d.revision, d.reused=1 AS reused, f.reason, g.id AS grant_id, g.request_id AS grant_request,
            COALESCE(g.window_secs, a.ends_at - a.approved_at) AS window_secs,
-           COALESCE(g.not_after, CASE WHEN o.phase = 'approved' THEN o.live_until END) AS not_after,
-           COALESCE(g.revoked_at, CASE WHEN o.phase = 'revoked' THEN o.changed END) AS revoked_at,
+           COALESCE(g.not_after, CASE WHEN o.phase = 'approved' THEN o.live_until END, a.ends_at) AS not_after,
+           COALESCE(g.revoked_at, CASE WHEN o.phase = 'revoked' THEN o.changed END, a.removed_at) AS revoked_at,
            COALESCE(g.revoked_by, CASE WHEN o.phase = 'revoked' THEN o.ended_by END) AS revoked_by, g.unused_secs,
            CASE WHEN json_valid(g.view) THEN json_extract(g.view, '$.access.permissions') END
                AS permissions,
@@ -148,7 +148,11 @@ macro_rules! select_history {
     LEFT JOIN trimmed_approvals t ON t.request_id = r.id AND g.request_id = r.id
     LEFT JOIN github_request_refusals f ON f.request_id = r.id
     LEFT JOIN proxy_operations o ON o.request_id = r.id
-    LEFT JOIN trusted_app_roles a ON a.request_id = r.id
+    LEFT JOIN (
+        SELECT role.request_id, role.approved_at, role.ends_at,
+               LEAST(role.removed_at, (SELECT app.removed_at FROM trusted_apps app
+                                       WHERE app.id = role.app_id)) AS removed_at
+        FROM trusted_app_roles role) a ON a.request_id = r.id
     LEFT JOIN LATERAL (
         SELECT count(*) AS steps, max(c.phase) AS last_step,
                max(c.http_status) AS step_status, count(c.http_status) AS steps_answered
@@ -174,16 +178,16 @@ macro_rules! select_history {
         WHEN 'automatic' THEN r.device_read=1 OR (d.rule_id IS NOT NULL AND d.reused=0 AND r.approval_token_hash LIKE 'automatic:%')
         WHEN 'reused' THEN d.reused=1
         WHEN 'expired' THEN r.status = 'expired' OR (g.revoked_at IS NULL AND g.not_after <= $6)
-            OR e.ended = 'expired'
+            OR e.ended = 'expired' OR (a.removed_at IS NULL AND a.ends_at <= $6)
         WHEN 'caller_timeout' THEN 'caller timeout' IN (r.ended_by, o.ended_by)
         WHEN 'approved' THEN r.status IN ('approved', 'revoked') AND (g.id IS NOT NULL OR o.operation IS NOT NULL
             OR (d.request_id IS NOT NULL AND d.grant_id IS NULL AND d.operation IS NULL)
-            OR ",
+            OR a.request_id IS NOT NULL OR ",
             asks_permission!(),
             ")
         WHEN 'refused' THEN f.request_id IS NOT NULL
         WHEN 'revoked' THEN f.request_id IS NULL
-            AND (g.revoked_at IS NOT NULL OR COALESCE(e.ended, r.status) = 'revoked')
+            AND (g.revoked_at IS NOT NULL OR a.removed_at IS NOT NULL OR COALESCE(e.ended, r.status) = 'revoked')
         ELSE r.status = $5 AND f.request_id IS NULL AND g.revoked_at IS NULL AND e.ended IS NULL END
       AND ($8 IS NULL OR r.id = $8)
     ORDER BY r.created_at DESC, r.id DESC LIMIT $7"
