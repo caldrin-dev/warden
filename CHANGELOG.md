@@ -30,15 +30,17 @@ applied. **Without the backup there is no way back**, and going back loses what 
 **What agents can now ask for. Check this before the upgrade:**
 
 - **GitHub:** without `extra_permissions` on the GitHub App's item, any permission that the App
-  holds, administration included. A plain `git push` then has every permission that you approved
-  for its grant, in every session of that agent.
+  holds, administration included. Set the field before the upgrade if you want a limit.
+- **GitHub tokens:** a plain `git push` now has every permission that you approved for its grant,
+  also for grants you have already, in every session of that agent.
 - **APIs:** without `methods` on a secret's item, any method except `CONNECT` and `TRACE`, not only
   `GET`. A native controller makes such calls without asking you, if its ceiling names them.
 - **Releases:** a commit that was never merged, under any tag name. The page warns you in red, and
   nothing else in warden stops it. In a public repository, such a commit can come from anyone's fork.
 - **Automatic approvals:** you can now save rules for agents with a bearer key, which whoever copies
-  the key can use, for types of `warden launch` calls, such as running commands, and for grants of
-  more than one hour. The upgrade enables none.
+  the key can use, for types of `warden launch` calls, and for grants of more than one hour. A rule
+  lasts until you end it or its end date, and one for commands (exec) or logs reaches every namespace. The upgrade
+  enables none.
 
 ### Added
 
