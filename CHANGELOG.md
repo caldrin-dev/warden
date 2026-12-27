@@ -16,13 +16,14 @@ without them, and 0.38.0 refuses the database once 0012 is applied.
 - warden can have a signing identity of its own, an [issuer](https://github.com/caldrin-dev/warden/blob/main/docs/1password-items.md#issuer)
   that other services can trust without a stored secret. It is one 1Password item. `warden-server issuer
   files <dir>` writes its two public files, for you to publish, and `warden-server doctor` checks what is
-  published. Nothing uses it yet.
+  published. Nothing uses it yet. An issuer item that cannot be used, such as one with a key that another
+  item has, stops the whole broker at its next start: run doctor after you add or change it.
 
 ### Changed
 
 - An approved call that was never sent, because Nomad refused or did not answer warden's own
-  login, or warden could not set the call up, now says `Not sent: … Nothing was changed, and you
-  can ask again.` in History, to the agent and to the launcher. It used to read as one that may
+  login, or warden could not log in or set the call up, now says `Not sent: … Nothing was
+  changed, and you can ask again.` in History, to the agent and to the launcher. It used to read as one that may
   have been carried out.
 
 ## [0.38.0] - 2026-12-27

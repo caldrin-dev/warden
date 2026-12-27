@@ -26,7 +26,7 @@ BEGIN
     -- no broker, and no row to wait for.
     PERFORM pg_sleep(5) FROM broker_identity;
 
-    -- An approved call that was never sent, because the provider refused warden's own login:
+    -- An approved call that was never sent, because warden's own login or setup failed:
     -- its approval was used, and it ends as `revoked` by `login refused`.
     ALTER TABLE proxy_operations
         -- The HTTP status that the provider answered the login with, if it did.

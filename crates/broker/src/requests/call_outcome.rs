@@ -30,7 +30,7 @@ pub(crate) enum Sent {
     /// Its approval was used, which comes just before the call is sent. No answer is on
     /// record, so it may or may not have been sent and have taken effect.
     Unanswered,
-    /// Its approval was used, and the provider refused warden's own login, with this HTTP
+    /// Its approval was used, and warden could not log in to the provider, which gave this HTTP
     /// status if it gave one.
     Refused(Option<u16>),
     /// The provider answered with this HTTP status.

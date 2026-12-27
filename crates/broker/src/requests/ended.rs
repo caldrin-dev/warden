@@ -94,7 +94,7 @@ impl Ended {
             EndedBy::NotNotified => "warden could not notify you of it.",
             EndedBy::NoRepositories => "It named no repositories, which warden no longer accepts.",
             EndedBy::NotSent => "It was not sent in time.",
-            EndedBy::LoginRefused => "The provider refused warden's own login.",
+            EndedBy::LoginRefused => "warden could not log in to the provider.",
         };
         said.to_owned()
     }
@@ -136,7 +136,7 @@ const fn happened(by: EndedBy) -> &'static str {
         EndedBy::KeyChanged => {
             "this agent got a new key, which stopped the automatic approval rule behind it"
         }
-        EndedBy::LoginRefused => "the provider refused warden's own login",
+        EndedBy::LoginRefused => "warden could not log in to the provider",
         // These end a request that waits, or come from the time alone.
         EndedBy::NoAnswer | EndedBy::NotNotified | EndedBy::NoRepositories | EndedBy::NotSent => {
             "it is over"

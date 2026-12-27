@@ -608,9 +608,13 @@ impl SecretBackend for OnePasswordConnect {
         self.read_aws_target(name).await
     }
     async fn issuer(&self) -> Result<Issuer, PolicyError> {
-        self.read_issuer(&self.summaries().await?)
-            .await?
-            .ok_or_else(|| PolicyError::NotFound(issuer::TAG.to_owned()))
+        let items = self.summaries().await?;
+        let none = || PolicyError::NotFound(issuer::TAG.to_owned());
+        if with_tag(&items, issuer::TAG)?.is_empty() {
+            return Err(none());
+        }
+        let nomad = self.nomad_batch(&items).await;
+        self.read_issuer(&items, &nomad).await?.ok_or_else(none)
     }
     async fn nomad_target(&self, name: &TargetName) -> Result<super::NomadTarget, PolicyError> {
         self.read_nomad(name).await

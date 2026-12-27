@@ -73,7 +73,7 @@ Status::NeverSent { status: Option<u16> }
 
 - Storage: the row moves from `consumed` to `revoked` with `ended_by = 'login refused'` and a new nullable column `login_status` (100 to 999). The migration extends the `ended_by` and `proxy_operations_ended` checks for exactly this case.
 - Audit: a `proxy_operation` entry with `outcome` `"never-sent"`, `by` `"login refused"` and `http_status` the login's status.
-- Words, the same in History, the agent's status and the launcher: `Not sent: {provider} refused warden's own login ({status}). Nothing was changed, and you can ask again.` Without a status the parentheses are left out.
+- Words, the same in History, the agent's status and the launcher: `Not sent: {provider} refused warden's own login ({status}). Nothing was changed, and you can ask again.` Without a status nothing says that the provider refused (a secret backend or catalog failure, or an unreachable provider), so the words are `Not sent: warden could not log in to {provider}. Nothing was changed, and you can ask again.`
 
 ### Task 1: The ledger and the migration
 

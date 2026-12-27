@@ -83,6 +83,11 @@ async fn issuer_files_writes_both_files() {
     let output = write(&[]);
     assert!(output.status.success(), "{}", said(&output));
     assert_eq!(output.stdout, format!("{URL}\n").as_bytes());
+    // Another user's web server reads them, whatever the umask of who writes them.
+    for made in [files.parent().unwrap(), &files] {
+        let mode = fs::metadata(made).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755, "{}", made.display());
+    }
     let discovery = read(&files.join("openid-configuration"));
     assert_eq!(discovery["issuer"], URL);
     assert_eq!(

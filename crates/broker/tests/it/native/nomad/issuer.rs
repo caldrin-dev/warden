@@ -2,8 +2,10 @@
 use super::fixture;
 use crate::policy::{api_item, with_items};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use warden_broker::policy::{PolicyError, SecretBackend as _};
 use warden_broker::testkit::github_app::RSA2048_PKCS8;
+use wiremock::MockServer;
 
 fn rsa_key() -> String {
     rcgen::KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256)
@@ -48,10 +50,62 @@ async fn an_issuer_with_a_key_of_its_own_is_read() {
     releases["fields"][0]["value"] = json!("654321");
     let (_server, backend) = with_items(&[&issuer, &nomad, &agents, &releases]).await;
     let read = backend.issuer().await.unwrap();
-    assert_eq!(read.url().as_str(), "https://issuer.example.org/");
+    assert_eq!(read.url(), "https://issuer.example.org");
+    assert_eq!(read.url(), read.published().issuer);
     let probe = backend.probe_items().await;
     assert_eq!(probe.problems, Vec::<String>::new());
     assert_eq!(probe.issuer, Some(read.published()));
+}
+
+/// What each request to Connect asked for, and how often.
+async fn asked(server: &MockServer) -> BTreeMap<String, usize> {
+    let mut asked = BTreeMap::new();
+    for request in server.received_requests().await.unwrap() {
+        *asked.entry(request.url.path().to_owned()).or_default() += 1;
+    }
+    asked
+}
+
+#[tokio::test]
+async fn comparing_keys_reads_the_listing_and_each_nomad_item_once() {
+    let (_upstream, nomad) = fixture().await;
+    let issuer = issuer(&rsa_key());
+    let releases = app("warden:github-release-app", &rsa_key());
+    let nomad_path = format!("/items/{}", nomad["id"].as_str().unwrap());
+    let reads = |asked: &BTreeMap<String, usize>, end: &str| -> usize {
+        let found = asked.iter().filter(|(path, _)| path.ends_with(end));
+        found.map(|(_, count)| count).sum()
+    };
+
+    let (server, backend) = with_items(&[&issuer, &nomad, &releases]).await;
+    backend.issuer().await.unwrap();
+    let read = asked(&server).await;
+    assert_eq!(reads(&read, "/items"), 1, "{read:?}");
+    let once = reads(&read, &nomad_path);
+
+    // Doctor reads every item. The issuer adds no read of a Nomad item to that.
+    let (server, backend) = with_items(&[&issuer, &nomad, &releases]).await;
+    backend.probe_items().await;
+    let read = asked(&server).await;
+    assert_eq!(reads(&read, &nomad_path), once, "{read:?}");
+}
+
+#[tokio::test]
+async fn two_release_apps_of_one_owner_are_named_as_such() {
+    let owned = |id: &str, app_id: &str| {
+        let mut releases = app("warden:github-release-app", &rsa_key());
+        releases["id"] = json!(id);
+        releases["title"] = json!(id);
+        releases["fields"][0]["value"] = json!(app_id);
+        releases["fields"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"label":"owner","value":"example-owner"}));
+        releases
+    };
+    let (one, two) = (owned("app1", "123456"), owned("app2", "654321"));
+    let parts = ["cannot be read or used", "duplicate release App owner"];
+    refused(&[&issuer(&rsa_key()), &one, &two], &parts).await;
 }
 
 #[tokio::test]

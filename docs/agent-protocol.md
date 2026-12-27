@@ -744,9 +744,9 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
   owner, the revocation of its agent, the end of its rule or a restart ended a deployment after
   its plan was answered. `uncertain` means that the approval was used and no answer is on record,
   and it stays so when the operation is cancelled or revoked. `{"never_sent":{"status":403}}`
-  means that the approval was used and the call was never sent, because the provider refused
-  warden's own login or warden could not set the call up. `status` is that of the refused login,
-  or `null`. Nothing was changed, and the launch can ask again.
+  means that the approval was used and the call was never sent, because warden could not log in
+  to the provider or set the call up. `status` is that of the provider's refusal of the login,
+  or `null` if the provider gave none. Nothing was changed, and the launch can ask again.
 - `POST /v1/launch/abandon` takes only `operation_b64` too, and says that the command which made
   the operation stopped waiting for it, for example because the tool closed its connection to
   the launcher. An operation that still waits becomes `cancelled`, and an approved one that was
@@ -1159,6 +1159,7 @@ brokers of 0.36.0 and earlier.
 | `automatic approval rule stopped` | Only for an operation: the [rule](proxy-operation.md#always-approve-a-type-of-call) behind its approval was paused, removed or changed, or needs the owner's review. It never ends an operation that still waits for the owner. |
 | `agent key changed` | Only for an operation: the agent got a new key, which stopped the rule behind the approval. It never ends an operation that still waits for the owner. |
 | `not sent in time` | Only for an operation: it was approved, and not sent within five minutes, or before the rule that approved it reached its end date. |
+| `login refused` | Only for an operation: its approval was used, and warden could not log in to the provider or set the call up, so it was never sent. The name stays when the provider gave no refusal. |
 | `no repositories named` | A request of an earlier version for a GitHub token that named no repositories. |
 
 An [operation of `warden launch`](#launcher-operations) that still waits is also `cancelled`

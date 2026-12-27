@@ -44,7 +44,13 @@ impl Site {
     }
 
     fn discovery(&self) -> Value {
-        json!({"issuer": self.published.issuer, "jwks_uri": self.published.jwks.as_str()})
+        json!({
+            "issuer": self.published.issuer,
+            "jwks_uri": self.published.jwks.as_str(),
+            "id_token_signing_alg_values_supported": ["RS256"],
+            "response_types_supported": ["id_token"],
+            "subject_types_supported": ["public"],
+        })
     }
 
     /// Doctor's check of what the server answers to each request, in order.
@@ -98,16 +104,83 @@ async fn issuer_files_that_match_pass() {
     assert_eq!(passed.status, Status::Pass, "{passed:?}");
 }
 
-/// As while the key is replaced, or after someone else changed the file.
+/// Whoever holds it can sign as warden. Two are expected only while the key is replaced.
 #[tokio::test]
-async fn another_key_beside_the_issuers_is_reported() {
+async fn another_key_beside_the_issuers_fails() {
     let site = Site::new().await;
     let next = rcgen::KeyPair::generate_for(&rcgen::PKCS_RSA_SHA256).unwrap();
-    let both = keys(Some(next.public_key_pem().as_bytes()));
-    let unsure = site.check_keys(file(&both)).await;
-    assert_eq!(unsure.status, Status::CouldNotCheck, "{unsure:?}");
-    assert!(unsure.detail.contains("1 more"), "{unsure:?}");
-    assert!(unsure.detail.contains(JWKS), "{unsure:?}");
+    let mut both = keys(Some(next.public_key_pem().as_bytes()));
+    let url = site.server.url(JWKS);
+    let parts = [url.as_str(), "1 more", "sign as warden"];
+    failed(&site.check_keys(file(&both)).await, &parts);
+    // Of whatever type.
+    both["keys"][1] = json!({"kty": "EC", "crv": "P-256", "x": "x", "y": "y"});
+    failed(&site.check_keys(file(&both)).await, &parts);
+}
+
+/// A verifier may refuse it, or read a key from it that doctor does not.
+#[tokio::test]
+async fn a_file_of_keys_that_differs_from_what_warden_writes_fails() {
+    let site = Site::new().await;
+    let url = site.server.url(JWKS);
+    let good = keys(None);
+    let own = good["keys"][0].clone();
+    let changed = |member: &str, value: Value| {
+        let mut other = good.clone();
+        other["keys"][0][member] = value;
+        other.to_string()
+    };
+    let mut second_member = good.clone();
+    second_member["Keys"] = json!([own]);
+    for content in [
+        changed("use", json!("enc")),
+        changed("alg", json!("PS256")),
+        changed("kty", json!("EC")),
+        changed("x5u", json!("https://other.example.org")),
+        second_member.to_string(),
+        json!({"keys": [own, own]}).to_string(),
+        // The last of a name that is there twice is not the one that every reader takes.
+        format!(r#"{{"keys":[],"keys":[{own}]}}"#),
+        good.to_string()
+            .replacen(r#""n":"#, r#""n":"other","n":"#, 1),
+    ] {
+        let answer =
+            Scripted::with_body(200, content.clone()).header("content-type", "application/json");
+        let check = site.check_keys(answer).await;
+        assert_eq!(check.status, Status::Fail, "{content}: {check:?}");
+        assert!(check.detail.contains(&url), "{check:?}");
+        assert!(!check.detail.contains("other.example"), "{check:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_discovery_file_that_differs_from_what_warden_writes_fails() {
+    let site = Site::new().await;
+    let url = site.server.url(DISCOVERY);
+    let good = site.discovery();
+    let changed = |member: &str, value: Value| {
+        let mut other = good.clone();
+        other[member] = value;
+        other.to_string()
+    };
+    for content in [
+        changed("id_token_signing_alg_values_supported", json!(["HS256"])),
+        changed("response_types_supported", json!(["code"])),
+        changed("subject_types_supported", json!([])),
+        changed("JWKS_URI", json!("https://other.example.org/keys")),
+        good.to_string().replacen(
+            r#""issuer":"#,
+            r#""issuer":"https://other.example.org","issuer":"#,
+            1,
+        ),
+    ] {
+        let answer =
+            Scripted::with_body(200, content.clone()).header("content-type", "application/json");
+        let check = site.check([(DISCOVERY, answer)]).await;
+        assert_eq!(check.status, Status::Fail, "{content}: {check:?}");
+        assert!(check.detail.contains(&url), "{check:?}");
+        assert!(!check.detail.contains("other.example"), "{check:?}");
+    }
 }
 
 #[tokio::test]

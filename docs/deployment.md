@@ -449,7 +449,9 @@ add a key of their own and sign with it. That holds for the web host, its deploy
 the domain's DNS. So use a static host with nothing else on it, let nobody have standing write
 access, no agent above all, and publish by hand.
 
-1. With the issuer in the approved catalog, write the files:
+1. With the issuer in the approved catalog, write the files. For a catalog that is pinned already,
+   first [add the item to it](1password-items.md#issuer), by [replacing the
+   policy](postgres.md#replacing-policy).
 
     ```sh
     warden-server issuer files <dir>
@@ -458,19 +460,26 @@ access, no agent above all, and publish by hand.
     In a container, `<dir>` must be a mounted directory that uid 65532 can write.
 2. Publish the directory at the issuer's URL, which the command prints. Both files must be
    served over HTTPS with a publicly trusted certificate, as `application/json`, without a redirect
-   or a login.
+   or a login. Both are in `.well-known`, a dot directory, which some hosts and upload tools skip
+   unless told otherwise.
 3. Let warden reach that host on port 443, if you [lock its egress](#lock-wardens-egress), and run
    `warden-server doctor`. Its check `issuer.files` compares what is published with the item. Run it
-   again from time to time: it also says if someone added a key.
+   again from time to time: it also fails if someone added a key.
 
 **To replace the key** without a gap:
 
-1. Make a new RSA key, and write the files with its public half beside the current key:
-   `warden-server issuer files <dir> --also <new-public-key.pem>`. Publish them. Services may keep
-   the old file for a while, often a day, so wait that long.
-2. Replace the value of `jwt_key` in the item. warden signs with it from the next pass on.
+1. Make a new RSA key, take its public half with
+   `openssl rsa -in <new-key.pem> -pubout -out <new-public-key.pem>`, and write the files with it
+   beside the current key: `warden-server issuer files <dir> --also <new-public-key.pem>`. In a
+   container, mount that file too. Publish the files. Services may keep the old file for a while,
+   often a day, so wait that long.
+2. Replace the value of `jwt_key` in the item. warden signs with it from the next pass on. Run
+   `warden-server doctor` at once, before any restart: a key that warden refuses stops the whole
+   broker at its next start.
 3. Write the files again, without `--also`, and publish them: the old key is no longer listed.
-   `issuer.files` passes again.
+
+From step 1 until the files of step 3 are published, `issuer.files` fails, as two keys are listed.
+After that it passes again.
 
 If the key may have leaked, do not wait: replace it in the item, and publish the files with the new key alone
 at once. Calls fail until each service reads the new file, and a service that keeps the old file

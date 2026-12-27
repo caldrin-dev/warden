@@ -15,6 +15,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rustls_pki_types::SubjectPublicKeyInfoDer;
 use rustls_pki_types::pem::PemObject as _;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 use url::Url;
@@ -63,12 +64,62 @@ impl Jwk {
         let (n, e) = components(key.as_ref())?;
         (n.len() >= MIN_MODULUS_BYTES).then(|| Self::new(n, e))
     }
+}
 
-    fn to_json(&self) -> serde_json::Value {
-        json!({
-            "kty": "RSA", "alg": "RS256", "use": "sig",
-            "kid": self.kid, "n": self.n, "e": self.e,
-        })
+/// A key of the file of keys, as warden writes it.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ListedKey {
+    kty: String,
+    alg: String,
+    #[serde(rename = "use")]
+    usage: String,
+    kid: String,
+    n: String,
+    e: String,
+}
+
+impl ListedKey {
+    pub(crate) fn of(key: &Jwk) -> Self {
+        Self {
+            kty: "RSA".to_owned(),
+            alg: "RS256".to_owned(),
+            usage: "sig".to_owned(),
+            kid: key.kid.clone(),
+            n: key.n.clone(),
+            e: key.e.clone(),
+        }
+    }
+}
+
+/// The file of keys, as warden writes it.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct KeysFile {
+    pub(crate) keys: Vec<ListedKey>,
+}
+
+/// The discovery file, as warden writes it.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DiscoveryFile {
+    issuer: String,
+    jwks_uri: String,
+    id_token_signing_alg_values_supported: Vec<String>,
+    response_types_supported: Vec<String>,
+    subject_types_supported: Vec<String>,
+}
+
+impl DiscoveryFile {
+    /// That of the issuer `name`.
+    pub(crate) fn of(name: &str) -> Self {
+        Self {
+            issuer: name.to_owned(),
+            jwks_uri: format!("{name}{JWKS_PATH}"),
+            id_token_signing_alg_values_supported: vec!["RS256".to_owned()],
+            response_types_supported: vec!["id_token".to_owned()],
+            subject_types_supported: vec!["public".to_owned()],
+        }
     }
 }
 
@@ -168,10 +219,10 @@ impl Issuer {
         })
     }
 
-    /// The issuer's URL.
+    /// The issuer's URL, as the `iss` claim says it: without a slash at the end.
     #[must_use]
-    pub const fn url(&self) -> &Url {
-        &self.url
+    pub fn url(&self) -> &str {
+        &self.name
     }
 
     /// SHA-256 of the signer's `SubjectPublicKeyInfo` in DER, to tell whether another item
@@ -230,7 +281,7 @@ impl Issuer {
     /// [`PolicyError::Invalid`] if `also` is not another RSA public key of at least 2048
     /// bits. It never quotes it.
     pub fn jwks(&self, also: Option<&[u8]>) -> Result<String, PolicyError> {
-        let mut keys = vec![self.jwk.to_json()];
+        let mut keys = vec![ListedKey::of(&self.jwk)];
         if let Some(pem) = also {
             let refused = |reason: &str| PolicyError::Invalid {
                 item: "second public key".to_owned(),
@@ -241,22 +292,15 @@ impl Issuer {
             if second == self.jwk {
                 return Err(refused("is the key that the issuer signs with already"));
             }
-            keys.push(second.to_json());
+            keys.push(ListedKey::of(&second));
         }
-        Ok(json!({ "keys": keys }).to_string())
+        Ok(json!(KeysFile { keys }).to_string())
     }
 
     /// The discovery file, which says where the file of the keys is.
     #[must_use]
     pub fn discovery(&self) -> String {
-        json!({
-            "issuer": self.name,
-            "jwks_uri": format!("{}{JWKS_PATH}", self.name),
-            "id_token_signing_alg_values_supported": ["RS256"],
-            "response_types_supported": ["id_token"],
-            "subject_types_supported": ["public"],
-        })
-        .to_string()
+        json!(DiscoveryFile::of(&self.name)).to_string()
     }
 
     /// What the published files must say.
@@ -307,8 +351,13 @@ fn issuer_url(text: &str) -> Option<Url> {
 /// The RSA public key that `pem` holds, as `openssl rsa -pubout` writes it.
 fn public_key(pem: &[u8]) -> Result<Jwk, &'static str> {
     const PRIVATE: &[u8] = b"PRIVATE KEY";
+    const BEGIN: &[u8] = b"-----BEGIN";
     if pem.windows(PRIVATE.len()).any(|text| text == PRIVATE) {
         return Err("is a private key: give its public half");
+    }
+    let blocks = pem.windows(BEGIN.len()).filter(|text| *text == BEGIN);
+    if blocks.count() > 1 {
+        return Err("must hold one public key alone");
     }
     SubjectPublicKeyInfoDer::from_pem_slice(pem)
         .ok()

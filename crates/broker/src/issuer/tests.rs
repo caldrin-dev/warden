@@ -179,6 +179,10 @@ fn a_second_public_key_is_listed_after_the_one_that_signs() {
     for bad in [&b"not a key"[..], b""] {
         issuer.jwks(Some(bad)).unwrap_err();
     }
+    // Nor is a second key of one file left out without a word.
+    let two = format!("{public}{}", another_key().1);
+    let error = issuer.jwks(Some(two.as_bytes())).unwrap_err();
+    assert!(error.to_string().contains("one public key"), "{error}");
     let own = rcgen::KeyPair::from_pem(std::str::from_utf8(RSA2048_PKCS8).unwrap()).unwrap();
     let error = issuer
         .jwks(Some(own.public_key_pem().as_bytes()))

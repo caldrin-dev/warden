@@ -198,10 +198,16 @@ pub async fn issuer_files(dir: PathBuf, also: Option<PathBuf>) -> Result<()> {
     })?;
     let published = issuer.published();
     tokio::task::spawn_blocking(move || {
+        // Wiped, as it may be a private key given by mistake.
         let also = also
-            .map(|path| std::fs::read(&path).with_context(|| format!("reading {}", path.display())))
+            .map(|path| {
+                std::fs::read(&path)
+                    .map(zeroize::Zeroizing::new)
+                    .with_context(|| format!("reading {}", path.display()))
+            })
             .transpose()?;
-        issuer::files::write(&issuer, also.as_deref(), &dir)
+        let also = also.as_ref().map(|pem| pem.as_slice());
+        issuer::files::write(&issuer, also, &dir)
     })
     .await
     .context("the task that writes the files failed")??;

@@ -317,6 +317,19 @@ impl Broker {
         self.proposal(created, request, deployment)
     }
 
+    /// Why the call of `reference`, whose send gave no result, was never sent, if the broker
+    /// says that it was not.
+    pub(super) async fn never_sent(&self, reference: &Reference) -> Option<anyhow::Error> {
+        let entry = self.exchange::<Entry>("/v1/launch/status", reference);
+        let Status::NeverSent { status } = entry.await.ok()?.status else {
+            return None;
+        };
+        let envelope = STANDARD.decode(&reference.operation_b64).ok()?;
+        let op = Operation::decode(&envelope).ok()?;
+        let words = not_sent(op.scope().provider.name(), status);
+        Some(Refused::new(StatusCode::SERVICE_UNAVAILABLE, Some(words), None).into())
+    }
+
     /// Tell the broker that the command stopped waiting for the operation. Never send it after
     /// this, whatever the answer: the owner may have approved it meanwhile.
     ///

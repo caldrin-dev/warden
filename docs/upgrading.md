@@ -18,52 +18,29 @@ GitHub and choose **Custom**, then **Releases**.
 ## Upgrading from 0.38.0
 
 **The next release needs migrations [0012](postgres.md#migration-0012) and
-[0013](postgres.md#migration-0013), applied while the broker is stopped.** Without them the new broker does
-not start, and says so. They delete nothing. 0012 changes the state version from 4 to 5, and **0.38.0 then
-refuses the database**, so the way back is the backup that you make in step 1. 0013 lets the policy catalog
-hold warden's own issuer. From 0.37.0, first upgrade to 0.38.0, as the next section says. From 0.36.0 or
-earlier, follow the steps for your version below instead: they apply these migrations too.
+[0013](postgres.md#migration-0013), applied while the broker is stopped.** Without them the new
+broker does not start, and says so. They delete nothing. 0012 changes the state version from 4 to
+5, and **0.38.0 then refuses the database**, so the way back is the backup that you make before.
+0013 lets the policy catalog hold [warden's own issuer](1password-items.md#issuer). From 0.36.0 or
+earlier, follow the steps for your version below, which apply both. From 0.37.0, apply them after
+0011, before you start the new broker.
 
-Work in the shell that [Upgrading from 0.36.0](#upgrading-from-0360) sets up, with the same variables
-and functions. There, `broker_identity` must show `4|` instead of `2|`, and read 0.38.0 for 0.36.0.
-[Verify the new image](verifying-releases.md) and pull it, or with systemd [install the new
-binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one without moving the link. Get
-the migrations at the tag of the new release:
-
-```sh
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0012_operation_not_sent.sql"
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0013_federation_kinds.sql"
-```
-
-**1. Stop the broker and back up**, as in steps 1 and 2 of [Upgrading from
-0.36.0](#upgrading-from-0360). Let running `warden launch` commands end first.
-
-**2. Apply the migrations**, once, as the schema owner:
+Follow [Upgrading from 0.37.0](#upgrading-from-0370) with 0.38.0 for 0.37.0: stop the broker, back
+up, and apply `0012_operation_not_sent.sql` and `0013_federation_kinds.sql` from the tag of the new
+release, once, as the schema owner:
 
 ```sh
 psql -X -v ON_ERROR_STOP=1 --single-transaction \
   -c "SET search_path TO $schema" -f 0012_operation_not_sent.sql -f 0013_federation_kinds.sql
 ```
 
-*Check:* it ends with `DO` twice, and `psql -XAt -c "SELECT version FROM $schema.broker_identity"` prints
-`5`. 0012 first waits 5 seconds, so that a broker that just lost its connection has ended.
+*Check:* it ends with `DO` twice, and `psql -XAt -c "SELECT version FROM $schema.broker_identity"`
+prints `5`. Then start the new release, and upgrade the CLIs after the broker.
 
-*If it fails:* both are applied, or neither is, so nothing has changed. Do what the error says and run it
-again, or start 0.38.0 again:
-
-- `a broker … is running`: it has not stopped yet, or something started it again.
-- `canceling statement due to lock timeout`: another session uses a table. Close that session.
-- `put the state schema … first`: `schema` is not set, or not to this installation's.
-- `lacks migration 0011`: this is a database of 0.37.0 or earlier. Follow the steps for that version.
-- `already applied`: apply 0013 alone, which can be run again, and go on with step 3.
-
-**3. Pin the new version**, or with systemd [move the
-link](deployment-systemd.md#9-upgrades-and-rollback), **and start it**, then check it as in step 5 of
-[Upgrading from 0.36.0](#upgrading-from-0360). Change no other setting. Upgrade the CLIs after the broker.
-
-**To go back** after step 2, restore the backup into a **new database**: follow [Going back to
-0.36.0](#going-back-to-0360) with the backup of this upgrade, and read 0.38.0 for 0.36.0 there. In its step
-2, the restored database prints `4`. **You lose what happened since the backup**, as that section says.
+**To go back** after the migrations, restore the backup into a **new database**: follow [Going back
+to 0.36.0](#going-back-to-0360) with the backup of this upgrade, and read 0.38.0 for 0.36.0 there.
+In its step 2, the restored database prints `4`. **You lose what happened since the backup**, as
+that section says.
 
 ## Upgrading from 0.37.0
 
@@ -284,9 +261,10 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction \
 psql -XAt -c "SELECT version FROM $schema.broker_identity"
 ```
 
-*Check:* the first command ends with `DO` four times, and the second prints `5`. All but 0013 wait 5
-seconds, so that a broker that just lost its connection has ended. 0010 then locks the
-table `requests`, for under 2 seconds with 100,000 requests and the 10 seconds that 0011 and 0012 wait.
+*Check:* the first command ends with `DO` four times, and the second prints `5`. Each migration but
+0013 waits 5 seconds, so that a broker that just lost its connection has ended. 0010 then locks the
+table `requests`, for under 2 seconds with 100,000 requests and the 5 seconds that 0011 and 0012
+each wait.
 
 *If it fails:* all four are applied, or none is, so while the second command prints `2`, nothing has
 changed. Do what the error says and run it again, or start 0.36.0 again:
@@ -294,10 +272,10 @@ changed. Do what the error says and run it again, or start 0.36.0 again:
 - `a broker … is running`: it has not stopped yet, or something started it again.
 - `canceling statement due to lock timeout`: another session uses the table. Close that session.
 - `put the state schema … first`: `schema` is not set, or not to this installation's.
-- `migration 0010 … already applied`: this is a database of 0.37.0, or all are applied. Apply 0011
-  alone, as in step 2 of [Upgrading from 0.37.0](#upgrading-from-0370), then 0012 and 0013, as in step 2 of
-  [Upgrading from 0.38.0](#upgrading-from-0380). If 0011 is `already applied` too, go on with 0012 and
-  0013 all the same, then with step 4.
+- `migration 0010 … already applied`: this database is past 0.36.0. Apply 0011 alone, as in step 2
+  of [Upgrading from 0.37.0](#upgrading-from-0370), then 0012 and 0013, as in [Upgrading from
+  0.38.0](#upgrading-from-0380). One that says `already applied` is done: if 0012 says so, apply
+  0013 alone. Then go on with step 4.
 
 **From here on, the database refuses 0.36.0**, whose server and commands say that it `belongs to
 another deployment or a later version of warden`, and change nothing.
