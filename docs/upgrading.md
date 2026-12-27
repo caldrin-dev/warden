@@ -20,8 +20,9 @@ GitHub and choose **Custom**, then **Releases**.
 **The next release needs [migration 0012](postgres.md#migration-0012), applied while the broker is
 stopped.** Without it the new broker does not start, and says so. It deletes nothing. It adds two tables
 for the [apps that you trust](trusted-apps.md), and changes the state version from 4 to 5. **0.38.0 then
-refuses the database**, so the way back is the backup that you make in step 1. From 0.37.0 or earlier,
-follow the steps for your version below instead: they apply this migration too.
+refuses the database**, so the way back is the backup that you make in step 1. From 0.37.0,
+follow [its steps](#upgrading-from-0370) to 0.38.0 first, then these. From 0.36.0 or 0.35.0, follow the
+steps for your version below instead: they apply this migration too.
 
 An agent or a device must not have the name of an app, and an app not that of an agent. Nothing has to be
 renamed: no app is trusted yet.
