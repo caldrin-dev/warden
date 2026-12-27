@@ -106,3 +106,26 @@ CREATE TRIGGER automatic_agent_key_changed AFTER UPDATE OF key_hash, key_fingerp
 FOR EACH ROW WHEN (OLD.key_hash IS DISTINCT FROM NEW.key_hash
                 OR OLD.key_fingerprint IS DISTINCT FROM NEW.key_fingerprint)
 EXECUTE FUNCTION invalidate_agent_rules();
+
+-- How often a rule was used for a call on the UTC day `use_day`, and the last day on which
+-- warden tried to tell the owner that it reached its limit. The same columns as in `grants`.
+ALTER TABLE automatic_rules
+    ADD COLUMN use_day BIGINT,
+    ADD COLUMN use_count BIGINT NOT NULL DEFAULT 0,
+    ADD COLUMN use_limit_noticed_day BIGINT;
+-- All requests but the calls that a rule approved, of which there can be a million. The limit on
+-- an agent's new requests, the status of a call and History read it, with the same words. A call
+-- of a rule adds nothing to it. The order is that of History. The other readers look at a short
+-- time only, in which the agents make few requests.
+CREATE INDEX requests_counted ON requests (created_at DESC, id DESC)
+    WHERE (starts_with(approval_token_hash, 'automatic:')
+           AND starts_with(dedupe_key, agent || '|operation|')) IS NOT TRUE;
+-- Tells the planner how few requests that index holds. Without it, PostgreSQL takes an index on
+-- all of them and leaves out the calls of rules one by one.
+CREATE STATISTICS requests_of_rules_stats
+    ON (starts_with(approval_token_hash, 'automatic:')
+        AND starts_with(dedupe_key, agent || '|operation|')) FROM requests;
+-- With `proxy_operations_running`, every operation that can still do something or did not end
+-- with an answer, for Access and History. An ordinary call adds nothing to it.
+CREATE INDEX proxy_operations_stopped_or_deployment ON proxy_operations (live_until)
+    WHERE stopped OR deployment;

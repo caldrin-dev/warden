@@ -327,6 +327,9 @@ pub struct Config {
     /// `WARDEN_RELAY_MAX_SESSIONS_PER_DAY`, default 1000, 1 to 1000000: relay sessions
     /// per relay grant per UTC day.
     pub relay_max_sessions_per_day: u32,
+    /// `WARDEN_LAUNCH_MAX_CALLS_PER_DAY`, default 100000, 1 to 1000000: calls of
+    /// `warden launch` that one automatic approval rule approves per UTC day.
+    pub launch_max_calls_per_day: u32,
     /// `WARDEN_GITHUB_UNUSED_DAYS`, default 14, 0 to 365: days of the broker running after
     /// which a GitHub token grant its agent leaves unused ends. With 0, none does.
     pub github_unused_days: u32,
@@ -505,11 +508,11 @@ fn commit_signing_max_per_day(
     )
 }
 
-/// The proxied calls per API grant and the relay sessions per relay grant allowed in
-/// a UTC day, from the environment.
+/// The proxied calls per API grant, the relay sessions per relay grant and the calls of
+/// `warden launch` per rule allowed in a UTC day, from the environment.
 fn daily_use_limits(
     get: &impl Fn(&'static str) -> Option<String>,
-) -> Result<(u32, u32), ConfigError> {
+) -> Result<(u32, u32, u32), ConfigError> {
     let calls = bounded_u32(
         get,
         "WARDEN_PROXY_MAX_CALLS_PER_DAY",
@@ -524,7 +527,14 @@ fn daily_use_limits(
         "must be a whole number from 1 to 1000000",
         crate::requests::SESSIONS_PER_DAY,
     )?;
-    Ok((calls, sessions))
+    let launch_calls = bounded_u32(
+        get,
+        "WARDEN_LAUNCH_MAX_CALLS_PER_DAY",
+        1..=1_000_000,
+        "must be a whole number from 1 to 1000000",
+        crate::requests::LAUNCH_CALLS_PER_DAY,
+    )?;
+    Ok((calls, sessions, launch_calls))
 }
 
 fn deployment(settings: &Settings<'_>) -> Result<Deployment, ConfigError> {
@@ -673,7 +683,8 @@ impl Config {
             crate::requests::DEFAULT_PENDING_SECS,
         )?;
         let commit_signing_max_per_day = commit_signing_max_per_day(&get)?;
-        let (proxy_max_calls_per_day, relay_max_sessions_per_day) = daily_use_limits(&get)?;
+        let (proxy_max_calls_per_day, relay_max_sessions_per_day, launch_max_calls_per_day) =
+            daily_use_limits(&get)?;
         let github_unused_days = bounded_u32(
             &get,
             "WARDEN_GITHUB_UNUSED_DAYS",
@@ -726,6 +737,7 @@ impl Config {
             commit_signing_max_per_day,
             proxy_max_calls_per_day,
             relay_max_sessions_per_day,
+            launch_max_calls_per_day,
             github_unused_days,
             link_hosts,
             warnings: warnings::blank_limits(&settings),

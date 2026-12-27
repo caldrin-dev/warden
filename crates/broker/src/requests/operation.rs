@@ -14,7 +14,7 @@ use warden_broker_proto::{
 use super::automatic::{PreparedRules, Rule, RulePlan, store_decision};
 use super::decide::approve_row;
 use super::insert::{Attached, Call};
-use super::limits::{self, Place};
+use super::limits::Place;
 use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
 use super::{
@@ -53,6 +53,40 @@ macro_rules! is_operation {
 }
 pub(super) use is_operation;
 
+/// SQL for whether a row of `requests` is for a call that a rule approved, of which there can be
+/// a million. The index `requests_counted` holds the rows for which this `IS NOT TRUE`, and
+/// PostgreSQL uses it only for a query with the same words.
+macro_rules! is_call_of_rule {
+    () => {
+        "(starts_with(approval_token_hash, 'automatic:') \
+          AND starts_with(dedupe_key, agent || '|operation|'))"
+    };
+}
+pub(super) use is_call_of_rule;
+
+/// The request of agent `$1` in slot `$3`, which is for operation `$4` and was made after `$2`.
+/// An approved one is found by its row in the ledger, and any other among the requests that no
+/// rule approved, so that this reads none of the calls of rules.
+pub(super) const REQUEST_OF_OPERATION: &str = concat!(
+    "SELECT id, status, expires_at, body FROM requests \
+     WHERE id = (SELECT request_id FROM proxy_operations WHERE operation = $4) \
+       AND dedupe_key = $3 \
+     UNION ALL \
+     SELECT id, status, expires_at, body FROM requests \
+     WHERE ",
+    is_call_of_rule!(),
+    " IS NOT TRUE AND agent = $1 AND created_at > $2 AND dedupe_key = $3 \
+     LIMIT 1"
+);
+
+/// What let a call read the secret backend, before which one of these is taken.
+pub(crate) enum Admission {
+    /// A rule that was charged for it, and approves it.
+    Rule(Box<Rule>),
+    /// A place among the agent's requests: it asks the owner.
+    Place(Place),
+}
+
 /// The slot of `agent`'s request for operation `id`. Each operation has its own, and
 /// [`is_operation`] tells it from the slots of other requests.
 fn slot(agent: &AgentName, id: &Id) -> String {
@@ -60,23 +94,23 @@ fn slot(agent: &AgentName, id: &Id) -> String {
 }
 
 impl Requests {
-    /// Store a request of `agent` for the call in `review`, which `access` describes. The rule
-    /// in `by_rule` approves it at once if it still stands. Else the owner is notified in the
-    /// background. `place` was taken before the backend was read.
+    /// Store a request of `agent` for the call in `review`, which `access` describes. A rule
+    /// that let it in approves it at once if it still stands. Else the owner is notified in
+    /// the background.
     ///
     /// # Errors
     /// [`RequestError::Limited`]; [`RequestError::Rejected`] if the launch ended or has a
     /// deployment already; storage failures. The review is not kept then.
     pub(crate) async fn create_operation(
         &self,
+        state: &AppState,
         agent: &AgentName,
         access: OperationAccess,
         goal: &Goal,
         review: Review,
-        place: Place,
-        by_rule: Option<(AppState, Rule)>,
+        admission: Admission,
     ) -> Result<CreatedResponse, RequestError> {
-        let this = self.clone();
+        let (this, state) = (self.clone(), state.clone());
         let agent = agent.clone();
         let subject = summary(&access);
         let request = CreateRequest {
@@ -91,21 +125,9 @@ impl Requests {
         detached(&self.background, async move {
             let id = Id::random();
             this.reviews.insert(&id, review)?;
-            let approved = match &by_rule {
-                Some(by_rule) => {
-                    this.approve_by_rule(by_rule, &request, &subject, &id, place)
-                        .await
-                }
-                None => Ok(None),
-            };
-            let stored = match approved {
-                Ok(Some(approved)) => Ok(approved),
-                Ok(None) => {
-                    this.store_operation(&agent, &request, &subject, &id, place)
-                        .await
-                }
-                Err(e) => Err(e),
-            };
+            let stored = this
+                .decide_or_ask(&state, &agent, &request, &subject, &id, admission)
+                .await;
             if let Err(e) = &stored {
                 this.reviews.end(&id);
                 if let RequestError::Limited(refusal) = e {
@@ -117,18 +139,45 @@ impl Requests {
         .await
     }
 
-    /// Store the request `id` for a held call and approve it by the rule in `by_rule`, in one
-    /// commit with the entries for both, as an approval of the owner does it. `None`, with
-    /// nothing stored, if the rule stands no more.
-    async fn approve_by_rule(
+    /// Store the request `id` for a held call: approved by the rule that let it in, or waiting
+    /// for the owner.
+    async fn decide_or_ask(
         &self,
-        by_rule: &(AppState, Rule),
+        state: &AppState,
+        agent: &AgentName,
         request: &CreateRequest,
         subject: &str,
         id: &Id,
-        place: Place,
+        admission: Admission,
+    ) -> Result<CreatedResponse, RequestError> {
+        let place = match admission {
+            Admission::Place(place) => place,
+            Admission::Rule(rule) => {
+                let approved = self.approve_by_rule(state, &rule, request, subject, id);
+                if let Some(approved) = approved.await? {
+                    return Ok(approved);
+                }
+                // The rule was stopped meanwhile, so this counts like any request that asks
+                // the owner.
+                self.reserve_place(agent).await?
+            }
+        };
+        self.store_operation(agent, request, subject, id, place)
+            .await
+    }
+
+    /// Store the request `id` for a held call and approve it by `rule`, in one commit with
+    /// the entries for both, as an approval of the owner does it. `None`, with nothing
+    /// stored, if the rule stands no more. It takes no place among the agent's requests, as
+    /// nobody is asked: the rule was charged for it.
+    async fn approve_by_rule(
+        &self,
+        state: &AppState,
+        rule: &Rule,
+        request: &CreateRequest,
+        subject: &str,
+        id: &Id,
     ) -> Result<Option<CreatedResponse>, RequestError> {
-        let (state, rule) = by_rule;
         let agent = &rule.scope.agent;
         let review = self.held(id)?;
         let scope = review.op.scope();
@@ -152,10 +201,8 @@ impl Requests {
         let Some(passkey) = rule.standing(&mut tx, now).await? else {
             return Ok(None);
         };
-        let asker = limits::Asker::Agent(Some(place));
-        limits::check(&mut tx, &self.limits, agent, asker, &slot, now).await?;
-        limits::give_up(&mut tx, agent, Some(place)).await?;
-        // History tells by this that a rule decided. No link has it as its token.
+        // History and the request limits tell by this that a rule decided. No link has it as
+        // its token.
         let hash = format!("automatic:{id}");
         sqlx::query(
             "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, \
@@ -275,16 +322,14 @@ impl Requests {
         let Principal::Agent(agent) = &scope.principal else {
             return Ok(None);
         };
-        // The bound on the time lets the index find it. It allows for a clock set back.
-        let row = sqlx::query(
-            "SELECT id, status, expires_at, body FROM requests \
-             WHERE agent = $1 AND created_at > $2 AND dedupe_key = $3",
-        )
-        .bind(agent.as_str())
-        .bind(scope.issued.saturating_sub(i64::from(MAX_PENDING_SECS)))
-        .bind(slot(agent, &scope.operation))
-        .fetch_optional(&self.pool)
-        .await?;
+        // The bound on the time keeps the lookup short. It allows for a clock set back.
+        let row = sqlx::query(REQUEST_OF_OPERATION)
+            .bind(agent.as_str())
+            .bind(scope.issued.saturating_sub(i64::from(MAX_PENDING_SECS)))
+            .bind(slot(agent, &scope.operation))
+            .bind(scope.operation.as_str())
+            .fetch_optional(&self.pool)
+            .await?;
         let Some(row) = row else { return Ok(None) };
         let request: CreateRequest = serde_json::from_str(row.try_get("body")?)?;
         match request.access {

@@ -14,6 +14,22 @@ use crate::AppState;
 use crate::audit::AuditError;
 use crate::operation::{Error, Ledger, is_over};
 
+/// The calls that are not over at `$1`, the last to end first, and at most `$2`. The conditions
+/// after `is_over` follow from it. They let two small indexes find the calls, as the pages of
+/// the owner ask for this every few seconds and there can be a million calls that are over.
+pub(super) const ACTIVE: &str = concat!(
+    "SELECT r.id, r.agent, r.fingerprint, r.body, o.phase, o.envelope, o.live_until,
+            d.rule_id, d.revision,
+            r.approval_token_hash LIKE 'automatic:%' AS auto_approved
+     FROM proxy_operations o JOIN requests r ON r.id = o.request_id
+     LEFT JOIN automatic_decisions d ON d.request_id = r.id
+     WHERE NOT ",
+    is_over!("$1"),
+    "  AND o.live_until > $1 AND NOT o.stopped
+       AND (o.phase IN ('approved','consumed') OR o.deployment)
+     ORDER BY o.live_until DESC, r.id DESC LIMIT $2",
+);
+
 /// How far an approved call is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OperationState {
@@ -140,20 +156,11 @@ impl Requests {
         let wrong = is_unusable(now);
         // PostgreSQL treats a NULL limit as unbounded.
         let limit = wrong.then_some(i64::from(LISTED_BY_WRONG_CLOCK));
-        let mut rows = sqlx::query(concat!(
-            "SELECT r.id, r.agent, r.fingerprint, r.body, o.phase, o.envelope, o.live_until,
-                d.rule_id, d.revision,
-                r.approval_token_hash LIKE 'automatic:%' AS auto_approved
-         FROM proxy_operations o JOIN requests r ON r.id = o.request_id
-         LEFT JOIN automatic_decisions d ON d.request_id = r.id
-         WHERE NOT ",
-            is_over!("$1"),
-            " ORDER BY o.live_until DESC, r.id DESC LIMIT $2",
-        ))
-        .bind(over_by(now))
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await?;
+        let mut rows = sqlx::query(ACTIVE)
+            .bind(over_by(now))
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await?;
         if !wrong {
             rows.reverse();
         }

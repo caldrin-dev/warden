@@ -53,8 +53,8 @@ mod prepare;
 mod scheduled;
 mod scope;
 
-pub(crate) use operation::OperationScope;
 pub(super) use operation::store_decision;
+pub(crate) use operation::{CallType, OperationScope};
 
 pub(crate) use listed::{RuleList, UnreadableRule};
 pub(crate) use scope::{

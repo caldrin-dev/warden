@@ -191,8 +191,16 @@ provider answered (`http_status`, empty without an answer) and who or what ended
 (`ended_by`, at the time in `changed`), and the table refuses a row that contradicts itself. The audit log keeps what
 became of the earlier operations. The column `protocol` of `proxy_launches` records which
 launch protocol a launcher speaks. The table `automatic_decisions` can then name an operation in
-place of a grant (`operation`), for the ordinary rules that approve operations. Last, the
-migration adds the column
+place of a grant (`operation`), for the ordinary rules that approve operations. The table
+`automatic_rules` counts [the calls for which a rule was used
+today](configuration.md#calls-that-a-rule-approves) (`use_day`, `use_count`) and records when
+warden last tried to tell the owner of the limit (`use_limit_noticed_day`). There can be a million
+such calls. The index `requests_counted`, with the statistics `requests_of_rules_stats`, leaves
+them out, so that they do not slow the check of an agent's request limits, the status of a call or
+the search in History for a rare outcome, such as a denied request. The index
+`proxy_operations_stopped_or_deployment` finds the operations that did not simply end with an
+answer, for History and Access. An ordinary call adds nothing to either index. The
+migration also adds the column
 `rule_identity` to the view `agent_identities`, which ties an automatic approval rule to an
 agent's present key, and makes the trigger that stops an agent's rules notice a changed bearer
 key too. Fresh installations and

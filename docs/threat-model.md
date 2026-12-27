@@ -615,6 +615,7 @@ the changes it records, so a change and its entries are committed together.
     |---|---|---|---|
     | Proxied calls sent, per API grant | 10000 calls, 2 entries each (`proxy_call_started` and `proxy_call`) | about 7 MB (10000 × 680 bytes) | about 30 MB (20000 × 1.5 KB) |
     | Proxied calls refused before they start, per agent | 30 entries a minute, plus 1 `proxy_calls_refused_held` summary a minute | about 18 MB (44640 × 410 bytes) | about 67 MB (44640 × 1.5 KB) |
+    | Calls of `warden launch` that a rule approved, per rule | 100000 calls (`WARDEN_LAUNCH_MAX_CALLS_PER_DAY`), 4 entries each when the call is sent and answered (`request_created` and three `proxy_operation`). A deployment counts once, and each of its up to 25 steps adds 3 more | about 190 MB (100000 × 1.9 KB) | about 450 MB (100000 × 4.5 KB, with the longest goal), for calls that are no deployment |
     | Relay sessions started, per grant | 1000 sessions a UTC day (`WARDEN_RELAY_MAX_SESSIONS_PER_DAY`), counted before the start is recorded and not given back if the session then does not open, 2 entries each (`relay_session_started` and `relay_session_ended`) | about 1 MB (1000 × 940 bytes) | about 2 MB (1000 × 1.95 KB) |
     | Relay sessions refused after login, per grant | 30 entries a minute, plus 1 `relay_sessions_refused_held` summary a minute | about 13 MB (44640 × 290 bytes) | about 13 MB (44640 × 300 bytes) |
     | Relay logins refused, overall | 5 entries a minute per address (per /64 network for IPv6) and 10 overall, plus 1 `relay_logins_refused_held` summary a minute (its `peers` field at most 1025) | about 5 MB (15840 × 317 bytes) | about 5 MB (15840 × 330 bytes) |
@@ -1970,7 +1971,8 @@ riskier than approving each call, where the owner sees the exact bytes:
 - A rule for a list with a `filter` lets the agent read stored values that the broker withholds from
   the answer, such as a password in a job's environment or the secret ID of a node: it asks again
   and again whether a value starts with some text. Even a list that returns only the HTTP status
-  tells this, as a filter can be made to fail on a match. Only the request limits slow it. So such a
+  tells this, as a filter can be made to fail on a match. Only the daily limit of the rule bounds
+  it, and 100000 questions a day are enough to read many values. So such a
   list is an action of its own with a red warning, and a rule for the plain list, marked
   Read-only, does not cover it.
 - A rule to plan a job lets the agent confirm a guess of a value stored in that job, also a secret:
@@ -1998,6 +2000,29 @@ to a rule for a known action. That rests on how Nomad 2.1.1 reads a call: check 
 Nomad is upgraded. A rule stops for review when the address, the credentials, the TLS
 settings or the launcher policy change. Pausing or removing it stops its calls that are under way,
 which cannot undo what Nomad already received.
+
+**Calls that such a rule approves do not count against the agent's request limits,** which
+protect the owner from being rung: nobody is rung. So a compromised agent can use a rule as fast as
+the broker answers, and the owner sees it in Access, History and the audit log only. Three things
+bound it:
+
+- One rule approves 100000 calls a UTC day (`WARDEN_LAUNCH_MAX_CALLS_PER_DAY`). This bounds the disk
+  and is not a safeguard against misuse. A call that is sent and answered took about 12 KB of the
+  database in a test, the audit log and indexes included, so one rule can add about 1.2 GB a day.
+  Nothing deletes that. At the limit its calls fail until 00:00 UTC, without a look at the
+  target, and warden tries once a day to notify the owner (`launch_call_limit_reached` and
+  `launch_call_limit_notified`). The refused calls are not recorded one by one. Several rules have a
+  limit each.
+- An agent holds at most 40 calls and 12 MiB of the 128 and 16 MiB the broker has room for, so it
+  cannot stop those of other agents by itself. Two agents with very large calls can, or four with
+  small ones.
+- The rule is charged before the secret backend is read, and the charge stays whatever becomes of
+  the call. A call that no rule covers takes a place among the agent's requests at that point. To
+  find the rule takes at most two lookups by index, for a refused call too, and only the rules of
+  the agent that asks are looked at, so an answer tells nothing about those of others.
+
+A call that finds its rule in need of review, or stopped meanwhile, asks the owner and counts
+as a request.
 
 A grant cap bounds one grant. Reapplying can also refresh per-grant daily
 budgets. Request rate limits and rule end dates limit repeated issuance.

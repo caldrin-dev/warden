@@ -8,9 +8,9 @@ use warden_broker_proto::operation::Digest;
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{AgentName, Id, TargetName};
 
-use super::{PreparedRules, Rule, RuleScope, RuleTarget, enrolled_key, refused};
+use super::{PreparedRules, Rule, RuleScope, RuleTarget, enrolled_key, extras_slot, refused};
 use crate::operation::permission::{Permission, Place};
-use crate::requests::{RequestError, Requests, sha256_hex};
+use crate::requests::{DailyUse, LimitRefusal, RequestError, Requests, sha256_hex};
 
 /// What the owner is told of a rule in review whose calls the broker would refuse now.
 const NOT_ALLOWED: &str = "the launcher policy or the target of this rule no longer allows its \
@@ -35,20 +35,47 @@ pub(crate) struct OperationScope {
     pub policy_revision: i64,
 }
 
-impl OperationScope {
-    /// Where the rule is found: a digest of what a call has to match. The destination, the
-    /// origin and the policy are compared after that, as a change of those needs a review.
-    pub(super) fn slot(&self) -> Result<String, RequestError> {
+/// What a call has to match for a rule to be found for it. All of it is known before the
+/// secret backend is read.
+#[derive(Clone, Copy)]
+pub(crate) struct CallType<'a> {
+    pub target: &'a TargetName,
+    pub project: &'a Id,
+    pub repository: &'a RepoName,
+    pub place: &'a Place,
+    pub permission: &'a Permission,
+    pub logs: bool,
+}
+
+impl CallType<'_> {
+    /// Where its rule is found.
+    fn slot(self) -> Result<String, RequestError> {
         let matched = (
-            &self.target,
-            &self.project,
-            &self.repository,
-            &self.place,
-            &self.permission,
+            self.target,
+            self.project,
+            self.repository,
+            self.place,
+            self.permission,
             self.logs,
         );
         let digest = sha256_hex(&serde_json::to_string(&matched)?);
         Ok(format!("operation:{digest}"))
+    }
+}
+
+impl OperationScope {
+    /// Where the rule is found: a digest of what a call has to match. The destination, the
+    /// origin and the policy are compared after that, as a change of those needs a review.
+    pub(super) fn slot(&self) -> Result<String, RequestError> {
+        CallType {
+            target: &self.target,
+            project: &self.project,
+            repository: &self.repository,
+            place: &self.place,
+            permission: &self.permission,
+            logs: self.logs,
+        }
+        .slot()
     }
 }
 
@@ -81,38 +108,69 @@ impl Rule {
 }
 
 impl Requests {
-    /// The enabled rule that approves a call of `agent` with `key` for `wanted`. Reads the
-    /// database only. A rule whose destination, origin or launcher policy changed is stopped
-    /// for review, and the call then asks the owner.
+    /// An enabled rule for a call of `agent` with `key`, charged for it: the first with room
+    /// today of the two that can cover it. Reads the database only. The charge stays whatever
+    /// becomes of the call: it is what allows the call to read the secret backend without a
+    /// place among the agent's requests.
     ///
     /// # Errors
-    /// Storage failures, and a rule that cannot be read.
-    pub(crate) async fn operation_rule(
+    /// [`RequestError::Limited`] if there are such rules and none has room today, of which
+    /// warden tries to tell the owner once a day for each; storage failures, and a rule that
+    /// cannot be read.
+    pub(crate) async fn charged_rule(
         &self,
         agent: &AgentName,
         key: &str,
-        wanted: OperationScope,
+        call: CallType<'_>,
     ) -> Result<Option<Rule>, RequestError> {
         // A rule that allows a log covers a deployment without one.
-        let with_logs = (!wanted.logs).then(|| OperationScope {
-            logs: true,
-            ..wanted.clone()
-        });
+        let with_logs = (!call.logs).then_some(CallType { logs: true, ..call });
         let now = self.clock.now();
-        for scope in std::iter::once(wanted).chain(with_logs) {
-            let target = RuleTarget::Operation(Box::new(scope));
-            let Some(rule) = self.rule_in_slot(agent, target.slot()?).await? else {
+        let kind = DailyUse::LaunchCall {
+            target: call.target.clone(),
+        };
+        let mut used_up = Vec::new();
+        for call in std::iter::once(call).chain(with_logs) {
+            let index = (call.slot()?, extras_slot(None));
+            let found = self.rule_in_slot(agent, index).await?;
+            let usable = |rule: &Rule| rule.scope.key_fingerprint == key && !rule.ended(now);
+            let Some(rule) = found.filter(usable) else {
                 continue;
             };
-            if rule.scope.key_fingerprint != key || rule.ended(now) {
-                continue;
-            }
-            if rule.scope.target == target {
+            if self.take_daily_use(&rule.id, &kind).await? {
                 return Ok(Some(rule));
             }
-            self.mark_rule_for_review(rule).await?;
+            used_up.push(rule.id);
+        }
+        if used_up.is_empty() {
             return Ok(None);
         }
+        for rule in &used_up {
+            self.daily_limit_reached(agent, rule, &kind).await;
+        }
+        Err(RequestError::Limited(LimitRefusal::LaunchCalls {
+            max: self.daily_limit(&kind),
+            retry_after_secs: self.secs_to_next_day(),
+        }))
+    }
+
+    /// `rule`, which was found for a call, if it covers all of `wanted`. One whose
+    /// destination, origin or launcher policy changed is stopped for review, and the call
+    /// then asks the owner.
+    ///
+    /// # Errors
+    /// Storage failures.
+    pub(crate) async fn covering_rule(
+        &self,
+        rule: Rule,
+        wanted: OperationScope,
+    ) -> Result<Option<Rule>, RequestError> {
+        let covers = matches!(&rule.scope.target, RuleTarget::Operation(saved)
+            if **saved == OperationScope { logs: wanted.logs || saved.logs, ..wanted });
+        if covers {
+            return Ok(Some(rule));
+        }
+        self.mark_rule_for_review(rule).await?;
         Ok(None)
     }
 

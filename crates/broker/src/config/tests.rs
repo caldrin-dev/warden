@@ -146,6 +146,21 @@ fn the_daily_session_limit_has_a_default_and_a_range() {
 }
 
 #[test]
+fn the_daily_limit_of_launch_calls_has_a_default_and_a_range() {
+    const VAR: &str = "WARDEN_LAUNCH_MAX_CALLS_PER_DAY";
+    let with = |value| {
+        Config::from_lookup(lookup(&[("WARDEN_OP_CONNECT_TOKEN", SECRET), (VAR, value)]))
+            .map(|config| config.launch_max_calls_per_day)
+    };
+    for (value, limit) in [("", 100_000), ("1", 1), ("1000000", 1_000_000)] {
+        assert_eq!(with(value).unwrap(), limit, "{value}");
+    }
+    for bad in ["0", "1000001", "many"] {
+        assert!(with(bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn the_days_a_github_grant_may_stay_unused_have_a_default_and_a_range() {
     const VAR: &str = "WARDEN_GITHUB_UNUSED_DAYS";
     let with = |extra: &[(&str, &str)]| {
