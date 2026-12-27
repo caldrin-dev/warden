@@ -23,6 +23,15 @@ use crate::audit::AuditEvent;
 use crate::audit::Log;
 use crate::operation::stop_of_rule;
 
+/// SQL for whether the request `r` asks for a permission: whether [`permission_slot`] made its
+/// slot.
+macro_rules! asks_permission {
+    () => {
+        "(starts_with(r.dedupe_key, r.agent || '|permission|') IS TRUE)"
+    };
+}
+pub(super) use asks_permission;
+
 /// The query for the rules that match a condition, with every column that
 /// [`Rule::from_row`] and [`UnreadableRule`] read. `enrolled_key` is the identity that
 /// the rule's agent has now, as [`enrolled_key`] gives it.
@@ -33,7 +42,14 @@ macro_rules! rules_where {
                     EXISTS(SELECT 1 FROM agents a
                            WHERE a.name = c.agent AND a.revoked_at IS NOT NULL) AS agent_revoked,
                     (SELECT i.rule_identity FROM agent_identities i
-                     WHERE i.name = c.agent AND i.revoked_at IS NULL) AS enrolled_key
+                     WHERE i.name = c.agent AND i.revoked_at IS NULL) AS enrolled_key,
+                    EXISTS(SELECT 1 FROM automatic_decisions d
+                           JOIN requests r ON r.id = d.request_id
+                           WHERE d.rule_id = c.id
+                             AND d.grant_id IS NULL AND d.operation IS NULL
+                             AND ",
+            asks_permission!(),
+            ") AS asked_ahead
              FROM current_automatic_rules c WHERE ",
             $condition
         )
@@ -49,6 +65,7 @@ pub(crate) use eligible::{ENROLL_COMMAND, Eligibility};
 pub(crate) use file::FileEntry;
 mod listed;
 mod operation;
+mod permission;
 mod prepare;
 mod scheduled;
 mod scope;
@@ -56,6 +73,8 @@ mod standing;
 
 pub(super) use operation::store_decision;
 pub(crate) use operation::{CallType, OperationScope, launcher_policy};
+pub use permission::PermissionTerms;
+pub(super) use permission::{NO_RULE, PreparedPermission, check_neither, permission_slot};
 
 pub(crate) use listed::{RuleList, UnreadableRule};
 pub(crate) use scope::{
@@ -75,6 +94,7 @@ pub(crate) const NEW_REQUEST_NEEDED: &str = "This rule is for one exact release,
 
 const ENABLED: &str = "enabled";
 const NEEDS_REVIEW: &str = "needs_review";
+const PAUSED: &str = "paused";
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -138,7 +158,12 @@ impl RuleScope {
         {
             return Err(refused("grant cap exceeds the provider limit"));
         }
-        if self.window_at(self.cap, now).is_none() {
+        let is_over = match &self.target {
+            // It gives no grant, so there is no shortest one that has to fit.
+            RuleTarget::Operation(_) => self.expires_at.is_some_and(|end| end <= now),
+            _ => self.window_at(self.cap, now).is_none(),
+        };
+        if is_over {
             return Err(refused("choose an end date in the future"));
         }
         Ok(())
@@ -183,6 +208,7 @@ pub(crate) fn page_fixture() -> (Rule, RulePlan) {
         scope,
         state: "enabled".to_owned(),
         key: BoundKey::Live,
+        asked_ahead: false,
         generation: 1,
     };
     (rule, plan)
@@ -245,6 +271,8 @@ pub(crate) struct Rule {
     pub state: String,
     /// What became of the key that the owner approved.
     pub key: BoundKey,
+    /// Whether an agent asked for a version of it before any call needed it.
+    pub asked_ahead: bool,
     generation: i64,
 }
 
@@ -290,6 +318,7 @@ impl Rule {
             revision: row.try_get("revision")?,
             scope,
             state: row.try_get("state")?,
+            asked_ahead: row.try_get("asked_ahead")?,
             generation: row.try_get("generation")?,
         })
     }
@@ -297,6 +326,11 @@ impl Rule {
     /// Whether warden stopped the rule because what the owner reviewed changed.
     pub(crate) fn needs_review(&self) -> bool {
         self.state == NEEDS_REVIEW
+    }
+
+    /// Whether nothing stopped the rule. Its end may have passed.
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.state == ENABLED
     }
 
     /// Whether only a new request can enable the rule again: a release rule is for the
@@ -342,16 +376,21 @@ impl Requests {
         presented: &str,
     ) -> Result<bool, RequestError> {
         let row = sqlx::query(
-            "SELECT v.scope, a.rule_identity AS enrolled, g.revoked_at
-                         FROM automatic_decisions d JOIN grants g ON g.id = d.grant_id
+            "SELECT v.scope, a.rule_identity AS enrolled, g.revoked_at, d.grant_id IS NULL AS lost
+                         FROM grants g JOIN automatic_decisions d ON d.grant_id = g.id
+                             OR (d.request_id = g.request_id AND d.grant_id IS NULL)
                          JOIN agent_identities a ON a.name = g.agent
                          LEFT JOIN automatic_rule_versions v ON v.rule_id = d.rule_id AND v.revision = d.revision
-                         WHERE d.grant_id = $1 AND d.reused = 0",
+                         WHERE g.id = $1 AND d.reused = 0 ORDER BY lost DESC LIMIT 1",
         )
         .bind(grant.as_str())
         .fetch_optional(&self.pool)
         .await?;
         let Some(row) = row else { return Ok(true) };
+        // The decision about its request does not name it, so what allowed it is not known.
+        if row.try_get("lost")? {
+            return Ok(false);
+        }
         let stored: String = row.try_get("scope")?;
         let scope = RuleScope::decode(&stored)?;
         let enrolled: Option<String> = row.try_get("enrolled")?;
@@ -423,13 +462,9 @@ impl Requests {
         let (mut tx, passkey, mut events) = assertion
             .begin_recorded(&self.audit, &self.pool, |id| prepared.events(id).collect())
             .await?;
-        let now = self.clock.now();
-        check_plan(&mut tx, plan, now).await?;
-        let affected = match &plan.replacement {
-            Some(previous) => end_rule_grants(&mut tx, &previous.id, now, &mut events).await?,
-            None => Vec::new(),
-        };
-        prepared.store(&mut tx, &passkey, now).await?;
+        let affected = prepared
+            .replace(&mut tx, &passkey, self.clock.now(), &mut events)
+            .await?;
         commit_recorded(&self.audit, tx, events).await?;
         self.end_rule_activity(affected);
         Ok(())
@@ -441,7 +476,7 @@ impl Requests {
         deleted: bool,
     ) -> Result<AuditOutcome, RequestError> {
         let this = self.clone();
-        let state = if deleted { "deleted" } else { "paused" };
+        let state = if deleted { "deleted" } else { PAUSED };
         detached(&self.background, async move {
             this.stop_rule_now(&id, state, None).await
         })
@@ -512,7 +547,7 @@ impl Requests {
     }
 
     // Signal running work immediately after commit, before waiting on audit.
-    fn end_rule_activity(&self, affected: Vec<Revoked>) {
+    pub(super) fn end_rule_activity(&self, affected: Vec<Revoked>) {
         for revoked in affected {
             self.sessions.revoke_grant(&revoked.grant);
             self.proxy_calls.revoke_grant(&revoked.grant);
@@ -670,6 +705,25 @@ impl<'a> PreparedRules<'a> {
         check_plan(conn, self.plan, now).await?;
         store_versions(conn, self.plan, &self.writes, passkey, now).await
     }
+
+    /// As [`Self::store`], and end what the version that this replaces approved, with an entry
+    /// in `events` for each. The caller passes what this returns to
+    /// [`Requests::end_rule_activity`] once it committed.
+    async fn replace(
+        &self,
+        conn: &mut PgConnection,
+        passkey: &Enrolled,
+        now: i64,
+        events: &mut Vec<AuditEvent>,
+    ) -> Result<Vec<Revoked>, RequestError> {
+        check_plan(conn, self.plan, now).await?;
+        let affected = match &self.plan.replacement {
+            Some(previous) => end_rule_grants(conn, &previous.id, now, events).await?,
+            None => Vec::new(),
+        };
+        store_versions(conn, self.plan, &self.writes, passkey, now).await?;
+        Ok(affected)
+    }
 }
 
 fn prepare_writes(plan: &RulePlan) -> Result<Vec<RuleWrite>, RequestError> {
@@ -736,7 +790,8 @@ async fn store_versions(
     Ok(())
 }
 
-struct Revoked {
+/// A grant that ended with its rule.
+pub(super) struct Revoked {
     grant: Id,
     /// `None` if the grant's record of it is damaged.
     request: Option<Id>,

@@ -312,6 +312,7 @@ fn cards(rules: &[Rule], changeable: bool, now: i64) -> Html {
                         }
                     }
                 }
+                @if rule.asked_ahead { span.chip { "Asked ahead" } }
                 @let earlier = rule.scope.target.has_earlier_reach() && rule.key != BoundKey::Revoked;
                 (permission(&rule.scope))
                 (duration(&rule.scope))
@@ -385,8 +386,10 @@ pub(in crate::approval) fn review(
                 }
             }
             @if let Some(replaced) = plan.replaced() {
-                @if approval.is_some() {
-                    p { "This replaces the saved rule that needs review." }
+                @match approval.map(|(_, view, _)| &view.destination) {
+                    Some(Destination::Permission(terms)) => (operation_rule::replaced(terms.replaces.as_ref())),
+                    Some(_) => p { "This replaces the saved rule that needs review." },
+                    None => {}
                 }
                 @for scope in &plan.scopes { (rule_changes::section(replaced, scope, plan.current())) }
             }
@@ -403,7 +406,7 @@ pub(in crate::approval) fn review(
                         summary { "What this request sends" }
                         (operation_details::sent(access, call))
                     }
-                } @else {
+                } @else if !matches!(view.destination, Destination::Permission(_)) {
                     p { "Approve this request for " strong { (window_words(window)) } "." }
                 }
                 p.detail { "Reason from " bdi { (view.agent) } }
@@ -467,13 +470,17 @@ pub(super) fn in_set(plan: &RulePlan, window: Window) -> Html {
     html! {
         @for scope in &plan.scopes {
             (token_warning(scope))
-            p.detail {
-                "Matching requests are approved without asking you, each for up to "
-                strong.rule-window { (window_words(window)) }
-                ", until you pause or remove the rule."
-            }
-            p.warning.rule-long hidden[window <= Window::H1] {
-                "Each automatic approval lasts longer than an hour."
+            @if matches!(scope.target, RuleTarget::Operation(_)) {
+                p.detail { "Matching calls are approved without asking you, until you pause or remove the rule. The duration above does not apply." }
+            } @else {
+                p.detail {
+                    "Matching requests are approved without asking you, each for up to "
+                    strong.rule-window { (window_words(window)) }
+                    ", until you pause or remove the rule."
+                }
+                p.warning.rule-long hidden[window <= Window::H1] {
+                    "Each automatic approval lasts longer than an hour."
+                }
             }
             details.disclosure {
                 summary { "What the rule covers" }
@@ -483,7 +490,10 @@ pub(super) fn in_set(plan: &RulePlan, window: Window) -> Html {
         }
         @if let Some(replaced) = plan.replaced() {
             (wider_reach(replaced, &plan.scopes))
-            p { "This replaces the saved rule that needs review." }
+            // What a permission replaces is said above the choices, as each of them does it.
+            @if !matches!(replaced.target, RuleTarget::Operation(_)) {
+                p { "This replaces the saved rule that needs review." }
+            }
             @for scope in &plan.scopes { (rule_changes::section(replaced, scope, plan.current())) }
         }
     }

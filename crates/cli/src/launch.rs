@@ -23,7 +23,7 @@ mod caller;
 mod lease;
 mod supervisor;
 mod tls;
-pub(super) use supervisor::{Options, run};
+pub(super) use supervisor::{Options, enrolled, run};
 
 // Re-exec before the runtime opens descriptors. Running this entry point
 // directly confers no authority. Only the supervisor retains a Child handle.

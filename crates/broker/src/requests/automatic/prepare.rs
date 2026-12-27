@@ -13,7 +13,7 @@ use crate::github_app;
 use crate::policy::GithubTokenPolicy;
 use crate::requests::github_permissions::{check_extras, full_set, not_allowed_text};
 use crate::requests::github_scope::{self, Resolution, resolution_of};
-use crate::requests::{PendingView, RequestError, Requests};
+use crate::requests::{Destination, PendingView, RequestError, Requests};
 
 impl RulePlan {
     /// This plan with `cap` as the longest grant each time, which storing it checks again. A
@@ -79,6 +79,8 @@ impl Requests {
         } else if let Some(view) = pending {
             vec![if let Some(call) = &view.operation {
                 RuleTarget::Operation(Box::new(call.rule_scope()))
+            } else if let Destination::Permission(terms) = &view.destination {
+                RuleTarget::Operation(Box::new(terms.scope.clone()))
             } else {
                 RuleTarget::Exact(ExactScope::new(
                     &view.request.access,
@@ -96,7 +98,12 @@ impl Requests {
         // The owner reviews what this request asks for, so its rule can take the place of
         // the one that a change of the same access stopped.
         if let (Some(view), [target]) = (pending, targets.as_slice()) {
-            existing = self.rule_to_review(&input.agent, target).await?;
+            existing = match &view.destination {
+                // The page showed which rule this replaces, also one that still approves:
+                // the agent asks ahead because that ends too soon.
+                Destination::Permission(terms) => terms.replaces.clone(),
+                _ => self.rule_to_review(&input.agent, target).await?,
+            };
             if existing.is_some() {
                 current = CurrentSettings::of(&view.destination)?;
             }
@@ -172,13 +179,18 @@ impl Requests {
             // belong to the first request, and issuance compares them. The signing key and
             // the App can be read, so a change of those needs a new request here too.
             RuleTarget::Exact(exact) if matches!(exact.access, Access::Release { .. }) => {
-                if self.destination(&exact.access).await?.digest() != exact.destination_digest {
+                if self
+                    .destination(&saved.agent, &exact.access)
+                    .await?
+                    .digest()
+                    != exact.destination_digest
+                {
                     return Err(refused(NEW_REQUEST_NEEDED));
                 }
                 (target.clone(), Some(CurrentSettings::NotRead))
             }
             RuleTarget::Exact(exact) => {
-                let destination = self.destination(&exact.access).await?;
+                let destination = self.destination(&saved.agent, &exact.access).await?;
                 (
                     RuleTarget::Exact(ExactScope::new(&exact.access, &destination, None)?),
                     CurrentSettings::of(&destination)?,

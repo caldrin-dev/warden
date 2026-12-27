@@ -1,5 +1,13 @@
 # Security assessment
 
+**2026-12-27, asking ahead for calls of `warden launch`.** An agent can ask for a type of call to
+Nomad before it makes one. Approving saves an ordinary rule for that type of call, which ends after the
+approved time or, if the owner chooses always, has no end. It allows nothing that the owner could not
+already allow with **Always approve…** on a call. What is new is that an agent can propose such a rule with
+no call to look at, so the owner decides on the type of call alone. The page has the warnings of
+the review of a rule. This is part of risks 1 and 9, whose ratings do not change. The state version
+rises to 4, so 0.37.0 refuses the database, and going back means restoring the backup.
+
 **2026-12-27, asking for several permissions at once.** A new signed route,
 `POST /v1/permissions/request`, makes up to 20 ordinary requests with one notification, and the
 owner decides them on one page with one passkey. The passkey is bound to a digest of every request

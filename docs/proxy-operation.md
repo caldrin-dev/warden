@@ -142,6 +142,12 @@ without asking the owner, whatever their query values, headers and body. Each is
 request of its own that is sent once, [within five minutes](#how-long-a-call-lives) and before the
 rule ends, and Access and History say which rule approved it.
 
+An agent can also [ask for such a rule before it makes a call](agent-usage.md#calls-of-warden-launch-ahead).
+The page then says what the rule allows, as the review of a rule does, and offers **Approve**, for the
+time that you set, and **Always approve…**, with an end date or none. There is no **Approve once**: no
+call exists yet. The rule is an ordinary one, marked **Asked ahead**. If you have a rule for the same
+calls, approving replaces it, also when it is paused or ends later, and the page says so.
+
 A rule matches the agent and its key, the target, project, repository, region and namespace, the
 action, and the job, node or variable that the call names. For a deployment it also matches
 whether a log can be returned. It stores nothing else of the call. Anything different asks
@@ -178,7 +184,8 @@ the owner.
 - **These calls do not count against the agent's [request
   limits](configuration.md#request-limits),** because they ring nobody. One rule approves up to
   [100000 calls a day](configuration.md#calls-that-a-rule-approves). A deployment counts as one.
-- **Pausing or removing the rule, or its end date,** ends what it approved. A call that is waiting for
+- **Pausing, changing or removing the rule, or its end date,** ends what it approved. So does approving a
+  permission [asked for ahead](agent-protocol.md#post-v1requests) that replaces the rule. A call that is waiting for
   its answer is cut off, and a deployment gets no further step. What was already sent may
   still take effect.
 - **A new key for the agent** (`warden-server agent set-key`) puts its rules in review and ends what

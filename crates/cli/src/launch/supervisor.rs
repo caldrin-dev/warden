@@ -22,7 +22,7 @@ use warden_broker_proto::{
     release::RepoName,
 };
 
-use crate::{config, unix_now};
+use crate::{config, needs::Launches, unix_now};
 
 use super::{
     Launch,
@@ -156,6 +156,24 @@ impl Profile {
         };
         Ok((executable.clone(), input))
     }
+}
+
+/// What the current directory is enrolled to launch.
+///
+/// # Errors
+/// If it is not the root of an enrolled checkout.
+pub(crate) fn enrolled() -> Result<Launches> {
+    let Profile {
+        target,
+        project,
+        repository,
+        ..
+    } = Profile::load()?;
+    Ok(Launches {
+        target,
+        project,
+        repository,
+    })
 }
 
 pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<()> {

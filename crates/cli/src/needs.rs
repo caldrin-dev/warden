@@ -16,6 +16,10 @@ use crate::cli::parse_permissions;
 use crate::request::default_window;
 use crate::{EXIT_USAGE, Exit, http};
 
+mod nomad;
+
+pub(crate) use nomad::{Launches, NomadNeed, command as nomad_command};
+
 /// An account on a target.
 #[derive(Debug, Args)]
 pub(crate) struct SshNeed {
@@ -176,24 +180,22 @@ pub(crate) fn describe(access: &Access) -> String {
             repository, tag, ..
         } => format!("release {repository} {tag}"),
         Access::Operation(_) => "one call through warden launch".to_owned(),
-        Access::Permission(permission) => {
-            let resource = permission.resource.as_deref();
-            let resource = resource.map_or_else(String::new, |name| format!(" {name}"));
-            format!("{}: {}{resource}", permission.kind(), permission.action)
-        }
+        Access::Permission(permission) => nomad::describe(permission),
     }
 }
 
 /// The needs that `file` lists, or standard input for `-`: a JSON array of what
 /// `POST /v1/permissions/check` takes. SSH access may leave out its `public_key`: `key_for`
-/// then gives one for the target and the user.
+/// then gives one for the target and the user. A permission for calls of `warden launch` may
+/// leave out where they come from and go to, which is then what `here` says.
 ///
 /// # Errors
-/// If the file cannot be read or `key_for` fails; a usage error if it is no list of 1 to 20
-/// needs.
+/// If the file cannot be read, or `key_for` or `here` fails; a usage error if it is no list of 1
+/// to 20 needs.
 pub(crate) async fn from_file(
     file: &str,
     mut key_for: impl AsyncFnMut(&TargetName, &UnixUser) -> Result<String>,
+    here: impl Fn() -> Result<Launches>,
 ) -> Result<Needs> {
     /// What finds the key.
     #[derive(Deserialize)]
@@ -208,9 +210,12 @@ pub(crate) async fn from_file(
         let Some(access) = need.get_mut("access").and_then(Value::as_object_mut) else {
             continue;
         };
-        if access.get("kind").and_then(Value::as_str) != Some("ssh")
-            || access.contains_key("public_key")
-        {
+        let kind = access.get("kind").and_then(Value::as_str);
+        if kind == Some("permission") {
+            nomad::fill_in(access, &here)?;
+            continue;
+        }
+        if kind != Some("ssh") || access.contains_key("public_key") {
             continue;
         }
         let account =
@@ -247,10 +252,34 @@ mod tests {
     async fn read(list: &Value) -> Result<Needs> {
         let mut file = tempfile::NamedTempFile::new().unwrap();
         write!(file, "{list}").unwrap();
-        from_file(file.path().to_str().unwrap(), async |target, user| {
-            Ok(format!("key of {user}@{target}"))
-        })
-        .await
+        let key_for =
+            async |target: &TargetName, user: &UnixUser| Ok(format!("key of {user}@{target}"));
+        let here = || {
+            Ok(Launches {
+                target: "cluster".parse()?,
+                project: "3".repeat(32).parse()?,
+                repository: RepoName::try_from("example/service".to_owned())?,
+            })
+        };
+        from_file(file.path().to_str().unwrap(), key_for, here).await
+    }
+
+    #[tokio::test]
+    async fn a_file_can_leave_out_where_the_calls_of_a_launch_go() {
+        let short = json!({"kind": "permission", "action": {"nomad": "list_jobs"}});
+        let mut full = short.clone();
+        full["provider"] = json!({"nomad": {"namespace": "build", "region": "west"}});
+        full["target"] = json!("other");
+        // In any case, as on the command line.
+        full["repository"] = json!("Example/Service");
+        let needs = json!([{"access": short, "secs": 60}, {"access": full, "secs": 60}]);
+        let needs = serde_json::to_value(read(&needs).await.unwrap()).unwrap();
+        for (at, target, namespace) in [(0, "cluster", "default"), (1, "other", "build")] {
+            let access = &needs[at]["access"];
+            assert_eq!(access["target"], target, "{access}");
+            assert_eq!(access["repository"], "example/service", "{access}");
+            assert_eq!(access["provider"]["nomad"]["namespace"], namespace);
+        }
     }
 
     #[tokio::test]

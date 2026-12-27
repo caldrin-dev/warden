@@ -13,6 +13,7 @@ use super::disclosure::node_id;
 use super::{Request, identity};
 use crate::operation::permission::{self, Permission, Reach};
 
+mod named;
 mod words;
 
 /// Nomad runs the `filter` of a list on what it stores, before it leaves out what a list does

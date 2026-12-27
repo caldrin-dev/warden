@@ -74,7 +74,7 @@ At the start of long work, check what the task needs, so that the person is not
 needed in the middle of it. `warden check` asks nobody and takes the arguments of
 `warden request` without `--goal`, `--session` and `--link`, such as
 `warden check ssh build-01 --user deploy --for 8h` (also `api`, `signing`,
-`github` and `release`). It exits 0 if all of it is allowed, and 5 if not: then
+`github`, `release` and `nomad`). It exits 0 if all of it is allowed, and 5 if not: then
 ask for what is missing before you start, while the person is there. For several
 permissions, write a list and ask in one go, so that the person decides once:
 
@@ -89,6 +89,20 @@ warden check --file needs.json || warden request --file needs.json --goal "<what
 It asks only for what you do not have, waits, and exits 0 only if all of it is then
 allowed. After 5, use what was approved and say what you cannot do. The answer is a
 snapshot, and a grant can still be revoked.
+
+If the work calls Nomad through `warden launch`, include each kind of call that it
+makes, or each one stops to ask. Run this in the root of the checkout that is enrolled
+for `warden launch`:
+
+```sh
+warden check nomad deploy_job web --for 8h || \
+  warden request nomad deploy_job web --for 8h --goal "<what and why>"
+```
+
+Others are `read_job web`, `list_jobs` and `read_logs`; the answer to a wrong name
+lists all. In `needs.json`, one is `{"access": {"kind": "permission",
+"action": {"nomad": "deploy_job"}, "resource": "web"}, "secs": 28800}`. There is no
+grant to revoke: tell the person if the calls are not needed any more.
 
 <!-- warden:section ssh -->
 SSH, as the least privileged user that can do the work:

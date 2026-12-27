@@ -127,11 +127,41 @@
 
   // --- approval page ------------------------------------------------------------
 
+  /** What an approval page warns of. The sensitive line of a GitHub token stands for the note
+   *  with the details, which follows its list. */
+  const WARNINGS = '.danger-note, .badge.modify, .sensitive-line, .sensitive-note[role="note"], .replaces';
+
+  /** Lets the decision follow the rest of the page if a warning would be out of sight while the
+   *  buttons are not: under the pinned panel, or below the screen beside it. It then has to be
+   *  passed on the way to them, whatever the size of the screen and of the text. Returns what
+   *  pins the panel again, for the receipt. */
+  const keepWarningsInView = (approval) => {
+    // The server knows already that what this page names is too long for a pinned panel.
+    if (approval.classList.contains('unpinned')) return () => {};
+    const panel = approval.lastElementChild;
+    let width = null;
+    const look = () => {
+      // A phone also changes its height, while it scrolls: the page must not move then.
+      if (window.innerWidth === width || !document.getElementById('approve')) return;
+      width = window.innerWidth;
+      approval.classList.remove('unpinned');
+      const pinnedBelow = window.getComputedStyle(panel).bottom === '0px';
+      const fold = window.innerHeight - (pinnedBelow ? panel.offsetHeight : 0);
+      const hidden = [...approval.querySelectorAll(WARNINGS)].some((warning) =>
+        warning.getBoundingClientRect().bottom + window.scrollY > fold);
+      approval.classList.toggle('unpinned', hidden);
+    };
+    look();
+    window.addEventListener('resize', look);
+    return () => approval.classList.remove('unpinned');
+  };
+
   const setupApproval = () => {
     const approve = document.getElementById('approve');
     const deny = document.getElementById('deny');
     const approval = document.getElementById('approval');
     if (!deny || !approval) return;
+    const pinAgain = keepWarningsInView(approval);
     const base = window.location.pathname.replace(/\/+$/, '');
 
     const duration = document.getElementById('grant-window');
@@ -171,6 +201,7 @@
       // nothing, so it leaves nothing out; the chip stays, as it describes the list below it.
       approval.querySelector('.choice-links')?.remove();
       approval.querySelector('.already-held')?.remove();
+      approval.querySelector('.no-once')?.remove();
       if (!approved) approval.querySelector('.left-out')?.remove();
       // What approving would allow: that is settled now.
       approval.querySelector('.receipt-row')?.remove();
@@ -230,13 +261,21 @@
         actions.append(anchor);
       };
       panel.replaceChildren();
+      pinAgain();
       if (approved) {
         if (Number.isSafeInteger(done.not_after)) {
           const end = new Date(done.not_after * 1000);
           panel.append(el('p', 'receipt-row', 'Grant expiry', el('strong', '',
             end.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))));
         }
-        panel.append(el('p', 'receipt-row', 'Automatic approval', el('strong', '', 'No rule added')));
+        // A permission asked for ahead gives no grant: approving it saved a rule with this end.
+        if (Number.isSafeInteger(done.rule_ends)) {
+          const end = new Date(done.rule_ends * 1000);
+          panel.append(el('p', 'receipt-row', 'Rule added until', el('strong', '',
+            end.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))));
+        } else {
+          panel.append(el('p', 'receipt-row', 'Automatic approval', el('strong', '', 'No rule added')));
+        }
         if (approval.dataset.single) link('/history', 'View history', 'approve');
         else link('/grants', 'View access', 'approve');
       }

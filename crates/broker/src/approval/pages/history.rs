@@ -10,6 +10,7 @@ use super::server_clock::{timestamp, warning};
 use super::stated::stated_lines;
 use super::{Chip, Nav, empty_icon, fingerprint_forms, layout, utc_parts};
 use crate::operation::EndedBy;
+use crate::operation::permission::summary_ahead;
 use crate::policy::methods_label;
 use crate::requests::history::{Filter, ListedLimited, OUTCOMES};
 use crate::requests::{HistoryEntry, LinkHosts, UNUSED, is_unusable};
@@ -197,7 +198,7 @@ fn access(access: &Access) -> Html {
                 code { "release " (tag) " of " (repository) }
                 code { (commit) }
             }
-            Access::Permission(permission) => { code { (permission.kind()) } }
+            Access::Permission(permission) => { code { bdi { (summary_ahead(permission)) } } }
             Access::Operation(call) => {
                 span {
                     (call.provider.name())
@@ -282,6 +283,7 @@ fn decision(entry: &HistoryEntry, clock_wrong: bool) -> Html {
                     other => (other),
                 }
             }
+            @if let Some(saved) = &details.saved_rule { (version_link(saved)) }
         }
         @if let Some(withheld) = &details.withheld {
             (super::choose::not_granted(withheld))

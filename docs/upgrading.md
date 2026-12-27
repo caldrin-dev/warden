@@ -18,8 +18,9 @@ GitHub and choose **Custom**, then **Releases**.
 ## Upgrading from 0.37.0
 
 **The new release needs [migration 0011](postgres.md#migration-0011).** Without it the new broker does
-not start, and says so. It deletes nothing and leaves the state version at 3: it adds four columns and
-two indexes to the table `requests`, for permissions that an agent asks for together. From 0.36.0 or
+not start, and says so. It deletes nothing. It prepares the tables for permissions that an agent asks for
+together or ahead of a call, and changes the state version from 3 to 4. **0.37.0 then refuses the
+database**, so the way back is the backup that you make in step 1. From 0.36.0 or
 earlier, follow the steps for your version below instead: they apply this migration too.
 
 Work in the shell that [Upgrading from 0.36.0](#upgrading-from-0360) sets up, with the same variables
@@ -42,11 +43,13 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction \
   -c "SET search_path TO $schema" -f 0011_request_sets.sql
 ```
 
-*Check:* it ends with `DO`.
+*Check:* it ends with `DO`, and `psql -XAt -c "SELECT version FROM $schema.broker_identity"` prints `4`.
+It first waits 5 seconds, so that a broker that just lost its connection has ended.
 
 *If it fails:* it is applied whole or not at all, so nothing has changed. Do what the error says and
 run it again, or start 0.37.0 again:
 
+- `a broker … is running`: it has not stopped yet, or something started it again.
 - `canceling statement due to lock timeout`: another session uses the table. Close that session.
 - `put the state schema … first`: `schema` is not set, or not to this installation's.
 - `lacks migration 0010`: this is a database of 0.36.0. Follow the steps for that version.
@@ -57,16 +60,16 @@ run it again, or start 0.37.0 again:
 
 ### Going back to 0.37.0
 
-**Stop the new broker, put the old image or binary back, and start it on the same database.** You need
-no backup, you lose nothing, and the migration stays applied.
+While step 2 of the upgrade has not succeeded, start 0.37.0 again: nothing has changed. After that,
+0.37.0 says that the database `belongs to another deployment or a later version of warden`, and changes
+nothing. It cannot read a permission that an agent asked for ahead, nor the entry of its approval in the
+audit log. The way back is the backup, in a **new database**: follow [Going back to
+0.36.0](#going-back-to-0360) with the backup of this upgrade, and read 0.37.0 for 0.36.0 there. In its
+step 2, the restored database prints `3`. **You lose what happened since the backup**, as that section
+says.
 
-0.37.0 does not know that requests were made together. It lists each of them under **Pending**, where you
-decide them one by one, and it counts each of them in the agent's limits. The link in a notification
-that the new release sent for several requests does not open there. If a command waited for one of them,
-0.37.0 looks at each by itself: the one that nobody waits for any more ends after two minutes, and the
-others wait until their time is over.
-
-To upgrade again, start the new release: the migration is there already.
+In its step 6, you do not have to put the CLI back: 0.37.0 takes the launches of the new CLI. Only
+`warden check` and the new forms of `warden request` say that the broker is too old.
 
 ## Upgrading from 0.36.0
 
@@ -224,9 +227,9 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction \
 psql -XAt -c "SELECT version FROM $schema.broker_identity"
 ```
 
-*Check:* the first command ends with `DO` twice, and the second prints `3`. 0010 waits 5 seconds, so
-that a broker that just lost its connection has ended. Then it locks the table `requests`, for under 2
-seconds with 100,000 requests.
+*Check:* the first command ends with `DO` twice, and the second prints `4`. Each migration waits 5
+seconds, so that a broker that just lost its connection has ended. 0010 then locks the
+table `requests`, for under 2 seconds with 100,000 requests and the 5 seconds that 0011 waits.
 
 *If it fails:* both are applied, or neither is, so while the second command prints `2`, nothing has
 changed. Do what the error says and run it again, or start 0.36.0 again:
@@ -264,7 +267,7 @@ open traffic. Upgrade the CLIs after the broker.
 
 ### Going back to 0.36.0
 
-While step 3 of the upgrade has not printed `3`, start 0.36.0 again: nothing has changed. After that,
+While step 3 of the upgrade has not printed `4`, start 0.36.0 again: nothing has changed. After that,
 the way back is the backup, in a **new database**.
 
 **You lose what happened since the backup.**
@@ -636,7 +639,7 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction -c "SET search_path TO $schema" 
 psql -XAt -c "SELECT version FROM $schema.broker_identity"
 ```
 
-The second command must print `3`. All three are applied, or none is: while it prints `1`,
+The second command must print `4`. All three are applied, or none is: while it prints `1`,
 nothing has changed. Do what the error says and run them again.
 
 From here on, the database refuses the old release: see [Going back](#going-back-to-0350).

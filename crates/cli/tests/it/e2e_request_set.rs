@@ -281,6 +281,9 @@ async fn an_interruption_withdraws_what_waits() {
         asking.signal(Signal::CONT);
         let (_, said) = asking.end(EXIT_INTERRUPTED).await;
         assert!(said.contains("withdrawn"), "{said}");
+        let kept =
+            "ssh alice@pi was approved before and is set up; if it is not wanted: `warden revoke ";
+        assert!(said.contains(kept), "{said}");
         assert_eq!(
             statuses(&broker).await,
             ["approved", "cancelled", "revoked"]

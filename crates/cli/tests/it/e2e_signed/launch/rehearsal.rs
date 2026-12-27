@@ -1,18 +1,14 @@
 //! Opt-in: stock clients and an isolated disposable Nomad server.
-use super::{SignedCli, profile};
+use super::{
+    SignedCli,
+    relay::{self, Forward},
+};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
-use std::{collections::HashMap, fs, path::Path, process::Stdio, sync::Arc};
+use std::{collections::HashMap, fs, path::Path, process::Stdio};
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
-    net::{TcpListener, TcpStream},
     process::{ChildStdin, ChildStdout, Command},
-    sync::oneshot,
-    task::JoinSet,
-};
-use tokio_rustls::{
-    TlsAcceptor,
-    rustls::{ServerConfig, crypto::aws_lc_rs, pki_types::PrivatePkcs8KeyDer},
 };
 use warden_broker::testkit::TestBroker;
 use warden_broker_proto::AgentName;
@@ -22,49 +18,14 @@ mod run;
 
 type Fields = HashMap<String, Zeroizing<String>>;
 
-struct Relay {
-    stop: oneshot::Sender<()>,
-    listener: tokio::task::JoinHandle<()>,
-}
-
+/// Serve `broker` to the launcher of `cli`, which gets the pinned Nomad as a tool.
 async fn serve(
     broker: &TestBroker,
     cli: &SignedCli,
     device: Option<&AgentName>,
-) -> (std::path::PathBuf, Relay) {
-    let urls = match device {
-        Some(agent) => broker.spawn_for_device(agent).await,
-        None => broker.spawn_behind_serve().await,
-    };
-    let internal = urls.api.socket_addrs(|| None).unwrap()[0];
-    // Exercise the macOS resolver in the real launcher before it spawns Nomad.
-    let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
-    let config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(
-            vec![cert.cert.der().clone()],
-            PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()).into(),
-        )
-        .unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let origin = format!(
-        "https://localhost:{}",
-        listener.local_addr().unwrap().port()
-    );
-    let acceptor = TlsAcceptor::from(Arc::new(config));
-    let checkout = profile(cli, &origin, cert.cert.pem().as_bytes());
-    let config = cli.config_path();
-    let actual = match device {
-        Some(agent) => format!("server = '{origin}'\nagent = '{agent}'\ndevice = true\n"),
-        None => fs::read_to_string(&config).unwrap().replace(
-            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            broker.state().audience.as_str(),
-        ),
-    };
-    fs::write(&config, actual).unwrap();
-    let tools = config.parent().unwrap().join("launch.toml");
+) -> (std::path::PathBuf, Forward) {
+    let (checkout, relay, _) = relay::serve(broker, cli, device).await;
+    let tools = cli.config_path().with_file_name("launch.toml");
     let nomad = Path::new(&std::env::var("NOMAD_DARWIN").unwrap())
         .canonicalize()
         .unwrap();
@@ -74,27 +35,7 @@ async fn serve(
     );
     let actual = fs::read_to_string(&tools).unwrap() + &format!("nomad = '{}'\n", nomad.display());
     fs::write(tools, actual).unwrap();
-    let (stop, mut done) = oneshot::channel();
-    let listener = tokio::spawn(async move {
-        let mut connections = JoinSet::new();
-        loop {
-            tokio::select! {
-                _=&mut done=>break,
-                incoming=listener.accept()=>{
-                    let (socket,_)=incoming.unwrap();
-                    let tls=acceptor.clone();
-                    connections.spawn(async move {
-                        let mut io=tls.accept(socket).await?;
-                        let mut api=TcpStream::connect(internal).await?;
-                        tokio::io::copy_bidirectional(&mut io,&mut api).await
-                    });
-                }
-                _=connections.join_next(),if !connections.is_empty()=>{}
-            }
-        }
-        connections.shutdown().await;
-    });
-    (checkout, Relay { stop, listener })
+    (checkout, relay)
 }
 
 #[tokio::test]
@@ -180,20 +121,7 @@ impl Launch {
     }
 
     fn launch_command(&self, upfront: bool) -> Command {
-        // The in-process test broker may open inherited OS descriptors
-        // during DNS resolution. Give the CLI only standard descriptors.
-        let template = self.cli.command();
-        let mut command = Command::new("python3");
-        for (key, value) in template.get_envs() {
-            if let Some(value) = value {
-                command.env(key, value);
-            } else {
-                command.env_remove(key);
-            }
-        }
-        command.args(["-I","-c","import os,sys; os.closerange(3,os.sysconf('SC_OPEN_MAX')); os.execv(sys.argv[1],sys.argv[1:])"])
-            .arg(template.get_program()).args(template.get_args())
-            .current_dir(&self.checkout).kill_on_drop(true);
+        let mut command = relay::command(&self.cli, &self.checkout);
         if self.device {
             command.env_remove("SSH_AUTH_SOCK");
         }
@@ -405,8 +333,7 @@ async fn rehearse(fields: Fields, case: Rehearsal, input: ChildStdin, output: Ch
         }
     })
     .await;
-    drop(relay.stop);
-    relay.listener.await.unwrap();
+    relay.end().await;
     run.unwrap();
 }
 

@@ -6,7 +6,8 @@ use sqlx::Row as _;
 use sqlx::postgres::PgRow;
 use warden_broker_proto::{AgentName, CreateRequest, Fingerprint, GrantView, Id, Window};
 
-use super::approve::Approval;
+use super::approve::{Approval, Prepared};
+use super::automatic::{PreparedPermission, RulePlan};
 use super::decide::same_ids;
 use super::revocation::end_access;
 use super::transition::detached;
@@ -47,11 +48,35 @@ const TWO_AGENTS: &str = "what is stored of these requests names more than one a
 /// One request of a set that the owner approved.
 pub(crate) struct Chosen {
     pub id: Id,
-    pub window: Window,
-    pub grant: GrantView,
-    /// The GitHub token grants that the page said approving ends.
-    pub replaces: Vec<Id>,
-    pub extent: Extent,
+    pub gives: Gives,
+}
+
+/// What approving one request of a set gives its agent.
+pub(crate) enum Gives {
+    Grant {
+        window: Window,
+        grant: Box<GrantView>,
+        /// The GitHub token grants that the page said approving ends.
+        replaces: Vec<Id>,
+        extent: Extent,
+    },
+    /// The rule for a permission that was asked for ahead.
+    Rule(Box<RulePlan>),
+}
+
+/// An approval that was checked, and that the transaction of the set applies.
+enum Next<'a> {
+    Grant(Box<Prepared<'a>>),
+    Rule(PreparedPermission<'a>),
+}
+
+impl Next<'_> {
+    fn entries(&self, passkey_id: &str) -> Vec<AuditEvent> {
+        match self {
+            Self::Grant(one) => one.entries(passkey_id),
+            Self::Rule(one) => one.entries(passkey_id),
+        }
+    }
 }
 
 /// Why one request of a set cannot be approved while the others can, or `error` if that says
@@ -186,15 +211,26 @@ impl Requests {
         let mut ending = Vec::new();
         let mut prepared = Vec::with_capacity(chosen.len());
         for one in chosen {
-            let approval = Approval::new(one.window, &one.grant, &one.replaces, &one.extent)?;
-            let mut next = self
-                .prepare_approval(one.id.clone(), agent.clone(), hash, approval)
-                .await?;
-            next.leave_ended(&mut ending);
-            prepared.push(next);
+            let id = one.id.clone();
+            prepared.push(match &one.gives {
+                Gives::Grant {
+                    window,
+                    grant,
+                    replaces,
+                    extent,
+                } => {
+                    let approval = Approval::new(*window, grant, replaces, extent)?;
+                    let mut next = self
+                        .prepare_approval(id, agent.clone(), hash, approval)
+                        .await?;
+                    next.leave_ended(&mut ending);
+                    Next::Grant(Box::new(next))
+                }
+                Gives::Rule(plan) => Next::Rule(PreparedPermission::new(id, hash, plan)?),
+            });
         }
 
-        let (mut tx, passkey, events) = assertion
+        let (mut tx, passkey, mut events) = assertion
             .begin_recorded(&self.audit, &self.pool, |passkey| {
                 let approved = prepared.iter().flat_map(|one| one.entries(passkey));
                 let denied = left_out
@@ -204,8 +240,16 @@ impl Requests {
             })
             .await?;
         let mut ended = Vec::with_capacity(prepared.len());
+        let mut affected = Vec::new();
         for one in &prepared {
-            ended.push(self.apply_approval(&mut tx, &passkey, one).await?);
+            ended.push(match one {
+                Next::Grant(one) => self.apply_approval(&mut tx, &passkey, one).await?,
+                Next::Rule(one) => {
+                    let now = self.clock.now();
+                    affected.extend(one.apply(&mut tx, &passkey, now, &mut events).await?);
+                    Vec::new()
+                }
+            });
         }
         let now = self.clock.now();
         let denied = sqlx::query(
@@ -223,8 +267,12 @@ impl Requests {
         }
         commit_recorded(&self.audit, tx, events).await?;
 
+        self.end_rule_activity(affected);
         for (one, ended) in prepared.iter().zip(ended) {
-            self.publish_approved(ended, one);
+            match one {
+                Next::Grant(one) => self.publish_approved(ended, one),
+                Next::Rule(one) => self.bus.publish(one.id()),
+            }
         }
         for id in left_out {
             self.publish_ended(id);

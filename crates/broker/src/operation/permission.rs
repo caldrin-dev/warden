@@ -5,8 +5,11 @@
 //! What the owner is told that a call or a rule can do comes from the action alone, so that
 //! no two pages differ. It is stored with the request, because its query is not.
 
+use std::sync::LazyLock;
+
 use serde::{Deserialize, Serialize};
 use warden_broker_proto::operation::{OperationAccess, Provider};
+use warden_broker_proto::permissions::OperationPermission;
 
 use super::nomad;
 
@@ -144,6 +147,64 @@ impl Action {
         let Self::Nomad(action) = self;
         action.reach()
     }
+}
+
+impl Permission {
+    /// The permission that an agent asks for ahead of any call, as a call that needs it has it.
+    ///
+    /// # Errors
+    /// Why no call can need it, for the agent.
+    pub fn asked(wanted: &OperationPermission) -> Result<Self, &'static str> {
+        static UNKNOWN: LazyLock<String> = LazyLock::new(|| {
+            let names = nomad::Action::names();
+            format!("warden does not know this action. Those of Nomad are: {names}")
+        });
+        let action = Action::deserialize(&wanted.action).map_err(|_| UNKNOWN.as_str())?;
+        let Action::Nomad(known) = &action;
+        known.check(wanted.resource.as_deref(), &wanted.provider)?;
+        if wanted.logs && !matches!(known, nomad::Action::DeployJob) {
+            return Err("only a deployment returns the log of a task");
+        }
+        Ok(Self {
+            action,
+            resource: wanted.resource.clone(),
+        })
+    }
+}
+
+/// The region of a call that names none, unless the target says another.
+const USUAL_REGION: &str = "global";
+
+/// What an agent asks for ahead, in one line, as [`summary`] is for a call. The region is named
+/// if it is not the usual one, and the log if the agent gets one.
+#[must_use]
+pub fn summary_ahead(wanted: &OperationPermission) -> String {
+    let Ok(Permission { action, resource }) = Permission::asked(wanted) else {
+        return wanted.kind();
+    };
+    let (before, after) = action.words().rule;
+    let mut line = format!("{} to {before}", wanted.kind());
+    let call = action
+        .unclassified()
+        .map(|(method, path)| format!("{method} {path}"));
+    let place = action.place(&wanted.provider);
+    let namespace = place.namespace.map(|name| format!("in namespace {name}"));
+    for part in [call, resource, Some(after.to_owned()), namespace]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+    {
+        line.push(' ');
+        line.push_str(&part);
+    }
+    if let Some(region) = place.region.filter(|region| region != USUAL_REGION) {
+        line.push_str(", region ");
+        line.push_str(&region);
+    }
+    if wanted.logs {
+        line.push_str(", and read one log of each deployment");
+    }
+    line
 }
 
 /// The call in one line, for the notification, the audit log and the lists. A phone cuts it

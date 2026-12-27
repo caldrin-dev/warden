@@ -11,10 +11,12 @@ use warden_broker_proto::{
     operation::{self, Operation, Scope},
 };
 
+mod asked_ahead;
 mod caller;
 mod controller;
 mod deploy;
 mod rehearsal;
+mod relay;
 mod stream;
 mod words;
 

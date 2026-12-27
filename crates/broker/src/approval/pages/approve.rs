@@ -104,6 +104,13 @@ pub(super) fn access_asked(view: &PendingView) -> Html {
             } @else {
                 (destination_access(&view.agent, &view.request, &view.destination, view.github.as_ref()))
             }
+            @if matches!(view.destination, Destination::Permission(_)) {
+                // How long is said beside the buttons, which is in view on every phone.
+                p.detail {
+                    "Approval covers all such calls, whatever else they say."
+                    span.no-once { " You cannot approve just one, as none is made yet." }
+                }
+            }
         }
     }
 }
@@ -182,8 +189,10 @@ pub(in crate::approval) fn for_identity(
                     div.btns {
                         button.btn.deny #deny type="button" { "Deny" }
                         @if not_approvable.is_none() {
-                            button.btn.approve #approve type="button" aria-label="Approve once with passkey" {
-                                "Approve once"
+                            // A permission is for any number of calls in the time above.
+                            @let how = if matches!(view.destination, Destination::Permission(_)) { "Approve" } else { "Approve once" };
+                            button.btn.approve #approve type="button" aria-label={ (how) " with passkey" } {
+                                (how)
                             }
                         }
                     }
@@ -219,7 +228,12 @@ pub(super) fn window_picker(view: &PendingView, start: Window, suffix: &str) -> 
                     circle cx="12" cy="12" r="9" {}
                     path d="M12 7v5l3 2" {}
                 }))
-                "Access for " strong #{ "window-value" (suffix) } { (window_words(start)) }
+                @if matches!(view.destination, Destination::Permission(_)) {
+                    "Without asking you for "
+                } @else {
+                    "Access for "
+                }
+                strong #{ "window-value" (suffix) } { (window_words(start)) }
             }
             fieldset {
                 legend.label { "Asked for " (window_words(view.request.window)) "." }

@@ -662,8 +662,12 @@ warden check api home-api --methods GET,POST --path /api/ --for 2h
 warden check signing --for 1d
 warden check github example-owner/example-repo --for 1d
 warden check release example-owner/example-repo v1.2.3 --commit <sha> --for 2h
+warden check nomad deploy_job web --for 8h
 warden check --file needs.json
 ```
+
+`nomad` is about calls through `warden launch`: see [Calls of `warden
+launch`](#calls-of-warden-launch-ahead).
 
 Each takes the arguments of the matching `warden request`, without `--goal`,
 `--session` and `--link`. A file, or standard input with `--file -`, lists 1 to
@@ -723,6 +727,49 @@ The answer is a snapshot, and its limits are these:
   answers `allowed` for any time, though each request for it has the limits above.
 - The limits on how many requests an agent makes are not looked at.
 
+### Calls of `warden launch` ahead
+
+A call to Nomad through `warden launch` asks the owner when it is made. `warden
+request nomad` asks before that, for a type of call instead of one call, so that long
+work does not stop to wait. Run it in the root of the [enrolled
+checkout](#standalone-launcher):
+
+```sh
+warden check nomad deploy_job web --for 8h
+warden request nomad deploy_job web --for 8h --goal "Roll out the web fix tonight, with retries"
+```
+
+The first word is the action. Some name what it is done to: a job, a node by its full ID
+or a variable by its path. If warden does not know the action, the answer lists all
+that it knows, such as `list_jobs`, `read_job JOB`, `deploy_job JOB` and `read_logs`. Ask
+for each type of call that the work makes: `deploy_job` does not cover `read_job`.
+
+- `--namespace` is `default` and `--region` is `global` unless you name others. A list
+  can have the namespace `*`.
+- `--logs`, only with `deploy_job`, is for deployments that [return the log of a
+  task](#nomad-deployment). A permission without it does not cover those. One with it
+  also covers deployments without a log.
+- `--for` is `8h` by default.
+- The target, the project and the repository are those that the checkout is enrolled for.
+  Elsewhere, and on Linux, where `warden launch` does not run, name all three with
+  `--target`, `--project` and `--repository`, or the command exits 64. In a file, `target`, `project`, `repository` and `provider` can be
+  left out in the same way.
+
+The owner approves it for a time, or always. There is no grant: until the approval ends,
+`warden launch` makes these calls without asking, whatever their query, headers and body,
+also in later launches and other sessions of this agent. The owner sees [what such a rule
+covers](proxy-operation.md#always-approve-a-type-of-call). You cannot end it yourself: tell
+the owner if it is no longer needed.
+
+To have a permission for longer, ask again before you start a deployment, not during one.
+The new approval replaces the earlier one and ends the calls that it approved and that have
+not finished.
+
+`warden request nomad` exits 0 when the calls are approved, and also, without asking the
+owner, if they are allowed already for all of the time. The owner is not asked either for
+what this agent may not launch, or for an action that takes another resource: the command
+then fails and says why.
+
 ## Asking for several permissions at once
 
 `warden request --file` asks for what is missing of a list, at the start of long
@@ -758,7 +805,7 @@ each permission in the order of the list:
 | `result` | Meaning | Other fields |
 |---|---|---|
 | `allowed` | It was allowed already. If a rule allows it, there is no grant yet: ask for it when you need it. | `until` if it ends |
-| `approved` | Its grant is ready to use. | `request`, `grant`, `until`, `covers_request`, `left_out` |
+| `approved` | Its grant is ready to use. Calls of `warden launch` have no grant: they are made without asking. | `request`, `grant` if there is one, `until` if it ends, `covers_request`, `left_out` |
 | `not_granted` | Its request ended without a grant. | `request`, `status` (such as `denied`, `expired` or `cancelled`), `reason` |
 | `impossible` | No approval would give it. | `reason` |
 | `failed` | It could not be asked for or set up. | `reason` |
@@ -777,12 +824,14 @@ It exits:
   be reached, the owner was not asked: run it again shortly;
 - 64 for a list it cannot ask for, before anything is requested;
 - 130 after Ctrl-C or SIGTERM. That withdraws what still waits, and revokes a grant
-  approved just before that the command had not set up. Grants that are set up stay,
-  and the message names them.
+  approved just before that the command had not set up. What was approved before stays,
+  and the message names it: a grant with the command that revokes it, and calls of `warden
+  launch`, which only the owner can end.
 
 Two permissions that replace each other, such as two SSH accounts on one target,
-cannot be in one list: the broker refuses it whole and says which. Calls of
-`warden launch` cannot be requested ahead.
+cannot be in one list: the broker refuses it whole and says which. [Calls of `warden
+launch`](#calls-of-warden-launch-ahead) can be in the list, as
+`{"access": {"kind": "permission", "action": {"nomad": "deploy_job"}, "resource": "web"}, "secs": 28800}`.
 
 `warden request cancel <set>` withdraws all that waits of a set. If the command is
 killed, the broker ends all of it, [as for a single

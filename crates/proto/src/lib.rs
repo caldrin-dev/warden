@@ -424,6 +424,13 @@ pub enum RequestStatus {
     Pending,
     /// Approved; the grant is attached.
     Approved(GrantView),
+    /// A permission for calls through `warden launch` was approved. It has no grant: such calls
+    /// go through without asking, by a rule of the owner.
+    Allowed {
+        /// When that ends, Unix seconds. `None` if it has no end.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until: Option<i64>,
+    },
     /// Denied by the owner.
     Denied,
     /// Expired without a decision.

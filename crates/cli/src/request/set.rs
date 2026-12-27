@@ -21,26 +21,28 @@ use warden_broker_proto::permissions::{Answer, Need, Needs};
 use warden_broker_proto::request_set::{Requested, SetRequest, SetResponse};
 use warden_broker_proto::{
     Access, CreateRequest, CreatedResponse, Goal, GrantView, Id, RequestStatus, SessionLabel,
-    StatusAnswer, Withheld,
+    StatusAnswer, TargetName, UnixUser, Withheld,
 };
 
+use self::kept::Kept;
 use self::waiting::Wait;
 use super::wait::{ENDS_UNATTENDED, GaveUp, decision_timeout};
 use super::{
-    CANCEL_TIMEOUT, Pending, answered_is_ours, approved, exit_on_interrupt, own_key, prepare,
-    resolve_context, set_up, status_word, subject,
+    CANCEL_TIMEOUT, Pending, answered_is_ours, approved, exit_on_interrupt, own_key, permission,
+    prepare, resolve_context, set_up, status_word, subject,
 };
 use crate::check::{self, held_or_new_key};
 use crate::client::{CallError, Client};
 use crate::config::Config;
 use crate::interruption::Interruption;
-use crate::needs::{describe, from_file};
+use crate::needs::{Launches, describe, from_file};
 use crate::request_context::RequestContext;
 use crate::{
     EXIT_ERROR, EXIT_INTERRUPTED, EXIT_NO_GRANT, EXIT_USAGE, Exit, client, guidance, local_time,
     revoke, tell, unix_now,
 };
 
+mod kept;
 mod waiting;
 
 /// The options of `warden request --file`.
@@ -80,11 +82,15 @@ enum Outcome {
         #[serde(skip_serializing_if = "Option::is_none")]
         until: Option<i64>,
     },
-    /// It was approved, and its grant is set up here.
+    /// It was approved. Its grant is set up here, unless it is for calls of `warden launch`,
+    /// which have none.
     Approved {
         request: Id,
-        grant: Id,
-        until: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        grant: Option<Id>,
+        /// Absent if it has no end.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        until: Option<i64>,
         /// Whether all that was asked is allowed now. `None` if the broker did not say.
         covers_request: Option<bool>,
         /// What the owner left out.
@@ -142,12 +148,12 @@ pub(crate) async fn request_set(args: SetArgs) -> Result<()> {
         outcomes.push(None);
         let mut access = need.access.clone();
         ensure!(
-            !matches!(access, Access::Operation(_) | Access::Permission(_)),
+            !matches!(access, Access::Operation(_)),
             Exit::new(
                 EXIT_USAGE,
                 format!(
-                    "permission {} is for `warden launch` and cannot be requested in advance. \
-                     Nothing was requested",
+                    "permission {} is one exact call of `warden launch`, which cannot be \
+                     requested in advance. Nothing was requested",
                     at + 1
                 )
             )
@@ -214,12 +220,12 @@ pub(crate) async fn request_set(args: SetArgs) -> Result<()> {
 /// use a grant for it.
 async fn read(file: &str) -> Result<Needs> {
     let mut found = HashSet::new();
-    let needs = from_file(file, async |target, user| {
+    let key_for = async |target: &TargetName, user: &UnixUser| {
         let key = held_or_new_key(target, user).await?;
         found.insert(key.clone());
         Ok(key)
-    })
-    .await?;
+    };
+    let needs = from_file(file, key_for, Launches::here).await?;
     for (at, need) in needs.as_slice().iter().enumerate() {
         if let Access::Ssh { public_key, .. } = &need.access {
             ensure!(
@@ -448,6 +454,16 @@ impl Asking<'_> {
         };
         let grant = match answer.status {
             RequestStatus::Approved(grant) => grant,
+            RequestStatus::Allowed { until } => {
+                return Outcome::Approved {
+                    request: wait.id.clone(),
+                    grant: None,
+                    until,
+                    covers_request: None,
+                    left_out: None,
+                    said: format!("approved {}", permission::approved(until)),
+                };
+            }
             RequestStatus::Error { message } => {
                 return failed(&anyhow!("request failed: {message}"));
             }
@@ -520,10 +536,15 @@ impl Asking<'_> {
     async fn interrupted(&self, made: &SetResponse, outcomes: &[Option<Outcome>]) -> Exit {
         let mut undecided = self.made_here(made);
         undecided.retain(|(at, _)| outcomes[*at].is_none());
-        let kept: Vec<&Id> = outcomes
+        let kept: Vec<Kept<'_>> = self
+            .members
             .iter()
-            .filter_map(|outcome| match outcome {
-                Some(Outcome::Approved { grant, .. }) => Some(grant),
+            .zip(outcomes)
+            .filter_map(|(member, outcome)| match outcome {
+                Some(Outcome::Approved { grant, .. }) => Some(Kept {
+                    what: describe(&member.req.access),
+                    grant: grant.as_ref(),
+                }),
                 _ => None,
             })
             .collect();
@@ -531,9 +552,14 @@ impl Asking<'_> {
     }
 
     /// Withdraw what still waits of `set`. An approval of one of the `undecided` that came
-    /// first has a grant that nobody will use, which is revoked. The `kept` grants are set up
-    /// here and stay. All of it within [`CANCEL_TIMEOUT`].
-    async fn withdraw(&self, set: Option<&Id>, undecided: &[(usize, &Id)], kept: &[&Id]) -> Exit {
+    /// first has a grant that nobody will use, which is revoked. What is `kept` stays. All of it
+    /// within [`CANCEL_TIMEOUT`].
+    async fn withdraw(
+        &self,
+        set: Option<&Id>,
+        undecided: &[(usize, &Id)],
+        kept: &[Kept<'_>],
+    ) -> Exit {
         let session = self.members.first().and_then(|m| m.req.session.as_ref());
         let work = async {
             let mut said = Vec::new();
@@ -562,16 +588,7 @@ impl Asking<'_> {
         if said.is_empty() {
             said.push("no request of this command was waiting".to_owned());
         }
-        if !kept.is_empty() {
-            let revoke: Vec<String> = kept
-                .iter()
-                .map(|id| format!("`{}`", revoke::command(id, session)))
-                .collect();
-            said.push(format!(
-                "what was approved before is set up and stays; if it is not wanted: {}",
-                revoke.join(", ")
-            ));
-        }
+        said.extend(kept.iter().map(|kept| kept.say(session)));
         Exit::new(
             EXIT_INTERRUPTED,
             sanitize(&format!("interrupted; {}", said.join("; "))),
@@ -596,6 +613,7 @@ impl Asking<'_> {
             Ok(RequestStatus::Pending) => {
                 Some(format!("request {id} is still pending; {ENDS_UNATTENDED}"))
             }
+            Ok(RequestStatus::Allowed { .. }) => Some(permission::approved_first(id)),
             Ok(_) => None,
             Err(e) => Some(format!("what became of request {id} is unknown ({e})")),
         }
@@ -638,8 +656,8 @@ fn approved_outcome(request: &Id, grant: &GrantView, more: Option<String>) -> Ou
     let left_out = grant.withheld.as_deref().and_then(Withheld::summary);
     Outcome::Approved {
         request: request.clone(),
-        grant: grant.grant_id.clone(),
-        until: grant.not_after,
+        grant: Some(grant.grant_id.clone()),
+        until: Some(grant.not_after),
         covers_request: None,
         left_out: left_out.map(|text| sanitize(&text)),
         said,

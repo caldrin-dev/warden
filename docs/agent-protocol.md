@@ -890,6 +890,25 @@ target's policy decides which, and the agent does not need to know):
   GitHub has no such commit or the App is not installed on the repository, GitHub cannot be asked, or
   releases are not configured (`releases are not configured on this broker`).
 
+`access` for calls of `warden launch`, asked for before any of them is made:
+
+```json
+{"kind":"permission","target":"scheduler","project":"<project ID>","repository":"example/service",
+ "action":{"nomad":"deploy_job"},"resource":"web","provider":{"nomad":{"namespace":"default","region":"global"}}}
+```
+
+- `target`, `project` and `repository` (in lower case): those of a launcher policy of this agent.
+- `action`: what the calls do. A `400` for a name that the broker does not know lists those it knows.
+  `{"nomad":{"unclassified":{"method":"…","path":"…"}}}` is any other call, by its exact method and path.
+- `resource`: the job, the node by its full ID or the variable by its path that the action names.
+  Absent for an action that names none.
+- `logs` (optional): `true` for deployments that also return the log of a task. Only with `deploy_job`.
+
+Approving it gives no grant. It saves a [rule for this type of
+call](proxy-operation.md#always-approve-a-type-of-call), which ends after the approved time or has no
+end. A `400` before the owner is asked if no launcher policy of the agent covers it, no call can need
+it, it is allowed already for the whole `window`, or its rule can approve no more calls today.
+
 `access` for an HTTPS API (calls the broker makes with a stored secret):
 
 ```json
@@ -1025,6 +1044,8 @@ link. `created_at` and
   access kind, `operation`. `GET /v1/requests?operations=true` lists them too. Their
   `window` has no meaning. Only the [launcher routes](#launcher-operations) create one:
   `POST /v1/requests` refuses the kind with `400`.
+- Requests of the kind `permission` are left out for the same reason.
+  `GET /v1/requests?permissions=true` lists them too.
 - Another agent's requests are never listed, as they are `404` by ID.
 - The approval link is never included: it goes to the owner, and the broker keeps
   only a hash of its token.
@@ -1092,12 +1113,17 @@ between: a request that you waited for ends
 {"status":"revoked"}
 {"status":"error","message":"could not notify the owner: …","ended":{"by":"not notified","reason":"the owner could not be notified"}}
 {"status":"approved","grant_id":"…","not_before":1793091612,"not_after":1793092512,"access":{"kind":"ssh",…}}
+{"status":"allowed","until":1793092512}
 ```
 
 - `pending`: no decision yet.
 - `approved`: the grant is inline (`grant_id`, `not_before`, `not_after`,
   `access` and, if the owner left something out, `withheld`, described in section 7). `not_after` reflects the window the
   owner approved, which may differ from the one asked for.
+- `allowed`: only for the kind `permission`. The owner approved it, and there is no grant: the
+  calls go through without asking until `until`, which is absent if there is no end. Once the
+  rule has ended the answer is `expired`, and `revoked` if the owner paused or removed it or it
+  needs their review.
 - `denied`: do not retry the same request; ask the owner what to change.
 - `expired`: the request went unanswered until its `expires_at`, or the grant
   reused by an automatic decision reached its expiry. Retry later if needed.
@@ -1192,16 +1218,8 @@ backend.
 {"needs":[{"access":{"kind":"commit_signing"},"secs":28800}]}
 ```
 
-`needs` holds 1 to 20 entries. `access` is the one of `POST /v1/requests`, or a
-permission for calls of `warden launch`, which can only be checked:
-
-```json
-{"kind":"permission","target":"scheduler","project":"<project ID>","repository":"example/service",
- "action":{"nomad":"list_jobs"},"provider":{"nomad":{"namespace":"default","region":"global"}}}
-```
-
-It may also name a `resource`, and `"logs":true`. A field of `access` that its
-kind does not have is refused with `400` and named, where `POST /v1/requests`
+`needs` holds 1 to 20 entries. `access` is the one of `POST /v1/requests`. A field of
+`access` that its kind does not have is refused with `400` and named, where `POST /v1/requests`
 ignores it: the answer would be about something else. `secs` is whole minutes, from
 60 to 365 days. `200` answers each need in order:
 
@@ -1258,9 +1276,8 @@ together](#what-ended-a-request). So keep one long poll open, on any that is sti
 pending, and ask for the others with `wait=0` every few seconds: a long poll for each
 could use up the agent's 16 waits.
 
-- `400`: a need that no request may have, two needs that replace each other or have
-  the same key, or a permission for `warden launch` that is not allowed already.
-  The error names the need by its place, from 1.
+- `400`: a need that no request may have, or two needs that replace each other or have
+  the same key. The error names the need by its place, from 1.
 - `409`: an SSH key that another grant or request has.
 - `429`: the agent's [limits](configuration.md#request-limits).
 - `503`: GitHub or the secret backend could not be asked about one of them. That is

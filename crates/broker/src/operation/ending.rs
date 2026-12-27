@@ -256,9 +256,13 @@ pub(crate) async fn stop_of_rule(
     now: i64,
 ) -> Result<Vec<AuditEvent>, RequestError> {
     let by = EndedBy::Rule;
+    // By the requests too, which finds a call whose decision lost the operation.
     let stopped = sqlx::query(stop_those!(
         "(o.operation IN (SELECT d.operation FROM automatic_decisions d WHERE d.rule_id=$4)
-          OR o.parent IN (SELECT d.operation FROM automatic_decisions d WHERE d.rule_id=$4))"
+          OR o.request_id IN (SELECT d.request_id FROM automatic_decisions d WHERE d.rule_id=$4)
+          OR o.parent IN (SELECT c.operation FROM automatic_decisions d
+                          JOIN proxy_operations c ON c.request_id=d.request_id
+                          WHERE d.rule_id=$4))"
     ))
     .bind(now)
     .bind(over_by(now))
@@ -283,7 +287,9 @@ pub(crate) async fn stop_of_changed_key(
     let by = EndedBy::KeyChanged;
     let stopped = sqlx::query(stop_those!(
         "principal=$4 AND EXISTS (SELECT 1 FROM automatic_decisions d
-                                  WHERE d.operation IN (o.operation,o.parent))"
+                                  WHERE d.request_id IN (o.request_id,
+                                      (SELECT c.request_id FROM proxy_operations c
+                                       WHERE c.operation=o.parent)))"
     ))
     .bind(now)
     .bind(over_by(now))

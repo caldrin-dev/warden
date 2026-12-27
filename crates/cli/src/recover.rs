@@ -15,6 +15,7 @@ use warden_broker_proto::{
 };
 
 use crate::client::Client;
+use crate::needs::nomad_command;
 use crate::request::{announce, api_scope};
 use crate::{EXIT_ERROR, EXIT_NO_GRANT, Exit, agent, client, http, local_time};
 
@@ -172,7 +173,7 @@ fn access_summary(access: &Access) -> String {
             commit,
         } => format!("release {tag} of {repository} --commit {commit}"),
         Access::Operation(call) => sanitize(&call.summary()),
-        Access::Permission(permission) => permission.kind(),
+        Access::Permission(permission) => nomad_command(permission),
     }
 }
 

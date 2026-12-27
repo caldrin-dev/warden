@@ -7,6 +7,7 @@ use url::form_urlencoded::Serializer;
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{Access, AgentName, CreateRequest, Id, fingerprint};
 
+use super::automatic::{NO_RULE, asks_permission, check_neither};
 use super::call_outcome::CallOutcome;
 use super::ended::Ended;
 use super::operation::is_call_of_rule;
@@ -71,6 +72,8 @@ impl Filter {
 pub(crate) struct Details {
     pub device_read: bool,
     pub automatic: Option<AutomaticDecision>,
+    /// The rule that approving a permission asked for ahead saved.
+    pub saved_rule: Option<LinkedRule>,
     pub grant: Option<Id>,
     pub grant_request: Option<Id>,
     pub refused: Option<String>,
@@ -121,6 +124,10 @@ macro_rules! select_history {
                 ELSE COALESCE(e.ended, r.status) END AS outcome,
            r.ended_by, r.expires_at,
            CASE WHEN r.approval_token_hash LIKE 'automatic:%' THEN d.rule_id END AS rule_id,
+           d.request_id IS NOT NULL AND d.grant_id IS NULL AND d.operation IS NULL AS gives_neither,
+           d.rule_id AS saved_rule, r.status = 'approved' AS is_approved,
+           EXISTS (SELECT 1 FROM automatic_rules a JOIN automatic_rule_versions v ON v.rule_id = a.id
+                   WHERE a.id = d.rule_id AND v.revision = d.revision) AS has_rule,
            d.revision, d.reused=1 AS reused, f.reason, g.id AS grant_id, g.request_id AS grant_request, g.window_secs,
            COALESCE(g.not_after, CASE WHEN o.phase = 'approved' THEN o.live_until END) AS not_after,
            COALESCE(g.revoked_at, CASE WHEN o.phase = 'revoked' THEN o.changed END) AS revoked_at,
@@ -167,7 +174,11 @@ macro_rules! select_history {
         WHEN 'expired' THEN r.status = 'expired' OR (g.revoked_at IS NULL AND g.not_after <= $6)
             OR e.ended = 'expired'
         WHEN 'caller_timeout' THEN 'caller timeout' IN (r.ended_by, o.ended_by)
-        WHEN 'approved' THEN r.status IN ('approved', 'revoked') AND (g.id IS NOT NULL OR o.operation IS NOT NULL)
+        WHEN 'approved' THEN r.status IN ('approved', 'revoked') AND (g.id IS NOT NULL OR o.operation IS NOT NULL
+            OR (d.request_id IS NOT NULL AND d.grant_id IS NULL AND d.operation IS NULL)
+            OR ",
+            asks_permission!(),
+            ")
         WHEN 'refused' THEN f.request_id IS NOT NULL
         WHEN 'revoked' THEN f.request_id IS NULL
             AND (g.revoked_at IS NOT NULL OR COALESCE(e.ended, r.status) = 'revoked')
@@ -446,7 +457,24 @@ fn read_entry(row: &PgRow, now: i64) -> Result<HistoryEntry, RequestError> {
             })
         })
         .transpose()?;
-    let body: String = row.try_get("body")?;
+    let request: CreateRequest = serde_json::from_str(row.try_get("body")?)?;
+    check_neither(row, &request.access)?;
+    let gives_neither: bool = row.try_get("gives_neither")?;
+    // A removed rule is kept with its versions, so one that is not there is damage.
+    if matches!(request.access, Access::Permission(_))
+        && row.try_get("is_approved")?
+        && !(gives_neither && row.try_get("has_rule")?)
+    {
+        return Err(RequestError::Corrupt(NO_RULE.to_owned()));
+    }
+    let saved_rule = if gives_neither {
+        Some(LinkedRule {
+            rule: parse(row, "saved_rule")?,
+            revision: row.try_get("revision")?,
+        })
+    } else {
+        None
+    };
     let grant_expires: Option<i64> = row.try_get("not_after")?;
     let revoked_at: Option<i64> = row.try_get("revoked_at")?;
     let grant = row
@@ -461,13 +489,14 @@ fn read_entry(row: &PgRow, now: i64) -> Result<HistoryEntry, RequestError> {
         id: parse(row, "id")?,
         agent: parse(row, "agent")?,
         fingerprint: parse(row, "fingerprint")?,
-        request: serde_json::from_str(&body)?,
+        request,
         status: row.try_get("outcome")?,
         created_at: row.try_get("created_at")?,
         granted_secs: row.try_get("window_secs")?,
         details: Details {
             device_read: row.try_get("device_read")?,
             automatic,
+            saved_rule,
             grant,
             grant_request,
             revoked_at,

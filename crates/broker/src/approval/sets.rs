@@ -10,17 +10,17 @@ use warden_broker_proto::{AgentName, Fingerprint, Id, Window};
 use webauthn_rs::prelude::PublicKeyCredential;
 
 use super::automatic::rule_from_request;
-use super::decision::{call_ended, not_denied, over_since, told_denied};
+use super::decision::{not_denied, over_since, told_denied};
 use super::passkeys::SetBinding;
 use super::{
     CeremonyStarted, DESTINATION_CHANGED, check_policy, clock_wrong_page, done, grant,
-    internal_page, json_error, no_page, pages, passkey_error, release, request_error,
+    internal_page, json_error, no_page, pages, passkey_error, permission, release, request_error,
 };
 use crate::AppState;
 use crate::requests::automatic::RulePlan;
 use crate::requests::{
-    Chosen, Extent, NotPending, PendingView, RequestError, Requests, SetEntry, SetReview,
-    sha256_hex,
+    Chosen, Destination, Extent, Gives, NotPending, PendingView, RequestError, Requests, SetEntry,
+    SetReview, sha256_hex,
 };
 
 /// Some of the set ended while its page was open.
@@ -284,10 +284,11 @@ async fn decide(
     }
 }
 
-/// What approving `entry` for `window` gives, with the rule that the page showed with the
-/// digest `rule`, if one is saved.
+/// What approving `entry` for `window` from `now` gives, with the rule that the page showed with
+/// the digest `rule`, if one is saved.
 async fn approve(
     requests: &Requests,
+    now: i64,
     entry: SetEntry,
     window: Window,
     rule: Option<&str>,
@@ -295,13 +296,15 @@ async fn approve(
     let view = entry.view.map_err(RequestError::Rejected)?;
     check_policy(&view, requests.relay()).map_err(RequestError::Rejected)?;
     check_window(&view, window)?;
-    let mut plan = None;
+    let plan;
     if let Some(shown) = rule {
-        let now = plan_for(requests, &view).await?;
-        if now.digest()? != shown {
+        let current = plan_for(requests, &view).await?;
+        if current.digest()? != shown {
             return Err(RequestError::ReplacedChanged);
         }
-        plan = Some(now.with_cap(window));
+        plan = Some(current.with_cap(window));
+    } else {
+        plan = permission::plan(requests, now, &view, window).await?;
     }
     Ok(Approved {
         window,
@@ -312,6 +315,7 @@ async fn approve(
 
 async fn work_out(state: &AppState, token: &str, entries: &[Entry]) -> Result<Decision, Refused> {
     let requests = state.requests.reading_once();
+    let now = state.clock.now();
     let set = requests.set_for_token(token).await?;
     if !is_all_of(entries, &set) {
         return Err(RequestError::AlreadyDecided.into());
@@ -331,10 +335,13 @@ async fn work_out(state: &AppState, token: &str, entries: &[Entry]) -> Result<De
         };
         let mut saved = None;
         if let Some(window) = window {
-            let one = approve(&requests, entry, window, rule)
+            let one = approve(&requests, now, entry, window, rule)
                 .await
                 .map_err(|error| Refused::of(&chosen.id, error))?;
-            saved = one.rule.as_ref().map(RulePlan::digest).transpose()?;
+            // The rule of a permission that is approved for a time ends at a later second each
+            // time that this is worked out: `target` and `window` commit to it.
+            let always = one.rule.as_ref().filter(|_| rule.is_some());
+            saved = always.map(RulePlan::digest).transpose()?;
             approved.push(one);
         } else {
             left_out.push(entry.id);
@@ -372,11 +379,6 @@ pub(super) async fn begin(
     };
     if decision.approved.is_empty() {
         return json_error(StatusCode::BAD_REQUEST, "nothing is chosen to approve");
-    }
-    for one in &decision.approved {
-        if let Some(refusal) = call_ended(&state, &one.view).await {
-            return about(&one.view.id, refusal);
-        }
     }
     let binding = SetBinding {
         set: decision.set,
@@ -424,9 +426,6 @@ pub(super) async fn finish(
         if let Some(refusal) = release::recheck(&state, &one.view).await {
             return about(&one.view.id, refusal);
         }
-        if let Some(refusal) = call_ended(&state, &one.view).await {
-            return about(&one.view.id, refusal);
-        }
     }
     let assertion = match state.passkeys.finish_set(ceremony, &body.credential).await {
         Ok(assertion) => assertion,
@@ -436,20 +435,28 @@ pub(super) async fn finish(
     let (count, denied) = (decision.approved.len(), decision.left_out.len());
     let mut chosen = Vec::with_capacity(count);
     for Approved { window, view, rule } in decision.approved {
+        if matches!(view.destination, Destination::Permission(_)) {
+            let Some(rule) = rule else {
+                return request_error(&RequestError::Internal("a permission without its rule"));
+            };
+            let gives = Gives::Rule(Box::new(rule));
+            chosen.push(Chosen { id: view.id, gives });
+            continue;
+        }
         let grant = match grant::build_grant(&state, &view, window, now).await {
             Ok(grant) => grant,
             Err(refusal) => return about(&view.id, *refusal),
         };
-        chosen.push(Chosen {
+        let gives = Gives::Grant {
             window,
-            grant,
+            grant: Box::new(grant),
             replaces: view.github.as_ref().map_or_default(|github| {
                 let ends = github.replaces.iter();
                 ends.map(|grant| grant.grant_id.clone()).collect()
             }),
             extent: rule.map_or(Extent::Whole, |plan| Extent::WholeWithRules(Box::new(plan))),
-            id: view.id,
-        });
+        };
+        chosen.push(Chosen { id: view.id, gives });
     }
     let decided = state
         .requests

@@ -386,6 +386,9 @@ main.split.unpinned{display:flex;max-width:600px;min-height:0}
 main.split.unpinned>.col:last-child{position:static;max-height:none}
 /* Classes standing in for the reference pages' inline style attributes (the CSP forbids those). */
 .field.tight{gap:6px}
+/* A permission for calls: as compact as the card of its rule, so that its warning is in view. */
+.field.tight>h2,.field.tight>h2~p{margin:0}
+.field.tight>h2{font-size:19px;line-height:1.35}
 .center{align-self:center}
 .btn.block{width:100%;margin-top:24px}
 .steps{margin:0;padding-left:20px;display:flex;flex-direction:column;gap:4px}

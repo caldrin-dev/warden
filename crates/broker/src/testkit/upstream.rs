@@ -252,6 +252,9 @@ impl HttpsUpstream {
     ///
     /// # Panics
     /// If the CA cannot be loaded or the TLS listener cannot start.
+    ///
+    /// Its certificate also names `localhost`, for a test that forwards both addresses of that
+    /// name to it.
     pub async fn with_client_ca(ca: CertificateDer<'static>) -> Self {
         let mut roots = tokio_rustls::rustls::RootCertStore::empty();
         roots.add(ca).expect("client CA");
@@ -267,7 +270,11 @@ impl HttpsUpstream {
     async fn serve(
         verifier: Option<Arc<dyn tokio_rustls::rustls::server::danger::ClientCertVerifier>>,
     ) -> Self {
-        let (ca_pem, chain, key) = certificates();
+        let mut names = vec![std::net::Ipv4Addr::LOCALHOST.to_string()];
+        if verifier.is_some() {
+            names.push("localhost".to_owned());
+        }
+        let (ca_pem, chain, key) = certificates(names);
         let config = ServerConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
             .with_safe_default_protocol_versions()
             .expect("TLS versions");
@@ -488,7 +495,9 @@ impl HttpsUpstream {
 }
 
 /// The CA certificate PEM, and the server's chain and key.
-fn certificates() -> (String, Vec<CertificateDer<'static>>, PrivateKeyDer<'static>) {
+fn certificates(
+    names: Vec<String>,
+) -> (String, Vec<CertificateDer<'static>>, PrivateKeyDer<'static>) {
     let mut ca_params = CertificateParams::new(Vec::<String>::new()).expect("CA params");
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     ca_params
@@ -499,8 +508,7 @@ fn certificates() -> (String, Vec<CertificateDer<'static>>, PrivateKeyDer<'stati
     let ca = ca_params.self_signed(&ca_key).expect("CA certificate");
     let issuer = Issuer::new(ca_params, ca_key);
 
-    let leaf_params = CertificateParams::new(vec![std::net::Ipv4Addr::LOCALHOST.to_string()])
-        .expect("server params");
+    let leaf_params = CertificateParams::new(names).expect("server params");
     let leaf_key = KeyPair::generate().expect("server key");
     let leaf = leaf_params
         .signed_by(&leaf_key, &issuer)

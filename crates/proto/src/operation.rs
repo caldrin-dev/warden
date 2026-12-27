@@ -72,8 +72,15 @@ impl Provider {
                 && s.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
         };
-        if !(namespace == "*" || name(namespace)) || !name(region) {
-            return Err(invalid("invalid effective provider scope"));
+        if !(namespace == "*" || name(namespace)) {
+            return Err(invalid(
+                "the namespace must be * or 1 to 128 letters, digits, dots, dashes or underscores",
+            ));
+        }
+        if !name(region) {
+            return Err(invalid(
+                "the region must be 1 to 128 letters, digits, dots, dashes or underscores",
+            ));
         }
         Ok(())
     }

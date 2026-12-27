@@ -218,6 +218,15 @@ pub(crate) fn set_done_but_not_written(report: &str, error: &std::io::Error) -> 
     )
 }
 
+/// The error for `warden request nomad` when the calls are allowed but `report`, which says so,
+/// could not be written because of `error`.
+pub(crate) fn calls_allowed_but_not_written(report: &str, error: &std::io::Error) -> String {
+    format!(
+        "this was done, but could not be written out ({error}), so do not ask the owner again: \
+         {report}. `warden check nomad` shows whether it still holds"
+    )
+}
+
 /// The error for a call refused because `grant` ran out, which the local
 /// clock did not expect or which happened while the call was out. `broker` is
 /// the broker's message.
