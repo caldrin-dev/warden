@@ -206,6 +206,25 @@ async fn a_changed_destination_refuses_the_whole_set() {
     set.assert_nothing_approved(&PENDING).await;
 }
 
+/// The owner signed for the requests as they were, those they left out included.
+#[tokio::test]
+async fn a_request_changed_during_the_ceremony_refuses_the_whole_set() {
+    let mut set = Set::waiting().await;
+    let entries = set
+        .entries(&[approve("15m"), leave_out(), leave_out()])
+        .await;
+    let begin = set.begin(&entries).await;
+    let signed = set.signed(&begin);
+    sqlx::query("UPDATE requests SET fingerprint = '0000-0000-0000' WHERE id = $1")
+        .bind(&set.ids[1])
+        .execute(&set.broker.state().pool)
+        .await
+        .unwrap();
+    let refused = set.post("finish", &signed).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    set.assert_nothing_approved(&PENDING).await;
+}
+
 /// The list must be the whole set in its order, and the rule the one shown. What is chosen is
 /// fixed when the ceremony begins: `finish` takes no other choice from the browser.
 #[tokio::test]
