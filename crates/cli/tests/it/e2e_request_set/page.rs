@@ -58,8 +58,8 @@ async fn rule_until(broker: &TestBroker, cli: &Cli, end: i64) {
         "rule": {"agent": "build-agent", "repositories": [], "cap": "15m", "extras": null,
             "expires_at": end, "replace": null}
     });
-    let begin = json!({"input": input, "digest": digest});
-    let begun = broker.post_json("/automatic/begin", &begin).await;
+    let reviewed = json!({"input": input, "digest": digest});
+    let begun = broker.post_json("/automatic/begin", &reviewed).await;
     let (ceremony, credential) = TestBroker::sign(&mut passkey, &begun);
     let finish = json!({"input": input, "ceremony": ceremony, "credential": credential});
     let finished = broker.post_json("/automatic/finish", &finish).await;
