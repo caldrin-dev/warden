@@ -18,7 +18,7 @@ use crate::operation::permission::Permission;
 use crate::requests::ahead::must_last_until;
 use crate::requests::approve::approve_row;
 use crate::requests::transition::detached;
-use crate::requests::{RequestError, Requests, WriteTx, commit_recorded, sha256_hex};
+use crate::requests::{LinkHash, RequestError, Requests, WriteTx, commit_recorded, sha256_hex};
 
 /// Why there is nothing to ask the owner.
 const ALREADY_ALLOWED: &str = "a rule of the owner allows this already for all of the time you \
@@ -126,6 +126,14 @@ impl<'a> PreparedPermission<'a> {
 
     pub(in crate::requests) const fn id(&self) -> &Id {
         &self.id
+    }
+
+    /// The id of the one rule that this saves.
+    fn rule(&self) -> Result<Id, RequestError> {
+        match self.rules.writes.as_slice() {
+            [write] => Ok(write.id.clone()),
+            _ => Err(RequestError::Internal("a permission needs one rule")),
+        }
     }
 
     /// The entries of this approval by passkey `passkey_id`: which request was approved, and the
@@ -249,29 +257,31 @@ impl Requests {
         PermissionTerms::new(scope, replaces)
     }
 
-    /// Approve the pending request `id` behind `token`, for a permission, by saving the rule
+    /// Approve the pending request `id` behind `link`, for a permission, by saving the rule
     /// of `plan`: the request, the rule and the audit entries are one commit, made only if the
-    /// passkey of `assertion` is still enrolled.
+    /// passkey of `assertion` is still enrolled. Returns the id of the rule.
     ///
     /// # Errors
     /// Those of [`Requests::mark_approved`]. Nothing changes then.
     pub(crate) async fn approve_permission(
         &self,
-        token: &str,
+        link: &LinkHash,
         id: &Id,
         plan: RulePlan,
         assertion: Assertion,
-    ) -> Result<(), RequestError> {
+    ) -> Result<Id, RequestError> {
         let this = self.clone();
-        let (hash, id) = (sha256_hex(token), id.clone());
+        let (link, id) = (link.clone(), id.clone());
         detached(&self.background, async move {
+            let hash = link.as_str();
             let _change = this.recorded_change.lock().await;
             // Checked here so an approval that cannot apply writes nothing.
-            let (found, _) = this.approvable(&hash, this.clock.now()).await?;
+            let (found, _) = this.approvable(hash, this.clock.now()).await?;
             if found != id {
                 return Err(RequestError::Internal("a token changed its request"));
             }
-            let prepared = PreparedPermission::new(id, &hash, &plan)?;
+            let prepared = PreparedPermission::new(id, hash, &plan)?;
+            let rule = prepared.rule()?;
             let (mut tx, passkey, mut events) = assertion
                 .begin_recorded(&this.audit, &this.pool, |passkey| prepared.entries(passkey))
                 .await?;
@@ -281,7 +291,7 @@ impl Requests {
             commit_recorded(&this.audit, tx, events).await?;
             this.end_rule_activity(affected);
             this.bus.publish(prepared.id());
-            Ok(())
+            Ok(rule)
         })
         .await
     }

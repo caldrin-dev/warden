@@ -15,7 +15,8 @@ use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
 use super::trimmed;
 use super::{
-    AuditOutcome, PendingView, RequestError, Requests, Scope, begin, over_by, parse, sha256_hex,
+    AuditOutcome, LinkHash, PendingView, RequestError, Requests, Scope, begin, over_by, parse,
+    sha256_hex,
 };
 use crate::audit::AuditEvent;
 use crate::audit::Log;
@@ -105,19 +106,20 @@ impl Requests {
     /// [`RequestError::NotFound`] if the token is unknown or its request is
     /// no longer pending; backend and storage failures.
     pub async fn pending_for_token(&self, token: &str) -> Result<PendingView, RequestError> {
-        self.pending_with_choice(token, None).await
+        self.pending_with_choice(&LinkHash::of_token(token), None)
+            .await
     }
 
-    /// As [`Self::pending_for_token`], for what `choice` keeps of the request: the grants
-    /// approving would end, what cannot be granted now and the digest are those of the
-    /// access that is left.
+    /// As [`Self::pending_for_token`], for what `choice` keeps of the request behind `link`:
+    /// the grants approving would end, what cannot be granted now and the digest are those of
+    /// the access that is left.
     ///
     /// # Errors
     /// Those of [`Self::pending_for_token`]; [`RequestError::Rejected`], with a fixed
     /// text, for a choice that is not made of what was asked or keeps too little.
     pub async fn pending_with_choice(
         &self,
-        token: &str,
+        link: &LinkHash,
         choice: Option<&Choice>,
     ) -> Result<PendingView, RequestError> {
         let row = sqlx::query(
@@ -125,7 +127,7 @@ impl Requests {
                          FROM requests \
                          WHERE approval_token_hash = $1 AND status = 'pending' AND expires_at > $2",
         )
-        .bind(sha256_hex(token))
+        .bind(link.as_str())
         .bind(self.clock.now())
         .fetch_optional(&self.pool)
         .await?
@@ -458,7 +460,7 @@ mod tests {
     use warden_broker_proto::{GrantAccess, GrantView, Id, SshGrant, Window};
 
     use crate::approval::passkeys::Assertion;
-    use crate::requests::{Clock as _, Extent, RequestError};
+    use crate::requests::{Clock as _, Extent, LinkHash, RequestError};
     use crate::testkit::TestBroker;
 
     /// An approval can wait for another change. A request that expires meanwhile is
@@ -485,9 +487,10 @@ mod tests {
             }),
         };
         let requests = &broker.state().requests;
+        let link = LinkHash::of_token(&token);
         let other = requests.recorded_change.lock().await;
         let mut approving = pin!(requests.mark_approved_now(
-            &token,
+            &link,
             Window::M15,
             grant,
             Assertion::by_test_passkey(&broker.state().pool, "passkey").await,

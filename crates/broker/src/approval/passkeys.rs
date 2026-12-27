@@ -1,8 +1,8 @@
 //! Passkeys: enrollment with one-time codes, and approval ceremonies.
 //!
 //! webauthn-rs picks its own random challenge, so an approval is bound to
-//! what the owner saw server-side: `begin` keeps the request (by token hash),
-//! the chosen window and the request fingerprint next to the `WebAuthn` state,
+//! what the owner saw server-side: `begin` keeps the request (by the hash of its
+//! link), the chosen window and the request fingerprint next to the `WebAuthn` state,
 //! keyed by a random ceremony id, for 120 s; `finish` verifies the assertion
 //! against that state and hands back exactly what was stored. Ceremonies
 //! live in memory only and are single use (removed on finish, success or
@@ -17,6 +17,7 @@ mod set;
 pub use self::assertion::Assertion;
 pub(crate) use self::assertion::Enrolled;
 pub(super) use self::set::SetBinding;
+pub use super::checked::ApprovalBinding;
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,7 +27,7 @@ use std::time::Duration;
 use sha2::{Digest as _, Sha256};
 use sqlx::{PgPool, Row as _};
 use url::Url;
-use warden_broker_proto::{Fingerprint, Id, Window};
+use warden_broker_proto::Id;
 use webauthn_rs::prelude::{
     CreationChallengeResponse, CredentialID, Passkey, PasskeyAuthentication, PasskeyRegistration,
     PublicKeyCredential, RegisterPublicKeyCredential, RequestChallengeResponse, Uuid, Webauthn,
@@ -35,7 +36,7 @@ use webauthn_rs::prelude::{
 
 use crate::audit::{AuditError, AuditEvent, AuditLog};
 use crate::json_fault::JsonFault;
-use crate::requests::{CLOCK_WRONG, Choice, Clock, begin, begin_recorded, commit_recorded};
+use crate::requests::{CLOCK_WRONG, Clock, begin, begin_recorded, commit_recorded};
 
 /// How long a begun ceremony may be finished, in seconds.
 pub const CEREMONY_TTL_SECS: i64 = 120;
@@ -154,27 +155,6 @@ fn read_credential(id: &str, text: &str) -> Result<Passkey, PasskeyError> {
         passkey: id.parse().ok(),
         fault: JsonFault::from(&e),
     })
-}
-
-/// What an approval ceremony is bound to, fixed when it begins.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ApprovalBinding {
-    /// The request.
-    pub request_id: Id,
-    /// SHA-256 (hex) of the approval token the ceremony began on.
-    pub token_hash: String,
-    /// The window the owner chose.
-    pub window: Window,
-    /// Fingerprint of the request the owner was shown.
-    pub fingerprint: Fingerprint,
-    /// [`crate::requests::Destination::digest`] of the destination
-    /// the owner was shown.
-    pub destination_digest: String,
-    /// What the owner kept of the request; `None` for all of it. `finish` works the
-    /// access out from this again, and takes nothing about it from the browser.
-    pub choice: Option<Choice>,
-    /// When the request expires, Unix seconds.
-    pub request_expires_at: i64,
 }
 
 /// An approval ceremony taken out for finishing (it cannot be finished

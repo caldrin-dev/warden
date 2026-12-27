@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use serde_json::json;
 use sqlx::Row as _;
 use warden_broker::approval::passkeys::{ApprovalBinding, PasskeyError};
-use warden_broker::requests::{Clock as _, FAR_FUTURE};
+use warden_broker::requests::{Clock as _, FAR_FUTURE, LinkHash};
 use warden_broker::testkit::{TEST_ORIGIN, TestBroker};
 use warden_broker_proto::{AgentName, CreatedResponse, Fingerprint, Id, RequestStatus, Window};
 
@@ -169,7 +169,7 @@ async fn approval_ceremonies_as_a_whole_are_bounded_without_touching_enrollment(
     broker.enroll_soft_passkey().await;
     let binding = || ApprovalBinding {
         request_id: Id::random(),
-        token_hash: "not a real hash".to_owned(),
+        link: LinkHash::of_token("not a real token"),
         window: Window::M15,
         fingerprint: Fingerprint::try_from("abcd-ef01-2345".to_owned()).unwrap(),
         destination_digest: "not a real digest".to_owned(),
@@ -202,7 +202,7 @@ async fn no_ceremony_begins_on_an_unusable_clock() {
     broker.enroll_soft_passkey().await;
     let binding = || ApprovalBinding {
         request_id: Id::random(),
-        token_hash: "not a real hash".to_owned(),
+        link: LinkHash::of_token("not a real token"),
         window: Window::M15,
         fingerprint: Fingerprint::try_from("abcd-ef01-2345".to_owned()).unwrap(),
         destination_digest: "not a real digest".to_owned(),

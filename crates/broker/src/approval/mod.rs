@@ -16,7 +16,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
-use warden_broker_proto::{ApiError, Id};
+use warden_broker_proto::Id;
 use webauthn_rs::prelude::{PublicKeyCredential, RegisterPublicKeyCredential};
 
 use crate::AppState;
@@ -24,16 +24,19 @@ use crate::identity::{Owner, clock_wrong, refuse_funnel, require_usable_clock};
 use crate::proxy::CallInfo;
 use crate::relay::LiveSessionInfo;
 use crate::requests::{
-    ActiveGrants, BACKEND_UNAVAILABLE, Choice, NotPending, RELAY_NOT_CONFIGURED, RequestError,
+    ActiveGrants, BACKEND_UNAVAILABLE, Choice, LinkHash, NotPending, RELAY_NOT_CONFIGURED,
+    RequestError,
 };
 
 pub(crate) use self::decision::api_scope;
 use self::decision::{
-    approve_begin, approve_finish, check_policy, deny, not_approved, not_reviewable, revoke_grant,
+    approve_begin, approve_finish, check_policy, deny, not_reviewable, revoke_grant,
 };
 use self::passkeys::PasskeyError;
+use self::refusal::Refusal;
 
 mod automatic;
+mod checked;
 mod choose;
 mod decision;
 mod github_token;
@@ -43,6 +46,7 @@ pub mod pages;
 pub mod passkeys;
 mod pending;
 mod permission;
+mod refusal;
 mod release;
 mod renew;
 mod sets;
@@ -354,13 +358,7 @@ fn live_grants<'a>(
 }
 
 fn json_error(status: StatusCode, message: impl Into<String>) -> Response {
-    (
-        status,
-        Json(ApiError {
-            error: message.into(),
-        }),
-    )
-        .into_response()
+    Refusal::new(status, message).into_response()
 }
 
 fn done(message: impl Into<String>) -> Response {
@@ -371,68 +369,21 @@ fn done(message: impl Into<String>) -> Response {
 }
 
 fn internal(context: &str, error: &dyn std::fmt::Display) -> Response {
-    tracing::error!(context, error = %error, "approval endpoint failed");
-    json_error(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
-}
-
-/// The fixed answer when the secret backend cannot answer; `detail` is
-/// logged only.
-fn backend_unavailable(detail: &dyn std::fmt::Display) -> Response {
-    tracing::error!(error = %detail, "secret backend unavailable");
-    json_error(StatusCode::SERVICE_UNAVAILABLE, BACKEND_UNAVAILABLE)
+    Refusal::internal(context, error).into_response()
 }
 
 fn request_error(e: &RequestError) -> Response {
-    match e {
-        RequestError::NotFound => json_error(
-            StatusCode::NOT_FOUND,
-            "this request is no longer pending, or a newer link replaced this one",
-        ),
-        RequestError::AlreadyDecided => {
-            json_error(StatusCode::CONFLICT, "this request was already decided")
-        }
-        RequestError::ReplacedChanged => json_error(StatusCode::CONFLICT, DESTINATION_CHANGED),
-        RequestError::PasskeyRemoved => json_error(StatusCode::FORBIDDEN, e.to_string()),
-        RequestError::AgentRevoked => json_error(StatusCode::CONFLICT, RULE_AGENT_CHANGED),
-        RequestError::Rejected(_) => json_error(StatusCode::BAD_REQUEST, e.to_string()),
-        RequestError::UnreadableGrant(what) => {
-            tracing::error!(error = %what, "refused beside an unreadable grant");
-            json_error(StatusCode::CONFLICT, what.as_str())
-        }
-        RequestError::Unavailable(detail) => backend_unavailable(detail),
-        RequestError::Audit(cause) if cause.is_unconfirmed() => {
-            unconfirmed(cause, "Pending, Access and History show whether it was.")
-        }
-        RequestError::Audit(cause) => {
-            tracing::error!(error = %cause, "could not write the audit log; change rolled back");
-            json_error(StatusCode::SERVICE_UNAVAILABLE, AUDIT_UNAVAILABLE)
-        }
-        RequestError::GithubUnavailable
-        | RequestError::ReleaseUnavailable
-        | RequestError::UnknownTarget(_)
-        | RequestError::UnknownSecret(_)
-        | RequestError::TargetInvalid { .. }
-        | RequestError::SecretInvalid { .. } => {
-            json_error(StatusCode::SERVICE_UNAVAILABLE, e.to_string())
-        }
-        _ => internal("request", e),
-    }
-}
-
-/// The answer after `cause`, which says that a change may have been made. `look` says where
-/// the owner sees whether it was.
-fn unconfirmed(cause: &dyn std::fmt::Display, look: &str) -> Response {
-    tracing::error!(error = %cause, "a change was not confirmed");
-    json_error(StatusCode::SERVICE_UNAVAILABLE, format!("{cause}. {look}"))
+    Refusal::from(e).into_response()
 }
 
 fn passkey_error(e: &PasskeyError) -> Response {
     let status = match e {
         PasskeyError::Audit(cause) if cause.is_unconfirmed() => {
-            return unconfirmed(
+            return Refusal::unconfirmed(
                 cause,
                 "`warden-server passkey list` on the server shows the passkeys.",
-            );
+            )
+            .into_response();
         }
         PasskeyError::BadCode | PasskeyError::BadLabel | PasskeyError::WrongCeremony => {
             StatusCode::BAD_REQUEST
@@ -477,7 +428,8 @@ async fn approve_page(
     }
     let read = choose::choice_in(query.as_deref());
     let choice = read.as_ref().ok().and_then(Option::as_ref);
-    let view = match state.requests.pending_with_choice(&token, choice).await {
+    let link = LinkHash::of_token(&token);
+    let view = match state.requests.pending_with_choice(&link, choice).await {
         Ok(view) => view,
         Err(RequestError::Rejected(why)) if choice.is_some() && choose::is_about_choice(&why) => {
             return choose::refused(&token, choice, &why);
@@ -504,8 +456,9 @@ async fn approve_page(
 
 /// The page behind an approval link whose request could not be read, because of `error`.
 async fn no_page(state: &AppState, token: &str, error: RequestError) -> Response {
+    let link = LinkHash::of_token(token);
     match error {
-        RequestError::NotFound => match state.requests.why_not_pending(token).await {
+        RequestError::NotFound => match state.requests.why_not_pending(&link).await {
             Ok(NotPending::Ended(how)) => {
                 (StatusCode::NOT_FOUND, pages::ended(how)).into_response()
             }

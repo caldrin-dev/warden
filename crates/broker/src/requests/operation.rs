@@ -18,8 +18,8 @@ use super::limits::Place;
 use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
 use super::{
-    MAX_PENDING_SECS, RequestError, Requests, Scope, approval_token, begin, begin_recorded,
-    commit_recorded, over_by, parse, sha256_hex,
+    LinkHash, MAX_PENDING_SECS, RequestError, Requests, Scope, approval_token, begin,
+    begin_recorded, commit_recorded, over_by, parse,
 };
 use crate::AppState;
 use crate::api::launch::Review;
@@ -342,7 +342,7 @@ impl Requests {
         }
     }
 
-    /// Approve the pending request `id` behind `token` for the one call in `review`: the
+    /// Approve the pending request `id` behind `link` for the one call in `review`: the
     /// request, its row in the ledger and the audit entry are one commit, made only if the
     /// passkey of `assertion` is still enrolled. With `rules` that commit saves its one rule
     /// too, which then stands behind the call.
@@ -353,18 +353,19 @@ impl Requests {
     pub(crate) async fn approve_operation(
         &self,
         state: &AppState,
-        token: &str,
+        link: &LinkHash,
         id: &Id,
         review: Arc<Review>,
         assertion: Assertion,
         rules: Option<RulePlan>,
     ) -> Result<(), RequestError> {
         let (this, state) = (self.clone(), state.clone());
-        let (hash, id) = (sha256_hex(token), id.clone());
+        let (link, id) = (link.clone(), id.clone());
         detached(&self.background, async move {
+            let hash = link.as_str();
             let _change = this.recorded_change.lock().await;
             // Checked here so an approval that cannot apply writes nothing.
-            let (found, _) = this.approvable(&hash, this.clock.now()).await?;
+            let (found, _) = this.approvable(hash, this.clock.now()).await?;
             if found != id {
                 return Err(RequestError::Internal("a token changed its request"));
             }
@@ -378,7 +379,7 @@ impl Requests {
                 })
                 .await?;
             let now = this.clock.now();
-            approve_row(&mut tx, &id, &hash, now).await?;
+            approve_row(&mut tx, &id, hash, now).await?;
             let live_until = Ledger::new(&state)
                 .approve_in(&mut tx, &id, &review, passkey.id(), None)
                 .await?;

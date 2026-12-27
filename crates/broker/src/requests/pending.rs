@@ -13,8 +13,8 @@ use super::ended::NotPending;
 use super::revocation::end_access;
 use super::transition::detached;
 use super::{
-    AuditOutcome, Destination, RequestError, Requests, approval_token, begin, begin_recorded,
-    commit_recorded, over_by, parse, sha256_hex,
+    AuditOutcome, Destination, LinkHash, RequestError, Requests, approval_token, begin,
+    begin_recorded, commit_recorded, over_by, parse,
 };
 use crate::audit::{AuditEvent, Log};
 
@@ -321,12 +321,32 @@ impl Requests {
         })
     }
 
-    /// Why `token`, just found to match no pending request, does not.
+    /// Why `link`, just found to lead to no pending request, does not.
     ///
     /// # Errors
     /// Storage failures.
-    pub(crate) async fn why_not_pending(&self, token: &str) -> Result<NotPending, RequestError> {
-        self.not_pending_reason(&sha256_hex(token)).await
+    pub(crate) async fn why_not_pending(
+        &self,
+        link: &LinkHash,
+    ) -> Result<NotPending, RequestError> {
+        self.not_pending_reason(link.as_str()).await
+    }
+
+    /// The link that request `id` has now.
+    ///
+    /// # Errors
+    /// [`RequestError::NotFound`] unless it is pending and not expired; storage failures.
+    #[cfg(all(test, feature = "testkit"))]
+    pub(crate) async fn link_of(&self, id: &Id) -> Result<LinkHash, RequestError> {
+        let hash = sqlx::query_scalar(
+            "SELECT approval_token_hash FROM requests \
+             WHERE id = $1 AND status = 'pending' AND expires_at > $2",
+        )
+        .bind(id.as_str())
+        .bind(self.clock.now())
+        .fetch_optional(&self.pool)
+        .await?;
+        hash.map(LinkHash).ok_or(RequestError::NotFound)
     }
 
     /// Give the pending request or set `id` a new approval link, which is returned, and
@@ -397,7 +417,7 @@ impl Requests {
             )
         };
         let updated = update
-            .bind(sha256_hex(&token))
+            .bind(LinkHash::of_token(&token).as_str())
             .bind(id.as_str())
             .bind(self.clock.now())
             .execute(&mut *tx)
@@ -456,7 +476,32 @@ mod tests {
     use warden_broker_proto::Window;
 
     use crate::audit::AuditEvent;
+    use crate::requests::{LinkHash, RequestError};
     use crate::testkit::TestBroker;
+
+    #[tokio::test]
+    async fn the_link_of_a_request_follows_a_replacement_and_ends_with_it() {
+        let broker = TestBroker::new().await;
+        broker.add_agent("build-agent").await;
+        let request = TestBroker::pi_request("Check disks", Window::M15);
+        let (created, token) = broker.create_request("build-agent", request).await;
+        let requests = &broker.state().requests;
+        assert_eq!(
+            requests.link_of(&created.id).await.unwrap(),
+            LinkHash::of_token(&token)
+        );
+        let link = requests.replace_link(&created.id).await.unwrap();
+        let newer = link.path_segments().unwrap().next_back().unwrap();
+        assert_eq!(
+            requests.link_of(&created.id).await.unwrap(),
+            LinkHash::of_token(newer)
+        );
+        requests.deny_pending(&created.id).await.unwrap();
+        assert!(matches!(
+            requests.link_of(&created.id).await,
+            Err(RequestError::NotFound)
+        ));
+    }
 
     /// An approval checks the link, writes its entry, then applies, all under
     /// `recorded_change`. A replacement that did not hold it through its own check,
