@@ -33,7 +33,13 @@ CodeQL runs all five analyses on PRs, on pushes to main and nightly. GitHub
 requires a report for each category on main. For prose-only PRs the Rust
 job can reuse extraction from the published database for the exact base
 commit and CLI version. It runs fresh queries either way. Other changes
-always extract from source. For the ten successful managed scans sampled on 2026-12-26,
+always extract from source. The Rust extractor reuses Cargo dependencies
+saved after successful analysis on pushes to main. The cache is separate
+from release builds and keyed by runner OS, architecture, CodeQL version
+and Rust toolchain. Cargo builds missing or changed dependencies on demand.
+A cache miss runs a cold extraction. All queries run on every scan.
+
+For the ten successful managed scans sampled on 2026-12-26,
 the slowest Rust job took 704 seconds and the other jobs took at most 84 seconds.
 The new workflow keeps the same analysis categories and default queries.
 
