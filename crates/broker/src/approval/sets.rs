@@ -13,19 +13,36 @@ use super::automatic::rule_from_request;
 use super::decision::{not_denied, over_since, told_denied};
 use super::passkeys::SetBinding;
 use super::{
-    CeremonyStarted, DESTINATION_CHANGED, check_policy, clock_wrong_page, done, grant,
-    internal_page, json_error, no_page, pages, passkey_error, permission, release, request_error,
+    CeremonyStarted, check_policy, clock_wrong_page, done, grant, internal_page, json_error,
+    no_page, pages, passkey_error, permission, release, request_error,
 };
 use crate::AppState;
-use crate::requests::automatic::RulePlan;
+use crate::requests::automatic::{REVIEWED_RULE_CHANGED, RulePlan};
 use crate::requests::{
     Chosen, Destination, Extent, Gives, NotPending, PendingView, RequestError, Requests, SetEntry,
     SetReview, sha256_hex,
 };
 
-/// Some of the set ended while its page was open.
-const SET_CHANGED: &str = "Some of these requests ended or were decided meanwhile, so nothing was \
-                           approved. This is what still waits.";
+// The page loads itself again before it says one of these, so none of them asks for that.
+
+/// One of the set, which the page names, ended while the page was open.
+const ONE_ENDED: &str = "It ended or was decided meanwhile, so nothing was approved. This is what \
+                         still waits.";
+
+/// Several of the set, which the page names, ended while the page was open.
+const SEVERAL_ENDED: &str = "They ended or were decided meanwhile, so nothing was approved. This \
+                             is what still waits.";
+
+/// Some of the set ended while the page was open, and it is not known which.
+const SOME_ENDED: &str = "Some of these requests ended or were decided meanwhile, so nothing was \
+                          approved. This is what still waits.";
+
+/// A policy, a rule or something else that the page showed is not the same any more.
+const SHOWN_CHANGED: &str = "What this page showed has changed, so nothing was approved. This is \
+                             how it is now.";
+
+/// The agent no longer holds the key that a rule was shown for.
+const AGENT_CHANGED: &str = "The agent was revoked or its key changed, so nothing was approved.";
 
 /// What the owner chose for one request of the set.
 #[derive(Debug, Clone, Deserialize)]
@@ -73,14 +90,19 @@ struct Approved {
     rule: Option<RulePlan>,
 }
 
-/// The header of a refusal that is about one request of the set: its ID. The page numbers its
-/// cards once and keeps those that end, so only its script can say which card that is.
+/// The header of a refusal that is about some requests of the set: their IDs, with commas
+/// between them. The page numbers its cards once and keeps those that end, so only its script
+/// can say which cards they are.
 const ABOUT: HeaderName = HeaderName::from_static("warden-request");
 
-/// `response`, which refuses the decision because of `request`.
-fn about(request: &Id, mut response: Response) -> Response {
-    match HeaderValue::from_str(request.as_str()) {
-        Ok(id) => drop(response.headers_mut().insert(ABOUT, id)),
+/// `response`, which refuses the decision because of `requests`, if any.
+fn about(requests: &[Id], mut response: Response) -> Response {
+    if requests.is_empty() {
+        return response;
+    }
+    let ids: Vec<&str> = requests.iter().map(Id::as_str).collect();
+    match HeaderValue::from_str(&ids.join(",")) {
+        Ok(ids) => drop(response.headers_mut().insert(ABOUT, ids)),
         Err(e) => tracing::error!(error = %e, "a request id is no header value"),
     }
     response
@@ -220,18 +242,38 @@ fn refusal(state: &AppState, entry: &SetEntry) -> Option<String> {
     }
 }
 
-/// The answer when a decision on the set behind `token`, which expires at `expires_at`, did
-/// not apply because of `error`.
+/// The answer when some of `shown` do not wait any more behind `token`, while others do.
+async fn some_ended(state: &AppState, token: &str, shown: &[Id]) -> Response {
+    let ended = match state.requests.ended_of_set(token, shown).await {
+        Ok(ended) => ended,
+        Err(e) => return request_error(&e),
+    };
+    let said = match ended.len() {
+        0 => SOME_ENDED,
+        1 => ONE_ENDED,
+        _ => SEVERAL_ENDED,
+    };
+    about(&ended, json_error(StatusCode::CONFLICT, said))
+}
+
+/// The answer when a decision on `shown`, which the page of the set behind `token` had, did not
+/// apply because of `refused`. The set expires at `expires_at`.
 async fn not_applied(
     state: &AppState,
     token: &str,
+    shown: &[Id],
     expires_at: Option<i64>,
     refused: Refused,
 ) -> Response {
     let response = match refused.error {
+        RequestError::ReplacedChanged => json_error(StatusCode::CONFLICT, SHOWN_CHANGED),
+        RequestError::Rejected(message) if message == REVIEWED_RULE_CHANGED => {
+            json_error(StatusCode::CONFLICT, SHOWN_CHANGED)
+        }
+        RequestError::AgentRevoked => json_error(StatusCode::CONFLICT, AGENT_CHANGED),
         RequestError::NotFound | RequestError::AlreadyDecided => {
             match state.requests.why_set_over(token).await {
-                Ok(None) => json_error(StatusCode::CONFLICT, SET_CHANGED),
+                Ok(None) => some_ended(state, token, shown).await,
                 Ok(Some(why)) => {
                     // Without a ceremony, nothing tells an old link from an unknown one.
                     let expires_at = expires_at.unwrap_or(i64::MAX);
@@ -246,10 +288,11 @@ async fn not_applied(
         }
         e => request_error(&e),
     };
-    match &refused.request {
-        Some(request) => about(request, response),
-        None => response,
-    }
+    about(refused.request.as_slice(), response)
+}
+
+fn ids_of(entries: &[Entry]) -> Vec<Id> {
+    entries.iter().map(|entry| entry.id.clone()).collect()
 }
 
 /// Whether `entries` are the requests of `set`, each once and in its order.
@@ -280,7 +323,10 @@ async fn decide(
 ) -> Result<Decision, Box<Response>> {
     match work_out(state, token, entries).await {
         Ok(decision) => Ok(decision),
-        Err(e) => Err(Box::new(not_applied(state, token, expires_at, e).await)),
+        Err(e) => {
+            let refusal = not_applied(state, token, &ids_of(entries), expires_at, e).await;
+            Err(Box::new(refusal))
+        }
     }
 }
 
@@ -412,6 +458,7 @@ pub(super) async fn finish(
         );
     }
     let expires_at = binding.expires_at;
+    let shown = ids_of(&binding.entries);
     // As for one request, everything that would refuse this whatever the passkey says is
     // checked before the assertion.
     let decision = match decide(&state, &token, &binding.entries, Some(expires_at)).await {
@@ -419,12 +466,12 @@ pub(super) async fn finish(
         Err(refusal) => return *refusal,
     };
     if decision.digest != binding.digest {
-        return json_error(StatusCode::CONFLICT, DESTINATION_CHANGED);
+        return json_error(StatusCode::CONFLICT, SHOWN_CHANGED);
     }
     for one in &decision.approved {
         // A release is looked up on GitHub again.
         if let Some(refusal) = release::recheck(&state, &one.view).await {
-            return about(&one.view.id, refusal);
+            return about(std::slice::from_ref(&one.view.id), refusal);
         }
     }
     let assertion = match state.passkeys.finish_set(ceremony, &body.credential).await {
@@ -445,7 +492,7 @@ pub(super) async fn finish(
         }
         let grant = match grant::build_grant(&state, &view, window, now).await {
             Ok(grant) => grant,
-            Err(refusal) => return about(&view.id, *refusal),
+            Err(refusal) => return about(std::slice::from_ref(&view.id), *refusal),
         };
         let gives = Gives::Grant {
             window,
@@ -463,7 +510,7 @@ pub(super) async fn finish(
         .decide_set(&token, decision.agent, chosen, decision.left_out, assertion)
         .await;
     if let Err(e) = decided {
-        return not_applied(&state, &token, Some(expires_at), e.into()).await;
+        return not_applied(&state, &token, &shown, Some(expires_at), e.into()).await;
     }
     tracing::info!(set = %decision.set, approved = count, denied, "set decided");
     done(if denied == 0 {

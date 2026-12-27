@@ -89,8 +89,8 @@ PENDING_IDS = [f"{n:032x}" for n in (2, 5, 8, 9)]
 NEW_REQUEST = f"{10:032x}"
 # How the mocked answers say that a request ended.
 ENDED_TITLE = "Caller timeout"
-ENDED_TEXT = "The command stopped waiting, or lost contact with warden, before you answered."
-ENDED_SAYS = f"{ENDED_TITLE}. {ENDED_TEXT}"
+ENDED_SAYS = (f"{ENDED_TITLE}. The command stopped waiting, or lost contact with warden, before you "
+              "answered.")
 FOCUS_PAGE = "/focus.html"
 DENY_PAGE = "/deny.html"
 DENIED_SAYS = "Denied. But the audit log could not be written"
@@ -280,7 +280,7 @@ def pending_body(*ids, remaining=300, clock_wrong=False, ended=()):
     return json.dumps({
         "clock_wrong": clock_wrong,
         "requests": [{"id": i, "remaining": None if clock_wrong else remaining} for i in ids],
-        "ended": [{"id": i, "title": ENDED_TITLE, "text": ENDED_TEXT} for i in ended],
+        "ended": [{"id": i, "title": ENDED_TITLE, "text": ENDED_SAYS} for i in ended],
     }).encode()
 
 
@@ -974,9 +974,10 @@ def check_ended_approval(browser, mock, origin, check):
     context = browser.new_context(java_script_enabled=False)
     page = context.new_page()
     page.goto(origin + "/approve-ssh-cert.html")
-    check("without JavaScript the page keeps its question and buttons",
-          page.locator("#approve").is_visible() and page.locator("#deny").is_visible()
-          and page.locator(".expiry").is_visible(), page.locator("main").inner_text())
+    check("without JavaScript the page keeps its question, says why it has no buttons",
+          page.locator("h1").is_visible() and page.locator(".expiry").is_visible()
+          and page.locator("noscript").is_visible() and not page.locator("button:visible").count(),
+          page.locator("body").inner_text())
     context.close()
 
 

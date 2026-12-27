@@ -186,8 +186,10 @@ WCAG AA contrast in both modes.
   buttons for all, no number and no count.
   A permission that ends while the page is open says how in place of its choices, and moves no
   card. If anything changed when the owner confirms, nothing is approved, and the page loads again
-  with the reason and nothing chosen. A reason that is about one permission starts with its number
-  and title as the page shows them, "3 of 4 (to sign commits): …".
+  with the reason and nothing chosen. As it has loaded again, no reason asks the owner to reload. A
+  reason that is about some of the permissions starts with their numbers and titles as the page
+  shows them, "3 of 4 (to sign commits): …" or "2 of 4 (to make API calls) and 3 of 4 (to sign
+  commits): …".
   **Open alone**, at the end of a card, leads to the page of that permission, where it can also be
   approved in part or with another rule. The script shows the button, as it does nothing without it.
 - **A set on Pending** is one card, "build-agent → 4 permissions", with a line for each
@@ -210,6 +212,10 @@ WCAG AA contrast in both modes.
   Read-only badge that it only reads. It has no cap to choose. A new version of a saved
   rule lists each old and new value that differs in a card of its own. Where the old
   value was not kept, the card says so and shows the current one under "… now".
+- **Without JavaScript**. A page that needs the script to decide or change anything says so in a
+  line on `--soft` under the header. Everything that would then do nothing is hidden, not disabled:
+  buttons, choices, durations, and the forms and links to add or edit a rule. What is asked, granted
+  or saved can still be read.
 - **Server clock warning** (`.warning`). While the server's clock is wrong, the first
   thing under the title of Pending, Access, History and Automatic approvals (above
   the mascot on an empty page). A bold line says what is wrong, then one sentence says
@@ -225,10 +231,11 @@ WCAG AA contrast in both modes.
 - **Access**. Active now lists grants, their expiry, reason and live use.
   Show Auto-approved for an automatic decision and Rule linked for the
   original grant approved alongside a rule. Show Approved in part, with a "Not granted" line, for a
-  grant from which the owner left something out. Always approved lists saved
-  rules even when no grant is active. Revoke grant affects one grant.
-  Remove rule opens a confirmation naming the scope and explaining that
-  removal also revokes the rule’s grants. Approved launcher operations come before the grants,
+  grant from which the owner left something out. Saved rules lists the
+  rules even when no grant is active, those that are paused or have an end date too. Revoke grant
+  affects one grant. Remove rule opens a confirmation that names the scope, then says what ends for
+  this kind of rule and what warden cannot end, such as a GitHub token that is already issued. The
+  answer after pausing or removing says the same. Approved launcher operations come before the grants,
   each saying whether it was sent, with Revoke and the sentence that what was already sent may
   still take effect.
 - **History**. Keep the agent, time, access, goal and outcome on each card. The access is what was

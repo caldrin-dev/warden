@@ -64,6 +64,16 @@ fn every_page_renders_self_contained() {
     for (name, page) in pages() {
         let html = page.into_string();
         assert_self_contained(name, &html);
+        // A page whose buttons need the script says so where there is none, once.
+        assert_eq!(
+            html.matches("<noscript>").count(),
+            html.matches("<script").count(),
+            "{name}: the line for a browser without JavaScript"
+        );
+        assert!(
+            html.contains("<script") || !html.contains(r#"<button type="button""#),
+            "{name}: a button without its script"
+        );
         if let Some(dir) = &out {
             std::fs::write(dir.join(format!("{name}.html")), &html).unwrap();
         }

@@ -30,6 +30,7 @@ mod operation_rule;
 mod pending;
 mod release;
 mod rule_changes;
+pub(super) mod rule_ending;
 mod server_clock;
 pub(super) mod sets;
 mod stated;
@@ -155,6 +156,10 @@ fn layout(title: &str, current: Option<Nav>, with_script: bool, content: &Html) 
                         }
                         nav aria-label="Main menu" { (nav_links(current)) }
                     }
+                }
+                @if with_script {
+                    // Where this shows, the stylesheet hides what only the script makes work.
+                    noscript { p { "Deciding or changing anything here needs JavaScript, which is off." } }
                 }
                 (content)
             }

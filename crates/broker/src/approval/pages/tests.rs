@@ -24,6 +24,7 @@ mod operation_rule_page;
 mod operation_words;
 mod release_fixtures;
 mod release_page;
+mod rule_ending_words;
 mod self_contained;
 mod set_page;
 mod signing_fixtures;
