@@ -70,6 +70,15 @@ pub(crate) async fn launcher_policy(
     .await
 }
 
+/// What finding a rule for a call does to its uses of today.
+#[derive(Clone, Copy)]
+pub(super) enum Uses {
+    /// One is taken, for a real call.
+    Take,
+    /// They are only looked at.
+    Look,
+}
+
 impl CallType<'_> {
     /// The calls whose rules can cover this one: a rule that allows a log covers a
     /// deployment without one.
@@ -159,31 +168,59 @@ impl Requests {
         key: &str,
         call: CallType<'_>,
     ) -> Result<Option<Rule>, RequestError> {
-        let kind = DailyUse::LaunchCall {
-            target: call.target.clone(),
-        };
         let mut used_up = Vec::new();
-        for call in call.with_rules() {
-            let Some(rule) = self.rule_for_call(agent, key, call).await? else {
-                continue;
-            };
-            if self.take_daily_use(&rule.id, &kind).await? {
-                return Ok(Some(rule));
-            }
-            used_up.push(rule.id);
+        let (mut calls, uses) = (call.with_rules(), Uses::Take);
+        let found = self.next_rule(agent, key, &mut calls, uses, &mut used_up);
+        if let Some(rule) = found.await? {
+            return Ok(Some(rule));
         }
         if used_up.is_empty() {
             return Ok(None);
         }
+        let kind = DailyUse::LaunchCall {
+            target: call.target.clone(),
+        };
         for rule in &used_up {
             self.daily_limit_reached(agent, rule, &kind).await;
         }
         Err(self.launch_calls_used_up())
     }
 
+    /// The rule that a call takes: the first with room today among those of `agent` with `key`
+    /// for the next `calls`. Those without room before it are added to `used_up`.
+    ///
+    /// # Errors
+    /// Storage failures, and a rule that cannot be read.
+    pub(super) async fn next_rule<'a>(
+        &self,
+        agent: &AgentName,
+        key: &str,
+        calls: &mut (impl Iterator<Item = CallType<'a>> + Send),
+        uses: Uses,
+        used_up: &mut Vec<Id>,
+    ) -> Result<Option<Rule>, RequestError> {
+        for call in calls {
+            let Some(rule) = self.rule_for_call(agent, key, call).await? else {
+                continue;
+            };
+            let kind = DailyUse::LaunchCall {
+                target: call.target.clone(),
+            };
+            let has_room = match uses {
+                Uses::Take => self.take_daily_use(&rule.id, &kind).await?,
+                Uses::Look => self.has_daily_use(&rule.id, &kind).await?,
+            };
+            if has_room {
+                return Ok(Some(rule));
+            }
+            used_up.push(rule.id);
+        }
+        Ok(None)
+    }
+
     /// The enabled rule of `agent` with `key` for exactly the type `call`, if it has not
     /// ended.
-    pub(super) async fn rule_for_call(
+    async fn rule_for_call(
         &self,
         agent: &AgentName,
         key: &str,

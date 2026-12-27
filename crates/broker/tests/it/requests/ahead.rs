@@ -9,8 +9,9 @@ use warden_broker::agents;
 use warden_broker::policy::RelayCredential;
 use warden_broker::requests::Clock as _;
 use warden_broker::testkit::{CapturingNotifier, FakeBackend, HttpsUpstream, TestBroker};
+use warden_broker_proto::commit_signing::DAILY_LIMIT;
 use warden_broker_proto::permissions::Answer;
-use warden_broker_proto::{Access, CreateRequest, CreatedResponse, Id, Window};
+use warden_broker_proto::{Access, AutomaticApproval, CreateRequest, CreatedResponse, Id, Window};
 
 use crate::common::ahead::{PATH, answer, need, put_rules_in, stored};
 use crate::common::automatic::{
@@ -337,6 +338,145 @@ async fn a_grant_with_no_use_left_today_needs_approval() {
             assert_eq!(answer, expected, "{kind}: {used} used on {used_on}");
         }
     }
+}
+
+/// Say that the grants of `broker` were used `used` times on `day`.
+async fn sign_times(broker: &TestBroker, day: i64, used: i64) {
+    sqlx::query("UPDATE grants SET signing_day = $1, signing_count = $2")
+        .bind(day)
+        .bind(used)
+        .execute(&broker.state().pool)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_rule_hands_out_the_same_used_up_signing_grant() {
+    let broker = TestBroker::with_commit_signing_per_day(2).await;
+    let key = broker.add_signing_agent(AGENT, Algorithm::Ed25519).await;
+    let asker = Asker {
+        kind: "commit_signing",
+        broker,
+        key,
+        github: None,
+    };
+    let broker = &asker.broker;
+    enable(broker, &asker.key, &asker.request(Window::M15)).await;
+    let today = broker.clock.now().div_euclid(DAY);
+    sign_times(broker, today, 2).await;
+    let (answer, created) = asker.check_then_ask(Window::D1).await;
+    let reason = DAILY_LIMIT.to_owned();
+    assert_eq!(answer, Answer::Impossible { reason });
+    assert_eq!(created.automatic, Some(AutomaticApproval::Reused));
+
+    // Tomorrow it signs again, and once it has ended the rule gives another.
+    let allowed = Answer::Allowed { until: None };
+    sign_times(broker, today - 1, 2).await;
+    let (answer, created) = asker.check_then_ask(Window::D1).await;
+    assert_eq!(answer, allowed);
+    assert_eq!(created.automatic, Some(AutomaticApproval::Reused));
+    sign_times(broker, today, 2).await;
+    broker.clock.advance(QUARTER);
+    let (answer, created) = asker.check_then_ask(Window::D1).await;
+    assert_eq!(answer, allowed);
+    assert_eq!(created.automatic, Some(AutomaticApproval::Granted));
+}
+
+#[tokio::test]
+async fn a_live_grant_for_more_repositories_stops_a_rule() {
+    let asker = Asker::of("github_token").await;
+    let broker = &asker.broker;
+    enable(broker, &asker.key, &asker.request(Window::M15)).await;
+    broker.clock.advance(QUARTER);
+
+    let both = [(1001, REPO), (1002, "acme/website")];
+    let github = asker.github.as_ref().unwrap();
+    github.clear_github_tokens();
+    for _ in 0..4 {
+        github.script_github_token(crate::github_token::resolved(broker, &both));
+    }
+    let names = both.map(|(_, name)| name);
+    let wider = TestBroker::github_token_request("Fix both", Window::M15, &names);
+    let created = create(broker, &asker.key, &wider).await;
+    assert_eq!(created.automatic, None);
+    let token = CapturingNotifier::token(&broker.capture.next().await);
+    let approved = broker.approve(&token, Window::M15).await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+
+    github.clear_github_tokens();
+    asker.let_github_answer();
+    let (answer, created) = asker.check_then_ask(Window::D1).await;
+    assert_eq!(answer, Answer::NeedsApproval);
+    assert_eq!(created.automatic, None);
+    let token = CapturingNotifier::token(&broker.capture.next().await);
+    assert_eq!(broker.deny(&token).await.status, StatusCode::OK);
+
+    broker.clock.advance(QUARTER);
+    github.clear_github_tokens();
+    asker.let_github_answer();
+    let (answer, created) = asker.check_then_ask(Window::D1).await;
+    assert_eq!(answer, Answer::Allowed { until: None });
+    assert_eq!(created.automatic, Some(AutomaticApproval::Granted));
+}
+
+#[tokio::test]
+async fn a_rule_covers_more_time_than_the_provider_allows_a_grant() {
+    let asker = Asker::of("api").await;
+    let broker = &asker.broker;
+    let mut policy = FakeBackend::example_api_secret();
+    policy.provider_max = Some(Window::M15);
+    broker.backend.set_api_secret(policy, "not-a-real-secret");
+    enable(broker, &asker.key, &asker.request(Window::M15)).await;
+    let (answer, created) = asker.check_then_ask(Window::M15).await;
+    assert!(matches!(answer, Answer::Allowed { .. }), "{answer:?}");
+    assert_eq!(created.automatic, Some(AutomaticApproval::Granted));
+    let request = asker.request(Window::D1);
+    let day = asker.check(&request.access, DAY).await;
+    assert_eq!(day, Answer::Allowed { until: None });
+    // One request still has to stay within the provider's limit.
+    let refused = submit(broker, &asker.key, &request).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+}
+
+#[tokio::test]
+async fn the_grant_that_ends_last_counts_if_it_has_a_use_left() {
+    let asker = Asker::of("api").await;
+    let broker = &asker.broker;
+    // The longer one is neither the first nor the last to be approved.
+    for window in [Window::M15, Window::H1, Window::M30] {
+        create(broker, &asker.key, &asker.request(window)).await;
+        let token = CapturingNotifier::token(&broker.capture.next().await);
+        let approved = broker.approve(&token, window).await;
+        assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+    }
+    let now = broker.clock.now();
+    let access = asker.request(Window::M15).access;
+    let allowed = |secs| Answer::Allowed {
+        until: Some(now + secs),
+    };
+    assert_eq!(asker.check(&access, 60).await, allowed(3600));
+    let used = "UPDATE grants SET use_day = $1, use_count = 1000000 WHERE not_after = $2";
+    let updated = sqlx::query(used)
+        .bind(now.div_euclid(DAY))
+        .bind(now + 3600)
+        .execute(&broker.state().pool)
+        .await
+        .unwrap();
+    assert_eq!(updated.rows_affected(), 1);
+    assert_eq!(asker.check(&access, 60).await, allowed(1800));
+    assert_eq!(asker.check(&access, 3600).await, Answer::NeedsApproval);
+}
+
+#[tokio::test]
+async fn an_unknown_field_of_a_permission_is_refused_by_its_name() {
+    let asker = Asker::of("api").await;
+    let access = json!({"kind": "api", "secret": "github", "method": ["POST"]});
+    let refused = asker
+        .key
+        .post(&asker.broker, PATH, &need(&access, QUARTER))
+        .await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    assert!(refused.body.contains("`method`"), "{}", refused.body);
 }
 
 /// What the check could change: what is stored, how often the owner was notified and how often
