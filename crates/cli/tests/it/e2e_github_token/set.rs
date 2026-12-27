@@ -1,8 +1,6 @@
 //! `warden request --file` for a GitHub token and a release, which only this broker, with its
 //! fake GitHub, can give.
 
-use std::process::Stdio;
-
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use serde_json::{Value, json};
 use ssh_key::{Algorithm, PrivateKey};
@@ -12,7 +10,8 @@ use warden_broker::testkit::github_app::{RSA2048_PKCS8, token_answer};
 use warden_broker::testkit::github_release::INSTALLATION_ID;
 use warden_broker_proto::release::RepoName;
 
-use super::{REPO, REPO_ID, Setup, now, setup, text, wait};
+use super::{REPO, REPO_ID, Setup, now, setup, text};
+use crate::common::KillOnDrop;
 
 const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
 
@@ -55,14 +54,14 @@ async fn a_github_token_and_a_release_are_asked_for_together() {
     ]);
     std::fs::write(&file, needs.to_string()).unwrap();
     let file = file.to_str().unwrap();
-    let asking = s
-        .machine
-        .warden()
-        .args(["request", "--json", "--file", file, "--goal", "Release it"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut asking = KillOnDrop::spawn(s.machine.warden().args([
+        "request",
+        "--json",
+        "--file",
+        file,
+        "--goal",
+        "Release it",
+    ]));
     let token = CapturingNotifier::token(&s.broker.capture.next().await);
     s.upstream.script_github_token(token_answer(
         "ghs_resolve_0123456789",
@@ -79,7 +78,8 @@ async fn a_github_token_and_a_release_are_asked_for_together() {
         .await;
     assert!(decided.status.is_success(), "{}", decided.body);
 
-    let out = wait(asking).await;
+    let stderr = asking.stderr();
+    let out = asking.output(stderr).await;
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let report: Value = serde_json::from_slice(&out.stdout).unwrap();
     for result in report["results"].as_array().unwrap() {
