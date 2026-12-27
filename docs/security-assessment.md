@@ -1,5 +1,14 @@
 # Security assessment
 
+**2026-12-27, warden's own issuer.** warden can hold a signing identity that other services trust by
+federation, in one 1Password item. Nothing uses it yet: this adds the item, the command
+that writes the issuer's two public files, and doctor's check of what is published. The key is one more secret
+in the vault, so risks 10 and 11 now include it: whoever has it can pose as warden to every service that trusts
+the issuer. Whoever can change the published files can do the same without the key, which is a new way in outside
+warden. No service trusts the issuer until the owner sets one up, so no rating changes. warden refuses a
+key that a Nomad target or a GitHub App also has, and the deployment guide says to give nobody standing write
+access to the files. Migration 0013 lets the catalog hold the item. It changes no row.
+
 **2026-12-27, release 0.38.0: asking ahead.** Reviewed the changes since 0.37.0. The entries
 below, down to the one for release 0.37.0, are part of this release. An agent can now check what it
 is allowed, ask for several permissions on one page, and ask for calls of `warden launch` before it

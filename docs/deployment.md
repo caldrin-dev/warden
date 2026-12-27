@@ -437,6 +437,45 @@ catalog revision in every broker job before starting the service.
    revoking does not recall it, so read
    [what that means](threat-model.md#github-tokens) first.
 
+### Publish the issuer's files
+
+Only for a service that trusts [warden's own issuer](1password-items.md#issuer). It
+verifies what warden signs with two public files, at the issuer's URL:
+`/.well-known/openid-configuration` and `/.well-known/jwks.json`. They hold no secret.
+warden writes and checks them, and has no right to publish them.
+
+**Whoever can change these files can pose as warden** to every service that trusts the issuer: they
+add a key of their own and sign with it. That holds for the web host, its deploy pipeline and
+the domain's DNS. So use a static host with nothing else on it, let nobody have standing write
+access, no agent above all, and publish by hand.
+
+1. With the issuer in the approved catalog, write the files:
+
+    ```sh
+    warden-server issuer files <dir>
+    ```
+
+    In a container, `<dir>` must be a mounted directory that uid 65532 can write.
+2. Publish the directory at the issuer's URL, which the command prints. Both files must be
+   served over HTTPS with a publicly trusted certificate, as `application/json`, without a redirect
+   or a login.
+3. Let warden reach that host on port 443, if you [lock its egress](#lock-wardens-egress), and run
+   `warden-server doctor`. Its check `issuer.files` compares what is published with the item. Run it
+   again from time to time: it also says if someone added a key.
+
+**To replace the key** without a gap:
+
+1. Make a new RSA key, and write the files with its public half beside the current key:
+   `warden-server issuer files <dir> --also <new-public-key.pem>`. Publish them. Services may keep
+   the old file for a while, often a day, so wait that long.
+2. Replace the value of `jwt_key` in the item. warden signs with it from the next pass on.
+3. Write the files again, without `--also`, and publish them: the old key is no longer listed.
+   `issuer.files` passes again.
+
+If the key may have leaked, do not wait: replace it in the item, and publish the files with the new key alone
+at once. Calls fail until each service reads the new file, and a service that keeps the old file
+accepts the old key until then. Remove its trust in the issuer if that is too long.
+
 ## 4. 1Password Connect, hardened
 
 Connect runs as two containers, `connect-api` (which warden calls) and
@@ -738,6 +777,8 @@ iptables -A WARDEN-EGRESS -p tcp -d <home assistant address> --dport 443 -j RETU
 iptables -A WARDEN-EGRESS -p tcp -d <ntfy server address> --dport 443 -j RETURN
 iptables -A WARDEN-EGRESS -p tcp -d <API secret origin address> --dport 443 -j RETURN
 iptables -A WARDEN-EGRESS -p tcp -d <relay target address> --dport 22 -j RETURN
+# Only with an issuer: the host of its public files, which doctor reads.
+iptables -A WARDEN-EGRESS -p tcp -d <issuer host address> --dport 443 -j RETURN
 # Only with GitHub tokens: one line per range of api.github.com (below).
 iptables -A WARDEN-EGRESS -p tcp -d <api.github.com range> --dport 443 -j RETURN
 iptables -A WARDEN-EGRESS -j REJECT
@@ -1166,6 +1207,9 @@ passkeys that you ended since the backup are live again, and spent uses can be s
 4. Verify the credential bindings, then restore service.
 
 ### Upgrades
+
+The release after 0.38.0 needs migration 0013: follow
+[Upgrading from 0.38.0](upgrading.md#upgrading-from-0380).
 
 0.38.0 needs migration 0011, applied while the broker is stopped: follow
 [Upgrading from 0.37.0](upgrading.md#upgrading-from-0370), which also has the way back.

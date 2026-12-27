@@ -289,6 +289,28 @@ A binding rule for one existing role looks like this. For a policy, use
 }
 ```
 
+## Issuer
+
+warden's own signing identity. A service that trusts it, by OpenID Connect
+federation, accepts a *pass* that warden signs for one call and that lives 60
+seconds, so warden needs no stored credential of that service.
+
+Tag one item `warden:issuer`. Only one item in the vault may carry this tag, and none is
+needed without such a service.
+
+| Field | Meaning |
+| --- | --- |
+| `issuer` | The `https` URL that services know the issuer by, such as `https://issuer.example.org`. It may have a path. No user, query, fragment or slash at the end, and written exactly as it is given to those services. |
+| `jwt_key` | Concealed RSA private key in unencrypted PEM form, at least 2048 bits. Use it for nothing else. |
+
+The key must differ from both keys of every [Nomad target](#nomad-target) and from
+the key of every GitHub App. If one is the same, or cannot be read to compare, warden refuses the
+issuer, and `connect.items` in `warden-server doctor` names the field.
+
+Services verify a pass with two public files under the issuer's URL. `warden-server
+issuer files` writes them from this item, and you publish them: see [Publish the issuer's
+files](deployment.md#publish-the-issuers-files), also for how to replace the key.
+
 ## Commit signing key
 
 Tag: `warden:commit-signing`. Optional: with no such item, commit signing is off. More

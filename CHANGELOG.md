@@ -6,6 +6,18 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+**Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0013, then
+start the new version, as [Upgrading from
+0.38.0](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380) says. The new broker does not start without 0013
+if it has a policy catalog.
+
+### Added
+
+- warden can have a signing identity of its own, an [issuer](https://github.com/caldrin-dev/warden/blob/main/docs/1password-items.md#issuer)
+  that other services can trust without a stored secret. It is one 1Password item. `warden-server issuer
+  files <dir>` writes its two public files, for you to publish, and `warden-server doctor` checks what is
+  published. Nothing uses it yet.
+
 ## [0.38.0] - 2026-12-27
 
 **Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0011, then
