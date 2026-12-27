@@ -17,10 +17,10 @@ GitHub and choose **Custom**, then **Releases**.
 
 ## Upgrading from 0.37.0
 
-**The new release needs migration 0011.** Without it the new broker does not start, and says so. It
-deletes nothing and leaves the state version at 3: it adds three columns and two indexes to the table
-`requests`, for permissions that an agent asks for together. From 0.36.0 or earlier, follow the
-steps for your version below, and apply this migration too, right after 0010 and in the same way.
+**The new release needs [migration 0011](postgres.md#migration-0011).** Without it the new broker does
+not start, and says so. It deletes nothing and leaves the state version at 3: it adds three columns and
+two indexes to the table `requests`, for permissions that an agent asks for together. From 0.36.0 or
+earlier, follow the steps for your version below instead: they apply this migration too.
 
 Work in the shell that [Upgrading from 0.36.0](#upgrading-from-0360) sets up, with the same variables
 and functions. There, `broker_identity` must show `3|` instead of `2|`. [Verify the new
@@ -180,10 +180,11 @@ settings_back() { cp -a "$job" "$job.new" && cp -a "$backup/job" "$job"; }
 
 [Verify the new image](verifying-releases.md) and pull it. With systemd, [install the new
 binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one without moving the link.
-Get the migration at the tag of the new release:
+Get the two migrations at the tag of the new release:
 
 ```sh
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0010_one_approval_path.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0011_request_sets.sql"
 ```
 
 **1. Stop, and check the log.** Close traffic. Turn off whatever starts the broker again or runs
@@ -215,25 +216,27 @@ mkdir -m 0700 "$backup" &&
 
 *If it fails:* set `backup` to a new name and run it again, or start 0.36.0 again.
 
-**3. Apply the migration**, once, as the schema owner:
+**3. Apply the migrations**, once, as the schema owner:
 
 ```sh
 psql -X -v ON_ERROR_STOP=1 --single-transaction \
-  -c "SET search_path TO $schema" -f 0010_one_approval_path.sql
+  -c "SET search_path TO $schema" -f 0010_one_approval_path.sql -f 0011_request_sets.sql
 psql -XAt -c "SELECT version FROM $schema.broker_identity"
 ```
 
-*Check:* the first command ends with `DO`, and the second prints `3`. The migration waits 5 seconds, so
+*Check:* the first command ends with `DO` twice, and the second prints `3`. 0010 waits 5 seconds, so
 that a broker that just lost its connection has ended. Then it locks the table `requests`, for under 2
 seconds with 100,000 requests.
 
-*If it fails:* it is applied whole or not at all, so while the second command prints `2`, nothing has
+*If it fails:* both are applied, or neither is, so while the second command prints `2`, nothing has
 changed. Do what the error says and run it again, or start 0.36.0 again:
 
 - `a broker … is running`: it has not stopped yet, or something started it again.
 - `canceling statement due to lock timeout`: another session uses the table. Close that session.
 - `put the state schema … first`: `schema` is not set, or not to this installation's.
-- `already applied`: go on with step 4.
+- `migration 0010 … already applied`: this is a database of 0.37.0, or both are applied. Apply 0011
+  alone, as in step 2 of [Upgrading from 0.37.0](#upgrading-from-0370). If it is `already applied` too,
+  go on with step 4.
 
 **From here on, the database refuses 0.36.0**, whose server and commands say that it `belongs to
 another deployment or a later version of warden`, and change nothing.
@@ -492,12 +495,13 @@ the network, also export the [TLS settings](postgres.md#isolation-and-provisioni
 
 [Verify the new image](verifying-releases.md) and pull it. With systemd,
 [install the new binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one
-without moving the link. Get the three migrations at the tag of the new release:
+without moving the link. Get the four migrations at the tag of the new release:
 
 ```sh
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0008_audit_entries.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0009_audit_cutover.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0010_one_approval_path.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0011_request_sets.sql"
 ```
 
 **1. Stop, and check the old log.** Close traffic. Stop the broker and everything that
@@ -623,16 +627,16 @@ writes them after the imported ones, with a note that they are late. If the old 
 stopped between writing such an entry and clearing it, the log then has the entry twice, the
 second time as late. That is harmless.
 
-**6. Apply [migration 0009](postgres.md#migration-0009), then
-[migration 0010](postgres.md#migration-0010)**, as the schema owner:
+**6. Apply migrations [0009](postgres.md#migration-0009), [0010](postgres.md#migration-0010) and
+[0011](postgres.md#migration-0011)**, in this order, as the schema owner:
 
 ```sh
-psql -X -v ON_ERROR_STOP=1 --single-transaction \
-  -c "SET search_path TO $schema" -f 0009_audit_cutover.sql -f 0010_one_approval_path.sql
+psql -X -v ON_ERROR_STOP=1 --single-transaction -c "SET search_path TO $schema" \
+  -f 0009_audit_cutover.sql -f 0010_one_approval_path.sql -f 0011_request_sets.sql
 psql -XAt -c "SELECT version FROM $schema.broker_identity"
 ```
 
-The second command must print `3`. Both migrations are applied, or neither is: while it prints `1`,
+The second command must print `3`. All three are applied, or none is: while it prints `1`,
 nothing has changed. Do what the error says and run them again.
 
 From here on, the database refuses the old release: see [Going back](#going-back-to-0350).
@@ -709,7 +713,7 @@ volume and the backup where only root can read them: the volume holds the relay'
 
 If the new broker does not start, its log says why: `docker compose logs --tail 20 warden`, or the
 journal. When the database does not have the deployment that `WARDEN_DEPLOYMENT` names, it stays up,
-serves nothing and tries again until you correct the settings. Without 0008, 0009 or 0010 it names the missing file.
+serves nothing and tries again until you correct the settings. Without one of the migrations 0008 to 0011 it names the missing file.
 So do the commands that give access or change it, and `passkey remove` while 0008 is missing.
 `warden-server agent revoke` and `delegate revoke` still end access: their entry waits in the
 database, [as Migration 0009 says](postgres.md#migration-0009).
