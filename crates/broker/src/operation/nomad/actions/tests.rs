@@ -396,6 +396,9 @@ fn a_call_whose_body_contradicts_its_scope_is_refused() {
 fn a_variable_is_written_in_the_namespace_of_its_body() {
     let body = r#"{"Namespace":"prod","Path":"app/web"}"#;
     let policy = call("PUT /v1/var/app/web", body).expect("it is allowed");
-    let Provider::Nomad { namespace, .. } = policy.provider;
-    assert_eq!(namespace, "prod");
+    let prod = Provider::Nomad {
+        namespace: "prod".to_owned(),
+        region: "global".to_owned(),
+    };
+    assert_eq!(policy.provider, prod);
 }

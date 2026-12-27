@@ -116,7 +116,9 @@ impl Action {
         resource: Option<&str>,
         provider: &Provider,
     ) -> Result<(), &'static str> {
-        let Provider::Nomad { namespace, .. } = provider;
+        let Provider::Nomad { namespace, .. } = provider else {
+            return Err("this action is one of Nomad, and the provider is another");
+        };
         if namespace == "*"
             && !self.lists()
             && matches!(self.reach(), Reach::Namespace | Reach::EveryRegion)
@@ -209,7 +211,9 @@ fn classified(
     body: &[u8],
     provider: &Provider,
 ) -> Option<Permission> {
-    let Provider::Nomad { namespace, region } = provider;
+    let Provider::Nomad { namespace, region } = provider else {
+        return None;
+    };
     let mut target = target.to_owned();
     // A call without them is in these.
     for (name, value, implied) in [

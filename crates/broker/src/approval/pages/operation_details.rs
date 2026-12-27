@@ -55,9 +55,13 @@ fn does(action: &Action, job: Option<&str>) -> Html {
     }
 }
 
-/// The namespace and the region that a call names, unless it is not held to them at all.
+/// The namespace and the region that a call names, unless it is not held to them at all, or its
+/// tailnet.
 fn place(provider: &Provider, reach: Reach) -> Html {
-    let Provider::Nomad { namespace, region } = provider;
+    let (namespace, region) = match provider {
+        Provider::Nomad { namespace, region } => (namespace, region),
+        Provider::Tailscale { tailnet } => return html! { "Tailnet " bdi { (tailnet) } },
+    };
     html! {
         @if reach == Reach::Cluster {
             "Region " bdi { (region) }
@@ -107,11 +111,14 @@ fn asked(name: &str) -> usize {
 /// Characters of the names above the call, of its agent and what it targets, with the room
 /// that the note of [`unchecked`] takes there.
 fn names(access: &OperationAccess, review: &Review) -> usize {
-    let Provider::Nomad { namespace, region } = &access.provider;
+    let (place, within) = match &access.provider {
+        Provider::Nomad { namespace, region } => (namespace.as_str(), region.as_str()),
+        Provider::Tailscale { tailnet } => (tailnet.as_str(), ""),
+    };
     let job = review.job.as_deref().unwrap_or_default();
     let note = unchecked(review.permission.action.reach()).map_or(0, |_| UNCHECKED);
     let question = asked(review.agent().as_str()) + asked(access.target.as_str());
-    let names = [namespace, region, job].map(|name| name.chars().count());
+    let names = [place, within, job].map(|name| name.chars().count());
     question + names.iter().sum::<usize>() + note
 }
 

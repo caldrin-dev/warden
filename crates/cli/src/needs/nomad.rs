@@ -163,8 +163,14 @@ fn name(wanted: &OperationPermission) -> Option<&str> {
 
 /// `wanted` in a few words.
 pub(super) fn describe(wanted: &OperationPermission) -> String {
-    let Provider::Nomad { namespace, region } = &wanted.provider;
-    let mut call = name(wanted).map_or_else(|| unknown(wanted), |name| format!("nomad {name}"));
+    let (kind, place) = match &wanted.provider {
+        Provider::Nomad { namespace, region } => {
+            ("nomad", format!("namespace {namespace}, region {region}"))
+        }
+        Provider::Tailscale { tailnet } => ("tailscale", format!("tailnet {tailnet}")),
+    };
+    let name = wanted.action.get(kind).and_then(Value::as_str);
+    let mut call = name.map_or_else(|| unknown(wanted, kind), |name| format!("{kind} {name}"));
     if let Some(resource) = &wanted.resource {
         call.push(' ');
         call.push_str(resource);
@@ -172,21 +178,21 @@ pub(super) fn describe(wanted: &OperationPermission) -> String {
     if wanted.logs {
         call.push_str(" with the log of a task");
     }
-    let target = &wanted.target;
-    format!("{call} on {target}, namespace {namespace}, region {region}")
+    format!("{call} on {}, {place}", wanted.target)
 }
 
-/// Calls whose action has no name, by the method and the path that a file gives for them.
-fn unknown(wanted: &OperationPermission) -> String {
+/// Calls to the provider `kind` whose action has no name, by the method and the path that a file
+/// gives for them.
+fn unknown(wanted: &OperationPermission, kind: &str) -> String {
     let given = |field: &str| {
-        let action = wanted.action.get("nomad")?.get("unclassified")?;
+        let action = wanted.action.get(kind)?.get("unclassified")?;
         action.get(field)?.as_str()
     };
     match (given("method"), given("path")) {
         (Some(method), Some(path)) => {
-            format!("nomad calls that warden does not know, {method} {path},")
+            format!("{kind} calls that warden does not know, {method} {path},")
         }
-        _ => "nomad calls that warden does not know".to_owned(),
+        _ => format!("{kind} calls that warden does not know"),
     }
 }
 
@@ -194,11 +200,11 @@ fn unknown(wanted: &OperationPermission) -> String {
 /// can ask for it.
 pub(crate) fn command(wanted: &OperationPermission) -> String {
     let (project, repository) = (&wanted.project, &wanted.repository);
-    let Some(name) = name(wanted) else {
+    let (Some(name), Provider::Nomad { namespace, region }) = (name(wanted), &wanted.provider)
+    else {
         let what = describe(wanted);
         return format!("{what}, project {project}, repository {repository}");
     };
-    let Provider::Nomad { namespace, region } = &wanted.provider;
     let resource = wanted
         .resource
         .as_deref()
@@ -296,10 +302,10 @@ mod tests {
             let mut wanted = asked("nomad list_jobs", here).unwrap();
             wanted.action = json!({"nomad": action});
             wanted.resource = resource.map(str::to_owned);
-            let Provider::Nomad {
-                namespace: named, ..
-            } = &mut wanted.provider;
-            namespace.clone_into(named);
+            wanted.provider = Provider::Nomad {
+                namespace: namespace.to_owned(),
+                region: REGION.to_owned(),
+            };
             assert_eq!(asked(&command(&wanted), here).unwrap(), wanted);
         }
     }
@@ -321,6 +327,33 @@ mod tests {
             "nomad calls that warden does not know, PUT /v1/x;id$(id), on cluster, namespace \
              default, region global"
         );
+    }
+
+    #[test]
+    fn a_permission_for_a_tailnet_is_said_in_words() {
+        let mut wanted = asked("nomad list_jobs", here).unwrap();
+        wanted.provider = Provider::Tailscale {
+            tailnet: "example.ts.net".to_owned(),
+        };
+        let unknown = json!({"unclassified": {"method": "GET", "path": "/api/v2/x"}});
+        for (action, resource, said) in [
+            (
+                json!("read_device"),
+                Some("n1CNTRL"),
+                "tailscale read_device n1CNTRL on cluster, tailnet example.ts.net",
+            ),
+            (
+                unknown,
+                None,
+                "tailscale calls that warden does not know, GET /api/v2/x, on cluster, tailnet \
+                 example.ts.net",
+            ),
+        ] {
+            wanted.action = json!({"tailscale": action});
+            wanted.resource = resource.map(str::to_owned);
+            assert_eq!(describe(&wanted), said);
+            assert!(command(&wanted).starts_with(&format!("{said}, project ")));
+        }
     }
 
     #[test]

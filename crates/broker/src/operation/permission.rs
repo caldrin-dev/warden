@@ -96,7 +96,13 @@ impl Action {
     /// Where a rule for this action applies, if its first call names what `provider` has.
     #[must_use]
     pub fn place(&self, provider: &Provider) -> Place {
-        let Provider::Nomad { namespace, region } = provider;
+        let Provider::Nomad { namespace, region } = provider else {
+            // The target of the rule is the whole tailnet, and nothing in it is narrower.
+            return Place {
+                namespace: None,
+                region: None,
+            };
+        };
         let reach = self.reach();
         // Both are kept for a call that warden does not know: they can only narrow the rule.
         let namespaced = matches!(
