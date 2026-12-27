@@ -270,6 +270,12 @@ impl Action {
             Self::ReadPolicy => "Shows who can reach what in the whole network.",
             Self::ReadLogs => "Shows who changed what in the network.",
             Self::ReadNetworkLogs => "Shows which devices talked to each other, and when.",
+            Self::ListDeviceInvites => {
+                "The answer has the invite links. Whoever has one can use the device."
+            }
+            Self::ListUserInvites => {
+                "The answer has the invite links. Whoever has one can join the network."
+            }
             _ => return None,
         })
     }

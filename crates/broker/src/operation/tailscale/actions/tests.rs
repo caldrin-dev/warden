@@ -647,7 +647,14 @@ fn only_reads_are_without_a_warning() {
         let reads = ["list_", "read_", "preview_", "validate_"];
         let reads = reads.iter().any(|start| name.starts_with(start));
         assert_eq!(action.danger().is_none(), reads, "{line}");
-        let noted = matches!(name, "read_policy" | "read_logs" | "read_network_logs");
+        let noted = matches!(
+            name,
+            "read_policy"
+                | "read_logs"
+                | "read_network_logs"
+                | "list_device_invites"
+                | "list_user_invites"
+        );
         assert_eq!(action.note().is_some(), noted, "{line}");
         // The words of an unknown call are for no other.
         assert!(!action.words().call.contains("does not know"), "{line}");

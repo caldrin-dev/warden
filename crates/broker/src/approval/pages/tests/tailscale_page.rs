@@ -332,7 +332,7 @@ fn a_change_of_settings_says_that_checks_can_go() {
 
 /// Such a read is no danger, and still tells more than others do.
 #[test]
-fn a_read_of_the_policy_or_of_a_log_says_what_it_shows() {
+fn a_read_of_the_policy_a_log_or_invites_says_what_it_shows() {
     for (line, note) in [
         (
             "GET /api/v2/tailnet/-/acl",
@@ -345,6 +345,14 @@ fn a_read_of_the_policy_or_of_a_log_says_what_it_shows() {
         (
             "GET /api/v2/tailnet/-/logging/network",
             "Shows which devices talked to each other, and when.",
+        ),
+        (
+            "GET /api/v2/device/n1CNTRL/device-invites",
+            "The answer has the invite links. Whoever has one can use the device.",
+        ),
+        (
+            "GET /api/v2/tailnet/-/user-invites",
+            "The answer has the invite links. Whoever has one can join the network.",
         ),
     ] {
         let (_, _, pages, rule) = shown(line, "");

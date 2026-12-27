@@ -395,8 +395,9 @@ off, changing attributes of many devices at once, a new secret for a webhook and
 sign in to with Tailscale are unclassified too. A call to another tailnet than that of its target is
 refused, however its path spells it.
 
-Reading the policy file or a log is Read-only. A line under the badge says what it shows, because
-it tells more than other reads do.
+Reading the policy file or a log, or listing invites, is Read-only. A line under the badge says what
+it shows, because it tells more than other reads do. A list of invites has their links, and whoever
+has one can use the device or join the network.
 
 ### New keys
 

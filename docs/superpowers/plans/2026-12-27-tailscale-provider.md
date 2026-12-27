@@ -276,7 +276,7 @@ pub fn classify(request: Request<'_>, tailnet: &str) -> Result<Classification, E
 - The canonical line of a create-key call, from `actions/keys.rs`: `scopes=a,b;tags=tag:x,tag:y;reusable=no;ephemeral=yes;preauthorized=no;seconds=3600`, lists sorted, absent parts left out. `returns_secret` is true for the four create actions and for `create_webhook`.
 - `Tags::Named` for `create_auth_key` (the body's tags), `Tags::Ceiling` for every device action and for any other known call whose scopes include `auth_keys` or `devices:core` (write forms), `Tags::None` otherwise. Changed while building: Tailscale makes no identity with one of these scopes and without a tag, so `delete_key` and the service calls that need `devices:core` get the ceiling's tags too. The page says so, in the same words as for a device.
 - `Needs::Ceiling` only for `unclassified`.
-- Words and danger follow the spec's table "What the owner is told". `danger()` is `None` exactly for the `list_`, `read_`, `preview_` and `validate_` actions except `read_policy`, `read_logs` and `read_network_logs`, which carry a note that is not red.
+- Words and danger follow the spec's table "What the owner is told". `danger()` is `None` exactly for the `list_`, `read_`, `preview_` and `validate_` actions except `read_policy`, `read_logs` and `read_network_logs`, which carry a note that is not red. So do `list_device_invites` and `list_user_invites`, because their answers have the invite links.
 
 ### Task 1: The provider and the patterns
 
@@ -397,6 +397,7 @@ Needs the owner: a 1Password issuer item, the two public files published, and a 
 
 - [ ] With the owner's approval, on a broker built from `main`: `warden-server doctor` shows `issuer.files` and `tailscale.parent` passing, with the ceiling.
 - [ ] Through `warden launch` with `curl`: list devices (approved once), then with a rule; a call beyond the ceiling; an unknown call; a single-use auth key that expires in five minutes, deleted afterwards. Check in Tailscale that no `warden:tailscale:call:` identity is left.
+- [ ] Read the policy file through `warden launch`, with only `policy_file:read` on the token. Tailscale's docs name extra scopes for it (`devices:core:read`, `devices:posture_attributes:read`) that the API file does not. If it is refused, add them in a pull request of its own before releasing.
 - [ ] Run the Terraform provider's `plan` through the launcher, to prove the placeholder credential with a real tool. If it fails, fix it in a pull request of its own before releasing.
 - [ ] Kill the broker between create and delete, start it, and check that the sweep deleted the child and History says the token may have worked.
 - [ ] Record what was and was not rehearsed in the release pull request. Release by `docs/releasing.md`, upgrade the running broker by `docs/deployment.md#upgrades`, then `warden-server doctor` and `warden status` clean.
