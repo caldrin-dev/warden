@@ -23,9 +23,9 @@ does not start, and says so. They delete nothing. 0012 lets the records of opera
 never sent, and 0013 adds two tables for the [apps that you trust](trusted-apps.md). They change the state
 version from 4 to 6. **0.38.0 then refuses the database**, so the way back is the backup that you make in
 step 1. From 0.37.0, follow [its steps](#upgrading-from-0370) to 0.38.0 first, then these. Or do it in one
-stop: apply 0012 and 0013 after 0011, before you start the new broker, and the way back is [that to
-0.37.0](#going-back-to-0370). From 0.36.0 or earlier, follow the steps for your version below instead:
-they apply these migrations too.
+stop: after 0011, run step 2 below, which applies 0012 and 0013 and lets the service role use the new
+tables, before you start the new broker. The way back is then [that to 0.37.0](#going-back-to-0370). From
+0.36.0 or earlier, follow the steps for your version below instead: they apply these migrations too.
 
 An agent or a device must not have the name of an app, and an app not that of an agent. Nothing has to be
 renamed: no app is trusted yet.
