@@ -116,11 +116,12 @@ WCAG AA contrast in both modes.
   line for each: the permission and what it can do. It uses no new colour.
 - **Launcher operation**: a call through `warden launch`. The same note, right under the title,
   says in one bold line the worst the call can do. A call that only reads has the Read-only
-  badge there instead. Every page takes these words, and what the call does, from its type of
+  badge there instead, and a plain line under it when the answer tells more than most, such as the
+  policy file of a tailnet. Every page takes these words, and what the call does, from its type of
   call, so that they are the same on all of them. A call whose type warden does not know, or can no
   longer read, has the note. The note adds a sentence when a deployment also returns a log. Then what
   the call targets, as warden reads it (`.target`, 14 px): namespace, region and, for a
-  registration, a plan or a deployment, the job. Then the call, method and path, and for a
+  registration, a plan or a deployment, the job. For Tailscale it is the tailnet. Then the call, method and path, and for a
   deployment both of its steps, and then the reason. The agent writes the call and the reason, so
   neither may push the target off a phone's screen. A bold line under the target says "This call
   has 648 characters. Scroll to read all of it." whenever a part of the call can be out of sight at

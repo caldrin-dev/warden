@@ -6,6 +6,13 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Approval pages can say what a call to Tailscale's API does, warn when it is dangerous and list what
+  a new key can do. A call that warden cannot fully read is shown as unknown, in red. No target can be
+  a tailnet yet, so no such call can be made. See [Tailscale
+  calls](docs/proxy-operation.md#tailscale-calls).
+
 ## [0.38.0] - 2026-12-27
 
 **Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0011, then

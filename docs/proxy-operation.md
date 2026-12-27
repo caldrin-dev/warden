@@ -322,6 +322,90 @@ The only saved cross-project exception described here is the existing
 explicit owner enrollment and a separate client identity, caps grants at
 15 minutes and provides no deployment authority.
 
+## Tailscale calls
+
+Warden can say what a call to [Tailscale's API](https://tailscale.com/api) does. **No release sends
+one yet**: a launcher target is always a Nomad cluster, and a permission for a tailnet that is asked
+for ahead is refused.
+
+The method and the path of a call say what it does, and for a new key its body does too. The page
+says it in words, with the worst that it can do in red, or the Read-only badge. These are the
+actions, by the names that an agent uses for them, as in `{"tailscale":"delete_device"}`:
+
+| Actions | What a rule for one names | Scopes of the token |
+|---|---|---|
+| `list_devices` | | `devices:core:read` |
+| `read_device` | the device | `devices:core:read`, `devices:routes:read` or `devices:posture_attributes:read`, by what is read |
+| `rename_device`, `authorize_device`, `expire_device_key`, `set_device_tags`, `set_device_ip`, `delete_device` | the device | `devices:core` |
+| `set_device_routes` | the device | `devices:routes` |
+| `set_device_posture` | the device | `devices:posture_attributes` |
+| `read_dns` | | `dns:read` |
+| `change_dns` | | `dns` |
+| `read_policy`, `preview_policy`, `validate_policy` | | `policy_file:read` |
+| `replace_policy` | | `policy_file` |
+| `list_keys` | | `api_access_tokens:read`, `auth_keys:read`, `federated_keys:read`, `oauth_keys:read` |
+| `read_key` | the key | the same |
+| `delete_key` | the key | `api_access_tokens`, `auth_keys`, `federated_keys`, `oauth_keys` |
+| `create_auth_key` | [what the key can do](#new-keys) | `auth_keys` |
+| `create_oauth_client` | what the client can do | `oauth_keys` |
+| `create_federated_identity` | what the identity can do | `federated_keys` |
+| `create_api_token` | what the token can do | `api_access_tokens` |
+| `change_credential` | the client or the identity | `federated_keys`, `oauth_keys` |
+| `list_device_invites` | | `device_invites:read` |
+| `invite_device` | the device | `device_invites` |
+| `list_users`, `list_user_invites` | | `users:read` |
+| `read_user` | the user | `users:read` |
+| `invite_user` | | `users` |
+| `change_user_role`, `suspend_user`, `restore_user`, `approve_user`, `delete_user` | the user | `users` |
+| `read_webhooks` | | `webhooks:read` |
+| `create_webhook` | | `webhooks` |
+| `change_webhook`, `delete_webhook` | the webhook | `webhooks` |
+| `read_log_streaming` | | `log_streaming:read` |
+| `change_log_streaming` | | `log_streaming`, and to set where logs go also `device_invites` and `policy_file` |
+| `read_logs` | | `logs:configuration:read` |
+| `read_network_logs` | | `logs:network:read` |
+| `read_posture_integrations` | | `feature_settings:read` |
+| `change_posture_integrations` | | `feature_settings` |
+| `read_settings` | | `feature_settings:read`, `logs:network:read`, `networking_settings:read`, `policy_file:read` |
+| `change_settings` | | `feature_settings`, `logs:network`, `networking_settings`, `policy_file` |
+| `read_contacts` | | `account_settings:read` |
+| `change_contacts` | | `account_settings` |
+| `read_services` | | `services:read`, or for the devices of a service `devices:core` and `services` |
+| `change_service` | the service | `services`, and to approve a device also `devices:core` |
+| `delete_service` | the service | `services` |
+| `unclassified` | the exact method and path | all that warden can give in the tailnet, except making identities |
+
+The scopes are those that Tailscale publishes for each endpoint. It names no scope for creating
+invites or listing those of users, and takes these calls from a person's own token only, so it may refuse them.
+
+**What warden cannot fully read is `unclassified`**, with a red warning. That is a path or method
+that is not in the table, a query parameter or a body that Tailscale does not document for it, and a
+path with an escape or an empty part. Deleting the tailnet, turning the key expiry of a device on or
+off, changing attributes of many devices at once, a new secret for a webhook and the apps that people
+sign in to with Tailscale are unclassified too. A call to another tailnet than that of its target is
+refused, however its path spells it.
+
+Reading the policy file or a log is Read-only. A line under the badge says what it shows, because
+it tells more than other reads do.
+
+### New keys
+
+The body of `POST /api/v2/tailnet/-/keys` says what the key can do. Warden writes that as one line,
+which the rule for such a call matches whole:
+
+- an auth key: `tags=tag:ci;reusable=no;ephemeral=yes;preauthorized=no;seconds=3600`
+- a client or an API token: `scopes=dns:read;tags=tag:ci;seconds=600`, without the parts that the body
+  does not have
+
+Tags and scopes are sorted, and each is there once. A key with one more tag, or that ends later, has
+another line, so the rule does not cover it. The description is not in the line. Neither are the
+issuer, the subject and the claims of a federated identity: the page of the call shows them, and
+that of a rule says that it covers any issuer and subject.
+
+A field that Tailscale does not document, one that is there twice or of the wrong type, one of
+another kind of key and `nodeAttributes` leave the call `unclassified`. The page says when the
+session receives the new secret.
+
 ## Broker obligations
 
 1. Authenticate the agent or delegate. Verify the launch, generation and
@@ -398,6 +482,8 @@ versions. All hashes are SHA-256 in lowercase hex.
   Nomad namespace and region names must contain 1 to 128 bytes of ASCII
   letters, digits, hyphens, underscores or periods. The namespace also
   accepts the literal `*`, which must be displayed as all namespaces.
+  The scope of a tailnet is `{"tailscale":{"tailnet":"example.ts.net"}}`, with 1
+  to 253 bytes of ASCII letters, digits, hyphens or periods.
 - The broker supplies three mandatory policy digests. `destination` binds
   the upstream origin, TLS trust and credential configuration. `authority`
   binds permissions, effects, workflow step and constraints, including job
