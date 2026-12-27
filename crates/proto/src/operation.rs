@@ -63,6 +63,20 @@ impl Provider {
             Self::Nomad { .. } => "Nomad",
         }
     }
+
+    /// Checks that each part is a name that the provider could have.
+    pub(crate) fn check(&self) -> Result<(), ParseError> {
+        let Self::Nomad { namespace, region } = self;
+        let name = |s: &str| {
+            (1..=128).contains(&s.len())
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        };
+        if !(namespace == "*" || name(namespace)) || !name(region) {
+            return Err(invalid("invalid effective provider scope"));
+        }
+        Ok(())
+    }
 }
 
 /// Inputs from authenticated launch state, the broker clock and policy.
@@ -136,16 +150,7 @@ impl Scope {
         {
             return Err(invalid("expected lowercase repository"));
         }
-        let Provider::Nomad { namespace, region } = &self.provider;
-        let name = |s: &str| {
-            (1..=128).contains(&s.len())
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-        };
-        if !(namespace == "*" || name(namespace)) || !name(region) {
-            return Err(invalid("invalid effective provider scope"));
-        }
-        Ok(())
+        self.provider.check()
     }
 }
 

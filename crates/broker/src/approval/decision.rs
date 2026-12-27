@@ -61,6 +61,7 @@ pub(crate) fn api_scope(
         | Access::CommitSigning {}
         | Access::GithubToken(_)
         | Access::Operation(_)
+        | Access::Permission(_)
         | Access::Release { .. } => Err("the request does not match its policy kind".to_owned()),
     }
 }

@@ -6,6 +6,7 @@ use sqlx::postgres::PgRow;
 use url::Url;
 use warden_broker_proto::{Access, AgentName, CreateRequest, Fingerprint, Id, PendingRequest};
 
+use super::create::not_requested_here;
 use super::ended::NotPending;
 use super::revocation::end_access;
 use super::transition::detached;
@@ -211,6 +212,7 @@ impl Requests {
                 repository, tag, ..
             } => Destination::Release(self.release_policy(repository, tag).await?),
             Access::Operation(call) => Destination::Operation(call.digest.clone()),
+            Access::Permission(_) => return Err(not_requested_here(access)),
         })
     }
 

@@ -87,6 +87,7 @@ mod names;
 pub mod offers;
 pub mod operation;
 pub mod output;
+pub mod permissions;
 pub mod release;
 mod session;
 pub mod signing;
@@ -176,6 +177,26 @@ pub enum Access {
     /// One call through `warden launch`. Only the broker's launch routes make such a
     /// request.
     Operation(Box<operation::OperationAccess>),
+    /// A type of permission for calls through `warden launch`, named before there is a call.
+    Permission(Box<permissions::OperationPermission>),
+}
+
+impl Access {
+    /// Checks what [`CreateRequest::check_new`] checks of the access alone.
+    ///
+    /// # Errors
+    ///
+    /// The first field that fails, without quoting it.
+    pub fn check_new(&self) -> Result<(), ParseError> {
+        match self {
+            Self::GithubToken(access) => access.check_new(),
+            Self::Release { tag, .. } => tag.check_new(),
+            Self::Permission(permission) => permission.check_new(),
+            Self::Ssh { .. } | Self::Api { .. } | Self::CommitSigning {} | Self::Operation(_) => {
+                Ok(())
+            }
+        }
+    }
 }
 
 /// In an offered secret's methods: any method except `CONNECT` and `TRACE` can be asked
@@ -256,15 +277,7 @@ impl CreateRequest {
         if let Some(session) = &self.session {
             session.check_new()?;
         }
-        match &self.access {
-            Access::GithubToken(access) => access.check_new()?,
-            Access::Release { tag, .. } => tag.check_new()?,
-            Access::Ssh { .. }
-            | Access::Api { .. }
-            | Access::CommitSigning {}
-            | Access::Operation(_) => {}
-        }
-        Ok(())
+        self.access.check_new()
     }
 }
 

@@ -56,16 +56,24 @@ fn github_slot(agent: &AgentName, request: &GithubTokenAccess) -> String {
     )
 }
 
-/// Why a request for a call is refused here.
-const LAUNCH_ONLY: &str = "an operation is created by `warden launch`";
+/// The refusal of a request for what calls through `warden launch` need.
+pub(super) fn not_requested_here(access: &Access) -> RequestError {
+    let reason = if matches!(access, Access::Permission(_)) {
+        "a permission for calls through `warden launch` can only be checked; the first call \
+         that needs it asks the owner"
+    } else {
+        "an operation is created by `warden launch`"
+    };
+    RequestError::Rejected(reason.to_owned())
+}
 
 /// The slot that a pending request of `agent` for `access` holds, or `None` for an API
-/// secret, whose slot depends on the methods and the path its policy allows, and for a call,
-/// which is not requested here.
+/// secret, whose slot depends on the methods and the path its policy allows, and for a call
+/// or the permission for calls, which are not requested here.
 fn known_slot(agent: &AgentName, access: &Access) -> Option<String> {
     match access {
         Access::Ssh { target, .. } => Some(format!("{agent}|ssh|{target}")),
-        Access::Api { .. } | Access::Operation(_) => None,
+        Access::Api { .. } | Access::Operation(_) | Access::Permission(_) => None,
         Access::CommitSigning {} => Some(format!("{agent}|commit_signing")),
         // One pending request per repositories and extra permissions, as approving
         // compares them: the owner's default is not part of it.
@@ -82,7 +90,7 @@ fn check_form(access: &Access) -> Result<(), RequestError> {
         Access::Ssh { public_key, .. } => check_ed25519(public_key),
         Access::GithubToken(github) => github_scope::owner(&github.repositories).map(drop),
         Access::Api { .. } | Access::CommitSigning {} | Access::Release { .. } => Ok(()),
-        Access::Operation(_) => Err(RequestError::Rejected(LAUNCH_ONLY.to_owned())),
+        Access::Operation(_) | Access::Permission(_) => Err(not_requested_here(access)),
     }
 }
 
@@ -504,7 +512,9 @@ impl Requests {
                 release = Some(self.check_release(&candidate).await?);
                 format!("release {repository} {tag}")
             }
-            Access::Operation(_) => return Err(RequestError::Rejected(LAUNCH_ONLY.to_owned())),
+            Access::Operation(_) | Access::Permission(_) => {
+                return Err(not_requested_here(&req.access));
+            }
         };
         let dedupe_key = known_slot(agent, &req.access)
             .or(api_slot)

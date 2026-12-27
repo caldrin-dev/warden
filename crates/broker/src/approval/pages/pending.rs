@@ -24,6 +24,7 @@ fn stored_access(entry: &PendingEntry) -> Html {
             repository, tag, ..
         } => format!("release {tag} of {repository}"),
         Access::Operation(call) => summary(call),
+        Access::Permission(permission) => permission.kind(),
     };
     html! {
         code { bdi { (subject) } }

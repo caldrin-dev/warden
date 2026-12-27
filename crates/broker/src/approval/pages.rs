@@ -175,6 +175,7 @@ fn access_line(request: &CreateRequest, host: &str, port: u16) -> String {
             repository, tag, ..
         } => format!("release {tag} of {repository}"),
         Access::Operation(call) => summary(call),
+        Access::Permission(permission) => permission.kind(),
     }
 }
 
