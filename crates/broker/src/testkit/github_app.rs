@@ -84,7 +84,10 @@ pub fn token_answer(
         .collect();
     let repositories: Vec<serde_json::Value> = repositories
         .iter()
-        .map(|(id, name)| serde_json::json!({"id": id, "full_name": name}))
+        .map(|(id, full)| {
+            let name = full.rsplit('/').next();
+            serde_json::json!({"id": id, "name": name, "full_name": full})
+        })
         .collect();
     Scripted::with_body(
         201,
