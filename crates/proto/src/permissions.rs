@@ -184,7 +184,7 @@ mod tests {
         json!({"access": access, "secs": 3600})
     }
 
-    fn parse(needs: Vec<Value>) -> Result<CheckRequest, serde_json::Error> {
+    fn parse(needs: &[Value]) -> Result<CheckRequest, serde_json::Error> {
         serde_json::from_value(json!({ "needs": needs }))
     }
 
@@ -193,7 +193,7 @@ mod tests {
         let need = json!({"access": {"kind": "commit_signing"}, "secs": 3600});
         for (count, taken) in [(0, false), (1, true), (20, true), (21, false)] {
             let needs = vec![need.clone(); count];
-            assert_eq!(parse(needs).is_ok(), taken, "{count} needs");
+            assert_eq!(parse(&needs).is_ok(), taken, "{count} needs");
         }
     }
 
@@ -223,7 +223,8 @@ mod tests {
             ),
             (set("other", json!(1)), false),
         ] {
-            assert_eq!(parse(vec![need.clone()]).is_ok(), taken, "{need}");
+            let parsed = parse(std::slice::from_ref(&need));
+            assert_eq!(parsed.is_ok(), taken, "{need}");
         }
     }
 

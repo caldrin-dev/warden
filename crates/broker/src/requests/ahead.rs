@@ -18,6 +18,16 @@ use super::release_steps::ReleaseStep;
 use super::{DailyUse, RequestError, Requests, stored_view};
 use crate::policy::check_path_prefix;
 
+/// The most that a grant or a rule may end before the asked time is over, and still cover it.
+const MAX_SHORTFALL_SECS: u32 = 300;
+
+/// Until when a grant or a rule must last to cover a need for `secs` from `now`: a tenth of
+/// the time may be missing, and no more than [`MAX_SHORTFALL_SECS`]. So a grant approved
+/// moments ago for an hour covers an hour, and the owner is not asked for it twice.
+pub(super) fn must_last_until(now: i64, secs: u32) -> i64 {
+    now.saturating_add(i64::from(secs - (secs / 10).min(MAX_SHORTFALL_SECS)))
+}
+
 /// A live SSH or API grant, and what its request asked for.
 struct Held {
     grant: GrantView,
@@ -142,7 +152,7 @@ impl Requests {
             .window()
             .map_err(|e| RequestError::Rejected(e.to_string()))?;
         let now = self.clock.now();
-        let end = now.saturating_add(i64::from(need.secs));
+        let end = must_last_until(now, need.secs);
         if let Access::Permission(wanted) = access {
             return self.calls_ahead(agent, key, wanted, end).await;
         }
@@ -317,5 +327,23 @@ impl Requests {
             }
         }
         Ok(last)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::must_last_until;
+
+    #[test]
+    fn a_tenth_of_the_time_may_be_missing_and_at_most_five_minutes() {
+        for (secs, needed) in [
+            (60, 54),
+            (600, 540),
+            (2990, 2691),
+            (3000, 2700),
+            (3600, 3300),
+        ] {
+            assert_eq!(must_last_until(100, secs), 100 + needed, "{secs} s");
+        }
     }
 }

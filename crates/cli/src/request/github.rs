@@ -92,7 +92,7 @@ fn several_notice(count: usize) -> Option<String> {
 /// the same.
 ///
 /// # Errors
-/// [`Exit`] with [`EXIT_NO_GRANT`](crate::EXIT_NO_GRANT) when the request ends
+/// [`Exit`](crate::Exit) with [`EXIT_NO_GRANT`](crate::EXIT_NO_GRANT) when the request ends
 /// without a grant (denied, expired, cancelled, revoked, or no decision in time),
 /// saying not to work around it; a broker that cannot be reached, does not scope
 /// GitHub grants to repositories, or refuses the request as it is.
