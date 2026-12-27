@@ -29,6 +29,12 @@ platform, toolchain, Dockerfile and packaging script. Cargo checks the locked
 graph and rebuilds changed dependencies. Only main saves the result after
 verification. Release builds never use this cache.
 
+CodeQL runs separately from CI. Only the Rust analysis can use the prose
+exception, using the base branch's list. All five analyses run on pushes to
+main and nightly. For the ten successful managed scans sampled on 2026-12-26,
+the slowest Rust job took 704 seconds and the other jobs took at most 84 seconds.
+The new workflow keeps the same analysis categories and default queries.
+
 | Workflow | Job | Budget (minutes) | Measured p95 (minutes) |
 |---|---|---:|---:|
 | ci | `lint` (required) | 5 | 2.2 |
@@ -41,6 +47,7 @@ verification. Release builds never use this cache.
 | ci | `main-ci` (PR scope or tag lookup) | 5 | not yet measured |
 | ci | `deny`, `crate-age` (required) | 5 | 1.5, 0.2 |
 | ci | `critical-path` | 5 | 0.2 |
+| CodeQL | `Analyze (*)` | 16 | 11.7 for Rust in the ten-run sample |
 | dco, zizmor, dependency-review | each job (required) | 5 | 0.3 or less, measured before #289 |
 | fuzz | `fuzz (<target>)`, on pull requests that change fuzzing | 12, less than the 30% margin (a cold cache builds the broker with ASan) | 10.2 (10.9 at most) |
 | fuzz | `fuzz-cache`, on main only: a build without fuzzing | 12 | 7.5 without a cache, one run |
