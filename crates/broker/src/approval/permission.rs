@@ -1,16 +1,15 @@
 //! Approving a permission that an agent asked for ahead of any call: it saves a rule, which
 //! ends after the time that the owner chose or, from the review of a rule, when they say.
 
-use axum::Json;
-use axum::response::{IntoResponse, Response};
 use warden_broker_proto::{Id, Window};
 
 use super::automatic::rule_from_request;
+use super::checked::Recorded;
 use super::grant::validity;
 use super::passkeys::Assertion;
 use crate::AppState;
 use crate::requests::automatic::RulePlan;
-use crate::requests::{Destination, PendingView, RequestError, Requests};
+use crate::requests::{Destination, LinkHash, PendingView, RequestError, Requests};
 
 /// The rule that approving `view` for `window` from `now` saves, or `None` if it does not ask for
 /// a permission.
@@ -32,26 +31,26 @@ pub(super) async fn plan(
     Ok(Some(plan))
 }
 
-/// Approve the request `id` behind `token` by saving `rule`, which [`plan`] made for `window`.
+/// Approve the request `id` behind `link` by saving `rule`, which [`plan`] made for `window`.
 ///
 /// # Errors
 /// What the request or the rule is refused for, or a failure of the storage.
 pub(super) async fn approve(
     state: &AppState,
-    (token, id): (&str, &Id),
+    (link, id): (&LinkHash, &Id),
     window: Window,
     rule: RulePlan,
     assertion: Assertion,
-) -> Result<Response, RequestError> {
+) -> Result<Recorded, RequestError> {
     let ends = rule.scopes.iter().find_map(|scope| scope.expires_at);
-    state
+    let rule = state
         .requests
-        .approve_permission(token, id, rule, assertion)
+        .approve_permission(link, id, rule, assertion)
         .await?;
     tracing::info!(request = %id, "permission approved");
-    Ok(Json(serde_json::json!({
-        "message": format!("Approved for {window}."),
-        "rule_ends": ends,
-    }))
-    .into_response())
+    Ok(Recorded {
+        message: format!("Approved for {window}."),
+        not_after: None,
+        rule: Some((rule, ends)),
+    })
 }

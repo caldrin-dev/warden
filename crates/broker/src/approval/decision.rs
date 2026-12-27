@@ -1,28 +1,27 @@
 //! What the owner decides: the passkey ceremony that approves a request, denying
 //! one, revoking a grant, and the policy checks an approval has to pass.
 
-use std::sync::Arc;
-
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use warden_broker_proto::{Access, CreateRequest, Id, UnixUser, Window};
 
-use super::passkeys::{ApprovalBinding, Assertion};
+use super::checked::{self, Recorded};
+use super::passkeys::ApprovalBinding;
+use super::refusal::{Refusal, ended};
 use super::{
     BeginApproval, CeremonyStarted, DENIED_UNAUDITED, DESTINATION_CHANGED, FinishApproval,
-    LINK_REPLACED, REVOKED_BY_OWNER, REVOKED_UNAUDITED, done, github_token, grant, json_error,
-    passkey_error, permission, release, request_error,
+    REVOKED_BY_OWNER, REVOKED_UNAUDITED, done, github_token, json_error, passkey_error,
+    request_error,
 };
 use crate::AppState;
-use crate::api::launch::Review;
 use crate::operation::{CHANGED, EndedBy};
 use crate::policy::{ApiScope, ApiSecretPolicy, SshMode, SshTarget};
 use crate::relay::RelayEndpoint;
 use crate::requests::{
-    AuditOutcome, Destination, Ended, Extent, NotPending, PendingView, RELAY_NOT_CONFIGURED,
-    RequestError, sha256_hex,
+    AuditOutcome, Destination, LinkHash, NotPending, PendingView, RELAY_NOT_CONFIGURED,
+    RequestError,
 };
 
 /// Whether the current destination policy still allows the requested access.
@@ -95,10 +94,11 @@ pub(super) async fn approve_begin(
     Path(token): Path<String>,
     Json(body): Json<BeginApproval>,
 ) -> Response {
+    let link = LinkHash::of_token(&token);
     let choice = body.keep.as_ref();
-    let view = match state.requests.pending_with_choice(&token, choice).await {
+    let view = match state.requests.pending_with_choice(&link, choice).await {
         Ok(view) => view,
-        Err(e) => return not_reviewable(&state, &token, &e).await,
+        Err(e) => return not_reviewable(&state, &link, &e).await,
     };
     // Of the access that `keep` leaves: a page of a part of the request that does not
     // send it, or sends another one, does not match.
@@ -123,11 +123,11 @@ pub(super) async fn approve_begin(
         return json_error(StatusCode::BAD_REQUEST, message);
     }
     if let Some(refusal) = call_ended(&state, &view).await {
-        return refusal;
+        return refusal.into_response();
     }
     let binding = ApprovalBinding {
         request_id: view.id,
-        token_hash: sha256_hex(&token),
+        link,
         window,
         fingerprint: view.fingerprint,
         destination_digest,
@@ -140,27 +140,6 @@ pub(super) async fn approve_begin(
     }
 }
 
-/// Approve the one call of the request `id` behind `token`.
-async fn approve_call(
-    state: &AppState,
-    token: &str,
-    id: &Id,
-    review: Arc<Review>,
-    assertion: Assertion,
-) -> Result<Response, RequestError> {
-    let deployment = review.deployment();
-    state
-        .requests
-        .approve_operation(state, token, id, review, assertion, None)
-        .await?;
-    tracing::info!(request = %id, "call approved");
-    Ok(done(if deployment {
-        "Approved for one deployment."
-    } else {
-        "Approved for one call."
-    }))
-}
-
 pub(super) async fn approve_finish(
     State(state): State<AppState>,
     Path(token): Path<String>,
@@ -171,62 +150,21 @@ pub(super) async fn approve_finish(
         Err(e) => return passkey_error(&e),
     };
     let binding = ceremony.binding().clone();
-    if binding.token_hash != sha256_hex(&token) {
+    if binding.link != LinkHash::of_token(&token) {
         return json_error(
             StatusCode::BAD_REQUEST,
             "this passkey prompt belongs to another request",
         );
     }
-    let now = state.clock.now();
     // Everything that would refuse this approval regardless of the passkey is
     // checked before the assertion, so that a request decided meanwhile is
     // refused as such instead of reaching the counter check: a second
     // approval finishing after the first would otherwise look like a cloned
     // authenticator. None of it says more than the approval page shows to
     // whoever holds the token.
-    let choice = binding.choice.as_ref();
-    let view = match state.requests.pending_with_choice(&token, choice).await {
-        Ok(view) => view,
-        Err(RequestError::NotFound) => {
-            return undecidable(&state, &token, binding.request_expires_at).await;
-        }
-        // The choice was good when the ceremony began.
-        Err(RequestError::Rejected(message)) if choice.is_some() => {
-            return json_error(
-                StatusCode::CONFLICT,
-                format!("policy changed since this page loaded: {message}"),
-            );
-        }
-        Err(e) => return request_error(&e),
-    };
-    if view.fingerprint != binding.fingerprint {
-        return json_error(StatusCode::CONFLICT, "the request changed; reload the page");
-    }
-    // The grant carries the re-fetched destination (SSH host, port and host
-    // keys; API origin, prefix, methods and header); it must be the one the
-    // owner approved.
-    if view.destination_digest() != binding.destination_digest {
-        return json_error(StatusCode::CONFLICT, DESTINATION_CHANGED);
-    }
-    // The policy was fetched fresh by `pending_for_token`; the window is the
-    // one stored when the ceremony began.
-    let relay = state.requests.relay();
-    if let Err(message) = check_policy(&view, relay) {
-        return json_error(
-            StatusCode::CONFLICT,
-            format!("policy changed since this page loaded: {message}"),
-        );
-    }
-    // A release is looked up on GitHub again, before the passkey is used.
-    if let Some(refusal) = release::recheck(&state, &view).await {
-        return refusal;
-    }
-    if let Some(refusal) = call_ended(&state, &view).await {
-        return refusal;
-    }
-    let rule = match permission::plan(&state.requests, now, &view, binding.window).await {
-        Ok(rule) => rule,
-        Err(e) => return not_approved(&state, &token, binding.request_expires_at, e).await,
+    let checked = match checked::check(&state, binding).await {
+        Ok(checked) => checked,
+        Err(refusal) => return refusal.into_response(),
     };
     let assertion = match state
         .passkeys
@@ -236,86 +174,49 @@ pub(super) async fn approve_finish(
         Ok(assertion) => assertion,
         Err(e) => return passkey_error(&e),
     };
-    if let Some(review) = view.operation {
-        return match approve_call(&state, &token, &view.id, review, assertion).await {
-            Ok(approved) => approved,
-            Err(e) => not_approved(&state, &token, binding.request_expires_at, e).await,
-        };
+    match checked::record(&state, checked, assertion).await {
+        Ok(recorded) => told_approved(recorded),
+        Err(refusal) => refusal.into_response(),
     }
-    if let Some(rule) = rule {
-        let request = (token.as_str(), &view.id);
-        return match permission::approve(&state, request, binding.window, rule, assertion).await {
-            Ok(approved) => approved,
-            Err(e) => not_approved(&state, &token, binding.request_expires_at, e).await,
-        };
-    }
-    let grant = match grant::build_grant(&state, &view, binding.window, now).await {
-        Ok(grant) => grant,
-        Err(refusal) => return *refusal,
+}
+
+/// The answer to an approval that was committed.
+fn told_approved(recorded: Recorded) -> Response {
+    let Recorded {
+        message,
+        not_after,
+        rule,
+    } = recorded;
+    let body = if let Some((_, ends)) = rule {
+        serde_json::json!({ "message": message, "rule_ends": ends })
+    } else if let Some(not_after) = not_after {
+        serde_json::json!({ "message": message, "not_after": not_after })
+    } else {
+        return done(message);
     };
-    let grant_id = grant.grant_id.clone();
-    let not_after = grant.not_after;
-    // The grants the owner's digest bound; approving must end exactly these.
-    let replaces: Vec<Id> = view
-        .github
-        .as_ref()
-        .map_or_default(|github| github.replaces.iter().map(|r| r.grant_id.clone()).collect());
-    // The certificate stays in `grant` until this commits, with its
-    // `cert_issued` entry already written; if that fails, it is dropped here.
-    let extent = Extent::of(&view, binding.choice);
-    if let Err(e) = state
-        .requests
-        .mark_approved_to(&token, binding.window, grant, assertion, &replaces, extent)
-        .await
-    {
-        return not_approved(&state, &token, binding.request_expires_at, e).await;
-    }
-    tracing::info!(request = %view.id, grant = %grant_id, "request approved");
-    Json(serde_json::json!({
-        "message": format!("Approved for {}.", binding.window),
-        "not_after": not_after,
-    }))
-    .into_response()
+    Json(body).into_response()
 }
 
 /// The refusal of a call whose launch ended, or whose policy or destination changed. `None`
 /// if it can still be sent, and for the other kinds.
-pub(super) async fn call_ended(state: &AppState, view: &PendingView) -> Option<Response> {
+pub(super) async fn call_ended(state: &AppState, view: &PendingView) -> Option<Refusal> {
     let review = view.operation.as_ref()?;
     if review.live(state).await.is_some() {
         return None;
     }
-    Some(json_error(StatusCode::CONFLICT, CHANGED))
+    Some(Refusal::new(StatusCode::CONFLICT, CHANGED))
 }
 
-/// The answer when recording the approval of `token`'s request, which expires at
-/// `expires_at`, failed with `error`.
-pub(super) async fn not_approved(
-    state: &AppState,
-    token: &str,
-    expires_at: i64,
-    error: RequestError,
-) -> Response {
-    match error {
-        RequestError::NotFound | RequestError::AlreadyDecided => {
-            undecidable(state, token, expires_at).await
-        }
-        // The owner's input was fine: what it applies to changed meanwhile.
-        RequestError::Rejected(message) => json_error(StatusCode::CONFLICT, message),
-        e => request_error(&e),
-    }
-}
-
-/// The answer when reading `token`'s request to review it failed with `error`.
+/// The answer when reading the request behind `link` to review it failed with `error`.
 pub(super) async fn not_reviewable(
     state: &AppState,
-    token: &str,
+    link: &LinkHash,
     error: &RequestError,
 ) -> Response {
     if !matches!(error, RequestError::NotFound) {
         return request_error(error);
     }
-    match state.requests.why_not_pending(token).await {
+    match state.requests.why_not_pending(link).await {
         // The others look like any link that is not active.
         Ok(NotPending::Ended(how))
             if !matches!(
@@ -323,56 +224,9 @@ pub(super) async fn not_reviewable(
                 EndedBy::Agent | EndedBy::NoAnswer | EndedBy::AgentRevoked
             ) =>
         {
-            ended(how)
+            ended(how).into_response()
         }
         Ok(_) => request_error(error),
-        Err(e) => request_error(&e),
-    }
-}
-
-/// The answer for a request that ended without the owner, as `how` says.
-fn ended(how: Ended) -> Response {
-    json_error(
-        StatusCode::CONFLICT,
-        format!("{}. {}", how.title(), how.told_owner()),
-    )
-}
-
-/// Why a ceremony found its request, which expires at `expires_at`, no longer pending.
-/// A token that matches no request existed when the ceremony began, so a newer link
-/// replaced it, unless the request has expired since.
-async fn undecidable(state: &AppState, token: &str, expires_at: i64) -> Response {
-    let why = state.requests.why_not_pending(token).await;
-    over_since(state, why, expires_at)
-}
-
-/// The answer to an approval of what is over, as `why` says, and would have expired at
-/// `expires_at`.
-pub(super) fn over_since(
-    state: &AppState,
-    why: Result<NotPending, RequestError>,
-    expires_at: i64,
-) -> Response {
-    let expired = || {
-        json_error(
-            StatusCode::GONE,
-            "this request expired before it was approved",
-        )
-    };
-    match why {
-        Ok(NotPending::Unknown) if state.clock.now() < expires_at => {
-            json_error(StatusCode::CONFLICT, LINK_REPLACED)
-        }
-        Ok(NotPending::Unknown) => expired(),
-        Ok(NotPending::Ended(how)) => match how.by {
-            EndedBy::NoAnswer => expired(),
-            EndedBy::AgentRevoked => json_error(
-                StatusCode::CONFLICT,
-                "the agent that made this request was revoked, so nothing was approved",
-            ),
-            _ => ended(how),
-        },
-        Ok(NotPending::Decided(_)) => request_error(&RequestError::AlreadyDecided),
         Err(e) => request_error(&e),
     }
 }
@@ -380,7 +234,8 @@ pub(super) fn over_since(
 pub(super) async fn deny(State(state): State<AppState>, Path(token): Path<String>) -> Response {
     match state.requests.deny(&token).await {
         Err(RequestError::AlreadyDecided) => {
-            not_denied(state.requests.why_not_pending(&token).await)
+            let link = LinkHash::of_token(&token);
+            not_denied(state.requests.why_not_pending(&link).await)
         }
         denied => told_denied(denied),
     }
@@ -407,7 +262,7 @@ pub(super) fn not_denied(why: Result<NotPending, RequestError>) -> Response {
                 StatusCode::CONFLICT,
                 "the agent that made this request was revoked, which ended the request",
             ),
-            _ => ended(how),
+            _ => ended(how).into_response(),
         },
         Ok(NotPending::Unknown | NotPending::Decided(_)) => {
             request_error(&RequestError::AlreadyDecided)

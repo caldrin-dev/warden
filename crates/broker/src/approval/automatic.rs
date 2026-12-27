@@ -12,14 +12,15 @@ use webauthn_rs::prelude::PublicKeyCredential;
 
 use super::decision::call_ended;
 use super::passkeys::PasskeyError;
+use super::refusal::not_approved;
 use super::{
     CeremonyStarted, DESTINATION_CHANGED, check_policy, done, grant, internal_page, json_error,
-    no_page, not_approved, not_reviewable, pages, passkey_error, request_error,
+    no_page, not_reviewable, pages, passkey_error, request_error,
 };
 use crate::AppState;
 use crate::requests::automatic::{REVIEWED_RULE_CHANGED, RuleInput, RuleList, RulePlan};
 use crate::requests::{
-    AuditOutcome, Destination, Extent, PendingView, RequestError, is_unusable, sha256_hex,
+    AuditOutcome, Destination, Extent, LinkHash, PendingView, RequestError, is_unusable, sha256_hex,
 };
 
 #[derive(Deserialize, Default)]
@@ -311,7 +312,7 @@ async fn reviewed_error(state: &AppState, input: &ReviewInput, error: &RequestEr
 /// The answer when [`prepare`] of `input` failed with `error`.
 async fn not_prepared(state: &AppState, input: &ReviewInput, error: &RequestError) -> Response {
     match &input.approval {
-        Some(approval) => not_reviewable(state, &approval.token, error).await,
+        Some(approval) => not_reviewable(state, &LinkHash::of_token(&approval.token), error).await,
         None => request_error(error),
     }
 }
@@ -465,7 +466,7 @@ pub(super) async fn begin(State(state): State<AppState>, Json(body): Json<Begin>
     if let Some(view) = &reviewed.pending
         && let Some(refusal) = call_ended(&state, view).await
     {
-        return refusal;
+        return refusal.into_response();
     }
     match state.passkeys.begin_automatic_rule(reviewed.digest).await {
         Ok((ceremony, options)) => Json(CeremonyStarted { ceremony, options }).into_response(),
@@ -480,10 +481,10 @@ pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finis
     };
     if let Some(view) = &reviewed.pending {
         if let Some(refusal) = super::release::recheck(&state, view).await {
-            return refusal;
+            return refusal.into_response();
         }
         if let Some(refusal) = call_ended(&state, view).await {
-            return refusal;
+            return refusal.into_response();
         }
     }
     let assertion = match state
@@ -499,31 +500,36 @@ pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finis
         Err(e) => return passkey_error(&e),
     };
     let result = if let Some((approval, view)) = body.input.approval.zip(reviewed.pending) {
+        let link = LinkHash::of_token(&approval.token);
         if let Some(call) = view.operation {
-            let (token, rules) = (&approval.token, Some(reviewed.plan));
+            let rules = Some(reviewed.plan);
             let approved = state
                 .requests
-                .approve_operation(&state, token, &view.id, call, assertion, rules)
+                .approve_operation(&state, &link, &view.id, call, assertion, rules)
                 .await;
             return match approved {
                 Ok(()) => done("Automatic approval enabled."),
-                Err(e) => not_approved(&state, token, view.expires_at, e).await,
+                Err(e) => not_approved(&state, &link, view.expires_at, e)
+                    .await
+                    .into_response(),
             };
         }
         if matches!(view.destination, Destination::Permission(_)) {
             let approved = state
                 .requests
-                .approve_permission(&approval.token, &view.id, reviewed.plan, assertion)
+                .approve_permission(&link, &view.id, reviewed.plan, assertion)
                 .await;
             return match approved {
-                Ok(()) => done("Automatic approval enabled."),
-                Err(e) => not_approved(&state, &approval.token, view.expires_at, e).await,
+                Ok(_) => done("Automatic approval enabled."),
+                Err(e) => not_approved(&state, &link, view.expires_at, e)
+                    .await
+                    .into_response(),
             };
         }
         let grant =
             match grant::build_grant(&state, &view, approval.window, state.clock.now()).await {
                 Ok(grant) => grant,
-                Err(response) => return *response,
+                Err(refusal) => return refusal.into_response(),
             };
         let replaces: Vec<Id> = view.github.as_ref().map_or_else(Vec::new, |github| {
             github
@@ -535,7 +541,7 @@ pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finis
         let approved = state
             .requests
             .mark_approved_to(
-                &approval.token,
+                &link,
                 approval.window,
                 grant,
                 assertion,
@@ -544,7 +550,9 @@ pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finis
             )
             .await;
         if let Err(e) = approved {
-            return not_approved(&state, &approval.token, view.expires_at, e).await;
+            return not_approved(&state, &link, view.expires_at, e)
+                .await
+                .into_response();
         }
         Ok(())
     } else {

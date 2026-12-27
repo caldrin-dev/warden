@@ -10,8 +10,9 @@ use warden_broker_proto::{AgentName, Fingerprint, Id, Window};
 use webauthn_rs::prelude::PublicKeyCredential;
 
 use super::automatic::rule_from_request;
-use super::decision::{not_denied, over_since, told_denied};
+use super::decision::{not_denied, told_denied};
 use super::passkeys::SetBinding;
+use super::refusal::over_since;
 use super::{
     CeremonyStarted, check_policy, clock_wrong_page, done, grant, internal_page, json_error,
     no_page, pages, passkey_error, permission, release, request_error,
@@ -19,8 +20,8 @@ use super::{
 use crate::AppState;
 use crate::requests::automatic::{REVIEWED_RULE_CHANGED, RulePlan};
 use crate::requests::{
-    Chosen, Destination, Extent, Gives, NotPending, PendingView, RequestError, Requests, SetEntry,
-    SetReview, sha256_hex,
+    Chosen, Destination, Extent, Gives, LinkHash, NotPending, PendingView, RequestError, Requests,
+    SetEntry, SetReview, sha256_hex,
 };
 
 // The page loads itself again before it says one of these, so none of them asks for that.
@@ -277,7 +278,7 @@ async fn not_applied(
                 Ok(Some(why)) => {
                     // Without a ceremony, nothing tells an old link from an unknown one.
                     let expires_at = expires_at.unwrap_or(i64::MAX);
-                    over_since(state, Ok(why), expires_at)
+                    over_since(state, Ok(why), expires_at).into_response()
                 }
                 Err(e) => request_error(&e),
             }
@@ -471,7 +472,8 @@ pub(super) async fn finish(
     for one in &decision.approved {
         // A release is looked up on GitHub again.
         if let Some(refusal) = release::recheck(&state, &one.view).await {
-            return about(std::slice::from_ref(&one.view.id), refusal);
+            let refused = std::slice::from_ref(&one.view.id);
+            return about(refused, refusal.into_response());
         }
     }
     let assertion = match state.passkeys.finish_set(ceremony, &body.credential).await {
@@ -492,7 +494,9 @@ pub(super) async fn finish(
         }
         let grant = match grant::build_grant(&state, &view, window, now).await {
             Ok(grant) => grant,
-            Err(refusal) => return about(std::slice::from_ref(&view.id), *refusal),
+            Err(refusal) => {
+                return about(std::slice::from_ref(&view.id), refusal.into_response());
+            }
         };
         let gives = Gives::Grant {
             window,
@@ -505,9 +509,10 @@ pub(super) async fn finish(
         };
         chosen.push(Chosen { id: view.id, gives });
     }
+    let link = LinkHash::of_token(&token);
     let decided = state
         .requests
-        .decide_set(&token, decision.agent, chosen, decision.left_out, assertion)
+        .decide_set(&link, decision.agent, chosen, decision.left_out, assertion)
         .await;
     if let Err(e) = decided {
         return not_applied(&state, &token, &shown, Some(expires_at), e.into()).await;

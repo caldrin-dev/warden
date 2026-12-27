@@ -2,28 +2,28 @@
 //! and the grant that results.
 
 use axum::http::StatusCode;
-use axum::response::Response;
 use warden_broker_proto::release::ReleaseGrant;
 use warden_broker_proto::{Access, GrantAccess, GrantView, Id, Window};
 
+use super::AppState;
 use super::grant::{GrantFailure, validity};
-use super::{AppState, json_error, request_error};
+use super::refusal::Refusal;
 use crate::requests::{Destination, PendingView, ReleasePolicy, RequestError};
 
 /// Ask GitHub again about a release request, as the owner decides. Anything but the
 /// same answer as when the request was made refuses the approval, with a message
 /// that quotes nothing GitHub said, and leaves the request pending. Does nothing for
-/// other kinds of request. Returns the response that refuses the approval, if any.
-pub(super) async fn recheck(state: &AppState, view: &PendingView) -> Option<Response> {
+/// other kinds of request. Returns the refusal of the approval, if any.
+pub(super) async fn recheck(state: &AppState, view: &PendingView) -> Option<Refusal> {
     if !matches!(view.destination, Destination::Release(_)) {
         return None;
     }
     match state.requests.recheck_release(view).await {
         Ok(()) => None,
         Err(e @ (RequestError::Rejected(_) | RequestError::ReleaseUnavailable)) => {
-            Some(json_error(StatusCode::CONFLICT, e.to_string()))
+            Some(Refusal::new(StatusCode::CONFLICT, e.to_string()))
         }
-        Err(e) => Some(request_error(&e)),
+        Err(e) => Some(Refusal::from(&e)),
     }
 }
 

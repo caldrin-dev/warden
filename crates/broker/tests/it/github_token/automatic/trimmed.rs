@@ -2,7 +2,7 @@
 //! later request, which lost nothing itself, but gives nothing beside it that the owner
 //! left out.
 
-use warden_broker::requests::Choice;
+use warden_broker::requests::{Choice, LinkHash};
 
 use super::*;
 use crate::github_token::permissions::set;
@@ -41,7 +41,7 @@ async fn approve_part(
     let target = broker
         .state()
         .requests
-        .pending_with_choice(&token, Some(&choice))
+        .pending_with_choice(&LinkHash::of_token(&token), Some(&choice))
         .await
         .unwrap()
         .destination_digest();

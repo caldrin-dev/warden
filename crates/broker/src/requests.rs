@@ -73,6 +73,7 @@ mod github_scope;
 mod github_token;
 pub(crate) mod launches;
 mod limits;
+mod link_hash;
 mod link_hosts;
 mod linked_rule;
 mod listening;
@@ -113,6 +114,7 @@ pub use self::github_scope::{GithubPending, ReplacedGrant, Resolution, ScopedRep
 pub use self::github_token::{ActiveGithubToken, GithubLookup, MINTS_PER_HOUR};
 use self::limits::Refusals;
 pub use self::limits::{LimitRefusal, RequestLimits};
+pub use self::link_hash::LinkHash;
 pub use self::link_hosts::LinkHosts;
 pub(crate) use self::linked_rule::LinkedRule;
 pub use self::listening::{DEFAULT_PENDING_SECS, ListenGuard, MAX_PENDING_SECS, UNHEARD_AFTER};

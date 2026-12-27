@@ -13,8 +13,8 @@ use super::revocation::end_access;
 use super::transition::detached;
 use super::trimmed::Extent;
 use super::{
-    AuditOutcome, PendingView, RequestError, Requests, begin, commit_recorded, over_by, parse,
-    sha256_hex,
+    AuditOutcome, LinkHash, PendingView, RequestError, Requests, begin, commit_recorded, over_by,
+    parse, sha256_hex,
 };
 use crate::approval::passkeys::Assertion;
 use crate::audit::{AuditEvent, Log};
@@ -166,8 +166,8 @@ impl Requests {
     }
 
     /// Approve `chosen` for `agent`, whom the page named, and deny `left_out`, which together
-    /// are every request behind the link of a set with `token` that still waits. All of it is
-    /// one commit, with its audit entries, or nothing changes.
+    /// are every request behind the `link` of a set that still waits. All of it is one commit,
+    /// with its audit entries, or nothing changes.
     ///
     /// # Errors
     /// Those of [`Requests::mark_approved`], for any of them; [`RequestError::AlreadyDecided`]
@@ -175,16 +175,16 @@ impl Requests {
     /// one of them is of another agent.
     pub(crate) async fn decide_set(
         &self,
-        token: &str,
+        link: &LinkHash,
         agent: AgentName,
         chosen: Vec<Chosen>,
         left_out: Vec<Id>,
         assertion: Assertion,
     ) -> Result<(), RequestError> {
         let this = self.clone();
-        let hash = sha256_hex(token);
+        let link = link.clone();
         detached(&self.background, async move {
-            this.decide_set_now(&hash, &agent, &chosen, &left_out, assertion)
+            this.decide_set_now(link.as_str(), &agent, &chosen, &left_out, assertion)
                 .await
         })
         .await

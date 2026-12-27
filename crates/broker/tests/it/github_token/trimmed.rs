@@ -10,7 +10,9 @@ mod unused;
 
 use axum::http::StatusCode;
 use serde_json::{Value, json};
-use warden_broker::requests::{ALL_REPOSITORIES, Choice, Clock as _, LEAVE_ONE, NOT_ASKED};
+use warden_broker::requests::{
+    ALL_REPOSITORIES, Choice, Clock as _, LEAVE_ONE, LinkHash, NOT_ASKED,
+};
 use warden_broker::testkit::github_app::token_answer;
 use warden_broker::testkit::upstream::HttpsUpstream;
 use warden_broker::testkit::{CapturingNotifier, SoftAuthenticator, TestBroker, TestResponse};
@@ -106,7 +108,7 @@ impl Asked {
         self.broker
             .state()
             .requests
-            .pending_with_choice(&self.token, choice)
+            .pending_with_choice(&LinkHash::of_token(&self.token), choice)
             .await
             .unwrap()
             .destination_digest()

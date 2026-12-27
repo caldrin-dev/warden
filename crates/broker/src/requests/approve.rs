@@ -9,8 +9,8 @@ use super::decide::same_ids;
 use super::transition::detached;
 use super::trimmed::{self, Checked, Extent};
 use super::{
-    RequestError, Requests, WriteTx, commit_recorded, github_extras_of, github_overlap, parse,
-    release_approval, renewal, sha256_hex,
+    LinkHash, RequestError, Requests, WriteTx, commit_recorded, github_extras_of, github_overlap,
+    parse, release_approval, renewal,
 };
 use crate::approval::passkeys::{Assertion, Enrolled};
 use crate::audit::AuditEvent;
@@ -143,16 +143,17 @@ impl Requests {
         assertion: Assertion,
         replaces: &[Id],
     ) -> Result<(), RequestError> {
-        self.mark_approved_to(token, window, grant, assertion, replaces, Extent::Whole)
+        let link = LinkHash::of_token(token);
+        self.mark_approved_to(&link, window, grant, assertion, replaces, Extent::Whole)
             .await
     }
 
-    /// As [`Self::mark_approved`], for the `extent` the owner approved. A GitHub token
-    /// `grant` that is not exactly that much of its request is refused before anything
-    /// is written.
+    /// As [`Self::mark_approved`], for the request behind `link` and the `extent` the owner
+    /// approved. A GitHub token `grant` that is not exactly that much of its request is
+    /// refused before anything is written.
     pub(crate) async fn mark_approved_to(
         &self,
-        token: &str,
+        link: &LinkHash,
         window: Window,
         grant: GrantView,
         assertion: Assertion,
@@ -160,10 +161,10 @@ impl Requests {
         extent: Extent,
     ) -> Result<(), RequestError> {
         let this = self.clone();
-        let token = token.to_owned();
+        let link = link.clone();
         let replaces = replaces.to_vec();
         detached(&self.background, async move {
-            this.mark_approved_now(&token, window, grant, assertion, &replaces, &extent)
+            this.mark_approved_now(&link, window, grant, assertion, &replaces, &extent)
                 .await
         })
         .await
@@ -171,21 +172,21 @@ impl Requests {
 
     pub(super) async fn mark_approved_now(
         &self,
-        token: &str,
+        link: &LinkHash,
         window: Window,
         grant: GrantView,
         assertion: Assertion,
         replaces: &[Id],
         extent: &Extent,
     ) -> Result<(), RequestError> {
-        let hash = sha256_hex(token);
+        let hash = link.as_str();
         let approval = Approval::new(window, &grant, replaces, extent)?;
         let _change = self.recorded_change.lock().await;
         // The time is read only now: another change may have held the lock for long.
         // Checked here so an approval that cannot apply writes nothing; the
         // update in the transaction checks again.
-        let (id, agent) = self.approvable(&hash, self.clock.now()).await?;
-        let prepared = self.prepare_approval(id, agent, &hash, approval).await?;
+        let (id, agent) = self.approvable(hash, self.clock.now()).await?;
+        let prepared = self.prepare_approval(id, agent, hash, approval).await?;
         let (mut tx, passkey, events) = assertion
             .begin_recorded(&self.audit, &self.pool, |id| prepared.entries(id))
             .await?;

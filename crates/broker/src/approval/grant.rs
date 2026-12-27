@@ -2,33 +2,29 @@
 //! window the owner chose, and bound to the destination the owner was shown.
 
 use axum::http::StatusCode;
-use axum::response::Response;
 use ssh_key::PublicKey;
 use warden_broker_proto::{Access, GrantAccess, GrantView, Id, RelayGrant, SshGrant, Window};
 
-use super::{
-    AppState, RELAY_NOT_CONFIGURED, api_scope, backend_unavailable, github_token, internal,
-    json_error, release,
-};
+use super::refusal::Refusal;
+use super::{AppState, RELAY_NOT_CONFIGURED, api_scope, github_token, release};
 use crate::policy::{ApiSecretPolicy, CaKey, SshMode, SshTarget};
 use crate::relay::RelayEndpoint;
 use crate::requests::{Destination, PendingView};
 use crate::ssh_ca::{self, IssueInput};
 
 /// The grant that approving `view` with `window` at `now` gives, for the destination it
-/// is bound to; the response that refuses the approval, if it cannot be built. The
-/// response is boxed because it is large.
+/// is bound to; the refusal of the approval, if it cannot be built.
 pub(super) async fn build_grant(
     state: &AppState,
     view: &PendingView,
     window: Window,
     now: i64,
-) -> Result<GrantView, Box<Response>> {
+) -> Result<GrantView, Refusal> {
     if view.provider_window().is_some_and(|max| window > max) {
-        return Err(Box::new(json_error(
+        return Err(Refusal::new(
             StatusCode::BAD_REQUEST,
             "window exceeds the requested provider access",
-        )));
+        ));
     }
     let ca = if matches!(&view.destination, Destination::Ssh(target) if target.mode != SshMode::Relay)
     {
@@ -37,7 +33,7 @@ pub(super) async fn build_grant(
                 .backend
                 .ssh_ca()
                 .await
-                .map_err(|e| Box::new(backend_unavailable(&e)))?,
+                .map_err(|e| Refusal::backend_unavailable(&e))?,
         )
     } else {
         None
@@ -45,13 +41,10 @@ pub(super) async fn build_grant(
     if matches!(&view.destination, Destination::Ssh(target) if target.mode == SshMode::Relay)
         && state.requests.relay().is_none()
     {
-        return Err(Box::new(json_error(
-            StatusCode::CONFLICT,
-            RELAY_NOT_CONFIGURED,
-        )));
+        return Err(Refusal::new(StatusCode::CONFLICT, RELAY_NOT_CONFIGURED));
     }
     checked_grant(view, state.requests.relay(), ca.as_ref(), window, now)
-        .map_err(|(context, cause)| Box::new(internal(context, &cause)))
+        .map_err(|(context, cause)| Refusal::internal(context, &cause))
 }
 
 /// Build the same grant for individual decisions and rule matches.

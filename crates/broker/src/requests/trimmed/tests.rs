@@ -7,7 +7,7 @@ use warden_broker_proto::github_permissions::GrantedPermissions;
 use super::*;
 use crate::approval::passkeys::Assertion;
 use crate::requests::github_overlap::end_overlapping;
-use crate::requests::{Clock as _, ScopedRepository, begin};
+use crate::requests::{Clock as _, LinkHash, ScopedRepository, begin};
 use crate::testkit::{TestBroker, github_app_key};
 
 const NAMES: [&str; 2] = ["example-owner/repo-a", "example-owner/repo-b"];
@@ -140,7 +140,7 @@ async fn a_grant_that_is_not_what_was_approved_is_never_stored() {
         let grant = grant(&broker, ids, permissions);
         let got = requests
             .mark_approved_to(
-                &token,
+                &LinkHash::of_token(&token),
                 Window::H1,
                 grant,
                 assertion(&broker).await,
@@ -170,7 +170,7 @@ async fn a_grant_that_is_not_what_was_approved_is_never_stored() {
     let grant = grant(&broker, &[1], "contents:write");
     requests
         .mark_approved_to(
-            &token,
+            &LinkHash::of_token(&token),
             Window::H1,
             grant,
             assertion(&broker).await,
@@ -195,7 +195,7 @@ async fn a_grant_damaged_before_the_approval_commits_is_not_ended() {
     let expected = [held.grant_id.clone()];
     requests
         .mark_approved_to(
-            &token,
+            &LinkHash::of_token(&token),
             Window::H1,
             held,
             assertion(&broker).await,
@@ -242,7 +242,7 @@ async fn a_repository_is_never_left_out_for_a_client_that_does_not_accept_it() {
         .state()
         .requests
         .mark_approved_to(
-            &token,
+            &LinkHash::of_token(&token),
             Window::H1,
             grant(&broker, &[1], "contents:write"),
             assertion(&broker).await,
