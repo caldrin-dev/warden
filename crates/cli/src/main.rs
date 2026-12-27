@@ -42,7 +42,7 @@ mod ssh_config;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Result, anyhow, bail, ensure};
+use anyhow::{Result, anyhow, ensure};
 use clap::Parser;
 use warden_broker_proto::Id;
 use warden_broker_proto::doctor::EXIT_NOTHING_FAILED;
@@ -381,12 +381,10 @@ async fn run_release(what: ReleaseCmd) -> Result<()> {
     }
 }
 
-/// `warden request`: a list if there is one, or else one `kind`. The parser takes one of them.
-async fn run_request(set: Option<SetArgs>, kind: Option<RequestKind>) -> Result<()> {
-    let kind = match (set, kind) {
-        (None, Some(kind)) => kind,
-        (Some(set), None) => return request_set(set).await,
-        _ => bail!(Exit::new(EXIT_USAGE, "name one permission or give --file")),
+/// `warden request`: one `kind`, or else the list of `set`. The parser takes no mix of them.
+async fn run_request(set: SetArgs, kind: Option<RequestKind>) -> Result<()> {
+    let Some(kind) = kind else {
+        return request_set(set).await;
     };
     match kind {
         #[cfg(target_os = "macos")]

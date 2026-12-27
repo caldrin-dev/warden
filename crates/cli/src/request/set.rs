@@ -46,11 +46,11 @@ pub(crate) struct SetArgs {
     /// Ask for what you do not have yet of the permissions in this JSON file, or in standard
     /// input for `-`: a list of `{"access": …, "secs": …}`, as `warden check --file` reads it.
     /// Leave out the `public_key` of SSH access: this command makes the key.
-    #[arg(long)]
-    file: String,
+    #[arg(long, required = true)]
+    file: Option<String>,
     /// What the permissions are for, shown to the owner.
-    #[arg(long)]
-    goal: Goal,
+    #[arg(long, required = true)]
+    goal: Option<Goal>,
     #[command(flatten)]
     context: RequestContext,
     /// Print what became of each permission as JSON, in the order of the list.
@@ -127,8 +127,12 @@ struct Wait {
 /// With [`EXIT_NO_GRANT`] if not all of the list is allowed in the end, with [`EXIT_ERROR`] if
 /// something failed, and with [`EXIT_INTERRUPTED`] on Ctrl-C.
 pub(crate) async fn request_set(args: SetArgs) -> Result<()> {
+    // The parser asks for both unless a single permission is named.
+    let (Some(file), Some(goal)) = (args.file, args.goal) else {
+        bail!(Exit::new(EXIT_USAGE, "give both --file and --goal"));
+    };
     let (session, link) = resolve_context(args.context)?;
-    let needs = read(&args.file).await?;
+    let needs = read(&file).await?;
     let (config, client) = client()?;
     // Also finds what is allowed by an SSH grant whose key is here, as each request below has a
     // key of its own.
@@ -158,7 +162,7 @@ pub(crate) async fn request_set(args: SetArgs) -> Result<()> {
         prepare(&config, &access).await?;
         let key = own_key(&mut access)?;
         let req = CreateRequest {
-            goal: args.goal.clone(),
+            goal: goal.clone(),
             access,
             window: need.window()?,
             session: session.clone(),
@@ -175,7 +179,7 @@ pub(crate) async fn request_set(args: SetArgs) -> Result<()> {
     if !members.is_empty() {
         let missing: Vec<Need> = members.iter().map(Member::need).collect();
         let asked = SetRequest {
-            goal: args.goal,
+            goal,
             needs: Needs::try_from(missing)?,
             session,
             link,

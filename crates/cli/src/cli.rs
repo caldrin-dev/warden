@@ -71,7 +71,7 @@ pub(crate) enum Cmd {
     #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Request {
         #[command(flatten)]
-        set: Option<SetArgs>,
+        set: SetArgs,
         #[command(subcommand)]
         kind: Option<RequestKind>,
     },

@@ -2,16 +2,84 @@
 //! a private, throwaway environment, driven against an in-process broker.
 
 use std::fs;
-use std::io::Write as _;
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::net::TcpListener;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::thread::JoinHandle;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde_json::Value;
 use tempfile::TempDir;
-use warden_broker::testkit::TestBroker;
 use warden_broker::testkit::sshd::current_user;
+use warden_broker::testkit::{FakeBackend, TestBroker};
 use warden_broker_proto::Window;
+
+/// A broker that offers SSH to `pi`, the API secret `github` and commit signing, and the CLI of
+/// its agent `build-agent`.
+pub(crate) async fn broker_and_cli() -> (TestBroker, Cli) {
+    let broker = TestBroker::new().await;
+    broker.clock.set(now());
+    let secret = FakeBackend::example_api_secret();
+    broker.backend.set_api_secret(secret, "not-a-real-secret");
+    let key = broker.add_agent("build-agent").await;
+    let urls = broker.spawn_behind_serve().await;
+    let cli = Cli::new(&urls.api, "build-agent", key);
+    (broker, cli)
+}
+
+/// Assert the exit code of `out`, and return what it printed.
+pub(crate) fn exited(out: &Output, code: i32) -> (String, String) {
+    let [stdout, stderr] = [&out.stdout, &out.stderr].map(|b| String::from_utf8_lossy(b).into());
+    assert_eq!(out.status.code(), Some(code), "{stdout}{stderr}");
+    (stdout, stderr)
+}
+
+/// A CLI and its broker, which gives `answers`, each a status and a body, to the calls it gets,
+/// in order. It then hangs up, and returns the method and path of each call.
+pub(crate) fn scripted_broker(
+    answers: Vec<(&'static str, Value)>,
+) -> (Cli, JoinHandle<Vec<String>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let key = format!("wdn_{}", "S".repeat(43));
+    let cli = Cli::new(&url.parse().unwrap(), "build-agent", key);
+    let broker = std::thread::spawn(move || {
+        let mut calls = Vec::new();
+        for (status, body) in answers {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut first = String::new();
+            reader.read_line(&mut first).unwrap();
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                let lower = line.to_ascii_lowercase();
+                if let Some(value) = lower.strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+                if line == "\r\n" {
+                    break;
+                }
+            }
+            reader.read_exact(&mut vec![0; length]).unwrap();
+            let body = body.to_string();
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+            let (call, _) = first.split_once(" HTTP/").unwrap();
+            calls.push(call.to_owned());
+        }
+        calls
+    });
+    (cli, broker)
+}
 
 pub(crate) fn now() -> i64 {
     i64::try_from(
@@ -99,7 +167,7 @@ impl Cli {
             let Ok(raw) = fs::read_to_string(entry.path().join("grant.json")) else {
                 continue;
             };
-            let record: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            let record: Value = serde_json::from_str(&raw).unwrap();
             let _ = Command::new("ssh-agent")
                 .arg("-k")
                 .env("SSH_AGENT_PID", record["pid"].to_string())
