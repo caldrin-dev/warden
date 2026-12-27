@@ -442,7 +442,7 @@ async fn a_connection_that_dies_silently_ends_the_process() {
     // At once, as each has a database of its own.
     tokio::join!(
         Box::pin(dies(Hangs::Sweep, "DELETE FROM native_requests")),
-        Box::pin(dies(Hangs::Change, "SELECT 1 FROM requests WHERE id")),
+        Box::pin(dies(Hangs::Change, "SELECT id FROM requests WHERE (id =")),
         Box::pin(dies(Hangs::Entries, "FROM unwritten_audit WHERE id >")),
     );
 }

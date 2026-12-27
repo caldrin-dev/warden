@@ -326,7 +326,7 @@ impl Requests {
         // Checked here so a replacement that cannot apply writes nothing; the
         // update below checks again.
         let waiting = sqlx::query(
-            "SELECT id, set_id FROM requests \
+            "SELECT id FROM requests \
              WHERE (id = $1 OR set_id = $1) AND status = 'pending' AND expires_at > $2 \
              ORDER BY set_position",
         )
