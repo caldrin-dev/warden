@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::ChildStderr;
 use std::time::Duration;
 
-use rustix::process::{Pid, Signal, kill_process};
+use rustix::process::{Pid, Signal, WaitOptions, kill_process, waitpid};
 use serde_json::{Value, json};
 use warden_broker::audit::AuditEvent;
 use warden_broker::test_wait::within_hang;
@@ -93,6 +93,14 @@ impl Asking {
         kill_process(Pid::from_child(self.child.child()), signal).unwrap();
     }
 
+    /// Stop it where it is, until it gets [`Signal::CONT`].
+    fn pause(&mut self) {
+        self.signal(Signal::STOP);
+        let pid = Pid::from_child(self.child.child());
+        let paused = waitpid(Some(pid), WaitOptions::UNTRACED).unwrap();
+        assert!(paused.unwrap().1.stopped(), "it ended");
+    }
+
     /// Wait for it to end with `code`. Returns its results and the rest of what it said.
     async fn end(self, code: i32) -> (Value, String) {
         let out = self.child.output(self.stderr).await;
@@ -102,8 +110,11 @@ impl Asking {
     }
 }
 
-/// The link of request `id`, opened from the pending screen.
+/// The link of request `id`, opened alone with the button that the pending screen has for it.
 async fn token(broker: &TestBroker, id: &str) -> String {
+    let pending = broker.get("/pending").await;
+    let button = format!("data-open=\"{id}\"");
+    assert!(pending.body.contains(&button), "{}", pending.body);
     let opened = broker
         .post_json(&format!("/pending/{id}/open"), &json!({}))
         .await;
@@ -263,8 +274,11 @@ async fn an_interruption_withdraws_what_waits() {
             }
         })
         .await;
-        approve_id(&broker, &asking.request("commit signing")).await;
+        // It finds the signal when it goes on, before it can look at what was approved.
+        asking.pause();
         asking.signal(signal);
+        approve_id(&broker, &asking.request("commit signing")).await;
+        asking.signal(Signal::CONT);
         let (_, said) = asking.end(EXIT_INTERRUPTED).await;
         assert!(said.contains("withdrawn"), "{said}");
         assert_eq!(
@@ -356,7 +370,8 @@ async fn a_set_is_withdrawn_by_its_id() {
     let file = list(&cli, &json!([ssh(), signing()]));
     let asking = Asking::start(&cli, &file).await;
     let set = asking.id_after("\nset ");
-    exited(&cli.run(&["request", "cancel", &set]), 0);
+    let (stdout, _) = exited(&cli.run(&["request", "cancel", &set]), 0);
+    assert_eq!(stdout, format!("cancelled: {set}\n"));
     let (results, _) = asking.end(EXIT_NO_GRANT).await;
     for at in [0, 1] {
         assert_eq!(results[at]["status"], "cancelled", "{results}");

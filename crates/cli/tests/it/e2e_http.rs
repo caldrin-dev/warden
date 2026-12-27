@@ -562,7 +562,7 @@ async fn e2e_request_cancel() {
     let id = only_request_id(&s).await;
     let cancel = s.cli.run(&["request", "cancel", &id]);
     assert_eq!(cancel.status.code(), Some(0), "{}", text(&cancel.stderr));
-    assert_eq!(text(&cancel.stdout), format!("cancelled: request {id}\n"));
+    assert_eq!(text(&cancel.stdout), format!("cancelled: {id}\n"));
     let out = tokio::task::spawn_blocking(move || child.wait_with_output())
         .await
         .unwrap()
@@ -690,7 +690,7 @@ async fn e2e_request_refused_by_a_pending_one_prints_a_working_cancel() {
     let (_, command) = said.trim_end().rsplit_once(": warden ").unwrap();
     let cancel = s.cli.run(&command.split_whitespace().collect::<Vec<_>>());
     assert_eq!(cancel.status.code(), Some(0), "{}", text(&cancel.stderr));
-    assert_eq!(text(&cancel.stdout), format!("cancelled: request {id}\n"));
+    assert_eq!(text(&cancel.stdout), format!("cancelled: {id}\n"));
     let out = tokio::task::spawn_blocking(move || child.wait_with_output())
         .await
         .unwrap()

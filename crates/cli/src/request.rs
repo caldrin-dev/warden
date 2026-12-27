@@ -45,10 +45,11 @@ pub(crate) fn terminal_exit_code(status: &RequestStatus) -> Option<u8> {
     }
 }
 
+/// Withdraw what `id` names, which can be a request or a set: the broker does not say which.
 pub(crate) async fn cancel(id: &Id) -> Result<()> {
     let (_, client) = client()?;
     client.cancel(id).await?;
-    println!("cancelled: request {id}");
+    println!("cancelled: {id}");
     Ok(())
 }
 
