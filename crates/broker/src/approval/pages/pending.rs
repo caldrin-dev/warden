@@ -226,7 +226,9 @@ fn set_card(
                     li data-member=(entry.id) {
                         code #{ "member-" (entry.id) } { bdi { (subject(&entry.request.access)) } }
                         span.gone { " no longer waits" }
-                        (marks(entry, permissions.get(&entry.id)))
+                        // A screen reader reads the line as one text: the space keeps words apart.
+                        " "
+                        div.marks { (marks(entry, permissions.get(&entry.id))) }
                     }
                 }
             }
@@ -236,13 +238,15 @@ fn set_card(
                 // The agent stated them once for all.
                 (stated_fields(&first.request, hosts))
                 @for entry in &set.entries {
-                    (access(entry))
-                    div.field {
-                        span.detail { "Asks for " (window_words(entry.request.window)) }
-                        span { "Fingerprint " (fingerprint_forms(&entry.fingerprint)) }
-                    }
-                    @if !is_unusable(now) {
-                        (open_alone(&entry.id, &format!("{who} member-{}", entry.id)))
+                    div.one-asked role="group" aria-labelledby={ "member-" (entry.id) } {
+                        (access(entry))
+                        div.field {
+                            span.detail { "Asks for " (window_words(entry.request.window)) }
+                            span { "Fingerprint " (fingerprint_forms(&entry.fingerprint)) }
+                        }
+                        @if !is_unusable(now) {
+                            (open_alone(&entry.id, &format!("{who} member-{}", entry.id)))
+                        }
                     }
                 }
             }

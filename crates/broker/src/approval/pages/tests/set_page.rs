@@ -22,7 +22,8 @@ const UNKNOWN_TARGET: &str = "unknown target \"switch-02\"";
 
 /// What the agent asks for in one request of a set, and how the page can answer it.
 struct Asked {
-    request: CreateRequest,
+    /// `None` if it is damaged.
+    request: Option<CreateRequest>,
     view: Result<PendingView, String>,
     offer: Offer,
 }
@@ -35,7 +36,7 @@ fn with_rule(view: PendingView) -> Asked {
         plan.scopes[0].target = RuleTarget::Exact(exact);
     }
     Asked {
-        request: view.request.clone(),
+        request: Some(view.request.clone()),
         view: Ok(view),
         offer: Ok((plan, "1".repeat(64))),
     }
@@ -77,8 +78,17 @@ fn unapprovable() -> Asked {
         *target = TargetName::try_from("switch-02".to_owned()).unwrap();
     }
     Asked {
-        request,
+        request: Some(request),
         view: Err(UNKNOWN_TARGET.to_owned()),
+        offer: Err(String::new()),
+    }
+}
+
+/// A request whose row is damaged, which can only be left out.
+fn damaged() -> Asked {
+    Asked {
+        request: None,
+        view: Err("warden cannot read what is stored of this request".to_owned()),
         offer: Err(String::new()),
     }
 }
@@ -98,20 +108,22 @@ fn page_for(agent: &AgentName, why: &Goal, asked: Vec<Asked>) -> Html {
     let mut entries = Vec::with_capacity(asked.len());
     let (mut refusals, mut offers) = (Vec::new(), Vec::new());
     for (n, one) in (1..).zip(asked) {
-        let mut request = one.request;
-        request.goal = why.clone();
+        let for_why = |request| CreateRequest {
+            goal: why.clone(),
+            ..request
+        };
         refusals.push(one.view.as_ref().err().cloned());
         offers.push(one.offer);
         entries.push(SetEntry {
             id: id(n),
-            fingerprint: Some(fingerprint(n)),
+            fingerprint: one.request.is_some().then(|| fingerprint(n)),
             view: one.view.map(|view| PendingView {
                 id: id(n),
                 fingerprint: fingerprint(n),
-                request: request.clone(),
+                request: for_why(view.request),
                 ..view
             }),
-            request: Some(request),
+            request: one.request.map(for_why),
         });
     }
     let set = SetReview {
@@ -141,7 +153,7 @@ fn pending_with_set() -> Html {
             fingerprint: fingerprint(n),
             request: CreateRequest {
                 goal: goal("Deploy the nightly build and open a pull request if it fails"),
-                ..one.request
+                ..one.request.unwrap()
             },
             destination: one.view.ok().map(|view| view.destination),
             expires_at: NOW + 200,
@@ -172,6 +184,10 @@ pub(super) fn set_pages() -> Vec<(&'static str, Html)> {
     });
     vec![
         ("approve-set", page_for(&bot, &why, mixed())),
+        (
+            "approve-set-damaged",
+            page_for(&bot, &why, vec![with_rule(ssh()), damaged()]),
+        ),
         (
             "approve-set-one",
             page_for(&bot, &why, vec![with_rule(ssh())]),
@@ -205,6 +221,8 @@ fn each_permission_of_a_set_warns_in_its_line_on_pending() {
         for warning in warnings {
             assert!(line.contains(warning), "{warning}: {line}");
         }
+        // Read aloud as one text, the name and its warnings are still separate words.
+        assert!(line.contains(r#"</span> <div class="marks">"#), "{line}");
     }
     assert!(!lines[1].contains("Can modify"), "{}", lines[1]);
 }
@@ -213,6 +231,20 @@ fn each_permission_of_a_set_warns_in_its_line_on_pending() {
 fn card(page: &str, n: u8) -> &str {
     let (_, rest) = page.split_once(&format!("id=\"entry-{n}\"")).unwrap();
     rest.split_once("</section>").unwrap().0
+}
+
+/// A damaged request says so in its title, has nothing to choose and keeps the others as they are.
+#[test]
+fn a_damaged_request_of_a_set_can_only_be_left_out() {
+    let asked = vec![with_rule(ssh()), damaged()];
+    let page = page_for(&agent("bot"), &goal("x"), asked).into_string();
+    let refused = card(&page, 2);
+    assert!(
+        refused.contains("a request that cannot be read"),
+        "{refused}"
+    );
+    assert!(!refused.contains("<input"), "{refused}");
+    assert_eq!(card(&page, 1).matches(r#"type="radio""#).count(), 3);
 }
 
 /// What cannot be approved says why, and has nothing to choose.

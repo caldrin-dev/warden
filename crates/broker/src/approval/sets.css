@@ -33,6 +33,10 @@ main.set .set-entry h2 .asked{display:inline-block;font-size:inherit}
 .asked-together{margin:0;padding-left:1.2em;gap:6px}
 .asked-together li{overflow-wrap:anywhere}
 .asked-together li.over code{text-decoration:line-through;color:var(--muted)}
+.asked-together .marks{display:flex;flex-direction:column;gap:4px;margin-top:4px}
+.asked-together .marks:empty{display:none}
+/* Under Request details a rule and space set each permission apart, with its button. */
+.one-asked{display:flex;flex-direction:column;gap:10px;padding-block:14px;border-top:1px solid var(--line)}
 .asked-together .gone{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .asked-together li:not(.over) .gone{display:none}
 .set>.actions{position:sticky;bottom:0;margin-top:auto;padding-block:12px calc(12px + env(safe-area-inset-bottom));
