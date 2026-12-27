@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use tempfile::TempDir;
 use warden_broker::audit::AuditLog;
+use warden_broker::lease::BrokerLease;
 use warden_broker::requests::{self, Clock, StoredEntries, SystemClock};
 use warden_broker::testkit::{audit_text, break_audit_log, create_database, with_database};
 
@@ -49,7 +50,11 @@ const UNDO_ONE_PATH: &str = "ALTER TABLE requests DROP COLUMN listened, DROP COL
      DROP TRIGGER automatic_agent_key_changed ON agents; \
      CREATE TRIGGER automatic_agent_key_changed AFTER UPDATE OF key_fingerprint ON agents \
          FOR EACH ROW WHEN (OLD.key_fingerprint IS DISTINCT FROM NEW.key_fingerprint) \
-         EXECUTE FUNCTION invalidate_agent_rules()";
+         EXECUTE FUNCTION invalidate_agent_rules(); \
+     ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
+     UPDATE broker_identity SET version = 2; \
+     ALTER TABLE broker_identity \
+         ADD CONSTRAINT broker_identity_version_check CHECK (version = 2)";
 const PROXY_RULES: &str = include_str!("../../postgres/0007_proxy_rules.sql");
 const OLD_LOG: &str = include_str!("../fixtures/audit-0.34.0.jsonl");
 
@@ -136,10 +141,25 @@ impl Server {
         let output = self.run(args);
         let said = String::from_utf8(output.stderr).unwrap();
         assert!(!output.status.success(), "{args:?}: {said}");
-        for part in [file, "docs/postgres.md"] {
+        let guide = if file.starts_with("0010") {
+            "\"Upgrading from 0.36.0\" in docs/upgrading.md"
+        } else {
+            "docs/postgres.md"
+        };
+        for part in [file, guide] {
             assert!(said.contains(part), "{args:?}: {said}");
         }
         assert!(!said.contains("error returned"), "{args:?}: {said}");
+    }
+
+    /// Apply 0010, which must refuse because of `reason`.
+    fn refuses_one_path(&self, reason: &str) {
+        let refused = with_database(&self.db(), async |pool| {
+            sqlx::query(ONE_PATH).execute(pool).await.unwrap_err()
+        });
+        let said = refused.to_string();
+        assert!(said.contains("0010 changed nothing"), "{said}");
+        assert!(said.contains(reason), "{said}");
     }
 
     fn succeeds(&self, args: &[&str]) -> String {
@@ -244,11 +264,12 @@ fn whatever_migration_is_missing_access_can_be_listed() {
 
 #[test]
 fn without_0009_a_change_that_gives_access_names_it_and_works_once_it_is_applied() {
-    let server = Server::new(&[UNDO_CUTOVER]);
+    let server = Server::new(&[UNDO_ONE_PATH, PROXY_RULES, UNDO_CUTOVER]);
     for args in GIVING {
         server.names(args, "0009_audit_cutover.sql");
     }
     server.change(CUTOVER);
+    server.change(ONE_PATH);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -290,6 +311,38 @@ fn without_0010_a_change_that_gives_access_names_it_and_the_others_work() {
     assert_eq!(server.logged("agent_revoked"), 1);
     server.change(ONE_PATH);
     server.succeeds(&["agent", "add", "other"]);
+}
+
+/// Each time in an operator's words, and nothing has changed after it. The database prepares no
+/// more than one statement at a time, so this also checks that the file is one: `psql -f` goes
+/// on after an error, and would run whatever else there was.
+#[test]
+fn the_database_refuses_0010_where_it_does_not_belong() {
+    let version = "SELECT version FROM broker_identity";
+    // What 0010 would make of this request again is `agent`.
+    let request = "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body,
+             approval_token_hash, status, created_at, expires_at, decided_at, ended_by)
+         VALUES ('ended', 'bot', '', 'd', '{}', 't', 'cancelled', 1, 3, 2, 'caller timeout')";
+    let kept = "SELECT count(*) FROM requests WHERE ended_by = 'caller timeout'";
+
+    let server = Server::new(&[request]);
+    server.refuses_one_path("already applied");
+    assert_eq!((server.count(version), server.count(kept)), (3, 1));
+
+    let server = Server::new(&[UNDO_ONE_PATH, PROXY_RULES, UNDO_CUTOVER]);
+    server.refuses_one_path("lacks migration 0009");
+    assert_eq!(server.count(version), 1);
+
+    let server = Server::new(&[UNDO_ONE_PATH, PROXY_RULES]);
+    with_database(&server.db(), async |pool| {
+        let running = BrokerLease::claim(pool, || ()).await.unwrap();
+        server.refuses_one_path("a broker");
+        drop(running);
+    });
+    assert_eq!(server.count(version), 2);
+    let added = "SELECT count(*) FROM pg_attribute WHERE attrelid = 'requests'::regclass
+                 AND attname = 'listened' AND NOT attisdropped";
+    assert_eq!(server.count(added), 0);
 }
 
 /// What ended the requests of an earlier version is read from what it stored of them.

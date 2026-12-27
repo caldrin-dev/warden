@@ -1,3 +1,21 @@
+-- All of this file is one statement, so that it is applied whole or not at all, however it is run.
+-- In here, a query whose result nobody needs is a PERFORM.
+DO $migration$
+BEGIN
+    -- A broker holds this lock for as long as it runs: see `lease.rs`.
+    IF NOT pg_try_advisory_xact_lock(hashtextextended(current_schema(), 1)) THEN
+        RAISE EXCEPTION 'migration 0010 changed nothing: a broker, or a command that needs it stopped, is running on this database. Stop it, then apply 0010 again';
+    END IF;
+    -- A database that is being made has no row yet.
+    IF EXISTS (SELECT FROM broker_identity WHERE version < 2) THEN
+        RAISE EXCEPTION 'migration 0010 changed nothing: this database lacks migration 0009. Apply 0009 first';
+    ELSIF EXISTS (SELECT FROM broker_identity WHERE version > 2) THEN
+        RAISE EXCEPTION 'migration 0010 changed nothing: it is already applied to this database';
+    END IF;
+    -- A broker that just lost the lock can run for 4 s more. A database that is being made has
+    -- no broker, and no row to wait for.
+    PERFORM pg_sleep(5) FROM broker_identity;
+
 -- Whether a client has waited on the request with a long poll. Such a request ends once nobody
 -- waits for it any more. A broker that starts reads this to begin that time again.
 ALTER TABLE requests ADD COLUMN listened BOOLEAN NOT NULL DEFAULT false;
@@ -118,3 +136,12 @@ ALTER TABLE automatic_rules
 CREATE INDEX requests_counted ON requests (agent, created_at)
     WHERE (starts_with(approval_token_hash, 'automatic:')
            AND starts_with(dedupe_key, agent || '|operation|')) IS NOT TRUE;
+
+    -- Keep this last: version 3 says that all of the above is done. 0.36.0 looks for version 1
+    -- or 2, and without it uses no table of this schema.
+    ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check;
+    UPDATE broker_identity SET version = 3;
+    ALTER TABLE broker_identity
+        ADD CONSTRAINT broker_identity_version_check CHECK (version = 3);
+END;
+$migration$;

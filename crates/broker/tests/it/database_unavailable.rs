@@ -294,22 +294,30 @@ async fn a_connection_made_after_the_start_finds_no_table_of_another_deployment(
 /// does not help: whoever upgrades is looking.
 #[tokio::test]
 async fn a_database_that_lacks_a_migration_stops_the_server_at_once_and_names_it() {
-    for (undo, file) in [
+    for (undo, file, guide) in [
         (
             "ALTER TABLE $SCHEMA.unwritten_audit DROP COLUMN counted",
             "0009_audit_cutover.sql",
+            "docs/postgres.md",
         ),
-        ("DROP TABLE $SCHEMA.audit_entries", "0008_audit_entries.sql"),
         (
-            "ALTER TABLE $SCHEMA.requests DROP COLUMN listened",
+            "DROP TABLE $SCHEMA.audit_entries",
+            "0008_audit_entries.sql",
+            "docs/postgres.md",
+        ),
+        // All of 0010 but its end, as when it was cut off.
+        (
+            "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
+             UPDATE $SCHEMA.broker_identity SET version=2",
             "0010_one_approval_path.sql",
+            "docs/upgrading.md",
         ),
     ] {
         let start = Start::new().await;
         start.change(undo).await;
         let said = start.run_at_once().await.unwrap_err();
         assert!(said.contains(file), "{said}");
-        assert!(said.contains("docs/postgres.md"), "{said}");
+        assert!(said.contains(guide), "{said}");
         assert_eq!(start.told(), 0);
     }
 }

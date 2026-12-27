@@ -98,7 +98,11 @@ and nothing else stops you. In a public repository, such a commit can come from 
 - **Breaking:** apply migration 0010, which changes the tables of requests and operations and how
   a rule is tied to an agent's key. Without it the broker does not start, and the commands that
   give access or change it refuse. See [the upgrade
-  steps](docs/upgrading.md#how-long-a-request-waits).
+  steps](docs/upgrading.md#upgrading-from-0360).
+- **Breaking:** once migration 0010 is applied, the database refuses 0.36.0 and earlier. To go back,
+  [restore the backup into a new database](docs/upgrading.md#going-back-to-0360). The migration
+  refuses to run while a broker runs or when it is already applied, and is applied whole or not at
+  all.
 - **Breaking:** an operation of `warden launch` is [an ordinary
   request](docs/proxy-operation.md#a-call-is-a-request). It is listed in Pending and History,
   is approved on the same page as the others, and counts against the same limits. `warden

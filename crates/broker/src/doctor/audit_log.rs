@@ -69,8 +69,11 @@ pub(super) fn check(probe: AuditLogProbe) -> Check {
         AuditLogProbe::NotMigrated(missing) => Check::fail(
             NAME,
             format!("warden does not start: {missing}."),
-            "Do that, as \"The audit log moves to PostgreSQL\" in docs/upgrading.md says, then \
-             run doctor again: it has not judged the log.",
+            format!(
+                "Do that, as \"{}\" in docs/upgrading.md says, then run doctor again: it has not \
+                 judged the log.",
+                missing.upgrade_section()
+            ),
         ),
         AuditLogProbe::Refused(reason) => Check::fail(
             NAME,
@@ -185,24 +188,32 @@ mod tests {
     /// Without 0009 or 0010 the log itself is whole, and a server does not start.
     #[tokio::test]
     async fn a_migration_that_was_not_applied_fails_and_is_named() {
-        for (undo, file) in [
+        for (undo, file, section) in [
             (
                 "ALTER TABLE unwritten_audit DROP COLUMN counted",
                 "0009_audit_cutover.sql",
+                "The audit log moves to PostgreSQL",
             ),
-            ("DROP TABLE audit_entries", "0008_audit_entries.sql"),
             (
-                "ALTER TABLE requests DROP COLUMN listened",
+                "DROP TABLE audit_entries",
+                "0008_audit_entries.sql",
+                "The audit log moves to PostgreSQL",
+            ),
+            // All of 0010 but its end, as when it was cut off.
+            (
+                "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
+                 UPDATE broker_identity SET version = 2",
                 "0010_one_approval_path.sql",
+                "Upgrading from 0.36.0",
             ),
         ] {
             let files = three_entries().await;
-            sqlx::query(undo).execute(&files.pool).await.unwrap();
+            sqlx::raw_sql(undo).execute(&files.pool).await.unwrap();
             let check = check(probe(&store::fixture::deployment(&files.db)).await);
             assert_eq!(check.status, Status::Fail, "{check:?}");
-            let said = format!("{check:?}");
-            assert!(said.contains(file), "{said}");
-            assert!(said.contains("docs/postgres.md"), "{said}");
+            assert!(check.detail.contains(file), "{check:?}");
+            let action = check.action.unwrap();
+            assert!(action.contains(&format!("\"{section}\"")), "{action}");
         }
     }
 
