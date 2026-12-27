@@ -14,13 +14,13 @@ Tested against the live Tailscale API on 2026-12-27, with throwaway identities t
 
 ## Your decisions
 
-- **Approve this design?** I recommend yes: it is the only tested way to get one exact, short-lived token per request with nothing stored.
-- **A call that warden does not know: allow or refuse?** I recommend allow, with a red warning. It is sent with the whole ceiling except the right to make identities. Refusing blocks new Tailscale features until warden is updated.
+Nothing is open. You approved this design on 2026-12-27.
 
 What you already decided:
 
 - Warden gets its own signing key, separate from Nomad's (owner's decision).
 - One throwaway Tailscale identity per approved call, deleted right after (owner's decision).
+- A call that warden does not recognise can be approved, with a red warning. It is sent with the whole ceiling except the right to make identities (owner's decision).
 
 The tests changed one thing since you chose. Warden's standing identity must hold every scope that a session may ever get, not only the right to manage identities. So you set a ceiling once in Tailscale, and warden shows it.
 

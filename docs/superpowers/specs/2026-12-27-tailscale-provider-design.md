@@ -1,7 +1,6 @@
 # Tailscale as a provider, with no stored Tailscale secret
 
-Bead: `warden-ripo`. Status: design approved by the owner on 2026-12-27, except the
-open point under [What a call is](#what-a-call-is).
+Bead: `warden-ripo`. Status: design approved by the owner on 2026-12-27.
 
 ## Intent
 
@@ -204,11 +203,11 @@ answer names the missing scope: warden cannot make that call, so it says so and 
 nobody.
 
 **A call that warden does not know,** or could read in two ways, is matched by its exact
-method and path, as for Nomad. Warden cannot tell its scopes. **Open, for the owner:**
-the recommended answer is that the page warns in red that the call is unknown, and that
-it is sent with every scope of the ceiling except `federated_keys`, which is warden's
-own right to make identities and is given only to a call that warden knows to need it.
-The other answer is to refuse such a call and say that this version does not know it.
+method and path, as for Nomad. Warden cannot tell its scopes. The page warns in red
+that the call is unknown, and that it is sent with every scope and tag of the ceiling
+except `federated_keys`, which is warden's own right to make identities and is given
+only to a call that warden knows to need it (the owner's decision: allow with a
+warning, not refuse). A rule for such a call says the same.
 
 ### What the owner is told
 
