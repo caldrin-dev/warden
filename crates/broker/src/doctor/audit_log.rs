@@ -215,7 +215,13 @@ mod tests {
             (
                 "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
                  UPDATE broker_identity SET version = 4",
-                "0012_approvers.sql",
+                "0012_operation_not_sent.sql",
+                "Upgrading from 0.38.0",
+            ),
+            (
+                "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
+                 UPDATE broker_identity SET version = 5",
+                "0013_approvers.sql",
                 "Upgrading from 0.38.0",
             ),
         ] {

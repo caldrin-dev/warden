@@ -411,7 +411,7 @@ impl Requests {
             Status::Approved => RequestStatus::Error {
                 message: APPROVED.to_owned(),
             },
-            Status::Uncertain | Status::Completed => {
+            Status::Uncertain | Status::Completed | Status::NeverSent(_) => {
                 let became = self.call_words(id).await?.ok_or_else(no_record)?;
                 RequestStatus::Error {
                     message: format!("{USED} {became}"),

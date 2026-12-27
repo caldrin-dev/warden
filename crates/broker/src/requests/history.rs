@@ -132,14 +132,17 @@ macro_rules! select_history {
            d.revision, d.reused=1 AS reused, f.reason, g.id AS grant_id, g.request_id AS grant_request,
            COALESCE(g.window_secs, a.ends_at - a.approved_at) AS window_secs,
            COALESCE(g.not_after, CASE WHEN o.phase = 'approved' THEN o.live_until END, a.ends_at) AS not_after,
-           COALESCE(g.revoked_at, CASE WHEN o.phase = 'revoked' THEN o.changed END, a.revoked_at) AS revoked_at,
-           COALESCE(g.revoked_by, CASE WHEN o.phase = 'revoked' THEN o.ended_by END) AS revoked_by, g.unused_secs,
+           COALESCE(g.revoked_at, CASE WHEN o.phase = 'revoked'
+               AND o.ended_by <> 'login refused' THEN o.changed END, a.revoked_at) AS revoked_at,
+           COALESCE(g.revoked_by, CASE WHEN o.phase = 'revoked'
+               AND o.ended_by <> 'login refused' THEN o.ended_by END) AS revoked_by, g.unused_secs,
            CASE WHEN json_valid(g.view) THEN json_extract(g.view, '$.access.permissions') END
                AS permissions,
            NOT json_valid(g.view) AS view_damaged, t.withheld,
            o.phase AS call_phase, o.http_status, e.is_over AS call_over,
            o.ended_by IS NOT DISTINCT FROM 'broker restarted' AS restarted,
-           s.steps, s.steps_answered, s.last_step, s.step_status
+           s.steps, s.steps_answered, s.last_step, s.step_status,
+           o.ended_by AS call_ended_by, o.login_status, s.step_ended_by, s.step_login_status
     FROM ",
             $requests,
             " r
@@ -154,12 +157,13 @@ macro_rules! select_history {
             " a ON a.request_id = r.id
     LEFT JOIN LATERAL (
         SELECT count(*) AS steps, max(c.phase) AS last_step,
-               max(c.http_status) AS step_status, count(c.http_status) AS steps_answered
+               max(c.http_status) AS step_status, count(c.http_status) AS steps_answered,
+               max(c.ended_by) AS step_ended_by, max(c.login_status) AS step_login_status
         FROM proxy_operations c WHERE c.parent = o.operation) s ON true
     LEFT JOIN LATERAL (
         SELECT over.is_over,
                CASE WHEN r.ended_by = 'caller timeout' THEN 'caller_timeout'
-                    WHEN o.phase = 'revoked' THEN 'revoked'
+                    WHEN o.phase = 'revoked' AND o.ended_by <> 'login refused' THEN 'revoked'
                     WHEN o.phase = 'approved' AND o.live_until <= $6 THEN 'expired'
                     WHEN o.phase = 'approved' AND over.is_over THEN 'revoked' END AS ended
         FROM (SELECT ",

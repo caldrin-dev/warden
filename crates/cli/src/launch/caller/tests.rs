@@ -83,6 +83,23 @@ async fn a_call_without_an_answer_is_named_beside_those_that_had_one() {
     assert_eq!(said.matches("PUT /unusable").count(), 1, "{said}");
 }
 
+/// A call that the broker says it never sent changed nothing, and has no outcome to check, also
+/// when the tool left while warden logged in.
+#[tokio::test]
+async fn a_call_that_was_never_sent_is_not_named() {
+    for has_left in [false, true] {
+        let sent = Sent::default();
+        let caller = sent_by(&sent, "PUT /never", true).await;
+        if has_left {
+            sent.leave(&caller);
+        }
+        sent.never_sent(&caller);
+        assert_eq!(sent.to_check(), None, "left: {has_left}");
+        assert!(!sent.is_open());
+        assert!(!sent.has_left_any());
+    }
+}
+
 #[tokio::test]
 async fn only_answered_calls_that_may_have_changed_something_are_named() {
     let sent = Sent::default();

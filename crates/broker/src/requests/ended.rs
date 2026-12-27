@@ -65,6 +65,7 @@ impl Ended {
             EndedBy::AgentRevoked | EndedBy::Rule | EndedBy::KeyChanged => "Revoked",
             EndedBy::NoAnswer | EndedBy::NoRepositories | EndedBy::NotSent => "Expired",
             EndedBy::NotNotified => "Failed",
+            EndedBy::LoginRefused => "Not sent",
         }
     }
 
@@ -93,6 +94,7 @@ impl Ended {
             EndedBy::NotNotified => "warden could not notify you of it.",
             EndedBy::NoRepositories => "It named no repositories, which warden no longer accepts.",
             EndedBy::NotSent => "It was not sent in time.",
+            EndedBy::LoginRefused => "warden could not log in to the provider.",
         };
         said.to_owned()
     }
@@ -108,7 +110,9 @@ impl Ended {
             EndedBy::NotNotified => "the owner could not be notified".to_owned(),
             EndedBy::NoRepositories => "it named no repositories".to_owned(),
             EndedBy::NotSent => NOT_SENT.to_owned(),
-            EndedBy::Rule | EndedBy::KeyChanged => happened(self.by).to_owned(),
+            EndedBy::Rule | EndedBy::KeyChanged | EndedBy::LoginRefused => {
+                happened(self.by).to_owned()
+            }
             by => format!("{} before the owner decided", happened(by)),
         };
         proto::Ended {
@@ -132,6 +136,7 @@ const fn happened(by: EndedBy) -> &'static str {
         EndedBy::KeyChanged => {
             "this agent got a new key, which stopped the automatic approval rule behind it"
         }
+        EndedBy::LoginRefused => "warden could not log in to the provider",
         // These end a request that waits, or come from the time alone.
         EndedBy::NoAnswer | EndedBy::NotNotified | EndedBy::NoRepositories | EndedBy::NotSent => {
             "it is over"
@@ -147,7 +152,9 @@ const NOT_SENT: &str = "it was approved, and not sent in time";
 fn approval_ended(by: EndedBy) -> proto::Ended {
     let reason = match by {
         EndedBy::NotSent => NOT_SENT.to_owned(),
-        EndedBy::Owner | EndedBy::Rule | EndedBy::KeyChanged => happened(by).to_owned(),
+        EndedBy::Owner | EndedBy::Rule | EndedBy::KeyChanged | EndedBy::LoginRefused => {
+            happened(by).to_owned()
+        }
         by => format!("{} after it was approved", happened(by)),
     };
     proto::Ended {
@@ -427,7 +434,13 @@ mod tests {
         taken.sort_unstable();
         let mut known: Vec<&str> = EndedBy::ALL.map(EndedBy::as_str).to_vec();
         // These end approved calls only.
-        let of_calls = [EndedBy::NotSent, EndedBy::Rule, EndedBy::KeyChanged].map(EndedBy::as_str);
+        let of_calls = [
+            EndedBy::NotSent,
+            EndedBy::Rule,
+            EndedBy::KeyChanged,
+            EndedBy::LoginRefused,
+        ]
+        .map(EndedBy::as_str);
         known.retain(|word| !of_calls.contains(word));
         known.sort_unstable();
         assert_eq!(taken, known);

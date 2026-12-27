@@ -5,6 +5,7 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use super::recorded::signed;
+use super::requests::answer;
 use super::{Algorithm, Fixture, request};
 
 const SAID: &str = "The command stopped waiting, or lost contact with warden, before you answered.";
@@ -119,6 +120,7 @@ async fn a_sent_call_stays_sent() {
     let (reference, url, _) = f.propose().await;
     f.approve(&url).await;
     let send = json!({"operation_b64":reference["operation_b64"],"request":request()});
+    answer(&f);
     drop(f.post("use", &send).await);
     let before = f.status(&reference).await;
     let after = abandon(&f, &reference).await;

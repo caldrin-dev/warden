@@ -743,7 +743,10 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
   the end of its launch or of the rule that approved it, or a restart. It also means that the
   owner, the revocation of its agent, the end of its rule or a restart ended a deployment after
   its plan was answered. `uncertain` means that the approval was used and no answer is on record,
-  and it stays so when the operation is cancelled or revoked.
+  and it stays so when the operation is cancelled or revoked. `{"never_sent":{"status":403}}`
+  means that the approval was used and the call was never sent, because warden could not log in
+  to the provider or set the call up. `status` is that of the provider's refusal of the login,
+  or `null` if the provider gave none. Nothing was changed, and the launch can ask again.
 - `POST /v1/launch/abandon` takes only `operation_b64` too, and says that the command which made
   the operation stopped waiting for it, for example because the tool closed its connection to
   the launcher. An operation that still waits becomes `cancelled`, and an approved one that was
@@ -759,7 +762,9 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
   The reply contains numeric HTTP `status`, projected `headers` in the
   same pair format, and `body_b64`. An uncertain outcome, including
   disconnect after submission, requires independent reconciliation.
-  Never automatically resubmit. An answer other than 200 does not say that nothing was sent.
+  Never automatically resubmit. An answer other than 200 does not say that nothing was sent:
+  ask `status`, which answers `never_sent` when nothing was. Then the message of the answer,
+  503, begins `Not sent:`.
   502 with a message of the broker means that the call was sent and answered, but the answer
   ends the deployment, for example because the plan cannot place every group of the job.
   The launcher allows 310 seconds for this
@@ -1177,6 +1182,7 @@ brokers of 0.36.0 and earlier.
 | `automatic approval rule stopped` | Only for an operation: the [rule](proxy-operation.md#always-approve-a-type-of-call) behind its approval was paused, removed or changed, or needs the owner's review. It never ends an operation that still waits for the owner. |
 | `agent key changed` | Only for an operation: the agent got a new key, which stopped the rule behind the approval. It never ends an operation that still waits for the owner. |
 | `not sent in time` | Only for an operation: it was approved, and not sent within five minutes, or before the rule that approved it reached its end date. |
+| `login refused` | Only for an operation: its approval was used, and warden could not log in to the provider or set the call up, so it was never sent. The name stays when the provider gave no refusal. |
 | `no repositories named` | A request of an earlier version for a GitHub token that named no repositories. |
 
 An [operation of `warden launch`](#launcher-operations) that still waits is also `cancelled`
@@ -1188,7 +1194,8 @@ Once the owner or a rule approved it, the state is:
   these holds. The launch can still use the approval, or it used it. Then `message` says how far
   the operation went, in the words that the owner reads in History: completed, refused by the
   provider, answered with a redirect or an error, or outcome unknown, and for a
-  deployment which step that was.
+  deployment which step that was. A message with `Not sent:` means that nothing was sent,
+  and you can ask again.
   After an error (HTTP status 500 or above) or an unknown outcome, the operation may have been
   carried out, whatever ended it since: check with a separate read, and never repeat it blindly.
 - `revoked`: the approval ended before the launch used it, because the agent cancelled it, the

@@ -321,7 +321,13 @@ async fn a_database_that_lacks_a_migration_stops_the_server_at_once_and_names_it
         (
             "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
              UPDATE $SCHEMA.broker_identity SET version=4",
-            "0012_approvers.sql",
+            "0012_operation_not_sent.sql",
+            "\"Upgrading from 0.38.0\" in docs/upgrading.md",
+        ),
+        (
+            "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
+             UPDATE $SCHEMA.broker_identity SET version=5",
+            "0013_approvers.sql",
             "\"Upgrading from 0.38.0\" in docs/upgrading.md",
         ),
     ] {

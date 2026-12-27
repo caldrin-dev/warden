@@ -6,9 +6,10 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
-**Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0012 with its
+**Schedule a stopped upgrade.** Stop the broker, back up the database, apply [migration
+0012](docs/postgres.md#migration-0012) and [migration 0013](docs/postgres.md#migration-0013) with its
 grant, then start the new version. Follow [the upgrade steps](docs/upgrading.md#upgrading-from-0380) in
-order. The new broker does not start without 0012, and 0.38.0 refuses the database once it is applied.
+order. The new broker does not start without both, and 0.38.0 refuses the database once they are applied.
 **The backup made before is the only way back**, and going back loses what happened since.
 
 ### Added
@@ -17,11 +18,15 @@ order. The new broker does not start without 0012, and 0.38.0 refuses the databa
   an approval screen, for a time that you choose. Only your passkey can approve it, on a page that says in
   red what the role allows and shows the whole fingerprint of the key before the button. History says when
   the role ends. Nothing uses the roles yet. The new broker needs
-  [migration 0012](docs/upgrading.md#upgrading-from-0380).
+  [migration 0013](docs/upgrading.md#upgrading-from-0380).
 
 ### Changed
 
 - An agent or a device cannot be added under the name of a trusted app, nor get the key of one.
+- An approved call that was never sent, because Nomad refused or did not answer warden's own
+  login, or warden could not log in or set the call up, now says `Not sent: … Nothing was
+  changed, and you can ask again.` in History, to the agent and to the launcher. It used to read as one that may
+  have been carried out.
 
 ## [0.38.0] - 2026-12-27
 

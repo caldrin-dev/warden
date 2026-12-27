@@ -8,8 +8,16 @@ whoever holds it. The page has a red warning of what the role allows, before any
 wrote, and the whole fingerprint of the key. Only the passkey can approve it, one app and one role at a time:
 no rule and no request for several permissions can. The agent proves that it can sign with the key, for this broker,
 app and role. The audit log has a new event, `trusted_app_enabled`. This is part of risk 1, whose rating does
-not change. The state version rises to 5, so 0.38.0 refuses the database, and going back means restoring
+not change. The state version rises to 6, so 0.38.0 refuses the database, and going back means restoring
 the backup. See [the threat model](threat-model.md#approval-binding).
+
+**2026-12-27, calls that were never sent.** When warden's own login to Nomad, or what it sets up
+for a call, fails before the call is sent, warden now records that the call was never sent, and says
+so to the owner and the agent, instead of that it may have been carried out. The approval stays
+spent, so asking again takes a new decision or a saved rule. A call of which warden cannot tell
+whether it was sent still reads as one that may have been carried out, and so does one whose record
+cannot be written. Nothing more is allowed, and no rating changes. The state version rises to 5, so
+0.38.0 refuses the database, and going back means restoring the backup.
 
 **2026-12-27, release 0.38.0: asking ahead.** Reviewed the changes since 0.37.0. The entries
 below, down to the one for release 0.37.0, are part of this release. An agent can now check what it

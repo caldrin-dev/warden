@@ -1,7 +1,7 @@
 //! One supervised allocation stream. The broker owns the upstream socket.
 use super::{
-    Action, Classification, Error, Guard, Method, Projection, Provider, Request, Transport,
-    actions, digest, identity, prepare, remaining,
+    Action, Classification, Error, Guard, Method, Prepared, Projection, Provider, Request, Sent,
+    Transport, actions, digest, identity, prepare, remaining,
 };
 use std::collections::BTreeMap;
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -243,9 +243,27 @@ pub async fn stream(
     request: Request<'_>,
     input: Receiver<Vec<u8>>,
     output: Sender<Frame>,
+) -> Sent<u16> {
+    let Some((mode, _)) = inspect(request) else {
+        return Sent::Unknown;
+    };
+    let ready = match prepare(&guard, request).await {
+        Ok(ready) => ready,
+        Err(why) => return why.into(),
+    };
+    carry(guard, mode, ready, input, output)
+        .await
+        .map_or(Sent::Unknown, Sent::Answered)
+}
+
+/// Send the prepared call and pass on what it streams, until it ends.
+async fn carry(
+    guard: Guard<'_>,
+    mode: Mode,
+    mut ready: Prepared,
+    input: Receiver<Vec<u8>>,
+    output: Sender<Frame>,
 ) -> Option<u16> {
-    let (mode, _) = inspect(request)?;
-    let mut ready = prepare(&guard, request).await?;
     let key = generate_key();
     if matches!(mode, Mode::Exec { .. }) {
         *ready.call.version_mut() = http::Version::HTTP_11;

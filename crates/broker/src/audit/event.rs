@@ -781,7 +781,7 @@ pub enum AuditEvent {
         /// by brokers from before operations were requests.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         request_id: Option<Id>,
-        /// Who or what ended it, for the outcomes `revoked` and `stopped`. Left out
+        /// Who or what ended it, for the outcomes `revoked`, `stopped` and `never-sent`. Left out
         /// otherwise, and by brokers from before operations were requests.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<String>,
@@ -793,7 +793,7 @@ pub enum AuditEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         revision: Option<i64>,
         /// The HTTP status that the provider answered, for the outcome `completed`: from 400
-        /// on the provider refused the call or failed. Left out otherwise, and by brokers from
+        /// on the provider refused the call or failed. For `never-sent`, that of the refused login, if it gave one. Left out otherwise, and by brokers from
         /// before operations were requests.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         http_status: Option<u16>,

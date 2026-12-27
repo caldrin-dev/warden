@@ -111,9 +111,10 @@ async fn connect(deployment: &Deployment, used: For, new: bool) -> Result<PgPool
                 let exists: bool = sqlx::query_scalar(HAS_IDENTITY)
                     .bind(expected.schema()).fetch_one(&mut *conn).await?;
                 // Migration 0009 makes version 2 of version 1, 0010 version 3 of that, 0011
-                // version 4 and 0012 version 5. Some commands run before them: `missing_migration` stops the others.
+                // version 4, 0012 version 5 and 0013 version 6. Some commands run before them:
+                // `missing_migration` stops the others.
                 let ours = exists && sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM broker_identity WHERE version IN (1,2,3,4,5) AND deployment=$1)")
+                    "SELECT EXISTS (SELECT 1 FROM broker_identity WHERE version IN (1,2,3,4,5,6) AND deployment=$1)")
                     .bind(expected.id().as_str()).fetch_one(&mut *conn).await?;
                 if !ours {
                     // An unrecognized connection must never resolve a broker table, even
@@ -197,13 +198,16 @@ pub async fn initialize() -> Result<(PgPool, Deployment)> {
     sqlx::raw_sql(include_str!("../postgres/0011_request_sets.sql"))
         .execute(&mut *tx)
         .await?;
-    sqlx::raw_sql(include_str!("../postgres/0012_approvers.sql"))
+    sqlx::raw_sql(include_str!("../postgres/0012_operation_not_sent.sql"))
+        .execute(&mut *tx)
+        .await?;
+    sqlx::raw_sql(include_str!("../postgres/0013_approvers.sql"))
         .execute(&mut *tx)
         .await?;
     sqlx::query("INSERT INTO broker_run_time (id,secs) VALUES(1,0)")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("INSERT INTO broker_identity (version,deployment,audience) VALUES(5,$1,$2)")
+    sqlx::query("INSERT INTO broker_identity (version,deployment,audience) VALUES(6,$1,$2)")
         .bind(deployment.id().as_str())
         .bind(Audience::random().as_str())
         .execute(&mut *tx)
@@ -335,10 +339,18 @@ pub enum MissingMigration {
         self.upgrade_section()
     )]
     RequestSets,
-    /// There are no tables for the apps that the owner trusts.
+    /// The table of operations is that of 0.38.0, which cannot say that a call was never sent.
     #[error(
         "the database lacks migration 0012. With warden stopped, apply \
-         crates/broker/postgres/0012_approvers.sql and its grants as the owner of the schema: \
+         crates/broker/postgres/0012_operation_not_sent.sql as the owner of the schema: see \
+         \"{}\" in docs/upgrading.md",
+        self.upgrade_section()
+    )]
+    OperationNotSent,
+    /// There are no tables for the apps that the owner trusts.
+    #[error(
+        "the database lacks migration 0013. With warden stopped, apply \
+         crates/broker/postgres/0013_approvers.sql and its grants as the owner of the schema: \
          see \"{}\" in docs/upgrading.md",
         self.upgrade_section()
     )]
@@ -352,7 +364,7 @@ impl MissingMigration {
             Self::AuditEntries | Self::AuditCutover => "The audit log moves to PostgreSQL",
             Self::OneApprovalPath => "Upgrading from 0.36.0",
             Self::RequestSets => "Upgrading from 0.37.0",
-            Self::Approvers => "Upgrading from 0.38.0",
+            Self::OperationNotSent | Self::Approvers => "Upgrading from 0.38.0",
         }
     }
 }
@@ -379,8 +391,9 @@ pub(crate) async fn missing_migration(
         match version {
             None | Some(..=2) => Some(MissingMigration::OneApprovalPath),
             Some(3) => Some(MissingMigration::RequestSets),
-            Some(4) => Some(MissingMigration::Approvers),
-            Some(5..) => None,
+            Some(4) => Some(MissingMigration::OperationNotSent),
+            Some(5) => Some(MissingMigration::Approvers),
+            Some(6..) => None,
         }
     })
 }
@@ -428,6 +441,7 @@ pub async fn open_audit_log(deployment: &Deployment, read_only: bool) -> Result<
             MissingMigration::AuditCutover
             | MissingMigration::OneApprovalPath
             | MissingMigration::RequestSets
+            | MissingMigration::OperationNotSent
             | MissingMigration::Approvers,
         ) => Ok(pool),
     }

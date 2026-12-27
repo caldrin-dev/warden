@@ -131,7 +131,7 @@ async fn revoking_the_deployment_after_planning_blocks_registration() {
 // warden-wnic.4: a stale launch snapshot cannot outlive revocation of the plan.
 #[tokio::test]
 async fn revocation_after_launch_check_stops_the_registration_before_send() {
-    use warden_broker::operation::{Error, Ledger, Status};
+    use warden_broker::operation::{Error, Ledger, Sent, Status};
     use warden_broker_proto::operation::{Request, Transport};
     let f = Fixture::new().await;
     let body = deploy(&f);
@@ -169,7 +169,7 @@ async fn revocation_after_launch_check_stops_the_registration_before_send() {
             async |guard| {
                 ledger.revoke(&root).await.unwrap();
                 assert!(matches!(guard.before_send().await, Err(Error::Refused)));
-                None::<u16>
+                Sent::<u16>::Unknown
             },
         )
         .await;

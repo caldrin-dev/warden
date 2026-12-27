@@ -12,8 +12,7 @@ BEGIN
     -- In place of a limit of the role or the database, so that it does not wait for ever for a
     -- session that was left open.
     SET LOCAL lock_timeout TO '30s';
-    -- A broker holds this lock for as long as it runs: see `lease.rs`. One of 0.38.0 would serve on
-    -- after this, as it looks at the version only when it connects.
+    -- A broker holds this lock for as long as it runs: see `lease.rs`.
     IF NOT pg_try_advisory_xact_lock(hashtextextended(current_schema(), 1)) THEN
         RAISE EXCEPTION 'migration 0012 changed nothing: a broker, or a command that needs it stopped, is running on this database. Stop it, then apply 0012 again';
     END IF;
@@ -27,35 +26,25 @@ BEGIN
     -- no broker, and no row to wait for.
     PERFORM pg_sleep(5) FROM broker_identity;
 
-    -- Apps that the owner trusts, each by its key. An agent never has the name or the key of one,
-    -- which the broker checks, as the two are in different tables.
-    CREATE TABLE trusted_apps (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        public_key TEXT NOT NULL,
-        -- For ever: a removed key is never trusted again.
-        key_fingerprint TEXT NOT NULL UNIQUE,
-        created_at BIGINT NOT NULL,
-        removed_at BIGINT
-    );
-    CREATE UNIQUE INDEX trusted_apps_name ON trusted_apps (name) WHERE removed_at IS NULL;
-    -- What an app may do, and until when. Each row is one approval by the owner's passkey.
-    CREATE TABLE trusted_app_roles (
-        request_id TEXT PRIMARY KEY REFERENCES requests(id),
-        app_id TEXT NOT NULL REFERENCES trusted_apps(id),
-        role TEXT NOT NULL CHECK (role IN ('launcher','approval_screen')),
-        passkey_id TEXT NOT NULL,
-        approved_at BIGINT NOT NULL,
-        ends_at BIGINT NOT NULL CHECK (ends_at > approved_at),
-        -- When a later approval of the same role took its place, or the owner removed it.
-        removed_at BIGINT
-    );
-    CREATE UNIQUE INDEX trusted_app_roles_live ON trusted_app_roles (app_id, role)
-        WHERE removed_at IS NULL;
+    -- An approved call that was never sent, because warden's own login or setup failed:
+    -- its approval was used, and it ends as `revoked` by `login refused`.
+    ALTER TABLE proxy_operations
+        -- The HTTP status that the provider answered the login with, if it did.
+        ADD COLUMN login_status BIGINT CHECK (login_status BETWEEN 100 AND 999),
+        DROP CONSTRAINT proxy_operations_ended_by_check,
+        ADD CONSTRAINT proxy_operations_ended_by_check
+            CHECK (ended_by IN ('owner','agent','launch closed','launch not renewed',
+                                'agent revoked','broker restarted','caller timeout',
+                                'automatic approval rule stopped','agent key changed',
+                                'login refused')),
+        DROP CONSTRAINT proxy_operations_ended,
+        ADD CONSTRAINT proxy_operations_ended CHECK (
+            stopped = (ended_by IS NOT NULL) AND (stopped OR phase <> 'revoked')
+            AND (ended_by IS DISTINCT FROM 'login refused' OR phase = 'revoked')
+            AND (login_status IS NULL OR ended_by IS NOT DISTINCT FROM 'login refused'));
 
-    -- 0.38.0 cannot read a request to trust an app, nor the entry for its approval, so it must not
-    -- run on this database. It looks for version 1, 2, 3 or 4, and without it uses no table of this
-    -- schema. Keep this last: version 5 says that all of the above is done.
+    -- An earlier broker cannot read a call that ended so, so it must not run on this database.
+    -- Keep this last: version 5 says that all of the above is done.
     ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check;
     UPDATE broker_identity SET version = 5;
     ALTER TABLE broker_identity
