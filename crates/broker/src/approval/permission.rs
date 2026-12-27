@@ -4,7 +4,7 @@
 use warden_broker_proto::{Id, Window};
 
 use super::automatic::rule_from_request;
-use super::checked::Recorded;
+use super::checked::{Gave, Recorded};
 use super::grant::validity;
 use super::passkeys::Assertion;
 use crate::AppState;
@@ -43,14 +43,13 @@ pub(super) async fn approve(
     assertion: Assertion,
 ) -> Result<Recorded, RequestError> {
     let ends = rule.scopes.iter().find_map(|scope| scope.expires_at);
-    let rule = state
+    state
         .requests
         .approve_permission(link, id, rule, assertion)
         .await?;
     tracing::info!(request = %id, "permission approved");
     Ok(Recorded {
         message: format!("Approved for {window}."),
-        not_after: None,
-        rule: Some((rule, ends)),
+        gave: Gave::Rule { ends },
     })
 }

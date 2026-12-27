@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 use crate::operation::{OperationAccess, Provider};
 use crate::release::{CommitId, ReleaseTag, RepoName};
 use crate::signing::MAX_TARGET_LEN;
-use crate::{Access, GithubTokenAccess, Id, ParseError, SecretName, TargetName, UnixUser, Window};
+use crate::{
+    Access, GithubTokenAccess, Id, ParseError, SecretName, TargetName, TrustedAppAccess, UnixUser,
+    Window,
+};
 
 /// Most needs in one call.
 pub const MAX_NEEDS: usize = 20;
@@ -103,6 +106,8 @@ enum StrictAccess {
     },
     Operation(Box<OperationAccess>),
     Permission(Box<OperationPermission>),
+    #[serde(rename = "trusted_app")]
+    TrustedApp(Box<TrustedAppAccess>),
 }
 
 /// One permission, and how long it is needed from now.
@@ -287,7 +292,9 @@ mod tests {
                 "method": "PUT", "path": "/v1/jobs", "digest": "1".repeat(64),
                 "generation": "2".repeat(32), "deployment": false, "logs": false}),
             Access::Operation(_) => operation(|_| {}).get("access")?.clone(),
-            Access::Permission(_) => return None,
+            Access::Permission(_) => json!({"kind": "trusted_app", "app": "desk-app",
+                "role": "launcher", "public_key": "key", "proof": "proof"}),
+            Access::TrustedApp(_) => return None,
         })
     }
 

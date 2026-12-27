@@ -15,7 +15,7 @@ use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
 use super::{
     MAX_PENDING_SECS, RELAY_NOT_CONFIGURED, ReleaseFacts, RequestError, Requests, Scope,
-    approval_token, begin, check_ed25519, github_scope, release,
+    approval_token, begin, check_ed25519, github_scope, release, trusted_app,
 };
 use crate::audit::Log;
 use crate::audit::{AuditEvent, bounded_text};
@@ -80,6 +80,7 @@ fn known_slot(agent: &AgentName, access: &Access) -> Option<String> {
         Access::Release {
             repository, tag, ..
         } => Some(release::slot(agent, repository, tag)),
+        Access::TrustedApp(asked) => Some(trusted_app::slot(agent, asked)),
     }
 }
 
@@ -88,7 +89,11 @@ pub(super) fn check_form(access: &Access) -> Result<(), RequestError> {
     match access {
         Access::Ssh { public_key, .. } => check_ed25519(public_key),
         Access::GithubToken(github) => github_scope::owner(&github.repositories).map(drop),
-        Access::Api { .. } | Access::CommitSigning {} | Access::Release { .. } => Ok(()),
+        // Whether whoever asks has the key of an app takes the database: see `repeated`.
+        Access::Api { .. }
+        | Access::CommitSigning {}
+        | Access::Release { .. }
+        | Access::TrustedApp(_) => Ok(()),
         Access::Permission(wanted) => Permission::asked(wanted)
             .map(drop)
             .map_err(|reason| RequestError::Rejected(reason.to_owned())),
@@ -301,6 +306,9 @@ impl Requests {
         key: Option<&str>,
     ) -> Result<Option<CreatedResponse>, RequestError> {
         check_form(access)?;
+        if let Access::TrustedApp(asked) = access {
+            self.check_trusted_app(asked).await?;
+        }
         if let Some(slot) = known_slot(agent, access) {
             // A stale pending row past its expiry must not hold the slot.
             self.expire_due(Scope::Dedupe(slot)).await?;
@@ -367,8 +375,8 @@ impl Requests {
         checked: &mut Checked,
     ) -> Result<Option<CreatedResponse>, RequestError> {
         // Its check found that no rule allows it for long enough, and a rule approves calls,
-        // never another rule.
-        if matches!(req.access, Access::Permission(_)) {
+        // never another rule. Only the passkey makes an app trusted.
+        if matches!(req.access, Access::Permission(_) | Access::TrustedApp(_)) {
             return Ok(None);
         }
         // An operator-enrolled GET always keeps its exact URL and request
@@ -548,6 +556,8 @@ impl Requests {
                 self.check_permission(agent, wanted, req.window).await?;
                 summary_ahead(wanted)
             }
+            // `repeated` checked it, and the transaction that approves it does so again.
+            Access::TrustedApp(asked) => asked.summary(),
             Access::Operation(_) => return Err(made_by_launch()),
         };
         let dedupe_key = known_slot(agent, &req.access)

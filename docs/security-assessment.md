@@ -7,6 +7,17 @@ can do in the tailnet what the parent can, and make identities there: risks 10 a
 rating, as the owner chooses the parent's scopes. Tokens and passes stay in memory and out of logs and errors, and
 an answer of Tailscale is never repeated in either.
 
+**2026-12-27, trusting an app.** An agent can ask the owner to [trust an app](trusted-apps.md), by the
+app's own key, as a launcher or as an approval screen, until a date. Warden keeps the key and the role, and
+nothing uses them yet, so no access follows from an approval in this version. What is new is that an agent
+can propose an app under a harmless name, and an owner who approves without comparing the key would trust
+whoever holds it. The page has a red warning of what the role allows, before anything that the agent
+wrote, and the whole fingerprint of the key. Only the passkey can approve it, one app and one role at a time:
+no rule and no request for several permissions can. The agent proves that it can sign with the key, for this broker,
+app and role. The audit log has a new event, `trusted_app_enabled`. This is part of risk 1, whose rating does
+not change. The state version rises to 6, so 0.38.0 refuses the database, and going back means restoring
+the backup. See [the threat model](threat-model.md#approval-binding).
+
 **2026-12-27, warden's own issuer.** warden can hold a signing identity that other services trust by
 federation, in one 1Password item. This adds the item, the command
 that writes the issuer's two public files, and doctor's check of what is published. The key is one more secret

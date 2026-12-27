@@ -26,6 +26,11 @@ use crate::requests::{
     Clock, StoredEntries, SystemClock, begin_recorded, commit_recorded, write_entries,
 };
 
+mod unique;
+
+use self::unique::{check_key_free, check_not_app_name};
+pub(crate) use self::unique::{is_agent_key, is_agent_name};
+
 /// Prefix of every agent key.
 const KEY_PREFIX: &str = "wdn_";
 
@@ -163,8 +168,9 @@ pub enum AgentError {
     /// A device may only be revoked, never converted.
     #[error("revoke the device and enrol a new agent instead")]
     Device,
-    /// An agent with this name exists already (revoked agents keep their name).
-    #[error("agent already exists")]
+    /// An agent or a trusted app with this name exists already (revoked agents and removed
+    /// apps keep their name).
+    #[error("an agent or a trusted app with this name already exists")]
     AlreadyExists,
     /// No agent matches.
     #[error("unknown agent")]
@@ -178,6 +184,9 @@ pub enum AgentError {
     /// Another agent has registered this public key.
     #[error("this key is already registered to agent {0} (revoked agents keep their key)")]
     KeyInUse(AgentName),
+    /// A trusted app has this public key.
+    #[error("this key is of a trusted app (removed apps keep their key)")]
+    KeyTaken,
     /// Making the change and recording it, which is one commit, failed. The change was not
     /// made, unless the database did not answer: the text says which.
     #[error("{}", .0.of_change("warden-server agent list"))]
@@ -334,6 +343,7 @@ pub async fn add_device_with_reads(
             .collect(),
     }];
     let mut tx = begin_recorded(audit, pool, &events).await?;
+    check_not_app_name(&mut tx, name).await?;
     let result = sqlx::query("INSERT INTO agents(name, key_hash, created_at) VALUES ($1, $2, $3)")
         .bind(name.as_str())
         .bind(format!("device:{name}"))
@@ -371,6 +381,7 @@ async fn insert_bearer(
     conn: &mut sqlx::PgConnection,
     name: &AgentName,
 ) -> Result<AgentKey, AgentError> {
+    check_not_app_name(conn, name).await?;
     let key = AgentKey::generate()?;
     let result = sqlx::query(
         "INSERT INTO agents (name, auth_kind, key_hash, created_at) VALUES ($1, 'bearer', $2, $3)",
@@ -419,26 +430,6 @@ pub async fn add_audited(
     Ok(key)
 }
 
-/// The agent other than `name` that has registered `key`, if any. Revoked
-/// agents keep their key, so they count.
-async fn other_key_owner(
-    tx: &mut sqlx::PgConnection,
-    name: &AgentName,
-    key: &AgentPublicKey,
-) -> Result<Option<AgentName>, AgentError> {
-    let owner: Option<String> =
-        sqlx::query_scalar("SELECT name FROM agents WHERE key_fingerprint = $1 AND name <> $2")
-            .bind(key.fingerprint())
-            .bind(name.as_str())
-            .fetch_optional(tx)
-            .await?;
-    owner
-        .map(|owner| {
-            AgentName::try_from(owner).map_err(|e| AgentError::Db(sqlx::Error::Decode(Box::new(e))))
-        })
-        .transpose()
-}
-
 /// Create a key-signed agent registered with `key`, recording
 /// [`AuditEvent::AgentAdded`] and [`AuditEvent::AgentKeySet`]. The agent
 /// exists only if both entries were written.
@@ -457,15 +448,11 @@ pub async fn add_key_audited(
 ) -> Result<(), AgentError> {
     // Checked here so a refusal writes nothing, and again where it is stored.
     let mut conn = pool.acquire().await?;
-    if let Some(owner) = other_key_owner(&mut conn, name, key).await? {
-        return Err(AgentError::KeyInUse(owner));
-    }
-    let taken = sqlx::query("SELECT 1 FROM agents WHERE name = $1")
-        .bind(name.as_str())
-        .fetch_optional(&mut *conn)
-        .await?;
+    check_key_free(&mut conn, name, key).await?;
+    check_not_app_name(&mut conn, name).await?;
+    let is_taken = is_agent_name(&mut conn, name).await?;
     drop(conn);
-    if taken.is_some() {
+    if is_taken {
         return Err(AgentError::AlreadyExists);
     }
     let events = vec![
@@ -479,9 +466,8 @@ pub async fn add_key_audited(
     ];
 
     let mut tx = begin_recorded(audit, pool, &events).await?;
-    if let Some(owner) = other_key_owner(&mut tx, name, key).await? {
-        return Err(AgentError::KeyInUse(owner));
-    }
+    check_key_free(&mut tx, name, key).await?;
+    check_not_app_name(&mut tx, name).await?;
     let inserted = sqlx::query(
         "INSERT INTO agents (name, auth_kind, public_key, key_fingerprint, created_at) \
                      VALUES ($1, 'ssh-key', $2, $3, $4)",
@@ -592,10 +578,7 @@ async fn check_can_set_key(
         Some((None, kind)) if kind == "device" => return Err(AgentError::Device),
         Some((None, _)) => {}
     }
-    if let Some(owner) = other_key_owner(conn, name, key).await? {
-        return Err(AgentError::KeyInUse(owner));
-    }
-    Ok(())
+    check_key_free(conn, name, key).await
 }
 
 /// Resolve a presented bearer key to its agent and to the identity that the agent's

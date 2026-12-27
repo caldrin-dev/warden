@@ -4,8 +4,10 @@ use std::time::Duration;
 
 use axum::http::StatusCode;
 use serde_json::json;
-use warden_broker::testkit::{CapturingNotifier, FakeBackend, HttpsUpstream, TestBroker};
-use warden_broker_proto::{Access, CreateRequest, Window};
+use warden_broker::testkit::{
+    CapturingNotifier, FakeBackend, HttpsUpstream, TestBroker, TrustedAppKey,
+};
+use warden_broker_proto::{Access, AppRole, CreateRequest, Window};
 
 use crate::native::nomad::exchange::launch::Fixture;
 
@@ -22,16 +24,18 @@ const fn kind(access: &Access) -> &'static str {
         Access::Operation(_) => "operation",
         // Refused by every route that makes a request, so it is not in `KINDS`.
         Access::Permission(_) => "permission",
+        Access::TrustedApp(_) => "trusted_app",
     }
 }
 
-const KINDS: [&str; 6] = [
+const KINDS: [&str; 7] = [
     "ssh",
     "api",
     "commit_signing",
     "github_token",
     "release",
     "operation",
+    "trusted_app",
 ];
 
 /// An agent that asks for one kind of access.
@@ -74,6 +78,10 @@ impl Asker {
             "api" => TestBroker::api_request("github", GOAL, window),
             "commit_signing" => TestBroker::commit_signing_request(GOAL, window),
             "github_token" => TestBroker::github_token_request(GOAL, window, &["acme/home-lab"]),
+            "trusted_app" => CreateRequest {
+                goal: GOAL.parse().unwrap(),
+                ..TrustedAppKey::new(&broker, "desk-app").ask(AppRole::Launcher, window)
+            },
             _ => crate::release::asked(GOAL),
         };
         Self::Key(Box::new(Keyed {

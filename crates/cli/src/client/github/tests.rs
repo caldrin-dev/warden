@@ -11,6 +11,7 @@ fn info(scoped: bool) -> InfoResponse {
         scoped_github_tokens: scoped,
         github_token_permissions: scoped,
         launch_protocol: 2,
+        trusted_apps: false,
         protocols: Vec::new(),
         audience: Audience::try_from("40ad20029e94984d193159667b296d8a".to_owned()).unwrap(),
     }

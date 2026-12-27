@@ -83,6 +83,10 @@ pub(crate) fn checked_grant(
         Destination::Permission(_) => {
             Err(("a permission", "a permission gives no grant".to_owned()))
         }
+        // Its approval stores the app and its role instead.
+        Destination::TrustedApp(_) => {
+            Err(("a trusted app", "a trusted app gets no grant".to_owned()))
+        }
     }
 }
 

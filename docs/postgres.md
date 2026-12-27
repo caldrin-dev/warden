@@ -76,6 +76,7 @@ to the service. Example grants follow.
 GRANT USAGE ON SCHEMA warden TO run_warden;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA warden TO run_warden;
 REVOKE UPDATE, DELETE, TRUNCATE, TRIGGER ON warden.audit_entries FROM run_warden;
+REVOKE DELETE ON warden.trusted_apps, warden.trusted_app_roles FROM run_warden;
 REVOKE DELETE ON warden.proxy_operations FROM run_warden;
 REVOKE UPDATE, DELETE ON warden.proxy_closed FROM run_warden;
 REVOKE INSERT, UPDATE, DELETE ON warden.proxy_launcher_policy FROM run_warden;
@@ -292,6 +293,38 @@ no new grant.
 For an existing installation, apply it as the owner of the schema `warden_catalog`, after 0012 and before
 you start the new broker, as [Upgrading from 0.38.0](upgrading.md#upgrading-from-0380) says. Without it,
 the new release refuses what it refuses [without 0010](#migration-0010), and names this file.
+
+### Migration 0014
+
+[0014_approvers.sql](../crates/broker/postgres/0014_approvers.sql) adds two tables for the [apps that the
+owner trusts](trusted-apps.md):
+
+- `trusted_apps` has the name and the public key of each. A row stays when the app is removed, with
+  `removed_at`, so that its key is never trusted again. Its name is then free for a new key.
+- `trusted_app_roles` has a row for each approval: the request, the app, the role, the passkey, and when
+  the role ends. An app has at most one row without `removed_at` for each role: a later approval sets it on
+  the earlier row, also on one whose end has passed. The role ended at the earlier of the two times.
+
+It deletes nothing. The service role needs `SELECT`, `INSERT` and `UPDATE` on both, and no `DELETE`:
+
+```sql
+GRANT SELECT, INSERT, UPDATE ON warden.trusted_apps, warden.trusted_app_roles TO run_warden;
+```
+
+Last, it changes `broker_identity.version` from 5, which 0012 sets, to 6, the only value that the table
+then takes: that says that all of it is applied. Fresh installations and offline SQLite imports apply it
+themselves.
+
+For an existing installation, apply it once, as the schema owner, with the state schema first on the
+search path, while the broker is stopped, after 0013 and before you start the new broker, as [Upgrading
+from 0.38.0](upgrading.md#upgrading-from-0380) says. As 0011 does, it is applied whole or not at all,
+refuses while a broker runs, waits 5 seconds for one that just lost its connection, and has no other limit
+but 30 seconds for each lock.
+
+0.38.0, which refuses the database from 0012 on, cannot read a request to trust an app either, nor the
+entry in the audit log for its approval. To go back, see [Going back to
+0.38.0](upgrading.md#going-back-to-0380). Without 0014, the new release refuses what it refuses [without
+0010](#migration-0010), and names this file.
 
 ## Proxy operation records
 

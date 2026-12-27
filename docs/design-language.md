@@ -114,6 +114,14 @@ WCAG AA contrast in both modes.
 - **Sensitive note** (`.sensitive-note`): under the permission list, with a 1.5 px `--deny`
   frame, a warning icon and the heading "Sensitive permissions", then one fixed
   line for each: the permission and what it can do. It uses no new colour.
+- **Trusted app**: a request to trust an app asks "Trust desk-app as an approval screen?". The same
+  note comes right under the question, before the agent's reason, on Pending too: its heading says
+  what is asked ("Makes this app an approval screen"), which stays true once the request is denied or over,
+  and its line says what the role allows and what it does not. The app's name and the whole fingerprint of its key follow, and
+  whether warden knows the app. The key and that line are what the owner checks, so like a warning they are
+  never out of sight while Approve is not. The duration row reads **Trusted for**. There is one button to approve,
+  **Approve**, and the reason that no rule can. The receipt keeps the key, drops the line on what warden
+  knew before, and leads to History, which says when the role ends.
 - **Launcher operation**: a call through `warden launch`. The same note, right under the title,
   says in one bold line the worst the call can do. A call that only reads has the Read-only
   badge there instead. Every page takes these words, and what the call does, from its type of

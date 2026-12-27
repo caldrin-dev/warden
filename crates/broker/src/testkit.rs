@@ -3,6 +3,7 @@
 //!
 //! Compiled only with the `testkit` feature; never part of a release build.
 
+mod approver;
 mod audit;
 mod backend;
 mod broker;
@@ -21,6 +22,7 @@ pub mod upstream;
 
 /// Waiting on a condition, bounded by one hang guard.
 pub use crate::test_wait as wait;
+pub use approver::{TrustedAppKey, proof_by};
 pub use audit::{
     Lowered, audit_entries, audit_events, audit_text, break_audit_log, give_up_on_the_lock_soon,
     hold_write_lock, let_fewer_entries_wait, repair_audit_log, wait_for_audit, wait_for_audit_kind,

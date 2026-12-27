@@ -18,6 +18,18 @@ use super::{
 };
 use crate::audit::{AuditEvent, Log};
 
+/// The later kinds of request that a client says it knows. One that does not know a kind could
+/// not read a list that has it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct KnownKinds {
+    /// The calls through `warden launch`.
+    pub operations: bool,
+    /// The permissions for such calls.
+    pub permissions: bool,
+    /// The requests to trust an app.
+    pub trusted_apps: bool,
+}
+
 /// A request waiting for the owner's decision.
 #[derive(Debug, Clone)]
 pub struct PendingEntry {
@@ -239,9 +251,8 @@ impl Requests {
     /// `agent`'s own requests still waiting for a decision, soonest expiry first.
     /// Their number is bounded by its pending limit. This only reads: it asks
     /// nobody, records nothing and uses up no limit. The approval token's hash is
-    /// not among the columns read, so it cannot reach the agent from here. The calls through
-    /// `warden launch` are listed only with `operations`, and the permissions for such calls
-    /// only with `permissions`: a client that does not know a kind could not read the list.
+    /// not among the columns read, so it cannot reach the agent from here. The requests of the
+    /// later kinds are listed only if they are `known`.
     ///
     /// # Errors
     /// Storage failures, or stored requests of which none can be read. When some can, the
@@ -249,20 +260,21 @@ impl Requests {
     pub async fn pending_for_agent(
         &self,
         agent: &AgentName,
-        operations: bool,
-        permissions: bool,
+        known: KnownKinds,
     ) -> Result<Vec<PendingRequest>, RequestError> {
         let rows = sqlx::query(concat!(
             "SELECT id, fingerprint, body, created_at, expires_at FROM requests \
              WHERE agent = $1 AND status = 'pending' AND expires_at > $2 AND ($3 OR NOT ",
             super::operation::is_operation!(),
             ") AND ($4 OR starts_with(dedupe_key, agent || '|permission|') IS NOT TRUE) \
+             AND ($5 OR starts_with(dedupe_key, agent || '|trusted_app|') IS NOT TRUE) \
              ORDER BY expires_at, rowid"
         ))
         .bind(agent.as_str())
         .bind(self.clock.now())
-        .bind(operations)
-        .bind(permissions)
+        .bind(known.operations)
+        .bind(known.permissions)
+        .bind(known.trusted_apps)
         .fetch_all(&self.pool)
         .await?;
         super::grants::readable(&rows, "request", |row| {
@@ -317,6 +329,9 @@ impl Requests {
             Access::Operation(call) => Destination::Operation(call.digest.clone()),
             Access::Permission(wanted) => {
                 Destination::Permission(Box::new(self.permission_terms(agent, wanted).await?))
+            }
+            Access::TrustedApp(asked) => {
+                Destination::TrustedApp(Box::new(self.trusted_app_terms(asked).await?))
             }
         })
     }

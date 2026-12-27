@@ -7,7 +7,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use warden_broker_proto::{Access, CreateRequest, Id, UnixUser, Window};
 
-use super::checked::{self, Recorded};
+use super::checked::{self, Gave, Recorded};
 use super::passkeys::ApprovalBinding;
 use super::refusal::{Refusal, ended};
 use super::{
@@ -40,6 +40,8 @@ pub(super) fn check_policy(
         // Its destination was made from the launcher policy as it is now.
         | (Access::Permission(_), Destination::Permission(_))
         | (Access::CommitSigning {}, Destination::CommitSigning(_))
+        // The transaction that approves it checks its name, its key and its proof.
+        | (Access::TrustedApp(_), Destination::TrustedApp(_))
         | (Access::Release { .. }, Destination::Release(_)) => Ok(()),
         _ => Err("the request does not match its policy kind".to_owned()),
     }
@@ -66,6 +68,7 @@ pub(crate) fn api_scope(
         | Access::GithubToken(_)
         | Access::Operation(_)
         | Access::Permission(_)
+        | Access::TrustedApp(_)
         | Access::Release { .. } => Err("the request does not match its policy kind".to_owned()),
     }
 }
@@ -182,17 +185,16 @@ pub(super) async fn approve_finish(
 
 /// The answer to an approval that was committed.
 fn told_approved(recorded: Recorded) -> Response {
-    let Recorded {
-        message,
-        not_after,
-        rule,
-    } = recorded;
-    let body = if let Some((_, ends)) = rule {
-        serde_json::json!({ "message": message, "rule_ends": ends })
-    } else if let Some(not_after) = not_after {
-        serde_json::json!({ "message": message, "not_after": not_after })
-    } else {
-        return done(message);
+    let Recorded { message, gave } = recorded;
+    let body = match gave {
+        Gave::Role { ends_at } => {
+            serde_json::json!({ "message": message, "trusted_until": ends_at })
+        }
+        Gave::Rule { ends } => serde_json::json!({ "message": message, "rule_ends": ends }),
+        Gave::Grant { not_after } => {
+            serde_json::json!({ "message": message, "not_after": not_after })
+        }
+        Gave::Call => return done(message),
     };
     Json(body).into_response()
 }

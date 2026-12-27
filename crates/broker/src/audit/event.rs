@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use warden_broker_proto::release::{CommitId, ReleaseTag, RepoName};
-use warden_broker_proto::{AgentName, DelegateName, Fingerprint, Id, TargetName, UnixUser};
+use warden_broker_proto::{
+    AgentName, AppName, AppRole, DelegateName, Fingerprint, Id, TargetName, UnixUser,
+};
 
 use crate::proxy::CallEnd;
 
@@ -90,6 +92,23 @@ pub enum AuditEvent {
         /// When the rule ends, unix seconds. Absent for one without an end.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         until: Option<i64>,
+        /// Passkey that signed the approval.
+        passkey_id: String,
+    },
+    /// The owner approved a request to trust an app for a role. That gives no grant.
+    TrustedAppEnabled {
+        /// Request id.
+        id: Id,
+        /// App id, the same for every role of the app.
+        app_id: Id,
+        /// App name.
+        app: AppName,
+        /// The role that it got.
+        role: AppRole,
+        /// The `SHA256:…` fingerprint of its key.
+        key_fingerprint: String,
+        /// When the role ends, unix seconds.
+        ends_at: i64,
         /// Passkey that signed the approval.
         passkey_id: String,
     },
