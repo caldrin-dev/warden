@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use serde_json::{Value, json};
-use warden_broker_proto::operation::{OperationAccess, Transport};
+use warden_broker_proto::operation::{OperationAccess, Provider, Transport};
 use warden_broker_proto::{Access, CreateRequest};
 
 use super::super::{approve, history, pending as pending_page};
@@ -40,7 +40,7 @@ fn lists(kept: &OperationAccess) -> [(&'static str, String); 3] {
 
 /// The permission for the call `line` with `body`, what is stored of it, the pages of the call
 /// and those of a rule for it.
-type Shown = (
+pub(super) type Shown = (
     Permission,
     OperationAccess,
     Vec<(&'static str, String)>,
@@ -50,11 +50,21 @@ type Shown = (
 fn shown(line: &str, body: &str) -> Shown {
     let line = line.replace("{id}", NODE);
     let policy = call(&line, body).expect("a call");
+    shown_as(&line, policy.provider, policy.permission, policy.job)
+}
+
+/// The same of the call `line` at `provider`, which needs `permission`.
+pub(super) fn shown_as(
+    line: &str,
+    provider: Provider,
+    permission: Permission,
+    job: Option<String>,
+) -> Shown {
     let (method, target) = line.split_once(' ').expect("a method");
     let mut kept = stored(&READ);
-    kept.provider = policy.provider;
-    kept.action = policy.permission.action.stored();
-    kept.job.clone_from(&policy.job);
+    kept.provider = provider;
+    kept.action = permission.action.stored();
+    kept.job.clone_from(&job);
     kept.path = target.split('?').next().expect("a path").to_owned();
     if method == "WS" {
         kept.transport = Transport::WebSocket;
@@ -65,15 +75,15 @@ fn shown(line: &str, body: &str) -> Shown {
     asked.request.access = Access::Operation(Box::new(kept.clone()));
     let review = asked.operation.as_mut().and_then(Arc::get_mut);
     let review = review.expect("the only holder of the call");
-    review.permission = policy.permission.clone();
-    review.line.clone_from(&line);
-    review.job = policy.job;
+    review.permission = permission.clone();
+    line.clone_into(&mut review.line);
+    review.job = job;
     let scope = review.rule_scope();
     let rule = pages_of_rule(&asked, scope);
     let page = approve(&asked, &LinkHosts::default(), NOW).into_string();
     let pages = [("approve", page)].into_iter().chain(lists(&kept));
     (
-        policy.permission,
+        permission,
         kept,
         pages.collect(),
         rule.map(maud::Html::into_string),
@@ -84,40 +94,45 @@ fn shown(line: &str, body: &str) -> Shown {
 fn every_page_says_the_same_of_a_call() {
     let known = KNOWN.iter().map(|(line, body, ..)| (*line, *body));
     for (line, body) in known.chain([("POST /v1/acl/token", ""), ("GET /v1/acl/tokens", "")]) {
-        let (permission, kept, pages, rule) = shown(line, body);
-        let action = &permission.action;
-        let words = action.words();
-        let (said, job) = action.does(kept.job.as_deref());
-        assert_eq!(job, kept.job.as_deref(), "{line}");
-        let (first, rest) = said.split_at(1);
-        let named = job.map_or_else(String::new, |job| format!(" <bdi>{job}</bdi>"));
-        let does = format!("<span>{}{rest}{named}</span>", first.to_uppercase());
-        for (name, page) in &pages {
-            assert_eq!(page.matches(&does).count(), 1, "{line} {name}: {page}");
-        }
-        let named = job.map_or_else(String::new, |job| format!(" {job}"));
-        assert!(summary(&kept).contains(&format!(" to {said}{named}: ")));
-        for page in &rule {
-            assert!(page.contains(words.rule.0), "{line}: {page}");
-            assert!(page.contains(words.rule.1), "{line}: {page}");
-        }
-        let rule = rule.iter().map(|page| ("rule", page));
-        for (name, page) in pages.iter().map(|(name, page)| (*name, page)).chain(rule) {
-            assert_eq!(
-                page.contains("Read-only"),
-                action.danger().is_none(),
-                "{line} {name}: {page}"
-            );
-            // History has the same words, and no red as nothing can be decided there.
-            let red = action.danger().is_some() && name != "history";
-            assert_eq!(
-                page.contains(r#"class="danger-note""#),
-                red,
-                "{line} {name}"
-            );
-            if let Some(danger) = action.danger() {
-                assert!(page.contains(danger), "{line} {name}: {page}");
-            }
+        assert_all_say_the_same(line, &shown(line, body));
+    }
+}
+
+/// Each page of the call `line` says what its action does and the worst that it can do.
+pub(super) fn assert_all_say_the_same(line: &str, shown: &Shown) {
+    let (permission, kept, pages, rule) = shown;
+    let action = &permission.action;
+    let words = action.words();
+    let (said, job) = action.does(kept.job.as_deref());
+    assert_eq!(job, kept.job.as_deref(), "{line}");
+    let (first, rest) = said.split_at(1);
+    let named = job.map_or_else(String::new, |job| format!(" <bdi>{job}</bdi>"));
+    let does = format!("<span>{}{rest}{named}</span>", first.to_uppercase());
+    for (name, page) in pages {
+        assert_eq!(page.matches(&does).count(), 1, "{line} {name}: {page}");
+    }
+    let named = job.map_or_else(String::new, |job| format!(" {job}"));
+    assert!(summary(kept).contains(&format!(" to {said}{named}: ")));
+    for page in rule {
+        assert!(page.contains(words.rule.0), "{line}: {page}");
+        assert!(page.contains(words.rule.1), "{line}: {page}");
+    }
+    let rule = rule.iter().map(|page| ("rule", page));
+    for (name, page) in pages.iter().map(|(name, page)| (*name, page)).chain(rule) {
+        assert_eq!(
+            page.contains("Read-only"),
+            action.danger().is_none(),
+            "{line} {name}: {page}"
+        );
+        // History has the same words, and no red as nothing can be decided there.
+        let red = action.danger().is_some() && name != "history";
+        assert_eq!(
+            page.contains(r#"class="danger-note""#),
+            red,
+            "{line} {name}"
+        );
+        for said in [action.danger(), action.note()].into_iter().flatten() {
+            assert!(page.contains(said), "{line} {name}: {page}");
         }
     }
 }
