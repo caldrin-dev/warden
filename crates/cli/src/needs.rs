@@ -1,0 +1,220 @@
+//! The permissions that an agent names on the command line, in the same words for `warden
+//! request` and `warden check`, and the file that lists several.
+
+use anyhow::Result;
+use clap::Args;
+use clap::builder::{NonEmptyStringValueParser, TypedValueParser};
+use serde::Deserialize;
+use serde_json::Value;
+use warden_broker_proto::doctor::sanitize;
+use warden_broker_proto::github_permissions::PermissionSet;
+use warden_broker_proto::permissions::{Need, Needs};
+use warden_broker_proto::release::{CommitId, ReleaseTag, RepoName};
+use warden_broker_proto::{Access, GithubTokenAccess, SecretName, TargetName, UnixUser, Window};
+
+use crate::cli::parse_permissions;
+use crate::request::default_window;
+use crate::{EXIT_USAGE, Exit, http};
+
+/// An account on a target.
+#[derive(Debug, Args)]
+pub(crate) struct SshNeed {
+    /// Target name.
+    pub target: TargetName,
+    /// Unix account to log in as.
+    #[arg(long)]
+    pub user: UnixUser,
+    /// How long it is needed, 1m to 365d (for example 2h30m).
+    #[arg(long = "for", default_value = "15m")]
+    pub window: Window,
+}
+
+/// Calls with an API secret.
+#[derive(Debug, Args)]
+pub(crate) struct ApiNeed {
+    /// Secret name.
+    pub secret: SecretName,
+    /// Methods to allow, comma separated; the broker refuses any the secret does
+    /// not allow (default: the read-only ones of those it lists, or GET for a
+    /// secret that lists none).
+    #[arg(long, value_delimiter = ',', value_parser = method_parser())]
+    pub methods: Option<Vec<String>>,
+    /// Limit the grant to this path prefix (default: the secret's).
+    #[arg(long)]
+    pub path: Option<String>,
+    /// How long it is needed, 1m to 365d (for example 2h30m).
+    #[arg(long = "for", default_value = "15m")]
+    pub window: Window,
+}
+
+/// Commit signing.
+#[derive(Debug, Args)]
+pub(crate) struct SigningNeed {
+    /// How long it is needed, 1m to 365d (for example 2h30m).
+    #[arg(long = "for", default_value = "30d")]
+    pub window: Window,
+}
+
+/// GitHub tokens for some repositories.
+#[derive(Debug, Args)]
+pub(crate) struct GithubNeed {
+    /// The repositories, `owner/name`: at least one, at most 10.
+    #[arg(required = true)]
+    pub repositories: Vec<RepoName>,
+    /// How long it is needed, 1m to 365d (default 30d, or 15m with sensitive extras).
+    #[arg(long = "for")]
+    pub window: Option<Window>,
+    /// Permissions to ask for beyond the owner's default, as `name:level`
+    /// joined with commas, such as `checks:read,actions:read`: any that the GitHub
+    /// App holds, unless the owner set a limit, which `warden list` shows. The
+    /// owner sees them marked on the approval page. Once approved, every session
+    /// of this agent has them.
+    #[arg(long, value_parser = parse_permissions)]
+    pub extra_permissions: Option<PermissionSet>,
+}
+
+/// A release of one tag at one commit.
+#[derive(Debug, Args)]
+pub(crate) struct ReleaseNeed {
+    /// The repository, `owner/name`.
+    pub repository: RepoName,
+    /// The tag to release, such as v1.2.3, 2026.12.1 or cli/v1.2.0.
+    pub tag: ReleaseTag,
+    /// The commit the tag points at: 40 lowercase hex characters. The owner is
+    /// warned when it is not on the repository's default branch.
+    #[arg(long)]
+    pub commit: CommitId,
+    /// How long it is needed, 1m to 365d (for example 2h30m).
+    #[arg(long = "for", default_value = "1d")]
+    pub window: Window,
+}
+
+/// The broker takes methods in upper case.
+fn method_parser() -> impl TypedValueParser<Value = String> {
+    NonEmptyStringValueParser::new().map(|method| method.trim().to_ascii_uppercase())
+}
+
+impl GithubNeed {
+    /// The time asked for, or the default for these permissions.
+    pub(crate) fn window(&self) -> Window {
+        self.window
+            .unwrap_or_else(|| default_window(self.extra_permissions.as_ref()))
+    }
+
+    /// # Errors
+    /// A usage error if there are too many repositories, or one twice.
+    pub(crate) fn access(self) -> Result<GithubTokenAccess> {
+        GithubTokenAccess::new(self.repositories, None, self.extra_permissions)
+            .map_err(|e| usage(&e))
+    }
+}
+
+/// The needs that `file` lists, or standard input for `-`: a JSON array of what
+/// `POST /v1/permissions/check` takes. SSH access may leave out its `public_key`: `key_for`
+/// then gives one for the target and the user.
+///
+/// # Errors
+/// If the file cannot be read or `key_for` fails; a usage error if it is no list of 1 to 20
+/// needs.
+pub(crate) async fn from_file(
+    file: &str,
+    mut key_for: impl AsyncFnMut(&TargetName, &UnixUser) -> Result<String>,
+) -> Result<Needs> {
+    /// What finds the key.
+    #[derive(Deserialize)]
+    struct Account {
+        target: TargetName,
+        user: UnixUser,
+    }
+
+    let text = http::read_body(None, Some(file))?.unwrap_or_default();
+    let mut needs: Vec<Value> = serde_json::from_slice(&text).map_err(|e| usage(&e))?;
+    for need in &mut needs {
+        let Some(access) = need.get_mut("access").and_then(Value::as_object_mut) else {
+            continue;
+        };
+        if access.get("kind").and_then(Value::as_str) != Some("ssh")
+            || access.contains_key("public_key")
+        {
+            continue;
+        }
+        let account =
+            Account::deserialize(&Value::Object(access.clone())).map_err(|e| usage(&e))?;
+        let key = key_for(&account.target, &account.user).await?;
+        access.insert("public_key".to_owned(), Value::String(key));
+    }
+    serde_json::from_value(Value::Array(needs)).map_err(|e| usage(&e))
+}
+
+/// The one need of `access` for `window`.
+///
+/// # Errors
+/// A usage error if no request could ask for it.
+pub(crate) fn one(access: Access, window: Window) -> Result<Needs> {
+    let secs = u32::try_from(window.secs()).map_err(|e| usage(&e))?;
+    Needs::try_from(vec![Need { access, secs }]).map_err(|e| usage(&e))
+}
+
+/// The text can quote the file, so it is made safe to print.
+fn usage(e: &impl std::fmt::Display) -> anyhow::Error {
+    let message = format!("cannot tell which permissions are needed: {e}");
+    Exit::new(EXIT_USAGE, sanitize(&message)).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write as _;
+
+    use serde_json::json;
+
+    use super::*;
+
+    async fn read(list: &Value) -> Result<Needs> {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        write!(file, "{list}").unwrap();
+        from_file(file.path().to_str().unwrap(), async |target, user| {
+            Ok(format!("key of {user}@{target}"))
+        })
+        .await
+    }
+
+    #[tokio::test]
+    async fn a_file_lists_needs_and_can_leave_out_the_ssh_key() {
+        let ssh = |key: Option<&str>| {
+            let mut access = json!({"kind": "ssh", "target": "build-01", "user": "deploy"});
+            if let Some(key) = key {
+                access["public_key"] = json!(key);
+            }
+            json!({"access": access, "secs": 3600})
+        };
+        let signing = json!({"access": {"kind": "commit_signing"}, "secs": 60});
+        let needs = read(&json!([ssh(None), ssh(Some("own key")), signing]))
+            .await
+            .unwrap();
+        let expected = json!([
+            ssh(Some("key of deploy@build-01")),
+            ssh(Some("own key")),
+            signing
+        ]);
+        assert_eq!(serde_json::to_value(&needs).unwrap(), expected);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_lists_no_needs_is_a_usage_error() {
+        let signing = |secs: i64| json!({"access": {"kind": "commit_signing"}, "secs": secs});
+        for list in [
+            json!([]),
+            json!(signing(60)),
+            json!([signing(61)]),
+            json!(vec![signing(60); 21]),
+            json!([{"access": {"kind": "ssh", "target": "build-01"}, "secs": 60}]),
+            json!([{"access": {"kind": "\u{1b}[31m"}, "secs": 60}]),
+            json!(["ssh"]),
+        ] {
+            let error = read(&list).await.unwrap_err();
+            let exit = error.downcast_ref::<Exit>().unwrap();
+            assert_eq!(exit.code, EXIT_USAGE, "{list}");
+            assert!(!exit.message.contains('\u{1b}'), "{list}");
+        }
+    }
+}

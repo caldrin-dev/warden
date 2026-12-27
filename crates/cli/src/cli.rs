@@ -6,12 +6,11 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand};
 use url::Url;
 use warden_broker_proto::github_permissions::PermissionSet;
-use warden_broker_proto::release::{CommitId, ReleaseTag, RepoName};
+use warden_broker_proto::release::{ReleaseTag, RepoName};
 use warden_broker_proto::signing::Audience;
-use warden_broker_proto::{
-    AgentName, Goal, Id, SecretName, SessionLabel, TargetName, UnixUser, Window,
-};
+use warden_broker_proto::{AgentName, Goal, Id, SecretName, SessionLabel, TargetName};
 
+use crate::needs::{ApiNeed, GithubNeed, ReleaseNeed, SigningNeed, SshNeed};
 use crate::request_context::RequestContext;
 use crate::{http, ssh_config};
 
@@ -68,6 +67,10 @@ pub(crate) enum Cmd {
         #[command(subcommand)]
         kind: RequestKind,
     },
+    /// See which permissions you have now, before you start a long task: one, in the words of
+    /// `warden request`, or a list from a file. Asks no one and changes nothing. Exits 0 only
+    /// if all of it is allowed for the time you give, and 5 if not.
+    Check(crate::check::Check),
     /// Run ssh to a target through its active grant that stays valid longest.
     Ssh {
         /// Target name.
@@ -335,14 +338,8 @@ pub(crate) enum RequestKind {
     /// SSH access as a user on a target: a certificate, or for a relay
     /// target a session through the broker's relay.
     Ssh {
-        /// Target name.
-        target: TargetName,
-        /// Unix account to log in as.
-        #[arg(long)]
-        user: UnixUser,
-        /// Requested duration, 1m to 365d (for example 2h30m).
-        #[arg(long = "for", default_value = "15m")]
-        window: Window,
+        #[command(flatten)]
+        need: SshNeed,
         /// What the access is for, shown to the owner.
         #[arg(long)]
         goal: Goal,
@@ -351,19 +348,8 @@ pub(crate) enum RequestKind {
     },
     /// Brokered HTTPS calls that use a stored API secret.
     Api {
-        /// Secret name.
-        secret: SecretName,
-        /// Methods to allow, comma separated; the broker refuses any the secret does
-        /// not allow (default: the read-only ones of those it lists, or GET for a
-        /// secret that lists none).
-        #[arg(long, value_delimiter = ',')]
-        methods: Option<Vec<String>>,
-        /// Limit the grant to this path prefix (default: the secret's).
-        #[arg(long)]
-        path: Option<String>,
-        /// Requested duration, 1m to 365d (for example 2h30m).
-        #[arg(long = "for", default_value = "15m")]
-        window: Window,
+        #[command(flatten)]
+        need: ApiNeed,
         /// What the access is for, shown to the owner.
         #[arg(long)]
         goal: Goal,
@@ -373,9 +359,8 @@ pub(crate) enum RequestKind {
     /// Commit signing by the broker's key without a prompt per commit. A signature means warden signed the commit for this
     /// agent, not that anyone reviewed the change.
     Signing {
-        /// Requested duration, 1m to 365d (for example 2h30m).
-        #[arg(long = "for", default_value = "30d")]
-        window: Window,
+        #[command(flatten)]
+        need: SigningNeed,
         /// What the access is for, shown to the owner.
         #[arg(long)]
         goal: Goal,
@@ -388,19 +373,8 @@ pub(crate) enum RequestKind {
     /// this by themselves, for the
     /// repository they work on, once set up with `warden setup github`.
     Github {
-        /// The repositories, `owner/name`: at least one, at most 10.
-        #[arg(required = true)]
-        repositories: Vec<RepoName>,
-        /// Requested duration, 1m to 365d (default 30d, or 15m with sensitive extras).
-        #[arg(long = "for")]
-        window: Option<Window>,
-        /// Permissions to ask for beyond the owner's default, as `name:level`
-        /// joined with commas, such as `checks:read,actions:read`: any that the GitHub
-        /// App holds, unless the owner set a limit, which `warden list` shows. The
-        /// owner sees them marked on the approval page. Once approved, every session
-        /// of this agent has them.
-        #[arg(long, value_parser = parse_permissions)]
-        extra_permissions: Option<PermissionSet>,
+        #[command(flatten)]
+        need: GithubNeed,
         /// What the access is for, shown to the owner.
         #[arg(long)]
         goal: Goal,
@@ -411,17 +385,8 @@ pub(crate) enum RequestKind {
     /// one repository on their phone. The broker holds
     /// the signing key and the GitHub App; the agent never sees either.
     Release {
-        /// The repository, `owner/name`.
-        repository: RepoName,
-        /// The tag to release, such as v1.2.3, 2026.12.1 or cli/v1.2.0.
-        tag: ReleaseTag,
-        /// The commit the tag points at: 40 lowercase hex characters. The owner is
-        /// warned when it is not on the repository's default branch.
-        #[arg(long)]
-        commit: CommitId,
-        /// Requested duration, 1m to 365d (for example 2h30m).
-        #[arg(long = "for", default_value = "1d")]
-        window: Window,
+        #[command(flatten)]
+        need: ReleaseNeed,
         /// What the access is for, shown to the owner.
         #[arg(long)]
         goal: Goal,
@@ -445,7 +410,7 @@ pub(crate) enum RequestKind {
 }
 
 /// Read the value of `--extra-permissions` or `--permissions`.
-fn parse_permissions(text: &str) -> Result<PermissionSet, String> {
+pub(crate) fn parse_permissions(text: &str) -> Result<PermissionSet, String> {
     PermissionSet::parse(text).map_err(|e| e.to_string())
 }
 
