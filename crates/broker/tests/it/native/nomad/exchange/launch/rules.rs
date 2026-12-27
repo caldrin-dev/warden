@@ -58,7 +58,7 @@ pub(super) fn deployment(f: &Fixture, image: &str, logs: bool) -> Value {
 }
 
 /// Have the owner sign the rule that the review at `path` shows, saved with `input`.
-async fn save(f: &Fixture, path: &str, input: &Value) -> TestResponse {
+pub(super) async fn save(f: &Fixture, path: &str, input: &Value) -> TestResponse {
     let review = f.broker.get(path).await;
     assert_eq!(review.status, StatusCode::OK, "{}", review.body);
     let digest = review.body.split_once("data-digest=\"").unwrap().1;

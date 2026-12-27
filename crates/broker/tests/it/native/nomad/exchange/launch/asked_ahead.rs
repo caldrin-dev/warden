@@ -7,7 +7,7 @@ use warden_broker_proto::permissions::Answer;
 use super::access::history;
 use super::ahead::{changed, check, listing};
 use super::rules::{
-    asked, call, deployment, enable, project, proposal, relaunch, replace_policy, stop,
+    asked, call, deployment, enable, project, proposal, relaunch, replace_policy, save, stop,
 };
 use super::{
     Algorithm, CapturingNotifier, Fixture, StatusCode, TestBroker, TestResponse, Value, json,
@@ -452,4 +452,73 @@ async fn replacing_a_rule_ends_the_calls_of_its_earlier_version() {
         assert_eq!(check(&f, &access, HOUR).await, until, "{way:?}");
         assert_eq!(asked(&f, "create", &body).await, "approved", "{way:?}");
     }
+}
+
+/// What the review of a rule without an end sends for the request behind `token`.
+fn always_input(token: &str) -> Value {
+    json!({"approval":{"token":token,"window":"1h"},"rule":{"agent":"launcher",
+        "repositories":[],"cap":"1h","extras":null,"expires_at":null,"replace":null}})
+}
+
+#[tokio::test]
+async fn always_approving_one_permission_saves_a_rule_without_an_end() {
+    let f = Box::pin(Fixture::new()).await;
+    let access = listing(&f).await;
+    // The page offers a rule only once there is a passkey to sign it with.
+    f.broker.enroll_soft_passkey().await;
+    let (id, token) = waiting(&f, &access).await;
+    let page = f.broker.get(&format!("/approve/{token}")).await.body;
+    assert!(page.contains("Always approve…"), "{page}");
+    let path = format!("/approve/{token}/automatic");
+    let review = save(&f, &path, &always_input(&token)).await.body;
+    assert!(review.contains("list the jobs"), "{review}");
+
+    assert_eq!(status(&f, &id).await, json!({"status":"allowed"}));
+    assert_eq!((count(&f, GRANTS).await, count(&f, RULES).await), (0, 1));
+    let approvals = f.broker.audit_events("permission_approved").await;
+    let rules = f.broker.audit_events("automatic_rule_enabled").await;
+    assert_eq!((approvals.len(), rules.len()), (1, 1));
+    assert_eq!(approvals[0]["id"], json!(id));
+    assert_eq!(approvals[0].get("until"), None);
+    for same in ["rule_id", "revision", "passkey_id"] {
+        assert_eq!(approvals[0][same], rules[0][same], "{same}");
+    }
+
+    f.broker.clock.advance(30 * 86_400);
+    let allowed = Answer::Allowed { until: None };
+    assert_eq!(check(&f, &access, HOUR).await, allowed);
+}
+
+/// The passkey for a rule without an end signs the terms that its review showed.
+#[tokio::test]
+async fn changed_terms_save_no_rule_without_an_end() {
+    let f = Box::pin(Fixture::new()).await;
+    let mut auth = f.broker.enroll_soft_passkey().await;
+    let (id, token) = waiting(&f, &listing(&f).await).await;
+    let input = always_input(&token);
+    let path = format!("/approve/{token}/automatic");
+    let review = f.broker.get(&path).await.body;
+    let digest = review.split_once("data-digest=\"").unwrap().1;
+    let digest = digest.split_once('"').unwrap().0;
+    let begin = async |input: &Value, digest: &str| {
+        let body = json!({"input":input,"digest":digest});
+        f.broker.post_json("/automatic/begin", &body).await
+    };
+    let mut other = input.clone();
+    other["rule"]["expires_at"] = json!(f.broker.clock.now() + HOUR);
+    for (input, digest) in [(&input, "0".repeat(64)), (&other, digest.to_owned())] {
+        let refused = begin(input, &digest).await;
+        assert!(refused.status.is_client_error(), "{}", refused.body);
+    }
+
+    let started = begin(&input, digest).await;
+    let (ceremony, credential) = TestBroker::sign(&mut auth, &started);
+    replace_policy(&f.broker.state().pool).await;
+    let finish = json!({"input":input,"ceremony":ceremony,"credential":credential});
+    let refused = f.broker.post_json("/automatic/finish", &finish).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_eq!(count(&f, RULES).await, 0);
+    let approvals = f.broker.audit_events("permission_approved").await;
+    assert_eq!(approvals.len(), 0);
+    assert_eq!(status(&f, &id).await["status"], "pending");
 }
