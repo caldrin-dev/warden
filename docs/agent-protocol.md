@@ -1254,7 +1254,9 @@ requests were made, `200` if none was, with a result for each need in order:
 `set` is absent if no request was made for the owner. `POST
 /v1/requests/{set}/cancel` withdraws all of the set that is pending. A wait for one
 request of a set counts for all of them: when nobody waits for any, [they end
-together](#what-ended-a-request).
+together](#what-ended-a-request). So keep one long poll open, on any that is still
+pending, and ask for the others with `wait=0` every few seconds: a long poll for each
+could use up the agent's 16 waits.
 
 - `400`: a need that no request may have, two needs that replace each other or have
   the same key, or a permission for `warden launch` that is not allowed already.

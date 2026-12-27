@@ -174,7 +174,9 @@ WCAG AA contrast in both modes.
   **Approve all** and **Leave out all** set every card at once, and each can then be changed.
   Always approve opens what the rule does under the choices, with a `.warning` when each approval
   lasts longer than an hour. Where no rule can be made, a muted line says why and that choice is
-  not there. A card that cannot be approved says why, has no choices and counts as left out.
+  not there. A card that cannot be approved says why, has no choices and counts as left out. One
+  whose stored request is damaged is titled "a request that cannot be read" and shows only what
+  can still be told.
   **Deny all** and one button are pinned at the bottom. While a choice is missing that button is
   outlined, says "3 undecided" and leads to the next one. After that it is filled, says "Approve 2
   of 4", and one passkey decides the whole page. It is disabled when nothing would be approved. A

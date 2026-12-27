@@ -145,7 +145,9 @@ backend or GitHub could not be reached. A request that repeats a pending one is
 answered with that one, without reading the backend, and does not count. An API
 request does so only when it asks in the same words, with the same methods and path:
 otherwise only the policy tells that it is the same, so it counts, although it is
-still answered with the pending one.
+still answered with the pending one. Permissions that an agent [asks for
+together](agent-usage.md#asking-for-several-permissions-at-once), at most 20, count
+as one new request, and as one that waits until the last of them ends.
 
 `POST /v1/github-token` calls that check an automatic approval rule because no live
 grant covers them have an allowance of their own, as large as the one for new

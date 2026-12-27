@@ -747,7 +747,9 @@ command prints a line for each permission, with the request's ID and fingerprint
 and the ID of the set. The link to the owner's page goes to the owner only.
 
 The command waits until each request is decided, sets up each approved grant as
-the command for a single one does, and prints a line for each permission. A
+the command for a single one does, and prints a line for each permission. The owner
+can also decide one of them alone, from Pending: its grant is then set up within
+seconds, while the command waits for the others. A
 request that is denied, or a grant that cannot be set up, costs the others
 nothing. `--json` prints `{"set": …, "results": […]}` instead, with one result for
 each permission in the order of the list:
@@ -770,7 +772,8 @@ It exits:
 - 5 if some of it is not: denied, expired, withdrawn, not possible, or approved
   for less. Use what was approved, and tell the owner what you cannot do;
 - 1 on an error, also when only one grant could not be set up, or if the broker is
-  too old, which is then asked for nothing;
+  too old, which is then asked for nothing. If GitHub or the secret backend could not
+  be reached, the owner was not asked: run it again shortly;
 - 64 for a list it cannot ask for, before anything is requested;
 - 130 after Ctrl-C or SIGTERM. That withdraws what still waits, and revokes a grant
   approved just before that the command had not set up. Grants that are set up stay,

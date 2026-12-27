@@ -1,5 +1,14 @@
 # Security assessment
 
+**2026-12-27, asking for several permissions at once.** A new signed route,
+`POST /v1/permissions/request`, makes up to 20 ordinary requests with one notification, and the
+owner decides them on one page with one passkey. The passkey is bound to a digest of every request
+and of what was shown and chosen for it, and the decision is one commit or nothing. The requests of
+a set take one place in the agent's limits, so an agent can have 20 times as many waiting. More
+depends on the owner reading a longer page: a dangerous permission can stand among harmless ones.
+Each has its own card and warnings, and nothing is chosen beforehand. This is part of risk 1, and
+the longer list of waiting requests of risk 13. Their ratings do not change. See [the threat model](threat-model.md#approval-binding).
+
 **2026-12-27, checking permissions ahead.** A new signed, read-only route,
 `POST /v1/permissions/check`, tells an agent which of up to 20 permissions its own grants,
 rules and pending requests give now. It reads no secret backend, notifies nobody and changes

@@ -18,6 +18,11 @@ All notable changes to this project are recorded here. The format follows
   permissions at once](docs/agent-usage.md#asking-for-several-permissions-at-once). The new
   broker needs [migration 0011](docs/upgrading.md#upgrading-from-0370).
 
+### Changed
+
+- A release request is answered with `503` instead of `400` when GitHub cannot be asked about
+  it, as a GitHub token request is. The message is the same.
+
 ## [0.37.0] - 2026-12-26
 
 **Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0010, then
