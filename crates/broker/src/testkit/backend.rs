@@ -51,6 +51,7 @@ pub struct FakeBackend {
     release_app_outage: Mutex<Option<String>>,
     release_key_problem: Mutex<Option<String>>,
     target_outage: Mutex<Option<String>>,
+    tailscale_outage: Mutex<Option<String>>,
     ca_outage: Mutex<Option<String>>,
     ca_state: Mutex<CaState>,
     api_outage: Mutex<Option<String>>,
@@ -130,6 +131,7 @@ impl FakeBackend {
             release_app_outage: Mutex::new(None),
             release_key_problem: Mutex::new(None),
             target_outage: Mutex::new(None),
+            tailscale_outage: Mutex::new(None),
             ca_outage: Mutex::new(None),
             ca_state: Mutex::new(CaState::Usable),
             api_outage: Mutex::new(None),
@@ -342,6 +344,15 @@ impl FakeBackend {
     /// If the lock is poisoned.
     pub fn set_target_outage(&self, detail: Option<&str>) {
         *self.target_outage.lock().expect("outage lock poisoned") = detail.map(str::to_owned);
+    }
+
+    /// Make lookups of Tailscale targets fail, as [`Self::set_target_outage`].
+    ///
+    /// # Panics
+    /// If the lock is poisoned.
+    pub fn set_tailscale_outage(&self, detail: Option<&str>) {
+        let mut outage = self.tailscale_outage.lock().expect("outage lock poisoned");
+        *outage = detail.map(str::to_owned);
     }
 
     /// Make CA lookups fail with [`PolicyError::Unavailable`] carrying

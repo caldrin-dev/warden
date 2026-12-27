@@ -220,7 +220,14 @@ change the published files, through the web host, its pipeline or the domain's D
 their own, with the same result. warden cannot prevent the second. `warden-server doctor` reports a
 file that lacks the key or lists another one, but only when it runs, and only as the host answers it.
 warden refuses an issuer whose key a Nomad target or a GitHub App in the catalog also has. It cannot see a copy of the key
-elsewhere. Nothing asks warden for a pass yet.
+elsewhere.
+
+A [Tailscale target](1password-items.md#tailscale-target) trusts the issuer for its *parent* identity, whose
+scopes and tags are the most that warden, or whoever poses as warden, can do in that tailnet. They
+include `federated_keys`, so such a person can also make identities there that outlive the issuer's
+key: after a leak, look for identities that warden did not make. warden signs in as the parent every ten
+minutes, only to read what it holds. The token is kept in memory for that read and is never logged. No agent
+can ask for a call with it yet.
 
 The Nomad management identity is reserved for the broker. Its resolver checks
 both public keys against active Nomad entries, including when resolving

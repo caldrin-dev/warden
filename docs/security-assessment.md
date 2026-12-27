@@ -1,7 +1,14 @@
 # Security assessment
 
+**2026-12-27, the Tailscale target.** warden can sign in to a tailnet as a standing parent identity,
+by a pass of its own issuer, and reads every ten minutes what that identity may give a call. No agent can ask
+for a call yet. With a target set up, whoever has the issuer's key, or can change its published files,
+can do in the tailnet what the parent can, and make identities there: risks 10 and 11 include it, with no change of
+rating, as the owner chooses the parent's scopes. Tokens and passes stay in memory and out of logs and errors, and
+an answer of Tailscale is never repeated in either.
+
 **2026-12-27, warden's own issuer.** warden can hold a signing identity that other services trust by
-federation, in one 1Password item. Nothing uses it yet: this adds the item, the command
+federation, in one 1Password item. This adds the item, the command
 that writes the issuer's two public files, and doctor's check of what is published. The key is one more secret
 in the vault, so risks 10 and 11 now include it: whoever has it can pose as warden to every service that trusts
 the issuer. Whoever can change the published files can do the same without the key, which is a new way in outside

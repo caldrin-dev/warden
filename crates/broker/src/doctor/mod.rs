@@ -43,6 +43,7 @@ pub mod live;
 mod local;
 mod relay_key;
 mod release;
+mod tailscale;
 
 pub use self::audit_log::AuditLogProbe;
 pub use self::audit_table::AuditTable;
@@ -106,6 +107,8 @@ pub trait Environment: Send + Sync {
     /// The JSON file that anyone can read at `url`, or what is wrong with it. No redirect is
     /// followed, and nothing but the URL is sent.
     async fn fetch_public(&self, url: &reqwest::Url) -> Result<Vec<u8>, String>;
+    /// Sign in to each tailnet as its parent identity, and read what that identity holds.
+    async fn tailscale(&self) -> Vec<Check>;
     /// Load the SSH CA key and drop it.
     async fn ca(&self) -> CaProbe;
     /// Load the commit signing key and drop it.
@@ -290,6 +293,7 @@ pub struct Asked {
 /// GitHub only when `asked` to.
 pub async fn examine(config: &Config, env: &dyn Environment, asked: Asked) -> Report {
     let mut github_effects = None;
+    let mut tailscale_effects = None;
     let mut checks = vec![
         Check::pass("config", "The settings are present and valid."),
         settings_check(config),
@@ -304,9 +308,14 @@ pub async fn examine(config: &Config, env: &dyn Environment, asked: Asked) -> Re
                 None
             };
             let own_issuer = items.as_ref().and_then(|items| items.issuer.clone());
+            let has_tailnet = items.as_ref().is_some_and(|items| items.tailscale > 0);
             checks.push(connect_items::check(items));
             if let Some(own_issuer) = own_issuer {
                 checks.push(issuer::check(&own_issuer, env).await);
+            }
+            if has_tailnet {
+                checks.extend(env.tailscale().await);
+                tailscale_effects = Some(tailscale::EFFECTS.to_owned());
             }
             checks.push(ca_check(if vault_found {
                 Some(env.ca().await)
@@ -361,7 +370,7 @@ pub async fn examine(config: &Config, env: &dyn Environment, asked: Asked) -> Re
         "Read only: sent no notification and changed no data. Wrote nothing to the audit log."
             .to_owned()
     };
-    if let Some(did) = github_effects {
+    for did in [tailscale_effects, github_effects].into_iter().flatten() {
         effects = format!("{effects} {did}");
     }
     checks.push(passkey_check(env.passkeys(&config.deployment).await));

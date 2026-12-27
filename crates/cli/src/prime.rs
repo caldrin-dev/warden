@@ -63,7 +63,7 @@ fn setup_from(path: anyhow::Result<PathBuf>) -> Setup {
 enum Answer {
     /// What the broker offers, for the checkout's repository if asked, and the
     /// body it was read from.
-    Offered(Offers, Option<RepositoryOffer>, Value),
+    Offered(Box<Offers>, Option<RepositoryOffer>, Value),
     Missing(String),
 }
 
@@ -167,7 +167,7 @@ async fn ask(client: &Client, repo: Option<&RepoName>, deadline: Instant) -> Ans
             .and_then(|body| read_offer(&body).ok()),
         None => None,
     };
-    Answer::Offered(offers, repository, body)
+    Answer::Offered(Box::new(offers), repository, body)
 }
 
 /// The sections for what the broker offers, or might: a part it could not
@@ -246,6 +246,16 @@ fn brief_offers(offers: &Offers) -> String {
         } else if on {
             lines.push(format!("{label}: on"));
         }
+    }
+    if unreadable(OfferPart::Tailscale) {
+        lines.push("Tailscale: could not be read".to_owned());
+    } else if !offers.tailscale.is_empty() {
+        let names: Vec<String> = offers
+            .tailscale
+            .iter()
+            .map(|tailnet| tailnet.name.to_string())
+            .collect();
+        lines.push(format!("Tailscale: {}", names.join(", ")));
     }
     if unreadable(OfferPart::Unknown) {
         lines.push("Other offers: could not be read".to_owned());

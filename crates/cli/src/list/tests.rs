@@ -5,7 +5,7 @@ use warden_broker_proto::Window;
 use warden_broker_proto::github_permissions::GrantedPermissions;
 use warden_broker_proto::offers::{
     ApiSecretOffer, Availability, Destination, GithubOffer, GithubTokenStatus, OfferPart, Offers,
-    ReleaseStatus, RepositoryOffer, SshModeName, SshTargetOffer,
+    ReleaseStatus, RepositoryOffer, SshModeName, SshTargetOffer, TailscaleOffer,
 };
 use zeroize::Zeroizing;
 
@@ -47,6 +47,7 @@ fn empty() -> Offers {
         },
         commit_signing: Availability { available: false },
         releases: Availability { available: false },
+        tailscale: Vec::new(),
         unavailable: Vec::new(),
     }
 }
@@ -141,6 +142,41 @@ fn render_leaves_out_empty_sections() {
         render(&empty(), None),
         "The broker offers this agent nothing.\n"
     );
+}
+
+#[test]
+fn render_a_tailnet_with_and_without_its_ceiling() {
+    let mut offers = empty();
+    let mut tailnet = TailscaleOffer {
+        name: "tailnet-01".parse().unwrap(),
+        tailnet: "example.ts.net".to_owned(),
+        scopes: vec!["dns:read".to_owned(), "devices:core".to_owned()],
+        tags: vec!["tag:ci".to_owned()],
+        read_at: Some(1_700_000_000),
+    };
+    let mut line = |tailnet: &TailscaleOffer| {
+        offers.tailscale = vec![tailnet.clone()];
+        render(&offers, None)
+    };
+    let start = "Tailscale: tailnet-01: tailnet example.ts.net";
+    assert_eq!(
+        line(&tailnet),
+        format!("{start}, may be given: dns:read, devices:core (tag:ci)\n")
+    );
+    tailnet.tags.clear();
+    tailnet.scopes = vec!["dns\u{202e}".to_owned()];
+    let text = line(&tailnet);
+    assert!(text.starts_with(&format!("{start}, may be given: dns")));
+    assert!(!text.contains(['\u{202e}', '(']), "{text}");
+    tailnet.scopes.clear();
+    let nothing = format!("{start}, may be given: nothing\n");
+    assert_eq!(line(&tailnet), nothing);
+    tailnet.read_at = None;
+    let unread = format!("{start}, ceiling not read yet\n");
+    assert_eq!(line(&tailnet), unread);
+    offers.unavailable = vec![OfferPart::Tailscale];
+    let text = render(&offers, None);
+    assert_eq!(text, "Tailscale: could not be read\n");
 }
 
 #[test]

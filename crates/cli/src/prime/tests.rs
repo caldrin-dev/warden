@@ -7,7 +7,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use warden_broker_proto::Window;
 use warden_broker_proto::offers::{
     ApiSecretOffer, Availability, GithubOffer, GithubTokenStatus, OfferPart, Offers, ReleaseStatus,
-    RepositoryOffer, SshModeName, SshTargetOffer,
+    RepositoryOffer, SshModeName, SshTargetOffer, TailscaleOffer,
 };
 use zeroize::Zeroizing;
 
@@ -42,6 +42,7 @@ fn empty() -> Offers {
         },
         commit_signing: Availability { available: false },
         releases: Availability { available: false },
+        tailscale: Vec::new(),
         unavailable: Vec::new(),
     }
 }
@@ -357,6 +358,24 @@ async fn each_failure_has_its_own_line() {
     }
     assert!(BROKER_ERROR.contains("cannot read its policy now"));
     assert!(REFUSED.contains("refused this agent's call or gave an answer this CLI cannot read"));
+}
+
+#[test]
+fn the_brief_offers_name_each_tailnet() {
+    let mut offers = empty();
+    offers.tailscale = ["tailnet-01", "tailnet-02"]
+        .map(|name| TailscaleOffer {
+            name: name.parse().unwrap(),
+            tailnet: "example.ts.net".to_owned(),
+            scopes: vec!["dns".to_owned()],
+            tags: Vec::new(),
+            read_at: Some(1),
+        })
+        .into();
+    assert_eq!(brief_offers(&offers), "Tailscale: tailnet-01, tailnet-02");
+    offers.tailscale.clear();
+    offers.unavailable = vec![OfferPart::Tailscale];
+    assert_eq!(brief_offers(&offers), "Tailscale: could not be read");
 }
 
 #[test]

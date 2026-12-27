@@ -320,6 +320,54 @@ Services verify a pass with two public files under the issuer's URL. `warden-ser
 issuer files` writes them from this item, and you publish them: see [Publish the issuer's
 files](deployment.md#publish-the-issuers-files), also for how to replace the key.
 
+## Tailscale target
+
+A tailnet whose API warden can call, without a stored Tailscale key. warden signs a pass with
+its [issuer](#issuer), which Tailscale exchanges for a token of a standing *parent* identity.
+Tailscale enforces that nothing warden makes from the parent holds more than the parent does, so the
+parent's scopes and tags are the *ceiling*: the most that any call can be given.
+
+No agent can ask for a call yet: today warden signs in as the parent and reads its ceiling, for doctor
+and `warden list`.
+
+Tag one item per tailnet `warden:tailscale`. Its title is the target's name. The item holds no
+secret, and a field that is not in this table refuses it. As with the issuer, an item that is refused stops
+the whole broker at its next start, so run doctor before you restart. An identity that Tailscale
+refuses does not.
+
+| Field | Meaning |
+| --- | --- |
+| `tailnet` | The tailnet's name or ID, such as `example.ts.net`: letters, digits, dots and hyphens. |
+| `parent` | The client ID of the parent identity. |
+| `origin` | Optional. Where the API is, `https://api.tailscale.com` if missing. An `https` origin, without a path or a slash at the end. |
+| `description` | Optional note of one line, at most 256 bytes. |
+
+To set it up:
+
+1. Set up the [issuer](#issuer) and [publish its files](deployment.md#publish-the-issuers-files).
+   Tailscale must be able to read them.
+2. In Tailscale's admin console, create a federated identity (**Trust credentials**, OpenID
+   Connect, a custom issuer), with:
+   - as issuer, the URL in the `issuer` field, exactly as it is there;
+   - as subject, `warden:tailscale:parent`, without a wildcard;
+   - as scopes, `federated_keys` with write, with which warden makes and deletes the identity of each call, and
+     every scope that a call may need. **Choose them one by one, never `all` or `all:read`**:
+     each holds `federated_keys` too, so warden leaves both out of what it gives to a call that it does
+     not know;
+   - as tags, those that a call may need. The scopes `auth_keys` and `devices:core` need at least
+     one.
+3. Put its client ID in the item's `parent` field. warden expects the audience that Tailscale sets by
+   itself, `api.tailscale.com/<client ID>`, so do not set another.
+4. Approve the item: see [Replacing policy](postgres.md#replacing-policy).
+5. Run `warden-server doctor`. Its check `tailscale.parent` signs in and says what the ceiling is.
+
+warden reads the ceiling when it starts and every ten minutes, and keeps the last one, with its
+time, when Tailscale does not answer. Tailscale enforces the real one at each call, whatever
+warden last read. To take a scope away from every call, take it from the parent.
+
+warden must reach the origin on port 443. If you limit its egress as [the deployment
+guide](deployment.md) shows, allow it.
+
 ## Commit signing key
 
 Tag: `warden:commit-signing`. Optional: with no such item, commit signing is off. More

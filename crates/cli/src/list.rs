@@ -10,7 +10,7 @@ use warden_broker_proto::ANY_METHOD;
 use warden_broker_proto::github_permissions::{GrantedPermissions, Permission};
 use warden_broker_proto::offers::{
     ApiSecretOffer, GithubOffer, GithubTokenStatus, OfferPart, Offers, ReleaseStatus,
-    RepositoryOffer, SshModeName, SshTargetOffer,
+    RepositoryOffer, SshModeName, SshTargetOffer, TailscaleOffer,
 };
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{doctor::sanitize, is_hidden_char};
@@ -198,6 +198,13 @@ pub(crate) fn render(offers: &Offers, repo: Option<&Repository>) -> String {
     } else if offers.releases.available {
         out.push_str("Releases: available\n");
     }
+    if unreadable(OfferPart::Tailscale) {
+        out.push_str("Tailscale: could not be read\n");
+    } else {
+        for tailnet in &offers.tailscale {
+            let _ = writeln!(out, "Tailscale: {}", tailscale_line(tailnet));
+        }
+    }
     if offers.unavailable.contains(&OfferPart::Unknown) {
         out.push_str("Other offers: could not be read\n");
     }
@@ -296,6 +303,23 @@ fn ssh_line(target: &SshTargetOffer, legacy: bool) -> String {
         } else {
             write!(line, ", {host}:{}", destination.port)
         };
+    }
+    line
+}
+
+fn tailscale_line(offer: &TailscaleOffer) -> String {
+    let mut line = format!("{}: tailnet {}", offer.name, sanitize(&offer.tailnet));
+    if offer.read_at.is_none() {
+        line.push_str(", ceiling not read yet");
+        return line;
+    }
+    let scopes = match offer.scopes.as_slice() {
+        [] => "nothing".to_owned(),
+        scopes => sanitize(&scopes.join(", ")),
+    };
+    let _ = write!(line, ", may be given: {scopes}");
+    if !offer.tags.is_empty() {
+        let _ = write!(line, " ({})", sanitize(&offer.tags.join(", ")));
     }
     line
 }

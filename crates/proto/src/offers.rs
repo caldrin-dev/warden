@@ -28,6 +28,9 @@ pub struct Offers {
     pub commit_signing: Availability,
     /// Whether releases can be asked for.
     pub releases: Availability,
+    /// The tailnets that warden can make calls to. A broker without one leaves this out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tailscale: Vec<TailscaleOffer>,
     /// The parts that could not be read; the rest of the answer is complete.
     pub unavailable: Vec<OfferPart>,
 }
@@ -117,6 +120,22 @@ pub struct GithubOffer {
     pub any_extra_permission: bool,
 }
 
+/// One tailnet, with the most that a call to it can be given.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TailscaleOffer {
+    /// The target's name.
+    pub name: TargetName,
+    /// The tailnet's name or ID.
+    pub tailnet: String,
+    /// The scopes that a call can be given. Empty while `read_at` is `None`.
+    pub scopes: Vec<String>,
+    /// The tags that a call can be given. Empty while `read_at` is `None`.
+    pub tags: Vec<String>,
+    /// When the broker last read the scopes and tags at Tailscale, Unix seconds. `None` if it
+    /// has not yet: they are then unknown.
+    pub read_at: Option<i64>,
+}
+
 /// Whether a capability exists on this broker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Availability {
@@ -138,6 +157,8 @@ pub enum OfferPart {
     CommitSigning,
     /// `releases`.
     Releases,
+    /// `tailscale`.
+    Tailscale,
     /// A value this version does not know, from a newer broker.
     #[serde(other)]
     Unknown,

@@ -31,7 +31,7 @@ impl SecretBackend for FakeBackend {
     }
 
     async fn list_tailscale(&self) -> Result<Vec<(TargetName, TailscaleTarget)>, PolicyError> {
-        Self::outage(&self.target_outage)?;
+        Self::outage(&self.tailscale_outage)?;
         let targets = self.tailscale.lock().unwrap();
         let named =
             |(name, target): (&String, &TailscaleTarget)| (name.parse().unwrap(), target.clone());

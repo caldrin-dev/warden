@@ -18,9 +18,10 @@
 
 use axum::Json;
 use axum::extract::State;
+use warden_broker_proto::TargetName;
 use warden_broker_proto::offers::{
     ApiSecretOffer, Availability, Destination, GithubOffer, OfferPart, Offers, SshModeName,
-    SshTargetOffer,
+    SshTargetOffer, TailscaleOffer,
 };
 
 use super::Failure;
@@ -28,8 +29,10 @@ use crate::AppState;
 use crate::identity::AuthedAgent;
 use crate::policy::{
     ApiSecretPolicy, GithubPermissionPolicy, PolicyError, SecretBackend, SshMode, SshTarget,
+    TailscaleTarget,
 };
 use crate::requests::{RequestError, detached};
+use crate::tailscale::Ceilings;
 
 pub(super) async fn list(
     State(state): State<AppState>,
@@ -44,7 +47,11 @@ pub(super) async fn list(
         state
             .repository_offers
             .listing
-            .get_or_read(state.clock.as_ref(), whole, read(state.backend.as_ref()))
+            .get_or_read(
+                state.clock.as_ref(),
+                whole,
+                read(state.backend.as_ref(), &state.ceilings),
+            )
             .await
             .map_err(RequestError::Unavailable)
     })
@@ -53,11 +60,20 @@ pub(super) async fn list(
     Ok(Json(offers))
 }
 
-/// What `backend` holds now, or why it cannot be read at all.
-async fn read(backend: &dyn SecretBackend) -> Result<Offers, String> {
+/// What `backend` holds now, with the `ceilings` as last read, or why it cannot be read at all.
+async fn read(backend: &dyn SecretBackend, ceilings: &Ceilings) -> Result<Offers, String> {
     // The sources are independent: read them at once, so the answer takes as long
     // as the slowest one rather than their sum.
-    let (targets, secrets, github, github_permissions, signing, release_signing, release_app) = tokio::join!(
+    let (
+        targets,
+        secrets,
+        github,
+        github_permissions,
+        signing,
+        release_signing,
+        release_app,
+        tailnets,
+    ) = tokio::join!(
         backend.list_ssh_targets(),
         backend.list_api_secrets(),
         backend.has_github_app(),
@@ -65,6 +81,7 @@ async fn read(backend: &dyn SecretBackend) -> Result<Offers, String> {
         backend.has_commit_signing_key(),
         backend.has_release_signing(),
         backend.has_release_app(),
+        backend.list_tailscale(),
     );
     let mut read = Reads::default();
     let ssh_targets = read.of(OfferPart::SshTargets, targets.map(|t| ssh_offers(&t)));
@@ -81,6 +98,8 @@ async fn read(backend: &dyn SecretBackend) -> Result<Offers, String> {
             (Err(e), _) | (_, Err(e)) => Err(e),
         },
     );
+    let tailscale = tailnets.map(|tailnets| tailscale_offers(tailnets, ceilings));
+    let tailscale = read.of(OfferPart::Tailscale, tailscale);
 
     // Every backend reads targets, API secrets and the commit signing key from its
     // store; the local one answers GitHub and releases without reading anything. So
@@ -112,6 +131,7 @@ async fn read(backend: &dyn SecretBackend) -> Result<Offers, String> {
         releases: Availability {
             available: releases.unwrap_or(false),
         },
+        tailscale: tailscale.unwrap_or_default(),
         unavailable,
     })
 }
@@ -208,6 +228,27 @@ fn api_offers(secrets: &[ApiSecretPolicy]) -> Vec<ApiSecretOffer> {
             methods: s.methods.offered(),
             path_prefix: s.path_prefix.clone(),
             max_window: OLD_CLIENT_WINDOW,
+        })
+        .collect()
+}
+
+fn tailscale_offers(
+    tailnets: Vec<(TargetName, TailscaleTarget)>,
+    ceilings: &Ceilings,
+) -> Vec<TailscaleOffer> {
+    tailnets
+        .into_iter()
+        .map(|(name, target)| {
+            let ceiling = ceilings.get(&name);
+            let read_at = ceiling.as_ref().map(|ceiling| ceiling.read_at);
+            let (scopes, tags) = ceiling.map_or_default(|ceiling| (ceiling.scopes, ceiling.tags));
+            TailscaleOffer {
+                name,
+                tailnet: target.tailnet,
+                scopes: scopes.into_iter().collect(),
+                tags: tags.into_iter().collect(),
+                read_at,
+            }
         })
         .collect()
 }

@@ -743,7 +743,7 @@ targets are refused. For relay targets, use
 
 | Component | Inbound | Outbound |
 |-----------|---------|----------|
-| warden | Only from Tailscale Serve (or the reverse proxy Serve targets), to the listeners on `front`. | `connect-api`; the notification endpoints (Home Assistant, ntfy); the origins of your API secrets; the addresses of your relay targets; `api.github.com` on 443 if you set up [GitHub tokens](github-app.md), and with it `uploads.github.com` on 443 if you set up [releases](github-app.md#the-release-app). Nothing else. |
+| warden | Only from Tailscale Serve (or the reverse proxy Serve targets), to the listeners on `front`. | `connect-api`; the notification endpoints (Home Assistant, ntfy); the origins of your API secrets; the addresses of your relay targets; `api.github.com` on 443 if you set up [GitHub tokens](github-app.md), and with it `uploads.github.com` on 443 if you set up [releases](github-app.md#the-release-app); `api.tailscale.com` on 443 if you set up a [Tailscale target](1password-items.md#tailscale-target). Nothing else. |
 | connect-api | From warden, on `connect`; from `connect-sync` on its bus port. | `connect-sync` (the bus); your 1Password servers on 443. |
 | connect-sync | From `connect-api` on its bus port. | `connect-api` (the bus); your 1Password servers on 443. |
 
@@ -788,6 +788,8 @@ iptables -A WARDEN-EGRESS -p tcp -d <API secret origin address> --dport 443 -j R
 iptables -A WARDEN-EGRESS -p tcp -d <relay target address> --dport 22 -j RETURN
 # Only with an issuer: the host of its public files, which doctor reads.
 iptables -A WARDEN-EGRESS -p tcp -d <issuer host address> --dport 443 -j RETURN
+# Only with a Tailscale target: the addresses of api.tailscale.com.
+iptables -A WARDEN-EGRESS -p tcp -d <api.tailscale.com address> --dport 443 -j RETURN
 # Only with GitHub tokens: one line per range of api.github.com (below).
 iptables -A WARDEN-EGRESS -p tcp -d <api.github.com range> --dport 443 -j RETURN
 iptables -A WARDEN-EGRESS -j REJECT
