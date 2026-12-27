@@ -115,8 +115,11 @@ broker_run() {
     -e WARDEN_DEPLOYMENT="$deployment" "$image" "$@"
 }
 broker_log() {
-  nomad alloc logs -tail -n 20 -task warden -job warden
-  nomad alloc logs -stderr -tail -n 20 -task warden -job warden
+  local id
+  id=$(nomad job allocs -t '{{range .}}{{.CreateIndex}} {{.ID}}{{"\n"}}{{end}}' warden |
+    sort -n | awk 'NF { i = $2 } END { print i }')
+  nomad alloc logs -tail -n 20 -task warden "$id"
+  nomad alloc logs -stderr -tail -n 20 -task warden "$id"
 }
 settings_save() { cp -a "$job" "$backup/job"; }
 settings_back() { cp -a "$job" "$job.new" && cp -a "$backup/job" "$job"; }
@@ -244,7 +247,8 @@ psql -XAt -d "$restored" -c "SELECT version FROM $schema.broker_identity" \
 
 *If it differs,* stop: this is not the backup of this upgrade.
 
-**3. [Shut the upgraded database](#shut-the-other-database).**
+**3. [Shut the upgraded database](#shut-the-other-database)**, then [give the restored one its settings,
+and its name](#keep-the-name-and-settings-of-the-database) if something else uses them.
 
 **4. Put back the old settings**, which also name the old image:
 
@@ -806,6 +810,29 @@ psql "$admin" -X -v ON_ERROR_STOP=1 \
 
 It must print `ALTER DATABASE`. It deletes nothing, and the same command with `true` opens the database
 again.
+
+### Keep the name and settings of the database
+
+A backup holds what is in the database, not what belongs to the database itself: settings made with
+`ALTER DATABASE`, and other roles' right to connect, such as that of a role that makes nightly backups.
+This shows them for the old database. Set again on the restored one what you still need:
+
+```sh
+psql "$admin" -X -c "\\l+ $PGDATABASE" -c "\\drds * $PGDATABASE"
+```
+
+If other things know the database by its name, such as a nightly backup or `pg_hba.conf`, let the
+restored one take that name. Do it after the other database is shut and before a broker starts. `admin`
+must own both databases, and nothing may be connected to either:
+
+```sh
+psql "$admin" -X -v ON_ERROR_STOP=1 --single-transaction \
+  -c "ALTER DATABASE \"$PGDATABASE\" RENAME TO \"${PGDATABASE}_upgraded\"" \
+  -c "ALTER DATABASE \"$restored\" RENAME TO \"$PGDATABASE\"" &&
+  restored=$PGDATABASE
+```
+
+Both are renamed or neither. The settings of the broker then keep the name that they have.
 
 ## Upgrading to 0.35.0
 
