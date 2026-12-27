@@ -407,6 +407,17 @@ impl HttpsUpstream {
             .push_back(response);
     }
 
+    /// Drop the queued responses that no call has taken.
+    ///
+    /// # Panics
+    /// If the script lock is poisoned.
+    pub fn clear_github_tokens(&self) {
+        self.scripts
+            .lock()
+            .expect("upstream script poisoned")
+            .clear();
+    }
+
     /// Queue the response for the next call to the GitHub installation route.
     ///
     /// # Panics

@@ -4,8 +4,8 @@
 use serde::{Deserialize, Serialize};
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::github_token::GrantRepository;
-use warden_broker_proto::release::RepoName;
-use warden_broker_proto::{Access, AgentName, ApiGrant, CommitSigningGrant, Window};
+use warden_broker_proto::release::{ReleaseSteps, RepoName};
+use warden_broker_proto::{Access, AgentName, ApiGrant, CommitSigningGrant, GrantAccess, Window};
 
 use super::{ENABLED, NEEDS_REVIEW, OperationScope, Rule, RuleScope, extras_slot, refused};
 use crate::policy::{GithubPermissionPolicy, SshMode};
@@ -152,6 +152,43 @@ impl ExactScope {
             },
             details,
         })
+    }
+
+    /// Whether `held`, a grant for commit signing or a release, is what a new one for this
+    /// would be.
+    pub(super) fn is_same_as(&self, held: &GrantAccess) -> bool {
+        match (&self.details, &self.access, held) {
+            (ExactDetails::CommitSigning(grant), _, GrantAccess::CommitSigning(held)) => {
+                grant == held
+            }
+            (
+                ExactDetails::Release {
+                    manifest,
+                    publish,
+                    tag_in_place,
+                    off_default_branch,
+                    ..
+                },
+                Access::Release {
+                    repository,
+                    tag,
+                    commit,
+                },
+                GrantAccess::Release(held),
+            ) => {
+                let steps = ReleaseSteps {
+                    tag: !tag_in_place,
+                    manifest: manifest.clone(),
+                    publish: *publish,
+                };
+                // The digest is of the key too.
+                (&held.repository, &held.tag, &held.commit) == (repository, tag, commit)
+                    && held.off_default_branch == *off_default_branch
+                    && held.steps == steps
+                    && held.digest == self.destination_digest
+            }
+            _ => false,
+        }
     }
 }
 

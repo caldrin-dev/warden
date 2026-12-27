@@ -8,7 +8,10 @@ use warden_broker_proto::{
     GrantAccess, GrantView, Id, Window, fingerprint,
 };
 
-use super::{ExactScope, GithubScope, Rule, RuleTarget, enrolled_key, require_installation};
+use super::{
+    ExactDetails, ExactScope, GithubScope, Rule, RuleScope, RuleTarget, enrolled_key,
+    require_installation,
+};
 use crate::approval::grant::checked_grant;
 use crate::audit::AuditEvent;
 use crate::github_app;
@@ -45,10 +48,14 @@ impl Decision {
     }
 }
 
+/// What a rule finds beside the grant that it would give.
 #[derive(PartialEq, Eq)]
-enum Live {
+pub(super) enum Live {
+    /// Nothing that matters to it.
     Vacant,
+    /// The same grant, which the rule hands out again.
     Equivalent(Box<GrantView>),
+    /// Another grant for the same thing, which only the owner replaces.
     NeedsReview,
 }
 
@@ -590,73 +597,98 @@ impl Candidate {
     }
 
     async fn live(&self, conn: &mut PgConnection, now: i64) -> Result<Live, RequestError> {
-        // These grants may coexist. SSH must always bind a fresh ephemeral key.
-        let kind = match &self.grant.access {
-            GrantAccess::Api(_) | GrantAccess::Relay(_) | GrantAccess::Ssh(_) => {
-                return Ok(Live::Vacant);
-            }
-            GrantAccess::CommitSigning(_) => "commit_signing",
-            GrantAccess::Release(_) => "release",
-            GrantAccess::GithubToken(_) => "github_token",
-        };
-        refuse_unreadable(conn, &self.rule.scope.agent, now).await?;
-        let rows = sqlx::query(concat!(github_permissions::snapshot!(),
-            "id, view, (SELECT dedupe_key FROM requests WHERE id = grants.request_id) AS request_slot FROM grants WHERE agent = $1 AND revoked_at IS NULL AND not_after > $2
-                         AND json_extract(view, '$.access.kind') = $3"
-        ))
-        .bind(self.rule.scope.agent.as_str())
-        .bind(now)
-        .bind(kind)
-        .fetch_all(&mut *conn)
-        .await?;
-        let mut answer = Live::Vacant;
-        for row in rows {
-            let view: String = row.try_get("view")?;
-            let view = stored_view(&view)?;
-            match (&view.access, &self.grant.access) {
-                (GrantAccess::GithubToken(grant), GrantAccess::GithubToken(new)) => {
-                    refuse_unapproved(&row, &self.rule.scope.agent)?;
-                    if row
-                        .try_get::<String, _>("request_slot")?
-                        .starts_with(&format!("{}|installation|", self.rule.scope.agent))
-                        != self.narrow
-                    {
-                        continue;
-                    }
-                    let RuleTarget::Github(snapshot) = &self.rule.scope.target else {
-                        return Err(RequestError::Corrupt("GitHub rule changed kind".to_owned()));
-                    };
-                    if grant.scheduled != new.scheduled
-                        || !grant.repositories.overlaps(&new.repositories)
-                    {
-                        continue;
-                    }
-                    if grant.repositories.is_legacy() {
-                        return Ok(Live::NeedsReview);
-                    }
-                    if github_extras_of(grant)? != snapshot.extras {
-                        continue;
-                    }
-                    if !same_repositories(&grant.repositories, snapshot)
-                        || github_permissions_of(grant)? != snapshot.permissions
-                        || grant.digest != snapshot.app_digest
-                    {
-                        return Ok(Live::NeedsReview);
-                    }
-                }
-                (GrantAccess::Release(old), GrantAccess::Release(new))
-                    if !old.repository.matches(&new.repository) || old.tag != new.tag =>
+        live_beside(conn, &self.rule.scope, self.narrow, now).await
+    }
+}
+
+/// What the live grants of its agent mean for a new one that the rule with `scope` gives at
+/// `now`. `narrow` says whether that is for the permissions of one call. A read.
+///
+/// # Errors
+/// Storage failures, and a live grant that cannot be read.
+pub(super) async fn live_beside(
+    conn: &mut PgConnection,
+    scope: &RuleScope,
+    narrow: bool,
+    now: i64,
+) -> Result<Live, RequestError> {
+    let agent = &scope.agent;
+    let kind = match &scope.target {
+        RuleTarget::Exact(exact) => match &exact.details {
+            // These grants may coexist. SSH must always bind a fresh ephemeral key.
+            ExactDetails::Api(_) | ExactDetails::Ssh { .. } => return Ok(Live::Vacant),
+            ExactDetails::CommitSigning(_) => "commit_signing",
+            ExactDetails::Release { .. } => "release",
+        },
+        RuleTarget::Github(_) => "github_token",
+        RuleTarget::Installation { .. } | RuleTarget::Operation(_) => {
+            return Err(RequestError::Corrupt(
+                "automatic rule has the wrong kind".to_owned(),
+            ));
+        }
+    };
+    refuse_unreadable(conn, agent, now).await?;
+    let rows = sqlx::query(concat!(github_permissions::snapshot!(),
+        "id, view, (SELECT dedupe_key FROM requests WHERE id = grants.request_id) AS request_slot FROM grants WHERE agent = $1 AND revoked_at IS NULL AND not_after > $2
+                     AND json_extract(view, '$.access.kind') = $3"
+    ))
+    .bind(agent.as_str())
+    .bind(now)
+    .bind(kind)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut answer = Live::Vacant;
+    for row in rows {
+        let view: String = row.try_get("view")?;
+        let view = stored_view(&view)?;
+        match (&view.access, &scope.target) {
+            (GrantAccess::GithubToken(grant), RuleTarget::Github(snapshot)) => {
+                refuse_unapproved(&row, agent)?;
+                if row
+                    .try_get::<String, _>("request_slot")?
+                    .starts_with(&format!("{agent}|installation|"))
+                    != narrow
                 {
                     continue;
                 }
-                _ if view.access != self.grant.access => return Ok(Live::NeedsReview),
-                _ => {}
+                let wanted = GrantScope::Repositories(snapshot.repositories.clone());
+                if grant.scheduled != snapshot.scheduled || !grant.repositories.overlaps(&wanted) {
+                    continue;
+                }
+                if grant.repositories.is_legacy() {
+                    return Ok(Live::NeedsReview);
+                }
+                if github_extras_of(grant)? != snapshot.extras {
+                    continue;
+                }
+                if !same_repositories(&grant.repositories, snapshot)
+                    || github_permissions_of(grant)? != snapshot.permissions
+                    || grant.digest != snapshot.app_digest
+                {
+                    return Ok(Live::NeedsReview);
+                }
             }
-            if answer != Live::Vacant {
-                return Ok(Live::NeedsReview);
+            (held, RuleTarget::Exact(exact)) => {
+                if let (
+                    GrantAccess::Release(old),
+                    Access::Release {
+                        repository, tag, ..
+                    },
+                ) = (held, &exact.access)
+                    && (!old.repository.matches(repository) || old.tag != *tag)
+                {
+                    continue;
+                }
+                if !exact.is_same_as(held) {
+                    return Ok(Live::NeedsReview);
+                }
             }
-            answer = Live::Equivalent(Box::new(view));
+            _ => return Ok(Live::NeedsReview),
         }
-        Ok(answer)
+        if answer != Live::Vacant {
+            return Ok(Live::NeedsReview);
+        }
+        answer = Live::Equivalent(Box::new(view));
     }
+    Ok(answer)
 }

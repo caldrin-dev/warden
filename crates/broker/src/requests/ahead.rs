@@ -13,8 +13,8 @@ use warden_broker_proto::{
 };
 
 use super::create::{check_form, is_device};
+use super::github_token::StoredGithubGrant;
 use super::insert::check_key_unbound;
-use super::release_steps::ReleaseStep;
 use super::{DailyUse, RequestError, Requests, stored_view};
 use crate::policy::check_path_prefix;
 
@@ -108,6 +108,13 @@ pub(super) fn is_same_key(one: &str, other: &str) -> bool {
         .is_some_and(|(one, other)| one.key_data() == other.key_data())
 }
 
+/// The live grants that can cover the needs of one check, read once for all of them. Those
+/// that end last come first.
+struct Grants {
+    held: Vec<Held>,
+    github: Vec<StoredGithubGrant>,
+}
+
 impl Requests {
     /// What `agent` with `key` would get for each of `needs` now, in the same order.
     ///
@@ -120,9 +127,10 @@ impl Requests {
         key: &str,
         needs: &Needs,
     ) -> Result<Vec<Answer>, RequestError> {
+        let grants = self.live_grants(agent, needs).await?;
         let mut answers = Vec::with_capacity(needs.as_slice().len());
         for need in needs.as_slice() {
-            let answer = match Box::pin(self.check_need(agent, key, need)).await {
+            let answer = match Box::pin(self.check_need(agent, key, need, &grants)).await {
                 Err(
                     refusal @ (RequestError::Rejected(_)
                     | RequestError::KeyInUse
@@ -146,18 +154,16 @@ impl Requests {
         agent: &AgentName,
         key: &str,
         need: &Need,
+        grants: &Grants,
     ) -> Result<Answer, RequestError> {
         let access = &need.access;
-        let window = need
-            .window()
-            .map_err(|e| RequestError::Rejected(e.to_string()))?;
         let now = self.clock.now();
         let end = must_last_until(now, need.secs);
         if let Access::Permission(wanted) = access {
             return self.calls_ahead(agent, key, wanted, end).await;
         }
         check_form(access)?;
-        let until = self.held_until(agent, key, access).await?;
+        let until = self.held_until(agent, key, access, grants).await?;
         if until.is_some_and(|until| until >= end) {
             return Ok(Answer::Allowed { until });
         }
@@ -176,19 +182,31 @@ impl Requests {
                 // The agent showed the key of a grant that ends too soon or has no use left
                 // today. It asks for the next one with a new key.
                 Err(RequestError::KeyInUse)
-                    if self
-                        .held_grants(agent)
-                        .await?
-                        .iter()
-                        .any(|held| held.gives(access)) => {}
+                    if grants.held.iter().any(|held| held.gives(access)) => {}
                 unbound => unbound?,
             }
         }
         if is_device(agent, Some(key)) && self.is_enrolled_read(agent, access).await? {
             return Ok(Answer::Allowed { until: None });
         }
-        let rule = self.rule_ahead(agent, key, access, window, end).await?;
+        let rule = self.rule_ahead(agent, key, access, end).await?;
         Ok(rule.unwrap_or(Answer::NeedsApproval))
+    }
+
+    async fn live_grants(&self, agent: &AgentName, needs: &Needs) -> Result<Grants, RequestError> {
+        let needs = needs.as_slice().iter().map(|need| &need.access);
+        let is_held = |access: &Access| matches!(access, Access::Ssh { .. } | Access::Api { .. });
+        let mut grants = Grants {
+            held: Vec::new(),
+            github: Vec::new(),
+        };
+        if needs.clone().any(is_held) {
+            grants.held = self.held_grants(agent).await?;
+        }
+        if needs.clone().any(|a| matches!(a, Access::GithubToken(_))) {
+            grants.github = self.stored_github_grants(agent).await?;
+        }
+        Ok(grants)
     }
 
     /// When the last of the live grants that give `agent` with `key` all of `access` ends.
@@ -197,22 +215,25 @@ impl Requests {
         agent: &AgentName,
         key: &str,
         access: &Access,
+        grants: &Grants,
     ) -> Result<Option<i64>, RequestError> {
         match access {
             Access::Ssh { .. } | Access::Api { .. } => {
-                let mut usable = Vec::new();
-                for held in self.held_grants(agent).await? {
-                    if !held.gives(access) {
-                        continue;
-                    }
+                for held in grants.held.iter().filter(|held| held.gives(access)) {
                     if let Some(budget) = held.budget()
                         && !self.has_daily_use(&held.grant.grant_id, &budget).await?
                     {
                         continue;
                     }
-                    usable.push((held.grant.grant_id, held.grant.not_after));
+                    let grant = &held.grant;
+                    if self
+                        .automatic_grant_key_matches(&grant.grant_id, agent, key)
+                        .await?
+                    {
+                        return Ok(Some(grant.not_after));
+                    }
                 }
-                self.last_end(agent, key, usable).await
+                Ok(None)
             }
             Access::CommitSigning {} => {
                 let Some(active) = self.active_commit_signing(agent).await? else {
@@ -223,7 +244,10 @@ impl Requests {
                 }
                 self.end_of(agent, key, active.grant_id).await
             }
-            Access::GithubToken(github) => self.github_held_until(agent, key, github).await,
+            Access::GithubToken(github) => {
+                self.github_held_until(agent, key, github, &grants.github)
+                    .await
+            }
             Access::Release {
                 repository,
                 tag,
@@ -242,7 +266,8 @@ impl Requests {
         let rows = sqlx::query(
             "SELECT g.id, g.view, r.body FROM grants g JOIN requests r ON r.id = g.request_id
              WHERE g.agent = $1 AND g.revoked_at IS NULL AND g.not_before <= $2
-               AND g.not_after > $2",
+               AND g.not_after > $2
+             ORDER BY g.not_after DESC, g.id",
         )
         .bind(agent.as_str())
         .bind(self.clock.now())
@@ -271,12 +296,21 @@ impl Requests {
         agent: &AgentName,
         key: &str,
         wanted: &GithubTokenAccess,
+        grants: &[StoredGithubGrant],
     ) -> Result<Option<i64>, RequestError> {
         let extras = wanted.extra_permissions.as_ref();
         let mut first = None;
         for repository in &wanted.repositories {
-            let whole = self.whole_github_grants(agent, repository, extras).await?;
-            let Some(until) = self.last_end(agent, key, whole).await? else {
+            let mut last = None;
+            for grant in grants {
+                if let Some((id, until)) = grant.whole_for(repository, extras)?
+                    && self.automatic_grant_key_matches(id, agent, key).await?
+                {
+                    last = Some(until);
+                    break;
+                }
+            }
+            let Some(until) = last else {
                 return Ok(None);
             };
             first = Some(first.map_or(until, |first: i64| first.min(until)));
@@ -293,15 +327,14 @@ impl Requests {
         let Some(release) = self.active_release(agent, repository, tag).await? else {
             return Ok(None);
         };
-        // Each step runs once, and publishing is the last.
-        if release.grant().commit != *commit
-            || self.step_claimed(&release, ReleaseStep::Publish).await?
-        {
+        // Each step runs once.
+        if release.grant().commit != *commit || !self.has_step_left(&release).await? {
             return Ok(None);
         }
         self.end_of(agent, key, release.grant_id().clone()).await
     }
 
+    /// When the live `grant` of `agent` ends, if it works with `key`.
     async fn end_of(
         &self,
         agent: &AgentName,
@@ -309,24 +342,8 @@ impl Requests {
         grant: Id,
     ) -> Result<Option<i64>, RequestError> {
         let (view, _) = self.agent_grant(agent, &grant).await?;
-        self.last_end(agent, key, vec![(grant, view.not_after)])
-            .await
-    }
-
-    /// The latest end among `grants` of `agent` that work with `key`.
-    async fn last_end(
-        &self,
-        agent: &AgentName,
-        key: &str,
-        grants: Vec<(Id, i64)>,
-    ) -> Result<Option<i64>, RequestError> {
-        let mut last = None;
-        for (grant, not_after) in grants {
-            if self.automatic_grant_key_matches(&grant, agent, key).await? {
-                last = last.max(Some(not_after));
-            }
-        }
-        Ok(last)
+        let is_usable = self.automatic_grant_key_matches(&grant, agent, key);
+        Ok(is_usable.await?.then_some(view.not_after))
     }
 }
 

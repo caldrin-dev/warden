@@ -72,7 +72,7 @@ Otherwise ask right before the task needs it, for only what it needs.
 
 At the start of long work, check what the task needs, so that the person is not
 needed in the middle of it. `warden check` asks nobody and takes the arguments of
-`warden request` without the goal, such as
+`warden request` without `--goal`, `--session` and `--link`, such as
 `warden check ssh build-01 --user deploy --for 8h` (also `api`, `signing`,
 `github` and `release`). It exits 0 if all of it is allowed, and 5 if not: then
 ask for what is missing before you start, while the person is there. For several

@@ -58,9 +58,6 @@ fn github_slot(agent: &AgentName, request: &GithubTokenAccess) -> String {
     )
 }
 
-/// Why a window is refused that the provider of a secret does not allow.
-pub(super) const OVER_PROVIDER_LIMIT: &str = "requested window exceeds provider limit";
-
 /// The refusal of a request for what calls through `warden launch` need.
 pub(super) fn not_requested_here(access: &Access) -> RequestError {
     let reason = if matches!(access, Access::Permission(_)) {
@@ -490,7 +487,9 @@ impl Requests {
                     .await
                     .map_err(RequestError::from_secret_lookup)?;
                 if policy.provider_max.is_some_and(|max| req.window > max) {
-                    return Err(RequestError::Rejected(OVER_PROVIDER_LIMIT.to_owned()));
+                    return Err(RequestError::Rejected(
+                        "requested window exceeds provider limit".into(),
+                    ));
                 }
                 let scope = policy
                     .scope(methods.as_deref(), path_prefix.as_deref())
