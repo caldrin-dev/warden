@@ -85,7 +85,8 @@ struct Decision {
 #[derive(Serialize)]
 struct Committed<'a> {
     id: &'a Id,
-    fingerprint: Fingerprint,
+    /// `None` if it is damaged.
+    fingerprint: Option<Fingerprint>,
     target: Option<&'a str>,
     choice: &'static str,
     window: Option<Window>,
@@ -206,14 +207,15 @@ fn is_all_of(entries: &[Entry], set: &SetReview) -> bool {
         .eq(set.entries.iter().map(|entry| &entry.id))
 }
 
-/// Why `view` cannot be approved for `window`.
-fn check_window(view: &PendingView, window: Window) -> Result<(), RequestError> {
-    if view.provider_window().is_some_and(|max| window > max) {
-        return Err(RequestError::Rejected(
-            "window exceeds the requested provider access".to_owned(),
-        ));
+/// Refuse `window` if it is over the most that `view`, the permission that the page shows as
+/// `place`, can be approved for.
+fn check_window(view: &PendingView, window: Window, place: &str) -> Result<(), RequestError> {
+    match view.provider_window() {
+        Some(max) if window > max => Err(RequestError::Rejected(format!(
+            "{place} can be approved for {max} at most. Choose a shorter duration for it."
+        ))),
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 /// What `entries` decide of the set behind `token`, worked out from the set as it is now, and
@@ -231,16 +233,17 @@ async fn decide(
 }
 
 /// What approving `entry` for `window` gives, with the rule that the page showed with the
-/// digest `rule`, if one is saved.
+/// digest `rule`, if one is saved. The page shows the permission as `place`.
 async fn approve(
     state: &AppState,
     entry: SetEntry,
     window: Window,
     rule: Option<&str>,
+    place: &str,
 ) -> Result<Approved, RequestError> {
     let view = entry.view.map_err(RequestError::Rejected)?;
     check_policy(&view, state.requests.relay()).map_err(RequestError::Rejected)?;
-    check_window(&view, window)?;
+    check_window(&view, window, place)?;
     let mut plan = None;
     if let Some(shown) = rule {
         let now = plan_for(state, &view).await?;
@@ -267,7 +270,7 @@ async fn work_out(
     }
     let (mut approved, mut left_out) = (Vec::new(), Vec::new());
     let mut committed = Vec::with_capacity(entries.len());
-    for (chosen, entry) in entries.iter().zip(set.entries) {
+    for (at, (chosen, entry)) in entries.iter().zip(set.entries).enumerate() {
         let shown = entry.view.as_ref().ok();
         if shown.map(PendingView::destination_digest) != chosen.target {
             return Err(RequestError::ReplacedChanged);
@@ -280,7 +283,11 @@ async fn work_out(
         };
         let mut saved = None;
         if let Some(window) = window {
-            let one = approve(state, entry, window, rule).await?;
+            let place = match entries.len() {
+                1 => "This permission".to_owned(),
+                count => format!("Permission {} of {count}", at + 1),
+            };
+            let one = approve(state, entry, window, rule, &place).await?;
             saved = one.rule.as_ref().map(RulePlan::digest).transpose()?;
             approved.push(one);
         } else {

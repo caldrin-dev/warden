@@ -24,13 +24,14 @@ use warden_broker_proto::{
     StatusAnswer, Withheld,
 };
 
-use super::wait::{ENDS_UNATTENDED, GaveUp, decision_timeout, wait_for_decision};
+use self::waiting::Wait;
+use super::wait::{ENDS_UNATTENDED, GaveUp, decision_timeout};
 use super::{
-    CANCEL_TIMEOUT, FIRST_RETRY_DELAY, Pending, answered_is_ours, approved, exit_on_interrupt,
-    own_key, prepare, resolve_context, set_up, status_word, subject,
+    CANCEL_TIMEOUT, Pending, answered_is_ours, approved, exit_on_interrupt, own_key, prepare,
+    resolve_context, set_up, status_word, subject,
 };
 use crate::check::{self, held_or_new_key};
-use crate::client::{CallError, Client, MAX_WAIT_SECS};
+use crate::client::{CallError, Client};
 use crate::config::Config;
 use crate::interruption::Interruption;
 use crate::needs::{describe, from_file};
@@ -39,6 +40,8 @@ use crate::{
     EXIT_ERROR, EXIT_INTERRUPTED, EXIT_NO_GRANT, EXIT_USAGE, Exit, client, guidance, local_time,
     revoke, tell, unix_now,
 };
+
+mod waiting;
 
 /// The options of `warden request --file`.
 #[derive(Debug, Args)]
@@ -111,16 +114,6 @@ struct Report<'a> {
     results: &'a [Outcome],
 }
 
-/// A request whose decision is waited for.
-struct Wait {
-    /// Its place among the members.
-    member: usize,
-    id: Id,
-    /// Whether this command's request created the grant, if there will be one.
-    created_here: bool,
-    deadline: Instant,
-}
-
 /// `warden request --file`.
 ///
 /// # Errors
@@ -137,7 +130,7 @@ pub(crate) async fn request_set(args: SetArgs) -> Result<()> {
     // Also finds what is allowed by an SSH grant whose key is here, as each request below has a
     // key of its own.
     let Some((_, answers)) = check::ask(&client, &needs).await? else {
-        bail!(Exit::new(EXIT_ERROR, too_old_message()));
+        bail!(Exit::new(EXIT_ERROR, TOO_OLD));
     };
     let mut outcomes = Vec::with_capacity(answers.len());
     let mut members = Vec::new();
@@ -297,7 +290,7 @@ impl Asking<'_> {
             made
         };
         let Some(made) = made else {
-            bail!(Exit::new(EXIT_ERROR, too_old_message()));
+            bail!(Exit::new(EXIT_ERROR, TOO_OLD));
         };
         if made.results.len() != self.members.len() {
             if let Some(set) = &made.set {
@@ -308,10 +301,8 @@ impl Asking<'_> {
         self.say_asked(&made);
         let (mut outcomes, in_set, alone) = self.sort(&made).await;
 
-        // Whoever waits for one request of a set keeps all of it, and an agent may have only so
-        // many waits at once: the set takes one.
         let mut decisions = pin!(stream::select(
-            stream::iter(&in_set).then(|wait| self.decision(wait)),
+            self.decisions_of_set(&in_set),
             alone
                 .iter()
                 .map(|wait| self.decision(wait))
@@ -433,13 +424,6 @@ impl Asking<'_> {
             });
         }
         (outcomes, in_set, alone)
-    }
-
-    /// Wait for the decision on one request.
-    async fn decision<'w>(&self, wait: &'w Wait) -> (&'w Wait, Result<StatusAnswer, GaveUp>) {
-        let poll = || self.client.status(&wait.id, MAX_WAIT_SECS);
-        let decision = wait_for_decision(poll, wait.deadline, FIRST_RETRY_DELAY).await;
-        (wait, decision)
     }
 
     /// Set up what `decision` approved, or say why there is nothing to set up.
@@ -735,10 +719,7 @@ fn verdict(outcomes: &[Outcome]) -> Result<()> {
     Ok(())
 }
 
-fn too_old_message() -> String {
-    format!(
-        "this broker is too old to be asked for several permissions at once, and nothing was \
-         requested. Upgrade it to at least {}, or ask for each with its own `warden request`",
-        env!("CARGO_PKG_VERSION")
-    )
-}
+/// It names no version: the one of this CLI may be that of a broker without the route.
+const TOO_OLD: &str = "this broker is too old to be asked for several permissions at once, and \
+                       nothing was requested. The owner can upgrade it. Until then, ask for each \
+                       with its own `warden request`";

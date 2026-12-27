@@ -104,14 +104,14 @@ fn page_for(agent: &AgentName, why: &Goal, asked: Vec<Asked>) -> Html {
         offers.push(one.offer);
         entries.push(SetEntry {
             id: id(n),
-            fingerprint: fingerprint(n),
+            fingerprint: Some(fingerprint(n)),
             view: one.view.map(|view| PendingView {
                 id: id(n),
                 fingerprint: fingerprint(n),
                 request: request.clone(),
                 ..view
             }),
-            request,
+            request: Some(request),
         });
     }
     let set = SetReview {

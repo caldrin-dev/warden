@@ -8,6 +8,7 @@ use warden_broker::testkit::{
 };
 use warden_broker_proto::{Id, Window};
 
+mod damaged;
 mod pending;
 mod races;
 
@@ -70,29 +71,7 @@ impl Set {
     /// What the page's script would send for `choices`, one for each card, in order. The rule
     /// of an "always" is filled in from the page.
     async fn entries(&self, choices: &[Value]) -> Vec<Value> {
-        let page = self.page().await;
-        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
-        let cards: Vec<&str> = page.body.split("data-request=\"").skip(1).collect();
-        assert_eq!(cards.len(), choices.len(), "{}", page.body);
-        let value = |card: &str, name: &str| {
-            let (_, rest) = card.split_once(&format!("{name}=\"")).unwrap();
-            rest.split_once('"').unwrap().0.to_owned()
-        };
-        cards
-            .iter()
-            .zip(choices)
-            .map(|(card, choice)| {
-                let mut choice = choice.clone();
-                if choice.get("always").is_some() {
-                    choice["always"]["rule"] = json!(value(card, "data-rule"));
-                }
-                json!({
-                    "id": card.split_once('"').unwrap().0,
-                    "target": value(card, "data-target"),
-                    "choice": choice,
-                })
-            })
-            .collect()
+        self.broker.set_entries(&self.token, choices).await
     }
 
     async fn post(&self, step: &str, body: &Value) -> TestResponse {
@@ -289,6 +268,29 @@ async fn a_tampered_decision_is_refused() {
     let path = format!("/sets/{other}/finish");
     let refused = set.broker.post_json(&path, &signed).await;
     assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    set.assert_nothing_approved(&PENDING).await;
+}
+
+/// The page has a duration for each, so the refusal says which one is too long, and the most
+/// that can be chosen for it.
+#[tokio::test]
+async fn a_duration_over_the_maximum_of_the_provider_names_the_permission() {
+    let set = Set::waiting().await;
+    let mut limited = FakeBackend::example_api_secret();
+    limited.provider_max = Some(Window::H1);
+    set.broker
+        .backend
+        .set_api_secret(limited, "not-a-real-secret");
+    let entries = set
+        .entries(&[approve("2h"), approve("15m"), approve("2h")])
+        .await;
+    let refused = set.begin(&entries).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    let error = refused.json()["error"].as_str().unwrap().to_owned();
+    assert!(
+        error.contains("Permission 3 of 3") && error.contains("15m at most"),
+        "{error}"
+    );
     set.assert_nothing_approved(&PENDING).await;
 }
 

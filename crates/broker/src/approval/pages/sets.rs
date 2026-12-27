@@ -46,7 +46,12 @@ fn entry(at: usize, count: usize, entry: &SetEntry, refusal: Option<&str>, offer
             data-rule=[rule.map(|(_, digest)| digest)] {
             h2 #(title) {
                 @if count > 1 { span.place { (at) " of " (count) } " " }
-                span.asked { (asks(&entry.request, shown)) }
+                span.asked {
+                    @match &entry.request {
+                        Some(request) => (asks(request, shown)),
+                        None => " a request that cannot be read",
+                    }
+                }
             }
             @if let Some(view) = shown {
                 (access_asked(view))
@@ -76,7 +81,9 @@ fn entry(at: usize, count: usize, entry: &SetEntry, refusal: Option<&str>, offer
                 // The script says here how it ended.
                 p.left-over role="status" { "It is left out and denied, whatever you choose for the others." }
             }
-            p.detail { "Fingerprint " code.fp-words { (entry.fingerprint.words()) } }
+            @if let Some(fingerprint) = &entry.fingerprint {
+                p.detail { "Fingerprint " code.fp-words { (fingerprint.words()) } }
+            }
             @if let Some(view) = shown { (technical_details(view)) }
         }
     }
@@ -103,9 +110,9 @@ pub(in crate::approval) fn page(
             }
             (github_token::sensitive_line(&named_permissions(set)))
             // The agent gave one reason and one context for all of them.
-            @if let Some(first) = set.entries.first() {
-                (reason(&set.agent, &first.request))
-                (context(&first.request, hosts))
+            @if let Some(request) = set.entries.iter().find_map(|entry| entry.request.as_ref()) {
+                (reason(&set.agent, request))
+                (context(request, hosts))
             }
             @if count > 1 {
                 div.set-all role="group" aria-label="Choose for all permissions" {

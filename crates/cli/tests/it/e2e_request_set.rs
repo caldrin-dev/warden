@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
+use warden_broker::audit::AuditEvent;
 use warden_broker::test_wait::within_hang;
 use warden_broker::testkit::TestBroker;
 use warden_broker_proto::{GrantView, Id, RequestStatus};
@@ -17,6 +18,8 @@ use warden_broker_proto::{GrantView, Id, RequestStatus};
 use crate::common::{
     Cli, STATE_DIR, approve, broker_and_cli, exited, now, scripted_broker, write_private,
 };
+
+mod page;
 
 const EXIT_ERROR: i32 = 1;
 const EXIT_NO_GRANT: i32 = 5;
@@ -283,6 +286,67 @@ async fn an_interruption_withdraws_what_waits() {
         );
         assert_eq!(fs::read_dir(grants).unwrap().count(), 1);
     }
+}
+
+/// The owner approves the last of the set alone. It can be used while the others wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_approved_alone_is_set_up_while_the_others_wait() {
+    let (broker, cli) = broker_and_cli().await;
+    let file = list(&cli, &json!([api(), signing(), ssh()]));
+    let asking = Asking::start(&cli, &file).await;
+    approve_id(&broker, &asking.request("ssh alice@pi")).await;
+    within_hang("the SSH grant to be set up", async {
+        let check = ["check", "ssh", "pi", "--user", "alice"];
+        while !cli.run(&check).status.success() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let still = ["approved", "pending", "pending"];
+    assert_eq!(statuses(&broker).await, still);
+    for what in ["commit signing", "api github GET"] {
+        approve_id(&broker, &asking.request(what)).await;
+    }
+    asking.end(0).await;
+}
+
+/// The broker is still making the requests, so the command does not know their IDs yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_interruption_while_the_requests_are_made_withdraws_them() {
+    let (broker, cli) = broker_and_cli().await;
+    let file = list(&cli, &json!([ssh(), signing()]));
+    let state = broker.state();
+    let stall = state
+        .audit
+        .stall_appends(|event| matches!(event, AuditEvent::RequestCreated { .. }));
+    let mut child = cli
+        .command()
+        .args(["request", "--file", &file, "--goal", "run the e2e test"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    within_hang("the requests to be stored", stall.until_holding(1)).await;
+    kill_process(Pid::from_child(&child), Signal::INT).unwrap();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let reading = tokio::task::spawn_blocking(move || {
+        let mut said = String::new();
+        while !said.contains("withdrawing the requests") {
+            assert_ne!(stderr.read_line(&mut said).unwrap(), 0, "{said}");
+        }
+        stderr
+    });
+    let mut stderr = within_hang("the interruption", reading).await.unwrap();
+    drop(stall);
+    let ended = tokio::task::spawn_blocking(move || {
+        let mut said = String::new();
+        stderr.read_to_string(&mut said).unwrap();
+        (child.wait().unwrap(), said)
+    });
+    let (code, said) = within_hang("the command to end", ended).await.unwrap();
+    assert_eq!(code.code(), Some(EXIT_INTERRUPTED), "{said}");
+    assert!(said.contains("withdrawn"), "{said}");
+    assert_eq!(statuses(&broker).await, ["cancelled"; 2]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

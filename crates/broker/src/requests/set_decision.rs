@@ -31,11 +31,15 @@ pub(crate) struct SetReview {
 /// One request of a set.
 pub(crate) struct SetEntry {
     pub id: Id,
-    pub fingerprint: Fingerprint,
-    pub request: CreateRequest,
+    /// `None` if it is damaged. The request then has no `view`, as without a `request`.
+    pub fingerprint: Option<Fingerprint>,
+    pub request: Option<CreateRequest>,
     /// What approving it would give, or why it cannot be approved now.
     pub view: Result<PendingView, String>,
 }
+
+/// Why a request whose row is damaged cannot be approved.
+const DAMAGED: &str = "warden cannot read what is stored of this request";
 
 /// One request of a set that the owner approved.
 pub(crate) struct Chosen {
@@ -60,8 +64,19 @@ fn why_unapprovable(error: RequestError) -> Result<String, RequestError> {
             tracing::error!(error = %what, "refused beside an unreadable grant");
             Ok(what.as_str().to_owned())
         }
+        RequestError::Encoding(_) | RequestError::Corrupt(_) => {
+            tracing::error!(error = %error, "a request of a set cannot be read");
+            Ok(DAMAGED.to_owned())
+        }
         other => Err(other),
     }
+}
+
+/// The set of `rows`, from the first that names it readably.
+fn set_of(rows: &[PgRow]) -> Result<Id, RequestError> {
+    let mut read = rows.iter().map(|row| parse(row, "set_id"));
+    let first = read.next().ok_or(RequestError::NotFound)?;
+    first.or_else(|error| read.find_map(Result::ok).ok_or(error))
 }
 
 impl Requests {
@@ -70,7 +85,8 @@ impl Requests {
     ///
     /// # Errors
     /// [`RequestError::NotFound`] if the token is unknown or none of its requests is pending;
-    /// backend and storage failures.
+    /// [`RequestError::Corrupt`] if an id is damaged, as nothing could then be said about that
+    /// request, or if no row names the set; backend and storage failures.
     pub(crate) async fn set_for_token(&self, token: &str) -> Result<SetReview, RequestError> {
         let rows = sqlx::query(
             "SELECT id, set_id, agent, fingerprint, body, expires_at, \
@@ -83,28 +99,32 @@ impl Requests {
         .fetch_all(&self.pool)
         .await?;
         let first = rows.first().ok_or(RequestError::NotFound)?;
+        let agent = parse(first, "agent")?;
         let mut entries = Vec::with_capacity(rows.len());
         for row in &rows {
-            entries.push(self.set_entry(row).await?);
+            entries.push(self.set_entry(row, &agent).await?);
         }
         Ok(SetReview {
-            id: parse(first, "set_id")?,
-            agent: parse(first, "agent")?,
+            id: set_of(&rows)?,
+            agent,
             expires_at: first.try_get("expires_at")?,
             entries,
         })
     }
 
-    async fn set_entry(&self, row: &PgRow) -> Result<SetEntry, RequestError> {
+    /// The request in `row`, which `agent` made. A damaged one cannot be approved, which does
+    /// not keep the owner from deciding the others.
+    async fn set_entry(&self, row: &PgRow, agent: &AgentName) -> Result<SetEntry, RequestError> {
         let view = match self.view_of(row, None).await {
-            Ok(view) => Ok(view),
+            Ok(view) if view.agent == *agent => Ok(view),
+            Ok(_) => Err(DAMAGED.to_owned()),
             Err(error) => Err(why_unapprovable(error)?),
         };
         let body: &str = row.try_get("body")?;
         Ok(SetEntry {
             id: parse(row, "id")?,
-            fingerprint: parse(row, "fingerprint")?,
-            request: serde_json::from_str(body)?,
+            fingerprint: parse(row, "fingerprint").ok(),
+            request: serde_json::from_str(body).ok(),
             view,
         })
     }

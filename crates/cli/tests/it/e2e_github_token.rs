@@ -26,6 +26,7 @@ mod narrowing;
 mod offline;
 mod old_broker;
 mod scheduled;
+mod set;
 mod stable_path;
 mod undo;
 mod unused;

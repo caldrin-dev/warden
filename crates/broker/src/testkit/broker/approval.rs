@@ -146,6 +146,62 @@ impl TestBroker {
         self.approve_with(auth, token, window).await
     }
 
+    /// What the script of the page of the set behind `token` sends for `choices`, one for each
+    /// card, in order. The rule of an `always` is filled in from the page.
+    ///
+    /// # Panics
+    /// If the page does not show one card for each choice.
+    pub async fn set_entries(&self, token: &str, choices: &[Value]) -> Vec<Value> {
+        let page = self.get(&format!("/sets/{token}")).await;
+        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+        let cards: Vec<&str> = page.body.split(r#"data-request=""#).skip(1).collect();
+        assert_eq!(cards.len(), choices.len(), "{}", page.body);
+        let shown = |card: &str, name: &str| {
+            let (_, rest) = card.split_once(&format!(r#"{name}=""#))?;
+            rest.split_once('"').map(|(value, _)| value.to_owned())
+        };
+        cards
+            .iter()
+            .zip(choices)
+            .map(|(card, choice)| {
+                let mut choice = choice.clone();
+                if choice.get("always").is_some() {
+                    choice["always"]["rule"] = json!(shown(card, "data-rule"));
+                }
+                json!({
+                    "id": card.split_once('"').map(|(id, _)| id),
+                    "target": shown(card, "data-target"),
+                    "choice": choice,
+                })
+            })
+            .collect()
+    }
+
+    /// Decide the set behind `token` on its page with `auth`: begin, sign, finish.
+    ///
+    /// # Panics
+    /// If the page or `begin` fails.
+    pub async fn decide_set(
+        &self,
+        auth: &mut SoftAuthenticator,
+        token: &str,
+        choices: &[Value],
+    ) -> TestResponse {
+        let entries = self.set_entries(token, choices).await;
+        let begin = self
+            .post_json(
+                &format!("/sets/{token}/begin"),
+                &json!({ "entries": entries }),
+            )
+            .await;
+        let (ceremony, credential) = Self::sign(auth, &begin);
+        self.post_json(
+            &format!("/sets/{token}/finish"),
+            &json!({"ceremony": ceremony, "credential": credential}),
+        )
+        .await
+    }
+
     /// `POST /approve/<token>/deny`.
     pub async fn deny(&self, token: &str) -> TestResponse {
         self.post_json(&format!("/approve/{token}/deny"), &json!({}))
