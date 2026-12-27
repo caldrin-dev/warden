@@ -1023,6 +1023,14 @@ These were recorded during implementation and are accepted for this release.
     and the others can be decided: it is denied with them. If its ID is damaged, the page of the
     set does not open, and Pending shows each of the others alone. The damaged one can then not
     be denied, and it ends for good only when its time is over, as for a request made alone.
+- **An agent can ask for calls of `warden launch` before it makes one.** The owner then approves a type
+  of call and sees no bytes, which is the risk of [a rule for such calls](#automatic-approvals), and
+  approving saves one. The page has the same sentence and the same red warning as the review of a rule. The
+  passkey is bound to the type of call, the destination, the launcher policy and the rule that is
+  replaced, so a change of any of them refuses the approval. The rule ends after the time that the
+  owner set, unless they chose always. Nobody is rung for calls that no launcher policy of the
+  agent covers or that a rule allows already. The audit log has `permission_approved`, which names the
+  request and the version of the rule. The agent cannot end the rule: only the owner can.
 - **A client dies with a request pending.** Once a client has waited for a request with a
     long poll, the broker cancels the request two minutes after the last such wait ended,
     and the approval page, Pending, the history and the audit log call it a caller timeout.

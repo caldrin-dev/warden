@@ -179,6 +179,11 @@ An agent that knows what its task needs can check and ask before it starts, whil
   passkey approves the chosen ones, and commits to exactly those. What is left out is denied. **[call]**
 - Approving a permission for operations for a time makes an ordinary rule with that end date. "Always" makes one without. A live
   operation gets the same three choices: once, for a time, always.
+- **A permission asked ahead has no "once".** Once means one exact call: the owner sees its bytes, and the approval is
+  bound to them and is used up by it. Ahead of time there are no bytes. "The next call of this type" would look as narrow
+  as that and be as wide as a rule, since the agent would choose the bytes after the approval. It would also be used up by the
+  first call, also one that fails, and the agent would stop again at night. For one use, the owner sets a
+  short time, or denies the request and approves the call when it is made.
 - **CLI.** `warden check` and `warden request` take the same words, or a JSON file with the list. `check` exits 0 only if all
   is allowed for the asked time. `warden prime` tells agents to do this at the start of long work.
 - A set waits like any request and also ends when nobody listens.

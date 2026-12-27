@@ -16,7 +16,13 @@ All notable changes to this project are recorded here. The format follows
   what it lacks of a list of permissions. The owner is notified once and decides them on one
   page. `warden request cancel` also takes the ID of such a set. See [Asking for several
   permissions at once](docs/agent-usage.md#asking-for-several-permissions-at-once). The new
-  broker needs [migration 0011](docs/upgrading.md#upgrading-from-0370).
+  broker needs [migration 0011](docs/upgrading.md#upgrading-from-0370), applied with warden
+  stopped, and 0.37.0 refuses the database after it: **without the backup there is no way back**.
+- `warden check nomad` and `warden request nomad`: an agent asks for a type of call of `warden
+  launch`, such as deploying one job, before it makes one. You approve it for a time or always,
+  which saves a rule marked **Asked ahead**, and the calls then do not wait for you. Such calls can
+  also be in the list of `warden request --file`. See [Calls of `warden launch`
+  ahead](docs/agent-usage.md#calls-of-warden-launch-ahead).
 
 ### Changed
 

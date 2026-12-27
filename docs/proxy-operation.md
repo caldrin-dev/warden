@@ -142,6 +142,12 @@ without asking the owner, whatever their query values, headers and body. Each is
 request of its own that is sent once, [within five minutes](#how-long-a-call-lives) and before the
 rule ends, and Access and History say which rule approved it.
 
+An agent can also [ask for such a rule before it makes a call](agent-usage.md#calls-of-warden-launch-ahead).
+The page then says what the rule allows, as the review of a rule does, and offers **Approve**, for the
+time that you set, and **Always approve…**, with an end date or none. There is no **Approve once**: no
+call exists yet. The rule is an ordinary one, marked **Asked ahead**. If you have a rule for the same
+calls, approving replaces it, also when it is paused or ends later, and the page says so.
+
 A rule matches the agent and its key, the target, project, repository, region and namespace, the
 action, and the job, node or variable that the call names. For a deployment it also matches
 whether a log can be returned. It stores nothing else of the call. Anything different asks
