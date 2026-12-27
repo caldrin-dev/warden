@@ -8,9 +8,10 @@ use super::access::history;
 use super::ahead::{changed, check, listing};
 use super::rules::{asked, call, deployment, project, proposal, relaunch, replace_policy, stop};
 use super::{
-    CapturingNotifier, Fixture, StatusCode, TestBroker, TestResponse, Value, json, request,
+    Algorithm, CapturingNotifier, Fixture, StatusCode, TestBroker, TestResponse, Value, json,
+    request,
 };
-use crate::common::ahead::stored_but_checks;
+use crate::common::ahead::{PATH, answer, need, stored_but_checks};
 use crate::policy::{api_item, replace_items};
 
 const HOUR: i64 = 3600;
@@ -153,14 +154,38 @@ async fn an_approved_permission_covers_nothing_beside_it() {
         let answer = check(&f, &other, 60).await;
         assert_eq!(answer, Answer::NeedsApproval, "{other}");
     }
+    // Where the agent may launch too, and another agent that may do all of it.
+    let other = f
+        .broker
+        .add_signing_agent("other", Algorithm::Ed25519)
+        .await;
+    change(
+        &f,
+        "INSERT INTO proxy_launcher_policy(agent, fingerprint, project, repository, target, origin)
+         SELECT p.agent, p.fingerprint, repeat('2', 32), p.repository, p.target, p.origin
+         FROM proxy_launcher_policy p
+         UNION ALL
+         SELECT p.agent, p.fingerprint, p.project, 'example/other', p.target, p.origin
+         FROM proxy_launcher_policy p
+         UNION ALL
+         SELECT a.name, a.key_fingerprint, p.project, p.repository, p.target, p.origin
+         FROM proxy_launcher_policy p, agents a WHERE a.name = 'other'",
+    )
+    .await;
     for (field, value) in [
         ("project", json!("2".repeat(32))),
         ("repository", json!("example/other")),
     ] {
-        let other = changed(&access, field, value);
-        let answer = check(&f, &other, 60).await;
-        assert!(matches!(answer, Answer::Impossible { .. }), "{other}");
+        let elsewhere = changed(&access, field, value);
+        let answer = check(&f, &elsewhere, 60).await;
+        assert_eq!(answer, Answer::NeedsApproval, "{elsewhere}");
     }
+    let body = need(&access, 60).to_string();
+    let told = f
+        .broker
+        .api_signed(&other, "other", "POST", PATH, body.as_bytes())
+        .await;
+    assert_eq!(answer(&told), Answer::NeedsApproval);
     let other = call("DELETE", "/v1/job/demo?purge=true", "");
     let asks = asked(&f, "create", &proposal(&f, &other)).await;
     assert_eq!(asks, "pending");
