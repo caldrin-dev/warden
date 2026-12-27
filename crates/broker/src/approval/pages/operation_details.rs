@@ -13,7 +13,7 @@ const LOG_DANGER: &str = "The log can contain secrets.";
 
 /// The worst that `action` can do, in red, or that it only reads. `logs` is whether a
 /// deployment gives the agent a log too.
-pub(super) fn warning(action: &Action, logs: bool) -> Html {
+fn warning(action: &Action, logs: bool) -> Html {
     html! {
         @if let Some(danger) = action.danger() {
             p.danger-note {
@@ -29,9 +29,18 @@ pub(super) fn warning(action: &Action, logs: bool) -> Html {
     }
 }
 
-/// [`warning`] of a stored call.
+/// [`warning`], and what else there is to know of any call of `action`, or of a rule for it on
+/// `resource`.
+pub(super) fn whole_warning(action: &Action, resource: Option<&str>, logs: bool) -> Html {
+    html! {
+        (warning(action, logs))
+        @if let Some(more) = action.more(resource) { p.detail { (more) } }
+    }
+}
+
+/// [`whole_warning`] of a stored call.
 pub(super) fn stored_warning(call: &OperationAccess) -> Html {
-    warning(&Action::of(call), call.logs)
+    whole_warning(&Action::of(call), None, call.logs)
 }
 
 /// [`warning`] of a stored call in plain text, for History, where nothing can be decided.
@@ -156,7 +165,7 @@ pub(super) fn sent(access: &OperationAccess, review: &Review) -> Html {
 }
 
 /// What the call targets, as warden reads it, and how long the call is if a part of it can be
-/// out of sight.
+/// out of sight. What its body asks of a key is a part of it.
 fn target(access: &OperationAccess, review: &Review) -> Html {
     let reach = review.permission.action.reach();
     let registration = if review.deployment() {
@@ -164,7 +173,12 @@ fn target(access: &OperationAccess, review: &Review) -> Html {
     } else {
         0
     };
-    let length = review.line.chars().count() + registration;
+    let quoted = if review.permission.action.quotes_body() {
+        review.effects.chars().count()
+    } else {
+        0
+    };
+    let length = review.line.chars().count() + registration + quoted;
     html! {
         div.field.target {
             span {

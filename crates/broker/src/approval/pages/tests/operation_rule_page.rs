@@ -27,6 +27,22 @@ fn warned(page: &str) -> Option<&str> {
     text.strip_suffix("</span>")
 }
 
+/// The agent chooses the path of a call that warden does not know.
+#[test]
+fn the_warning_comes_before_a_long_path() {
+    for (length, first) in [(100, false), (1000, true)] {
+        let action = Action::Unclassified {
+            method: "GET".to_owned(),
+            path: format!("/v1/{}", "a".repeat(length)),
+        };
+        for page in pages(action, None, false) {
+            let red = page.find("danger-note").expect("a warning");
+            let path = page.find("/v1/aaa").expect("a path");
+            assert_eq!(red < path, first, "{length}: {page}");
+        }
+    }
+}
+
 #[test]
 fn a_rule_says_in_red_the_worst_that_its_calls_can_do() {
     const DEPLOY: &str = "Can run any code, keep access, replace the broker or stop this job.";

@@ -3,7 +3,8 @@ use std::collections::BTreeSet;
 use http::{HeaderName, HeaderValue, uri::PathAndQuery};
 use warden_broker_proto::operation::{Provider, Transport};
 
-use super::super::{Classification, Error, classify};
+use super::super::{Classification, Refusal, classify};
+use super::words::ALL_TAGS;
 use super::*;
 
 pub(crate) const TAILNET: &str = "example.ts.net";
@@ -22,10 +23,14 @@ const CLIENT: &str =
 const FEDERATED: &str = r#"{"keyType":"federated","scopes":["dns"],
     "issuer":"https://issuer.example.org","subject":"repo:example/service:*",
     "customClaimRules":{"branch":"main"}}"#;
-const API_TOKEN: &str = r#"{"keyType":"api","scopes":["dns:read"],"expirySeconds":600}"#;
+const FEDERATED_LINE: &str = "issuer=https://issuer.example.org;subject=repo:example/service:*;\
+    claims=branch=main;scopes=dns";
+/// A federated identity as a change needs it.
+const FEDERATED_CHANGE: &str = r#"{"keyType":"federated","scopes":["dns"],
+    "issuer":"https://issuer.example.org","subject":"a","audience":"b"}"#;
 const KEYS: &str = "POST /api/v2/tailnet/-/keys";
 
-fn request_with(line: &str, header: &str, body: &str) -> Result<Classification, Error> {
+fn request_with(line: &str, header: &str, body: &str) -> Result<Classification, Refusal> {
     let (method, path) = line.split_once(' ').expect("a method and a path");
     let path: PathAndQuery = path.parse().expect("a path");
     let (name, value) = (
@@ -42,7 +47,7 @@ fn request_with(line: &str, header: &str, body: &str) -> Result<Classification, 
     classify(request, TAILNET)
 }
 
-pub(crate) fn call(line: &str, body: &str) -> Result<Classification, Error> {
+pub(crate) fn call(line: &str, body: &str) -> Result<Classification, Refusal> {
     request_with(line, "accept", body)
 }
 
@@ -68,12 +73,8 @@ fn known(line: &str, body: &str) -> Option<(Action, Option<String>)> {
     None
 }
 
-/// The line of the new key that `body` asks for.
-fn line_of(body: &str) -> Option<String> {
-    known(KEYS, body).map(|(_, line)| line.expect("a key has a line"))
-}
-
 mod calls;
+mod keys;
 pub(crate) use calls::KNOWN;
 
 #[test]
@@ -213,11 +214,19 @@ fn every_listed_operation_has_an_action_and_its_scopes() {
         let bodies: &[&str] = if line == KEYS {
             assert!(scopes.remove("devices:posture_attributes"));
             &[AUTH_KEY, CLIENT, FEDERATED]
+        } else if line == "PUT /api/v2/tailnet/-/keys/k1CNTRL" {
+            &[CLIENT, FEDERATED_CHANGE]
         } else {
             &[""]
         };
         if scopes.is_empty() {
             scopes.insert(undescribed(&method, &path));
+        }
+        // The one exception to the file. It names the scope to make or change a credential, and
+        // Tailscale also refuses a maker that has not every scope it gives. These two are those
+        // that the bodies above give.
+        if bodies.contains(&CLIENT) {
+            scopes.extend(["devices:core:read", "dns"]);
         }
         let mut needed = BTreeSet::new();
         for body in bodies {
@@ -240,6 +249,8 @@ fn a_token_gets_the_tags_that_its_call_needs() {
         };
         let expected = if *body == AUTH_KEY {
             Tags::Named(vec!["tag:ci".to_owned(), "tag:web".to_owned()])
+        } else if *body == CLIENT {
+            Tags::Named(vec!["tag:ci".to_owned()])
         } else if (line.contains("/device") && !line.ends_with("/device-invites"))
             || line.starts_with("DELETE /api/v2/tailnet/-/keys/")
         {
@@ -266,10 +277,13 @@ fn every_token_with_a_scope_that_needs_a_tag_gets_tags() {
         let Needs::Known { scopes, tags } = found.needs else {
             continue;
         };
-        if scopes.contains(&"auth_keys") || scopes.contains(&"devices:core") {
-            assert_ne!(tags, Tags::None, "{line}");
+        if let Tags::Named(tags) = &tags {
+            assert!(!tags.is_empty(), "{line}");
+        } else if scopes.contains(&"auth_keys") || scopes.contains(&"devices:core") {
+            assert_eq!(tags, Tags::Ceiling, "{line}");
         }
-        assert_eq!(matches!(tags, Tags::Named(_)), body == AUTH_KEY, "{line}");
+        let named = body == AUTH_KEY || body == CLIENT;
+        assert_eq!(matches!(tags, Tags::Named(_)), named, "{line}");
         let told = found.effects == ALL_TAGS;
         assert_eq!(told, tags == Tags::Ceiling, "{line}");
         if told && !line.contains("/api/v2/device/") {
@@ -289,11 +303,54 @@ fn every_token_with_a_scope_that_needs_a_tag_gets_tags() {
 #[test]
 fn an_answer_with_a_new_secret_is_told() {
     for (line, body, action, _) in KNOWN {
-        let secret = *line == KEYS || *action == Action::CreateWebhook;
+        // Whoever the issuer vouches for signs in without a secret.
+        let of_key = *line == KEYS && *action != Action::CreateFederatedIdentity;
+        let secret = of_key || *action == Action::CreateWebhook;
         assert_eq!(call(line, body).unwrap().returns_secret, secret, "{line}");
     }
+    // Warden cannot tell, and this one does return a new secret.
+    let unknown = call("POST /api/v2/webhooks/w1CNTRL/rotate", "").unwrap();
+    assert_eq!(unknown.needs, Needs::Ceiling);
+    assert!(unknown.returns_secret);
 }
 
+/// What a rule or a list says of an action holds for each of its calls, though the path decides
+/// what the token has.
+#[test]
+fn what_is_said_of_an_action_holds_for_each_of_its_calls() {
+    let listed = operations()
+        .into_iter()
+        .map(|(method, path, _)| line_for(&method, &path));
+    let mut said: Vec<(Action, BTreeSet<String>)> = Vec::new();
+    for line in listed {
+        let found = call(&line, "").unwrap();
+        let permission::Action::Tailscale(action) = found.permission.action else {
+            panic!("{line} is no call to Tailscale")
+        };
+        match said.iter_mut().find(|(known, _)| *known == action) {
+            Some((_, effects)) => drop(effects.insert(found.effects)),
+            None => said.push((action, BTreeSet::from([found.effects]))),
+        }
+    }
+    let mut sometimes = Vec::new();
+    for (action, effects) in said {
+        let more = action.more(None).unwrap_or_default();
+        if effects.len() == 1 {
+            assert!(effects.contains(&more), "{action:?}: {effects:?}, {more}");
+            continue;
+        }
+        let of_calls: String = effects.into_iter().collect();
+        assert_eq!(more.replace("Can be sent", "Sent"), of_calls, "{action:?}");
+        sometimes.push(action);
+    }
+    let expected = [
+        Action::ChangeLogStreaming,
+        Action::ReadServices,
+        Action::ChangeService,
+    ];
+    assert_eq!(sometimes.len(), expected.len(), "{sometimes:?}");
+    assert!(expected.iter().all(|action| sometimes.contains(action)));
+}
 #[test]
 fn a_dash_is_the_targets_tailnet() {
     let named = "GET /api/v2/tailnet/example.ts.net/devices";
@@ -455,191 +512,6 @@ fn a_body_over_1_mib_is_refused() {
 }
 
 #[test]
-fn an_auth_key_is_named_by_its_capabilities() {
-    let found = call(KEYS, AUTH_KEY).unwrap();
-    assert_eq!(found.permission.resource.as_deref(), Some(AUTH_LINE));
-    assert_eq!(
-        found.effects,
-        "An auth key that adds devices with tag:ci, tag:web. It works once. Its devices are \
-         removed when they go offline. They need approval if the tailnet asks for it. It ends \
-         after 3600 seconds. Description: ci runners."
-    );
-    // The kind, a flag and what else is left out have the meaning that Tailscale gives them.
-    let least = r#"{"capabilities":{"devices":{}}}"#;
-    let line = "reusable=no;ephemeral=no;preauthorized=no";
-    assert_eq!(line_of(least).as_deref(), Some(line));
-    let spelled = r#"{"keyType":"auth","capabilities":{"devices":{"create":
-        {"reusable":false,"tags":[]}}},"description":""}"#;
-    assert_eq!(line_of(spelled).as_deref(), Some(line));
-}
-
-#[test]
-fn a_different_lifetime_is_a_different_resource() {
-    let mut lines = BTreeSet::from([line_of(AUTH_KEY).unwrap()]);
-    for (before, after) in [
-        ("3600", "3601"),
-        (r#""expirySeconds":3600,"#, ""),
-        (r#""reusable":false"#, r#""reusable":true"#),
-        (r#""ephemeral":true"#, r#""ephemeral":false"#),
-        (r#""preauthorized":false"#, r#""preauthorized":true"#),
-        ("tag:web", "tag:db"),
-        (r#""tag:web","#, ""),
-    ] {
-        let body = AUTH_KEY.replacen(before, after, 1);
-        assert!(lines.insert(line_of(&body).unwrap()), "{after}");
-    }
-    let same = AUTH_KEY.replacen(r#""tag:web","tag:ci""#, r#""tag:ci","tag:web","tag:ci""#, 1);
-    assert_eq!(line_of(&same).as_deref(), Some(AUTH_LINE));
-}
-
-#[test]
-fn an_unknown_field_makes_it_unclassified() {
-    for (body, before, after) in [
-        (AUTH_KEY, r#""keyType""#, r#""other":1,"keyType""#),
-        (AUTH_KEY, r#""keyType""#, r#""KeyType""#),
-        (AUTH_KEY, r#""devices""#, r#""other":{},"devices""#),
-        (AUTH_KEY, r#""create""#, r#""delete":{},"create""#),
-        (AUTH_KEY, r#""reusable""#, r#""other":1,"reusable""#),
-        // Documented, but no line or rule would say so.
-        (
-            AUTH_KEY,
-            r#""reusable""#,
-            r#""nodeAttributes":{"custom:a":1},"reusable""#,
-        ),
-        // A wrong type.
-        (AUTH_KEY, "3600", "3600.0"),
-        (AUTH_KEY, "3600", r#""3600""#),
-        (AUTH_KEY, "3600", "-1"),
-        (AUTH_KEY, "3600", "0"),
-        (AUTH_KEY, "false", r#""no""#),
-        (AUTH_KEY, r#"["tag:web","tag:ci"]"#, r#""tag:ci""#),
-        // A value that does not show as it is, or that the line could be read wrong with.
-        (AUTH_KEY, "tag:web", "web"),
-        (AUTH_KEY, "tag:web", "tag:a;seconds=1"),
-        (AUTH_KEY, "tag:web", "tag:a,tag:b"),
-        (AUTH_KEY, "tag:web", "tag:"),
-        (AUTH_KEY, "ci runners", "ci. It works once"),
-        (CLIENT, r#""dns""#, r#""dns;tags=tag:a""#),
-        (CLIENT, r#"["dns","devices:core:read"]"#, "[]"),
-        (FEDERATED, "repo:example", "repo example"),
-        (FEDERATED, "repo:example", "repo\\u202eexample"),
-        (FEDERATED, r#""main""#, "1"),
-        (FEDERATED, r#""subject":"repo:example/service:*","#, ""),
-        (FEDERATED, r#""issuer":"https://issuer.example.org","#, ""),
-    ] {
-        assert!(body.contains(before), "{before}");
-        assert_eq!(line_of(&body.replacen(before, after, 1)), None, "{after}");
-    }
-    for body in [
-        "",
-        "{}",
-        "[]",
-        "null",
-        r#"{"capabilities":{}}"#,
-        r#"{"capabilities":{"devices":[]}}"#,
-        // A list of the values of the fields, in their order.
-        r#"["auth",null,{"devices":{}},null,null,null,null,null,null,null]"#,
-        r#"{"capabilities":{"devices":{"create":[true,true,true,[]]}}}"#,
-    ] {
-        assert_eq!(line_of(body), None, "{body}");
-    }
-    assert_eq!(line_of(&format!("{AUTH_KEY} {{}}")), None);
-}
-
-#[test]
-fn two_key_types_make_it_unclassified() {
-    for (body, kind) in [
-        (AUTH_KEY, "client"),
-        (AUTH_KEY, "federated"),
-        (AUTH_KEY, "api"),
-        (AUTH_KEY, "other"),
-        (CLIENT, "auth"),
-        (CLIENT, "federated"),
-        (FEDERATED, "auth"),
-        (FEDERATED, "client"),
-        (FEDERATED, "api"),
-        (API_TOKEN, "auth"),
-        (API_TOKEN, "client"),
-    ] {
-        let mut body: serde_json::Value = serde_json::from_str(body).unwrap();
-        body["keyType"] = kind.into();
-        assert_eq!(line_of(&body.to_string()), None, "{body}");
-    }
-    // The fields of two kinds, whichever the body names.
-    for (body, more) in [
-        (AUTH_KEY, r#""scopes":["dns"]"#),
-        (AUTH_KEY, r#""tags":["tag:ci"]"#),
-        (AUTH_KEY, r#""issuer":"https://issuer.example.org""#),
-        (CLIENT, r#""capabilities":{"devices":{}}"#),
-        (CLIENT, r#""subject":"a""#),
-        (CLIENT, r#""expirySeconds":60"#),
-        (FEDERATED, r#""capabilities":{"devices":{}}"#),
-        (FEDERATED, r#""expirySeconds":60"#),
-        (API_TOKEN, r#""audience":"a""#),
-    ] {
-        let both = body.replacen('{', &format!("{{{more},"), 1);
-        assert_eq!(line_of(&both), None, "{both}");
-    }
-    // Without a kind it is an auth key.
-    assert_eq!(
-        line_of(&CLIENT.replacen(r#""keyType":"client","#, "", 1)),
-        None
-    );
-}
-
-#[test]
-fn a_federated_identity_shows_its_issuer_and_subject_in_effects() {
-    let found = call(KEYS, FEDERATED).unwrap();
-    assert_eq!(
-        found.effects,
-        "A federated identity with the scopes dns and no tag. It does not end by itself. Issuer \
-         https://issuer.example.org. Subject repo:example/service:*. Claim branch is main."
-    );
-    let audience = FEDERATED.replacen('{', r#"{"audience":"example-audience","#, 1);
-    let shown = call(KEYS, &audience).unwrap();
-    assert!(shown.effects.contains(" Audience example-audience."));
-    // The approval of one is for no other, though a rule for one covers both.
-    assert_eq!(shown.permission, found.permission);
-    assert_ne!(shown.authority, found.authority);
-}
-
-#[test]
-fn duplicate_json_keys_are_unclassified() {
-    for (body, before, after) in [
-        (
-            AUTH_KEY,
-            r#""keyType":"auth""#,
-            r#""keyType":"auth","keyType":"auth""#,
-        ),
-        (
-            AUTH_KEY,
-            r#""expirySeconds":3600"#,
-            r#""expirySeconds":60,"expirySeconds":3600"#,
-        ),
-        (
-            AUTH_KEY,
-            r#""reusable":false"#,
-            r#""reusable":true,"reusable":false"#,
-        ),
-        (AUTH_KEY, r#""devices":{"#, r#""devices":{},"devices":{"#),
-        (CLIENT, r#""scopes":["#, r#""scopes":["all"],"scopes":["#),
-        (
-            CLIENT,
-            r#""scopes":["#,
-            r#""\u0073copes":["all"],"scopes":["#,
-        ),
-        (
-            FEDERATED,
-            r#""branch":"main""#,
-            r#""branch":"*","branch":"main""#,
-        ),
-    ] {
-        assert!(body.contains(before), "{before}");
-        assert_eq!(line_of(&body.replacen(before, after, 1)), None, "{after}");
-    }
-}
-
-#[test]
 fn only_reads_are_without_a_warning() {
     for (line, _, action, _) in KNOWN {
         let name = serde_json::to_value(action).unwrap();
@@ -725,12 +597,19 @@ fn what_no_call_needs_is_refused() {
         (Action::CreateAuthKey, Some("tags=tag:ci"), false),
         (
             Action::CreateAuthKey,
-            Some("reusable=no;ephemeral=yes;preauthorized=no"),
+            Some("tags=tag:ci;reusable=no;ephemeral=yes;preauthorized=no"),
             true,
         ),
+        // Tailscale refuses it without a tag.
         (
             Action::CreateAuthKey,
-            Some("reusable=no;ephemeral=yes;preauthorized=maybe"),
+            Some("reusable=no;ephemeral=yes;preauthorized=no"),
+            false,
+        ),
+        (Action::CreateOauthClient, Some("scopes=auth_keys"), false),
+        (
+            Action::CreateAuthKey,
+            Some("tags=tag:ci;reusable=no;ephemeral=yes;preauthorized=maybe"),
             false,
         ),
         (Action::CreateAuthKey, Some("scopes=dns"), false),
@@ -751,10 +630,16 @@ fn what_no_call_needs_is_refused() {
         ),
         (
             Action::CreateFederatedIdentity,
-            Some("scopes=dns;scopes=dns"),
+            Some("issuer=https://issuer.example.org;subject=a;scopes=dns;scopes=dns"),
             false,
         ),
-        (Action::CreateApiToken, Some("scopes=dns;seconds=0"), false),
+        (
+            Action::CreateFederatedIdentity,
+            Some("scopes=dns;issuer=https://issuer.example.org;subject=a"),
+            false,
+        ),
+        // It says whom the identity is for.
+        (Action::CreateFederatedIdentity, Some("scopes=dns"), false),
         (other("GET", "/api/v2/no-such-thing"), None, true),
         (other("GET", "/api/v2/no-such-thing?a=b"), None, false),
         (other("GET", "/api/v2/no-such-thing"), Some("a"), false),

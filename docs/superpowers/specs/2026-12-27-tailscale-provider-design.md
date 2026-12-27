@@ -188,10 +188,15 @@ the path and, where the body decides what the call does, the body. Each action h
 
 - its words for the page and for a rule, as Nomad's have;
 - its danger, or none for a call that only reads and returns no secret;
-- the Tailscale scopes it needs, and its tags: for a call that creates an auth key, the
-  tags that its body names; for a call on devices, every tag of the ceiling, because the
-  device's own tags would take a read before each call; for any other call, none;
-- the one thing it names, if any: a device, a user, a key, a webhook, a DNS name.
+- the Tailscale scopes it needs: those of its endpoint, and for a call that creates or
+  changes a credential also those in its body, because a maker can give only what it holds;
+- its tags: for a call that creates a key or changes a credential, the tags that its body
+  names; for a call on devices, every tag of the ceiling, because the device's own tags
+  would take a read before each call; for any other call that needs `auth_keys` or
+  `devices:core`, such as deleting a key, every tag of the ceiling too, because Tailscale
+  makes no identity with these scopes and without a tag; for the rest, none. A key that
+  Tailscale would refuse for want of a tag is refused before the owner is asked;
+- the one thing it names, if any: a device, a user, a key, a webhook, a service.
 
 The scopes of each endpoint come from Tailscale's published API description. A pinned
 copy of that file is in the repository, and a test checks that the table in the code
@@ -216,23 +221,26 @@ scope:
 
 | Group | Examples | Warning |
 |---|---|---|
-| Reads of the network's shape | devices, DNS settings, services, users, the policy file | None, marked Read-only. Reading the policy file and logs says so: they show who can reach what, and who talked to whom |
+| Reads of the network's shape | devices, DNS settings, services, users, the policy file, checking a policy file without saving it | None, marked Read-only. Reading the policy file and logs says so: they show who can reach what, and who talked to whom |
 | Changes to one device | rename, authorize, expire its key, set its routes or tags, delete it | Red for delete, for routes (it can attract traffic) and for tags (they decide what it may reach) |
 | DNS changes | nameservers, search paths, split DNS | Red: it can send every device's lookups elsewhere |
-| The policy file | replace or validate it | Red: it decides who can reach what, and who owns which tag |
+| The policy file | replace it | Red: it decides who can reach what, and who owns which tag |
 | New ways in | auth keys, device invites, user invites | Red: it lets a new machine or person join. An auth key is returned to the session |
-| Standing credentials | OAuth clients, federated identities, API tokens | Red, the strongest: it creates access that lives outside warden and that warden cannot end |
+| Standing credentials | OAuth clients, federated identities | Red, the strongest: it creates access that lives outside warden and that warden cannot end |
 | People | change a role, suspend, delete | Red |
 | Where data goes | webhooks, log streaming, posture integrations | Red: it can send events or logs elsewhere |
 | Settings | tailnet settings, contacts | Red for those that weaken a check, such as device approval |
 
-Creating a credential is bound to its body. The page shows what the new key can do:
-its scopes, its tags, whether it is reusable, ephemeral or already authorized, and how
-long it lives. These are kept with the request as the one thing that the call names: a
-canonical line of the sorted scopes and tags, the three flags and the lifetime in
-seconds. None of it is secret. A rule matches that line exactly, as it matches a job's
-name, so no rule engine change is needed, and asking ahead gives the same line. A key
-with another lifetime, flag, scope or tag asks the owner.
+Creating a credential is bound to its whole body but the description. The page shows what
+the new key can do: its scopes, its tags, whether it is reusable, ephemeral or already
+authorized, how long it lives, and whom a federated identity is for. These are kept with
+the request as the one thing that the call names: a canonical line of the issuer, the
+subject, the audience and the claims, the sorted scopes and tags, the three flags and the
+lifetime in seconds. None of it is secret. A rule matches that line exactly, as it
+matches a job's name, so no rule engine change is needed, and asking ahead gives the same
+line. A key with another lifetime, flag, scope, tag, issuer, subject, audience or claim
+asks the owner. Changing a credential shows what it becomes in the same words, and a rule
+for it names the credential and covers any change of it.
 
 ### Answers
 
@@ -275,7 +283,7 @@ pass through warden. A session that has to join a machine asks for the API call 
 creates an auth key.
 
 Asking ahead works as for Nomad:
-`warden check tailscale read_devices --for 8h`, then `warden request tailscale …`.
+`warden check tailscale list_devices --for 8h`, then `warden request tailscale …`.
 `warden prime` lists the target and how to ask.
 
 ### Fail closed

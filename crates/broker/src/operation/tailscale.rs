@@ -4,8 +4,8 @@
 use http::Method;
 use warden_broker_proto::operation::{Digest, Provider, Request, Transport};
 
+use super::digest;
 use super::permission::Permission;
-use super::{Error, digest};
 
 mod actions;
 #[cfg(test)]
@@ -18,19 +18,33 @@ const ROOT: &str = "/api/v2/";
 /// Longest body that a call can have, in bytes.
 const MAX_BODY: usize = 1024 * 1024;
 
+/// Why a call is refused before the owner is asked. It never includes bytes of the call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Refusal {
+    #[error("warden does not send this call to Tailscale")]
+    Call,
+    #[error("{UNTAGGED}")]
+    Untagged,
+}
+
+/// Why, for an agent.
+const UNTAGGED: &str = "this names no tag: Tailscale makes no auth key without one for warden, and \
+     no credential with the scope auth_keys or devices:core";
+
 /// What the owner reviews alongside the exact request, and what its token needs.
 pub struct Classification {
     pub provider: Provider,
     pub authority: Digest,
     pub output: Digest,
-    /// What the body asks of a new key, in words, or that the token has every tag, or nothing. It
-    /// can quote the body, so it is held in memory only.
+    /// What the body asks of a key, in words, or what else there is to know of the call, such as
+    /// that its token has every tag. It can quote the body, so it is held in memory only.
     pub effects: String,
     /// The type of permission it needs, which a rule can cover. What the owner is told that the
     /// call can do comes from it.
     pub permission: Permission,
     pub needs: Needs,
-    /// Whether the answer carries a new secret, which the session then has.
+    /// Whether the answer can carry a new secret, which the session then has. Warden cannot rule
+    /// that out for a call that it does not know.
     pub returns_secret: bool,
 }
 
@@ -38,8 +52,9 @@ pub struct Classification {
 ///
 /// # Errors
 /// Refuse a call outside the API or to another tailnet, a body that is too long or that the
-/// method has no use for, and headers that change how a call is read.
-pub fn classify(request: Request<'_>, tailnet: &str) -> Result<Classification, Error> {
+/// method has no use for, headers that change how a call is read, and a key without the tag that
+/// Tailscale asks for.
+pub fn classify(request: Request<'_>, tailnet: &str) -> Result<Classification, Refusal> {
     let path = request.path_and_query.path();
     let bodiless = matches!(*request.method, Method::GET | Method::HEAD);
     if !matches!(request.transport, Transport::Http)
@@ -58,11 +73,12 @@ pub fn classify(request: Request<'_>, tailnet: &str) -> Result<Classification, E
             )
         })
     {
-        return Err(Error::Refused);
+        return Err(Refusal::Call);
     }
-    let found = actions::find(request);
+    let found = actions::find(request)?;
     let does = serde_json::to_string(&(&found.permission, &found.needs, &found.effects))
-        .map_err(|_| Error::Refused)?;
+        .map_err(|_| Refusal::Call)?;
+    let digest = |policy: &str| digest(policy).map_err(|_| Refusal::Call);
     Ok(Classification {
         provider: Provider::Tailscale {
             tailnet: tailnet.to_owned(),

@@ -74,6 +74,9 @@ pub struct Place {
     pub namespace: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
+    /// That of the target, which the token of a call is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailnet: Option<String>,
 }
 
 impl Action {
@@ -102,12 +105,15 @@ impl Action {
     /// Where a rule for this action applies, if its first call names what `provider` has.
     #[must_use]
     pub fn place(&self, provider: &Provider) -> Place {
-        let Provider::Nomad { namespace, region } = provider else {
-            // The target of the rule is the whole tailnet, and nothing in it is narrower.
-            return Place {
-                namespace: None,
-                region: None,
-            };
+        let (namespace, region) = match provider {
+            Provider::Nomad { namespace, region } => (namespace, region),
+            Provider::Tailscale { tailnet } => {
+                return Place {
+                    namespace: None,
+                    region: None,
+                    tailnet: Some(tailnet.clone()),
+                };
+            }
         };
         let reach = self.reach();
         // Both are kept for a call that warden does not know: they can only narrow the rule.
@@ -119,6 +125,7 @@ impl Action {
         Place {
             namespace: namespaced.then(|| namespace.clone()),
             region: regional.then(|| region.clone()),
+            tailnet: None,
         }
     }
 
@@ -151,7 +158,8 @@ impl Action {
     }
 
     /// The worst that one call or any number of them can do, which the owner is warned of in
-    /// red. `None` for an action that only reads, and returns no secret by itself.
+    /// red. `None` for an action that only reads and returns no stored secret. Its answer can
+    /// still have links that work for whoever has them, as [`Self::note`] then says.
     #[must_use]
     pub const fn danger(&self) -> Option<&'static str> {
         match self {
@@ -167,6 +175,27 @@ impl Action {
         match self {
             Self::Nomad(_) => None,
             Self::Tailscale(action) => action.note(),
+        }
+    }
+
+    /// What else there is to know of any call of this action, or of a rule for it on `resource`:
+    /// what its token has beyond what the action takes, that the provider may refuse it, or what
+    /// a new credential can do. The page of one call says it of that call.
+    #[must_use]
+    pub fn more(&self, resource: Option<&str>) -> Option<String> {
+        match self {
+            Self::Nomad(_) => None,
+            Self::Tailscale(action) => action.more(resource),
+        }
+    }
+
+    /// Whether what the page of a call says that it does quotes the body, which can be long.
+    /// Nomad's words quote nothing that the line of the call or the name of the job has not.
+    #[must_use]
+    pub const fn quotes_body(&self) -> bool {
+        match self {
+            Self::Nomad(_) => false,
+            Self::Tailscale(action) => action.quotes_body(),
         }
     }
 

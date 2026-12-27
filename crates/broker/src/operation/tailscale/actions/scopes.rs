@@ -49,11 +49,99 @@ impl Action {
     }
 }
 
-/// What the owner is told of a call with [`Tags::Ceiling`].
-pub(super) const ALL_TAGS: &str = "Sent with every tag that warden can give in this tailnet.";
+impl Needs {
+    /// What the body of a call names.
+    pub(super) fn named(scopes: Vec<&'static str>, tags: Vec<String>) -> Self {
+        let tags = if tags.is_empty() {
+            Tags::None
+        } else {
+            Tags::Named(tags)
+        };
+        Self::Known { scopes, tags }
+    }
+
+    /// Whether Tailscale makes no identity for such a token, as it would have no tag.
+    pub(super) fn lacks_a_tag(&self) -> bool {
+        match self {
+            Self::Known { scopes, tags } => {
+                *tags == Tags::None && scopes.iter().any(|scope| NEED_A_TAG.contains(scope))
+            }
+            Self::Ceiling => false,
+        }
+    }
+}
 
 /// The scopes that an identity can only have together with a tag.
 const NEED_A_TAG: [&str; 2] = ["auth_keys", "devices:core"];
+
+/// Every scope that Tailscale publishes. The owner could not tell what another one gives.
+pub(super) const LISTED: &[&str] = &[
+    "account_settings",
+    "account_settings:read",
+    "all",
+    "all:read",
+    "api_access_tokens",
+    "api_access_tokens:read",
+    "auth_keys",
+    "auth_keys:read",
+    "device_invites",
+    "device_invites:read",
+    "devices:core",
+    "devices:core:read",
+    "devices:posture_attributes",
+    "devices:posture_attributes:read",
+    "devices:routes",
+    "devices:routes:read",
+    "dns",
+    "dns:read",
+    "feature_settings",
+    "feature_settings:read",
+    "federated_keys",
+    "federated_keys:read",
+    "log_streaming",
+    "log_streaming:read",
+    "logs:configuration:read",
+    "logs:network",
+    "logs:network:read",
+    "networking_settings",
+    "networking_settings:read",
+    "oauth_apps",
+    "oauth_apps:read",
+    "oauth_keys",
+    "oauth_keys:read",
+    "policy_file",
+    "policy_file:read",
+    "services",
+    "services:read",
+    "tailnets",
+    "tailnets:read",
+    "users",
+    "users:read",
+    "webhooks",
+    "webhooks:read",
+];
+
+/// What a new credential with `scope` can do, for one whose name says too little of it.
+fn lets(scope: &str) -> Option<&'static str> {
+    Some(match scope {
+        "all" => "change anything in the tailnet and make more credentials",
+        "all:read" => "read everything in the tailnet, also the policy file and the logs",
+        "auth_keys" => "make keys that add devices",
+        "oauth_keys" => "make, change and delete OAuth clients",
+        "federated_keys" => "make, change and delete federated identities",
+        "policy_file" => "decide who can reach what",
+        "users" => "change the role of a person, also to admin, and suspend or delete them",
+        _ => return None,
+    })
+}
+
+/// A sentence for each of `scopes` whose name says too little.
+pub(super) fn powers<'a>(scopes: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let broad = scopes.into_iter().filter_map(|scope| {
+        lets(scope).map(|can| format!("The scope {scope} lets its holder {can}."))
+    });
+    broad.collect()
+}
 
 pub(super) const ACCOUNT_READ: &[&str] = &["account_settings:read"];
 pub(super) const ACCOUNT: &[&str] = &["account_settings"];

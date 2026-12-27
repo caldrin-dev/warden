@@ -13,7 +13,7 @@ use super::{
     operation_details, release, server_clock, stated_fields, unreadable, window_words,
 };
 use crate::approval::api_scope;
-use crate::operation::permission::{summary, summary_ahead};
+use crate::operation::permission::{Permission, summary, summary_ahead};
 use crate::requests::{Destination, LinkHosts, PendingEntry, PendingList, PendingSet, is_unusable};
 
 /// What `access` is for, in one line.
@@ -201,7 +201,8 @@ fn marks(entry: &PendingEntry, permissions: Option<&PermissionSet>) -> Html {
             }
         }
         (Destination::Permission(terms), _) => {
-            operation_details::warning(&terms.scope.permission.action, terms.scope.logs)
+            let Permission { action, resource } = &terms.scope.permission;
+            operation_details::whole_warning(action, resource.as_deref(), terms.scope.logs)
         }
     }
 }

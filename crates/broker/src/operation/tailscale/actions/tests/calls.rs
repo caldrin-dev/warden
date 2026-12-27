@@ -1,7 +1,7 @@
 //! A call for each action, for these tests and those of the pages.
 
 use super::super::Action;
-use super::{API_TOKEN, AUTH_KEY, AUTH_LINE, CLIENT, FEDERATED, KEYS};
+use super::{AUTH_KEY, AUTH_LINE, CLIENT, FEDERATED, FEDERATED_CHANGE, FEDERATED_LINE, KEYS};
 
 /// Calls, the body and the action of each and what it names: every action but the unclassified
 /// one.
@@ -33,9 +33,8 @@ pub(crate) const KNOWN: &[(&str, &str, Action, Option<&str>)] = &[
     ("GET /api/v2/tailnet/-/user-invites", "", Action::ListUserInvites, None),
     ("POST /api/v2/tailnet/-/user-invites", "[]", Action::InviteUser, None),
     (KEYS, CLIENT, Action::CreateOauthClient, Some("scopes=devices:core:read,dns;tags=tag:ci")),
-    (KEYS, FEDERATED, Action::CreateFederatedIdentity, Some("scopes=dns")),
-    (KEYS, API_TOKEN, Action::CreateApiToken, Some("scopes=dns:read;seconds=600")),
-    ("PUT /api/v2/tailnet/-/keys/k1CNTRL", "{}", Action::ChangeCredential, Some("k1CNTRL")),
+    (KEYS, FEDERATED, Action::CreateFederatedIdentity, Some(FEDERATED_LINE)),
+    ("PUT /api/v2/tailnet/-/keys/k1CNTRL", FEDERATED_CHANGE, Action::ChangeCredential, Some("k1CNTRL")),
     ("GET /api/v2/tailnet/-/users?role=admin", "", Action::ListUsers, None),
     ("GET /api/v2/users/u1CNTRL", "", Action::ReadUser, Some("u1CNTRL")),
     ("POST /api/v2/users/u1CNTRL/role", "{}", Action::ChangeUserRole, Some("u1CNTRL")),

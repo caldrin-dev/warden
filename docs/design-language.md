@@ -117,7 +117,10 @@ WCAG AA contrast in both modes.
 - **Launcher operation**: a call through `warden launch`. The same note, right under the title,
   says in one bold line the worst the call can do. A call that only reads has the Read-only
   badge there instead, and a plain line under it when the answer tells more than most, such as the
-  policy file of a tailnet. Every page takes these words, and what the call does, from its type of
+  policy file of a tailnet. On Pending, Access and the pages of a rule, another plain line follows
+  when there is more to know of the call, such as that its token has every tag of the tailnet; the
+  approval page says it with what the call does. On the page of a rule the note and these lines come
+  above its sentence when that names something of more than 128 characters. Every page takes these words, and what the call does, from its type of
   call, so that they are the same on all of them. A call whose type warden does not know, or can no
   longer read, has the note. The note adds a sentence when a deployment also returns a log. Then what
   the call targets, as warden reads it (`.target`, 14 px): namespace, region and, for a
@@ -126,7 +129,8 @@ WCAG AA contrast in both modes.
   neither may push the target off a phone's screen. A bold line under the target says "This call
   has 648 characters. Scroll to read all of it." whenever a part of the call can be out of sight at
   320 × 568 under the longest note: from 65 characters on, those of the names in the target
-  and of the agent and the target in the question included. Names of more than 52 characters in
+  and of the agent and the target in the question included. What the body of a call to Tailscale asks
+  of a key counts as a part of the call. Names of more than 52 characters in
   all leave no room for that line above a pinned
   panel. The decision then follows everything else on the page (`.unpinned`), on every screen.
   A stop in every region says so where the region is. When Nomad finds what the call names by its

@@ -7,7 +7,7 @@ use warden_broker_proto::operation::{Provider, Request, Transport};
 use super::{Action, KEYS_OF_TAILNET, keys};
 use crate::operation::names;
 use crate::operation::permission::Permission;
-use crate::operation::tailscale::{ROOT, classify};
+use crate::operation::tailscale::{ROOT, Refusal, UNTAGGED, classify};
 
 impl Action {
     /// Each action that an agent can ask for by its name alone, with what its resource is.
@@ -54,12 +54,12 @@ impl Action {
             }
             Some(_) => "name the one thing that this action is done to as its resource, by its ID",
         };
-        let named = resource.filter(|name| {
-            self.call(name).is_some_and(|(method, target, body)| {
-                classified(&method, &target, &body, tailnet) == Some(self.clone().on(resource))
-            })
-        });
-        named.map(drop).ok_or(missing)
+        let (method, target, body) = resource.and_then(|name| self.call(name)).ok_or(missing)?;
+        match classified(&method, &target, &body, tailnet) {
+            Ok(permission) if permission == self.clone().on(resource) => Ok(()),
+            Err(Refusal::Untagged) => Err(UNTAGGED),
+            _ => Err(missing),
+        }
     }
 
     /// The method, the target and the body of a call that does this to `resource`.
@@ -70,7 +70,12 @@ impl Action {
             return Some((Method::POST, format!("{ROOT}{tailnets}/-/{keys}"), body));
         }
         let (method, path) = self.call_on(resource)?;
-        Some((method, path, String::new()))
+        let body = if *self == Self::ChangeCredential {
+            keys::SOME_CHANGE
+        } else {
+            ""
+        };
+        Some((method, path, body.to_owned()))
     }
 
     /// Whether some call with exactly `method` and `path` is this unclassified action. It can be
@@ -84,23 +89,26 @@ impl Action {
             && [(path, ""), (path, "[]"), (&with_query, "")]
                 .iter()
                 .any(|(target, body)| {
-                    classified(&method, target, body, tailnet) == Some(self.clone().on(None))
+                    classified(&method, target, body, tailnet) == Ok(self.clone().on(None))
                 })
     }
 }
 
 /// The permission that a call to `target` in `tailnet` needs, told as for a call that an agent
-/// makes. `None` if warden refuses such a call.
-fn classified(method: &Method, target: &str, body: &str, tailnet: &str) -> Option<Permission> {
+/// makes.
+fn classified(
+    method: &Method,
+    target: &str,
+    body: &str,
+    tailnet: &str,
+) -> Result<Permission, Refusal> {
     let request = Request {
         transport: Transport::Http,
         method,
-        path_and_query: &target.parse().ok()?,
+        path_and_query: &target.parse().map_err(|_| Refusal::Call)?,
         headers: &[],
         body: body.as_bytes(),
     };
-    request.validate().ok()?;
-    classify(request, tailnet)
-        .ok()
-        .map(|found| found.permission)
+    request.validate().map_err(|_| Refusal::Call)?;
+    classify(request, tailnet).map(|found| found.permission)
 }

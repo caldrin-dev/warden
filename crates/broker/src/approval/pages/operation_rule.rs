@@ -4,11 +4,17 @@ use maud::{Html, html};
 use warden_broker_proto::AgentName;
 
 use super::format::utc_parts;
-use super::operation_details::warning;
+use super::operation_details::whole_warning;
 use crate::operation::permission::Reach;
 use crate::requests::automatic::{OperationScope, Rule};
 
-/// The permission as one sentence, where it applies and the worst it can do.
+/// Longest name in the sentence of a rule that leaves the warning below it in sight on a phone, in
+/// bytes. It is the longest name of a job. The agent chooses a path or the line of a key, and
+/// either can be longer.
+const SEEN_ABOVE_WARNING: usize = 128;
+
+/// The permission as one sentence, where it applies and the worst it can do. The worst comes first
+/// if the sentence is long.
 pub(super) fn permission(agent: &AgentName, scope: &OperationScope) -> Html {
     let action = &scope.permission.action;
     let (before, after) = action.words().rule;
@@ -20,7 +26,12 @@ pub(super) fn permission(agent: &AgentName, scope: &OperationScope) -> Html {
             None => "any namespace",
         }
     };
+    let resource = scope.permission.resource.as_deref();
+    let named = resource.or(action.unclassified().map(|(_, path)| path));
+    let long = named.is_some_and(|name| name.len() > SEEN_ABOVE_WARNING);
+    let warning = whole_warning(action, resource, scope.logs);
     html! {
+        @if long { (warning) }
         h2 {
             bdi { (agent) } " can " (before)
             @if let Some((method, path)) = action.unclassified() {
@@ -39,6 +50,7 @@ pub(super) fn permission(agent: &AgentName, scope: &OperationScope) -> Html {
         p.detail {
             "On " bdi { (scope.target) }
             @if let Some(region) = &scope.place.region { " · region " bdi { (region) } }
+            @if let Some(tailnet) = &scope.place.tailnet { " · tailnet " bdi { (tailnet) } }
             " · repo " bdi { (scope.repository) }
         }
         @match reach {
@@ -55,7 +67,7 @@ pub(super) fn permission(agent: &AgentName, scope: &OperationScope) -> Html {
             },
             Reach::Namespace | Reach::EveryRegion | Reach::Cluster | Reach::Tailnet => {}
         }
-        (warning(action, scope.logs))
+        @if !long { (warning) }
     }
 }
 

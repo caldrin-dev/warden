@@ -351,10 +351,9 @@ actions, by the names that an agent uses for them, as in `{"tailscale":"delete_d
 | `read_key` | the key | the same |
 | `delete_key` | the key | `api_access_tokens`, `auth_keys`, `federated_keys`, `oauth_keys` |
 | `create_auth_key` | [what the key can do](#new-keys) | `auth_keys` |
-| `create_oauth_client` | what the client can do | `oauth_keys` |
-| `create_federated_identity` | what the identity can do | `federated_keys` |
-| `create_api_token` | what the token can do | `api_access_tokens` |
-| `change_credential` | the client or the identity | `federated_keys`, `oauth_keys` |
+| `create_oauth_client` | [what the client can do](#new-keys) | `oauth_keys`, and every scope that the client gets |
+| `create_federated_identity` | [whom the identity is for and what it can do](#new-keys) | `federated_keys`, and every scope that the identity gets |
+| `change_credential` | the client or the identity | `oauth_keys` for a client or `federated_keys` for an identity, and every scope that it gets |
 | `list_device_invites` | | `device_invites:read` |
 | `invite_device` | the device | `device_invites` |
 | `list_users`, `list_user_invites` | | `users:read` |
@@ -382,15 +381,23 @@ actions, by the names that an agent uses for them, as in `{"tailscale":"delete_d
 The token of a call on devices has every tag that warden can give in the tailnet, because a device is
 reached only with one of its own tags. So has that of any other call that needs `devices:core` or
 `auth_keys`, which Tailscale gives to no identity without a tag: `delete_key`, and reading or
-approving the devices of a service. The page says so. A token that creates an auth key has the tags
-of that key, and any other has none.
+approving the devices of a service. The page says so, and so do Pending, Access and the page of a
+rule. A token that creates a key, or changes a client or an identity, has the tags that the body
+names, and any other has none.
 
-The scopes are those that Tailscale publishes for each endpoint. It names no scope for creating
-invites or listing those of users, and takes these calls from a person's own token only, so it may refuse them.
+The scopes are those that Tailscale publishes for each endpoint, with one exception: Tailscale lets
+an identity give only the scopes and tags that it has itself, so a token that creates or changes a
+client or an identity also has those of the body. The page says that too.
+
+Tailscale names no scope for creating invites or listing those of users. It creates invites for a
+person's own token only, so it may refuse `invite_device` and `invite_user`, and their pages say so.
+To send logs to a private endpoint takes `device_invites` and `policy_file` besides `log_streaming`.
+Warden cannot tell whether an endpoint is private, so the token always has them, and the page says why.
 
 **What warden cannot fully read is `unclassified`**, with a red warning. That is a path or method
 that is not in the table, a query parameter or a body that Tailscale does not document for it, and a
-path with an escape or an empty part. Deleting the tailnet, turning the key expiry of a device on or
+path with an escape or an empty part. Such a call can also return a secret, or create access that
+warden cannot end. Deleting the tailnet, turning the key expiry of a device on or
 off, changing attributes of many devices at once, a new secret for a webhook and the apps that people
 sign in to with Tailscale are unclassified too. A call to another tailnet than that of its target is
 refused, however its path spells it.
@@ -405,17 +412,33 @@ The body of `POST /api/v2/tailnet/-/keys` says what the key can do. Warden write
 which the rule for such a call matches whole:
 
 - an auth key: `tags=tag:ci;reusable=no;ephemeral=yes;preauthorized=no;seconds=3600`
-- a client or an API token: `scopes=dns:read;tags=tag:ci;seconds=600`, without the parts that the body
-  does not have
+- an OAuth client: `scopes=dns:read;tags=tag:ci`
+- a federated identity:
+  `issuer=https://issuer.example.org;subject=repo:example/service:*;audience=example;claims=environment=production;scopes=dns:read;tags=tag:ci`
 
-Tags and scopes are sorted, and each is there once. A key with one more tag, or that ends later, has
-another line, so the rule does not cover it. The description is not in the line. Neither are the
-issuer, the subject and the claims of a federated identity: the page of the call shows them, and
-that of a rule says that it covers any issuer and subject.
+A part that the body does not have is left out. Tags, scopes and claims are sorted, and each is there
+once. In the issuer, the subject, the audience and the claims, `%`, `;`, `,` and `=` are written as
+`%25`, `%3B`, `%2C` and `%3D`. A key with one more tag, that ends later or that is for another subject
+has another line, so the rule does not cover it. The description is not in the line.
 
-A field that Tailscale does not document, one that is there twice or of the wrong type, one of
-another kind of key and `nodeAttributes` leave the call `unclassified`. The page says when the
-session receives the new secret.
+The page of the call says all of this in words, and what a broad scope such as `all` or `policy_file`
+lets its holder do. It says the same of `change_credential`, whose body has what the credential
+becomes. A rule for that action names the credential alone and covers any change of it.
+
+These leave the call `unclassified`:
+
+- a field that Tailscale does not document, that is there twice, of the wrong type or of another kind
+  of key, and `nodeAttributes`
+- a scope that Tailscale does not publish
+- more than 20 scopes, 20 tags or 10 claims
+- `keyType` `api`: Tailscale documents no way to create such a token here
+- a change without a `keyType`, or of an identity without its `audience`
+
+Warden refuses a call without asking you when it names no tag and Tailscale needs one: for an auth
+key, and for a client or an identity with the scope `auth_keys` or `devices:core`.
+
+The page says when the session receives a new secret: that of an auth key, an OAuth client or a
+webhook. A federated identity has none.
 
 ## Broker obligations
 

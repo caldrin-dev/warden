@@ -1,8 +1,24 @@
 //! What warden says of each action: the only source for every page, the notification and the
 //! audit log.
 
-use super::Action;
+use super::keys::powers_in;
+use super::scopes::STREAMING_ANYWHERE;
+use super::{Action, Tags};
 use crate::operation::permission::Words;
+
+/// What the owner is told of a call with [`Tags::Ceiling`].
+pub(super) const ALL_TAGS: &str = "Sent with every tag that warden can give in this tailnet.";
+
+/// The same of an action, when its path decides.
+const CAN_HAVE_ALL_TAGS: &str = "Can be sent with every tag that warden can give in this tailnet.";
+
+/// What the owner is told of [`STREAMING_ANYWHERE`].
+const MORE_FOR_LOGS: &str = "To set where logs go, the token also holds the scopes device_invites \
+     and policy_file, which can invite people to a device and replace the policy file. Tailscale \
+     asks for both if logs go to a private endpoint, and warden cannot tell whether they do.";
+
+const MAY_BE_REFUSED: &str = "Tailscale may refuse this: it takes invites from a person’s own \
+     token only, and warden’s is not one.";
 
 /// `call` for one call, and `rule` around the device, the user, the key or whatever else a rule
 /// names.
@@ -92,14 +108,7 @@ impl Action {
             ),
             Self::CreateFederatedIdentity => words(
                 "create a federated identity",
-                (
-                    "create any number of federated identities with",
-                    "for any issuer and subject",
-                ),
-            ),
-            Self::CreateApiToken => words(
-                "create an API token",
-                ("create any number of API tokens with", ""),
+                ("create any number of federated identities with", ""),
             ),
             Self::ChangeCredential => words(
                 "change an OAuth client or a federated identity",
@@ -224,10 +233,6 @@ impl Action {
                 "Creates access that lives outside warden and that warden cannot end, for \
                  whoever its issuer vouches for."
             }
-            Self::CreateApiToken => {
-                "Creates access that lives outside warden and that warden cannot end. The \
-                 session receives the token."
-            }
             Self::ChangeCredential => {
                 "Can widen access that lives outside warden and that warden cannot end."
             }
@@ -259,9 +264,44 @@ impl Action {
             Self::DeleteService => "Whatever uses this service stops working.",
             _ => {
                 "Unknown to warden: sent with all that warden can give in this tailnet, except \
-                 making identities. Can change anything there and return secrets."
+                 making identities. Can change anything there and return secrets. Can create \
+                 access that warden cannot end."
             }
         }
+    }
+
+    /// What there is to know of a call that does this and whose token has `scopes` and `tags`,
+    /// besides what its body asks for. Empty if nothing.
+    pub(super) fn adds(&self, scopes: &[&str], tags: &Tags) -> &'static str {
+        match self {
+            _ if *tags == Tags::Ceiling => ALL_TAGS,
+            _ if scopes == STREAMING_ANYWHERE => MORE_FOR_LOGS,
+            Self::InviteDevice | Self::InviteUser => MAY_BE_REFUSED,
+            _ => "",
+        }
+    }
+
+    /// See [`crate::operation::permission::Action::more`].
+    pub(in crate::operation) fn more(&self, resource: Option<&str>) -> Option<String> {
+        let said = match self {
+            Self::ListDevices
+            | Self::ReadDevice
+            | Self::RenameDevice
+            | Self::AuthorizeDevice
+            | Self::ExpireDeviceKey
+            | Self::SetDeviceRoutes
+            | Self::SetDeviceTags
+            | Self::SetDeviceIp
+            | Self::SetDevicePosture
+            | Self::DeleteDevice
+            | Self::DeleteKey => ALL_TAGS,
+            // Only a call on the devices of a service has them.
+            Self::ReadServices | Self::ChangeService => CAN_HAVE_ALL_TAGS,
+            Self::ChangeLogStreaming => MORE_FOR_LOGS,
+            Self::InviteDevice | Self::InviteUser => MAY_BE_REFUSED,
+            _ => return resource.filter(|_| self.creates_key()).and_then(powers_in),
+        };
+        Some(said.to_owned())
     }
 
     /// See [`crate::operation::permission::Action::note`].

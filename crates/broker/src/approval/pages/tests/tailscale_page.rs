@@ -18,6 +18,12 @@ const ANSWER: &str = "HTTP status and the whole answer of Tailscale.";
 
 const ALL_TAGS: &str = "Sent with every tag that warden can give in this tailnet.";
 
+const CAN_HAVE_ALL_TAGS: &str = "Can be sent with every tag that warden can give in this tailnet.";
+
+const MORE_FOR_LOGS: &str = "To set where logs go, the token also holds the scopes device_invites and policy_file, which can invite people to a device and replace the policy file. Tailscale asks for both if logs go to a private endpoint, and warden cannot tell whether they do.";
+
+const MAY_BE_REFUSED: &str = "Tailscale may refuse this: it takes invites from a person’s own token only, and warden’s is not one.";
+
 const READ: Call = Call {
     transport: Transport::Http,
     method: "GET",
@@ -82,6 +88,59 @@ const AUTH_KEY: Call = Call {
     ..READ
 };
 
+const FEDERATED_BODY: &str = r#"{"keyType":"federated","scopes":["dns","policy_file"],"tags":["tag:ci"],"issuer":"https://issuer.example.org","subject":"repo:example/service:*","audience":"example","customClaimRules":{"environment":"production"}}"#;
+
+const FEDERATED_DETAILS: &str = r#"content-type: application/json
+Body: {\"keyType\":\"federated\",\"scopes\":[\"dns\",\"policy_file\"],\"tags\":[\"tag:ci\"],\"issuer\":\"https://issuer.example.org\",\"subject\":\"repo:example/service:*\",\"audience\":\"example\",\"customClaimRules\":{\"environment\":\"production\"}}"#;
+
+const FEDERATED: Call = Call {
+    tailscale: Some(FEDERATED_BODY),
+    texts: Texts {
+        details: FEDERATED_DETAILS,
+        effects: "A federated identity. Issuer https://issuer.example.org. Subject repo:example/service:*. Audience example. Claim environment is production. It has the scopes dns, policy_file and the tags tag:ci. The scope policy_file lets its holder decide who can reach what. It does not end by itself. The token of this call holds these scopes and tags too.",
+        disclosure: ANSWER,
+        ..AUTH_KEY.texts
+    },
+    ..AUTH_KEY
+};
+
+const CHANGE_CREDENTIAL: Call = Call {
+    method: "PUT",
+    path: "/api/v2/tailnet/-/keys/k1CNTRL",
+    texts: Texts {
+        line: "PUT /api/v2/tailnet/-/keys/k1CNTRL",
+        effects: "It becomes a federated identity. Issuer https://issuer.example.org. Subject repo:example/service:*. Audience example. Claim environment is production. It has the scopes dns, policy_file and the tags tag:ci. The scope policy_file lets its holder decide who can reach what. It does not end by itself. The token of this call holds these scopes and tags too.",
+        ..FEDERATED.texts
+    },
+    ..FEDERATED
+};
+
+const STREAM_LOGS: Call = Call {
+    method: "PUT",
+    path: "/api/v2/tailnet/-/logging/network/stream",
+    tailscale: Some("{}"),
+    texts: Texts {
+        line: "PUT /api/v2/tailnet/-/logging/network/stream",
+        details: "content-type: application/json\nBody: {}",
+        effects: MORE_FOR_LOGS,
+        ..READ.texts
+    },
+    ..READ
+};
+
+const INVITE_USER: Call = Call {
+    method: "POST",
+    path: "/api/v2/tailnet/-/user-invites",
+    tailscale: Some("[]"),
+    texts: Texts {
+        line: "POST /api/v2/tailnet/-/user-invites",
+        details: "content-type: application/json\nBody: []",
+        effects: MAY_BE_REFUSED,
+        ..READ.texts
+    },
+    ..READ
+};
+
 const UNKNOWN: Call = Call {
     method: "DELETE",
     path: "/api/v2/tailnet/-",
@@ -112,6 +171,7 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
         &DELETE_DEVICE,
         &REPLACE_POLICY,
         &AUTH_KEY,
+        &APPROVE_SERVICE_DEVICE,
         &UNKNOWN,
     ];
     let waits = (30..).zip(calls);
@@ -132,6 +192,13 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
         ("approve-tailscale-delete-device", page(&DELETE_DEVICE)),
         ("approve-tailscale-replace-policy", page(&REPLACE_POLICY)),
         ("approve-tailscale-auth-key", page(&AUTH_KEY)),
+        ("approve-tailscale-federated", page(&FEDERATED)),
+        (
+            "approve-tailscale-change-credential",
+            page(&CHANGE_CREDENTIAL),
+        ),
+        ("approve-tailscale-stream-logs", page(&STREAM_LOGS)),
+        ("approve-tailscale-invite-user", page(&INVITE_USER)),
         ("approve-tailscale-unknown", page(&UNKNOWN)),
         ("pending-tailscale", pending_page(&waits, &hosts, NOW)),
         ("grants-tailscale", access(&approved, 4, NOW)),
@@ -159,6 +226,12 @@ pub(super) fn rule_pages() -> Vec<(&'static str, Html)> {
         ),
         ("operation-rule-tailscale-auth-key", review(&AUTH_KEY)),
         ("operation-rule-tailscale-auth-key-saved", saved),
+        ("operation-rule-tailscale-federated", review(&FEDERATED)),
+        ("operation-rule-tailscale-stream-logs", review(&STREAM_LOGS)),
+        (
+            "operation-rule-tailscale-service",
+            review(&APPROVE_SERVICE_DEVICE),
+        ),
         ("operation-rule-tailscale-unknown", review(&UNKNOWN)),
     ]
 }
@@ -269,14 +342,74 @@ fn a_new_way_in_says_who_can_join() {
 
 #[test]
 fn a_standing_credential_says_that_warden_cannot_end_it() {
-    use tailscale::Action::{CreateApiToken, CreateFederatedIdentity, CreateOauthClient};
+    use tailscale::Action::{ChangeCredential, CreateFederatedIdentity, CreateOauthClient};
     let outside = "Creates access that lives outside warden and that warden cannot end";
     for (action, does) in [
         (CreateOauthClient, "Create an OAuth client"),
         (CreateFederatedIdentity, "Create a federated identity"),
-        (CreateApiToken, "Create an API token"),
     ] {
         assert_says(&action, does, Some(outside));
+    }
+    assert_says(
+        &ChangeCredential,
+        "Change an OAuth client or a federated identity",
+        Some("Can widen access that lives outside warden and that warden cannot end."),
+    );
+}
+
+/// The page of a call that makes or changes a credential says whom it lets in and what they can
+/// do, and that a part of it can be out of sight.
+#[test]
+fn a_credential_page_says_what_it_is_or_becomes() {
+    for shown in [&FEDERATED, &CHANGE_CREDENTIAL, &AUTH_KEY] {
+        let Texts { line, effects, .. } = shown.texts;
+        let policy = call(line, shown.tailscale.unwrap()).unwrap();
+        assert_eq!(policy.effects, effects);
+        let page = page(shown).into_string();
+        assert!(page.contains(effects), "{page}");
+        let length = line.len() + effects.len();
+        let said = format!("This call has {length} characters. Scroll to read all of it.");
+        assert!(page.contains(&said), "{said}: {page}");
+    }
+    // What is said of these is warden's own text, so only the call itself counts.
+    assert!(!page(&READ).into_string().contains("Scroll to read"));
+    for shown in [&STREAM_LOGS, &INVITE_USER] {
+        let page = page(shown).into_string();
+        let said = format!("This call has {} characters.", shown.texts.line.len());
+        assert!(page.contains(&said), "{said}: {page}");
+    }
+}
+
+/// The agent chooses how long the line is, and the warning stays in sight.
+#[test]
+fn the_warning_of_a_rule_comes_before_a_long_line() {
+    let red = |page: &str| page.find("danger-note").expect("a warning");
+    let line = |page: &str| page.find("<h2><bdi>build-agent</bdi> can").expect("a rule");
+    for page in pages_of(&FEDERATED, None) {
+        let page = page.into_string();
+        assert!(red(&page) < line(&page), "{page}");
+        // A page can have the rule twice, each time with one warning.
+        let rules = page.matches("can create any number of").count();
+        assert_eq!(page.matches("danger-note").count(), rules, "{page}");
+    }
+    for page in pages_of(&DELETE_DEVICE, None) {
+        let page = page.into_string();
+        assert!(line(&page) < red(&page), "{page}");
+    }
+}
+
+/// A rule for one identity is for no other issuer or subject, and says what its scopes give.
+#[test]
+fn a_rule_for_a_federated_identity_names_whom_it_is_for() {
+    for page in pages_of(&FEDERATED, None) {
+        let page = page.into_string();
+        for said in [
+            "can create any number of federated identities with <bdi>issuer=https://issuer.example.org;subject=repo:example/service:*;audience=example;claims=environment=production;scopes=dns,policy_file;tags=tag:ci</bdi></h2>",
+            "The scope policy_file lets its holder decide who can reach what.",
+        ] {
+            assert!(page.contains(said), "{said}: {page}");
+        }
+        assert!(!page.contains("any issuer"), "{page}");
     }
 }
 
@@ -367,7 +500,8 @@ fn a_read_of_the_policy_a_log_or_invites_says_what_it_shows() {
 #[test]
 fn an_unknown_call_says_it_gets_the_whole_ceiling() {
     let said = "Unknown to warden: sent with all that warden can give in this tailnet, except \
-                making identities.";
+                making identities. Can change anything there and return secrets. Can create access \
+                that warden cannot end.";
     let (_, _, pages, rule) = shown(UNKNOWN.texts.line, "");
     for page in pages.iter().map(|(_, page)| page).chain(&rule) {
         assert!(page.contains(said), "{page}");
@@ -379,8 +513,7 @@ fn an_unknown_call_says_it_gets_the_whole_ceiling() {
     }
 }
 
-/// The page and the rule of a call to Tailscale name its tailnet or its target, and nothing of
-/// Nomad.
+/// The page and the rule of a call to Tailscale name its tailnet, and nothing of Nomad.
 #[test]
 fn a_page_names_the_tailnet() {
     for call in [&READ, &DELETE_DEVICE, &AUTH_KEY, &UNKNOWN] {
@@ -389,7 +522,8 @@ fn a_page_names_the_tailnet() {
         assert!(page.contains(&tailnet), "{page}");
         let [rule, ..] = pages_of(call, None);
         let rule = rule.into_string();
-        assert!(rule.contains("On <bdi>tailnet-01</bdi>"), "{rule}");
+        let on = format!("On <bdi>tailnet-01</bdi> · tailnet <bdi>{TAILNET}</bdi>");
+        assert!(rule.contains(&on), "{rule}");
         for said in ["Nomad", "amespace", "egion"] {
             assert!(!page.contains(said), "{said}: {page}");
             assert!(!rule.contains(said), "{said}: {rule}");
@@ -418,27 +552,56 @@ const APPROVE_SERVICE_DEVICE: Call = Call {
     ..READ
 };
 
-/// The page of a call, and the review of a rule made from it, say which tags its token has if
-/// those are all that warden can give.
+/// The page of a call says what else its token has, or that the call may not work. So do Pending,
+/// Access and every page of a rule, which know the action alone.
 #[test]
-fn a_page_says_when_the_token_has_every_tag() {
-    for (shown, told) in [
-        (&READ, true),
-        (&DELETE_DEVICE, true),
-        (&DELETE_KEY, true),
-        (&APPROVE_SERVICE_DEVICE, true),
-        (&READ_POLICY, false),
-        (&REPLACE_POLICY, false),
-        (&AUTH_KEY, false),
-        (&UNKNOWN, false),
+fn every_page_says_what_else_there_is_to_know() {
+    let said = [ALL_TAGS, CAN_HAVE_ALL_TAGS, MORE_FOR_LOGS, MAY_BE_REFUSED];
+    for (shown, of_call, of_action) in [
+        (&READ, Some(ALL_TAGS), Some(ALL_TAGS)),
+        (&DELETE_DEVICE, Some(ALL_TAGS), Some(ALL_TAGS)),
+        (&DELETE_KEY, Some(ALL_TAGS), Some(ALL_TAGS)),
+        // The path decides, and none of the others has it.
+        (
+            &APPROVE_SERVICE_DEVICE,
+            Some(ALL_TAGS),
+            Some(CAN_HAVE_ALL_TAGS),
+        ),
+        (&STREAM_LOGS, Some(MORE_FOR_LOGS), Some(MORE_FOR_LOGS)),
+        (&INVITE_USER, Some(MAY_BE_REFUSED), Some(MAY_BE_REFUSED)),
+        (&READ_POLICY, None, None),
+        (&REPLACE_POLICY, None, None),
+        (&AUTH_KEY, None, None),
+        (&UNKNOWN, None, None),
     ] {
         let line = shown.texts.line;
         let policy = call(line, shown.tailscale.unwrap()).unwrap();
         assert_eq!(policy.effects, shown.texts.effects, "{line}");
-        let [rule, ..] = pages_of(shown, None);
-        for page in [page(shown), rule] {
+        let hosts = LinkHosts::default();
+        let pending = pending_page(&[waiting(2, stored(shown), WHY)], &hosts, NOW);
+        let calls = ActiveOperations {
+            readable: vec![active(11, stored(shown), WHY, OperationState::Ready)],
+            unreadable: Vec::new(),
+        };
+        let [review, edited, saved] = pages_of(shown, None);
+        for (name, page, told) in [
+            ("approve", page(shown), of_call),
+            ("pending", pending, of_action),
+            ("access", access(&calls, 4, NOW), of_action),
+            ("review", review, of_action),
+            ("edited", edited, of_action),
+            ("saved", saved, of_action),
+        ] {
             let page = page.into_string();
-            assert_eq!(page.contains(ALL_TAGS), told, "{line}: {page}");
+            if let Some(told) = told {
+                assert!(page.contains(told), "{line} {name}: {page}");
+            }
+            // The review also has the sentence of the call that it is made from.
+            for other in said.iter().filter(|said| {
+                Some(**said) != told && (name != "review" || Some(**said) != of_call)
+            }) {
+                assert!(!page.contains(other), "{line} {name}: {page}");
+            }
         }
     }
 }

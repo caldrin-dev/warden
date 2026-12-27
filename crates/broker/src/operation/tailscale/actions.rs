@@ -5,7 +5,7 @@
 
 use http::Method;
 
-use super::Request;
+use super::{Refusal, Request};
 use crate::operation::permission::{self, Permission};
 
 mod keys;
@@ -13,7 +13,6 @@ mod named;
 mod routes;
 mod scopes;
 mod words;
-use scopes::ALL_TAGS;
 pub use scopes::{Needs, Tags};
 
 /// The parts of the path that lists and creates keys, around the tailnet.
@@ -50,7 +49,6 @@ pub enum Action {
     InviteUser,
     CreateOauthClient,
     CreateFederatedIdentity,
-    CreateApiToken,
     ChangeCredential,
     ListUsers,
     ReadUser,
@@ -95,16 +93,25 @@ impl Action {
     const fn creates_key(&self) -> bool {
         matches!(
             self,
-            Self::CreateAuthKey
-                | Self::CreateOauthClient
-                | Self::CreateFederatedIdentity
-                | Self::CreateApiToken
+            Self::CreateAuthKey | Self::CreateOauthClient | Self::CreateFederatedIdentity
         )
     }
 
-    /// Whether the answer carries a new secret, which the session then has.
-    pub(super) const fn returns_secret(&self) -> bool {
-        self.creates_key() || matches!(self, Self::CreateWebhook)
+    /// See [`crate::operation::permission::Action::quotes_body`].
+    pub(in crate::operation) const fn quotes_body(&self) -> bool {
+        self.creates_key() || matches!(self, Self::ChangeCredential)
+    }
+
+    /// Whether the answer can carry a new secret, which the session then has. A federated
+    /// identity has none, and warden cannot tell for a call that it does not know.
+    const fn returns_secret(&self) -> bool {
+        matches!(
+            self,
+            Self::CreateAuthKey
+                | Self::CreateOauthClient
+                | Self::CreateWebhook
+                | Self::Unclassified { .. }
+        )
     }
 
     fn on(self, resource: Option<&str>) -> Permission {
@@ -119,42 +126,54 @@ impl Action {
 pub(super) struct Found {
     pub(super) permission: Permission,
     pub(super) needs: Needs,
-    /// What the body asks of a new key, or that the token has every tag, or nothing.
+    /// What the body asks of a key, or what else there is to know of the call, or nothing.
     pub(super) effects: String,
     pub(super) returns_secret: bool,
 }
 
 /// What `request` does. Its tailnet is known to be the one of the target.
-pub(super) fn find(request: Request<'_>) -> Found {
+///
+/// # Errors
+/// Refuse a call that Tailscale surely refuses, as it names no tag.
+pub(super) fn find(request: Request<'_>) -> Result<Found, Refusal> {
     let path = request.path_and_query.path();
     let known = routes::parts(path)
         .and_then(|parts| created_key(request, &parts).or_else(|| on_path(request, &parts)));
-    known.unwrap_or_else(|| {
+    let Some(found) = known else {
         let action = Action::Unclassified {
             method: request.method.as_str().to_owned(),
             path: path.to_owned(),
         };
-        Found {
+        return Ok(Found {
             returns_secret: action.returns_secret(),
             permission: action.on(None),
             needs: Needs::Ceiling,
             effects: String::new(),
-        }
-    })
+        });
+    };
+    if found.needs.lacks_a_tag() {
+        return Err(Refusal::Untagged);
+    }
+    Ok(found)
 }
 
-/// A call whose path says what it does.
+/// A call whose path says what it does, and for a changed credential also its body.
 fn on_path(request: Request<'_>, parts: &[&str]) -> Option<Found> {
     let known = routes::known(request, parts)?;
-    let tags = known.action.tags(known.scopes);
-    let effects = if tags == Tags::Ceiling { ALL_TAGS } else { "" };
+    let returns_secret = known.action.returns_secret();
+    let (needs, effects) = if known.action == Action::ChangeCredential {
+        let asked = keys::changed(request.body)?;
+        (Needs::named(asked.scopes, asked.tags), asked.effects)
+    } else {
+        let tags = known.action.tags(known.scopes);
+        let effects = known.action.adds(known.scopes, &tags).to_owned();
+        let scopes = known.scopes.to_vec();
+        (Needs::Known { scopes, tags }, effects)
+    };
     Some(Found {
-        returns_secret: known.action.returns_secret(),
-        effects: effects.to_owned(),
-        needs: Needs::Known {
-            scopes: known.scopes.to_vec(),
-            tags,
-        },
+        returns_secret,
+        effects,
+        needs,
         permission: known.action.on(known.resource),
     })
 }
@@ -170,15 +189,12 @@ fn created_key(request: Request<'_>, parts: &[&str]) -> Option<Found> {
     {
         return None;
     }
-    let key = keys::read(request.body)?;
+    let key = keys::created(request.body)?;
     Some(Found {
         returns_secret: key.action.returns_secret(),
-        needs: Needs::Known {
-            scopes: vec![key.scope],
-            tags: key.device_tags.map_or(Tags::None, Tags::Named),
-        },
+        needs: Needs::named(key.asked.scopes, key.asked.tags),
         permission: key.action.on(Some(&key.line)),
-        effects: key.effects,
+        effects: key.asked.effects,
     })
 }
 
