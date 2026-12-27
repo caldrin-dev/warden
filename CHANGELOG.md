@@ -117,6 +117,18 @@ and nothing else stops you. In a public repository, such a commit can come from 
   to do next. `warden request` says what to do after a request was cancelled too.
 - `warden launch` fails, whatever the tool's exit status, and takes no further call when the tool
   stopped waiting for a call that was sent. It says what became of that call, to check before a rerun.
+- A `warden launch` that fails after some of its calls were answered [names those that may have
+  changed something](docs/agent-usage.md#standalone-launcher), by method and path, so that the agent
+  does not repeat a deployment.
+- `warden launch` says on stderr when a call waits for you, and for how long at most.
+- When the broker refuses a call of `warden launch`, the error has the broker's reason, and for a
+  limit when to try again. The tool gets the same text, with status 429 for a limit. It used to get
+  403 and no text.
+- When a tool stops waiting before its call is sent, `warden launch` also says that the request can
+  no longer be approved, and to run the command again with a longer time limit or none.
+- The approval page of a Nomad operation says that descriptions, warnings and error messages are
+  withheld, such as why a deployment failed. `warden launch` tells the agent once per launch when an
+  answer lacks one: `Description = <none>` does not mean that Nomad gave no reason.
 - One agent can have at most 40 operations and 12 MiB of the 128 and 16 MiB the broker holds.
   Those that were answered or cancelled no longer count.
 - `POST /v1/launch/create` and `/v1/launch/deploy` answer before the owner is notified. When

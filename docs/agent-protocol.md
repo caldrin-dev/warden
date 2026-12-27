@@ -765,7 +765,8 @@ and use, 4 MiB for deploy and 16 KiB for status and cancel.
 An operation [waits like any other request](proxy-operation.md#how-long-a-call-lives), and must be
 sent and answered within five minutes of its approval, or sooner when the registered
 lease ends. The envelope's `dispatch_before` and `end_before` are the latest times possible, not
-the end of the approval. A renewal keeps the launch alive and extends no approval. Expired or
+the end of the approval. With launch protocol 2, one that is `pending` waits for the owner until 300 seconds
+before `dispatch_before` at most. A renewal keeps the launch alive and extends no approval. Expired or
 lost review state can return a refusal instead of a status. No operation
 survives a broker restart as usable authority. `create` and `deploy` answer 429 when the broker
 [holds too many calls](proxy-operation.md#a-call-is-a-request) of the agent. They also do when the

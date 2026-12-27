@@ -16,6 +16,7 @@ mod controller;
 mod deploy;
 mod rehearsal;
 mod stream;
+mod words;
 
 fn setup(cli: &SignedCli, broker: &HttpsUpstream) -> PathBuf {
     profile(cli, broker.origin().as_str(), broker.ca_pem().as_bytes())

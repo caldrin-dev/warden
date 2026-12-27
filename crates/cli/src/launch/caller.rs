@@ -9,10 +9,14 @@
 //! It counts as waiting until it ends.
 
 use std::{
+    fmt::Write as _,
     io::ErrorKind,
     net::SocketAddr,
     os::fd::AsFd as _,
-    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
+    sync::{
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -20,10 +24,13 @@ use anyhow::{Result, ensure};
 use futures_util::FutureExt as _;
 use tokio::{io::Interest, net::TcpStream, sync::watch, time::sleep};
 
-use super::lsof;
+use super::{call::Call, lsof};
 
 #[cfg(test)]
 mod tests;
+
+/// How many calls that may have changed something the end of a launch names.
+const NAMED: usize = 10;
 
 /// How often to look whether a tool that closed its sending side still holds its socket.
 const LOOK: Duration = Duration::from_secs(1);
@@ -33,10 +40,13 @@ const LOOK: Duration = Duration::from_secs(1);
 pub(super) enum Gone {
     /// It left before this call was sent.
     #[error(
-        "the command stopped waiting before its call was sent, so nothing was sent{}",
-        if *.told { "" } else {
-            ". The broker did not confirm that it ended the request: that ends with this launch, \
-             or about two minutes after the last wait on it"
+        "the command stopped waiting before its call was sent, so nothing was sent. {}. Run the \
+         command again with a longer time limit, or with none",
+        if *.told {
+            "The request is over and can no longer be approved"
+        } else {
+            "The broker did not confirm that it ended the request: that ends with this launch, \
+             or about two minutes after the last wait on it, and can then no longer be approved"
         }
     )]
     Unsent {
@@ -57,6 +67,8 @@ pub(super) struct Caller {
     pid: u32,
     /// Whether the tool ended.
     exited: watch::Receiver<bool>,
+    /// The call of this connection, once it was read.
+    pub(super) call: OnceLock<Call>,
     /// The status that the provider answered to the call of this connection.
     pub(super) answered: OnceLock<u16>,
 }
@@ -71,8 +83,25 @@ impl Caller {
             peer: socket.peer_addr()?,
             pid,
             exited,
+            call: OnceLock::new(),
             answered: OnceLock::new(),
         })
+    }
+
+    pub(super) fn name(&self) -> &str {
+        self.call.get().map_or("a call", |call| &call.name)
+    }
+
+    /// What to say of its call if that was answered and may have changed something. A provider
+    /// that refuses a call, or sends it elsewhere, changed nothing.
+    fn change(&self) -> Option<String> {
+        let call = self.call.get().filter(|call| call.can_change)?;
+        match self.answered.get() {
+            Some(300..=499) => None,
+            Some(status) => Some(format!("{} (answered {status})", call.name)),
+            // A stream that ended well has no status.
+            None => Some(call.name.clone()),
+        }
     }
 
     /// Wait until the tool has left.
@@ -162,6 +191,10 @@ pub(super) struct Sent {
     open: Callers,
     /// Those whose tool left before it had the answer.
     left: Callers,
+    /// What the others that were answered may have changed. Their connections are not kept open.
+    changes: Mutex<Vec<(Weak<Caller>, String)>>,
+    /// Whether the agent was told that an answer lacks something.
+    is_partial_told: AtomicBool,
 }
 
 impl Sent {
@@ -173,6 +206,20 @@ impl Sent {
     /// The outcome of the call of `caller` is known.
     pub(super) fn finish(&self, caller: &Arc<Caller>) {
         lock(&self.open).retain(|one| !Arc::ptr_eq(one, caller));
+        if !self.has_left(caller)
+            && let Some(change) = caller.change()
+        {
+            self.changes().push((Arc::downgrade(caller), change));
+        }
+    }
+
+    fn changes(&self) -> MutexGuard<'_, Vec<(Weak<Caller>, String)>> {
+        self.changes.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether an answer that lacks something is the first one of the launch.
+    pub(super) fn is_first_partial(&self) -> bool {
+        !self.is_partial_told.swap(true, Ordering::Relaxed)
     }
 
     /// Whether a call has no known outcome.
@@ -184,6 +231,9 @@ impl Sent {
     pub(super) fn leave(&self, caller: &Arc<Caller>) {
         if !self.has_left(caller) {
             lock(&self.left).push(caller.clone());
+            // What became of it is said with those that were left, and only there.
+            self.changes()
+                .retain(|(one, _)| one.as_ptr() != Arc::as_ptr(caller));
         }
     }
 
@@ -210,23 +260,49 @@ impl Sent {
         self.has_left_any()
     }
 
-    /// What became of the calls that the tool left, and what to do about them.
-    pub(super) fn left_behind(&self) -> Option<String> {
-        let left = lock(&self.left);
-        if left.is_empty() {
-            return None;
-        }
-        let outcomes: Vec<String> = left
+    /// What to check before the command of a launch that failed is run again: the calls that the
+    /// tool left, and the others that may have changed something.
+    pub(super) fn to_check(&self) -> Option<String> {
+        let outcomes: Vec<String> = lock(&self.left)
             .iter()
             .map(|caller| match caller.answered.get() {
-                Some(status) => format!("the provider answered {status}"),
-                None => "the outcome is unknown".to_owned(),
+                Some(status) => format!("the provider answered {status} to {}", caller.name()),
+                None => format!("the outcome is unknown for {}", caller.name()),
             })
             .collect();
+        let changes: Vec<String> = self
+            .changes()
+            .iter()
+            .map(|(_, said)| said.clone())
+            .collect();
+        let mut said = Vec::new();
+        if !outcomes.is_empty() {
+            said.push(format!(
+                "the call was sent, but the command stopped waiting before it had the answer: {}",
+                outcomes.join(", ")
+            ));
+        }
+        if !changes.is_empty() {
+            let mut named = changes
+                .iter()
+                .take(NAMED)
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(", ");
+            if let Some(more @ 1..) = changes.len().checked_sub(NAMED) {
+                let _ = write!(named, " and {more} more");
+            }
+            said.push(format!(
+                "before the launch failed, calls were answered that may have changed something: \
+                 {named}"
+            ));
+        }
+        if said.is_empty() {
+            return None;
+        }
         Some(format!(
-            "the call was sent, but the command stopped waiting before it had the answer: {}. \
-             Check what the call did before you run the command again, or it may be done twice",
-            outcomes.join(", ")
+            "{}. Check what was done before you run the command again, or it may be done twice",
+            said.join(". Also, ")
         ))
     }
 }

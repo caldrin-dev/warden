@@ -52,8 +52,9 @@ signatures from a throwaway SSH agent. A software passkey approves operations.
 The tests cover upfront and on-demand approval, denial, interruption
 mid-approval, stock status and curl, plan, registration, evaluation, logs,
 noninteractive exec with separate output streams, and purge. One saves
-rules through the pages, runs a changed version of the job with its
-monitoring while nobody is asked, and checks that another job asks, and so
+rules through the pages, runs four changed versions of the job with their
+monitoring while nobody is asked, in more calls than the agent's limit on new
+requests allows, and checks that another job asks, and so
 does the same one once its rule is removed. Another stops the `nomad`
 process before the owner answers. The request then ends as a caller timeout,
 a later approval is refused and nothing reached the cluster. The worker

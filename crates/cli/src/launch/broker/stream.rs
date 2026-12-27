@@ -13,7 +13,7 @@ use tokio_tungstenite::{
 };
 use warden_broker_proto::launch::Execute;
 
-use super::Broker;
+use super::{Broker, Refused};
 
 pub(in crate::launch) type Stream = WebSocketStream<reqwest::Upgraded>;
 
@@ -101,11 +101,13 @@ impl Broker {
             .send()
             .await
             .map_err(|_| anyhow::anyhow!("stream unavailable"))?;
+        if response.status() != 101 {
+            return Err(Refused::read(response).await.into());
+        }
         let headers = response.headers();
         ensure!(
-            response.status() == 101
-                && single(headers, "sec-websocket-accept")?
-                    == derive_accept_key(key.as_bytes()).as_bytes(),
+            single(headers, "sec-websocket-accept")?
+                == derive_accept_key(key.as_bytes()).as_bytes(),
             "upgrade refused"
         );
         check_upgrade(headers)?;

@@ -64,6 +64,48 @@ async fn a_broker_that_is_too_old_is_to_be_upgraded_first() {
     }
 }
 
+#[tokio::test]
+async fn a_refusal_keeps_the_brokers_reason_within_bounds() {
+    let error = |text: &str| serde_json::json!({ "error": text }).to_string();
+    let long = "a".repeat(5000);
+    let status = "(429 Too Many Requests)";
+    for (body, header, said) in [
+        // The broker's reason has the time to wait, which is not said twice.
+        (
+            error("too many: try again in 7 s"),
+            Some("7"),
+            format!("{status}: too many: try again in 7 s"),
+        ),
+        (error("a\u{1b}[2Jb\nc"), None, format!("{status}: a?[2Jb?c")),
+        (
+            error(&long),
+            None,
+            format!("{status}: {}…", "a".repeat(600)),
+        ),
+        // A gateway in between has no reason that can be read.
+        (
+            "<html>".to_owned(),
+            Some("7"),
+            format!("{status}: try again in 7 s"),
+        ),
+        (error(&"a".repeat(20_000)), None, status.to_owned()),
+        (String::new(), Some("soon"), status.to_owned()),
+    ] {
+        let server = HttpsUpstream::start().await;
+        let (broker, _agent) = client(&server).await;
+        let mut refusal = Scripted::with_body(429, body);
+        if let Some(seconds) = header {
+            refusal = refusal.header("retry-after", seconds);
+        }
+        server.script_route("/v1/launch/register", refusal);
+        let refused = broker.renew().await.err().unwrap().to_string();
+        assert_eq!(
+            refused,
+            format!("broker refused the launch operation {said}")
+        );
+    }
+}
+
 /// What the launcher makes of a broker that answers its status polls with `polls`, in turn,
 /// and how many it sent.
 async fn polled(polls: Vec<Scripted>) -> (Result<(), String>, usize) {

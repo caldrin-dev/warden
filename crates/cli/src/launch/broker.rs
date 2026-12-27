@@ -14,17 +14,19 @@ use warden_broker_proto::{
     AgentName, Ended, InfoResponse,
     doctor::sanitize,
     launch::{
-        Close, Create, Deploy, Entry, Execute, LAUNCH_PROTOCOL, Reference, Register, Registered,
-        Reply, Request, Status, Transport,
+        Close, Create, Deploy, Entry, Execute, LAUNCH_PROTOCOL, LIVE_SECS, Reference, Register,
+        Registered, Reply, Request, Status, Transport,
     },
     operation::{self, Operation, Principal},
     signing::Audience,
 };
 use zeroize::Zeroizing;
 
-use super::supervisor::controller::Channel;
+use super::{call::Call, supervisor::controller::Channel};
 use crate::{config::Config, sign::Signer, unix_now};
+mod refused;
 pub(super) mod stream;
+pub(super) use refused::Refused;
 #[cfg(test)]
 mod tests;
 
@@ -41,16 +43,11 @@ const ABANDON: Duration = Duration::from_secs(5);
 /// How often the broker is asked whether the owner has decided.
 const POLL: Duration = Duration::from_secs(1);
 
-/// An answer of the broker other than the one asked for.
-#[derive(Debug, thiserror::Error)]
-#[error("broker refused the launch operation ({0})")]
-struct Refused(StatusCode);
-
 /// Whether what failed may work when it is asked again: the broker was not reached, or could
 /// not answer.
 fn passes(error: &anyhow::Error) -> bool {
     match error.downcast_ref() {
-        Some(Refused(status)) => {
+        Some(Refused { status, .. }) => {
             status.is_server_error() || *status == StatusCode::TOO_MANY_REQUESTS
         }
         None => error.is::<reqwest::Error>(),
@@ -76,6 +73,30 @@ pub(super) struct Proposal {
     pub(super) reference: Reference,
     operation: Operation,
     status: Status,
+    call: Call,
+}
+
+impl Proposal {
+    /// What to say while it waits for the owner. Silence would look like a command that hangs.
+    fn waits(&self) -> String {
+        let scope = self.operation.scope();
+        let what = if scope.deployment.is_some() {
+            "the deployment"
+        } else {
+            &self.call.name
+        };
+        // One approved at the last moment still has its whole time to be sent.
+        let seconds = scope.dispatch_before - LIVE_SECS - scope.issued;
+        let time = match seconds {
+            ..=0 => String::new(),
+            1..120 => format!(", for up to {seconds} seconds"),
+            _ => format!(", for up to {} minutes", (seconds + 30) / 60),
+        };
+        format!(
+            "warden: {what} waits for the owner's approval{time}. Let this command run: once it \
+             stops waiting, the request is over"
+        )
+    }
 }
 
 /// The signed request that has the broker send one operation.
@@ -203,7 +224,7 @@ impl Broker {
 
     async fn decode<T: DeserializeOwned>(mut res: reqwest::Response) -> Result<T> {
         if res.status() != StatusCode::OK {
-            return Err(Refused(res.status()).into());
+            return Err(Refused::read(res).await.into());
         }
         ensure!(
             !res.headers().contains_key("content-encoding"),
@@ -334,16 +355,21 @@ impl Broker {
             reference,
             operation: op,
             status: created.status,
+            call: Call::of(request),
         })
     }
 
-    /// Wait until the owner approves the operation of `proposal`.
+    /// Wait until the owner approves the operation of `proposal`, and say so on stderr. One that
+    /// a rule or a deployment covers was approved when it was made.
     ///
     /// # Errors
     /// What ended it instead.
     pub(super) async fn decision(&self, proposal: &Proposal) -> Result<()> {
         let reference = &proposal.reference;
         let mut status = proposal.status;
+        if status == Status::Pending {
+            crate::tell(&proposal.waits());
+        }
         let mut ended = None;
         let mut poll = tokio::time::interval(self.poll);
         poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);

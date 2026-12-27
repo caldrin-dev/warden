@@ -83,7 +83,8 @@ fn attribute<'a>(page: &'a str, name: &str) -> &'a str {
 }
 
 /// One run makes three calls: it registers the job, then reads its evaluation and the allocations
-/// of that. The whole test makes nine, because an agent can make ten new requests in ten minutes.
+/// of that. An agent can make ten new requests in ten minutes, and those that a rule approves do
+/// not count: the runs under the rules make more than that.
 pub(super) async fn under_rules(mut session: Launch, origin: &str) {
     let first = session.job("demo", "one");
     let run = session.start(&first).wait_with_output();
@@ -109,13 +110,17 @@ pub(super) async fn under_rules(mut session: Launch, origin: &str) {
     }
 
     let before = session.approvals().await.len();
-    let changed = session.job("demo", "two");
-    let (stdout, stderr) = session.run(&changed, &[], false).await;
-    assert!(stdout.contains(DONE), "{stdout}");
-    assert!(stdout.contains("Allocation"), "{stdout}");
-    assert_eq!(stderr, "");
+    let mut changed = Vec::new();
+    for text in ["two", "three", "four", "five"] {
+        changed = session.job("demo", text);
+        let (stdout, stderr) = session.run(&changed, &[], false).await;
+        assert!(stdout.contains(DONE), "{stdout}");
+        assert!(stdout.contains("Allocation"), "{stdout}");
+        // Nobody is waited for, so nothing is said.
+        assert_eq!(stderr, "");
+    }
     let approvals = session.approvals().await.split_off(before);
-    assert!(approvals.len() >= 3, "{approvals:?}");
+    assert!(approvals.len() > 10, "{approvals:?}");
     for approval in &approvals {
         assert!(approval["rule_id"].is_string(), "{approval}");
         assert!(approval["passkey_id"].is_null(), "{approval}");
@@ -180,7 +185,9 @@ pub(super) async fn left_by_its_command(mut session: Launch, origin: &str) {
     assert_eq!(output.stdout, b"");
     for part in [
         "SIGTERM",
+        "waits for the owner's approval, for up to 30 minutes",
         "the command stopped waiting before its call was sent, so nothing was sent",
+        "can no longer be approved",
     ] {
         assert!(said.contains(part), "{said}");
     }

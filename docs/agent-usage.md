@@ -378,12 +378,14 @@ Each operation is a [request](proxy-operation.md#a-call-is-a-request) like any o
 owner finds it in **Pending** if the notification was missed. `warden status` shows its ID while
 it waits, and `warden request cancel <id>` withdraws it. It [waits as long as any other
 request](proxy-operation.md#how-long-a-call-lives), 30 minutes by default, and is sent as soon as it
-is approved. The operations that still wait are cancelled when the launch ends or the broker
+is approved. The launcher says on stderr that the call waits, and for how long: once per call, and
+not for one that a rule approves. The operations that still wait are cancelled when the launch ends or the broker
 restarts. If the tool gives up first and closes its connection, the operation ends at once as a
 caller timeout, and the owner reads that the command stopped waiting, or lost contact with
 warden. The launcher then says `the command stopped waiting before its call was sent, so nothing
-was sent`. If the launcher itself is killed, the end takes two minutes. So give the tool a time
-limit longer than the owner's time to answer, or none. The launch has no time limit of its own: it
+was sent`. That request can no longer be approved: run the command again. If the launcher itself is
+killed, the end takes two minutes. So give the tool a time limit longer than the owner's time to
+answer, or none. The launch has no time limit of its own: it
 ends with the tool, or when the launcher has not reached the broker for 15 minutes.
 
 If the tool leaves after its call was sent, the launch fails, whatever the exit status of the
@@ -391,6 +393,19 @@ tool, and takes no further call. The launcher first waits for the outcome, for a
 once the tool has ended. Do not stop it then. The error says what the provider answered, or that
 the outcome is unknown: check what the call did before you run the command again, or it may be
 done twice.
+
+A launch can also fail after some of its calls were answered: `nomad job run` registers the job
+first and then watches it. The error then names the calls that may have changed something, by
+method and path, at most ten of them. Check what they did before you run the command again.
+When the broker refuses a call, the error has its reason, and for a
+[limit](configuration.md#request-limits) also when to try again. The tool gets the same text, with
+status 429 for a limit.
+
+warden withholds the free text and the error messages of Nomad. So `Description = <none>` under a
+deployment does not mean that Nomad gave no reason. The launcher says so on stderr, once per
+launch, when an answer lacks such a text. Warnings about a job that was registered are withheld
+too, and the launcher cannot tell when there were any. Ask the owner to look in Nomad when you need
+the reason.
 
 For [blocking reads](proxy-operation.md#nomad-blocking-reads), allow
 time for Nomad to respond before the two-minute token expires. A timeout spends

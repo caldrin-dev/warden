@@ -48,7 +48,9 @@ Only these routes under `/v1/` can return a body, and only on HTTP 200.
 GET requests must have no body. These routes can return numeric
 `X-Nomad-Index`, `X-Nomad-LastContact`, `Retry-After` and boolean
 `X-Nomad-KnownLeader`. Other requests receive only the HTTP status.
-The broker withholds error bodies, free text, credentials and job specs.
+The broker withholds error bodies, free text, credentials and job specs. So the agent does not
+get the reason why a deployment or a task failed, nor the warnings about a job. The approval page
+says so, and the launcher tells the agent [when a text is missing](agent-usage.md#standalone-launcher).
 It reads at most the smaller of the configured response limit and 1 MiB.
 Compressed, invalid or oversized data and detected token echoes stop the
 exchange. A stopped exchange after dispatch can still have changed the cluster.

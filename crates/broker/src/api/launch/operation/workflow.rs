@@ -204,7 +204,7 @@ impl Workflow {
         if deploy.cleanup {
             policy.effects.push_str(" This includes two cleanup lookups limited to the registered job ID, namespace and revision. Deletion requires separate approval.");
         }
-        policy.disclosure = "Plan changes and counts, evaluation and deployment status, allocation and task names, IDs, timestamps and indexes.".into();
+        policy.disclosure = "Plan changes and counts, evaluation and deployment status, allocation and task names, IDs, timestamps and indexes. Field values, warnings, descriptions, such as why the deployment failed, and error messages withheld.".into();
         if let Some(log) = &deploy.logs
             && (!identifier(&log.task) || !matches!(log.stream.as_str(), "stdout" | "stderr"))
         {

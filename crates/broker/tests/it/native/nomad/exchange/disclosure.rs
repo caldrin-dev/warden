@@ -1,6 +1,6 @@
 use super::{
-    Ledger, Method, PathAndQuery, Request, Scripted, TOKEN, approved, execute, jobs, json, setup,
-    token,
+    Ledger, Method, PathAndQuery, Request, Scripted, TOKEN, approved, classify, execute, jobs,
+    json, setup, token,
 };
 use serde_json::Value;
 use warden_broker::operation::nomad::Reply;
@@ -42,6 +42,26 @@ async fn send(method: &Method, route: &str, data: Value) -> Option<Reply> {
         )
         .await
         .ok()
+}
+
+/// The owner approves knowing which reasons the agent does not get.
+#[test]
+fn the_owner_reads_which_text_is_withheld() {
+    for (method, route, withheld) in [
+        (Method::GET, "deployment/1", "why a deployment failed"),
+        (Method::GET, "allocation/1", "why a task failed"),
+        (Method::GET, "evaluation/1", "Descriptions"),
+        (Method::DELETE, "job/demo", "Warnings"),
+    ] {
+        let path: PathAndQuery = format!("/v1/{route}").parse().unwrap();
+        let request = Request {
+            method: &method,
+            ..jobs(&path)
+        };
+        let told = classify(request).unwrap().disclosure;
+        assert!(told.contains(withheld), "{route}: {told}");
+        assert!(told.ends_with("error messages withheld."), "{told}");
+    }
 }
 
 #[tokio::test]
