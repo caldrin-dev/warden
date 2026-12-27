@@ -67,6 +67,7 @@ proxy is not supported for these connections.
 | `WARDEN_COMMIT_SIGNING_MAX_PER_DAY` | `5000` | Signatures per commit signing grant per UTC day, 1 to 1000000. At the limit commits fail until the next day, and warden tries once to notify the owner. See [the threat model](threat-model.md#commit-signing). |
 | `WARDEN_PROXY_MAX_CALLS_PER_DAY` | `10000` | Proxied calls per API grant per UTC day, 1 to 1000000. At the limit calls fail until the next day, and warden tries once to notify the owner. See [the threat model](threat-model.md#proxy-mode-residual-risks). |
 | `WARDEN_RELAY_MAX_SESSIONS_PER_DAY` | `1000` | Relay sessions per relay grant per UTC day, 1 to 1000000. At the limit new sessions are refused until the next day, and warden tries once to notify the owner. See [the threat model](threat-model.md#relay-mode-residual-risks). |
+| `WARDEN_LAUNCH_MAX_CALLS_PER_DAY` | `100000` | Calls of `warden launch` that one automatic approval rule approves per UTC day, 1 to 1000000. At the limit such calls fail until the next day, and warden tries once to notify the owner. See [Calls that a rule approves](#calls-that-a-rule-approves). |
 | `WARDEN_GITHUB_UNUSED_DAYS` | `14` | Days after which a GitHub token grant that its agent leaves unused ends, 1 to 365, or `0` to turn this off. A grant with a sensitive permission has 3 days, or this number if it is less. Only time in which the server runs counts. See [Grants that nobody uses](github-app.md#grants-that-nobody-uses). |
 | `WARDEN_REQUEST_LINK_HOSTS` | unset (no links) | The hosts a request may link to, separated by commas. See [Links in requests](#links-in-requests). |
 | `WARDEN_RELAY_PUBLIC_ADDR` | unset | Where agents reach the SSH relay, `host:port`. Unset turns the relay off: requests for relay targets are refused. |
@@ -130,7 +131,8 @@ started.
 ### Request limits
 
 A request that is approved automatically or gets an active grant back counts as a new
-request like any other. GitHub token calls are counted apart, as described below.
+request like any other. GitHub token calls are counted apart, as described below, and so are
+[calls of `warden launch` that a rule approves](#calls-that-a-rule-approves).
 Configure rules and review decisions in the owner UI. See
 [Automatic approvals](github-app.md#automatic-approvals).
 
@@ -178,6 +180,30 @@ The first refusal is recorded in the audit log as `request_limited`. Further
 ones are counted and written at most once a minute. The owner gets one
 notification per agent per hour at most, linking to the request history and
 recorded as `limit_notified`. It names the agent and nothing the agent wrote.
+
+### Calls that a rule approves
+
+A call of `warden launch` that an [automatic approval
+rule](proxy-operation.md#always-approve-a-type-of-call) approves rings nobody, so it does not count
+against the request limits, and those do not hold it back. A call that no rule covers does, and so
+does one whose rule needs review or was stopped, because it asks you.
+
+You chose the rule, so warden sets no small limit on its use. `WARDEN_LAUNCH_MAX_CALLS_PER_DAY`
+only keeps an agent that runs away from filling the disk. The default of 100000 calls a UTC day for
+each rule is more than one call a second all day long. `nomad job run` asks for the state of a
+deployment about every 2 seconds, so 300 times for one that takes 10 minutes: the default is enough
+for over 300 such runs a day in one repository. A deployment that `warden launch` runs as one counts
+once, with all of its steps.
+
+Each call that is sent and answered adds about 12 KB to the database, audit log included, and
+nothing deletes that. One rule that reaches the default every day adds about 1.2 GB a day. Lower the
+setting if the disk is small.
+
+At the limit, the calls of that rule are refused until 00:00 UTC with `429`, a `Retry-After` header
+and a message that says so. The first refusal of the day is recorded as
+`launch_call_limit_reached`, and warden tries once to notify you (`launch_call_limit_notified`).
+Other rules and requests go on. The count is in the database, so a restart does not reset it, and
+neither does a new version of the rule.
 
 ### Secrets in files
 

@@ -31,6 +31,10 @@ and nothing else stops you. In a public repository, such a commit can come from 
   its arguments. A rule for exec, logs or another call by ID reaches every namespace, and the
   page says so. Pausing or removing the rule stops its calls. A Nomad list with a `filter` needs
   a rule of its own, because repeated searches can find out secrets that warden withholds.
+- An operation that such a rule approves does not count against the agent's [request
+  limits](docs/configuration.md#request-limits), because it rings nobody. One rule approves up to
+  100000 operations a day, which `WARDEN_LAUNCH_MAX_CALLS_PER_DAY` changes. At that limit they are
+  refused until 00:00 UTC, and you are told once a day.
 - History says [how far an approved operation went](docs/proxy-operation.md#how-long-a-call-lives):
   never sent, completed, refused by Nomad, answered with a redirect or an error, or outcome
   unknown, and for a deployment which step that was and how many reads were answered. It also

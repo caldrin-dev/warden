@@ -103,18 +103,18 @@ pub(crate) use self::clock::{CLOCK_WRONG, LISTED_BY_WRONG_CLOCK, is_unusable, ov
 pub use self::clock::{Clock, FAR_FUTURE, SystemClock};
 pub use self::commit_signing::{ActiveCommitSigning, SIGNATURES_PER_DAY};
 pub(crate) use self::daily_use::DailyUse;
-pub use self::daily_use::{CALLS_PER_DAY, SESSIONS_PER_DAY};
+pub use self::daily_use::{CALLS_PER_DAY, LAUNCH_CALLS_PER_DAY, SESSIONS_PER_DAY};
 pub(crate) use self::ended::{Ended, NotPending};
 pub use self::github_permissions::{InstallationCheck, StoredPermissions};
 pub use self::github_scope::{GithubPending, ReplacedGrant, Resolution, ScopedRepository};
 pub use self::github_token::{ActiveGithubToken, GithubLookup, MINTS_PER_HOUR};
-pub(crate) use self::limits::Place;
 use self::limits::Refusals;
 pub use self::limits::{LimitRefusal, RequestLimits};
 pub use self::link_hosts::LinkHosts;
 pub(crate) use self::linked_rule::LinkedRule;
 pub use self::listening::{DEFAULT_PENDING_SECS, ListenGuard, MAX_PENDING_SECS, UNHEARD_AFTER};
 pub use self::methods::ApiPart;
+pub(crate) use self::operation::Admission;
 pub use self::pending::{PendingEntry, PendingList, UnreadableRequest};
 pub use self::pending_view::PendingView;
 pub(crate) use self::release::TAG_CLASHES;
@@ -483,6 +483,8 @@ pub struct Requests {
     proxy_calls_per_day: u32,
     /// Relay sessions per relay grant per UTC day.
     relay_sessions_per_day: u32,
+    /// Calls of `warden launch` that one rule approves per UTC day.
+    launch_calls_per_day: u32,
     /// GitHub tokens per agent per hour.
     github_token_per_hour: u32,
     /// Days a GitHub token grant may stay unused before it ends; 0 for any number.
@@ -646,6 +648,7 @@ impl Requests {
             signing_key: Arc::default(),
             proxy_calls_per_day: CALLS_PER_DAY,
             relay_sessions_per_day: SESSIONS_PER_DAY,
+            launch_calls_per_day: LAUNCH_CALLS_PER_DAY,
             github_token_per_hour: MINTS_PER_HOUR,
             github_unused_days: UNUSED_DAYS,
             token_calls: Arc::new(github_token::token_calls()),

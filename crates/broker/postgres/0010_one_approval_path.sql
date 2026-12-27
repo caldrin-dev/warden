@@ -106,3 +106,15 @@ CREATE TRIGGER automatic_agent_key_changed AFTER UPDATE OF key_hash, key_fingerp
 FOR EACH ROW WHEN (OLD.key_hash IS DISTINCT FROM NEW.key_hash
                 OR OLD.key_fingerprint IS DISTINCT FROM NEW.key_fingerprint)
 EXECUTE FUNCTION invalidate_agent_rules();
+
+-- How many calls a rule approved on the UTC day `use_day`, and the last day on which the owner
+-- was told that it reached its limit. The same columns as in `grants`.
+ALTER TABLE automatic_rules
+    ADD COLUMN use_day BIGINT,
+    ADD COLUMN use_count BIGINT NOT NULL DEFAULT 0,
+    ADD COLUMN use_limit_noticed_day BIGINT;
+-- The requests that count against an agent's limit on new ones: all but the calls that a rule
+-- approved, of which there can be many. The broker's query has the same words.
+CREATE INDEX requests_counted ON requests (agent, created_at)
+    WHERE (starts_with(approval_token_hash, 'automatic:')
+           AND starts_with(dedupe_key, agent || '|operation|')) IS NOT TRUE;

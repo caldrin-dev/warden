@@ -15,7 +15,7 @@ const NODE: &str = "01234567-89ab-cdef-0123-456789abcdef";
 const ALLOC: &str = "22222222-2222-4222-8222-222222222222";
 const OTHER_ALLOC: &str = "33333333-3333-4333-8333-333333333333";
 
-fn call(method: &str, path: &str, body: &str) -> Value {
+pub(super) fn call(method: &str, path: &str, body: &str) -> Value {
     let mut raw = request();
     raw["method"] = json!(method);
     raw["path_and_query"] = json!(path);
@@ -114,13 +114,13 @@ pub(super) async fn stop(f: &Fixture, rule: &Id, how: &str) {
 }
 
 /// What `body` proposes to `action` comes to at once.
-async fn asked(f: &Fixture, action: &str, body: &Value) -> String {
+pub(super) async fn asked(f: &Fixture, action: &str, body: &Value) -> String {
     let answer = f.post(action, body).await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
     answer.json()["status"].as_str().unwrap().to_owned()
 }
 
-async fn state(f: &Fixture) -> String {
+pub(super) async fn state(f: &Fixture) -> String {
     sqlx::query_scalar("SELECT state FROM automatic_rules")
         .fetch_one(&f.broker.state().pool)
         .await
@@ -128,7 +128,7 @@ async fn state(f: &Fixture) -> String {
 }
 
 /// Start another launch for `project` and `repository`.
-async fn relaunch(f: &mut Fixture, project: &str, repository: &str) {
+pub(super) async fn relaunch(f: &mut Fixture, project: &str, repository: &str) {
     relaunch_on(f, project, repository, "scheduler").await;
 }
 
@@ -140,7 +140,7 @@ async fn relaunch_on(f: &mut Fixture, project: &str, repository: &str, target: &
     assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
 }
 
-async fn project(f: &Fixture) -> String {
+pub(super) async fn project(f: &Fixture) -> String {
     sqlx::query_scalar("SELECT project FROM proxy_launcher_policy WHERE agent = 'launcher'")
         .fetch_one(&f.broker.state().pool)
         .await

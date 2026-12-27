@@ -16,6 +16,9 @@
 //! that fail do not stop the agent's requests, nor the other way round. A mint keeps its
 //! place even when it is stored, and its row in `requests` counts for neither.
 //!
+//! A call of `warden launch` that a rule approves rings nobody and takes no place either. It
+//! is charged to the rule (see [`DailyUse`](super::DailyUse)) before the backend is read.
+//!
 //! The counts are read from the database in the transaction that would take the
 //! place or insert the request, so concurrent creates cannot slip past them, a
 //! restart does not reset them and a database that cannot be read refuses the
@@ -66,11 +69,16 @@ const PENDING_AT_LIMIT: &str = "\
 /// Places are in `automatic_checks`, which first held only the checks of automatic
 /// approvals. A mint's is told apart by its time, stored as a negative number: a broker
 /// before this one takes that for a check long past, and deletes it.
+///
+/// A call that a rule approved does not count. The index `requests_counted` leaves such rows
+/// out by the same words, so that however many there are, none is read here.
 const NEW_AT_LIMIT: &str = "\
     (SELECT created_at AS at FROM requests \
     WHERE agent = $1 AND created_at > $2 AND created_at <= $4 \
     AND substr(dedupe_key, length($1) + 1, 14) IS DISTINCT FROM '|installation|' \
     AND substr(dedupe_key, length($1) + 1, 11) IS DISTINCT FROM '|scheduled|' \
+    AND (starts_with(approval_token_hash, 'automatic:') \
+         AND starts_with(dedupe_key, agent || '|operation|')) IS NOT TRUE \
     AND ($5 OR NOT EXISTS \
         (SELECT 1 FROM github_request_refusals f WHERE f.request_id = requests.id)) \
     ORDER BY created_at DESC LIMIT ($3 + 1)) \
@@ -188,6 +196,16 @@ pub enum LimitRefusal {
         /// When another will be accepted, in seconds.
         retry_after_secs: u32,
     },
+    /// The rule for this type of call approved all it can today.
+    #[error(
+        "the automatic approval rule for this call approved {max} calls today, its limit; such calls fail until 00:00 UTC, in {retry_after_secs} s, and the owner was told"
+    )]
+    LaunchCalls {
+        /// The limit.
+        max: u32,
+        /// When another will be accepted, in seconds.
+        retry_after_secs: u32,
+    },
 }
 
 impl LimitRefusal {
@@ -205,6 +223,9 @@ impl LimitRefusal {
                 retry_after_secs, ..
             }
             | Self::TokenCalls {
+                retry_after_secs, ..
+            }
+            | Self::LaunchCalls {
                 retry_after_secs, ..
             } => retry_after_secs,
         }
@@ -513,7 +534,8 @@ impl Refusals {
             },
             LimitRefusal::Rate { .. }
             | LimitRefusal::Mints { .. }
-            | LimitRefusal::TokenCalls { .. } => Tally {
+            | LimitRefusal::TokenCalls { .. }
+            | LimitRefusal::LaunchCalls { .. } => Tally {
                 pending: 0,
                 rate: 1,
             },

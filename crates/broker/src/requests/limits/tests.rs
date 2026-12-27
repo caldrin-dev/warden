@@ -162,6 +162,15 @@ fn refusals_say_what_to_do_and_when() {
         mints.to_string(),
         "too many GitHub token calls under an automatic approval: at most 10 every 600 s, refused and failed ones included. Try again in 42 s"
     );
+    let calls = LimitRefusal::LaunchCalls {
+        max: 7,
+        retry_after_secs: 42,
+    };
+    assert_eq!(calls.retry_after_secs(), 42);
+    assert_eq!(
+        calls.to_string(),
+        "the automatic approval rule for this call approved 7 calls today, its limit; such calls fail until 00:00 UTC, in 42 s, and the owner was told"
+    );
 }
 
 #[test]
@@ -208,6 +217,9 @@ async fn limit_lookups_read_through_the_agent_index() {
         "INSERT INTO agents(name,key_hash,created_at) VALUES('bot','bot-hash',-10000);
         UPDATE requests SET agent='bot', status='pending', expires_at=300 WHERE rowid BETWEEN 2000 AND 2250;
         UPDATE automatic_checks SET agent='bot' WHERE rowid BETWEEN 2000 AND 2250;
+        -- Most of its recent requests are calls that a rule approved, which do not count.
+        UPDATE requests SET agent='bot', status='approved', dedupe_key='bot|operation|' || id,
+            approval_token_hash='automatic:' || id WHERE rowid BETWEEN 1000 AND 1999;
         ANALYZE requests; ANALYZE automatic_checks;",
     )
     .execute(&pool)
@@ -220,7 +232,7 @@ async fn limit_lookups_read_through_the_agent_index() {
         .unwrap();
     for (sql, index) in [
         (PENDING_AT_LIMIT, "requests_pending_agent_created_at"),
-        (NEW_AT_LIMIT, "requests_agent_created_at"),
+        (NEW_AT_LIMIT, "requests_counted"),
         (NEW_AT_LIMIT, "automatic_checks_recent"),
         (MINTS_AT_LIMIT, "automatic_checks_recent"),
     ] {
