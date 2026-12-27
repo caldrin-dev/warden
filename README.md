@@ -506,7 +506,15 @@ The relay tests start an unprivileged OpenSSH server, so they need
 user's password in `WARDEN_TEST_LOGIN_PASSWORD` (CI sets a random one).
 
 Pull requests also run [zizmor](https://docs.zizmor.sh) on the workflows
-(`scripts/gate.sh zizmor` locally) and CodeQL. `cargo deny check advisories` runs
+(`scripts/gate.sh zizmor` locally) and [CodeQL](.github/workflows/codeql.yml).
+CodeQL reports findings on pull requests and in GitHub's **Security** tab.
+Every pull request runs fresh queries for all five languages. For changes
+confined to [known prose files](.github/scripts/ci_scope.py), CodeQL can
+reuse the Rust database from the exact base commit if its tool version
+matches. Markdown embedded in the CLI or read by tests still triggers
+full extraction. All five analyses also run on every push to `main` and nightly.
+
+`cargo deny check advisories` runs
 every night on `main`, so a newly published advisory shows up there before it
 fails an unrelated pull request, and OpenSSF Scorecard reports weekly.
 
