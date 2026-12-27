@@ -373,10 +373,7 @@ impl Requests {
     ///
     /// # Errors
     /// Storage failures, and [`RequestError::Corrupt`] if the approval gave no role.
-    pub(super) async fn approved_trusted_app(
-        &self,
-        id: &Id,
-    ) -> Result<RequestStatus, RequestError> {
+    pub(super) async fn approved_app_role(&self, id: &Id) -> Result<RequestStatus, RequestError> {
         let role: Option<(i64, bool)> = sqlx::query_as(concat!(
             "SELECT given.ends_at, given.revoked_at IS NOT NULL FROM ",
             given_roles!(),

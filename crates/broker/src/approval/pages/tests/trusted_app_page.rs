@@ -112,7 +112,7 @@ fn over() -> [HistoryEntry; 2] {
 /// The approval page of each role, for an app that is new, for one that has the role and for one
 /// that had it, and the request on Pending and in History, also with the longest names and texts
 /// and, in History, once the role ended.
-pub(super) fn trusted_app_pages() -> Vec<(&'static str, Html)> {
+pub(super) fn pages() -> Vec<(&'static str, Html)> {
     let hosts = LinkHosts::default();
     let longest = || longest_view(LONGEST);
     let unbreakable = longest_view(UNBREAKABLE);
