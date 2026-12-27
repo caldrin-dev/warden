@@ -2,7 +2,7 @@
 //! tested with the launcher, in `native::nomad::exchange::launch`.
 use http::{Method, uri::PathAndQuery};
 use warden_broker::{
-    operation::{Error, Ledger, Status},
+    operation::{Error, Ledger, Sent, Status},
     requests::{Clock as _, FAR_FUTURE},
     testkit::{TEST_START, TestBroker},
 };
@@ -90,7 +90,7 @@ async fn only_one_consumer_can_dispatch_the_approved_bytes() {
             || async { Some(scope.clone()) },
             async |guard| {
                 guard.before_send().await.unwrap();
-                Some(200)
+                Sent::Answered(200)
             },
         )
         .await;
@@ -128,7 +128,7 @@ async fn restart_cannot_repeat_a_write_with_a_lost_reply() {
                 || async { Some(scope.clone()) },
                 async |guard| {
                     guard.before_send().await.unwrap();
-                    None::<u16>
+                    Sent::<u16>::Unknown
                 }
             )
             .await,
@@ -143,6 +143,84 @@ async fn restart_cannot_repeat_a_write_with_a_lost_reply() {
     again.operation = Id::random();
     let again = Operation::bind(&again, request(), TEST_START).unwrap();
     assert!(broker.approve_call(&again).await.is_err());
+}
+
+/// Consume the approval of `op` and have its send return `sent`.
+async fn dispatched(ledger: Ledger<'_>, op: &Operation, sent: Sent<u16>) -> Result<u16, Error> {
+    let scope = op.scope();
+    let dispatch = ledger.consume(op, scope, request()).await.unwrap();
+    dispatch
+        .run(|| async { Some(scope.clone()) }, async |_| sent)
+        .await
+}
+
+/// The phase of the only call, what ended it and the status of warden's refused login.
+async fn row(broker: &TestBroker) -> (String, Option<String>, Option<i64>) {
+    sqlx::query_as("SELECT phase, ended_by, login_status FROM proxy_operations")
+        .fetch_one(&broker.state().pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn never_sent_is_recorded_and_can_be_asked_again() {
+    let (broker, op) = pending().await;
+    approve(&broker, &op).await;
+    let ledger = Ledger::new(broker.state());
+    let sent = dispatched(ledger, &op, Sent::Never(Some(403))).await;
+    assert!(matches!(sent, Err(Error::NeverSent(Some(403)))), "{sent:?}");
+    assert_eq!(
+        row(&broker).await,
+        ("revoked".into(), Some("login refused".into()), Some(403))
+    );
+    let status = ledger.status(&op).await.unwrap();
+    assert_eq!(status, Some(Status::NeverSent(Some(403))));
+    broker.state().requests.flush_waiting_entries().await;
+    let events = broker.audit_events("proxy_operation").await;
+    let last = events.last().unwrap();
+    assert_eq!(last["outcome"], "never-sent");
+    assert_eq!(last["by"], "login refused");
+    assert_eq!(last["http_status"], 403);
+    // The approval is spent.
+    assert!(ledger.consume(&op, op.scope(), request()).await.is_err());
+    let mut again = op.scope().clone();
+    again.operation = Id::random();
+    again.nonce = Id::random();
+    let again = Operation::bind(&again, request(), TEST_START).unwrap();
+    approve(&broker, &again).await;
+    let status = ledger.status(&again).await.unwrap();
+    assert_eq!(status, Some(Status::Approved));
+}
+
+#[tokio::test]
+async fn unknown_still_reads_as_uncertain() {
+    let (broker, op) = pending().await;
+    approve(&broker, &op).await;
+    let ledger = Ledger::new(broker.state());
+    let sent = dispatched(ledger, &op, Sent::Unknown).await;
+    assert!(matches!(sent, Err(Error::Uncertain)), "{sent:?}");
+    assert_eq!(row(&broker).await, ("consumed".into(), None, None));
+}
+
+#[tokio::test]
+async fn a_revocation_during_a_refused_login_keeps_its_cause() {
+    let (broker, op) = pending().await;
+    approve(&broker, &op).await;
+    let ledger = Ledger::new(broker.state());
+    let scope = op.scope();
+    let dispatch = ledger.consume(&op, scope, request()).await.unwrap();
+    let result = dispatch
+        .run(
+            || async { Some(scope.clone()) },
+            async |_| {
+                ledger.revoke(&op).await.unwrap();
+                Sent::<u16>::Never(Some(403))
+            },
+        )
+        .await;
+    assert!(matches!(result, Err(Error::Uncertain)), "{result:?}");
+    let (_, ended_by, login) = row(&broker).await;
+    assert_eq!((ended_by.as_deref(), login), (Some("owner"), None));
 }
 
 #[tokio::test]
@@ -284,7 +362,7 @@ async fn closing_generation_stops_active_stream_and_future_requests() {
                     .close(&scope.principal, &scope.generation)
                     .await
                     .unwrap();
-                std::future::pending::<Option<u16>>().await
+                std::future::pending::<Sent<u16>>().await
             },
         )
         .await;
@@ -329,7 +407,10 @@ async fn delayed_dispatch_checks_deadline() {
     let dispatch = ledger.consume(&op, scope, request()).await.unwrap();
     broker.clock.advance(300);
     let result = dispatch
-        .run(|| async { Some(scope.clone()) }, async |_| Some(200))
+        .run(
+            || async { Some(scope.clone()) },
+            async |_| Sent::Answered(200),
+        )
         .await;
     assert!(matches!(result, Err(Error::Refused)));
     ledger.revoke(&op).await.unwrap();
@@ -349,7 +430,7 @@ async fn revocation_during_exchange_prevents_the_application_request() {
             async |guard| {
                 ledger.revoke(&op).await.unwrap();
                 assert!(matches!(guard.before_send().await, Err(Error::Refused)));
-                None::<u16>
+                Sent::<u16>::Unknown
             },
         )
         .await;
@@ -366,7 +447,10 @@ async fn changed_policy_after_consumption_refuses_dispatch() {
     let mut changed = scope.clone();
     changed.authority = "1".repeat(64).parse().unwrap();
     let result = dispatch
-        .run(|| async { Some(changed.clone()) }, async |_| Some(200))
+        .run(
+            || async { Some(changed.clone()) },
+            async |_| Sent::Answered(200),
+        )
         .await;
     assert!(matches!(result, Err(Error::Refused)));
 }
@@ -423,7 +507,7 @@ async fn revocation_during_final_launch_check_blocks_send() {
             async |guard| {
                 exchanged.store(true, Ordering::SeqCst);
                 assert!(matches!(guard.before_send().await, Err(Error::Refused)));
-                None::<u16>
+                Sent::<u16>::Unknown
             },
         )
         .await;
@@ -450,7 +534,7 @@ async fn lost_launch_during_exchange_blocks_application_send() {
             async |guard| {
                 active.store(false, std::sync::atomic::Ordering::SeqCst);
                 assert!(matches!(guard.before_send().await, Err(Error::Refused)));
-                None::<u16>
+                Sent::<u16>::Unknown
             },
         )
         .await;

@@ -539,6 +539,7 @@ async fn status_of(state: &AppState, op: &Operation) -> Result<launch::Status, F
             Status::Revoked => launch::Status::Revoked,
             Status::Uncertain => launch::Status::Uncertain,
             Status::Completed => launch::Status::Completed,
+            Status::NeverSent(status) => launch::Status::NeverSent { status },
         },
     )
 }
@@ -691,7 +692,13 @@ pub(in crate::api) async fn execute(
         )
         .await;
     release(&state, &review);
-    let mut reply = sent.map_err(|_| unavailable())?;
+    let mut reply = sent.map_err(|e| match e {
+        Error::NeverSent(status) => Failure::Client(
+            StatusCode::SERVICE_UNAVAILABLE,
+            launch::not_sent(review.op.scope().provider.name(), status),
+        ),
+        _ => unavailable(),
+    })?;
     if reply.status == 200
         && let Some(workflow) = &review.workflow
     {
