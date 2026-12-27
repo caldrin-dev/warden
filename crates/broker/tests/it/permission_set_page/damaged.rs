@@ -16,7 +16,7 @@ const DAMAGES: [&str; 2] = [
 const DAMAGED_SET: &str = "UPDATE requests SET set_id = 'not an id' WHERE id = $1";
 
 impl Set {
-    async fn damage(&self, how: &'static str, at: usize) {
+    pub(super) async fn damage(&self, how: &'static str, at: usize) {
         let damaged = sqlx::query(how)
             .bind(&self.ids[at])
             .execute(&self.broker.state().pool)
@@ -25,7 +25,7 @@ impl Set {
         assert_eq!(damaged.rows_affected(), 1, "{how}");
     }
 
-    async fn assert_stored(&self, expected: [&str; 3], how: &str) {
+    pub(super) async fn assert_stored(&self, expected: [&str; 3], how: &str) {
         for (id, expected) in self.ids.iter().zip(expected) {
             let query = "SELECT status FROM requests WHERE id = $1";
             let pool = &self.broker.state().pool;
