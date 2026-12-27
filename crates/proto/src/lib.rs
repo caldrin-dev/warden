@@ -92,6 +92,7 @@ pub mod release;
 pub mod request_set;
 mod session;
 pub mod signing;
+mod trusted_app;
 mod window;
 mod withheld;
 mod wordlist;
@@ -104,6 +105,9 @@ pub use self::grant::{
 };
 pub use self::names::{AgentName, DelegateName, Goal, SecretName, TargetName, UnixUser};
 pub use self::session::{SessionLabel, SessionLink};
+pub use self::trusted_app::{
+    AppName, AppRole, ENROLMENT_NAMESPACE, TrustedAppAccess, enrolment_message,
+};
 pub use self::window::Window;
 pub use self::withheld::Withheld;
 pub use commit_signing::CommitSigningGrant;
@@ -180,6 +184,9 @@ pub enum Access {
     Operation(Box<operation::OperationAccess>),
     /// A type of permission for calls through `warden launch`, named before there is a call.
     Permission(Box<permissions::OperationPermission>),
+    /// To trust an app, by its key, for one role. Only the owner's passkey can approve it.
+    #[serde(rename = "trusted_app")]
+    TrustedApp(Box<TrustedAppAccess>),
 }
 
 impl Access {
@@ -193,9 +200,11 @@ impl Access {
             Self::GithubToken(access) => access.check_new(),
             Self::Release { tag, .. } => tag.check_new(),
             Self::Permission(permission) => permission.check_new(),
-            Self::Ssh { .. } | Self::Api { .. } | Self::CommitSigning {} | Self::Operation(_) => {
-                Ok(())
-            }
+            Self::Ssh { .. }
+            | Self::Api { .. }
+            | Self::CommitSigning {}
+            | Self::Operation(_)
+            | Self::TrustedApp(_) => Ok(()),
         }
     }
 }
@@ -424,8 +433,8 @@ pub enum RequestStatus {
     Pending,
     /// Approved; the grant is attached.
     Approved(GrantView),
-    /// A permission for calls through `warden launch` was approved. It has no grant: such calls
-    /// go through without asking, by a rule of the owner.
+    /// Approved without a grant. A permission for calls through `warden launch`: such calls go
+    /// through without asking, by a rule of the owner. Or a trusted app: it has its role.
     Allowed {
         /// When that ends, Unix seconds. `None` if it has no end.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -496,6 +505,10 @@ pub struct InfoResponse {
     /// protocol 2, which refuse a registration that names one.
     #[serde(default)]
     pub launch_protocol: u8,
+    /// Whether an agent can ask the owner to trust an app. `false` from brokers older than
+    /// that, which refuse such a request.
+    #[serde(default)]
+    pub trusted_apps: bool,
 }
 
 /// Error body returned by the API.

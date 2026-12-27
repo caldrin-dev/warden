@@ -7,7 +7,7 @@ use warden_broker_proto::{Access, AgentName, CreateRequest, Window};
 
 use super::{
     choose, destination_access, github_token, icon, layout, operation_details, release,
-    stated_fields, window_words,
+    stated_fields, trusted_app, window_words,
 };
 use crate::api::launch::Review;
 use crate::requests::automatic::{ENROLL_COMMAND, Eligibility};
@@ -40,11 +40,18 @@ pub(super) fn asks(request: &CreateRequest, view: Option<&PendingView>) -> Html 
                 @if call.deployment { " to make one deployment on " } @else { " to send one call to " }
                 em { bdi { (call.target) } }
             }
+            Access::TrustedApp(asked) => {
+                " to have " em { bdi { (asked.app) } } " trusted as " (asked.role.words())
+            }
         }
     }
 }
 
 fn question(view: &PendingView) -> Html {
+    // What is asked for is not for the agent, which the reason names.
+    if let Destination::TrustedApp(terms) = &view.destination {
+        return trusted_app::question(terms);
+    }
     html! {
         h1 {
             span.prompt { "Allow " } em { bdi { (view.agent) } }
@@ -94,7 +101,7 @@ pub(super) fn technical_details(view: &PendingView) -> Html {
 }
 
 /// What approving `view` would give, with its warnings. A call has more to show than this.
-pub(super) fn access_asked(view: &PendingView) -> Html {
+pub(super) fn access_asked(view: &PendingView, now: i64) -> Html {
     html! {
         div.field.tight {
             @if let (Destination::Api(policy), Some(part)) = (&view.destination, &view.api) {
@@ -102,7 +109,7 @@ pub(super) fn access_asked(view: &PendingView) -> Html {
             } @else if let Destination::Release(policy) = &view.destination {
                 (release::access(&view.request, policy, view.release.as_ref()))
             } @else {
-                (destination_access(&view.agent, &view.request, &view.destination, view.github.as_ref()))
+                (destination_access(&view.agent, &view.request, &view.destination, view.github.as_ref(), now))
             }
             @if matches!(view.destination, Destination::Permission(_)) {
                 // How long is said beside the buttons, which is in view on every phone.
@@ -143,12 +150,15 @@ pub(in crate::approval) fn for_identity(
     // The script sends data-target back when approval begins, binding
     // the decision to the destination shown here, and data-keep with it when
     // the page shows a part of the request. A single call is over before the owner could
-    // find it under Access, so data-single has its receipt lead to History. data-request is
-    // what the script asks about, to say here how the request ended.
+    // find it under Access, so data-single has its receipt lead to History. Access does not list
+    // the apps either. data-request is what the script asks about, to say here how the request
+    // ended.
+    let is_app = matches!(view.destination, Destination::TrustedApp(_));
+    let is_single = is_app || call.is_some_and(|(access, _)| !access.deployment);
     let content = html! {
         main.split.unpinned[call.is_some_and(|(access, review)| operation_details::unpins(access, review))]
             #approval data-target=(view.destination_digest()) data-keep=[choose::keep(view)]
-            data-request=(view.id) data-single=[call.filter(|(access, _)| !access.deployment).map(|_| "yes")] {
+            data-request=(view.id) data-single=[is_single.then_some("yes")] {
             div.col {
                 span.expiry {
                     "Request "
@@ -162,7 +172,7 @@ pub(in crate::approval) fn for_identity(
                     // Not in the decision panel, which would then cover the call on a small phone.
                     (technical_details(view))
                 } @else {
-                    (access_asked(view))
+                    (access_asked(view, now))
                     (choose::on_approval(view, token))
                     (reason)
                 }
@@ -189,8 +199,9 @@ pub(in crate::approval) fn for_identity(
                     div.btns {
                         button.btn.deny #deny type="button" { "Deny" }
                         @if not_approvable.is_none() {
-                            // A permission is for any number of calls in the time above.
-                            @let how = if matches!(view.destination, Destination::Permission(_)) { "Approve" } else { "Approve once" };
+                            // A permission is for any number of calls in the time above, and an
+                            // app keeps its role for that time.
+                            @let how = if is_app || matches!(view.destination, Destination::Permission(_)) { "Approve" } else { "Approve once" };
                             button.btn.approve #approve type="button" aria-label={ (how) " with passkey" } {
                                 (how)
                             }
@@ -228,10 +239,10 @@ pub(super) fn window_picker(view: &PendingView, start: Window, suffix: &str) -> 
                     circle cx="12" cy="12" r="9" {}
                     path d="M12 7v5l3 2" {}
                 }))
-                @if matches!(view.destination, Destination::Permission(_)) {
-                    "Without asking you for "
-                } @else {
-                    "Access for "
+                @match view.destination {
+                    Destination::Permission(_) => "Without asking you for ",
+                    Destination::TrustedApp(_) => "Trusted for ",
+                    _ => "Access for ",
                 }
                 strong #{ "window-value" (suffix) } { (window_words(start)) }
             }

@@ -9,6 +9,7 @@ use warden_broker_proto::{Access, AgentName, CreateRequest, CreatedResponse, Id,
 use super::super::ahead::{Grants, is_same_key};
 use super::super::insert::{InSet, NewRow, check_key_unbound, created_event, store_row};
 use super::super::limits::{self, Place};
+use super::super::trusted_app::ON_ITS_OWN;
 use super::super::{
     RequestError, Requests, Scope, approval_token, begin_recorded, commit_recorded, detached,
     github_permissions, sha256_hex,
@@ -119,6 +120,11 @@ impl Requests {
         accepts_partial: bool,
     ) -> Result<SetResponse, RequestError> {
         self.link_hosts.check(asked.link.as_ref())?;
+        // It needs a decision of its own, on a page that says what the app can do.
+        let mut needs = asked.needs.as_slice().iter();
+        if needs.any(|need| matches!(need.access, Access::TrustedApp(_))) {
+            return Err(RequestError::Rejected(ON_ITS_OWN.to_owned()));
+        }
         let requests = asked
             .requests()
             .map_err(|e| RequestError::Rejected(e.to_string()))?;

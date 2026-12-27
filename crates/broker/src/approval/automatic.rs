@@ -18,7 +18,9 @@ use super::{
     no_page, not_reviewable, pages, passkey_error, request_error,
 };
 use crate::AppState;
-use crate::requests::automatic::{REVIEWED_RULE_CHANGED, RuleInput, RuleList, RulePlan};
+use crate::requests::automatic::{
+    Eligibility, REVIEWED_RULE_CHANGED, RuleInput, RuleList, RulePlan,
+};
 use crate::requests::{
     AuditOutcome, Destination, Extent, LinkHash, PendingView, RequestError, is_unusable, sha256_hex,
 };
@@ -398,8 +400,13 @@ async fn prepare(state: &AppState, input: &ReviewInput) -> Result<Review, Reques
     }
     let pending = if let Some(approval) = &input.approval {
         let view = state.requests.pending_for_token(&approval.token).await?;
-        if let Some(reason) = state.requests.rule_eligibility(&view).await?.reason() {
-            return Err(RequestError::Rejected(reason));
+        match state.requests.rule_eligibility(&view).await? {
+            Eligibility::PasskeyOnly => return Err(RequestError::PasskeyOnly),
+            other => {
+                if let Some(reason) = other.reason() {
+                    return Err(RequestError::Rejected(reason));
+                }
+            }
         }
         let expected = rule_from_request(&view, input.rule.cap, input.rule.expires_at);
         if view

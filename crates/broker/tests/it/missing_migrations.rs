@@ -19,6 +19,13 @@ const CUTOVER: &str = include_str!("../../postgres/0009_audit_cutover.sql");
 const ONE_PATH: &str = include_str!("../../postgres/0010_one_approval_path.sql");
 const SETS: &str = include_str!("../../postgres/0011_request_sets.sql");
 const UNSENT: &str = include_str!("../../postgres/0012_operation_not_sent.sql");
+const APPROVERS: &str = include_str!("../../postgres/0014_approvers.sql");
+/// The indexes of 0014 go with its tables.
+const UNDO_APPROVERS: &str = "DROP TABLE trusted_app_roles, trusted_apps; \
+     ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
+     UPDATE broker_identity SET version = 5; \
+     ALTER TABLE broker_identity \
+         ADD CONSTRAINT broker_identity_version_check CHECK (version = 5)";
 /// The state that 0.38.0 leaves.
 const UNDO_UNSENT: &str = "ALTER TABLE proxy_operations DROP CONSTRAINT proxy_operations_ended, \
          DROP CONSTRAINT proxy_operations_ended_by_check, DROP COLUMN login_status, \
@@ -176,7 +183,7 @@ impl Server {
             "\"Upgrading from 0.36.0\" in docs/upgrading.md"
         } else if file.starts_with("0011") {
             "\"Upgrading from 0.37.0\" in docs/upgrading.md"
-        } else if file.starts_with("0012") {
+        } else if file.starts_with("0012") || file.starts_with("0014") {
             "\"Upgrading from 0.38.0\" in docs/upgrading.md"
         } else {
             "docs/postgres.md"
@@ -209,6 +216,7 @@ impl Server {
         });
         let said = refused.to_string();
         let number = match migration {
+            APPROVERS => "0014",
             UNSENT => "0012",
             SETS => "0011",
             _ => "0010",
@@ -323,6 +331,7 @@ fn whatever_migration_is_missing_access_can_be_listed() {
 #[test]
 fn without_0009_a_change_that_gives_access_names_it_and_works_once_it_is_applied() {
     let server = Server::new(&[
+        UNDO_APPROVERS,
         UNDO_UNSENT,
         UNDO_SETS,
         UNDO_ONE_PATH,
@@ -336,6 +345,7 @@ fn without_0009_a_change_that_gives_access_names_it_and_works_once_it_is_applied
     server.change(ONE_PATH);
     server.change(SETS);
     server.change(UNSENT);
+    server.change(APPROVERS);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -367,7 +377,13 @@ fn without_0009_the_commands_on_the_log_work() {
 
 #[test]
 fn without_0010_a_change_that_gives_access_names_it_and_the_others_work() {
-    let server = Server::new(&[UNDO_UNSENT, UNDO_SETS, UNDO_ONE_PATH, PROXY_RULES]);
+    let server = Server::new(&[
+        UNDO_APPROVERS,
+        UNDO_UNSENT,
+        UNDO_SETS,
+        UNDO_ONE_PATH,
+        PROXY_RULES,
+    ]);
     for args in GIVING {
         server.names(args, "0010_one_approval_path.sql");
     }
@@ -378,6 +394,7 @@ fn without_0010_a_change_that_gives_access_names_it_and_the_others_work() {
     server.change(ONE_PATH);
     server.change(SETS);
     server.change(UNSENT);
+    server.change(APPROVERS);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -401,9 +418,10 @@ fn the_database_refuses_0010_where_it_does_not_belong() {
 
     let server = Server::new(&[request]);
     server.refuses(ONE_PATH, "already applied");
-    assert_eq!((server.count(version), server.count(kept)), (5, 1));
+    assert_eq!((server.count(version), server.count(kept)), (6, 1));
 
     let server = Server::new(&[
+        UNDO_APPROVERS,
         UNDO_UNSENT,
         UNDO_SETS,
         UNDO_ONE_PATH,
@@ -413,7 +431,13 @@ fn the_database_refuses_0010_where_it_does_not_belong() {
     server.refuses(ONE_PATH, "lacks migration 0009");
     assert_eq!(server.count(version), 1);
 
-    let server = Server::new(&[UNDO_UNSENT, UNDO_SETS, UNDO_ONE_PATH, PROXY_RULES]);
+    let server = Server::new(&[
+        UNDO_APPROVERS,
+        UNDO_UNSENT,
+        UNDO_SETS,
+        UNDO_ONE_PATH,
+        PROXY_RULES,
+    ]);
     with_database(&server.db(), async |pool| {
         let running = BrokerLease::claim(pool, || ()).await.unwrap();
         server.refuses(ONE_PATH, "a broker");
@@ -430,7 +454,7 @@ fn the_database_refuses_0010_where_it_does_not_belong() {
 
 #[test]
 fn without_0011_a_change_that_gives_access_names_it_and_the_others_work() {
-    let server = Server::new(&[UNDO_UNSENT, UNDO_SETS]);
+    let server = Server::new(&[UNDO_APPROVERS, UNDO_UNSENT, UNDO_SETS]);
     for args in GIVING {
         server.names(args, "0011_request_sets.sql");
     }
@@ -439,6 +463,7 @@ fn without_0011_a_change_that_gives_access_names_it_and_the_others_work() {
     server.succeeds(&["agent", "revoke", "bot"]);
     server.change(SETS);
     server.change(UNSENT);
+    server.change(APPROVERS);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -446,11 +471,17 @@ fn without_0011_a_change_that_gives_access_names_it_and_the_others_work() {
 fn the_database_refuses_0011_where_it_does_not_belong() {
     let version = "SELECT version FROM broker_identity";
     Server::new(&[]).refuses(SETS, "already applied");
-    let earlier = Server::new(&[UNDO_UNSENT, UNDO_SETS, UNDO_ONE_PATH, PROXY_RULES]);
+    let earlier = Server::new(&[
+        UNDO_APPROVERS,
+        UNDO_UNSENT,
+        UNDO_SETS,
+        UNDO_ONE_PATH,
+        PROXY_RULES,
+    ]);
     earlier.refuses(SETS, "lacks migration 0010");
     assert_eq!(earlier.count(version), 2);
 
-    let server = Server::new(&[UNDO_UNSENT, UNDO_SETS]);
+    let server = Server::new(&[UNDO_APPROVERS, UNDO_UNSENT, UNDO_SETS]);
     // 0.37.0 would serve on beside it until it loses its connections.
     with_database(&server.db(), async |pool| {
         let running = BrokerLease::claim(pool, || ()).await.unwrap();
@@ -468,7 +499,7 @@ fn the_database_refuses_0011_where_it_does_not_belong() {
 
 #[test]
 fn without_0012_a_change_that_gives_access_names_it_and_the_others_work() {
-    let server = Server::new(&[UNDO_UNSENT]);
+    let server = Server::new(&[UNDO_APPROVERS, UNDO_UNSENT]);
     for args in GIVING {
         server.names(args, "0012_operation_not_sent.sql");
     }
@@ -476,6 +507,7 @@ fn without_0012_a_change_that_gives_access_names_it_and_the_others_work() {
     server.succeeds(REMOVE_PASSKEY);
     server.succeeds(&["agent", "revoke", "bot"]);
     server.change(UNSENT);
+    server.change(APPROVERS);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -483,11 +515,11 @@ fn without_0012_a_change_that_gives_access_names_it_and_the_others_work() {
 fn the_database_refuses_0012_where_it_does_not_belong() {
     let version = "SELECT version FROM broker_identity";
     Server::new(&[]).refuses(UNSENT, "already applied");
-    let earlier = Server::new(&[UNDO_UNSENT, UNDO_SETS]);
+    let earlier = Server::new(&[UNDO_APPROVERS, UNDO_UNSENT, UNDO_SETS]);
     earlier.refuses(UNSENT, "lacks migration 0011");
     assert_eq!(earlier.count(version), 3);
 
-    let server = Server::new(&[UNDO_UNSENT]);
+    let server = Server::new(&[UNDO_APPROVERS, UNDO_UNSENT]);
     with_database(&server.db(), async |pool| {
         let running = BrokerLease::claim(pool, || ()).await.unwrap();
         server.refuses(UNSENT, "a broker");
@@ -499,12 +531,50 @@ fn the_database_refuses_0012_where_it_does_not_belong() {
     assert_eq!(server.count(version), 4);
 }
 
+#[test]
+fn without_0014_a_change_that_gives_access_names_it_and_the_others_work() {
+    let server = Server::new(&[UNDO_APPROVERS]);
+    for args in GIVING {
+        server.names(args, "0014_approvers.sql");
+    }
+    server.succeeds(&["audit", "verify"]);
+    server.succeeds(REMOVE_PASSKEY);
+    server.succeeds(&["agent", "revoke", "bot"]);
+    server.change(APPROVERS);
+    server.succeeds(&["agent", "add", "other"]);
+}
+
+#[test]
+fn the_database_refuses_0014_where_it_does_not_belong() {
+    let version = "SELECT version FROM broker_identity";
+    Server::new(&[]).refuses(APPROVERS, "already applied");
+    let earlier = Server::new(&[UNDO_APPROVERS, UNDO_UNSENT]);
+    earlier.refuses(APPROVERS, "lacks migration 0012");
+    assert_eq!(earlier.count(version), 4);
+
+    let server = Server::new(&[UNDO_APPROVERS]);
+    // An earlier broker would serve on beside it until it loses its connections.
+    with_database(&server.db(), async |pool| {
+        let running = BrokerLease::claim(pool, || ()).await.unwrap();
+        server.refuses(APPROVERS, "a broker");
+        drop(running);
+    });
+    for path in NOT_FIRST {
+        server.refuses_after(path, APPROVERS, "put the state schema");
+    }
+    assert_eq!(server.count(version), 5);
+    let added = "SELECT count(*) FROM pg_tables WHERE schemaname = current_schema()
+                 AND tablename LIKE 'trusted_app%'";
+    assert_eq!(server.count(added), 0);
+}
+
 /// A new key ends the grant of a rule whose decision lost it, which only the request still names.
 #[test]
 fn after_0011_a_new_key_ends_a_grant_that_its_decision_lost() {
-    let upgraded = Server::new(&[UNDO_UNSENT, UNDO_SETS]);
+    let upgraded = Server::new(&[UNDO_APPROVERS, UNDO_UNSENT, UNDO_SETS]);
     upgraded.change(SETS);
     upgraded.change(UNSENT);
+    upgraded.change(APPROVERS);
     for server in [Server::new(&[]), upgraded] {
         server.change(
             "INSERT INTO automatic_rules (id, agent, repository, extras, revision, state, generation)
@@ -528,12 +598,10 @@ fn after_0011_a_new_key_ends_a_grant_that_its_decision_lost() {
     }
 }
 
-/// A database made by 0001 to 0010 and one made with 0011 have the same columns, constraints,
-/// indexes, views and functions.
-#[test]
-fn applying_0011_leaves_what_a_new_database_has() {
-    let schema = |server: &Server| {
-        with_database(&server.db(), async |pool| {
+impl Server {
+    /// Every column, constraint, index, view and function of its database.
+    fn schema(&self) -> Vec<String> {
+        with_database(&self.db(), async |pool| {
             // Each test database is a schema of its own, whose name an index and a view may hold.
             sqlx::query_scalar::<_, String>(
                 "SELECT replace(line, current_schema() || '.', '') FROM (
@@ -557,13 +625,36 @@ fn applying_0011_leaves_what_a_new_database_has() {
             .await
             .unwrap()
         })
-    };
-    let new = schema(&Server::new(&[]));
-    let earlier = Server::new(&[UNDO_UNSENT, UNDO_SETS]);
-    assert_ne!(schema(&earlier), new);
+    }
+}
+
+/// A database made by 0001 to 0013 and one made with 0014 have the same.
+#[test]
+fn applying_0014_leaves_what_a_new_database_has() {
+    let new = Server::new(&[]).schema();
+    let earlier = Server::new(&[UNDO_APPROVERS]);
+    assert_ne!(earlier.schema(), new);
+    earlier.change(APPROVERS);
+    assert_eq!(earlier.schema(), new);
+    for start in [
+        "trusted_apps_key_fingerprint_key UNIQUE",
+        "trusted_app_roles_role_check CHECK",
+        "CREATE UNIQUE INDEX trusted_app_roles_live",
+    ] {
+        assert!(new.iter().any(|line| line.starts_with(start)), "{new:#?}");
+    }
+}
+
+/// The same for 0011, on one made by 0001 to 0010.
+#[test]
+fn applying_0011_leaves_what_a_new_database_has() {
+    let new = Server::new(&[]).schema();
+    let earlier = Server::new(&[UNDO_APPROVERS, UNDO_UNSENT, UNDO_SETS]);
+    assert_ne!(earlier.schema(), new);
     earlier.change(SETS);
     earlier.change(UNSENT);
-    assert_eq!(schema(&earlier), new);
+    earlier.change(APPROVERS);
+    assert_eq!(earlier.schema(), new);
     let counted = "requests counted_by_set boolean NO false";
     assert!(new.iter().any(|line| line == counted), "{new:#?}");
     // Replacing a function drops its path, and then the session decides which tables it changes.
@@ -582,7 +673,13 @@ fn applying_0011_leaves_what_a_new_database_has() {
 /// A role or a database can have limits that are shorter than what 0010 waits for.
 #[test]
 fn a_limit_on_statements_or_locks_does_not_stop_0010() {
-    let server = Server::new(&[UNDO_UNSENT, UNDO_SETS, UNDO_ONE_PATH, PROXY_RULES]);
+    let server = Server::new(&[
+        UNDO_APPROVERS,
+        UNDO_UNSENT,
+        UNDO_SETS,
+        UNDO_ONE_PATH,
+        PROXY_RULES,
+    ]);
     let lock = with_database(&server.db(), async |pool| {
         let mut tx = pool.begin().await.unwrap();
         sqlx::raw_sql("SET LOCAL statement_timeout TO '2s'; SET LOCAL lock_timeout TO '1ms'")
@@ -604,7 +701,13 @@ fn a_limit_on_statements_or_locks_does_not_stop_0010() {
 /// What ended the requests of an earlier version is read from what it stored of them.
 #[test]
 fn applying_0010_says_what_ended_the_earlier_requests() {
-    let server = Server::new(&[UNDO_UNSENT, UNDO_SETS, UNDO_ONE_PATH, PROXY_RULES]);
+    let server = Server::new(&[
+        UNDO_APPROVERS,
+        UNDO_UNSENT,
+        UNDO_SETS,
+        UNDO_ONE_PATH,
+        PROXY_RULES,
+    ]);
     // The id of each is the cause it should get, after a number.
     server.change(
         "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, approval_token_hash,
@@ -632,6 +735,7 @@ fn applying_0010_says_what_ended_the_earlier_requests() {
     server.change(ONE_PATH);
     server.change(SETS);
     server.change(UNSENT);
+    server.change(APPROVERS);
     let wrong = "SELECT count(*) FROM requests
                  WHERE COALESCE(ended_by, '') <> split_part(id, ':', 2)";
     assert_eq!(server.count(wrong), 0);

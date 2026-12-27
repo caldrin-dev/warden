@@ -128,8 +128,10 @@
   // --- approval page ------------------------------------------------------------
 
   /** What an approval page warns of. The sensitive line of a GitHub token stands for the note
-   *  with the details, which follows its list. */
-  const WARNINGS = '.danger-note, .badge.modify, .sensitive-line, .sensitive-note[role="note"], .replaces';
+   *  with the details, which follows its list. The key of an app and what warden knows of the app
+   *  are what the owner has to check, so they must be in view like a warning. */
+  const WARNINGS = '.danger-note, .badge.modify, .sensitive-line, .sensitive-note[role="note"], .replaces, '
+    + '.app-key, .app-standing';
 
   /** Lets the decision follow the rest of the page if a warning would be out of sight while the
    *  buttons are not: under the pinned panel, or below the screen beside it. It then has to be
@@ -203,8 +205,9 @@
       approval.querySelector('.already-held')?.remove();
       approval.querySelector('.no-once')?.remove();
       if (!approved) approval.querySelector('.left-out')?.remove();
-      // What approving would allow: that is settled now.
+      // What approving would allow, or change for an app: that is settled now.
       approval.querySelector('.receipt-row')?.remove();
+      approval.querySelector('.app-standing')?.remove();
       return status;
     };
 
@@ -268,8 +271,13 @@
           panel.append(el('p', 'receipt-row', 'Grant expiry', el('strong', '',
             end.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))));
         }
+        // A trusted app gets no grant, and there can be no rule for one.
+        if (Number.isSafeInteger(done.trusted_until)) {
+          const end = new Date(done.trusted_until * 1000);
+          panel.append(el('p', 'receipt-row', 'Trusted until', el('strong', '',
+            end.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))));
         // A permission asked for ahead gives no grant: approving it saved a rule with this end.
-        if (Number.isSafeInteger(done.rule_ends)) {
+        } else if (Number.isSafeInteger(done.rule_ends)) {
           const end = new Date(done.rule_ends * 1000);
           panel.append(el('p', 'receipt-row', 'Rule added until', el('strong', '',
             end.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))));

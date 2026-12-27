@@ -160,6 +160,9 @@ impl Requests {
         let now = self.clock.now();
         let end = must_last_until(now, need.secs);
         check_form(access)?;
+        if let Access::TrustedApp(asked) = access {
+            self.check_trusted_app(asked).await?;
+        }
         if let Access::Permission(wanted) = access {
             let answer = self.calls_ahead(agent, key, wanted, end).await?;
             if answer != Answer::NeedsApproval {
@@ -174,7 +177,8 @@ impl Requests {
         if let Some(pending) = pending.filter(|p| p.expires_at.is_some_and(|at| at > now)) {
             return Ok(Answer::Pending { id: pending.id });
         }
-        if matches!(access, Access::Permission(_)) {
+        // No rule can allow either of them.
+        if matches!(access, Access::Permission(_) | Access::TrustedApp(_)) {
             return Ok(Answer::NeedsApproval);
         }
         if let Access::Ssh {
@@ -270,7 +274,7 @@ impl Requests {
                 self.release_held_until(agent, key, (repository, tag, commit))
                     .await
             }
-            Access::Operation(_) | Access::Permission(_) => Ok(None),
+            Access::Operation(_) | Access::Permission(_) | Access::TrustedApp(_) => Ok(None),
         }
     }
 

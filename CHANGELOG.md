@@ -6,13 +6,19 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
-**Schedule a stopped upgrade.** Stop the broker, back up the database, apply migrations 0012 and 0013,
-then start the new version, as [Upgrading from
-0.38.0](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380) says. The new broker does not start
-without them, and 0.38.0 refuses the database once 0012 is applied.
+**Schedule a stopped upgrade.** Stop the broker, back up the database, apply migrations 0012, 0013 and
+0014, the last with its grant, then start the new version. Follow [the upgrade
+steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380) in order. The new broker does not
+start without all three, and 0.38.0 refuses the database once 0012 is applied. **The backup made before is
+the only way back**, and going back loses what happened since.
 
 ### Added
 
+- An agent can ask you to [trust an app](https://github.com/caldrin-dev/warden/blob/main/docs/trusted-apps.md) by the app's own
+  key, as a launcher or as an approval screen, for a time that you choose. Only your passkey can approve
+  it, on a page that says in red what the role allows and shows the whole fingerprint of the key before the
+  button. History says when the role ends. Nothing uses the roles yet. The new broker needs
+  [migration 0014](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380).
 - warden can have a signing identity of its own, an [issuer](https://github.com/caldrin-dev/warden/blob/main/docs/1password-items.md#issuer)
   that other services can trust without a stored secret. It is one 1Password item. `warden-server issuer
   files <dir>` writes its two public files, for you to publish, and `warden-server doctor` checks what is
@@ -21,6 +27,7 @@ without them, and 0.38.0 refuses the database once 0012 is applied.
 
 ### Changed
 
+- An agent or a device cannot be added under the name of a trusted app, nor get the key of one.
 - An approved call that was never sent, because Nomad refused or did not answer warden's own
   login, or warden could not log in or set the call up, now says `Not sent: … Nothing was
   changed, and you can ask again.` in History, to the agent and to the launcher. It used to read as one that may
