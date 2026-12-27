@@ -51,9 +51,14 @@ stdio. A local broker simulates Serve for a device login or verifies
 signatures from a throwaway SSH agent. A software passkey approves operations.
 The tests cover upfront and on-demand approval, denial, interruption
 mid-approval, stock status and curl, plan, registration, evaluation, logs,
-noninteractive exec with separate output streams, and purge. The worker
-uses the raw_exec driver inside a non-root container only. Both the guest
-and the signed client verify that cleanup left no jobs behind.
+noninteractive exec with separate output streams, and purge. One saves
+rules through the pages, runs a changed version of the job with its
+monitoring while nobody is asked, and checks that another job asks, and so
+does the same one once its rule is removed. Another stops the `nomad`
+process before the owner answers. The request then ends as a caller timeout,
+a later approval is refused and nothing reached the cluster. The worker
+uses the raw_exec driver inside a non-root container only. The guest
+verifies after each test that no job is left.
 
 Use the nextest filter `test(automatic::file)` to exercise installation
 file changes during passkey verification and token issuance.

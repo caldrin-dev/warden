@@ -18,6 +18,8 @@ use warden_broker::testkit::TestBroker;
 use warden_broker_proto::AgentName;
 use zeroize::Zeroizing;
 
+mod run;
+
 type Fields = HashMap<String, Zeroizing<String>>;
 
 struct Relay {
@@ -113,10 +115,24 @@ async fn real_nomad_approval_and_exec() {
     disposable(Rehearsal::Exec).await;
 }
 
+#[tokio::test]
+#[ignore = "requires the pinned Nomad binaries, uv and Docker on macOS arm64"]
+async fn real_nomad_approval_by_rules() {
+    disposable(Rehearsal::Rules).await;
+}
+
+#[tokio::test]
+#[ignore = "requires the pinned Nomad binaries, uv and Docker on macOS arm64"]
+async fn real_nomad_approval_after_the_command_left() {
+    disposable(Rehearsal::Left).await;
+}
+
 enum Rehearsal {
     Delivery,
     Device,
     Exec,
+    Rules,
+    Left,
 }
 
 async fn disposable(case: Rehearsal) {
@@ -333,6 +349,14 @@ fn digest(page: &str) -> &str {
         .unwrap()
 }
 
+/// The job that the fixture has checked it can place.
+fn fixture_job() -> serde_json::Value {
+    serde_json::from_str(include_str!(
+        "../../../../../../scripts/nomad-test-job.json"
+    ))
+    .unwrap()
+}
+
 const PLAN: &str = "PUT /v1/job/demo/plan";
 const STOP: [&str; 3] = ["GET /v1/jobs?", "GET /v1/job/demo?", "DELETE /v1/job/demo?"];
 const JOBS: &str = "GET /v1/jobs";
@@ -349,7 +373,7 @@ async fn rehearse(fields: Fields, case: Rehearsal, input: ChildStdin, output: Ch
             )),
             Some(broker.enroll_nomad_device(fields).await),
         ),
-        Rehearsal::Delivery | Rehearsal::Exec => (
+        Rehearsal::Delivery | Rehearsal::Exec | Rehearsal::Rules | Rehearsal::Left => (
             SignedCli::new(&broker.enroll_nomad_launcher(fields).await),
             None,
         ),
@@ -363,13 +387,23 @@ async fn rehearse(fields: Fields, case: Rehearsal, input: ChildStdin, output: Ch
         checkout,
         auth,
     };
-    let run = tokio::spawn(exercise(
-        session,
-        origin,
-        matches!(case, Rehearsal::Exec),
-        input,
-        output,
-    ))
+    let run = tokio::spawn(async move {
+        match case {
+            Rehearsal::Delivery | Rehearsal::Device => {
+                exercise(session, origin, false, input, output).await;
+            }
+            Rehearsal::Exec => exercise(session, origin, true, input, output).await,
+            // The fixture stops once `input` is closed.
+            Rehearsal::Rules => {
+                run::under_rules(session, &origin).await;
+                drop(input);
+            }
+            Rehearsal::Left => {
+                run::left_by_its_command(session, &origin).await;
+                drop(input);
+            }
+        }
+    })
     .await;
     drop(relay.stop);
     relay.listener.await.unwrap();
@@ -384,10 +418,7 @@ async fn exercise(
     mut output: ChildStdout,
 ) {
     let jobs = format!("{origin}/v1/jobs");
-    let mut job: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../../../scripts/nomad-test-job.json"
-    ))
-    .unwrap();
+    let mut job = fixture_job();
     if exec {
         job["Job"]["TaskGroups"][0]["Tasks"][0]["Config"] =
             json!({"command":"/bin/sleep","args":["120"]});
