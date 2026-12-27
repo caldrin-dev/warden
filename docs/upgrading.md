@@ -20,7 +20,7 @@ GitHub and choose **Custom**, then **Releases**.
 **The new release needs migration 0011.** Without it the new broker does not start, and says so. It
 deletes nothing and leaves the state version at 3: it adds three columns and two indexes to the table
 `requests`, for permissions that an agent asks for together. From 0.36.0 or earlier, follow the
-steps for your version below. They end with this migration too: apply it right after 0010.
+steps for your version below, and apply this migration too, right after 0010 and in the same way.
 
 Work in the shell that [Upgrading from 0.36.0](#upgrading-from-0360) sets up, with the same variables
 and functions. There, `broker_identity` must show `3|` instead of `2|`. [Verify the new
