@@ -9,7 +9,7 @@ use warden_broker::agents::{AgentPublicKey, set_key_audited};
 use warden_broker::audit::AuditEvent;
 use warden_broker::policy::{AllowedMethods, RelayCredential};
 use warden_broker::requests::{Clock as _, FAR_FUTURE};
-use warden_broker::testkit::{CapturingNotifier, FakeBackend, TestBroker};
+use warden_broker::testkit::{CapturingNotifier, FakeBackend, TEST_START, TestBroker};
 use warden_broker_proto::{
     Access, AutomaticApproval, GrantAccess, GrantView, Id, RequestStatus, Window,
 };
@@ -273,7 +273,7 @@ impl Interruption {
                 )
                 .unwrap();
                 let key = AgentPublicKey::parse(&key.public_key().to_openssh().unwrap()).unwrap();
-                set_key_audited(&state.pool, &state.audit, &agent, &key)
+                set_key_audited(&state.pool, &state.audit, &agent, &key, TEST_START)
                     .await
                     .unwrap();
             }

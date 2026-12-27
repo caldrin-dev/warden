@@ -178,6 +178,11 @@ the owner.
 - **Pausing or removing the rule, or its end date,** ends what it approved. A call that is waiting for
   its answer is cut off, and a deployment gets no further step. What was already sent may
   still take effect.
+- **A new key for the agent** (`warden-server agent set-key`) puts its rules in review and ends what
+  they approved in the same way, for good, even if the agent gets its old key back. A call that
+  you approved once, without a rule, is not marked as ended, as such a grant is not. But a launch
+  belongs to the key that its launcher policy names, so with another key that call cannot be sent,
+  and one that is waiting for its answer is cut off.
 
 Until it is over, **Access** lists the approved call with **Revoke**, which works in whatever
 state the audit log and the server's clock are. It stops a call that is not sent yet, ends one
@@ -210,10 +215,10 @@ say it:
 | Nomad refused it | Nomad refused it (409) | `error`: Nomad refused it (409) | `completed`, `http_status` |
 | Nomad answered with an error | Nomad answered with an error (500): it may have been carried out | `error`: the same words | `completed`, `http_status` |
 | Its approval was used and no answer came | Outcome unknown | `error`: it may have been carried out | `consumed`, then `stopped`, `by`, if something ended it |
-| After the plan of a deployment was answered, the owner revoked it, its agent was revoked, its rule stopped or the broker restarted | How far it went, and revoked, by whom | `revoked` | `completed` for the plan, then `revoked`, `by` |
+| After the plan of a deployment was answered, the owner revoked it, its agent was revoked, its rule stopped, also by a new key of its agent, or the broker restarted | How far it went, and revoked, by whom | `revoked` | `completed` for the plan, then `revoked`, `by` |
 
 `by` is `owner`, `agent`, `caller timeout`, `launch closed`, `launch not renewed`, `agent
-revoked`, `broker restarted` or `automatic approval rule stopped`. A single call whose approval
+revoked`, `broker restarted`, `automatic approval rule stopped` or `agent key changed`. A single call whose approval
 was used never reads as revoked, whatever stopped it. One whose time is over ended by that, and
 nothing that happens later changes its record, except that the owner can still revoke one that was
 not sent. When a deployment is revoked, each step that was under way or allowed has an entry of

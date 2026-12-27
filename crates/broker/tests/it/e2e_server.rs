@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use ssh_key::Certificate;
 use warden_broker::requests;
 use warden_broker::testkit::wait::within_hang;
-use warden_broker::testkit::{TEST_OWNER, TestBroker};
+use warden_broker::testkit::{TEST_OWNER, TEST_START, TestBroker};
 use warden_broker_proto::{CreatedResponse, GrantAccess, GrantView, Id, RequestStatus, Window};
 
 fn body(goal: &str, window: Window) -> Value {
@@ -249,6 +249,7 @@ async fn a_key_agent_has_no_bearer_key() {
         &broker.state().audit,
         &"bot".to_owned().try_into().unwrap(),
         &key,
+        TEST_START,
     )
     .await
     .unwrap();

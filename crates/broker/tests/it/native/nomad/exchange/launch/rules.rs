@@ -490,6 +490,13 @@ async fn a_changed_destination_needs_review() {
         let body = proposal(&f, &request());
         assert_eq!(asked(&f, "create", &body).await, "pending", "{changed:?}");
         assert_eq!(state(&f).await, "needs_review", "{changed:?}");
+        // The call that was approved with the rule, and not sent.
+        let ended: Option<String> = sqlx::query_scalar("SELECT ended_by FROM proxy_operations")
+            .fetch_one(&f.broker.state().pool)
+            .await
+            .unwrap();
+        let cause = Some("automatic approval rule stopped");
+        assert_eq!(ended.as_deref(), cause, "{changed:?}");
 
         let review = enable(&f, &rule, None).await;
         for other in [Changed::Login, Changed::Address, Changed::Policy] {

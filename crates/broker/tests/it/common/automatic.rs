@@ -4,7 +4,7 @@ use axum::http::StatusCode;
 use serde_json::{Value, json};
 use ssh_key::{Algorithm, PrivateKey};
 use warden_broker::agents::{AgentPublicKey, set_key_audited};
-use warden_broker::testkit::{CapturingNotifier, TestBroker, TestResponse};
+use warden_broker::testkit::{CapturingNotifier, TEST_START, TestBroker, TestResponse};
 use warden_broker_proto::{CreateRequest, CreatedResponse, Id};
 
 pub(crate) const AGENT: &str = "bot";
@@ -88,9 +88,15 @@ pub(crate) async fn change_agent_key(broker: &TestBroker, agent: &str) -> Privat
     .unwrap();
     let public = AgentPublicKey::parse(&key.public_key().to_openssh().unwrap()).unwrap();
     let state = broker.state();
-    set_key_audited(&state.pool, &state.audit, &agent.parse().unwrap(), &public)
-        .await
-        .unwrap();
+    set_key_audited(
+        &state.pool,
+        &state.audit,
+        &agent.parse().unwrap(),
+        &public,
+        TEST_START,
+    )
+    .await
+    .unwrap();
     key
 }
 
