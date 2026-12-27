@@ -16,6 +16,19 @@ and run half the tests each. The build runs doctests once. The required `test`
 check requires the build and both parts to pass. Only a release tag can reuse
 successful main CI on the exact commit. The new jobs have no measured p95 yet.
 
+On pull requests, compare the merge commit with its first parent, counting
+both paths of a rename. Only the prose files listed in
+[`ci_scope.py`](../.github/scripts/ci_scope.py) can omit Rust compilation and tests.
+Those changes still check the documented commands. Changes confined to that
+prose and the CLI or broker integration test sources omit packaging and image
+builds. The named platform checks still report their decisions. All other
+changes, scheduled runs and pushes to main run the full build.
+
+Native CI builds can restore an earlier dependency set for the same product,
+platform, toolchain, Dockerfile and packaging script. Cargo checks the locked
+graph and rebuilds changed dependencies. Only main saves the result after
+verification. Release builds never use this cache.
+
 | Workflow | Job | Budget (minutes) | Measured p95 (minutes) |
 |---|---|---:|---:|
 | ci | `lint` (required) | 5 | 2.2 |
@@ -25,7 +38,7 @@ successful main CI on the exact commit. The new jobs have no measured p95 yet.
 | ci | `image (*)` (required) | 9 | 5.4 |
 | ci | `cli (*)` (required), `server (*)` | 11 | 2.9, 5.6 |
 | coverage | `coverage` (manual dispatch only) | 9 | 6.8 |
-| ci | `main-ci` (tags only) | 5 | One read of the main run status |
+| ci | `main-ci` (PR scope or tag lookup) | 5 | not yet measured |
 | ci | `deny`, `crate-age` (required) | 5 | 1.5, 0.2 |
 | ci | `critical-path` | 5 | 0.2 |
 | dco, zizmor, dependency-review | each job (required) | 5 | 0.3 or less, measured before #289 |

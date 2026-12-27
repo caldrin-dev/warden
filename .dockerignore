@@ -9,3 +9,8 @@ Dockerfile
 .dockerignore
 crates/demo/src
 crates/demo/tests
+# The server image uses the CLI manifest and its placeholder only.
+# Changes to these sources must not invalidate the server compile layer.
+crates/cli/src
+crates/cli/tests
+crates/broker/tests/it

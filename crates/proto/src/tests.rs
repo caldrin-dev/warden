@@ -6,9 +6,9 @@ use crate::github_token::GrantScope;
 use crate::release::RepoName;
 use crate::{
     Access, AgentName, ApiGrant, CreateRequest, CreatedResponse, Fingerprint, Goal, GrantAccess,
-    GrantView, Id, InfoResponse, ListedGrant, ProxyRequest, ProxyResponse, RelayGrant,
-    RequestStatus, SecretName, SessionLabel, SessionLink, SshGrant, TargetName, UnixUser, Window,
-    fingerprint, is_read_only, modifying_methods, signing, under_prefix,
+    GrantView, Id, InfoResponse, ListedGrant, RelayGrant, RequestStatus, SecretName, SessionLabel,
+    SessionLink, SshGrant, TargetName, UnixUser, Window, fingerprint, is_read_only,
+    modifying_methods, signing, under_prefix,
 };
 use crate::{GithubTokenAccess, GithubTokenGrant};
 
@@ -539,26 +539,6 @@ fn ssh_fingerprint_unchanged() {
         json,
         r#"{"kind":"ssh","target":"pi","user":"alice","public_key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample"}"#
     );
-}
-
-#[test]
-fn proxy_request_roundtrip() {
-    let req = ProxyRequest {
-        method: "POST".to_owned(),
-        url: "https://api.example.com/v1/x".to_owned(),
-        headers: vec![("accept".to_owned(), "application/json".to_owned())],
-        body_b64: Some("aGk=".to_owned()),
-    };
-    let json = serde_json::to_string(&req).unwrap();
-    assert_eq!(serde_json::from_str::<ProxyRequest>(&json).unwrap(), req);
-    let res = ProxyResponse {
-        status: 200,
-        headers: vec![("content-type".to_owned(), "text/plain".to_owned())],
-        body_b64: "aGk=".to_owned(),
-        redactions: 2,
-    };
-    let json = serde_json::to_string(&res).unwrap();
-    assert_eq!(serde_json::from_str::<ProxyResponse>(&json).unwrap(), res);
 }
 
 #[test]

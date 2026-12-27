@@ -184,18 +184,26 @@ class MainCheckTest(unittest.TestCase):
         """A failed build skips the matrix. Neither failure nor a skip should pass."""
         _, steps = jobs((WORKFLOWS / "ci.yml").read_text())["test"]
         command = steps[0].split("run: |\n", 1)[1]
-        for build, parts, reused, passes in [
-            ("success", "success", "false", True),
-            ("failure", "skipped", "false", False),
-            ("success", "skipped", "false", False),
-            ("success", "failure", "false", False),
-            ("success", "cancelled", "false", False),
-            ("skipped", "skipped", "true", True),
+        for build, parts, reused, docs, passes in [
+            ("success", "success", "false", "false", True),
+            ("failure", "skipped", "false", "false", False),
+            ("success", "skipped", "false", "false", False),
+            ("success", "failure", "false", "false", False),
+            ("success", "cancelled", "false", "false", False),
+            ("skipped", "skipped", "true", "false", True),
+            ("skipped", "skipped", "false", "true", True),
+            ("skipped", "skipped", "false", "false", False),
         ]:
-            with self.subTest(build=build, parts=parts, reused=reused):
+            with self.subTest(build=build, parts=parts, reused=reused, docs=docs):
                 result = subprocess.run(
                     ["bash", "-eu", "-c", command],
-                    env={"BUILD": build, "RESULT": parts, "REUSED": reused, "GITHUB_SHA": "abc"},
+                    env={
+                        "BUILD": build,
+                        "RESULT": parts,
+                        "REUSED": reused,
+                        "DOCS": docs,
+                        "GITHUB_SHA": "abc",
+                    },
                     check=False,
                     capture_output=True,
                 )

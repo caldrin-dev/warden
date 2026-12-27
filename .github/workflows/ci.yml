@@ -30,15 +30,18 @@ jobs:
   # Only a tag can reuse a completed main check. No files, caches or
   # attestations cross runs. The release builds every artifact from scratch.
   main-ci:
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: read
+      contents: read
     outputs:
       checked: ${{ steps.main.outputs.checked }}
+      scope: ${{ steps.changes.outputs.scope }}
     steps:
       - id: main
+        if: github.ref_type == 'tag'
         name: Check whether main already tested this exact commit
         env:
           GH_TOKEN: ${{ github.token }}
@@ -52,6 +55,23 @@ jobs:
           else
             echo "No successful main run confirmed. Running the complete CI suite."
           fi
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: github.event_name == 'pull_request'
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - id: changes
+        name: Compare the PR merge tree with its first parent
+        if: github.event_name == 'pull_request'
+        shell: bash
+        run: |
+          # A change to the classifier itself must take the full path.
+          if ! git diff --quiet HEAD^1 HEAD -- .github/scripts/ci_scope.py; then
+            echo "scope=full" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git diff --no-renames --name-only -z HEAD^1 HEAD -- |
+            python3 -I .github/scripts/ci_scope.py >> "$GITHUB_OUTPUT"
 
   lint:
     needs: main-ci
@@ -69,6 +89,7 @@ jobs:
       # No action: one that moved its release branches orphaned a pin once, and
       # rustup is on the runner image. The version is rust-toolchain.toml's.
       - name: Install the Rust toolchain
+        if: &rust-checks needs.main-ci.outputs.scope != 'docs'
         run: |
           command -v rustup > /dev/null || { echo 'rustup is missing from the runner' >&2; exit 1; }
           scripts/rustup-retry.sh toolchain install 1.100.1 --profile minimal --no-self-update --component rustfmt --component clippy
@@ -82,6 +103,7 @@ jobs:
       # is left out: its crates are never cached, and each release would cost every
       # job its cache.
       - &cache-hash
+        if: *rust-checks
         name: Hash what the cache depends on
         id: manifest
         shell: bash
@@ -90,17 +112,24 @@ jobs:
             | cat - rust-toolchain.toml | sha256sum | cut -d ' ' -f 1)
           echo "hash=$hash" >> "$GITHUB_OUTPUT"
       - &cargo-cache
+        if: *rust-checks
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
           key: ${{ steps.manifest.outputs.hash }}
       # The checks themselves are listed in the script, for CI and local runs alike.
       - name: Run the lint checks
+        if: *rust-checks
         run: scripts/gate.sh lint
+      - name: Check the documented commands
+        if: needs.main-ci.outputs.scope == 'docs'
+        run: scripts/gate.sh docs-blocks
 
   test-build:
     needs: main-ci
-    if: *run-checks
+    if: >-
+      !cancelled() && needs.main-ci.outputs.scope != 'docs' &&
+      (github.ref_type != 'tag' || needs.main-ci.outputs.checked != 'true')
     runs-on: ubuntu-latest
     timeout-minutes: 8
     outputs:
@@ -227,7 +256,12 @@ jobs:
           RESULT: ${{ needs.test-part.result }}
           BUILD: ${{ needs.test-build.result }}
           REUSED: ${{ github.ref_type == 'tag' && needs.main-ci.outputs.checked == 'true' }}
+          DOCS: ${{ github.event_name == 'pull_request' && needs.main-ci.result == 'success' && needs.main-ci.outputs.scope == 'docs' }}
         run: |
+          if [[ "${DOCS:-}" == true ]]; then
+            echo "Only prose changed in this pull request"
+            exit 0
+          fi
           if [[ "$REUSED" == true ]]; then
             echo "Using successful main CI for $GITHUB_SHA"
             exit 0
@@ -286,6 +320,8 @@ jobs:
   binaries:
     needs: main-ci
     if: *run-checks
+    env: &package-env
+      SKIP_PACKAGE: ${{ github.event_name == 'pull_request' && needs.main-ci.result == 'success' && (needs.main-ci.outputs.scope == 'docs' || needs.main-ci.outputs.scope == 'tests') }}
     name: ${{ matrix.product }} (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 11
@@ -314,11 +350,17 @@ jobs:
             target: aarch64-unknown-linux-musl
             runner: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Keep the named matrix checks visible to branch protection on every PR.
+      - &no-package
+        name: No build inputs changed
+        if: env.SKIP_PACKAGE == 'true'
+        run: echo "Only prose or integration tests changed"
+      - &package-checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install the Rust toolchain
-        if: runner.os == 'macOS'
+        if: &mac-build runner.os == 'macOS' && env.SKIP_PACKAGE != 'true'
         run: |
           command -v rustup > /dev/null || { echo 'rustup is missing from the runner' >&2; exit 1; }
           scripts/rustup-retry.sh toolchain install 1.100.1 --profile minimal --no-self-update
@@ -326,7 +368,7 @@ jobs:
       # In the checkout, so the target lands on the toolchain rust-toolchain.toml
       # selects, which the action's `targets` input does not reach.
       - name: Add the build target
-        if: runner.os == 'macOS'
+        if: *mac-build
         env:
           TARGET: ${{ matrix.target }}
         run: |
@@ -334,15 +376,18 @@ jobs:
           scripts/rustup-retry.sh target add "$TARGET"
       - *public-docker
       - *docker-mirror
-      # Immutable, exact dependency inputs. Never restore this in a tag build.
+      # Only main writes these. Cargo revalidates the previous dependency set
+      # on manifest changes. Never cross toolchains, builders, products or targets.
       - name: Restore native dependencies
-        if: github.ref_type != 'tag'
+        if: github.ref_type != 'tag' && env.SKIP_PACKAGE != 'true'
         id: native
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          key: ${{ format('native-v1-{0}-{1}-{2}', matrix.product, matrix.platform, hashFiles('Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', 'Dockerfile', 'scripts/package-binary.sh')) }}
+          key: ${{ format('native-v2-{0}-{1}-{2}-{3}', matrix.product, matrix.platform, hashFiles('rust-toolchain.toml', 'Dockerfile', 'scripts/package-binary.sh'), hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml')) }}
+          restore-keys: ${{ format('native-v2-{0}-{1}-{2}-', matrix.product, matrix.platform, hashFiles('rust-toolchain.toml', 'Dockerfile', 'scripts/package-binary.sh')) }}
           path: &native-paths dist/.ci-deps
       - name: Build and pack the binary
+        if: &package env.SKIP_PACKAGE != 'true'
         env:
           WARDEN_CI_DEPS: ${{ github.ref_type != 'tag' }}
           PRODUCT: ${{ matrix.product }}
@@ -350,6 +395,7 @@ jobs:
           PLATFORM: ${{ matrix.platform }}
         run: scripts/package-binary.sh "$PRODUCT" "$TARGET" "$PLATFORM" dist
       - name: Check what the archive holds
+        if: *package
         env:
           PRODUCT: ${{ matrix.product }}
           PLATFORM: ${{ matrix.platform }}
@@ -358,7 +404,7 @@ jobs:
           python3 -I .github/scripts/collect_archives.py check "$PRODUCT" "$PLATFORM" "dist/$file"
       # The release makes these from its attested archives, in the packages job.
       - name: Make the CLI's packages, and install them in clean containers
-        if: matrix.product == 'cli' && runner.os == 'Linux'
+        if: matrix.product == 'cli' && runner.os == 'Linux' && env.SKIP_PACKAGE != 'true'
         env:
           PLATFORM: ${{ matrix.platform }}
         run: |
@@ -367,7 +413,7 @@ jobs:
           scripts/package-linux.sh "$PLATFORM" "dist/$file" "$RUNNER_TEMP/packages"
           scripts/test-linux-packages-docker.sh "$PLATFORM" "$RUNNER_TEMP/packages"
       - name: Run the server under the systemd unit
-        if: matrix.product == 'server'
+        if: matrix.product == 'server' && env.SKIP_PACKAGE != 'true'
         env:
           PLATFORM: ${{ matrix.platform }}
         run: |
@@ -385,6 +431,7 @@ jobs:
   image:
     needs: main-ci
     if: *run-checks
+    env: *package-env
     name: image (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 9
@@ -397,18 +444,19 @@ jobs:
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
+      - *no-package
+      - *package-checkout
       - *public-docker
       - *docker-mirror
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: *package
         with:
           # The BuildKit that release.yml uses. Without a pin, the action takes a moving
           # tag, which the mirror would then choose the image for.
           driver-opts: image=moby/buildkit:v0.34.1@sha256:99368f3e46177c6405b9740e4461d91cee004128daeecca78d4ceac50ec1da5c
           buildkitd-config: ${{ runner.temp }}/buildkitd.toml
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        if: *package
         with:
           context: .
           platforms: ${{ matrix.platform }}
@@ -419,10 +467,12 @@ jobs:
           # Written only from main, like the other caches: pull requests read it.
           cache-to: ${{ github.ref == 'refs/heads/main' && format('type=gha,mode=max,scope={0}', matrix.platform) || '' }}
       - name: Refuse files that warden could write in the built image
+        if: *package
         run: python3 -I .github/scripts/image_files.py "$RUNNER_TEMP/image.tar"
       # The demo's startup banner is in its binary, so this also catches the
       # demo linked into warden-server under another name.
       - name: Refuse the demo in the built image
+        if: *package
         run: |
           image="$RUNNER_TEMP/image"
           mkdir "$image"
@@ -446,8 +496,8 @@ jobs:
   # workflows (dco, zizmor, dependency-review, CodeQL) are not in it: a job can
   # only wait for jobs of its own workflow.
   critical-path:
-    needs: [lint, test, deny, crate-age, binaries, image]
-    # The tag-only main lookup is a skipped ancestor on pull requests.
+    needs: [main-ci, lint, test, deny, crate-age, binaries, image]
+    # The test jobs are skipped ancestors on prose-only pull requests.
     # Check for failures explicitly so that skip does not suppress the report.
     if: >-
       github.event_name == 'pull_request' && !cancelled() && !failure()
@@ -468,14 +518,19 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
+          SCOPE: ${{ needs.main-ci.outputs.scope }}
         run: |
+          builds=()
+          if [[ "$SCOPE" != docs ]]; then
+            builds=(--require test-build --require "test part (1/2)" --require "test part (2/2)")
+          fi
           attempt="repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT"
           gh api "$attempt" > "$RUNNER_TEMP/run.json"
           gh api --paginate "$attempt/jobs" --jq '.jobs[]' > "$RUNNER_TEMP/jobs.jsonl"
           python3 -I .github/scripts/ci_time.py --budget-minutes 10 \
             --run "$RUNNER_TEMP/run.json" --jobs "$RUNNER_TEMP/jobs.jsonl" \
             --summary "$GITHUB_STEP_SUMMARY" \
-            --require lint --require test-build --require "test part (1/2)" --require "test part (2/2)" \
+            --require main-ci --require lint "${builds[@]}" \
             --require test --require deny --require crate-age \
             --require "cli (linux-amd64)" --require "cli (linux-arm64)" \
             --require "cli (macos-arm64)" \
