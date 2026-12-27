@@ -10,7 +10,7 @@ use warden_broker_proto::{AgentName, Fingerprint, Id, Window};
 use webauthn_rs::prelude::PublicKeyCredential;
 
 use super::automatic::rule_from_request;
-use super::decision::{call_ended, not_denied, over_since, told_denied};
+use super::decision::{not_denied, over_since, told_denied};
 use super::passkeys::SetBinding;
 use super::{
     CeremonyStarted, DESTINATION_CHANGED, check_policy, clock_wrong_page, done, grant,
@@ -380,11 +380,6 @@ pub(super) async fn begin(
     if decision.approved.is_empty() {
         return json_error(StatusCode::BAD_REQUEST, "nothing is chosen to approve");
     }
-    for one in &decision.approved {
-        if let Some(refusal) = call_ended(&state, &one.view).await {
-            return about(&one.view.id, refusal);
-        }
-    }
     let binding = SetBinding {
         set: decision.set,
         token_hash: sha256_hex(&token),
@@ -429,9 +424,6 @@ pub(super) async fn finish(
     for one in &decision.approved {
         // A release is looked up on GitHub again.
         if let Some(refusal) = release::recheck(&state, &one.view).await {
-            return about(&one.view.id, refusal);
-        }
-        if let Some(refusal) = call_ended(&state, &one.view).await {
             return about(&one.view.id, refusal);
         }
     }

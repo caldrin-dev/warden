@@ -496,6 +496,11 @@ fn applying_0011_leaves_what_a_new_database_has() {
     assert_eq!(schema(&earlier), new);
     let counted = "requests counted_by_set boolean NO false";
     assert!(new.iter().any(|line| line == counted), "{new:#?}");
+    // Replacing a function drops its path, and then the session decides which tables it changes.
+    let keys = "CREATE OR REPLACE FUNCTION state.invalidate_agent_rules()";
+    let of_keys = new.iter().find(|line| line.starts_with(keys)).unwrap();
+    let path = "SET search_path TO 'pg_catalog', 'state', 'pg_temp'";
+    assert!(of_keys.contains(path), "{of_keys}");
     let named = |line: &&String| line.starts_with("automatic_decisions_for_one ");
     let limits: Vec<_> = new.iter().filter(named).collect();
     assert_eq!(

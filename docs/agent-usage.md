@@ -761,6 +761,10 @@ also in later launches and other sessions of this agent. The owner sees [what su
 covers](proxy-operation.md#always-approve-a-type-of-call). You cannot end it yourself: tell
 the owner if it is no longer needed.
 
+To have a permission for longer, ask again before you start a deployment, not during one.
+The new approval replaces the earlier one and ends the calls that it approved and that have
+not finished.
+
 `warden request nomad` exits 0 when the calls are approved, and also, without asking the
 owner, if they are allowed already for all of the time. The owner is not asked either for
 what this agent may not launch, or for an action that takes another resource: the command
