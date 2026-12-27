@@ -13,18 +13,21 @@ use crate::{
         revocation::{commit_ending, end_access},
     },
 };
+use sha2::{Digest as _, Sha256};
 use sqlx::{PgConnection, PgPool, Row as _};
 use warden_broker_proto::{
     Id,
     launch::LIVE_SECS,
-    operation::{Operation, Principal},
+    operation::{Digest, Operation, Principal},
 };
 
 mod by_rule;
 mod dispatch;
 mod ending;
+mod names;
 pub mod nomad;
 pub mod permission;
+pub mod tailscale;
 pub(crate) use by_rule::approved_by_rule;
 pub use dispatch::{Answer, Dispatch, Guard};
 pub(crate) use ending::{
@@ -59,6 +62,13 @@ pub enum Error {
     /// is another matter: that is [`Error::Uncertain`].
     #[error("{}", AuditError::CommitUnknown)]
     Unconfirmed,
+}
+
+/// The digest of an adapter's policy, whose text starts with its name and version.
+fn digest(policy: &str) -> Result<Digest, Error> {
+    hex::encode(Sha256::digest(policy.as_bytes()))
+        .parse()
+        .map_err(|_| Error::Refused)
 }
 
 impl From<sqlx::Error> for Error {

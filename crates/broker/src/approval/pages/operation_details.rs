@@ -24,6 +24,7 @@ pub(super) fn warning(action: &Action, logs: bool) -> Html {
             }
         } @else {
             (read_only_badge())
+            @if let Some(note) = action.note() { p.detail { (note) } }
         }
     }
 }
@@ -35,9 +36,11 @@ pub(super) fn stored_warning(call: &OperationAccess) -> Html {
 
 /// [`warning`] of a stored call in plain text, for History, where nothing can be decided.
 pub(super) fn past_warning(call: &OperationAccess) -> Html {
+    let action = Action::of(call);
     html! {
         span.detail {
-            (Action::of(call).danger().unwrap_or("Read-only"))
+            (action.danger().unwrap_or("Read-only"))
+            @if let Some(note) = action.note() { ". " (note) }
             @if call.logs { " " (LOG_DANGER) }
         }
     }
@@ -84,7 +87,7 @@ const fn unchecked(reach: Reach) -> Option<&'static str> {
             Some("Nomad finds it by ID and does not check this namespace, nor always the region.")
         }
         Reach::Unknown => Some("Warden cannot tell whether that limits it."),
-        Reach::Namespace | Reach::EveryRegion | Reach::Cluster => None,
+        Reach::Namespace | Reach::EveryRegion | Reach::Cluster | Reach::Tailnet => None,
     }
 }
 

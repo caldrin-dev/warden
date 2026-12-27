@@ -33,7 +33,10 @@ fn known(line: &str, body: &str) -> Option<(Action, Option<String>)> {
     let Permission {
         action: permission::Action::Nomad(action),
         resource,
-    } = policy.permission;
+    } = policy.permission
+    else {
+        panic!("{line} is no call to Nomad")
+    };
     match action {
         Action::Unclassified { method, path } => {
             let (said, rest) = line.split_once(' ').expect("a method and a path");

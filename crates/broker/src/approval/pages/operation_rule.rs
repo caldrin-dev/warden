@@ -32,7 +32,7 @@ pub(super) fn permission(agent: &AgentName, scope: &OperationScope) -> Html {
                 Reach::Namespace | Reach::EveryRegion => { " in " (namespace) }
                 Reach::ById => { " of " (namespace) }
                 Reach::ByIdInAnyRegion => { " of " (namespace) " and any region" }
-                Reach::Cluster | Reach::Unknown => "",
+                Reach::Cluster | Reach::Tailnet | Reach::Unknown => "",
             }
             @if scope.logs { ", and read one log of each deployment" }
         }
@@ -53,7 +53,7 @@ pub(super) fn permission(agent: &AgentName, scope: &OperationScope) -> Html {
                 "The rule is for calls that name " (namespace) " and this region. Warden cannot \
                  tell whether that limits them."
             },
-            Reach::Namespace | Reach::EveryRegion | Reach::Cluster => {}
+            Reach::Namespace | Reach::EveryRegion | Reach::Cluster | Reach::Tailnet => {}
         }
         (warning(action, scope.logs))
     }
