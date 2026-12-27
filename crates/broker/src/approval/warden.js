@@ -133,10 +133,11 @@
 
   /** Lets the decision follow the rest of the page if a warning would be out of sight while the
    *  buttons are not: under the pinned panel, or below the screen beside it. It then has to be
-   *  passed on the way to them, whatever the size of the screen and of the text. */
+   *  passed on the way to them, whatever the size of the screen and of the text. Returns what
+   *  pins the panel again, for the receipt. */
   const keepWarningsInView = (approval) => {
     // The server knows already that what this page names is too long for a pinned panel.
-    if (approval.classList.contains('unpinned')) return;
+    if (approval.classList.contains('unpinned')) return () => {};
     const panel = approval.lastElementChild;
     let width = null;
     const look = () => {
@@ -152,6 +153,7 @@
     };
     look();
     window.addEventListener('resize', look);
+    return () => approval.classList.remove('unpinned');
   };
 
   const setupApproval = () => {
@@ -159,7 +161,7 @@
     const deny = document.getElementById('deny');
     const approval = document.getElementById('approval');
     if (!deny || !approval) return;
-    keepWarningsInView(approval);
+    const pinAgain = keepWarningsInView(approval);
     const base = window.location.pathname.replace(/\/+$/, '');
 
     const duration = document.getElementById('grant-window');
@@ -258,6 +260,7 @@
         actions.append(anchor);
       };
       panel.replaceChildren();
+      pinAgain();
       if (approved) {
         if (Number.isSafeInteger(done.not_after)) {
           const end = new Date(done.not_after * 1000);

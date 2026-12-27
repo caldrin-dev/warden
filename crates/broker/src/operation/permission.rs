@@ -173,7 +173,11 @@ impl Permission {
     }
 }
 
-/// What an agent asks for ahead, in one line, as [`summary`] is for a call.
+/// The region of a call that names none, unless the target says another.
+const USUAL_REGION: &str = "global";
+
+/// What an agent asks for ahead, in one line, as [`summary`] is for a call. The region is named
+/// if it is not the usual one, and the log if the agent gets one.
 #[must_use]
 pub fn summary_ahead(wanted: &OperationPermission) -> String {
     let Ok(Permission { action, resource }) = Permission::asked(wanted) else {
@@ -193,6 +197,13 @@ pub fn summary_ahead(wanted: &OperationPermission) -> String {
     {
         line.push(' ');
         line.push_str(&part);
+    }
+    if let Some(region) = place.region.filter(|region| region != USUAL_REGION) {
+        line.push_str(", region ");
+        line.push_str(&region);
+    }
+    if wanted.logs {
+        line.push_str(", and read one log of each deployment");
     }
     line
 }

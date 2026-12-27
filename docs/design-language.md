@@ -153,7 +153,8 @@ WCAG AA contrast in both modes.
   monospace. Wrap only at hyphens. Put the hex form under Technical details.
   On lists, keep both forms together inside the relevant details disclosure.
 - **Grant duration**. The **Access for** row shows the current choice. For calls of `warden launch`
-  asked for ahead it reads **Without asking you for**, as approving gives no grant. Expand
+  asked for ahead it reads **Without asking you for**, as approving gives no grant, and the page says
+  why it has no Approve once: no call is made yet. Expand
   it to see the original request, editable duration and three presets
   (15 minutes, 1 day and 30 days). The selected preset uses `aria-pressed`
   and a 2 px `--primary` border with 3:1 contrast against its track and fill.
