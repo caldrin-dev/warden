@@ -120,8 +120,8 @@ WCAG AA contrast in both modes.
   policy file of a tailnet. On Pending, Access and the pages of a rule, another plain line follows
   when there is more to know of the call, such as that its token has every tag of the tailnet; the
   approval page says it with what the call does. On the page of a rule the note and these lines come
-  above its sentence when that names something of more than 128 characters. Every page takes these words, and what the call does, from its type of
-  call, so that they are the same on all of them. A call whose type warden does not know, or can no
+  above its sentence when that names something of more than 128 characters. Every page takes these
+  words, and what the call does, from its type of call, so that they are the same on all of them. A call whose type warden does not know, or can no
   longer read, has the note. The note adds a sentence when a deployment also returns a log. Then what
   the call targets, as warden reads it (`.target`, 14 px): namespace, region and, for a
   registration, a plan or a deployment, the job. For Tailscale it is the tailnet. Then the call, method and path, and for a

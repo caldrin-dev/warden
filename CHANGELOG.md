@@ -18,13 +18,10 @@ without them, and 0.38.0 refuses the database once 0012 is applied.
   files <dir>` writes its two public files, for you to publish, and `warden-server doctor` checks what is
   published. Nothing uses it yet. An issuer item that cannot be used, such as one with a key that another
   item has, stops the whole broker at its next start: run doctor after you add or change it.
-
-### Added
-
 - Approval pages can say what a call to Tailscale's API does, warn when it is dangerous and list what
-  a new key can do. A call that warden cannot fully read is shown as unknown, in red. No target can be
-  a tailnet yet, so no such call can be made. See [Tailscale
-  calls](docs/proxy-operation.md#tailscale-calls).
+  a new or changed key can do. A call that warden cannot fully read is shown as unknown, in red. No
+  target can be a tailnet yet, so no such call can be made. See [Tailscale
+  calls](https://github.com/caldrin-dev/warden/blob/main/docs/proxy-operation.md#tailscale-calls).
 
 ### Changed
 
