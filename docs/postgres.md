@@ -418,8 +418,7 @@ installation, apply it as 0014 is, after 0017 and before you start the new broke
 ### Migration 0019
 
 [0019_app_launches.sql](../crates/broker/postgres/0019_app_launches.sql) lets the table `proxy_launches` hold the
-launches of trusted apps with the role `launcher`, beside those of agents. No route makes one yet. It adds these
-columns:
+launches of trusted apps with the role `launcher`, beside those of agents. It adds these columns:
 
 - `launcher_app`: the ID of the app, not its name: a removed app leaves its name free for another.
 - `principal`: whose launch it is, `agent:<name>` or `launcher:<app id>`, as `proxy_operations` and `proxy_closed`

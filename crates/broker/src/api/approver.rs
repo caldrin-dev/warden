@@ -6,7 +6,6 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
@@ -14,6 +13,7 @@ use warden_broker_proto::Id;
 use warden_broker_proto::approver::{DeviceKey, Enrolled, Statement, UnixSeconds};
 use warden_broker_proto::signing::Audience;
 
+use super::coded::{Nothing, Refused};
 use super::{ApiJson, Failure};
 use crate::AppState;
 use crate::approval::{Refusal, call_ended, check_policy};
@@ -27,31 +27,6 @@ use crate::requests::{ActingApp, CLOCK_WRONG, PendingView, RequestError};
 mod decision;
 
 pub(super) use self::decision::{decide, deny};
-
-/// Why a call failed.
-pub(super) enum Refused {
-    /// A reason that an app can act on, by its `code`.
-    Coded(StatusCode, &'static str, String),
-    /// Any other, as every route of the agent API answers it.
-    Plain(Failure),
-}
-
-#[derive(Serialize)]
-struct CodedError {
-    error: String,
-    code: &'static str,
-}
-
-impl IntoResponse for Refused {
-    fn into_response(self) -> Response {
-        match self {
-            Self::Coded(status, code, error) => {
-                (status, Json(CodedError { error, code })).into_response()
-            }
-            Self::Plain(failure) => failure.into_response(),
-        }
-    }
-}
 
 impl From<EnrolmentError> for Refused {
     fn from(e: EnrolmentError) -> Self {
@@ -76,18 +51,6 @@ impl From<ApproverError> for Refused {
             ApproverError::Internal(what) => return RequestError::Internal(what).into(),
         };
         Self::Coded(status, code, e.to_string())
-    }
-}
-
-impl From<RequestError> for Refused {
-    fn from(e: RequestError) -> Self {
-        Self::Plain(e.into())
-    }
-}
-
-impl From<sqlx::Error> for Refused {
-    fn from(e: sqlx::Error) -> Self {
-        RequestError::from(e).into()
     }
 }
 
@@ -478,11 +441,6 @@ pub(super) async fn list(
         devices: devices.collect(),
     }))
 }
-
-/// The body `{}`.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Nothing {}
 
 /// `POST /v1/approver/devices/{id}/remove`: one of its own. It can only reduce what is trusted,
 /// so it takes no passkey.

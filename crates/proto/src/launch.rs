@@ -2,13 +2,25 @@
 //! Base64 fields use the standard alphabet and padding. The first item of a
 //! header pair is a lower-case name, the second its base64-encoded bytes.
 
-use crate::{Ended, Goal, Id, TargetName, operation::Provider, release::RepoName, tailscale};
+use crate::{
+    Ended, Goal, Id, ParseError, SessionLabel, TargetName, names::is_principal_name,
+    operation::Provider, release::RepoName, tailscale,
+};
 use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::str::FromStr;
+
+#[cfg(test)]
+mod tests;
 
 /// The launch protocol of this version. In protocol 1, which names itself by leaving the field
 /// out, an operation ends with the lease that its launch had when it was made. From 2 on, the
 /// launcher renews its lease, and an operation lives as long as the current one.
 pub const LAUNCH_PROTOCOL: u8 = 2;
+
+/// The protocol of the launches of trusted apps, [`RegisterLaunch::protocol`]. An app has no
+/// launch of an earlier one.
+pub const APP_LAUNCH_PROTOCOL: u8 = 3;
 
 /// How long an approved call may be sent and answered, in seconds from its approval. For a
 /// deployment, all of its steps.
@@ -37,6 +49,93 @@ pub struct Registered {
     /// an earlier broker. An earlier launcher refuses an answer that has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tailnet: Option<String>,
+}
+
+/// The tool that runs a session of a trusted launcher, such as `claude`:
+/// `^[a-z0-9][a-z0-9-]{0,31}$`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct ToolName(String);
+
+impl TryFrom<String> for ToolName {
+    type Error = ParseError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if is_principal_name(&value) {
+            Ok(Self(value))
+        } else {
+            Err(ParseError::new(
+                "tool name",
+                "must match ^[a-z0-9][a-z0-9-]{0,31}$",
+            ))
+        }
+    }
+}
+string_newtype!(ToolName);
+
+/// What a trusted launcher calls the project and the session. Only words to show: nothing is
+/// allowed by them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Labels {
+    pub project: SessionLabel,
+    pub session: SessionLabel,
+}
+
+/// How a trusted app with the role `launcher` registers a launch.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegisterLaunch {
+    /// [`APP_LAUNCH_PROTOCOL`].
+    pub protocol: u8,
+    pub session: Id,
+    pub generation: Id,
+    pub project: Id,
+    pub provider: ToolName,
+    pub labels: Labels,
+}
+
+impl RegisterLaunch {
+    /// Checks what the types leave open: the protocol, that the three IDs differ, and the labels
+    /// by the rules for a label stated now.
+    ///
+    /// # Errors
+    /// The first of them that does not hold.
+    pub fn check_new(&self) -> Result<(), ParseError> {
+        if self.protocol != APP_LAUNCH_PROTOCOL {
+            return Err(ParseError::new("protocol", "must be 3"));
+        }
+        if self.session == self.generation
+            || self.session == self.project
+            || self.project == self.generation
+        {
+            let why = "session, generation and project must differ";
+            return Err(ParseError::new("launch", why));
+        }
+        self.labels.project.check_new()?;
+        self.labels.session.check_new()
+    }
+}
+
+/// The answer to [`RegisterLaunch`].
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LaunchRegistered {
+    /// What the calls of the launch show, as `Authorization: WardenLaunch <credential>`. Warden
+    /// gives it only here.
+    pub credential: String,
+    /// When the lease ends, in unix seconds. From then on the launch is over.
+    pub end_before: i64,
+    /// How often to renew the lease, in seconds.
+    pub renew_after_secs: u32,
+}
+
+/// The answer to the renewal of a lease.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Renewed {
+    /// When the lease ends now, in unix seconds.
+    pub end_before: i64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,13 +185,13 @@ impl Deploy {
     ///
     /// # Errors
     /// Refuse an unencodable descriptor.
-    pub fn digest(&self) -> Result<crate::operation::Digest, crate::ParseError> {
+    pub fn digest(&self) -> Result<crate::operation::Digest, ParseError> {
         use sha2::{Digest as _, Sha256};
         let mut hash = Sha256::new();
         hash.update(b"warden-nomad-deploy-v1\0");
         hash.update(
             serde_json::to_vec(self)
-                .map_err(|_| crate::ParseError::new("deployment", "invalid descriptor"))?,
+                .map_err(|_| ParseError::new("deployment", "invalid descriptor"))?,
         );
         hex::encode(hash.finalize()).parse()
     }

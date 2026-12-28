@@ -1,7 +1,7 @@
-//! What a launcher may ask for: a list of projects and the permissions of each. No call reads it
-//! yet. Once a launcher can ask for something, a call outside the list will be refused without
-//! asking the owner. An entry is a permission of the project, never of one session. Only the
-//! operator of the host replaces it. No route does.
+//! What a launcher may ask for: a list of projects and the permissions of each. A launch can be
+//! registered only for a project that is in it. Once a launcher can ask for something, a call
+//! outside the list will be refused without asking the owner. An entry is a permission of the
+//! project, never of one session. Only the operator of the host replaces it. No route does.
 
 use std::collections::{HashMap, HashSet};
 
@@ -213,13 +213,21 @@ pub(super) fn listing(entries: &[Entry]) -> serde_json::Result<String> {
 pub async fn show(pool: &PgPool, app: &AppName) -> Result<Vec<Entry>> {
     let mut conn = pool.acquire().await?;
     let id = trusted(&mut conn, app).await?;
-    let rows: Vec<(String, String, Option<i64>, String)> = sqlx::query_as(
+    let rows = sqlx::query_as(
         "SELECT project, repository, repository_id, permission
          FROM proxy_launcher_policy WHERE launcher_app = $1 ORDER BY revision",
     )
     .bind(id.as_str())
     .fetch_all(&mut *conn)
     .await?;
+    entries(rows).with_context(|| format!("the stored enrolment of {app}"))
+}
+
+/// A row of an app: the project, the repository, its ID and the permission.
+type Row = (String, String, Option<i64>, String);
+
+/// The entries that `rows` hold, all of which could be enrolled together now.
+fn entries(rows: Vec<Row>) -> Result<Vec<Entry>> {
     let entries = rows
         .into_iter()
         .map(|(project, repository, repository_id, permission)| {
@@ -231,9 +239,33 @@ pub async fn show(pool: &PgPool, app: &AppName) -> Result<Vec<Entry>> {
             })
         })
         .collect::<Result<Vec<_>>>()
-        .with_context(|| format!("the stored enrolment of {app} cannot be read"))?;
-    check(&entries).with_context(|| format!("the stored enrolment of {app} is not valid"))?;
+        .context("it cannot be read")?;
+    check(&entries).context("it is not valid")?;
     Ok(entries)
+}
+
+/// Whether the launcher `app` may ask for anything in `project` now. Without that, a call is
+/// refused with nobody asked.
+///
+/// # Errors
+/// The database failed, or what is stored for the project could not be enrolled now: whoever
+/// asks must refuse then.
+pub(crate) async fn is_enrolled(
+    conn: &mut PgConnection,
+    app: &Id,
+    project: &Id,
+) -> Result<bool, RequestError> {
+    let rows = sqlx::query_as(
+        "SELECT project, repository, repository_id, permission
+         FROM proxy_launcher_policy WHERE launcher_app = $1 AND project = $2 ORDER BY revision",
+    )
+    .bind(app.as_str())
+    .bind(project.as_str())
+    .fetch_all(conn)
+    .await?;
+    let entries = entries(rows)
+        .map_err(|e| RequestError::Corrupt(format!("the enrolment of the app {app}: {e:#}")))?;
+    Ok(!entries.is_empty())
 }
 
 /// Replace all that the launcher `app` may ask for with `input`, a JSON list, in one transaction

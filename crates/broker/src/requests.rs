@@ -599,7 +599,7 @@ impl Requests {
 }
 
 /// Read a validated string column.
-fn parse<T>(row: &PgRow, column: &str) -> Result<T, RequestError>
+pub(crate) fn parse<T>(row: &PgRow, column: &str) -> Result<T, RequestError>
 where
     T: TryFrom<String, Error = warden_broker_proto::ParseError>,
 {

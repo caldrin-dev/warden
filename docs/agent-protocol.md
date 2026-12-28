@@ -664,7 +664,8 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
 
 ### Trusted launcher registration
 
-All launch routes require the [enrolled launcher](postgres.md#trusted-launchers)
+This section is about the launches of `warden launch`. A [trusted app](launchers.md) registers its own on
+the same routes. All launch routes of an agent require the [enrolled launcher](postgres.md#trusted-launchers)
 to use the same authentication on every call, including WebSocket upgrades.
 Use [trusted device authentication](#trusted-device-authentication) or
 sign the exact request with a fresh nonce and the pinned broker audience.

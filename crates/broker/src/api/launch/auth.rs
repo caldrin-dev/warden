@@ -1,0 +1,213 @@
+//! Who calls by the launch of a trusted app: whoever shows its credential, `wdl_` and 32 random
+//! bytes in base64url. Warden gave it to the app once and keeps only its SHA-256.
+
+use axum::extract::FromRequestParts;
+use axum::http::StatusCode;
+use axum::http::header::AUTHORIZATION;
+use axum::http::request::Parts;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use sqlx::Row as _;
+use warden_broker_proto::operation::Principal;
+use warden_broker_proto::{AppName, Id};
+
+use crate::AppState;
+use crate::agents::key_hash;
+use crate::api::coded::Refused;
+use crate::launcher::enrolment::is_enrolled;
+use crate::operation::is_launcher;
+use crate::requests::launches::Ending;
+use crate::requests::{RequestError, parse};
+use crate::signed::has_signing_headers;
+
+/// The scheme of `Authorization` for a credential of a launch.
+pub(super) const SCHEME: &str = "WardenLaunch";
+
+/// What every credential of a launch starts with.
+pub(super) const PREFIX: &str = "wdl_";
+
+/// Extractor: the launch whose credential came as `Authorization: WardenLaunch wdl_…`. Its lease
+/// goes on, it was not closed, its app holds the role `launcher`, and its project is enrolled. All
+/// of that is read for each request. What gives something asks
+/// [`is_app_launch_live`](crate::operation::is_app_launch_live) again in its own transaction.
+///
+/// Whoever shows no credential of a launch gets 401, without being told what was wrong with it.
+pub(in crate::api) struct AppLaunch(Launch);
+
+/// Extractor: as [`AppLaunch`], also of a launch that is over or not enrolled any more. Only for
+/// what ends the launch.
+pub(super) struct AnyLaunch(pub(super) Launch);
+
+/// A launch of a trusted app.
+pub(in crate::api) struct Launch {
+    /// The ID of the app.
+    pub(super) app: Id,
+    /// Its name.
+    pub(super) name: AppName,
+    /// Which launch of the app it is.
+    pub(super) generation: Id,
+    /// Its project.
+    pub(super) project: Id,
+}
+
+impl AppLaunch {
+    /// The launch.
+    pub(super) fn into_launch(self) -> Launch {
+        self.0
+    }
+}
+
+impl Launch {
+    /// How the ledger names its app.
+    pub(super) fn principal(&self) -> Principal {
+        Principal::Launcher(self.app.clone())
+    }
+
+    /// End it for good if its lease is over, so that no clock that is set back makes it live again
+    /// for whoever is told that it is over. Returns whether it is.
+    pub(super) async fn lapse(&self, state: &AppState) -> Result<bool, Refused> {
+        let who = self.principal();
+        let ended = state
+            .requests
+            .end_launch(&who, &self.generation, Ending::Lapsed);
+        ended.await.map_err(unavailable)
+    }
+}
+
+fn unauthorized() -> Refused {
+    let why = "unauthorized".to_owned();
+    Refused::Coded(StatusCode::UNAUTHORIZED, "unauthorized", why)
+}
+
+/// The refusal of a call by a launch that ended.
+pub(super) fn launch_over() -> Refused {
+    let why = "the launch is over: register a new one".to_owned();
+    Refused::Coded(StatusCode::GONE, "launch_over", why)
+}
+
+/// The refusal of a project that the launcher may ask nothing for.
+pub(super) fn not_enrolled() -> Refused {
+    let why = "the launcher is not enrolled for this project".to_owned();
+    Refused::Coded(StatusCode::FORBIDDEN, "not_enrolled", why)
+}
+
+/// The answer to a call that failed here with `e`, which only the server's log has.
+pub(super) fn unavailable(e: impl Into<RequestError>) -> Refused {
+    tracing::error!(error = %e.into(), "the call of a launcher failed");
+    not_now()
+}
+
+fn not_now() -> Refused {
+    let why = "launch state unavailable: try again".to_owned();
+    Refused::Coded(StatusCode::SERVICE_UNAVAILABLE, "unavailable", why)
+}
+
+/// Now, by a clock that can judge a lease.
+pub(super) fn usable_now(state: &AppState) -> Result<i64, Refused> {
+    state.clock.usable_now().ok_or_else(not_now)
+}
+
+/// The hash of the one credential that `parts` have, if they have nothing else that says who
+/// calls, and no query.
+fn shown(parts: &Parts) -> Option<String> {
+    if parts.uri.query().is_some() || has_signing_headers(&parts.headers) {
+        return None;
+    }
+    let mut values = parts.headers.get_all(AUTHORIZATION).iter();
+    let value = values.next().filter(|_| values.next().is_none())?;
+    let value = value.to_str().ok()?;
+    let credential = value.strip_prefix(SCHEME)?.strip_prefix(' ')?;
+    let random = URL_SAFE_NO_PAD.decode(credential.strip_prefix(PREFIX)?);
+    random
+        .is_ok_and(|bytes| bytes.len() == 32)
+        .then(|| key_hash(credential))
+}
+
+/// What a launch is at some time.
+struct Found {
+    launch: Launch,
+    /// It was closed, or its app is no launcher.
+    is_ended: bool,
+    is_lapsed: bool,
+    has_begun: bool,
+}
+
+/// The launch whose credential `parts` show, at `now`. The lookup is by the hash of what is
+/// random, so how long it takes says nothing of a credential that is stored.
+async fn find(parts: &Parts, state: &AppState, now: i64) -> Result<Found, Refused> {
+    let hash = shown(parts).ok_or_else(unauthorized)?;
+    let row = sqlx::query(concat!(
+        "SELECT t.id, t.name, l.generation, l.project,
+             l.confirmed_before <= $2 AS is_lapsed, l.started <= $2 AS has_begun,
+             EXISTS (SELECT 1 FROM proxy_closed c
+                     WHERE (c.principal, c.generation) = (l.principal, l.generation)) OR NOT ",
+        is_launcher!("l.launcher_app", "$2"),
+        " AS is_ended
+         FROM proxy_launches l JOIN trusted_apps t ON t.id = l.launcher_app
+         WHERE l.credential_hash = $1"
+    ))
+    .bind(hash)
+    .bind(now)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(unavailable)?
+    .ok_or_else(|| {
+        tracing::warn!("a call was refused: it shows no credential of a launch");
+        unauthorized()
+    })?;
+    let found = || -> Result<Found, RequestError> {
+        Ok(Found {
+            launch: Launch {
+                app: parse(&row, "id")?,
+                name: parse(&row, "name")?,
+                generation: parse(&row, "generation")?,
+                project: parse(&row, "project")?,
+            },
+            is_ended: row.try_get("is_ended")?,
+            is_lapsed: row.try_get("is_lapsed")?,
+            has_begun: row.try_get("has_begun")?,
+        })
+    };
+    found().map_err(unavailable)
+}
+
+impl FromRequestParts<AppState> for AnyLaunch {
+    type Rejection = Refused;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Refused> {
+        // Which launch it is does not depend on the time.
+        let found = find(parts, state, state.clock.now()).await?;
+        Ok(Self(found.launch))
+    }
+}
+
+impl FromRequestParts<AppState> for AppLaunch {
+    type Rejection = Refused;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Refused> {
+        let now = usable_now(state)?;
+        let found = find(parts, state, now).await?;
+        let launch = found.launch;
+        if found.is_ended {
+            return Err(launch_over());
+        }
+        if found.is_lapsed {
+            // Its launcher may have renewed it since it was read.
+            return Err(if launch.lapse(state).await? {
+                launch_over()
+            } else {
+                not_now()
+            });
+        }
+        // The clock was set back since, so it does not say whether the lease goes on.
+        if !found.has_begun {
+            return Err(not_now());
+        }
+        let mut conn = state.pool.acquire().await.map_err(unavailable)?;
+        let is_allowed = is_enrolled(&mut conn, &launch.app, &launch.project).await;
+        if !is_allowed.map_err(unavailable)? {
+            return Err(not_enrolled());
+        }
+        Ok(Self(launch))
+    }
+}

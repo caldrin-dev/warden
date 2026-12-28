@@ -143,12 +143,13 @@ end. For now, an app can read its own roles. One with the role `approval_screen`
 [enrolment of an approver device](#approval-binding), and list and remove those that it enrolled. It can
 [read any waiting request](#approval-binding) whose ID it knows, of every agent, deny it, and carry the signed
 decision of an approver device that it enrolled. It cannot approve by itself. The role `launcher` lets
-an app do nothing more yet.
+an app register, renew and close launches of its own, for the projects that the operator enrolled. A launch gives no
+access.
 
 What a launcher may ask for is a [list that the operator
 enrols](trusted-apps.md#what-a-launcher-may-ask-for) on the server, by project and permission. It is there so
-that whoever has the key of a launcher can ask for nothing outside it, nor have the owner asked. For now warden
-only stores it, and no call reads it. No page and no API call changes it: the service role can only read it, and the
+that whoever has the key of a launcher can ask for nothing outside it, nor have the owner asked. For now
+only the registration of a launch reads it: a launch of any other project is refused. No page and no API call changes it: the service role can only read it, and the
 schema owner writes it. It cannot hold a sensitive GitHub permission or SSH as `root`. A permission on
 GitHub names the repository by its ID too, so that another repository that takes over the name is not meant.
 The list outlives the end of the role, and counts again when the owner approves the role again: the operator

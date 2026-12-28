@@ -1,10 +1,12 @@
 //! Trusted apps with the role `launcher`.
 
 use axum::http::StatusCode;
-use warden_broker::testkit::{TestBroker, TrustedAppKey};
+use warden_broker::testkit::wait::within_hang;
+use warden_broker::testkit::{TestBroker, TrustedAppKey, hold_write_lock};
 use warden_broker_proto::{AppRole, Window};
 
 mod enrolment;
+mod launches;
 mod ledger;
 
 /// The agent that asks to trust an app.
@@ -17,6 +19,31 @@ async fn with_launcher() -> (TestBroker, TrustedAppKey) {
     let app = TrustedAppKey::new(&broker, "desk-app");
     trust(&broker, &app, AppRole::Launcher).await;
     (broker, app)
+}
+
+/// What `call` gives if it waits for the write lock while `secs` pass on the broker's clock.
+async fn delayed<T>(broker: &TestBroker, secs: i64, call: impl Future<Output = T>) -> T {
+    let mut lock = hold_write_lock(&broker.state().pool).await;
+    let passing = async {
+        within_hang("a call waiting for the write lock", async {
+            let waiting = "SELECT EXISTS (SELECT 1 FROM pg_locks held JOIN pg_locks waits
+                               USING (locktype, database, classid, objid, objsubid)
+                           WHERE held.pid = pg_backend_pid() AND held.granted
+                               AND NOT waits.granted)";
+            while !sqlx::query_scalar::<_, bool>(waiting)
+                .fetch_one(&mut *lock)
+                .await
+                .unwrap()
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        broker.clock.advance(secs);
+        lock.commit().await.unwrap();
+    };
+    let (done, ()) = tokio::join!(call, passing);
+    done
 }
 
 /// Trust `app` as `role` for an hour.

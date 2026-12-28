@@ -4,7 +4,10 @@
 //! request ([`signed::verify`]) or the owner's Tailscale identity with a
 //! bearer key (see [`AuthedAgent`]). `/v1/apps/self` and `/v1/approver/*`
 //! take a trusted app instead, and only that (`identity::TrustedApp`), the
-//! second with a role (`identity::WithRole`). Every route
+//! second with a role (`identity::WithRole`). `/v1/launch/register` and
+//! `/v1/launch/close` take an agent, or such an app with a role, and
+//! `/v1/launch/renew` the credential of an app's launch
+//! (`launch::auth::AppLaunch`), which also closes that launch. Every route
 //! refuses requests that came through Tailscale Funnel ([`refuse_funnel`]).
 
 use std::time::Duration;
@@ -33,6 +36,7 @@ use crate::signed;
 
 mod approver;
 mod apps;
+mod coded;
 mod commit_signing;
 mod github_token;
 pub(crate) mod launch;
@@ -172,6 +176,10 @@ fn launch_routes(
         .route(
             "/v1/launch/register",
             agent(post(launch::register), BODY_LIMIT),
+        )
+        .route(
+            "/v1/launch/renew",
+            agent(post(launch::app::renew), BODY_LIMIT),
         )
         .route("/v1/launch/close", ending(post(launch::close), BODY_LIMIT))
         .route(

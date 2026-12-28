@@ -1,6 +1,8 @@
 //! The entries of launchers: trusted apps that say where a call comes from.
 
 use serde::{Deserialize, Serialize};
+use warden_broker_proto::launch::ToolName;
+use warden_broker_proto::operation::Principal;
 use warden_broker_proto::{AppName, Id};
 
 /// The fields of [`super::AuditEvent::LauncherEnrolment`].
@@ -15,4 +17,36 @@ pub struct LauncherEnrolment {
     pub digest: String,
     /// How many permissions the list has, 0 if this ended all of them.
     pub entries: usize,
+}
+
+/// The fields of [`super::AuditEvent::LaunchRegistered`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LaunchRegistered {
+    /// The ID of the app, which no later app with its name has.
+    pub app_id: Id,
+    /// Its name.
+    pub app: AppName,
+    /// The session, as the app names it.
+    pub session: Id,
+    /// Which launch of the app it is.
+    pub generation: Id,
+    /// The project, which was enrolled for the app.
+    pub project: Id,
+    /// The tool that runs the session.
+    pub provider: ToolName,
+    /// When its lease ends.
+    pub end_before: i64,
+}
+
+/// The fields of [`super::AuditEvent::LaunchRenewed`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LaunchRenewed {
+    /// Whose launch it is.
+    pub principal: Principal,
+    /// Which launch.
+    pub generation: Id,
+    /// When its lease ends now.
+    pub end_before: i64,
 }

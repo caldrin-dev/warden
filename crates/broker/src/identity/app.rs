@@ -130,6 +130,13 @@ impl RequiredRole for ApprovalScreen {
     const ROLE: AppRole = AppRole::ApprovalScreen;
 }
 
+/// [`AppRole::Launcher`].
+pub(crate) enum Launcher {}
+
+impl RequiredRole for Launcher {
+    const ROLE: AppRole = AppRole::Launcher;
+}
+
 /// Extractor: a [`TrustedApp`] that holds the role `R` now. Anyone else gets 401 as there, and an
 /// app 403 if it never had the role, or the role ended or was removed.
 pub(crate) struct WithRole<R: RequiredRole> {

@@ -1,5 +1,5 @@
-//! Launches of trusted apps in the ledger, beside those of agents. No route makes one of an app, so
-//! the tests store the rows.
+//! Launches of trusted apps in the ledger, beside those of agents. The tests store the rows of both,
+//! as no route gives an app a call to approve.
 
 use http::{Method, uri::PathAndQuery};
 use sha2::{Digest as _, Sha256};

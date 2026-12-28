@@ -4,8 +4,8 @@ A launcher is a [trusted app](trusted-apps.md) with the role `launcher`: a progr
 says which session and project a call comes from. Warden will believe it about that, and about nothing else.
 It approves nothing and makes no rule.
 
-**For now a launcher can ask for nothing.** Warden already stores what each one may ask for, and no call
-uses that yet. This page is about that list, the enrolment.
+**For now a launcher can ask for no access.** Warden stores what each one may ask for, and a launcher can
+register a launch only for a project on that list. This page is about the list, the enrolment.
 
 It is not about [`warden launch`](agent-usage.md#standalone-launcher), which an agent uses with [policies of its
 own](postgres.md#trusted-launchers).

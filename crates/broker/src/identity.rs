@@ -18,7 +18,7 @@ use crate::signed::{self, SignedAgent, SignedApp};
 
 mod app;
 
-pub(crate) use self::app::{ApprovalScreen, HeldRole, TrustedApp, WithRole, is_held};
+pub(crate) use self::app::{ApprovalScreen, HeldRole, Launcher, TrustedApp, WithRole, is_held};
 
 /// Header set by Tailscale Serve with the authenticated user's login.
 const TAILSCALE_LOGIN_HEADER: &str = "Tailscale-User-Login";

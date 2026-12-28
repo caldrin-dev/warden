@@ -19,7 +19,7 @@ pub use self::github_token::{
     GithubGrantUnusedEnded, GithubRepositoriesResolved, GithubTokenGrantReplaced,
     GithubTokenMinted, GithubTokenRefusalsHeld, GithubTokenRefused, GithubUnscopedEnded,
 };
-pub use self::launcher::LauncherEnrolment;
+pub use self::launcher::{LaunchRegistered, LaunchRenewed, LauncherEnrolment};
 pub use self::operation::{
     NativeClosed, NativeCommitSigned, NativeOperation, NativeRefusalsHeld, ProxyOperation,
 };
@@ -662,6 +662,10 @@ pub enum AuditEvent {
     },
     /// The operator replaced all that a launcher may ask for.
     LauncherEnrolment(LauncherEnrolment),
+    /// A trusted app registered a launch. Neither its credential nor its labels are here.
+    LaunchRegistered(LaunchRegistered),
+    /// The lease of such a launch was renewed.
+    LaunchRenewed(LaunchRenewed),
     /// A proxy operation changed state. The request bytes stay out of the log.
     ProxyOperation(ProxyOperation),
     /// The Tailscale identity that warden makes for one approved call. Its token is never here.

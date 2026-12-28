@@ -8,8 +8,8 @@ app's machine asks for it, and you approve it with your passkey, for a time that
 It can also [read a waiting request](approver-devices.md#getting-a-statement) whose ID it knows, with
 everything that a call of `warden launch` sends, [deny it](approver-devices.md#denying), and carry [the signed
 decision](approver-devices.md#sending-a-decision) of an approver device that it enrolled. It cannot approve anything itself.
-The role `launcher` lets an app do nothing yet: you can already store [what it may ask
-for](#what-a-launcher-may-ask-for), and no call uses that so far. See [Launchers](launchers.md). You [see and remove the
+The role `launcher` lets an app register, renew and close launches of the projects that you
+[enrolled for it](#what-a-launcher-may-ask-for). It can ask for no access yet. See [Launchers](launchers.md). You [see and remove the
 apps](#seeing-and-removing-apps) on a page of their own.
 
 ## Roles
@@ -126,9 +126,9 @@ agent with the same. Those under `/v1/approver/` are for an approval screen, and
 ## What a launcher may ask for
 
 The operator of the server enrols what an app with the role `launcher` may ask for: a list of projects, with
-the permissions of each. This is its enrolment. **For now warden only stores it**: no call with which a
-launcher asks for something exists yet. **Once a launcher can ask for something, a call outside the list will
-be refused without asking you.** An entry gives no access by itself.
+the permissions of each. This is its enrolment. A launch of a project that is not on the list is refused.
+**For now warden only stores the permissions**: no call with which a launcher asks for something exists yet.
+**Once a launcher can ask for something, a call outside the list will be refused without asking you.** An entry gives no access by itself.
 
 Only this command changes it, on the server and as the schema owner. No page and no API call does. It reads
 the whole list from standard input, and puts it in place of the one before:
