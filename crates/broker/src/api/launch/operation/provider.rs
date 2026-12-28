@@ -1,0 +1,215 @@
+//! What a call of a launch is, whichever provider it goes to.
+
+use http::StatusCode;
+use warden_broker_proto::TargetName;
+use warden_broker_proto::operation::{Digest, Provider, Request};
+
+use super::{AppState, Failure, Launch, denied, unavailable};
+use crate::operation::permission::Permission;
+use crate::operation::{Guard, Reply, Sent, nomad, tailscale};
+use crate::policy::TailscaleTarget;
+use crate::requests::Place;
+
+/// What the owner is told when warden does not know what it can give a call.
+const NO_CEILING: &str =
+    "Warden could not read what it may do in Tailscale. This call may be refused.";
+
+/// The owner reviews this alongside the exact request.
+pub(super) struct Policy {
+    pub(super) provider: Provider,
+    /// The job that a registration or a plan of Nomad's names.
+    pub(super) job: Option<String>,
+    pub(super) authority: Digest,
+    pub(super) output: Digest,
+    pub(super) effects: String,
+    pub(super) disclosure: String,
+    pub(super) permission: Permission,
+    /// The destination of the tailnet that this was told for, which can have changed since.
+    told_for: Option<String>,
+}
+
+impl From<nomad::Classification> for Policy {
+    fn from(found: nomad::Classification) -> Self {
+        Self {
+            provider: found.provider,
+            job: found.job,
+            authority: found.authority,
+            output: found.output,
+            effects: found.effects,
+            disclosure: found.disclosure,
+            permission: found.permission,
+            told_for: None,
+        }
+    }
+}
+
+impl Policy {
+    /// What `request` is, as Nomad's or as one to `tailnet`.
+    ///
+    /// # Errors
+    /// A call that warden does not send.
+    pub(super) fn of(
+        request: Request<'_>,
+        tailnet: Option<&TailscaleTarget>,
+    ) -> Result<Self, Failure> {
+        if !tailscale::is_call(request) {
+            let found = nomad::classify(request).map_err(|_| denied())?;
+            return Ok(found.into());
+        }
+        let target = tailnet.ok_or_else(unavailable)?;
+        let found = tailscale::classify_for(request, target).map_err(|e| refused(e.to_string()))?;
+        Ok(Self::to_tailnet(found, target))
+    }
+
+    fn to_tailnet(found: tailscale::Classification, target: &TailscaleTarget) -> Self {
+        Self {
+            provider: found.provider,
+            job: None,
+            authority: found.authority,
+            output: found.output,
+            effects: found.effects,
+            disclosure: found.disclosure.to_owned(),
+            permission: found.permission,
+            told_for: Some(target.destination.clone()),
+        }
+    }
+
+    /// What `request` of `launch` is, before the owner is asked. Reads the backend only if
+    /// warden knows nothing of the tailnet yet or would refuse the call for what it knows, which
+    /// the owner can have corrected since. It then takes a place among the requests of the agent
+    /// first: one past its limits makes the broker read nothing.
+    ///
+    /// # Errors
+    /// A call that warden does not send, or that needs more than it can give; the limits of the
+    /// agent; failures to read the target.
+    pub(super) async fn proposed(
+        state: &AppState,
+        launch: &Launch,
+        request: Request<'_>,
+    ) -> Result<(Self, Option<Place>), Failure> {
+        if !tailscale::is_call(request) {
+            return Ok((Self::of(request, None)?, None));
+        }
+        if let Some(known) = state.ceilings.target(&launch.target)
+            && let Ok(policy) = Self::within(state, &launch.target, request, &known)
+        {
+            return Ok((policy, None));
+        }
+        let place = state.requests.take_place(&launch.agent).await?;
+        let target = tailnet(state, launch).await?;
+        let policy = Self::within(state, &launch.target, request, &target)?;
+        Ok((policy, Some(place)))
+    }
+
+    /// The same for the target as it is `now`, which was just read. The rule or the place that
+    /// let the call in holds only if it still needs the same permission.
+    ///
+    /// # Errors
+    /// Also a permission that is another one now: the next try finds it.
+    pub(super) fn still(
+        self,
+        state: &AppState,
+        launch: &Launch,
+        request: Request<'_>,
+        now: &Digest,
+    ) -> Result<Self, Failure> {
+        if self
+            .told_for
+            .as_ref()
+            .is_none_or(|told| told == now.as_str())
+        {
+            return Ok(self);
+        }
+        let target = state.ceilings.target(&launch.target);
+        let target = target.ok_or_else(unavailable)?;
+        let policy = Self::within(state, &launch.target, request, &target)?;
+        let is_same = policy.permission == self.permission && policy.provider == self.provider;
+        if !is_same || target.destination != now.as_str() {
+            return Err(unavailable());
+        }
+        Ok(policy)
+    }
+
+    /// What `request` to the tailnet `target`, named `name`, is, if warden can give it what it
+    /// needs.
+    fn within(
+        state: &AppState,
+        name: &TargetName,
+        request: Request<'_>,
+        target: &TailscaleTarget,
+    ) -> Result<Self, Failure> {
+        let found = tailscale::classify_for(request, target).map_err(|e| refused(e.to_string()))?;
+        let ceiling = state.ceilings.get(name, &target.destination);
+        let given = found.needs.given(ceiling.as_ref());
+        let mut policy = Self::to_tailnet(found, target);
+        let Some(ceiling) = ceiling else {
+            if !policy.effects.is_empty() {
+                policy.effects.push(' ');
+            }
+            policy.effects.push_str(NO_CEILING);
+            return Ok(policy);
+        };
+        let (scopes, tags) = given.ok_or_else(unavailable)?;
+        if let Err(missing) = ceiling.allows(&scopes, &tags) {
+            let kind = if tags.contains(&missing) {
+                "tags"
+            } else {
+                "scopes"
+            };
+            return Err(refused(format!(
+                "Tailscale target {name} may not be given {missing}: it is not in the parent \
+                 identity's {kind}."
+            )));
+        }
+        Ok(policy)
+    }
+}
+
+fn refused(why: String) -> Failure {
+    Failure::Client(StatusCode::FORBIDDEN, why)
+}
+
+/// The tailnet of `launch` as it is now, which is kept for the next calls to it.
+///
+/// # Errors
+/// It cannot be read, or is not where the launch goes.
+async fn tailnet(state: &AppState, launch: &Launch) -> Result<TailscaleTarget, Failure> {
+    let target = state.backend.tailscale(&launch.target).await;
+    let target = target.map_err(|_| unavailable())?;
+    if target.origin.origin().ascii_serialization() != launch.origin {
+        return Err(denied());
+    }
+    state.ceilings.keep_target(&launch.target, target.clone());
+    Ok(target)
+}
+
+/// What an approval for a call of `launch` to `provider` is bound to, as it is now.
+///
+/// # Errors
+/// The target cannot be read, or is not where the launch goes.
+pub(super) async fn destination(
+    state: &AppState,
+    launch: &Launch,
+    provider: &Provider,
+) -> Result<Digest, Failure> {
+    let destination = match provider {
+        Provider::Nomad { .. } => {
+            let management = state.backend.nomad_management(&launch.target).await;
+            let management = management.map_err(|_| unavailable())?;
+            if management.origin() != launch.origin {
+                return Err(denied());
+            }
+            management.destination().to_owned()
+        }
+        Provider::Tailscale { .. } => tailnet(state, launch).await?.destination,
+    };
+    destination.parse().map_err(|_| denied())
+}
+
+/// Send the approved `request`.
+pub(super) async fn send(guard: Guard<'_>, request: Request<'_>) -> Sent<Reply> {
+    match &guard.scope().provider {
+        Provider::Nomad { .. } => nomad::execute(guard, request).await,
+        Provider::Tailscale { .. } => tailscale::execute(guard, request).await,
+    }
+}

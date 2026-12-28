@@ -1386,7 +1386,7 @@ is. There is no limit on how often an agent asks, so this call is never answered
   at `read_at` (Unix seconds). warden reads them every ten minutes, and a minute after a read that failed.
   An older `read_at` means that warden cannot read them any more, and they may have changed. While
   `read_at` is `null` it has not read them yet, and both lists are empty, which means unknown.
-  The field is left out when there is no such target, and by older brokers. No request for a Tailscale call exists yet.
+  The field is left out when there is no such target, and by older brokers. A call to one is a [launch operation](proxy-operation.md#tailscale-calls).
 - A target or secret the owner marked `list=name` appears with `destination` or
   `origin` set to `null`; one marked `list=hidden`, or with an invalid `list` value, is
   absent. Hiding changes only what

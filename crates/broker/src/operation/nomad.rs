@@ -1,6 +1,7 @@
 //! A broker-derived Nomad policy bound to one owner decision.
+use super::dispatch::Unready;
 use super::permission::Permission;
-use super::{Answer, Error, Guard, Sent, digest};
+use super::{Error, Guard, Reply, Sent, digest};
 use http::{HeaderValue, Method};
 use std::time::Duration;
 use warden_broker_proto::operation::{Digest, Operation, Provider, Request, Transport};
@@ -33,19 +34,6 @@ pub struct Classification {
     /// the call can do comes from it.
     pub permission: Permission,
     projection: Projection,
-}
-
-/// Only the permitted projection ever leaves the broker.
-pub struct Reply {
-    pub status: u16,
-    pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
-}
-
-impl Answer for Reply {
-    fn http_status(&self) -> u16 {
-        self.status
-    }
 }
 
 /// More than the parameters that a request target has room for. Go reads no parameter at all of
@@ -170,23 +158,6 @@ struct Prepared {
     token: zeroize::Zeroizing<String>,
     expiry: i64,
     policy: Classification,
-}
-
-/// Why a call is not ready to be sent. Nothing was sent either way.
-enum Unready {
-    /// Warden's own login or setup failed, with the provider's status if it refused.
-    Refused(Option<u16>),
-    /// The call or its launch is over, which whatever ended it has recorded.
-    Over,
-}
-
-impl<T> From<Unready> for Sent<T> {
-    fn from(why: Unready) -> Self {
-        match why {
-            Unready::Refused(status) => Self::Never(status),
-            Unready::Over => Self::Unknown,
-        }
-    }
 }
 
 async fn prepare(guard: &Guard<'_>, request: Request<'_>) -> Result<Prepared, Unready> {

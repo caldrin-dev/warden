@@ -114,7 +114,7 @@ async fn refresh(broker: &TestBroker) {
 }
 
 /// The ceiling that the broker has of the target as it is now.
-async fn kept_of(broker: &TestBroker) -> Option<Ceiling> {
+pub(super) async fn kept_of(broker: &TestBroker) -> Option<Ceiling> {
     let target = broker.backend.tailscale(&name()).await.unwrap();
     let ceilings = &broker.state().ceilings;
     ceilings.get(&name(), &target.destination)
@@ -125,10 +125,10 @@ async fn scopes(broker: &TestBroker) -> Option<BTreeSet<String>> {
 }
 
 /// The sweep of `broker`, until told to stop.
-struct Sweep(tokio::sync::watch::Sender<bool>, JoinHandle<()>);
+pub(super) struct Sweep(tokio::sync::watch::Sender<bool>, JoinHandle<()>);
 
 impl Sweep {
-    fn start(broker: &TestBroker) -> Self {
+    pub(super) fn start(broker: &TestBroker) -> Self {
         let (stop, stopped) = tokio::sync::watch::channel(false);
         let sweeper = tokio::spawn(sweep_with_step(
             broker.state().requests.clone(),
@@ -139,10 +139,20 @@ impl Sweep {
         Self(stop, sweeper)
     }
 
-    async fn stop(self) {
+    pub(super) async fn stop(self) {
         self.0.send(true).unwrap();
         within_hang("the sweep stopping", self.1).await.unwrap();
     }
+}
+
+/// How often the broker got to read what `parent` holds.
+fn reads(fake: &FakeTailscale, parent: &str) -> usize {
+    let path = format!("/keys/{parent}");
+    let calls = fake.calls();
+    let read = calls
+        .iter()
+        .filter(|call| call.path_and_query.contains(&path));
+    read.count()
 }
 
 /// Wait until the broker has a ceiling with the scopes `wanted`.
@@ -167,15 +177,15 @@ async fn the_broker_reads_the_ceiling_at_start_and_on_the_sweep() {
     holds(&broker, &["federated_keys", "users:read"]).await;
     let kept = kept_of(&broker).await.unwrap();
     assert_eq!(kept.read_at, TEST_START + 600);
-    // A token and a read each time, however often the sweep ran.
-    assert_eq!(fake.calls().len(), 4);
+    // One read each time, however often the sweep ran.
+    assert_eq!(reads(&fake, &parent), 2);
     sweep.stop().await;
 }
 
 /// Tailscale may not be in reach yet when the broker starts.
 #[tokio::test]
 async fn a_failed_read_is_tried_again_after_a_minute() {
-    let (broker, fake, _) = broker(&["federated_keys", "dns"]).await;
+    let (broker, fake, parent) = broker(&["federated_keys", "dns"]).await;
     fake.fail_next("/token-exchange", 503);
     let sweep = Sweep::start(&broker);
     within_hang("the first read", async {
@@ -188,7 +198,7 @@ async fn a_failed_read_is_tried_again_after_a_minute() {
     // The minute counts from the start of that read, which may still be ending.
     broker.clock.advance(60);
     holds(&broker, &["federated_keys", "dns"]).await;
-    assert_eq!(fake.calls().len(), 3);
+    assert_eq!(reads(&fake, &parent), 1);
     sweep.stop().await;
 }
 

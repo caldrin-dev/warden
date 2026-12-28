@@ -6,25 +6,30 @@ use super::{
 };
 use crate::{
     operation::{Status, nomad},
-    requests::{Admission, RequestError, automatic::CallType},
+    requests::{Admission, Place, RequestError, automatic::CallType},
 };
 use axum::{
     Json,
     extract::{State, rejection::JsonRejection},
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use http::{HeaderName, HeaderValue, Method, StatusCode, uri::PathAndQuery};
+use http::{Method, StatusCode};
 use sqlx::Row as _;
 use std::sync::{Arc, atomic::AtomicI64};
 use warden_broker_proto::{
     AgentName, Ended, Goal, Id, TargetName,
     launch::{self, Create, Entry, Execute, LIVE_SECS, Reference, Reply},
-    operation::{Digest, Operation, OperationAccess, Principal, Request, Scope, Transport},
+    operation::{
+        Digest, Operation, OperationAccess, Principal, Provider, Request, Scope, Transport,
+    },
     release::RepoName,
 };
-use zeroize::Zeroizing;
+mod bytes;
+mod provider;
 mod streaming;
 mod workflow;
+use bytes::Bytes;
+use provider::Policy;
 pub(in crate::api) use streaming::stream;
 pub(crate) use workflow::Step;
 pub(super) use workflow::Workflow;
@@ -110,25 +115,23 @@ impl Launch {
     async fn proposal_destination(
         &self,
         state: &AppState,
+        provider: &Provider,
         step: Option<&Step>,
     ) -> Result<Digest, Failure> {
-        let destination = self.destination(state).await?;
+        let destination = self.destination(state, provider).await?;
         if step.is_some_and(|s| s.root().scope().destination != destination) {
             return Err(denied());
         }
         Ok(destination)
     }
 
-    pub(super) async fn destination(&self, state: &AppState) -> Result<Digest, Failure> {
-        let management = state
-            .backend
-            .nomad_management(&self.target)
-            .await
-            .map_err(|_| unavailable())?;
-        if management.origin() != self.origin {
-            return Err(denied());
-        }
-        management.destination().parse().map_err(|_| denied())
+    /// What an approval for a call to `provider` is bound to, as it is now.
+    pub(super) async fn destination(
+        &self,
+        state: &AppState,
+        provider: &Provider,
+    ) -> Result<Digest, Failure> {
+        provider::destination(state, self, provider).await
     }
 }
 
@@ -172,87 +175,6 @@ pub(super) async fn current(
     ))
 }
 
-struct Bytes {
-    transport: Transport,
-    method: Method,
-    path: PathAndQuery,
-    headers: Vec<(HeaderName, HeaderValue)>,
-    body: Zeroizing<Vec<u8>>,
-}
-
-impl Bytes {
-    fn decode(raw: &launch::Request) -> Result<Self, Failure> {
-        let path: PathAndQuery = raw.path_and_query.parse().map_err(|_| denied())?;
-        let body = Zeroizing::new(STANDARD.decode(&raw.body_b64).map_err(|_| denied())?);
-        if raw.method.len() > 32
-            || !raw.headers.iter().any(|(name, _)| name == "accept")
-            || !raw.path_and_query.is_ascii()
-            || path.as_str() != raw.path_and_query
-            || body.len() > 1024 * 1024
-            || raw.headers.len() > 100
-            || !raw.headers.is_sorted_by(|a, b| a.0 <= b.0)
-        {
-            return Err(denied());
-        }
-        let mut headers = Vec::new();
-        for (name, value) in &raw.headers {
-            if name == "accept-encoding" || name.starts_with("sec-websocket-") {
-                return Err(denied());
-            }
-            let name = HeaderName::from_lowercase(name.as_bytes()).map_err(|_| denied())?;
-            let value = HeaderValue::from_bytes(&STANDARD.decode(value).map_err(|_| denied())?)
-                .map_err(|_| denied())?;
-            headers.push((name, value));
-        }
-        Ok(Self {
-            transport: match raw.transport {
-                launch::Transport::Http => Transport::Http,
-                launch::Transport::WebSocket => Transport::WebSocket,
-            },
-            method: raw.method.parse().map_err(|_| denied())?,
-            path,
-            headers,
-            body,
-        })
-    }
-
-    fn request<'a>(
-        &'a self,
-        headers: &'a mut Vec<(&'a HeaderName, &'a HeaderValue)>,
-    ) -> Request<'a> {
-        headers.extend(self.headers.iter().map(|(n, v)| (n, v)));
-        Request {
-            transport: self.transport,
-            method: &self.method,
-            path_and_query: &self.path,
-            headers,
-            body: &self.body,
-        }
-    }
-
-    /// The first line of the call, as the owner reviews it.
-    fn line(&self) -> String {
-        let line = format!("{} {}", self.method, self.path);
-        match self.transport {
-            Transport::Http => line,
-            Transport::WebSocket => format!("WebSocket {line}"),
-        }
-    }
-
-    fn details(&self) -> Zeroizing<String> {
-        let mut details = Zeroizing::new(String::new());
-        for (name, value) in &self.headers {
-            details.push_str(name.as_str());
-            details.push_str(": ");
-            details.extend(value.as_bytes().escape_ascii().map(char::from));
-            details.push('\n');
-        }
-        details.push_str("Body: ");
-        details.extend(self.body.escape_ascii().map(char::from));
-        details
-    }
-}
-
 type Body<T> = Result<Json<T>, JsonRejection>;
 
 pub(in crate::api) async fn create(
@@ -287,7 +209,7 @@ fn reserve_step(
     root: &Arc<Review>,
     launch: &Launch,
     request: Request<'_>,
-    policy: &nomad::Classification,
+    policy: &Policy,
     deploying: bool,
 ) -> Result<Option<Step>, Failure> {
     let workflow = root.workflow.as_ref().ok_or_else(denied)?;
@@ -321,9 +243,9 @@ async fn propose(
     let bytes = Bytes::decode(&raw)?;
     let mut headers = vec![];
     let request = bytes.request(&mut headers);
-    let mut policy = nomad::classify(request).map_err(|_| denied())?;
     let (launch, lease) =
         current(state, signer.agent(), signer.key_fingerprint(), &generation).await?;
+    let (mut policy, place) = Policy::proposed(state, &launch, request).await?;
     let issued = state.clock.usable_now().ok_or_else(unavailable)?;
     let line = bytes.line();
     let mut details = bytes.details();
@@ -345,10 +267,12 @@ async fn propose(
         .map_err(no_room)?;
     // Before the backend is read. A step of an approved deployment asks nobody.
     let admission = match &step {
-        None => Some(admit(state, &launch, &policy, workflow.as_ref()).await?),
+        None => Some(admit(state, &launch, &policy, workflow.as_ref(), place).await?),
         Some(_) => None,
     };
-    let destination = launch.proposal_destination(state, step.as_ref()).await?;
+    let destination = launch.proposal_destination(state, &policy.provider, step.as_ref());
+    let destination = destination.await?;
+    let policy = policy.still(state, &launch, request, &destination)?;
     let access = |digest| OperationAccess {
         provider: policy.provider.clone(),
         target: launch.target.clone(),
@@ -417,13 +341,14 @@ async fn propose(
 }
 
 /// Charge the rule for calls such as this one of `launch`, if there is one, or take a place
-/// among the agent's requests. Only the second can ring the owner, so only that counts against
-/// the request limits.
+/// among the agent's requests, unless it has the `place` already. Only the second can ring the
+/// owner, so only that counts against the request limits.
 async fn admit(
     state: &AppState,
     launch: &Launch,
-    policy: &nomad::Classification,
+    policy: &Policy,
     deploy: Option<&Workflow>,
+    place: Option<Place>,
 ) -> Result<Admission, Failure> {
     let call = CallType {
         target: &launch.target,
@@ -435,9 +360,11 @@ async fn admit(
     };
     let (requests, agent) = (&state.requests, &launch.agent);
     let rule = requests.charged_rule(agent, &launch.fingerprint, call);
-    Ok(match Box::pin(rule).await.map_err(not_handed_out)? {
-        Some(rule) => Admission::Rule(Box::new(rule)),
-        None => Admission::Place(requests.take_place(agent).await?),
+    let rule = Box::pin(rule).await.map_err(not_handed_out)?;
+    Ok(match (rule, place) {
+        (Some(rule), _) => Admission::Rule(Box::new(rule)),
+        (None, Some(place)) => Admission::Place(place),
+        (None, None) => Admission::Place(requests.take_place(agent).await?),
     })
 }
 
@@ -688,17 +615,15 @@ pub(in crate::api) async fn execute(
     let sent = dispatch
         .run(
             || review.live(&state),
-            async |guard| nomad::execute(guard, request).await,
+            async |guard| provider::send(guard, request).await,
         )
         .await;
     release(&state, &review);
-    let mut reply = sent.map_err(|e| match e {
-        Error::NeverSent(status) => Failure::Client(
-            StatusCode::SERVICE_UNAVAILABLE,
-            launch::not_sent(review.op.scope().provider.name(), status),
-        ),
-        _ => unavailable(),
-    })?;
+    let mut reply = match sent {
+        Ok(reply) => reply,
+        Err(Error::NeverSent(status)) => return Err(never_sent(&state, &review.op, status).await),
+        Err(_) => return Err(unavailable()),
+    };
     if reply.status == 200
         && let Some(workflow) = &review.workflow
     {
@@ -717,6 +642,20 @@ pub(in crate::api) async fn execute(
             .collect(),
         body_b64: STANDARD.encode(reply.body),
     }))
+}
+
+/// What the launcher is told of `op`, which was not sent as warden got no token for it: the words
+/// of History, which can name what was missing.
+async fn never_sent(state: &AppState, op: &Operation, status: Option<u16>) -> Failure {
+    let told = match state.requests.operation_request(op).await {
+        Ok(Some((id, _))) => state.requests.call_words(&id).await.ok().flatten(),
+        _ => None,
+    };
+    let provider = op.scope().provider.name();
+    Failure::Client(
+        StatusCode::SERVICE_UNAVAILABLE,
+        told.unwrap_or_else(|| launch::not_sent(provider, status)),
+    )
 }
 
 /// The end of a deployment whose call was sent and answered, because of `why`.
@@ -761,8 +700,10 @@ async fn consume<'a>(
             state.clock.usable_now().ok_or_else(unavailable)?,
         )
         .map_err(|_| denied())?;
-    let policy = nomad::classify(request).map_err(|_| denied())?;
     let mut scope = review.live(state).await.ok_or_else(denied)?;
+    // As it was just read, which the adapter checks again.
+    let tailnet = state.ceilings.target(&scope.target);
+    let policy = Policy::of(request, tailnet.as_ref())?;
     scope.provider = policy.provider;
     scope.authority = policy.authority;
     scope.output = policy.output;

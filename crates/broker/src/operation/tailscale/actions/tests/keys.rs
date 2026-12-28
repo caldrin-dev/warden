@@ -330,6 +330,8 @@ fn a_changed_credential_says_what_it_becomes() {
     ] {
         assert!(said.contains(part), "{part}: {said}");
     }
+    let empty = short.replacen('{', r#"{"customClaimRules":{},"#, 1);
+    assert_eq!(told(CHANGE, &empty), said);
     // The rule is for one credential, whatever it becomes.
     let named = Some((Action::ChangeCredential, Some("k1CNTRL".to_owned())));
     assert_eq!(known(CHANGE, short), named);
@@ -398,6 +400,19 @@ fn a_broad_scope_says_what_its_holder_can_do() {
         (
             "users",
             "change the role of a person, also to admin, and suspend or delete them",
+        ),
+        (
+            "devices:core",
+            "let devices with its tags into the network or remove them, and change their tags",
+        ),
+        ("api_access_tokens", "end the access tokens of people"),
+        (
+            "oauth_apps",
+            "decide which apps people can sign in to with Tailscale",
+        ),
+        (
+            "tailnets",
+            "create more tailnets, each with an OAuth client that controls it",
         ),
     ] {
         let body = credential("client", &["dns", scope], r#","tags":["tag:ci"]"#);

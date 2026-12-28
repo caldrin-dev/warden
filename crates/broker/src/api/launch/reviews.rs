@@ -216,7 +216,8 @@ impl Review {
     pub(crate) async fn live(&self, state: &AppState) -> Option<Scope> {
         let scope = self.op.scope();
         // Check the lease and policy *after* any slow catalog I/O.
-        if self.launch.destination(state).await.ok()? != scope.destination {
+        let destination = self.launch.destination(state, &scope.provider).await;
+        if destination.ok()? != scope.destination {
             return None;
         }
         let (fresh, _) = current(

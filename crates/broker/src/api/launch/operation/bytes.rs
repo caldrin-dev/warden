@@ -1,0 +1,88 @@
+//! The call that a launcher proposes, byte for byte.
+
+use super::{Failure, denied, launch};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use http::{HeaderName, HeaderValue, Method, uri::PathAndQuery};
+use warden_broker_proto::operation::{Request, Transport};
+use zeroize::Zeroizing;
+
+pub(super) struct Bytes {
+    pub(super) transport: Transport,
+    pub(super) method: Method,
+    pub(super) path: PathAndQuery,
+    headers: Vec<(HeaderName, HeaderValue)>,
+    body: Zeroizing<Vec<u8>>,
+}
+
+impl Bytes {
+    pub(super) fn decode(raw: &launch::Request) -> Result<Self, Failure> {
+        let path: PathAndQuery = raw.path_and_query.parse().map_err(|_| denied())?;
+        let body = Zeroizing::new(STANDARD.decode(&raw.body_b64).map_err(|_| denied())?);
+        if raw.method.len() > 32
+            || !raw.headers.iter().any(|(name, _)| name == "accept")
+            || !raw.path_and_query.is_ascii()
+            || path.as_str() != raw.path_and_query
+            || body.len() > 1024 * 1024
+            || raw.headers.len() > 100
+            || !raw.headers.is_sorted_by(|a, b| a.0 <= b.0)
+        {
+            return Err(denied());
+        }
+        let mut headers = Vec::new();
+        for (name, value) in &raw.headers {
+            if name == "accept-encoding" || name.starts_with("sec-websocket-") {
+                return Err(denied());
+            }
+            let name = HeaderName::from_lowercase(name.as_bytes()).map_err(|_| denied())?;
+            let value = HeaderValue::from_bytes(&STANDARD.decode(value).map_err(|_| denied())?)
+                .map_err(|_| denied())?;
+            headers.push((name, value));
+        }
+        Ok(Self {
+            transport: match raw.transport {
+                launch::Transport::Http => Transport::Http,
+                launch::Transport::WebSocket => Transport::WebSocket,
+            },
+            method: raw.method.parse().map_err(|_| denied())?,
+            path,
+            headers,
+            body,
+        })
+    }
+
+    pub(super) fn request<'a>(
+        &'a self,
+        headers: &'a mut Vec<(&'a HeaderName, &'a HeaderValue)>,
+    ) -> Request<'a> {
+        headers.extend(self.headers.iter().map(|(n, v)| (n, v)));
+        Request {
+            transport: self.transport,
+            method: &self.method,
+            path_and_query: &self.path,
+            headers,
+            body: &self.body,
+        }
+    }
+
+    /// The first line of the call, as the owner reviews it.
+    pub(super) fn line(&self) -> String {
+        let line = format!("{} {}", self.method, self.path);
+        match self.transport {
+            Transport::Http => line,
+            Transport::WebSocket => format!("WebSocket {line}"),
+        }
+    }
+
+    pub(super) fn details(&self) -> Zeroizing<String> {
+        let mut details = Zeroizing::new(String::new());
+        for (name, value) in &self.headers {
+            details.push_str(name.as_str());
+            details.push_str(": ");
+            details.extend(value.as_bytes().escape_ascii().map(char::from));
+            details.push('\n');
+        }
+        details.push_str("Body: ");
+        details.extend(self.body.escape_ascii().map(char::from));
+        details
+    }
+}

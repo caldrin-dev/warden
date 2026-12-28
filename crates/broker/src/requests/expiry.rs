@@ -12,7 +12,7 @@ use super::{RequestError, Requests, Scope, begin, parse, revocation};
 use crate::audit::AuditEvent;
 use crate::audit::Log;
 use crate::background::Background;
-use crate::tailscale::Ceilings;
+use crate::tailscale::{Ceilings, Children};
 
 /// The entry of a pending request that expired, whose `id` is `None` if it is damaged.
 pub(super) fn expired_entry(id: Option<&Id>) -> AuditEvent {
@@ -37,10 +37,22 @@ impl Requests {
         self.ceilings.clone()
     }
 
-    /// Read the ceilings again if ten minutes have passed, on a task of its own: Tailscale
-    /// may be slow to answer. Does nothing while the clock is unusable, as no pass would be
-    /// valid.
-    fn refresh_ceilings(&self) {
+    /// What makes and deletes the Tailscale identities of the broker's calls.
+    pub(crate) fn children(&self) -> Children {
+        Children {
+            pool: self.pool.clone(),
+            audit: self.audit.clone(),
+            backend: self.backend.clone(),
+            clock: self.clock.clone(),
+            background: self.background.clone(),
+            ceilings: self.ceilings.clone(),
+        }
+    }
+
+    /// Read the ceilings and delete the identities that calls left at Tailscale, at the first
+    /// sweep and then if ten minutes have passed. On a task of its own: Tailscale may be slow
+    /// to answer. Does nothing while the clock is unusable, as no pass would be valid.
+    fn sweep_tailnets(&self) {
         if self
             .clock
             .usable_now()
@@ -50,6 +62,7 @@ impl Requests {
             self.background.spawn(async move {
                 let (backend, clock) = (this.backend.as_ref(), this.clock.as_ref());
                 this.ceilings.refresh(backend, clock).await;
+                this.children().sweep().await;
             });
         }
     }
@@ -193,7 +206,8 @@ impl Requests {
 /// Expire due pending requests, end launches that were not renewed, cancel requests nobody
 /// waits for any more, forget expired nonces, record held-back limit refusals, end the GitHub
 /// grants nobody uses, send the owner's notices that are due, read what warden may do in each
-/// tailnet (every ten minutes) and check the audit log every
+/// tailnet and delete the identities that calls left there (at the start and every ten
+/// minutes), and check the audit log every
 /// `every` until `shutdown` changes (or its sender is dropped). Failures are logged and never
 /// end the loop.
 pub async fn sweep_loop(
@@ -236,7 +250,7 @@ pub(super) async fn sweep_with_clock(
             _ = ticker.tick() => {
                 // Say after each step that it is over: see `Requests::watch`.
                 let sweep = requests.sweeping.begin_or_break_off();
-                requests.refresh_ceilings();
+                requests.sweep_tailnets();
                 requests.device_tokens.sweep(requests.clock.now()).await;
                 if let Err(e) = requests.sync_github_file().await {
                     tracing::error!(error = %e, "GitHub file reconciliation failed");
