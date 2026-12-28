@@ -1,6 +1,6 @@
 //! A short JWT proves which native policy and role names the operator
 //! authorized. The cluster maps claims to ACLs and must return exactly that set.
-use super::{Failure, NomadTarget, Use, bounded};
+use super::{DelegateUse, Failure, NomadTarget, bounded};
 use aws_lc_rs::{rand::SystemRandom, signature::RSA_PKCS1_SHA256};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::Deserialize;
@@ -101,7 +101,7 @@ fn assertion(
 }
 
 pub(super) async fn exchange(
-    grant: &Use<'_>,
+    grant: &DelegateUse<'_>,
     target: &NomadTarget,
     rights: &[String],
 ) -> Result<Zeroizing<String>, Failure> {

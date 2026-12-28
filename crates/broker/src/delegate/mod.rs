@@ -11,7 +11,7 @@ pub mod auth;
 mod catalogue;
 pub mod cli;
 pub(crate) mod intent;
-pub(crate) mod limit;
+mod limit;
 mod profile;
 pub(crate) mod requests;
 pub(crate) mod run;
