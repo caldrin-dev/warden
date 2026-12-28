@@ -5,7 +5,7 @@ use axum::http::StatusCode;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use ed25519_dalek::{Signature, VerifyingKey};
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use warden_broker::policy::GithubPermissionPolicy;
 use warden_broker::requests::Clock as _;
@@ -20,6 +20,7 @@ use crate::release;
 use crate::tailscale::calls::{Calls, SCOPES, request};
 
 const AGENT: &str = "build-agent";
+const CHALLENGES: &str = "/v1/approver/challenges";
 
 /// The app `desk-app`, which the owner of `broker` trusts as an approval screen because `agent`
 /// asked.
@@ -45,6 +46,35 @@ async fn waiting(broker: &TestBroker, window: Window) -> (Id, i64) {
 async fn show(broker: &TestBroker, app: &TrustedAppKey, id: &Id) -> TestResponse {
     let path = format!("/v1/approver/requests/{id}/display");
     app.call(broker, "GET", &path, None).await
+}
+
+async fn challenge(broker: &TestBroker, app: &TrustedAppKey, asked: &Value) -> TestResponse {
+    app.call(broker, "POST", CHALLENGES, Some(asked)).await
+}
+
+/// The hash of a text that no request has.
+fn some_hash() -> String {
+    hex::encode(SoftDevice::new().nonce)
+}
+
+/// The answer to a new device that asks for a challenge on `id`, without having seen its display.
+async fn challenge_after(broker: &TestBroker, app: &TrustedAppKey, id: &Id) -> TestResponse {
+    let (_, device) = SoftDevice::enrol(broker, app).await;
+    let asked = json!({
+        "device": device, "request": id, "window": "1h", "scope": "once", "display": some_hash(),
+    });
+    challenge(broker, app, &asked).await
+}
+
+#[track_caller]
+fn begun(answer: &TestResponse) -> Value {
+    assert_eq!(answer.status, StatusCode::CREATED, "{}", answer.body);
+    answer.json()
+}
+
+/// The hash that the statement in `answer` gives of its text.
+fn display_line(answer: &Value) -> String {
+    line(text(answer, "statement"), "display").to_owned()
 }
 
 #[track_caller]
@@ -166,8 +196,9 @@ async fn agent_text_cannot_forge_a_line() {
     assert!(!display.contains(hidden), "{display}");
 }
 
-/// A request for GitHub tokens with `extra`, which the App has and the owner allows.
-async fn github_answer(extra: &str) -> TestResponse {
+/// The display of a request for GitHub tokens with `extra`, which the App has and the owner allows,
+/// and the answer to asking for a challenge on it.
+async fn github_answers(extra: &str) -> (TestResponse, TestResponse) {
     let (broker, _key, upstream) = configured_on_fake().await;
     let legacy = "contents:write,issues:write,metadata:read,pull_requests:write";
     let set = |permissions: &str| PermissionSet::parse(permissions).unwrap();
@@ -193,8 +224,11 @@ async fn github_answer(extra: &str) -> TestResponse {
         extra,
     );
     let (created, _) = broker.create_request("bot", request).await;
-    upstream.script_github_token(resolved(&broker, &[(1001, repository)]));
-    show(&broker, &app, &created.id).await
+    let resolve = || upstream.script_github_token(resolved(&broker, &[(1001, repository)]));
+    resolve();
+    let display = show(&broker, &app, &created.id).await;
+    resolve();
+    (display, challenge_after(&broker, &app, &created.id).await)
 }
 
 #[tokio::test]
@@ -207,6 +241,7 @@ async fn what_keeps_the_passkey_is_refused_before_a_challenge() {
     let asked = other.ask(AppRole::ApprovalScreen, Window::D30);
     let (created, _) = broker.create_request(AGENT, asked).await;
     needs_passkey(&show(&broker, &app, &created.id).await);
+    needs_passkey(&challenge_after(&broker, &app, &created.id).await);
 
     let (broker, _key, _upstream) = release::ready().await;
     let app = screen(&broker, AGENT).await;
@@ -214,13 +249,19 @@ async fn what_keeps_the_passkey_is_refused_before_a_challenge() {
         .create_request(AGENT, release::asked("Release"))
         .await;
     needs_passkey(&show(&broker, &app, &created.id).await);
+    needs_passkey(&challenge_after(&broker, &app, &created.id).await);
 
     for extra in ["administration:write", "secrets:read", "issues:admin"] {
-        needs_passkey(&github_answer(extra).await);
+        let (display, challenge) = github_answers(extra).await;
+        needs_passkey(&display);
+        needs_passkey(&challenge);
     }
-    let ordinary = shown(&github_answer("checks:read").await);
+    let (display, challenge) = github_answers("checks:read").await;
+    let ordinary = shown(&display);
     let access = line(text(&ordinary, "display"), "access");
     assert_eq!(access, "GitHub tokens for example-owner/example-repo");
+    // It is described, so what is refused is only the display that nobody was shown.
+    assert_refused(&challenge, StatusCode::CONFLICT, "display_changed");
 
     let calls = Box::pin(Calls::new(SCOPES)).await;
     let app = screen(&calls.broker, "launcher").await;
@@ -233,7 +274,162 @@ async fn what_keeps_the_passkey_is_refused_before_a_challenge() {
         .fetch_one(pool)
         .await
         .unwrap();
-    needs_passkey(&show(&calls.broker, &app, &id.parse().unwrap()).await);
+    let id = id.parse().unwrap();
+    needs_passkey(&show(&calls.broker, &app, &id).await);
+    needs_passkey(&challenge_after(&calls.broker, &app, &id).await);
+}
+
+#[tokio::test]
+async fn a_challenge_needs_the_display_as_it_is_now() {
+    let (broker, app) = with_screen().await;
+    let (_, device) = SoftDevice::enrol(&broker, &app).await;
+    let (id, _) = waiting(&broker, Window::H1).await;
+    let display = display_line(&shown(&show(&broker, &app, &id).await));
+    let good = json!({
+        "device": device, "request": id, "window": "15m", "scope": "once", "display": display,
+    });
+    let with = |field: &str, value: &Value| {
+        let mut asked = good.clone();
+        asked[field] = value.clone();
+        asked
+    };
+    for (field, value, status, code) in [
+        ("display", json!(some_hash()), 409, "display_changed"),
+        ("scope", json!("project"), 400, "unsupported_scope"),
+        ("device", json!(Id::random()), 403, "unknown_device"),
+        ("device", json!("x"), 403, "unknown_device"),
+        ("request", json!(Id::random()), 404, "not_found"),
+        ("request", json!("x"), 404, "not_found"),
+    ] {
+        let refused = challenge(&broker, &app, &with(field, &value)).await;
+        assert_refused(&refused, StatusCode::from_u16(status).unwrap(), code);
+    }
+    let upper = display.to_ascii_uppercase();
+    for (field, value) in [
+        ("window", "4h"),
+        ("window", "none"),
+        ("window", "60m"),
+        ("window", ""),
+        ("display", upper.as_str()),
+        ("display", "ab"),
+    ] {
+        let refused = challenge(&broker, &app, &with(field, &json!(value))).await;
+        assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    }
+
+    let begun = begun(&challenge(&broker, &app, &good).await);
+    assert_eq!(begun["expires_at"], broker.clock.now() + 120);
+    let value = text(&begun, "challenge");
+    assert!(value.len() == 64 && value == value.to_ascii_lowercase());
+    assert!(hex::decode(value).is_ok(), "{value}");
+    text(&begun, "id").parse::<Id>().unwrap();
+    let again = challenge(&broker, &app, &with("window", &json!("1h"))).await;
+    let again = self::begun(&again);
+    assert_ne!(again["id"], begun["id"]);
+    assert_ne!(again["challenge"], begun["challenge"]);
+
+    let mut target = broker.backend.target("pi");
+    target.port = 2222;
+    broker.backend.set_target(target);
+    let stale = challenge(&broker, &app, &good).await;
+    assert_refused(&stale, StatusCode::CONFLICT, "display_changed");
+    let now = display_line(&shown(&show(&broker, &app, &id).await));
+    let good = with("display", &json!(now));
+    self::begun(&challenge(&broker, &app, &good).await);
+
+    let path = format!("/v1/approver/devices/{device}/remove");
+    let removed = app.call(&broker, "POST", &path, Some(&json!({}))).await;
+    assert_eq!(removed.status, StatusCode::OK, "{}", removed.body);
+    let refused = challenge(&broker, &app, &good).await;
+    assert_refused(&refused, StatusCode::FORBIDDEN, "unknown_device");
+}
+
+#[tokio::test]
+async fn a_challenge_for_a_call_has_no_window() {
+    let calls = Box::pin(Calls::new(SCOPES)).await;
+    let broker = &calls.broker;
+    let app = screen(broker, "launcher").await;
+    let (_, device) = SoftDevice::enrol(broker, &app).await;
+    let path = "/api/v2/tailnet/-/other";
+    calls.propose(&request("POST", path, "x")).await;
+    let pool = &broker.state().pool;
+    let id: String = sqlx::query_scalar("SELECT id FROM requests WHERE status = 'pending'")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let id = id.parse().unwrap();
+    let display = display_line(&shown(&show(broker, &app, &id).await));
+    let mut asked = json!({
+        "device": device, "request": id, "window": "15m", "scope": "once", "display": display,
+    });
+    let refused = challenge(broker, &app, &asked).await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    asked["window"] = json!("none");
+    begun(&challenge(broker, &app, &asked).await);
+}
+
+/// Which of a device's challenges is dropped is in the unit tests of `approver::challenge`, as no
+/// answer says it.
+#[tokio::test]
+async fn a_device_keeps_its_four_newest_challenges() {
+    let (broker, app) = with_screen().await;
+    let mut devices = Vec::new();
+    for _ in 0..17 {
+        devices.push(SoftDevice::enrol(&broker, &app).await.1);
+    }
+    let (id, _) = waiting(&broker, Window::H1).await;
+    let display = display_line(&shown(&show(&broker, &app, &id).await));
+    let ask = async |device: &Id| {
+        let asked = json!({
+            "device": device, "request": id, "window": "1h", "scope": "once", "display": display,
+        });
+        challenge(&broker, &app, &asked).await
+    };
+    let last = devices.pop().unwrap();
+    for device in &devices {
+        for _ in 0..4 {
+            begun(&ask(device).await);
+        }
+    }
+    // All 64 places are taken. A device's fifth takes the place of one of its own.
+    assert_refused(&ask(&last).await, StatusCode::TOO_MANY_REQUESTS, "busy");
+    begun(&ask(&devices[0]).await);
+    broker.clock.advance(119);
+    assert_refused(&ask(&last).await, StatusCode::TOO_MANY_REQUESTS, "busy");
+    broker.clock.advance(1);
+    begun(&ask(&last).await);
+}
+
+#[tokio::test]
+async fn a_challenge_is_only_for_the_screen_that_enrolled_the_device() {
+    let (broker, app) = with_screen().await;
+    let other = TrustedAppKey::new(&broker, "other-app");
+    let other = other.into_screen(&broker, AGENT, Window::D30).await;
+    let launcher = TrustedAppKey::new(&broker, "launch-app");
+    let role = launcher.ask(AppRole::Launcher, Window::D30);
+    let (_, token) = broker.create_request(AGENT, role).await;
+    let approved = broker.approve(&token, Window::D30).await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+
+    let (_, device) = SoftDevice::enrol(&broker, &app).await;
+    let (id, _) = waiting(&broker, Window::H1).await;
+    let display = display_line(&shown(&show(&broker, &app, &id).await));
+    let asked = json!({
+        "device": device, "request": id, "window": "1h", "scope": "once", "display": display,
+    });
+    let refused = challenge(&broker, &other, &asked).await;
+    assert_refused(&refused, StatusCode::FORBIDDEN, "unknown_device");
+    let key = broker.add_agent("bot").await;
+    let agent = broker.api_post_json(&key, CHALLENGES, &asked).await;
+    assert_eq!(agent.status, StatusCode::UNAUTHORIZED, "{}", agent.body);
+    let refused = challenge(&broker, &launcher, &asked).await;
+    assert_eq!(refused.status, StatusCode::FORBIDDEN, "{}", refused.body);
+
+    let broker = TestBroker::without_approver_devices().await;
+    broker.add_agent(AGENT).await;
+    let app = screen(&broker, AGENT).await;
+    let off = challenge(&broker, &app, &asked).await;
+    assert_refused(&off, StatusCode::SERVICE_UNAVAILABLE, "unavailable");
 }
 
 #[tokio::test]

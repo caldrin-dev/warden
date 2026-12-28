@@ -4,10 +4,11 @@ An approver device is a phone, or another device, that holds a P-256 key in its 
 can sign an approval with it. This document gives the exact bytes of what an approver device and
 the broker sign, and the rules for accepting them, for whoever writes the approver device's side.
 
-**An approver device can be [enrolled](#enrolling) and can show a waiting request, and cannot
-approve anything yet.** Of the messages below, the broker sends the enrolled one and
-[the statement](#getting-a-statement). It sends no outcome, and accepts no decision, so what this
-document says of decisions and outcomes is defined here and enforced when decisions are added.
+**An approver device can be [enrolled](#enrolling), can show a waiting request and can get a
+challenge for it, and cannot approve anything yet.** Of the messages below, the broker sends the
+enrolled one and [the statement](#getting-a-statement), and it gives [challenges](#getting-a-challenge).
+It sends no outcome, and accepts no decision, so what this document says of decisions and outcomes is
+defined here and enforced when decisions are added.
 
 An approver device is not a [trusted device](trusted-devices.md), which is a machine that
 asks for access under its Tailscale identity.
@@ -54,7 +55,7 @@ asks for access under its Tailscale identity.
 - `windows` and `scopes` are lists with a comma and no space between the entries. A list is
   never empty and has no entry twice. The broker writes windows from the shortest to the
   longest, with `none` last when it is offered, and scopes in the order in which this document
-  names them.
+  names them. `none` may follow windows in the list, so `15m,none` is valid.
 - An approver device compares windows as text, never by their length, and need not check the
   order of a list.
 - The only scope is `once`: the decision is for this request only. The only `decision` is
@@ -87,12 +88,13 @@ With `outcome: refused` nothing was granted, so `rule` and `until` are both `non
 A decision copies `request`, `fingerprint`, `destination` and `display` unchanged from the
 statement that the approver device verified.
 
+The broker makes a new [challenge](#getting-a-challenge) when the owner has chosen a window and a
+scope, and keeps it with that choice, the request and the approver device.
+
 Defined here, enforced when decisions are added:
 
-- The broker makes a new challenge when the owner has chosen a window and a scope, and keeps it
-  with that choice, the request and the approver device. It is valid for 120 seconds on the
-  broker's clock and serves once. The broker uses it up before it verifies the signature, so a
-  challenge is spent also when the signature is wrong.
+- A challenge serves once. The broker uses it up before it verifies the signature, so a challenge
+  is spent also when the signature is wrong.
 - The broker refuses a decision whose `signed-at` is more than 30 seconds from its own clock,
   earlier or later. Exactly 30 seconds is accepted.
 - The broker does not take a decision's text. It builds the message from what it kept with the
@@ -183,6 +185,45 @@ Reading a statement decides nothing and changes nothing.
 These are `{"error","code"}`. Any other refusal has only `error`, [as for an enrolment](#errors), and
 `503` also while the broker cannot read its policy.
 
+## Getting a challenge
+
+When the owner has chosen on the approver device, the app that enrolled it asks for a challenge.
+`POST /v1/approver/challenges`, a call that [the app signs](trusted-apps.md#calling-warden):
+
+```json
+{"device":"00112233445566778899aabbccddeeff","request":"ffeeddccbbaa99887766554433221100","window":"15m","scope":"once","display":"58be73fe2631927f3885756fc29b156d9625d68a7f8b27b281b9e9c73280feda"}
+```
+
+`window` and `scope` are each one entry of the statement's lists, spelled as there, and `display` is the
+statement's `display`. `201`:
+
+```json
+{"id":"8899aabbccddeeff0011223344556677","challenge":"efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef","expires_at":1800000120}
+```
+
+- `challenge` is the 256 bits as 64 lowercase hex characters, here as in the message that is signed. It is
+  not base64. `id` names the challenge to the broker, and is not signed.
+- **It is valid for 120 seconds.** `expires_at`, in Unix seconds on the broker's clock, is the first second
+  in which it is over. The app passes it on, and it is the only way in which the approver device learns
+  it. It is not signed: the broker goes by its own clock, whatever the approver device was told. The
+  request can expire earlier, at the statement's `expires-at`.
+- An approver device has at most four challenges. A fifth ends its oldest. There are at most 64 over all
+  approver devices, and then one that has none of its own to replace waits.
+- Only the app that asked for a challenge can use it. To any other it does not exist, and stays usable.
+- Challenges are only in memory, so a restart of the broker ends them.
+
+A challenge decides nothing. The broker looks at the request again to give one, and refuses what it would
+refuse [a statement](#getting-a-statement) for, with the same codes. It also answers:
+
+| `code` | Status | Meaning |
+|---|---|---|
+| `display_changed` | 409 | The request reads differently now, such as after a change of the policy. Get the statement again, and show it to the owner again. |
+| `unknown_device` | 403 | This app enrolled no such approver device, or it was removed, or it learned another [receipt key](#the-receipt-key). |
+| `unsupported_scope` | 400 | The statement does not offer this scope. |
+| `busy` | 429 | All 64 places are taken. One is free within 120 seconds. |
+
+A window that the statement does not offer is a `400` without a `code`, as a malformed body is.
+
 ## How an approver device gets the messages
 
 - **Statement:** as the exact bytes of the message, with the signature and the text to show. The
@@ -190,6 +231,7 @@ These are `{"error","code"}`. Any other refusal has only `error`, [as for an enr
   them.
 - **Decision:** the approver device builds this message itself, from the statement it verified,
   the owner's choice, the challenge and its clock. It sends the signature and `signed-at`.
+- **Challenge:** no message, only [a value](#getting-a-challenge) that the decision holds.
 - **Outcome:** as the exact bytes of the message, with the signature, like a statement.
 - **Enrolled:** as the values `audience`, `device` and `at`, with the signature. The approver
   device builds the message from them and from the SHA-256 of its own key, and verifies the
@@ -213,7 +255,8 @@ Before it signs:
 
 6. Check `expires-at` again.
 7. Sign only a window and a scope that are in the statement's lists.
-8. Use a challenge for one signature only, and never one that is over.
+8. Use a challenge for one signature only, and never one that was used or has expired: its clock is
+   at the `expires_at` that [came with it](#getting-a-challenge), or later.
 
 With an answer from the broker:
 

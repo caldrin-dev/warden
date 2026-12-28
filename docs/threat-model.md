@@ -137,7 +137,8 @@ out. The demo is available only from source.
 A [trusted app](trusted-apps.md) is a program that the owner trusts, by its own key, for one role with an
 end. For now, an app can read its own roles. One with the role `approval_screen` can also carry the
 [enrolment of an approver device](#approval-binding), and list and remove those that it enrolled. It can
-[read any waiting request](#approval-binding) whose ID it knows, of every agent. No role can do more yet.
+[read any waiting request](#approval-binding) whose ID it knows, of every agent, and get a challenge for an
+approver device that it enrolled, which approves nothing. No role can do more yet.
 
 | Role | What the owner trusts it with | What it cannot do |
 |---|---|---|
@@ -498,6 +499,17 @@ could show one thing and have the passkey sign another, and needs no signature t
         is refused, never shortened.
     - A release, trusting an app and a sensitive GitHub permission have no such text: they keep the passkey.
     - The broker does not log the text, and reading it changes nothing and leaves no audit entry.
+- **A [challenge](approver-devices.md#getting-a-challenge) binds a decision to what was shown.** Once the
+  owner chose on an approver device, the broker describes the request again, and gives a challenge only if
+  the text is still the one that was shown and the window and the scope were offered. It keeps all of that
+  with the challenge, so nothing about it is taken from the app later. A challenge is 256 random bits,
+  serves once and ends after 120 seconds. It approves nothing.
+    - What keeps the passkey gets no challenge.
+    - Only the app that enrolled the approver device can ask for one, and only that app can use it.
+        Another app that has its ID can neither use it nor spend it, and gets the answer for an unknown one.
+    - An approver device has at most four, and a fifth ends its oldest: its app can end only challenges of
+        its own. There are 64 over all, so 16 approver devices can take every place for two minutes. Each of
+        them needed the owner's passkey.
 - The approval page and the CLI both show a short fingerprint of the request
   (a hash of the agent name and the whole request: target, user, requested
   window, goal, public key, and any session label and link). It is 48 bits, for people to compare, so an agent

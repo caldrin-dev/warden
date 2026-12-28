@@ -230,6 +230,10 @@ fn approver_routes(
             "/v1/approver/requests/{id}/display",
             agent(get(approver::show), BODY_LIMIT),
         )
+        .route(
+            "/v1/approver/challenges",
+            agent(post(approver::challenge), BODY_LIMIT),
+        )
 }
 
 async fn no_store(mut resp: Response) -> Response {

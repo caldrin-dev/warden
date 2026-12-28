@@ -27,7 +27,10 @@ the only way back**, and going back loses what happened since.
   through an app that you trust as an approval screen. You type the code that the phone shows on the new page
   behind **Manage approver devices** on Access, and confirm with your passkey. warden then notifies you. The
   page, and `warden-server approver-device list` and `remove <id>`, show and remove the phones. **A phone cannot
-  approve anything yet**: this version only enrolls it. The new broker needs
+  approve anything yet**: this version enrolls it, gives it the
+  [signed text](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#getting-a-statement) of a waiting request
+  to show, and a [challenge](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#getting-a-challenge) to sign, and
+  takes no decision from it. The new broker needs
   [migration 0016](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380).
 - warden can have a signing identity of its own, an [issuer](https://github.com/caldrin-dev/warden/blob/main/docs/1password-items.md#issuer)
   that other services can trust without a stored secret. It is one 1Password item. `warden-server issuer
