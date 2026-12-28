@@ -1,0 +1,328 @@
+//! What a launcher may ask for, as the operator enrols it.
+
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+use ssh_key::Algorithm;
+use warden_broker::launcher::configure;
+use warden_broker::requests::{Clock as _, remove_app};
+use warden_broker::testkit::{TestBroker, TestResponse, TrustedAppKey, audit_events};
+use warden_broker_proto::{AppName, AppRole, Id};
+
+use super::{AGENT, StatusCode, trust, with_launcher};
+
+const PROJECT: &str = "33333333333333333333333333333333";
+const REPOSITORY: &str = "example/service";
+
+/// A permission of GitHub in [`PROJECT`], for the repository [`REPOSITORY`] with the ID 1001.
+fn of_github(permission: &Value) -> Value {
+    json!({"project":PROJECT,"repository":REPOSITORY,"repository_id":1001,"permission":permission})
+}
+
+/// Any other permission in [`PROJECT`].
+fn elsewhere(permission: &Value) -> Value {
+    json!({"project":PROJECT,"repository":REPOSITORY,"permission":permission})
+}
+
+fn fetch() -> Value {
+    of_github(&json!({"kind":"fetch"}))
+}
+
+/// `entry` with `field` set to `value`.
+fn with(mut entry: Value, field: &str, value: Value) -> Value {
+    entry[field] = value;
+    entry
+}
+
+async fn enrol(broker: &TestBroker, app: &str, input: &[u8]) -> anyhow::Result<()> {
+    let state = broker.state();
+    let app: AppName = app.parse().unwrap();
+    configure(&state.pool, &state.audit, &app, input, state.clock.now()).await
+}
+
+/// Every row of an app: its revision, and what it says.
+async fn stored(broker: &TestBroker) -> Vec<(i64, String)> {
+    sqlx::query_as(
+        "SELECT p.revision, concat_ws(' ', a.name, p.project, p.repository, p.repository_id,
+                                      p.permission)
+         FROM proxy_launcher_policy p JOIN trusted_apps a ON a.id = p.launcher_app
+         ORDER BY p.permission COLLATE \"C\", p.project, p.repository, a.id",
+    )
+    .fetch_all(&broker.state().pool)
+    .await
+    .unwrap()
+}
+
+async fn recorded(broker: &TestBroker) -> Vec<Value> {
+    audit_events(&broker.state().pool, "launcher_enrolment").await
+}
+
+#[tokio::test]
+async fn an_enrolment_is_replaced_whole_and_unchanged_rows_keep_their_revision() {
+    let (broker, _) = with_launcher().await;
+    let commit = elsewhere(&json!({"kind":"commit"}));
+    let push = of_github(&json!({"kind":"push","prefix":"topic/"}));
+
+    let first = json!([fetch(), commit]).to_string();
+    enrol(&broker, "desk-app", first.as_bytes()).await.unwrap();
+    let before = stored(&broker).await;
+    let says: Vec<&str> = before.iter().map(|(_, says)| says.as_str()).collect();
+    let commit_row = format!(r#"desk-app {PROJECT} {REPOSITORY} {{"kind":"commit"}}"#);
+    let fetch_row = format!(r#"desk-app {PROJECT} {REPOSITORY} 1001 {{"kind":"fetch"}}"#);
+    assert_eq!(says, [commit_row.as_str(), fetch_row.as_str()]);
+
+    let second = json!([push, commit]).to_string();
+    enrol(&broker, "desk-app", second.as_bytes()).await.unwrap();
+    let after = stored(&broker).await;
+    let push_row =
+        format!(r#"desk-app {PROJECT} {REPOSITORY} 1001 {{"kind":"push","prefix":"topic/"}}"#);
+    assert_eq!(after.len(), 2, "{after:?}");
+    assert_eq!(after[0], before[0], "the row that did not change");
+    assert_eq!(after[1].1, push_row);
+    let last = before.iter().map(|(revision, _)| *revision).max().unwrap();
+    assert!(after[1].0 > last, "{before:?} {after:?}");
+
+    // Another repository now has the name: what was enrolled for the first does not go on.
+    let moved = json!([commit, with(push, "repository_id", json!(1002))]).to_string();
+    enrol(&broker, "desk-app", moved.as_bytes()).await.unwrap();
+    let renamed = stored(&broker).await;
+    assert_eq!(renamed[0], before[0]);
+    assert!(renamed[1].0 > after[1].0, "{after:?} {renamed:?}");
+
+    enrol(&broker, "desk-app", b"[]").await.unwrap();
+    assert_eq!(stored(&broker).await, []);
+
+    // The digest is of the entries in the order of their text, however they were given.
+    let head = format!(r#"{{"project":"{PROJECT}","repository":"{REPOSITORY}","#);
+    let line = |rest: &str| format!("{head}{rest}}}");
+    let commit = line(r#""permission":{"kind":"commit"}"#);
+    let fetch = line(r#""repository_id":1001,"permission":{"kind":"fetch"}"#);
+    let push = |id: &str| {
+        line(&format!(
+            r#""repository_id":{id},"permission":{{"kind":"push","prefix":"topic/"}}"#
+        ))
+    };
+    let app: String = sqlx::query_scalar("SELECT id FROM trusted_apps")
+        .fetch_one(&broker.state().pool)
+        .await
+        .unwrap();
+    let entry = |list: String, entries: usize| {
+        json!({"type":"launcher_enrolment","app_id":app,"app":"desk-app",
+            "digest":hex::encode(Sha256::digest(list)),"entries":entries})
+    };
+    assert_eq!(
+        recorded(&broker).await,
+        [
+            entry(format!("[{commit},{fetch}]"), 2),
+            entry(format!("[{commit},{}]", push("1001")), 2),
+            entry(format!("[{commit},{}]", push("1002")), 2),
+            entry("[]".to_owned(), 0),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn every_kind_of_permission_can_be_enrolled() {
+    let (broker, _) = with_launcher().await;
+    let all = [
+        of_github(&json!({"kind":"github","right":"issues:write"})),
+        fetch(),
+        of_github(&json!({"kind":"push","prefix":"team/topic-1/"})),
+        elsewhere(
+            &json!({"kind":"api","service":"home-api","method":"GET","prefix":"/api/states/"}),
+        ),
+        elsewhere(&json!({"kind":"ssh","target":"nas","user":"deploy"})),
+        elsewhere(&json!({"kind":"commit"})),
+    ];
+    let input = json!(all).to_string();
+    enrol(&broker, "desk-app", input.as_bytes()).await.unwrap();
+    assert_eq!(stored(&broker).await.len(), all.len());
+}
+
+/// `count` entries, each for other branches.
+fn many(count: usize) -> Value {
+    let push = |i| of_github(&json!({"kind":"push","prefix":format!("topic-{i}/")}));
+    (0..count).map(push).collect()
+}
+
+/// What cannot be enrolled, each with what is wrong with it.
+fn unacceptable() -> Vec<(&'static str, Value)> {
+    let ssh = elsewhere(&json!({"kind":"ssh","target":"nas","user":"deploy"}));
+    let commit = elsewhere(&json!({"kind":"commit"}));
+    let github = |right: &str| of_github(&json!({"kind":"github","right":right}));
+    let push = |prefix: &str| of_github(&json!({"kind":"push","prefix":prefix}));
+    let api = |method: &str, prefix: &str| {
+        elsewhere(&json!({"kind":"api","service":"home-api","method":method,"prefix":prefix}))
+    };
+    vec![
+        (
+            "two IDs for one repository",
+            json!([fetch(), with(push("topic/"), "repository_id", json!(2))]),
+        ),
+        (
+            "an ID with SSH",
+            json!([with(ssh, "repository_id", json!(1001))]),
+        ),
+        (
+            "a null ID with a commit",
+            json!([with(commit.clone(), "repository_id", Value::Null)]),
+        ),
+        (
+            "no ID with a fetch",
+            json!([elsewhere(&json!({"kind":"fetch"}))]),
+        ),
+        (
+            "the ID 0",
+            json!([with(fetch(), "repository_id", json!(0))]),
+        ),
+        ("a sensitive write", json!([github("administration:write")])),
+        ("a sensitive read", json!([github("secrets:read")])),
+        ("an admin right", json!([github("contents:admin")])),
+        ("two rights", json!([github("contents:read,issues:read")])),
+        (
+            "SSH as root",
+            json!([elsewhere(
+                &json!({"kind":"ssh","target":"nas","user":"root"})
+            )]),
+        ),
+        ("a prefix without its end", json!([push("topic")])),
+        ("every branch", json!([push("/")])),
+        ("no prefix", json!([push("")])),
+        ("an escape in a branch", json!([push("%2e/")])),
+        ("a parent in a branch", json!([push("topic/../")])),
+        ("an escape in a path", json!([api("GET", "/api/%2e")])),
+        ("a parent in a path", json!([api("GET", "/api/../")])),
+        ("a method in lower case", json!([api("get", "/api/")])),
+        (
+            "a repository in capitals",
+            json!([with(fetch(), "repository", json!("Example/Service"))]),
+        ),
+        (
+            "another project",
+            json!([with(fetch(), "project", json!("p"))]),
+        ),
+        (
+            "an unknown field",
+            json!([with(fetch(), "note", json!("x"))]),
+        ),
+        (
+            "an unknown field of a permission",
+            json!([of_github(&json!({"kind":"fetch","prefix":"topic/"}))]),
+        ),
+        (
+            "an unknown kind",
+            json!([of_github(&json!({"kind":"any"}))]),
+        ),
+        ("a session", json!([with(fetch(), "session", Value::Null)])),
+        (
+            "a generation",
+            json!([with(fetch(), "generation", json!(Id::random()))]),
+        ),
+        ("a duplicate", json!([commit, commit])),
+        ("1,025 entries", many(1025)),
+        ("no list", fetch()),
+    ]
+}
+
+#[tokio::test]
+async fn an_ambiguous_or_sensitive_enrolment_changes_nothing() {
+    let (broker, _) = with_launcher().await;
+    let kept = json!([fetch()]).to_string();
+    enrol(&broker, "desk-app", kept.as_bytes()).await.unwrap();
+    let before = stored(&broker).await;
+
+    for (what, input) in unacceptable() {
+        let input = input.to_string();
+        let done = enrol(&broker, "desk-app", input.as_bytes()).await;
+        assert!(done.is_err(), "{what}");
+        assert_eq!(stored(&broker).await, before, "{what}");
+    }
+    let padded = format!("{kept}{}", " ".repeat(256 * 1024));
+    assert!(enrol(&broker, "desk-app", padded.as_bytes()).await.is_err());
+
+    // None of these is a launcher, whatever is asked for it.
+    let screen = TrustedAppKey::new(&broker, "screen-app");
+    trust(&broker, &screen, AppRole::ApprovalScreen).await;
+    let removed = TrustedAppKey::new(&broker, "old-app");
+    trust(&broker, &removed, AppRole::Launcher).await;
+    let pool = &broker.state().pool;
+    let now = broker.clock.now();
+    remove_app(pool, &"old-app".parse().unwrap(), None, now)
+        .await
+        .unwrap();
+    for name in [AGENT, "screen-app", "old-app", "no-such-app"] {
+        for input in [kept.as_str(), "[]"] {
+            let done = enrol(&broker, name, input.as_bytes()).await;
+            assert!(done.is_err(), "{name} {input}");
+        }
+    }
+    assert_eq!(stored(&broker).await, before);
+    assert_eq!(recorded(&broker).await.len(), 1);
+
+    enrol(&broker, "desk-app", many(1024).to_string().as_bytes())
+        .await
+        .unwrap();
+    assert_eq!(stored(&broker).await.len(), 1024);
+}
+
+/// The role is looked at as it stands now, and a later app with the name has nothing of the first.
+#[tokio::test]
+async fn an_enrolment_is_of_one_app_while_it_is_a_launcher() {
+    let (broker, _) = with_launcher().await;
+    let input = json!([fetch()]).to_string();
+    enrol(&broker, "desk-app", input.as_bytes()).await.unwrap();
+
+    let name = "desk-app".parse().unwrap();
+    let pool = &broker.state().pool;
+    remove_app(pool, &name, None, broker.clock.now())
+        .await
+        .unwrap();
+    let later = TrustedAppKey::new(&broker, "desk-app");
+    trust(&broker, &later, AppRole::Launcher).await;
+    enrol(&broker, "desk-app", input.as_bytes()).await.unwrap();
+    enrol(&broker, "desk-app", b"[]").await.unwrap();
+    let left: Vec<bool> = sqlx::query_scalar(
+        "SELECT a.removed_at IS NOT NULL FROM proxy_launcher_policy p
+         JOIN trusted_apps a ON a.id = p.launcher_app",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(left, [true], "the row of the removed app alone");
+
+    broker.clock.advance(3600);
+    assert!(enrol(&broker, "desk-app", input.as_bytes()).await.is_err());
+}
+
+#[tokio::test]
+async fn an_apps_rows_open_nothing_for_an_agent() {
+    let (broker, _) = with_launcher().await;
+    let input = json!([fetch(), elsewhere(&json!({"kind":"commit"}))]).to_string();
+    enrol(&broker, "desk-app", input.as_bytes()).await.unwrap();
+
+    let key = broker
+        .add_signing_agent("launcher", Algorithm::Ed25519)
+        .await;
+    let body = json!({"session":Id::random(),"generation":Id::random(),"project":PROJECT,
+        "repository":REPOSITORY,"target":"cluster","goal":"deploy application"});
+    let register = async || -> TestResponse {
+        let body = serde_json::to_vec(&body).unwrap();
+        broker
+            .api_signed(&key, "launcher", "POST", "/v1/launch/register", &body)
+            .await
+    };
+    assert_eq!(register().await.status, StatusCode::FORBIDDEN);
+
+    // Only a row of its own lets it, beside those of the app.
+    sqlx::query(
+        "INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
+         SELECT name,key_fingerprint,$1,$2,'cluster','https://cluster.example:4646'
+         FROM agents WHERE name='launcher'",
+    )
+    .bind(PROJECT)
+    .bind(REPOSITORY)
+    .execute(&broker.state().pool)
+    .await
+    .unwrap();
+    let registered = register().await;
+    assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
+}

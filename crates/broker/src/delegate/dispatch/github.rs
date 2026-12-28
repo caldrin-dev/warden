@@ -1,11 +1,12 @@
 //! Authenticate each classified call at a fixed upstream. A matching
 //! installation, numerical repository ID, repository name and exact set of
 //! rights are all required. The token never travels to a controller.
-use super::super::{intent, limit};
+use super::super::limit;
 use super::{Action, Failure, Use, requests};
 use crate::{
     github_app::{self, InstallationToken, MintError},
     github_http::{self, Payload},
+    launcher::enrolment,
     proxy,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -58,7 +59,7 @@ struct Call {
 
 fn parse(data: &[u8]) -> Result<Call, Failure> {
     let wire: Wire = serde_json::from_slice(data).map_err(|_| Failure::Invalid)?;
-    if !intent::path(&wire.path)
+    if !enrolment::path(&wire.path)
         || wire
             .repository
             .as_str()

@@ -7,6 +7,7 @@ use crate::proxy::CallEnd;
 mod commit_signing;
 mod daily_limit;
 mod github_token;
+mod launcher;
 mod operation;
 mod relay;
 
@@ -18,6 +19,7 @@ pub use self::github_token::{
     GithubGrantUnusedEnded, GithubRepositoriesResolved, GithubTokenGrantReplaced,
     GithubTokenMinted, GithubTokenRefusalsHeld, GithubTokenRefused, GithubUnscopedEnded,
 };
+pub use self::launcher::LauncherEnrolment;
 pub use self::operation::{
     NativeClosed, NativeCommitSigned, NativeOperation, NativeRefusalsHeld, ProxyOperation,
 };
@@ -658,6 +660,8 @@ pub enum AuditEvent {
         /// Number of permitted scopes.
         scopes: usize,
     },
+    /// The operator replaced all that a launcher may ask for.
+    LauncherEnrolment(LauncherEnrolment),
     /// A proxy operation changed state. The request bytes stay out of the log.
     ProxyOperation(ProxyOperation),
     /// The Tailscale identity that warden makes for one approved call. Its token is never here.
