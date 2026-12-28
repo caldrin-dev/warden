@@ -179,7 +179,8 @@ fn launch_routes(
         )
         .route(
             "/v1/launch/renew",
-            agent(post(launch::app::renew), BODY_LIMIT),
+            // The check of the credential needs a usable clock, and says so with a code.
+            ending(post(launch::app::renew), BODY_LIMIT),
         )
         .route("/v1/launch/close", ending(post(launch::close), BODY_LIMIT))
         .route(

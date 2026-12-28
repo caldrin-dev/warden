@@ -9,6 +9,7 @@ use super::StatusCode;
 
 mod leases;
 mod limits;
+mod refusals;
 mod registering;
 
 const REGISTER: &str = "/v1/launch/register";

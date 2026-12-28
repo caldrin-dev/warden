@@ -320,9 +320,10 @@ async fn an_unusable_clock_gives_no_lease() {
     let launch = launcher.register(&Id::random()).await;
     let now = broker.clock.now();
     broker.clock.set(FAR_FUTURE);
-    plainly_refused(
+    refused(
         &renew(&broker, &launch).await,
         StatusCode::SERVICE_UNAVAILABLE,
+        "unavailable",
     );
     broker.clock.set(now);
     assert_eq!(closed(&broker).await, Vec::<String>::new());

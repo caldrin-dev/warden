@@ -52,11 +52,13 @@ impl<'a> TestLauncher<'a> {
         let app = TrustedAppKey::new(broker, name);
         for role in [AppRole::Launcher, AppRole::ApprovalScreen] {
             let ask = app.ask(role, Window::D1);
-            let (_, token) = broker.create_request(ASKING, ask).await;
-            let approved = broker.approve(&token, Window::D1).await;
-            assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+            let (_, link) = broker.create_request(ASKING, ask).await;
+            let approved = broker.approve(&link, Window::D1).await;
+            assert_eq!(approved.status, StatusCode::OK, "the app was not trusted");
         }
-        let project = entries[0]["project"].as_str().unwrap_or_default();
+        let project = entries[0]["project"]
+            .as_str()
+            .expect("the project of the first entry");
         let launcher = Self {
             broker,
             app,

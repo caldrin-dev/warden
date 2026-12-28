@@ -116,7 +116,12 @@ fn is_of_app(req: &Request) -> bool {
 /// Whether `req` shows a credential of a launch, or tries to.
 fn is_by_launch(req: &Request) -> bool {
     let mut values = req.headers().get_all(AUTHORIZATION).iter();
-    values.any(|value| value.as_bytes().starts_with(auth::SCHEME.as_bytes()))
+    values.any(|value| {
+        matches!(
+            value.as_bytes().strip_prefix(auth::SCHEME.as_bytes()),
+            Some([] | [b' ', ..])
+        )
+    })
 }
 
 /// `POST /v1/launch/register`.
