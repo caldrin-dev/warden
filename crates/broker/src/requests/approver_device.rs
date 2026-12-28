@@ -9,7 +9,7 @@ use warden_broker_proto::{AppName, AppRole, Id};
 
 use super::revocation::{commit_ending, end_access};
 use super::{
-    AuditOutcome, RequestError, Requests, StoredEntries, begin, commit_recorded, detached,
+    AuditOutcome, RequestError, Requests, StoredEntries, WriteTx, begin, commit_recorded, detached,
 };
 use crate::approval::passkeys::Assertion;
 use crate::approver::ApproverState;
@@ -31,6 +31,16 @@ pub(crate) const NO_ROLE: &str = "the app that sent this phone is no approval sc
 /// Why an enrolment is refused when its key was enrolled before.
 const KNOWN_KEY: &str = "this phone's key was enrolled before, so nothing was enrolled; start \
                          again on the phone, with a new key";
+
+/// Whether an enrolment that failed with `e` while it was being stored can be tried again: it is
+/// certain that nothing was stored, and the fault is the broker's.
+const fn may_try_again(e: &RequestError) -> bool {
+    match e {
+        RequestError::Rejected(_) => false,
+        RequestError::Audit(cause) => !cause.is_unconfirmed(),
+        _ => true,
+    }
+}
 
 /// The app that removes an approver device: one whose enrolment it carried, and no other.
 pub(crate) struct RemovingApp {
@@ -95,7 +105,11 @@ impl Requests {
     /// # Errors
     /// [`RequestError::Rejected`] if the enrolment is over, the app lost its role or the key was
     /// enrolled before, [`RequestError::PasskeyRemoved`]; storage and audit failures. Nothing is
-    /// stored then, and from the check of the enrolment on it is over.
+    /// stored then, except perhaps after [`AuditError::CommitUnknown`]. The enrolment is over after
+    /// that one and after [`RequestError::Rejected`], and waits for its code again after any
+    /// other.
+    ///
+    /// [`AuditError::CommitUnknown`]: crate::audit::AuditError::CommitUnknown
     pub(crate) async fn enrol_approver_device(
         &self,
         approver: Arc<ApproverState>,
@@ -106,10 +120,8 @@ impl Requests {
         let this = self.clone();
         detached(&self.background, async move {
             let _change = this.recorded_change.lock().await;
-            let enrolments = approver.enrolments();
-            this.enrol_now(enrolments, &waiting, &receipt_key, assertion)
+            this.enrol_now(approver.enrolments(), &waiting, &receipt_key, assertion)
                 .await?;
-            enrolments.stored(&waiting.binding.enrolment, this.clock.now());
             this.tell_owner_enrolled(&waiting);
             Ok(())
         })
@@ -127,8 +139,8 @@ impl Requests {
         let Waiting {
             binding,
             label,
-            app_id,
             app,
+            ..
         } = waiting;
         let entry = |passkey_id: &str| AuditEvent::ApproverDeviceEnrolled {
             device_id: binding.enrolment.clone(),
@@ -137,15 +149,42 @@ impl Requests {
             app: app.clone(),
             passkey_id: passkey_id.to_owned(),
         };
-        let (mut tx, passkey, events) = assertion
+        let (tx, passkey, events) = assertion
             .begin_recorded(&self.audit, &self.pool, |passkey| vec![entry(passkey)])
             .await?;
         // Read only now: waiting for the write lock may have taken long, and the enrolment may
         // have ended since. Once it is taken, nothing else can end it or use it.
         let now = self.clock.now();
-        if !enrolments.consume(binding, now) {
+        let Some(storing) = enrolments.consume(binding, now) else {
             return Err(RequestError::Rejected(OVER.to_owned()));
+        };
+        let stored = self
+            .store_device(tx, events, waiting, receipt_key, passkey.id(), now)
+            .await;
+        match &stored {
+            Ok(()) => storing.stored(),
+            Err(e) if may_try_again(e) => storing.not_stored(),
+            Err(_) => drop(storing),
         }
+        stored
+    }
+
+    /// Store the approver device of `waiting` in `tx`, and commit it with `events`.
+    async fn store_device(
+        &self,
+        mut tx: WriteTx,
+        events: Vec<AuditEvent>,
+        waiting: &Waiting,
+        receipt_key: &str,
+        passkey_id: &str,
+        now: i64,
+    ) -> Result<(), RequestError> {
+        let Waiting {
+            binding,
+            label,
+            app_id,
+            ..
+        } = waiting;
         if !is_held(&mut *tx, app_id, AppRole::ApprovalScreen, now).await? {
             return Err(RequestError::Rejected(NO_ROLE.to_owned()));
         }
@@ -159,7 +198,7 @@ impl Requests {
         .bind(binding.key.wire().sec1().as_slice())
         .bind(receipt_key)
         .bind(app_id.as_str())
-        .bind(passkey.id())
+        .bind(passkey_id)
         .bind(now)
         .execute(&mut *tx)
         .await?;

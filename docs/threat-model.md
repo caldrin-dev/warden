@@ -142,7 +142,7 @@ can do more yet.
 | Role | What the owner trusts it with | What it cannot do |
 |---|---|---|
 | `launcher` | Saying which session and project a call comes from | Approve, or make a rule |
-| `approval_screen` | Reading every waiting request with its commands and data, denying, and carrying the answers of enrolled phones | Approve |
+| `approval_screen` | Reading every waiting request with its commands and data, denying, and carrying the answers of [approver devices](approver-devices.md) | Approve |
 
 An agent asks for it, so an agent can propose any app and any name. The name proves nothing: compare the
 fingerprint on the page with the one that the app shows. Whoever has the app's key is the app.

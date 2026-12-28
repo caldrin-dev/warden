@@ -13,6 +13,7 @@
 //! in 10 minutes.
 
 use std::collections::HashMap;
+use std::mem;
 use std::sync::{Mutex, MutexGuard};
 
 use subtle::ConstantTimeEq as _;
@@ -111,7 +112,7 @@ pub(crate) struct Started {
 pub(crate) enum Progress {
     /// The broker waits for the key.
     Committed,
-    /// The broker waits for the owner.
+    /// The broker waits for the owner, or stores what the owner confirmed.
     Waiting,
 }
 
@@ -121,6 +122,12 @@ enum State {
         broker_nonce: [u8; 32],
     },
     Revealed {
+        key: CheckedDeviceKey,
+        code: CheckCode,
+    },
+    /// The owner confirmed it, and it is being stored. No code leads to it, and nothing but the
+    /// [`Storing`] that stands for it ends it, not even its time.
+    Storing {
         key: CheckedDeviceKey,
         code: CheckCode,
     },
@@ -137,7 +144,7 @@ struct Enrolment {
 }
 
 impl Enrolment {
-    /// What waits for the owner, if the key was revealed.
+    /// What waits for the owner, if the key was revealed and is not being stored.
     fn waiting(&self, id: &Id) -> Option<Waiting> {
         let State::Revealed { key, .. } = &self.state else {
             return None;
@@ -159,7 +166,7 @@ impl Enrolment {
             State::Revealed { code, .. } => {
                 bool::from(code.to_string().as_bytes().ct_eq(typed.as_bytes()))
             }
-            State::Committed { .. } | State::Ended => false,
+            State::Committed { .. } | State::Storing { .. } | State::Ended => false,
         }
     }
 }
@@ -176,8 +183,9 @@ struct Table {
 
 impl Table {
     fn forget_old(&mut self, now: i64) {
-        self.enrolments
-            .retain(|_, enrolment| enrolment.expires_at > now);
+        self.enrolments.retain(|_, enrolment| {
+            enrolment.expires_at > now || matches!(enrolment.state, State::Storing { .. })
+        });
         self.wrong_codes
             .retain(|typed_at| typed_at.saturating_add(ENROLMENT_SECS) > now);
     }
@@ -276,7 +284,9 @@ impl Enrolments {
                 commitment,
                 broker_nonce,
             } => (*commitment, *broker_nonce),
-            State::Revealed { .. } => return Err(EnrolmentError::NotPending),
+            State::Revealed { .. } | State::Storing { .. } => {
+                return Err(EnrolmentError::NotPending);
+            }
             State::Ended => return Err(EnrolmentError::NotFound),
         };
         // Kept only if all of it holds.
@@ -300,7 +310,7 @@ impl Enrolments {
         let own = table.enrolments.get(id).filter(|e| e.app_id == *app_id);
         match own.map(|enrolment| &enrolment.state) {
             Some(State::Committed { .. }) => Ok(Progress::Committed),
-            Some(State::Revealed { .. }) => Ok(Progress::Waiting),
+            Some(State::Revealed { .. } | State::Storing { .. }) => Ok(Progress::Waiting),
             Some(State::Ended) | None => Err(EnrolmentError::NotFound),
         }
     }
@@ -346,39 +356,35 @@ impl Enrolments {
         (waiting.binding == *binding).then_some(waiting)
     }
 
-    /// Take the enrolment of `binding`, which is about to be stored: whether it still waited, with
-    /// the same key. It ends with this, so that nothing else can use it or end it, and gives up
-    /// its place only once it is [`stored`](Self::stored).
-    pub(crate) fn consume(&self, binding: &DeviceBinding, now: i64) -> bool {
-        let Some(mut table) = self.at(now) else {
-            return false;
-        };
+    /// Take the enrolment of `binding`, which is about to be stored, if it still waits with the
+    /// same key. Until the answer is dropped, nothing else can use it or end it, and its app is
+    /// told that it waits.
+    pub(crate) fn consume(&self, binding: &DeviceBinding, now: i64) -> Option<Storing<'_>> {
+        let mut table = self.at(now)?;
         let id = &binding.enrolment;
-        let Some(enrolment) = table.enrolments.get_mut(id) else {
-            return false;
-        };
-        let waited = enrolment
-            .waiting(id)
-            .is_some_and(|waiting| waiting.binding == *binding);
-        if waited {
-            enrolment.state = State::Ended;
+        let enrolment = table.enrolments.get_mut(id)?;
+        if enrolment.waiting(id)?.binding != *binding {
+            return None;
         }
-        waited
+        let State::Revealed { key, code } = mem::replace(&mut enrolment.state, State::Ended) else {
+            return None;
+        };
+        enrolment.state = State::Storing { key, code };
+        Some(Storing {
+            enrolments: self,
+            id: id.clone(),
+            after: After::Ended,
+        })
     }
 
-    /// The enrolment `id` cannot go on.
+    /// The enrolment `id` cannot go on. One that is being stored does: its transaction checks
+    /// for itself whether it can.
     pub(crate) fn end(&self, id: &Id, now: i64) {
         if let Some(mut table) = self.at(now)
             && let Some(enrolment) = table.enrolments.get_mut(id)
+            && !matches!(enrolment.state, State::Storing { .. })
         {
             enrolment.state = State::Ended;
-        }
-    }
-
-    /// The enrolment `id` is stored, so it gives up its place: it took the owner's passkey.
-    pub(crate) fn stored(&self, id: &Id, now: i64) {
-        if let Some(mut table) = self.at(now) {
-            table.enrolments.remove(id);
         }
     }
 
@@ -390,3 +396,58 @@ impl Enrolments {
         }
     }
 }
+
+/// What becomes of an enrolment that was being stored.
+#[derive(Clone, Copy)]
+enum After {
+    /// It is stored, so it gives up its place: it took the owner's passkey.
+    Stored,
+    /// It waits for the owner again, until the time that it had.
+    Waiting,
+    /// It is over, and keeps its place.
+    Ended,
+}
+
+/// An enrolment that is being stored. Dropping this ends it, unless it was said to be
+/// [`stored`](Self::stored) or [`not stored`](Self::not_stored).
+#[must_use]
+pub(crate) struct Storing<'a> {
+    enrolments: &'a Enrolments,
+    id: Id,
+    after: After,
+}
+
+impl Storing<'_> {
+    /// It is stored, which whoever looks it up can see from now on.
+    pub(crate) fn stored(mut self) {
+        self.after = After::Stored;
+    }
+
+    /// It is certain that it was not stored and never will be by this try, so the owner can type
+    /// its code again.
+    pub(crate) fn not_stored(mut self) {
+        self.after = After::Waiting;
+    }
+}
+
+impl Drop for Storing<'_> {
+    fn drop(&mut self) {
+        let Ok(mut table) = self.enrolments.0.lock() else {
+            return;
+        };
+        if matches!(self.after, After::Stored) {
+            table.enrolments.remove(&self.id);
+            return;
+        }
+        let Some(enrolment) = table.enrolments.get_mut(&self.id) else {
+            return;
+        };
+        let was = mem::replace(&mut enrolment.state, State::Ended);
+        if let (After::Waiting, State::Storing { key, code }) = (self.after, was) {
+            enrolment.state = State::Revealed { key, code };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -13,7 +13,7 @@ apps](#seeing-and-removing-apps) on a page of their own.
 | Role | What it is for | What it never allows |
 |---|---|---|
 | `launcher` | It says which session and project a call comes from, and warden believes it. | Approving, or making a rule |
-| `approval_screen` | It can read every waiting request, with its commands and data, deny requests, and carry the answers of your enrolled phones. | Approving |
+| `approval_screen` | It can read every waiting request, with its commands and data, deny requests, and carry the answers of your [approver devices](approver-devices.md). | Approving |
 
 One request is for one role. For a second role, or a later end, the agent asks again. Approving a role that
 the app has replaces its end.

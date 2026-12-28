@@ -213,6 +213,10 @@ pub(super) async fn standing(
 ) -> Result<Json<Standing>, Refused> {
     let id = enrolment_id(&id)?;
     let (receipt, _) = receipt_of(&state)?;
+    // Looked at before the database: an enrolment that is stored in between is then found there.
+    // The other way round it could be in neither, and its app would be told that it is over.
+    let enrolments = state.approver.enrolments();
+    let progress = enrolments.progress((&id, &app.id), state.clock.now());
     let live = store::live(&state.pool, &id, receipt).await?;
     if let Some(device) = live.filter(|device| device.app_id == app.id) {
         let at = UnixSeconds::try_from(device.created_at)
@@ -234,9 +238,7 @@ pub(super) async fn standing(
             signature,
         }));
     }
-    let enrolments = state.approver.enrolments();
-    let progress = enrolments.progress((&id, &app.id), state.clock.now())?;
-    Ok(Json(match progress {
+    Ok(Json(match progress? {
         Progress::Committed => Standing::Committed,
         Progress::Waiting => Standing::Waiting,
     }))

@@ -220,7 +220,7 @@ malformed ends nothing.
 | Answer | Meaning |
 |---|---|
 | `{"state":"committed"}` | The broker waits for the key. |
-| `{"state":"waiting"}` | The broker waits for the owner. |
+| `{"state":"waiting"}` | The broker waits for the owner, or is storing what the owner confirmed. |
 | `{"state":"enrolled","device","audience","at","signature"}` | Enrolled. `signature` is over the [enrolled message](#messages), and `at` is when it was enrolled. |
 | `404`, `not_found` | Never started by this app, over, ended, or removed. |
 
@@ -228,6 +228,18 @@ malformed ends nothing.
 and only while the app holds the role `approval_screen`: without it, the answer is `403`. It
 becomes `404` when the approver device is removed, and while the broker has another receipt key. The
 `device` is the `id` of the enrolment.
+
+While the broker stores an enrolment, the answer stays `waiting`, also when the 600 seconds end in
+that time. What follows depends on how it went:
+
+- **Stored:** `enrolled`.
+- **Refused,** because the app lost its role or the key was enrolled before: `404`.
+- **Failed, and certainly not stored:** still `waiting`, until the 600 seconds are over. The owner can
+  type the same code again.
+- **Not confirmed by the database:** the approver device may be stored or not, and the owner's page says
+  so. The answer is `enrolled` if it is stored, and `404` if not. A `404` can still become `enrolled`
+  here, if the database finishes late. The code is not taken again. The owner sees on **Approver
+  devices** whether it was stored, and removes it there if the phone gave up.
 
 ### Listing and removing
 
@@ -263,8 +275,9 @@ stored.
 ### Limits
 
 - A body is at most 16 KiB.
-- An enrolment lasts 600 seconds, from its start until it is stored. One that expires or ends while
-  the passkey is being checked is not stored. It is only in memory, so a restart of the broker ends it.
+- An enrolment lasts 600 seconds, from its start until the broker begins to store it. One that expires or
+  ends while the passkey is being checked is not stored. It is only in memory, so a restart of the broker
+  ends it. A [store that failed](#3-the-answer) does not make it last longer.
 - Four can be under way at once, over all apps. One that ended without being enrolled keeps its
   place until its 600 seconds are over, so an app cannot try one code after another. One that
   was enrolled gives it up.

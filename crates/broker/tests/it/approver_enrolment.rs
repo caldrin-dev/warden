@@ -20,6 +20,7 @@ use warden_broker_proto::{AppRole, Id, Window};
 mod ended;
 mod limits;
 mod removal;
+mod storing;
 
 const AGENT: &str = "build-agent";
 const ENROLMENTS: &str = "/v1/approver/enrolments";
