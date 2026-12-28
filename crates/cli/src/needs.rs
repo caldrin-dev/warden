@@ -6,8 +6,10 @@ use clap::Args;
 use clap::builder::{NonEmptyStringValueParser, TypedValueParser};
 use serde::Deserialize;
 use serde_json::Value;
+use tokio::sync::OnceCell;
 use warden_broker_proto::doctor::sanitize;
 use warden_broker_proto::github_permissions::PermissionSet;
+use warden_broker_proto::offers::TailscaleOffer;
 use warden_broker_proto::permissions::{Need, Needs};
 use warden_broker_proto::release::{CommitId, ReleaseTag, RepoName};
 use warden_broker_proto::{Access, GithubTokenAccess, SecretName, TargetName, UnixUser, Window};
@@ -16,9 +18,13 @@ use crate::cli::parse_permissions;
 use crate::request::default_window;
 use crate::{EXIT_USAGE, Exit, http};
 
+mod calls;
 mod nomad;
+mod tailscale;
 
-pub(crate) use nomad::{Launches, NomadNeed, command as nomad_command};
+pub(crate) use calls::{Launches, command as calls_command};
+pub(crate) use nomad::NomadNeed;
+pub(crate) use tailscale::{TailscaleNeed, offered as offered_tailnets};
 
 /// An account on a target.
 #[derive(Debug, Args)]
@@ -180,7 +186,7 @@ pub(crate) fn describe(access: &Access) -> String {
             repository, tag, ..
         } => format!("release {repository} {tag}"),
         Access::Operation(_) => "one call through warden launch".to_owned(),
-        Access::Permission(permission) => nomad::describe(permission),
+        Access::Permission(permission) => calls::describe(permission),
         Access::TrustedApp(asked) => asked.summary(),
     }
 }
@@ -188,15 +194,17 @@ pub(crate) fn describe(access: &Access) -> String {
 /// The needs that `file` lists, or standard input for `-`: a JSON array of what
 /// `POST /v1/permissions/check` takes. SSH access may leave out its `public_key`: `key_for`
 /// then gives one for the target and the user. A permission for calls of `warden launch` may
-/// leave out where they come from and go to, which is then what `here` says.
+/// leave out where they come from and go to, which is then what `here` says, and `tailnets`, those
+/// that the broker offers.
 ///
 /// # Errors
-/// If the file cannot be read, or `key_for` or `here` fails; a usage error if it is no list of 1
-/// to 20 needs.
+/// If the file cannot be read, or `key_for`, `here` or `tailnets` fails; a usage error if it is no
+/// list of 1 to 20 needs.
 pub(crate) async fn from_file(
     file: &str,
     mut key_for: impl AsyncFnMut(&TargetName, &UnixUser) -> Result<String>,
     here: impl Fn() -> Result<Launches>,
+    tailnets: impl AsyncFn() -> Result<Vec<TailscaleOffer>>,
 ) -> Result<Needs> {
     /// What finds the key.
     #[derive(Deserialize)]
@@ -207,13 +215,19 @@ pub(crate) async fn from_file(
 
     let text = http::read_body(None, Some(file))?.unwrap_or_default();
     let mut needs: Vec<Value> = serde_json::from_slice(&text).map_err(|e| usage(&e))?;
+    // The broker is asked once for all of them.
+    let offered = OnceCell::new();
     for need in &mut needs {
         let Some(access) = need.get_mut("access").and_then(Value::as_object_mut) else {
             continue;
         };
         let kind = access.get("kind").and_then(Value::as_str);
         if kind == Some("permission") {
-            nomad::fill_in(access, &here)?;
+            let tailnets = async || {
+                let known = offered.get_or_try_init(|| tailnets()).await?;
+                Ok(known.clone())
+            };
+            calls::fill_in(access, &here, tailnets).await?;
             continue;
         }
         if kind != Some("ssh") || access.contains_key("public_key") {
@@ -244,6 +258,7 @@ fn usage(e: &impl std::fmt::Display) -> anyhow::Error {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::io::Write as _;
 
     use serde_json::json;
@@ -255,14 +270,35 @@ mod tests {
         write!(file, "{list}").unwrap();
         let key_for =
             async |target: &TargetName, user: &UnixUser| Ok(format!("key of {user}@{target}"));
-        let here = || {
-            Ok(Launches {
-                target: "cluster".parse()?,
-                project: "3".repeat(32).parse()?,
-                repository: RepoName::try_from("example/service".to_owned())?,
-            })
+        let asked = Cell::new(false);
+        let tailnets = async || {
+            assert!(!asked.replace(true), "the broker was asked twice");
+            let offer = json!({"name": "tailnet-01", "tailnet": "example.ts.net", "scopes": [],
+                "tags": [], "read_at": null});
+            Ok(vec![serde_json::from_value(offer)?])
         };
-        from_file(file.path().to_str().unwrap(), key_for, here).await
+        let file = file.path().to_str().unwrap();
+        from_file(file, key_for, calls::tests::here, tailnets).await
+    }
+
+    #[tokio::test]
+    async fn a_file_can_leave_out_which_tailnet_the_calls_go_to() {
+        let short = json!({"kind": "permission", "action": {"tailscale": "list_devices"}});
+        let mut named = short.clone();
+        named["target"] = json!("tailnet-01");
+        let needs = json!([{"access": short, "secs": 60}, {"access": named, "secs": 60}]);
+        let needs = serde_json::to_value(read(&needs).await.unwrap()).unwrap();
+        for at in [0, 1] {
+            let access = &needs[at]["access"];
+            assert_eq!(access["target"], "tailnet-01", "{access}");
+            assert_eq!(access["repository"], "example/service", "{access}");
+            let provider = json!({"tailscale": {"tailnet": "example.ts.net"}});
+            assert_eq!(access["provider"], provider);
+        }
+        named["target"] = json!("cluster");
+        let refused = read(&json!([{"access": named, "secs": 60}])).await;
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("cluster is no tailnet"), "{refused}");
     }
 
     #[tokio::test]

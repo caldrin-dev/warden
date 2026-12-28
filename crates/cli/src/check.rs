@@ -12,8 +12,8 @@ use warden_broker_proto::{Access, TargetName, UnixUser, Window};
 use crate::agent::{is_gone, load_grants, state_dir_path};
 use crate::client::Client;
 use crate::needs::{
-    ApiNeed, GithubNeed, Launches, NomadNeed, ReleaseNeed, SigningNeed, SshNeed, describe,
-    from_file, one,
+    ApiNeed, GithubNeed, Launches, NomadNeed, ReleaseNeed, SigningNeed, SshNeed, TailscaleNeed,
+    describe, from_file, offered_tailnets, one,
 };
 use crate::request::new_ssh_key;
 use crate::ssh_agent::AgentClient;
@@ -48,6 +48,8 @@ enum Kind {
     Release(ReleaseNeed),
     /// Calls to Nomad through `warden launch`.
     Nomad(NomadNeed),
+    /// Calls to Tailscale through `warden launch`.
+    Tailscale(TailscaleNeed),
 }
 
 impl Kind {
@@ -62,6 +64,7 @@ impl Kind {
             Self::Github(need) => need.asked()?,
             Self::Release(need) => need.asked(),
             Self::Nomad(need) => need.asked(Launches::here)?,
+            Self::Tailscale(need) => need.asked(Launches::here, offered_tailnets).await?,
         })
     }
 }
@@ -76,7 +79,9 @@ pub(crate) async fn run(check: Check) -> Result<()> {
             let (access, window) = kind.asked().await?;
             one(access, window)?
         }
-        (None, Some(file)) => from_file(&file, held_or_new_key, Launches::here).await?,
+        (None, Some(file)) => {
+            from_file(&file, held_or_new_key, Launches::here, offered_tailnets).await?
+        }
         _ => bail!(Exit::new(
             EXIT_USAGE,
             "name one permission or give --file, not both"

@@ -12,7 +12,7 @@ use http_body_util::{BodyExt, Full, Limited, combinators::UnsyncBoxBody};
 use hyper::{
     Request, Response, StatusCode,
     body::{Bytes, Incoming},
-    header::{CONTENT_TYPE, HeaderName, HeaderValue, RETRY_AFTER},
+    header::{CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, RETRY_AFTER},
     server::conn::http1,
     service::service_fn,
 };
@@ -23,6 +23,8 @@ use super::{Generation, Step};
 use crate::launch::broker::{Refused, Use, stream};
 use crate::launch::call::Call;
 use crate::launch::caller::{Caller, Gone};
+use crate::launch::provider::{PLACEHOLDER, Rules};
+use tokio::process::ChildStdin;
 use tokio::sync::oneshot;
 #[cfg(test)]
 mod tests;
@@ -34,14 +36,10 @@ use crate::launch::tls::{Channel, host_matches};
 
 use crate::launch::broker::{MAX, canonical};
 
-async fn capture(
-    req: Request<Incoming>,
-    expected: &str,
-    ws: bool,
-    interactive: bool,
-) -> Result<launch::Request> {
+/// The path and query of `req`, which the tool made to `expected`.
+fn target<'a>(req: &'a Request<Incoming>, expected: &str) -> Result<&'a str> {
     ensure!(
-        host_matches(&req, expected)
+        host_matches(req, expected)
             && req.uri().authority().is_none()
             && req.uri().scheme().is_none()
             && req.method() != hyper::Method::CONNECT,
@@ -56,8 +54,14 @@ async fn capture(
         path.starts_with('/') && !path.starts_with("//") && !path.contains('\\'),
         "invalid path"
     );
-    let mut headers = Vec::new();
-    for (name, value) in req.headers() {
+    Ok(path)
+}
+
+/// Those of `headers` that belong to the call, and not to the connection or to a credential that
+/// `rules` leave out. `ws` says that the call opens a stream.
+fn kept(headers: &HeaderMap, ws: bool, rules: &Rules) -> Result<Vec<(String, String)>> {
+    let mut kept = Vec::new();
+    for (name, value) in headers {
         match name.as_str() {
             "upgrade" | "connection" | "sec-websocket-version" | "sec-websocket-key" if ws => {}
             "host" | "content-length" => {}
@@ -66,12 +70,22 @@ async fn capture(
                 // also permit an uncompressed response.
                 ensure!(
                     value.to_str()?.split(',').all(|item| {
-                        let item = item.trim();
-                        item.eq_ignore_ascii_case("gzip") || item.eq_ignore_ascii_case("identity")
+                        let mut parts = item.split(';').map(str::trim);
+                        let name = parts.next().unwrap_or_default();
+                        let has_weight = parts.next().is_some();
+                        let is = |other: &str| name.eq_ignore_ascii_case(other);
+                        if rules.any_compression {
+                            // Only a weight can say that it must be compressed.
+                            !has_weight || !(is("identity") || is("*"))
+                        } else {
+                            !has_weight && (is("gzip") || is("identity"))
+                        }
                     }),
                     "unsupported compression preference"
                 );
             }
+            // It is worth nothing where the call goes, and the broker adds its own.
+            "authorization" if rules.drops_authorization => {}
             "connection"
                 if value.as_bytes().eq_ignore_ascii_case(b"close")
                     || value.as_bytes().eq_ignore_ascii_case(b"keep-alive") => {}
@@ -88,9 +102,20 @@ async fn capture(
             | "x-nomad-token"
             | "sec-websocket-key"
             | "sec-websocket-version" => anyhow::bail!("reserved header"),
-            _ => headers.push((name.as_str().to_owned(), STANDARD.encode(value))),
+            _ => kept.push((name.as_str().to_owned(), STANDARD.encode(value))),
         }
     }
+    Ok(kept)
+}
+
+async fn capture(
+    req: Request<Incoming>,
+    expected: &str,
+    (ws, interactive): (bool, bool),
+    rules: &Rules,
+) -> Result<launch::Request> {
+    let path = target(&req, expected)?;
+    let headers = kept(req.headers(), ws, rules)?;
     let mut path_and_query = path.to_owned();
     if ws {
         ensure!(
@@ -135,7 +160,10 @@ pub(super) async fn preview(channel: Channel) -> Result<launch::Request> {
         .serve_connection(
             TokioIo::new(channel.stream),
             service_fn(|req| async {
-                let request = capture(req, &channel.expected_host, false, false).await?;
+                // Only a deployment to Nomad is previewed.
+                let rules = Rules::of(None);
+                let host = &channel.expected_host;
+                let request = capture(req, host, (false, false), rules).await?;
                 let tx = sender
                     .lock()
                     .ok()
@@ -152,7 +180,7 @@ pub(super) async fn preview(channel: Channel) -> Result<launch::Request> {
     }
 }
 
-fn response(reply: Reply) -> Result<Response<Bytes>> {
+fn response(reply: Reply, rules: &Rules) -> Result<Response<Bytes>> {
     let status = StatusCode::from_u16(reply.status)?;
     ensure!(
         status.is_success() || status.is_client_error() || status.is_server_error(),
@@ -164,15 +192,7 @@ fn response(reply: Reply) -> Result<Response<Bytes>> {
     *result.status_mut() = status;
     for (name, value) in reply.headers {
         ensure!(
-            matches!(
-                name.as_str(),
-                "content-type"
-                    | "x-nomad-index"
-                    | "x-nomad-knownleader"
-                    | "x-nomad-lastcontact"
-                    | "x-nomad-nexttoken"
-                    | "retry-after"
-            ),
+            rules.returned.contains(&name.as_str()),
             "unapproved response header"
         );
         let name = HeaderName::from_bytes(name.as_bytes())?;
@@ -256,9 +276,13 @@ async fn call(
         answer => answer?,
     };
     let _ = caller.answered.set(answer.status);
-    let reply = response(answer)?;
+    let rules = generation.broker.rules();
+    let reply = response(answer, rules)?;
     generation.sent.finish(caller);
-    if withheld::is_partial(target, reply.body()) && generation.sent.is_first_partial() {
+    if rules.withholds
+        && withheld::is_partial(target, reply.body())
+        && generation.sent.is_first_partial()
+    {
         crate::tell(&format!(
             "warden: the answer to {} lacks what warden withholds, such as descriptions, error \
              messages, changed values and why a group could not be placed. If one is missing or \
@@ -285,6 +309,37 @@ async fn explained(
     never_sent
 }
 
+/// Whether `req` asks for a token that the launcher itself answers.
+fn asks_token(req: &Request<Incoming>, expected: &str, rules: &Rules) -> Result<bool> {
+    Ok(req.method() == hyper::Method::POST && rules.token_path == Some(target(req, expected)?))
+}
+
+/// The placeholder as the token that `req` asks for. The credentials in it can be real ones, so
+/// they are read to their end and go nowhere. This is no call: nothing is asked or sent.
+async fn placeholder(req: Request<Incoming>) -> Result<Response<Body>> {
+    let mut body = Limited::new(req.into_body(), MAX);
+    while let Some(frame) = body.frame().await {
+        frame.map_err(|_| anyhow::anyhow!("invalid client body"))?;
+    }
+    let token = serde_json::json!({
+        "access_token": PLACEHOLDER,
+        "token_type": "Bearer",
+        "expires_in": 3600,
+    });
+    let answer = Full::new(token.to_string().into()).boxed_unsync();
+    let mut answer = Response::new(answer);
+    let json = HeaderValue::from_static("application/json");
+    answer.headers_mut().insert(CONTENT_TYPE, json);
+    Ok(answer)
+}
+
+/// The input of the launch, for the first stream that takes it.
+fn take_input(generation: &Generation<'_>) -> Result<Option<ChildStdin>> {
+    let input = generation.stdin.lock();
+    let mut input = input.map_err(|_| anyhow::anyhow!("input unavailable"))?;
+    Ok(input.take())
+}
+
 async fn dispatch(
     mut req: Request<Incoming>,
     expected: &str,
@@ -292,17 +347,16 @@ async fn dispatch(
     generation: &Generation<'_>,
     sender: JobSender,
 ) -> Result<Response<Body>> {
+    if asks_token(&req, expected, generation.broker.rules())? {
+        return placeholder(req).await;
+    }
     let upgrade = transfer::upgrade(&mut req)?;
-    let input = if upgrade.is_some() {
-        generation
-            .stdin
-            .lock()
-            .map_err(|_| anyhow::anyhow!("input unavailable"))?
-            .take()
-    } else {
-        None
+    let input = match upgrade {
+        Some(_) => take_input(generation)?,
+        None => None,
     };
-    let request = capture(req, expected, upgrade.is_some(), input.is_some()).await?;
+    let stream = (upgrade.is_some(), input.is_some());
+    let request = capture(req, expected, stream, generation.broker.rules()).await?;
     let _ = caller.call.set(Call::of(&request));
     // It can be the same call again, which must not be done twice.
     if generation.sent.look().await {

@@ -350,6 +350,11 @@ pub trait SecretBackend: Send + Sync + 'static {
         Err(PolicyError::NotFound(name.to_string()))
     }
 
+    /// Whether `origin` is that of Tailscale's API, where every tailnet is and nothing else.
+    fn is_tailscale(&self, origin: &str) -> bool {
+        origin == tailscale::ORIGIN
+    }
+
     /// Every valid tailnet, in name order, as [`SecretBackend::list_ssh_targets`] lists SSH
     /// targets.
     ///

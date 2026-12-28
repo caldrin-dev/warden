@@ -136,7 +136,8 @@ impl FakeTailscale {
         let keys = serde_json::from_str(issuer_jwks).expect("the file of keys");
         let inner = Arc::new(Mutex::new(Inner::new(keys, clock)));
         let local = std::net::Ipv4Addr::LOCALHOST;
-        let (ca_pem, chain, key) = certificates(vec![local.to_string()]);
+        let names = vec![local.to_string(), "localhost".to_owned()];
+        let (ca_pem, chain, key) = certificates(names);
         let config = ServerConfig::builder_with_provider(Arc::new(default_provider()))
             .with_safe_default_protocol_versions()
             .expect("TLS versions")
@@ -183,7 +184,17 @@ impl FakeTailscale {
     /// If `parent` is no client ID, or `tailnet` no name of a tailnet.
     #[must_use]
     pub fn target_in(&self, tailnet: &str, parent: &str) -> TailscaleTarget {
-        let origin = self.origin.parse().expect("the origin of the fake");
+        self.target_at(&self.origin, tailnet, parent)
+    }
+
+    /// [`Self::target_in`], for a client that reaches this server at `origin`, which can also
+    /// name the host `localhost`.
+    ///
+    /// # Panics
+    /// As [`Self::target_in`], or if `origin` is no URL.
+    #[must_use]
+    pub fn target_at(&self, origin: &str, tailnet: &str, parent: &str) -> TailscaleTarget {
+        let origin = origin.parse().expect("an origin of the fake");
         let client = github_http::client(Some(self.ca_pem.as_bytes())).expect("a client");
         TailscaleTarget::new("tailnet-01", "item", tailnet, parent, origin, client)
             .expect("a target of the fake")

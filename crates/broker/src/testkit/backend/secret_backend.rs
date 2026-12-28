@@ -30,6 +30,10 @@ impl SecretBackend for FakeBackend {
             .ok_or_else(|| PolicyError::NotFound(name.to_string()))
     }
 
+    fn is_tailscale(&self, origin: &str) -> bool {
+        self.tailscale_origin.lock().unwrap().as_deref() == Some(origin)
+    }
+
     async fn list_tailscale(&self) -> Result<Vec<(TargetName, TailscaleTarget)>, PolicyError> {
         Self::outage(&self.tailscale_outage)?;
         let targets = self.tailscale.lock().unwrap();

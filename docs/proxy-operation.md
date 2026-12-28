@@ -330,8 +330,8 @@ explicit owner enrollment and a separate client identity, caps grants at
 
 An operation can also be a call to [Tailscale's API](https://tailscale.com/api), if the launch is for a
 [Tailscale target](1password-items.md#tailscale-target). It is asked for, approved, sent once and recorded
-as a call to Nomad is, and a rule or a permission that is asked for ahead can cover it. The broker does all of this,
-but **`warden launch` cannot be set up for a tailnet yet**. Only plain HTTP calls are sent: a
+as a call to Nomad is, and a rule or a permission that is asked for ahead can cover it. An agent makes these calls with
+[`warden launch`](agent-usage.md#tailscales-api). Only plain HTTP calls are sent: a
 WebSocket, a stream and a deployment are Nomad's.
 
 The method and the path of a call say what it does, and for a new key its body does too. The page
@@ -443,7 +443,8 @@ the token of the call in it are withheld. A new key or an invite link in the ans
 page says so.
 
 **A child that is left has a token that works for up to an hour.** If Tailscale refuses the deletion, warden tries
-again when Tailscale's `retry-after` says, and after ten minutes at most, or after a minute if it says nothing. Until the
+again when Tailscale's `retry-after` says, but not within a minute and after ten minutes at most, or after a minute if
+it says nothing. Until the
 deletion is confirmed, History says `Its token may still work until` and the time, unless Tailscale refused
 to give a token. At its start and every ten minutes the
 broker also looks in each tailnet that is a target for the children that it made, and deletes those older than ten

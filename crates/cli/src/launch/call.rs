@@ -40,11 +40,13 @@ fn only_reads(method: &str, path: &str) -> bool {
             parts.as_slice(),
             ["client", "gc"] | ["client", "allocation", _, "gc"]
         ),
-        // Nomad takes the body of these as a question.
-        "POST" | "PUT" => matches!(
-            parts.as_slice(),
-            ["job", _, "plan"] | ["jobs", "parse"] | ["validate", "job"]
-        ),
+        // The body of these is a question: the first three are Nomad's, the last, under /api/v2,
+        // Tailscale's.
+        "POST" | "PUT" => match parts.as_slice() {
+            ["job", _, "plan"] | ["jobs", "parse"] | ["validate", "job"] => true,
+            ["v2", "tailnet", _, "acl", "preview" | "validate"] => method == "POST",
+            _ => false,
+        },
         _ => false,
     }
 }

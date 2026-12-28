@@ -126,6 +126,7 @@ mod tests {
             Ok(Registered {
                 origin: "https://cluster.invalid".to_owned(),
                 end_before: now() + LEASE,
+                tailnet: None,
             })
         };
         let work = async {

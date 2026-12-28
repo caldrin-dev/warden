@@ -96,7 +96,7 @@ impl Policy {
             return Ok((policy, None));
         }
         let place = state.requests.take_place(&launch.agent).await?;
-        let target = tailnet(state, launch).await?;
+        let target = tailnet(state, &launch.target, &launch.origin).await?;
         let policy = Self::within(state, &launch.target, request, &target)?;
         Ok((policy, Some(place)))
     }
@@ -169,18 +169,49 @@ fn refused(why: String) -> Failure {
     Failure::Client(StatusCode::FORBIDDEN, why)
 }
 
-/// The tailnet of `launch` as it is now, which is kept for the next calls to it.
+/// The tailnet `name` as it is now, which is kept for the next calls to it.
 ///
 /// # Errors
-/// It cannot be read, or is not where the launch goes.
-async fn tailnet(state: &AppState, launch: &Launch) -> Result<TailscaleTarget, Failure> {
-    let target = state.backend.tailscale(&launch.target).await;
+/// It cannot be read, or is not at `origin`, where the launch goes.
+async fn tailnet(
+    state: &AppState,
+    name: &TargetName,
+    origin: &str,
+) -> Result<TailscaleTarget, Failure> {
+    let target = state.backend.tailscale(name).await;
     let target = target.map_err(|_| unavailable())?;
-    if target.origin.origin().ascii_serialization() != launch.origin {
+    if target.origin.origin().ascii_serialization() != origin {
         return Err(denied());
     }
-    state.ceilings.keep_target(&launch.target, target.clone());
+    state.ceilings.keep_target(name, target.clone());
     Ok(target)
+}
+
+/// The name of the tailnet that a launch to the target `name` at `origin` goes to, or `None` if
+/// it goes to a Nomad cluster. Only the first launch to a tailnet reads the backend: its name
+/// sets the tool up, and what a call is does not depend on it.
+///
+/// # Errors
+/// The tailnet cannot be read.
+pub(in crate::api::launch) async fn tailnet_name(
+    state: &AppState,
+    name: &TargetName,
+    origin: &str,
+) -> Result<Option<String>, Failure> {
+    if !state.backend.is_tailscale(origin) {
+        return Ok(None);
+    }
+    if let Some(known) = state.ceilings.target(name) {
+        return Ok(Some(known.tailnet));
+    }
+    let read = tailnet(state, name, origin).await.map_err(|_| {
+        let why = format!(
+            "the Tailscale target {name} cannot be used now. `warden-server doctor` tells the \
+             owner why"
+        );
+        Failure::Client(StatusCode::SERVICE_UNAVAILABLE, why)
+    })?;
+    Ok(Some(read.tailnet))
 }
 
 /// What an approval for a call of `launch` to `provider` is bound to, as it is now.
@@ -201,7 +232,10 @@ pub(super) async fn destination(
             }
             management.destination().to_owned()
         }
-        Provider::Tailscale { .. } => tailnet(state, launch).await?.destination,
+        Provider::Tailscale { .. } => {
+            let target = tailnet(state, &launch.target, &launch.origin).await?;
+            target.destination
+        }
     };
     destination.parse().map_err(|_| denied())
 }

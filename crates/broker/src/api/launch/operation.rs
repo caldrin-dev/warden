@@ -30,6 +30,7 @@ mod streaming;
 mod workflow;
 use bytes::Bytes;
 use provider::Policy;
+pub(super) use provider::tailnet_name;
 pub(in crate::api) use streaming::stream;
 pub(crate) use workflow::Step;
 pub(super) use workflow::Workflow;

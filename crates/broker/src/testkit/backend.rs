@@ -28,6 +28,8 @@ pub struct FakeBackend {
     nomad: Mutex<HashMap<String, Zeroizing<String>>>,
     has_issuer: std::sync::atomic::AtomicBool,
     tailscale: Mutex<std::collections::BTreeMap<String, TailscaleTarget>>,
+    /// Where the fake of Tailscale's API is, once there was a target.
+    tailscale_origin: Mutex<Option<String>>,
     targets: Mutex<HashMap<String, (SshTarget, Option<RelayCredential>)>>,
     api_secrets: Mutex<HashMap<String, (ApiSecretPolicy, Zeroizing<String>)>>,
     api_swap: Mutex<Option<(ApiSecretPolicy, Zeroizing<String>)>>,
@@ -86,6 +88,10 @@ impl FakeBackend {
     /// # Panics
     /// If the lock is poisoned.
     pub fn set_tailscale(&self, name: &str, target: Option<TailscaleTarget>) {
+        if let Some(target) = &target {
+            let origin = target.origin.origin().ascii_serialization();
+            *self.tailscale_origin.lock().expect("origin lock poisoned") = Some(origin);
+        }
         let mut targets = self.tailscale.lock().expect("fake backend lock poisoned");
         match target {
             Some(target) => targets.insert(name.to_owned(), target),
@@ -104,6 +110,7 @@ impl FakeBackend {
             nomad: Mutex::default(),
             has_issuer: std::sync::atomic::AtomicBool::new(false),
             tailscale: Mutex::default(),
+            tailscale_origin: Mutex::default(),
             targets: Mutex::new(HashMap::from([(pi.name.as_str().to_owned(), (pi, None))])),
             api_secrets: Mutex::new(HashMap::new()),
             api_swap: Mutex::new(None),

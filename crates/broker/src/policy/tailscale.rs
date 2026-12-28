@@ -10,7 +10,7 @@ use crate::github_http;
 
 /// Where Tailscale's API is. No item can say otherwise: another host could use the passes that
 /// it gets at the real service.
-const ORIGIN: &str = "https://api.tailscale.com";
+pub(super) const ORIGIN: &str = "https://api.tailscale.com";
 /// The longest description, in bytes.
 const MAX_DESCRIPTION: usize = 256;
 

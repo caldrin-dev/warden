@@ -1,0 +1,106 @@
+//! An agent enrolled for launches, in its checkout, against a real broker.
+
+use std::{
+    fs,
+    path::PathBuf,
+    process::{Output, Stdio},
+};
+
+use ssh_key::PrivateKey;
+use tokio::process::Child;
+use url::Url;
+use warden_broker::testkit::{CapturingNotifier, TestBroker, wait::within_hang};
+use warden_broker_proto::Window;
+
+use super::{
+    SignedCli,
+    relay::{self, Forward},
+};
+
+/// What `warden check` exits with if no permission covers what was asked.
+pub(super) const EXIT_NO_GRANT: i32 = 5;
+pub(super) const EXIT_USAGE: i32 = 64;
+
+pub(super) struct Agent {
+    pub(super) broker: TestBroker,
+    pub(super) cli: SignedCli,
+    pub(super) checkout: PathBuf,
+    /// The broker as the launcher reaches it, and its agent API without TLS.
+    relay: Forward,
+    api: Url,
+    /// Where the calls go, by a name, as the launcher takes no address.
+    pub(super) named: Forward,
+}
+
+impl Agent {
+    /// The agent whose key is `key`, which `broker` has enrolled for launches to `named`.
+    pub(super) async fn new(broker: TestBroker, key: &PrivateKey, named: Forward) -> Self {
+        let cli = SignedCli::new(key);
+        let (checkout, relay, api) = relay::serve(&broker, &cli, None).await;
+        Self {
+            broker,
+            cli,
+            checkout,
+            relay,
+            api,
+            named,
+        }
+    }
+
+    pub(super) async fn end(self) {
+        self.relay.end().await;
+        self.named.end().await;
+    }
+
+    /// Have the CLI reach the broker with or without TLS: the launcher requires it and has the
+    /// broker's own certificate, while other commands take only one that the system trusts.
+    fn reach(&self, with_tls: bool) {
+        let api = self.api.as_str();
+        let [from, to] = if with_tls {
+            [api, &self.relay.origin]
+        } else {
+            [&*self.relay.origin, api]
+        };
+        let config = self.cli.config().replace(from, to);
+        fs::write(self.cli.config_path(), config).unwrap();
+    }
+
+    pub(super) fn start(&self, args: &[&str]) -> Child {
+        self.reach(args[0] == "launch");
+        relay::command(&self.cli, &self.checkout)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    /// What `args` printed, which exits with `code`.
+    pub(super) async fn run(&self, args: &[&str], code: i32) -> (String, String) {
+        ended(self.start(args), code).await
+    }
+
+    /// The token of the request that rang last.
+    pub(super) async fn rung(&self) -> String {
+        CapturingNotifier::token(&self.broker.capture.next().await)
+    }
+
+    pub(super) async fn approve(&self, token: &str, window: Window) {
+        let approved = self.broker.approve(token, window).await;
+        assert!(approved.status.is_success(), "{}", approved.body);
+    }
+}
+
+/// What `child` printed, which exits with `code`.
+pub(super) async fn ended(child: Child, code: i32) -> (String, String) {
+    let ended = within_hang("the command to end", child.wait_with_output()).await;
+    let Output {
+        status,
+        stdout,
+        stderr,
+    } = ended.unwrap();
+    let [stdout, stderr] = [stdout, stderr].map(|text| String::from_utf8(text).unwrap());
+    assert_eq!(status.code(), Some(code), "{stdout}{stderr}");
+    (stdout, stderr)
+}

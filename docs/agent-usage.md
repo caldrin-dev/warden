@@ -432,6 +432,8 @@ project = "33333333333333333333333333333333"
 repository = "example/service"
 checkout = "/work/service"
 target = "cluster"
+# Optional: others that `--target` can name. The broker enrolls each one.
+# targets = ["tailnet-01"]
 # Optional PEM file for a private broker. Replaces system roots for this client.
 # broker_ca = "/etc/warden/broker-ca.pem"
 
@@ -441,7 +443,8 @@ nomad = "/opt/tools/nomad"
 ```
 
 Start in the canonical checkout root with a matching GitHub origin.
-The launcher supplies the local `NOMAD_ADDR` and proxy settings.
+The launcher supplies the local `NOMAD_ADDR` and proxy settings, or for a tailnet [those of
+Tailscale](#tailscales-api).
 It disables Nomad UI hints to avoid an extra agent lookup. Each
 ordinary invocation receives a fresh session, generation and public CA certificate.
 It cannot fork, read the host profile, or contact other services.
@@ -480,6 +483,37 @@ connections. HTTP bodies are limited to 1 MiB in each direction.
 If a connection fails after dispatch, reconcile against provider state
 before requesting any further change. Closing the launch cannot recall
 an operation the provider already received.
+
+### Tailscale's API
+
+A script or client that calls `https://api.tailscale.com` with an API key or an OAuth client works through the
+same launcher, with no key. The target is a [tailnet](1password-items.md#tailscale-target) that
+`warden list` shows, as `target` or one of `targets` in `launch.toml`:
+
+```sh
+warden launch --target tailnet-01 --goal 'List the devices to find the old one' -- \
+  curl -q -fsS https://api.tailscale.com/api/v2/tailnet/-/devices
+```
+
+Each call is a request that the owner approves, as for Nomad, and is sent with [an identity of its
+own](proxy-operation.md#how-a-call-to-tailscale-is-sent). A call that warden does not know is not
+refused: the owner sees a warning in red.
+
+- The tool finds `TAILSCALE_API_KEY` and `TS_API_KEY` in its environment, because many do not start without a
+  key. The value is a placeholder that opens nothing. `TAILSCALE_TAILNET` and `TS_TAILNET` have the name of
+  the tailnet. In a path, that name and `-` are the same.
+- The launcher takes the `Authorization` header out of each call, whatever is in it.
+- A tool with an OAuth client asks for a token first, at `/api/v2/oauth/token`. The launcher answers that itself,
+  with the placeholder, and asks nobody. Any client ID and secret will do: do not give it real ones.
+- The tool can offer any compression, but must accept an answer without one.
+- There is no deployment, stream or `--stdin` for a tailnet.
+
+The sandbox is the same as for Nomad: the tool can start no other program, and of your files it can read only that of
+`--input`. So Terraform and OpenTofu, which start their providers as programs, do not work in it. A tool also has to use the
+proxy and the certificate in its environment, as curl does.
+
+The `tailscale` command does not use this API and does not pass through warden: it acts on the machine that it
+runs on.
 
 ### Nomad deployment
 
@@ -663,10 +697,11 @@ warden check signing --for 1d
 warden check github example-owner/example-repo --for 1d
 warden check release example-owner/example-repo v1.2.3 --commit <sha> --for 2h
 warden check nomad deploy_job web --for 8h
+warden check tailscale list_devices --for 8h
 warden check --file needs.json
 ```
 
-`nomad` is about calls through `warden launch`: see [Calls of `warden
+`nomad` and `tailscale` are about calls through `warden launch`: see [Calls of `warden
 launch`](#calls-of-warden-launch-ahead).
 
 Each takes the arguments of the matching `warden request`, without `--goal`,
@@ -769,6 +804,18 @@ not finished.
 owner, if they are allowed already for all of the time. The owner is not asked either for
 what this agent may not launch, or for an action that takes another resource: the command
 then fails and says why.
+
+For calls to [Tailscale's API](#tailscales-api) it is `tailscale` instead of `nomad`:
+
+```sh
+warden check tailscale list_devices --for 8h
+warden request tailscale read_device 1234567890 --for 8h --goal "Find why build-01 lost its tag"
+```
+
+All of the above holds, but there is no `--namespace`, `--region` or `--logs`. The
+[actions](proxy-operation.md#tailscale-calls) are others. The target is the tailnet that the checkout is
+enrolled for. If there are several, name one with `--target`. It must be one that `warden list`
+shows: the command asks the broker which tailnet it is. In a file, the action is `{"tailscale": "list_devices"}`.
 
 ## Asking for several permissions at once
 
@@ -2251,7 +2298,7 @@ Give the instructions to an agent one of these ways:
     hooks or with a key that prompts:
 
     ```markdown
-    Run `warden prime` before a task that needs an SSH host, an API secret, GitHub, commit signing or a release.
+    Run `warden prime` before a task that needs an SSH host, an API secret, GitHub, commit signing, a release or Tailscale's API.
     ```
 
 - **The block itself**, pasted into `AGENTS.md` or `CLAUDE.md`, for an agent

@@ -134,16 +134,20 @@ async fn polled(polls: Vec<Scripted>) -> (Result<(), String>, usize) {
         }
         server.script_route("/v1/launch/status", poll);
     }
-    let request = Request {
+    let decided = broker.approve(&jobs(), None).await;
+    let sent = server.received().len() - 1;
+    (decided.map(|_| ()).map_err(|e| format!("{e:#}")), sent)
+}
+
+/// `GET /v1/jobs`.
+fn jobs() -> Request {
+    Request {
         transport: Transport::Http,
         method: "GET".into(),
         path_and_query: "/v1/jobs".into(),
         headers: vec![("accept".into(), STANDARD.encode("*/*"))],
         body_b64: String::new(),
-    };
-    let decided = broker.approve(&request, None).await;
-    let sent = server.received().len() - 1;
-    (decided.map(|_| ()).map_err(|e| format!("{e:#}")), sent)
+    }
 }
 
 /// The operation that a broker makes of `GET /v1/jobs` for the launch of `broker`.
@@ -169,6 +173,30 @@ fn proposed(broker: &Broker) -> String {
     };
     let op = Operation::bind(&scope, request, unix_now()).unwrap();
     STANDARD.encode(op.encode())
+}
+
+/// The owner is shown what the operation says, so it must be for where the tool's calls go.
+#[tokio::test]
+async fn an_operation_for_another_provider_is_refused() {
+    let server = HttpsUpstream::start().await;
+    let (broker, _agent) = client(&server).await;
+    let end = unix_now() + 900;
+    let registered = serde_json::json!({"origin":"https://api.example","end_before":end,
+        "tailnet":"example.ts.net"});
+    server.script_route(
+        "/v1/launch/register",
+        Scripted::with_body(200, registered.to_string()),
+    );
+    broker.register().await.unwrap();
+    assert_eq!(broker.tailnet(), Some("example.ts.net"));
+
+    let created = serde_json::json!({"operation_b64":proposed(&broker),"status":"approved"});
+    server.script_route(
+        "/v1/launch/create",
+        Scripted::with_body(200, created.to_string()),
+    );
+    let refused = broker.propose(&jobs(), None).await.err().unwrap();
+    assert!(refused.to_string().contains("different launch"));
 }
 
 #[tokio::test]

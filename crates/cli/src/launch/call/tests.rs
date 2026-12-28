@@ -41,6 +41,20 @@ fn only_a_call_that_is_known_to_read_changes_nothing() {
         let call = call(Transport::Http, method, target);
         assert_eq!(call.can_change, can_change, "{method} {target}");
     }
+    for (method, path, can_change) in [
+        ("GET", "devices?fields=all", false),
+        ("POST", "acl/validate", false),
+        ("POST", "acl/preview?type=user", false),
+        ("POST", "acl", true),
+        ("POST", "acl/other", true),
+        ("PUT", "acl/validate", true),
+        ("DELETE", "keys/k1CNTRL", true),
+        ("POST", "keys", true),
+    ] {
+        let target = format!("/api/v2/tailnet/-/{path}");
+        let call = call(Transport::Http, method, &target);
+        assert_eq!(call.can_change, can_change, "{method} {target}");
+    }
     let exec = "/v1/client/allocation/1/exec?command=rm";
     assert!(call(Transport::WebSocket, "GET", exec).can_change);
 }

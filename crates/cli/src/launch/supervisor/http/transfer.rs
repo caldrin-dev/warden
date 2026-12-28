@@ -111,11 +111,12 @@ pub(super) async fn open(
             status == 200,
             "the log stream did not open (status {status})"
         );
-        let head = response(Reply {
+        let head = Reply {
             status,
             headers,
             body_b64: String::new(),
-        })?;
+        };
+        let head = response(head, generation.broker.rules())?;
         let (tx, rx) = mpsc::channel(32);
         let reply = head.map(|_| StreamBody::new(ReceiverStream::new(rx)).boxed_unsync());
         (reply, Client::Logs(tx))

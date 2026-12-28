@@ -9,6 +9,34 @@ use super::calls::{Calls, DEVICES, SCOPES, auth_key, bearer, devices, request};
 
 const KEYS: &str = "/api/v2/tailnet/-/keys";
 
+/// The launcher sets its tool up with the name of the tailnet.
+#[tokio::test]
+async fn a_launch_to_a_tailnet_is_told_its_name() {
+    let calls = Calls::new(SCOPES).await;
+    let told = calls.register().await.json();
+    assert_eq!(told["tailnet"], TAILNET, "{told}");
+    // Known from now on, so an outage of the backend ends no launch.
+    let backend = &calls.broker.backend;
+    backend.set_tailscale_outage(Some("connect down"));
+    assert_eq!(calls.register().await.json(), told);
+}
+
+#[tokio::test]
+async fn a_launch_to_a_tailnet_that_cannot_be_read_is_refused() {
+    let mut calls = Calls::new(SCOPES).await;
+    for down in [true, false] {
+        // Nothing is remembered after that.
+        calls.broker = calls.broker.restart().await;
+        let backend = &calls.broker.backend;
+        backend.set_tailscale_outage(down.then_some("connect down"));
+        let target = calls.fake.target(&calls.parent);
+        backend.set_tailscale("tailnet-01", down.then_some(target));
+        let refused = calls.register().await;
+        let status = StatusCode::SERVICE_UNAVAILABLE;
+        assert_eq!(refused.status, status, "{down}: {}", refused.body);
+    }
+}
+
 #[tokio::test]
 async fn an_approved_read_is_sent_with_a_child_that_has_only_its_scope() {
     let calls = Calls::new(SCOPES).await;

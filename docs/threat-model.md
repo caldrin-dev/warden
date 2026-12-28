@@ -1313,15 +1313,16 @@ These were recorded during implementation and are accepted for this release.
 warden [sends each approved call](proxy-operation.md#how-a-call-to-tailscale-is-sent) with the token of a *child*
 identity that it makes for that call and deletes after it. The child has the scopes and tags of the call that
 the owner was shown. warden refuses one that Tailscale made with others, and deletes it. The session never
-gets a token. These risks remain:
+gets a token. [`warden launch`](agent-usage.md#tailscales-api) gives its tool a placeholder instead of a key. It
+opens nothing, and it is taken out of each call before the call goes to the broker. These risks remain:
 
 - **The parent's token holds the whole ceiling.** It is in the broker's memory for the few requests around
   each call, for the read every ten minutes and for doctor. Whoever reads that memory can also use the issuer's
   key, which gives the same for longer.
 - **A child that is not deleted has a token that works for up to an hour**, with the scopes and tags of that one
   call. This happens when Tailscale refuses the deletion or cannot be reached, or the broker stops in between.
-  After a refusal the broker tries again when Tailscale allows it, and after ten minutes at most, or after a minute
-  if Tailscale does not say. What a broker that stopped has left is deleted once it is ten minutes old. Until the
+  After a refusal the broker tries again when Tailscale allows it, but not within a minute and after ten minutes at
+  most, or after a minute if Tailscale does not say. What a broker that stopped has left is deleted once it is ten minutes old. Until the
   deletion is confirmed, History says how long the token may work, and doctor lists the child. Only warden had
   the token, and it does not store it.
 - **warden only looks in the tailnets that are targets.** If you remove the item of a target, or change its tailnet,

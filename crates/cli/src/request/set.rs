@@ -35,7 +35,7 @@ use crate::check::{self, held_or_new_key};
 use crate::client::{CallError, Client};
 use crate::config::Config;
 use crate::interruption::Interruption;
-use crate::needs::{Launches, describe, from_file};
+use crate::needs::{Launches, describe, from_file, offered_tailnets};
 use crate::request_context::RequestContext;
 use crate::{
     EXIT_ERROR, EXIT_INTERRUPTED, EXIT_NO_GRANT, EXIT_USAGE, Exit, client, guidance, local_time,
@@ -225,7 +225,7 @@ async fn read(file: &str) -> Result<Needs> {
         found.insert(key.clone());
         Ok(key)
     };
-    let needs = from_file(file, key_for, Launches::here).await?;
+    let needs = from_file(file, key_for, Launches::here, offered_tailnets).await?;
     for (at, need) in needs.as_slice().iter().enumerate() {
         if let Access::Ssh { public_key, .. } = &need.access {
             ensure!(
