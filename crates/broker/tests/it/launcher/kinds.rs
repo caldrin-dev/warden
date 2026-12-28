@@ -82,6 +82,8 @@ async fn a_call_of_an_app_is_listed_as_a_request() {
     ] {
         let page = broker.get(path).await.body;
         assert!(page.contains("desk-app"), "{page}");
+        // What it can do is said without opening its details.
+        assert!(page.contains("Can modify: issues"), "{page}");
         assert!(page.contains(&format!("example/service/{shown}")), "{page}");
         for other in others {
             assert!(
