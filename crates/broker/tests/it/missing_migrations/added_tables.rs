@@ -1,8 +1,8 @@
 //! 0014 and 0015, which only add tables.
 
 use super::{
-    APPROVERS, BY_DEVICE, BrokerLease, CHILDREN, DEVICES, ENROLMENT, GIVING, NOT_FIRST,
-    REMOVE_PASSKEY, Server, UNDO_APPROVERS, UNDO_CHILDREN, UNDO_UNSENT, with_database,
+    APP_LAUNCHES, APPROVERS, BY_DEVICE, BrokerLease, CHILDREN, DEVICES, ENROLMENT, GIVING,
+    NOT_FIRST, REMOVE_PASSKEY, Server, UNDO_APPROVERS, UNDO_CHILDREN, UNDO_UNSENT, with_database,
 };
 
 #[test]
@@ -19,6 +19,7 @@ fn without_0014_a_change_that_gives_access_names_it_and_the_others_work() {
     server.change(DEVICES);
     server.change(BY_DEVICE);
     server.change(ENROLMENT);
+    server.change(APP_LAUNCHES);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -59,6 +60,7 @@ fn without_0015_a_change_that_gives_access_names_it_and_the_others_work() {
     server.change(DEVICES);
     server.change(BY_DEVICE);
     server.change(ENROLMENT);
+    server.change(APP_LAUNCHES);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -96,6 +98,7 @@ fn applying_0015_leaves_what_a_new_database_has() {
     earlier.change(DEVICES);
     earlier.change(BY_DEVICE);
     earlier.change(ENROLMENT);
+    earlier.change(APP_LAUNCHES);
     assert_eq!(earlier.schema(), new);
     let of_requests = "tailscale_children_request_id_fkey FOREIGN KEY";
     assert!(
@@ -115,6 +118,7 @@ fn applying_0014_leaves_what_a_new_database_has() {
     earlier.change(DEVICES);
     earlier.change(BY_DEVICE);
     earlier.change(ENROLMENT);
+    earlier.change(APP_LAUNCHES);
     assert_eq!(earlier.schema(), new);
     for start in [
         "trusted_apps_key_fingerprint_key UNIQUE",

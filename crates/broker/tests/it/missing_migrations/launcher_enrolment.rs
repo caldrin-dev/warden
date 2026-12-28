@@ -3,8 +3,8 @@
 use sqlx::PgPool;
 
 use super::{
-    BrokerLease, ENROLMENT, GIVING, NOT_FIRST, REMOVE_PASSKEY, Server, UNDO_CHILDREN, UNDO_DEVICES,
-    undo_enrolment, with_database,
+    APP_LAUNCHES, BrokerLease, ENROLMENT, GIVING, NOT_FIRST, REMOVE_PASSKEY, Server, UNDO_CHILDREN,
+    UNDO_DEVICES, undo_app_launches, undo_enrolment, with_database,
 };
 use crate::native::nomad::exchange::launch::Fixture;
 use crate::native::nomad::exchange::launch::rules::{always, asked, call, proposal};
@@ -35,6 +35,7 @@ fn without_0018_a_change_that_gives_access_names_it_and_the_others_work() {
     server.succeeds(REMOVE_PASSKEY);
     server.succeeds(&["agent", "revoke", "bot"]);
     server.change(ENROLMENT);
+    server.change(APP_LAUNCHES);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -71,6 +72,7 @@ fn applying_0018_leaves_what_a_new_database_has() {
     let earlier = Server::new(&[UNDO_ENROLMENT]);
     assert_ne!(earlier.schema(), new);
     earlier.change(ENROLMENT);
+    earlier.change(APP_LAUNCHES);
     assert_eq!(earlier.schema(), new);
     for line in [
         "proxy_launcher_policy_launcher_app_fkey FOREIGN KEY",
@@ -106,9 +108,11 @@ async fn of_launches(pool: &PgPool) -> Vec<(String, String)> {
 async fn migration_0018_keeps_the_policies_and_rules_of_warden_launch() {
     let f = Fixture::new().await;
     let pool = f.broker.state().pool.clone();
-    sqlx::raw_sql(UNDO_ENROLMENT).execute(&pool).await.unwrap();
+
     let list = proposal(&f, &call("GET", "/v1/jobs?namespace=build", ""));
     always(&f, "create", &list).await;
+    // The broker needs what 0019 adds, so it runs only before and after.
+    sqlx::raw_sql(UNDO_ENROLMENT).execute(&pool).await.unwrap();
     let before = of_launches(&pool).await;
     for kind in [
         "policy",
@@ -123,6 +127,7 @@ async fn migration_0018_keeps_the_policies_and_rules_of_warden_launch() {
 
     sqlx::raw_sql(ENROLMENT).execute(&pool).await.unwrap();
     assert_eq!(of_launches(&pool).await, before);
+    sqlx::raw_sql(APP_LAUNCHES).execute(&pool).await.unwrap();
     assert_eq!(asked(&f, "create", &list).await, "approved");
 }
 

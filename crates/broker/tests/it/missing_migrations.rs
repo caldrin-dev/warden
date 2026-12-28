@@ -16,6 +16,7 @@ use crate::audit_cutover::UNDO_CUTOVER;
 use crate::common::own_database::OwnDatabase;
 
 mod added_tables;
+mod app_launches;
 mod approvals_by_device;
 mod approver_devices;
 mod catalog;
@@ -32,17 +33,37 @@ const CHILDREN: &str = include_str!("../../postgres/0015_tailscale_children.sql"
 const DEVICES: &str = include_str!("../../postgres/0016_approver_devices.sql");
 const BY_DEVICE: &str = include_str!("../../postgres/0017_approvals_by_device.sql");
 const ENROLMENT: &str = include_str!("../../postgres/0018_launcher_enrolment.sql");
-/// What 0018 changed but for the version. Its constraints and its index go with their columns.
+const APP_LAUNCHES: &str = include_str!("../../postgres/0019_app_launches.sql");
+/// What 0019 changed but for the version. Its other constraints and its indexes go with their
+/// columns.
+macro_rules! undo_app_launches {
+    () => {
+        "ALTER TABLE proxy_launches DROP COLUMN principal, DROP COLUMN agent_ref, \
+             DROP COLUMN launcher_app, DROP COLUMN provider, DROP COLUMN project_label, \
+             DROP COLUMN session_label, DROP COLUMN credential_hash, \
+             ALTER COLUMN target SET NOT NULL, ALTER COLUMN goal SET NOT NULL, \
+             ALTER COLUMN origin SET NOT NULL, ALTER COLUMN repository SET NOT NULL, \
+             ALTER COLUMN revision SET NOT NULL, \
+             ADD CONSTRAINT proxy_launches_agent_fkey FOREIGN KEY (agent) REFERENCES agents(name); "
+    };
+}
+use undo_app_launches;
+/// What 0018 changed but for the version, and 0019. Its constraints and its index go with their
+/// columns.
 macro_rules! undo_enrolment {
     () => {
-        "ALTER TABLE proxy_launcher_policy DROP COLUMN launcher_app, DROP COLUMN repository_id, \
-             DROP COLUMN permission, ALTER COLUMN agent SET NOT NULL, \
-             ALTER COLUMN fingerprint SET NOT NULL, ALTER COLUMN target SET NOT NULL, \
-             ALTER COLUMN origin SET NOT NULL; "
+        concat!(
+            undo_app_launches!(),
+            "ALTER TABLE proxy_launcher_policy DROP COLUMN launcher_app, \
+                 DROP COLUMN repository_id, DROP COLUMN permission, \
+                 ALTER COLUMN agent SET NOT NULL, ALTER COLUMN fingerprint SET NOT NULL, \
+                 ALTER COLUMN target SET NOT NULL, ALTER COLUMN origin SET NOT NULL; "
+        )
     };
 }
 use undo_enrolment;
-/// What 0017 changed but for the version, and 0018. Its constraints go with their columns.
+/// What 0017 changed but for the version, and what came after. Its constraints go with their
+/// columns.
 macro_rules! undo_by_device {
     () => {
         concat!(
@@ -56,7 +77,7 @@ macro_rules! undo_by_device {
     };
 }
 use undo_by_device;
-/// What 0017 and 0018 changed, which came after, goes too.
+/// What 0017 to 0019 changed, which came after, goes too.
 const UNDO_DEVICES: &str = concat!(
     undo_by_device!(),
     "DROP TABLE approver_devices; \
@@ -65,7 +86,7 @@ const UNDO_DEVICES: &str = concat!(
      ALTER TABLE broker_identity \
          ADD CONSTRAINT broker_identity_version_check CHECK (version = 7)"
 );
-/// What 0016 to 0018 changed, which came after, goes too.
+/// What 0016 to 0019 changed, which came after, goes too.
 const UNDO_CHILDREN: &str = concat!(
     undo_by_device!(),
     "DROP TABLE approver_devices, tailscale_children; \
@@ -238,7 +259,7 @@ impl Server {
             "\"Upgrading from 0.36.0\" in docs/upgrading.md"
         } else if file.starts_with("0011") {
             "\"Upgrading from 0.37.0\" in docs/upgrading.md"
-        } else if ["0012", "0014", "0015", "0016", "0017", "0018"].contains(&&file[..4]) {
+        } else if ["0012", "0014", "0015", "0016", "0017", "0018", "0019"].contains(&&file[..4]) {
             "\"Upgrading from 0.38.0\" in docs/upgrading.md"
         } else {
             "docs/postgres.md"
@@ -271,6 +292,7 @@ impl Server {
         });
         let said = refused.to_string();
         let number = match migration {
+            APP_LAUNCHES => "0019",
             ENROLMENT => "0018",
             BY_DEVICE => "0017",
             DEVICES => "0016",
@@ -410,6 +432,7 @@ fn without_0009_a_change_that_gives_access_names_it_and_works_once_it_is_applied
     server.change(DEVICES);
     server.change(BY_DEVICE);
     server.change(ENROLMENT);
+    server.change(APP_LAUNCHES);
     server.succeeds(&["agent", "add", "other"]);
 }
 
