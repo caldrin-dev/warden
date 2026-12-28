@@ -1,5 +1,20 @@
 # Security assessment
 
+**2026-12-28, release 0.39.0: Tailscale and trusted apps.** Reviewed the changes since 0.38.0. The
+entries below, down to the one for release 0.38.0, are part of this release. An agent can now ask for calls
+to Tailscale's API, and the owner can trust an app by its key, as a launcher or as an approval screen.
+A phone that the owner enrolled can approve ordinary requests, so one more key gives access. The new
+secret in the vault is the key of warden's issuer. Calls to Tailscale, which the entry below on sending
+one says were tested against a fake of the API only, have since been rehearsed on a real tailnet. No
+phone's app has been tested with approver devices. The dependencies got routine updates, and `subtle`,
+which was already in the tree, became a direct one. Risks 1, 8, 9, 10 and 11 are touched, and no rating
+changes.
+
+The upgrade needs migrations 0012 to 0019 with the broker stopped. They take the state version from 4 to
+11, so 0.38.0 refuses the migrated database, and the new broker refuses one without them. Going back means
+restoring the backup, which undoes what was ended since: see the [upgrade
+guide](upgrading.md#going-back-to-0380).
+
 **2026-12-28, launches of trusted apps.** An app with the role `launcher` can now register a launch for a
 project that the operator enrolled, renew its lease and close it. Registering returns a credential of 32 random
 bytes, once, of which only the SHA-256 is stored. Whoever holds it can renew and close that one launch until the
