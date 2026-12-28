@@ -81,6 +81,8 @@ mod issuer_files;
 #[cfg(test)]
 mod launch;
 #[cfg(test)]
+mod launcher;
+#[cfg(test)]
 mod listing_logs;
 #[cfg(test)]
 mod local_backend;

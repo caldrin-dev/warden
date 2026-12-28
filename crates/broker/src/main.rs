@@ -15,6 +15,7 @@ use warden_broker::apps::{self, RoleState};
 use warden_broker::audit::AuditLog;
 use warden_broker::config::parse_public_url;
 use warden_broker::delegate::{self, cli::DelegateCommand};
+use warden_broker::launcher::{self, cli::LauncherCommand};
 use warden_broker::policy::local::{ACCESS_NOTE, Unverified, seal_policy_file};
 use warden_broker::requests::{self, Clock, RequestError, SystemClock};
 use warden_broker::shutdown::run_server;
@@ -87,6 +88,9 @@ enum Command {
     /// List or remove trusted apps. An agent asks for one, and a passkey approves it.
     #[command(subcommand)]
     App(AppCommand),
+    /// Set what a launcher, a trusted app with the role launcher, may ask for.
+    #[command(subcommand)]
+    Launcher(LauncherCommand),
     /// List or remove approver devices, phones that may answer requests. A trusted app enrolls
     /// one, and a passkey confirms it.
     #[command(subcommand)]
@@ -397,6 +401,11 @@ async fn run(command: Command) -> Result<u8> {
             delegate::cli::run(command, &pool).await?;
         }
         Command::App(command) => app(command).await?,
+        Command::Launcher(command) => {
+            // The columns that it writes come with the last migration, also those that it empties.
+            let pool = store::open_migrated(&deployment()?).await?;
+            launcher::cli::run(command, &pool).await?;
+        }
         Command::ApproverDevice(command) => approver_device(command).await?,
         Command::Audit(command) => audit_command(command).await?,
         Command::Doctor {

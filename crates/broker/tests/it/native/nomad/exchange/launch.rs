@@ -31,7 +31,7 @@ mod recorded;
 mod removed_passkey;
 mod requests;
 mod rule_limits;
-mod rules;
+pub(crate) mod rules;
 mod streaming;
 mod times;
 mod unconfirmed;

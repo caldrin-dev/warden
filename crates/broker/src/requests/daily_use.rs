@@ -6,7 +6,10 @@
 use warden_broker_proto::{AgentName, Id, SecretName, TargetName};
 
 use super::{RequestError, Requests};
-use crate::audit::{AuditEvent, bounded_text};
+use crate::audit::{
+    AuditEvent, GrantLimitNotified, GrantLimitReached, RuleLimitNotified, RuleLimitReached,
+    bounded_text,
+};
 use crate::notify::Doorbell;
 
 /// Proxied calls per API grant per UTC day, unless the server says otherwise. Calls
@@ -110,21 +113,21 @@ impl DailyUse {
     fn reached(&self, agent: &AgentName, holder: &Id, limit: u32) -> AuditEvent {
         let agent = agent.clone();
         match self {
-            Self::ProxyCall { .. } => AuditEvent::ProxyCallLimitReached {
+            Self::ProxyCall { .. } => AuditEvent::ProxyCallLimitReached(GrantLimitReached {
                 grant_id: holder.clone(),
                 agent,
                 limit,
-            },
-            Self::RelaySession { .. } => AuditEvent::RelaySessionLimitReached {
+            }),
+            Self::RelaySession { .. } => AuditEvent::RelaySessionLimitReached(GrantLimitReached {
                 grant_id: holder.clone(),
                 agent,
                 limit,
-            },
-            Self::LaunchCall { .. } => AuditEvent::LaunchCallLimitReached {
+            }),
+            Self::LaunchCall { .. } => AuditEvent::LaunchCallLimitReached(RuleLimitReached {
                 rule_id: holder.clone(),
                 agent,
                 limit,
-            },
+            }),
         }
     }
 
@@ -132,18 +135,20 @@ impl DailyUse {
     fn notified(&self, holder: &Id, channel: &str) -> AuditEvent {
         let channel = channel.to_owned();
         match self {
-            Self::ProxyCall { .. } => AuditEvent::ProxyCallLimitNotified {
+            Self::ProxyCall { .. } => AuditEvent::ProxyCallLimitNotified(GrantLimitNotified {
                 grant_id: holder.clone(),
                 channel,
-            },
-            Self::RelaySession { .. } => AuditEvent::RelaySessionLimitNotified {
-                grant_id: holder.clone(),
-                channel,
-            },
-            Self::LaunchCall { .. } => AuditEvent::LaunchCallLimitNotified {
+            }),
+            Self::RelaySession { .. } => {
+                AuditEvent::RelaySessionLimitNotified(GrantLimitNotified {
+                    grant_id: holder.clone(),
+                    channel,
+                })
+            }
+            Self::LaunchCall { .. } => AuditEvent::LaunchCallLimitNotified(RuleLimitNotified {
                 rule_id: holder.clone(),
                 channel,
-            },
+            }),
         }
     }
 

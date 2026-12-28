@@ -11,7 +11,9 @@ use warden_broker_proto::{AgentName, CommitSigningGrant, GrantAccess, Id};
 
 use super::transition::detached;
 use super::{RequestError, Requests, parse};
-use crate::audit::{AuditEvent, CommitSigningRefused, bounded_text};
+use crate::audit::{
+    AuditEvent, CommitSigningRefused, GrantLimitNotified, GrantLimitReached, bounded_text,
+};
 use crate::kept::Kept;
 use crate::notify::Doorbell;
 use crate::policy::{CommitSigningPolicy, PolicyError};
@@ -97,11 +99,11 @@ impl Requests {
                 return;
             }
         }
-        let reached = AuditEvent::CommitSigningLimitReached {
+        let reached = AuditEvent::CommitSigningLimitReached(GrantLimitReached {
             grant_id: grant.clone(),
             agent: agent.clone(),
             limit: self.commit_signing_per_day,
-        };
+        });
         self.audit.append_late(reached).await;
         let this = self.clone();
         let (agent, grant) = (agent.clone(), grant.clone());
@@ -127,10 +129,10 @@ impl Requests {
             url,
         };
         let event = match self.notifier.ring(&bell).await {
-            Ok(channel) => AuditEvent::CommitSigningLimitNotified {
+            Ok(channel) => AuditEvent::CommitSigningLimitNotified(GrantLimitNotified {
                 grant_id: grant.clone(),
                 channel: channel.to_owned(),
-            },
+            }),
             Err(e) => {
                 tracing::warn!(grant = %grant, error = %e, "signing limit notice failed");
                 AuditEvent::Error {

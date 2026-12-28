@@ -7,9 +7,9 @@ All notable changes to this project are recorded here. The format follows
 ## [Unreleased]
 
 **Schedule a stopped upgrade.** Stop the broker, back up the database, apply migrations 0012 to
-0017, with the grant that 0014, 0015 and 0016 need, then start the new version. Follow [the upgrade
+0018, with the grant that 0014, 0015 and 0016 need, then start the new version. Follow [the upgrade
 steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380) in order. The new broker does not
-start without all six, and 0.38.0 refuses the database once 0012 is applied. **The backup made before is
+start without all seven, and 0.38.0 refuses the database once 0012 is applied. **The backup made before is
 the only way back**, and going back loses what happened since.
 
 ### Added
@@ -67,6 +67,10 @@ the only way back**, and going back loses what happened since.
   **Manage apps** on Access shows each with its key and when its roles end, and removes a role or
   the app without a passkey. `warden-server app list` and `warden-server app remove <name> [--role <role>]`
   do the same on the server.
+- `warden-server launcher configure <app>` stores [what a trusted app with the role `launcher` may ask
+  for](https://github.com/caldrin-dev/warden/blob/main/docs/trusted-apps.md#what-a-launcher-may-ask-for): projects, and the
+  permissions of each. `[]` ends all of it, also after the role ended. No call uses it yet. The new broker needs
+  [migration 0018](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380).
 - `warden request app` asks for a [trusted app](docs/trusted-apps.md#asking) from the command line, and
   `--print-message` prints what the app has to sign. `warden status` lists such a request while it waits.
 

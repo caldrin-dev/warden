@@ -3,9 +3,10 @@
 //! rights are all required. The token never travels to a controller.
 use super::{Failure, Use, authority::Step};
 use crate::{
-    delegate::{intent, intent::Action},
+    delegate::intent::Action,
     github_app::{self, InstallationToken, MintError},
     github_http::{self, Payload},
+    launcher::enrolment,
     proxy,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -70,7 +71,7 @@ impl Call {
 /// The call in `data`, with the rights it needs. Whether it is approved is for [`execute`].
 pub(crate) fn parse(data: &[u8]) -> Result<Call, Failure> {
     let wire: Wire = serde_json::from_slice(data).map_err(|_| Failure::Invalid)?;
-    if !intent::path(&wire.path)
+    if !enrolment::path(&wire.path)
         || wire
             .repository
             .as_str()

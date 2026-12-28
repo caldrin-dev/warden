@@ -1,6 +1,6 @@
 //! v1 controller envelopes contain only bounded resource and identity metadata.
 //! Exact payloads (including commands) are checked at use and are never stored.
-use crate::policy::check_path_prefix;
+use crate::launcher::enrolment::{level, method, path, under};
 use serde::{Deserialize, Serialize};
 use warden_broker_proto::{SecretName, TargetName, UnixUser, release::RepoName};
 
@@ -80,20 +80,6 @@ pub(super) fn uuid(s: &str) -> bool {
             _ => lower(b),
         })
 }
-pub(crate) fn path(p: &str) -> bool {
-    p.len() <= 512 && !p.contains('%') && check_path_prefix(p).is_ok()
-}
-pub(super) fn method(m: &str) -> bool {
-    matches!(m, "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE")
-}
-/// Parse rights independently of the operation classifier. Only operator
-/// ceilings can offer a right. Sensitive ones still require a passkey.
-pub(super) fn level(right: &str) -> Option<warden_broker_proto::github_permissions::Level> {
-    let permission = right
-        .parse::<warden_broker_proto::github_permissions::Permission>()
-        .ok()?;
-    (!permission.is_sensitive()).then_some(permission.level())
-}
 
 pub(super) fn github_route(repo: &RepoName, verb: &str, route: &str) -> bool {
     method(verb) && path(route) && route.starts_with(&format!("/repos/{repo}/"))
@@ -130,11 +116,6 @@ fn rights(r: &str, method: &str, graph: bool) -> bool {
     } else {
         method == "GET" || graph
     }
-}
-pub(super) fn under(p: &str, prefix: &str) -> bool {
-    p == prefix
-        || p.strip_prefix(prefix)
-            .is_some_and(|suffix| prefix.ends_with('/') || suffix.starts_with('/'))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

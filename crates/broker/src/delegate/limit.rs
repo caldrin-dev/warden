@@ -15,6 +15,7 @@ use super::intent::{self, Action, Intent};
 use crate::AppState;
 use crate::audit::Log;
 use crate::audit::{AuditEvent, AuditLog};
+use crate::launcher::enrolment;
 use crate::policy::{GithubAppKey, GithubPermissionPolicy};
 use crate::requests::{StoredEntries, begin, commit_recorded, revocation::commit_ending};
 pub(super) use provider::preview;
@@ -124,7 +125,7 @@ impl Scope {
                 } => {
                     self.generation.is_some()
                         && intent::github_route(&self.repository, method, path)
-                        && intent::level(right).is_some()
+                        && enrolment::level(right).is_some()
                 }
                 Permission::Github { .. }
                 | Permission::Aws { .. }
@@ -133,20 +134,11 @@ impl Scope {
                     .risk()
                     .is_some_and(|sensitive| !sensitive || self.generation.is_some()),
                 Permission::Api { method, prefix, .. } => {
-                    intent::method(method) && intent::path(prefix)
+                    enrolment::method(method) && enrolment::path(prefix)
                 }
                 Permission::Ssh { user, .. } => user.as_str() != "root",
                 Permission::Nomad { .. } | Permission::Commit {} | Permission::Fetch {} => true,
-                Permission::Push { prefix } => {
-                    prefix.ends_with('/')
-                        && !prefix.starts_with('/')
-                        && prefix.len() <= 160
-                        && prefix.split_terminator('/').all(|s| {
-                            !s.is_empty()
-                                && s.bytes()
-                                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
-                        })
-                }
+                Permission::Push { prefix } => enrolment::branch_prefix(prefix),
             }
     }
 
@@ -372,7 +364,7 @@ pub(super) async fn authorized(
         } => require(&|p| {
             matches!(p,
             Permission::Api { secret: s, method: m, prefix }
-            if secret == s && method == m && intent::under(path, prefix))
+            if secret == s && method == m && enrolment::under(path, prefix))
         })?,
         Action::Ssh { target, user } => require(&|p| {
             matches!(p,

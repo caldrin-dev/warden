@@ -19,6 +19,28 @@ fn a_v0_27_0_log_still_verifies() {
     assert_eq!(verify_file(&path).unwrap().seq, 2);
 }
 
+/// The fields of these entries moved to types of their own after 0.38.0.
+#[test]
+fn an_entry_for_a_daily_limit_of_0_38_0_is_written_again_as_it_was() {
+    const HOLDER: &str = "00112233445566778899aabbccddeeff";
+    for (kind, holder) in [
+        ("commit_signing_limit", "grant_id"),
+        ("proxy_call_limit", "grant_id"),
+        ("relay_session_limit", "grant_id"),
+        ("launch_call_limit", "rule_id"),
+    ] {
+        for entry in [
+            format!(
+                r#"{{"type":"{kind}_reached","{holder}":"{HOLDER}","agent":"build-agent","limit":5}}"#
+            ),
+            format!(r#"{{"type":"{kind}_notified","{holder}":"{HOLDER}","channel":"ntfy"}}"#),
+        ] {
+            let event: AuditEvent = serde_json::from_str(&entry).unwrap();
+            assert_eq!(serde_json::to_string(&event).unwrap(), entry);
+        }
+    }
+}
+
 /// 0.28.0 wrote the approval of an API grant without its methods.
 #[test]
 fn an_approved_entry_of_0_28_0_is_written_again_as_it_was() {

@@ -3,8 +3,8 @@
 use sqlx::postgres::PgQueryResult;
 
 use super::{
-    BY_DEVICE, BrokerLease, GIVING, NOT_FIRST, REMOVE_PASSKEY, Server, UNDO_CHILDREN, UNDO_DEVICES,
-    undo_by_device, with_database,
+    BY_DEVICE, BrokerLease, ENROLMENT, GIVING, NOT_FIRST, REMOVE_PASSKEY, Server, UNDO_CHILDREN,
+    UNDO_DEVICES, undo_by_device, undo_enrolment, with_database,
 };
 
 const UNDO_BY_DEVICE: &str = concat!(
@@ -43,6 +43,7 @@ fn without_0017_a_change_that_gives_access_names_it_and_the_others_work() {
     server.succeeds(REMOVE_PASSKEY);
     server.succeeds(&["agent", "revoke", "bot"]);
     server.change(BY_DEVICE);
+    server.change(ENROLMENT);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -80,6 +81,7 @@ fn applying_0017_leaves_what_a_new_database_has() {
     let earlier = Server::new(&[UNDO_BY_DEVICE]);
     assert_ne!(earlier.schema(), new);
     earlier.change(BY_DEVICE);
+    earlier.change(ENROLMENT);
     assert_eq!(earlier.schema(), new);
     for line in [
         "automatic_rule_versions_approver_device_id_fkey FOREIGN KEY",

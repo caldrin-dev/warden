@@ -36,6 +36,7 @@ pub mod identity;
 pub mod issuer;
 pub mod json_fault;
 mod kept;
+pub mod launcher;
 pub mod lease;
 mod limit;
 pub mod load;

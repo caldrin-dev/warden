@@ -1,0 +1,364 @@
+//! What a launcher may ask for: a list of projects and the permissions of each. No call reads it
+//! yet. Once a launcher can ask for something, a call outside the list will be refused without
+//! asking the owner. An entry is a permission of the project, never of one session. Only the
+//! operator of the host replaces it. No route does.
+
+use std::collections::{HashMap, HashSet};
+
+use anyhow::{Result, anyhow, ensure};
+use serde::{Deserialize, Deserializer, Serialize};
+use sha2::{Digest as _, Sha256};
+use sqlx::{PgConnection, PgPool};
+use warden_broker_proto::github_permissions::{Level, Permission};
+use warden_broker_proto::release::RepoName;
+use warden_broker_proto::{AppName, AppRole, Id, SecretName, TargetName, UnixUser};
+
+use crate::audit::{AuditEvent, AuditLog, LauncherEnrolment, Log};
+use crate::identity::is_held;
+use crate::policy::check_path_prefix;
+use crate::requests::revocation::{commit_ending, end_access};
+use crate::requests::{Clock, RequestError, StoredEntries, begin, begin_recorded, commit_recorded};
+
+/// The most bytes of an enrolment.
+pub(super) const MAX_INPUT: usize = 256 * 1024;
+const MAX_ENTRIES: usize = 1024;
+
+/// One permission that a launcher may ask for.
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum MayAsk {
+    /// Calls of GitHub's API that need this one right, such as `issues:write`.
+    Github { right: String },
+    /// Fetching from the repository.
+    Fetch {},
+    /// Pushing to the branches that start with `prefix`.
+    Push { prefix: String },
+    /// Calls of an API secret with one method, at `prefix` and below.
+    Api {
+        service: SecretName,
+        method: String,
+        prefix: String,
+    },
+    /// Commands on an SSH target as one user.
+    Ssh { target: TargetName, user: UnixUser },
+    /// Signing commits.
+    Commit {},
+}
+
+impl MayAsk {
+    /// Whether it is of a repository on GitHub, which is then pinned by its ID.
+    const fn is_of_github(&self) -> bool {
+        match self {
+            Self::Github { .. } | Self::Fetch {} | Self::Push { .. } => true,
+            Self::Api { .. } | Self::Ssh { .. } | Self::Commit {} => false,
+        }
+    }
+
+    fn check(&self) -> Result<(), &'static str> {
+        let (holds, why) = match self {
+            Self::Github { right } => (
+                level(right).is_some(),
+                "right must be one GitHub permission that is not sensitive, such as issues:write",
+            ),
+            Self::Push { prefix } => (
+                branch_prefix(prefix),
+                "prefix must be the start of a branch name that ends in / and does not start with \
+                 it, such as topic/: at most 160 bytes, with only ASCII letters, digits, - and _ \
+                 in each segment",
+            ),
+            Self::Api {
+                method: verb,
+                prefix,
+                ..
+            } => (
+                method(verb) && path(prefix),
+                "method must be GET, HEAD, POST, PUT, PATCH or DELETE, and prefix a path that \
+                 starts with / and has no % escapes",
+            ),
+            Self::Ssh { user, .. } => (user.as_str() != "root", "user must not be root"),
+            Self::Fetch {} | Self::Commit {} => return Ok(()),
+        };
+        if holds { Ok(()) } else { Err(why) }
+    }
+}
+
+/// One permission in one project and repository.
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    project: Id,
+    repository: RepoName,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    repository_id: Option<i64>,
+    permission: MayAsk,
+}
+
+/// An ID that is given is a number: null is not the same as none.
+fn present<'de, D: Deserializer<'de>>(input: D) -> Result<Option<i64>, D::Error> {
+    i64::deserialize(input).map(Some)
+}
+
+impl Entry {
+    fn check(&self) -> Result<(), &'static str> {
+        // GitHub takes a name in any case, so two spellings would be one repository.
+        if self
+            .repository
+            .as_str()
+            .bytes()
+            .any(|b| b.is_ascii_uppercase())
+        {
+            return Err("repository must be in lower case");
+        }
+        match (self.permission.is_of_github(), self.repository_id) {
+            (true, Some(1..)) | (false, None) => {}
+            (true, _) => return Err("this kind needs a repository_id above 0"),
+            (false, Some(_)) => return Err("this kind takes no repository_id"),
+        }
+        self.permission.check()
+    }
+}
+
+/// The entries of `input`, all of them valid and none of them twice.
+fn parse(input: &[u8]) -> Result<Vec<Entry>> {
+    ensure!(
+        input.len() <= MAX_INPUT,
+        "the enrolment is larger than 256 KiB"
+    );
+    // Without the text of the error, which can quote the input.
+    let entries: Vec<Entry> = serde_json::from_slice(input).map_err(|e| {
+        anyhow!(
+            "the enrolment is not a list of valid entries: see line {}, column {}",
+            e.line(),
+            e.column()
+        )
+    })?;
+    ensure!(
+        entries.len() <= MAX_ENTRIES,
+        "the enrolment has more than {MAX_ENTRIES} entries"
+    );
+    let mut seen = HashSet::new();
+    let mut ids = HashMap::new();
+    let mut names = HashMap::new();
+    for (i, entry) in entries.iter().enumerate() {
+        let number = i.saturating_add(1);
+        entry
+            .check()
+            .map_err(|why| anyhow!("entry {number}: {why}"))?;
+        ensure!(seen.insert(entry), "entry {number} is there twice");
+        if let Some(id) = entry.repository_id {
+            let first = ids.insert(&entry.repository, id);
+            ensure!(
+                first.is_none_or(|first| first == id),
+                "entry {number}: an earlier entry gives this repository another repository_id"
+            );
+            let first = names.insert(id, &entry.repository);
+            ensure!(
+                first.is_none_or(|first| *first == entry.repository),
+                "entry {number}: an earlier entry gives this repository_id to another repository"
+            );
+        }
+    }
+    Ok(entries)
+}
+
+/// The digest of `entries` as a list in compact JSON, in the order of the text of each: the order
+/// in which they were given does not change it.
+fn digest(entries: &[Entry]) -> serde_json::Result<String> {
+    let mut lines = entries
+        .iter()
+        .map(serde_json::to_string)
+        .collect::<Result<Vec<_>, _>>()?;
+    lines.sort_unstable();
+    let list = format!("[{}]", lines.join(","));
+    Ok(hex::encode(Sha256::digest(list)))
+}
+
+/// Replace all that the launcher `app` may ask for with `input`, a JSON list, in one transaction
+/// with its audit entry. An entry that was there already keeps its row and its revision. Returns
+/// the audit entries that wait in the database, which only an empty list can leave there.
+///
+/// # Errors
+/// Nothing changed: `input` is not a valid enrolment, no trusted app has the name, it does not
+/// hold the role `launcher` by `clock` and `input` is not empty, or the audit log or the database
+/// failed. Only after [`AuditError::CommitUnknown`](crate::audit::AuditError::CommitUnknown) can
+/// the change and its entry both have been made.
+pub async fn configure(
+    pool: &PgPool,
+    audit: &AuditLog,
+    app: &AppName,
+    input: &[u8],
+    clock: &dyn Clock,
+) -> Result<StoredEntries> {
+    let entries = parse(input)?;
+    let waiting = if entries.is_empty() {
+        end_access(audit, |log| {
+            replace(pool, To::Ending(log), app, &entries, clock)
+        })
+        .await?
+    } else {
+        replace(pool, To::Giving(audit), app, &entries, clock).await?
+    };
+    Ok(waiting)
+}
+
+/// [`configure`] for the operator's command, which returns how many entries there are now. An
+/// empty list ends access, so it needs no audit log: if its entry cannot be written, the command
+/// says so and exits.
+///
+/// # Errors
+/// Those of [`configure`].
+pub(super) async fn configure_local(
+    pool: &PgPool,
+    app: &AppName,
+    input: &[u8],
+    clock: &dyn Clock,
+) -> Result<usize> {
+    let entries = parse(input)?;
+    if entries.is_empty() {
+        let waiting = replace(pool, To::Ending(Log::Waiting), app, &entries, clock).await?;
+        let subject = format!("all that the launcher {app} may ask for");
+        crate::server_cli::record_revocation(pool, &waiting, &subject).await;
+    } else {
+        let audit = crate::server_cli::open_audit(pool).await?;
+        replace(pool, To::Giving(&audit), app, &entries, clock).await?;
+    }
+    Ok(entries.len())
+}
+
+/// Where the audit entry of a new enrolment goes.
+enum To<'a> {
+    /// To this log or nowhere, and then nothing changes: it may give access.
+    Giving(&'a AuditLog),
+    /// To this one, or to wait in the database: the list is empty, so it ends access.
+    Ending(Log),
+}
+
+/// The ID of the app that is trusted as `app`.
+async fn trusted(conn: &mut PgConnection, app: &AppName) -> Result<Id, RequestError> {
+    let id: Option<String> =
+        sqlx::query_scalar("SELECT id FROM trusted_apps WHERE name = $1 AND removed_at IS NULL")
+            .bind(app.as_str())
+            .fetch_optional(&mut *conn)
+            .await?;
+    let id = id.ok_or_else(|| RequestError::Rejected(format!("no trusted app is named {app}")))?;
+    Id::try_from(id).map_err(|e| RequestError::Corrupt(format!("the ID of the app {app}: {e}")))
+}
+
+/// Returns the audit entries left waiting in the database.
+async fn replace(
+    pool: &PgPool,
+    to: To<'_>,
+    app: &AppName,
+    entries: &[Entry],
+    clock: &dyn Clock,
+) -> Result<StoredEntries, RequestError> {
+    let digest = digest(entries)?;
+    let mut tx = match &to {
+        // The audit entry names the ID of the app, which is read in the transaction.
+        To::Giving(audit) => begin_recorded(audit, pool, &[]).await?,
+        To::Ending(_) => begin(pool).await?,
+    };
+    // Only with the write lock held: the role may have ended while this waited for it.
+    let now = clock.now();
+    let id = trusted(&mut tx, app).await?;
+    // An empty list only takes away. Without it, what a role that ended left here would count
+    // again as soon as the role is given again.
+    if !entries.is_empty() && !is_held(&mut *tx, &id, AppRole::Launcher, now).await? {
+        let why = format!("{app} does not have the role launcher now, so only [] is accepted");
+        return Err(RequestError::Rejected(why));
+    }
+
+    let mut projects = Vec::with_capacity(entries.len());
+    let mut repositories = Vec::with_capacity(entries.len());
+    let mut repository_ids = Vec::with_capacity(entries.len());
+    let mut permissions = Vec::with_capacity(entries.len());
+    for entry in entries {
+        projects.push(entry.project.as_str());
+        repositories.push(entry.repository.as_str());
+        repository_ids.push(entry.repository_id);
+        permissions.push(serde_json::to_string(&entry.permission)?);
+    }
+    // Another ID is another repository, so its row goes and a new one comes.
+    sqlx::query(
+        "DELETE FROM proxy_launcher_policy p WHERE launcher_app = $1 AND NOT EXISTS (
+             SELECT 1 FROM unnest($2::text[], $3::text[], $4::bigint[], $5::text[])
+                 AS n(project, repository, repository_id, permission)
+             WHERE (n.project, n.repository, n.permission)
+                     = (p.project, p.repository, p.permission)
+                 AND n.repository_id IS NOT DISTINCT FROM p.repository_id)",
+    )
+    .bind(id.as_str())
+    .bind(&projects)
+    .bind(&repositories)
+    .bind(&repository_ids)
+    .bind(&permissions)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "INSERT INTO proxy_launcher_policy
+             (launcher_app, project, repository, repository_id, permission)
+         SELECT $1, n.* FROM unnest($2::text[], $3::text[], $4::bigint[], $5::text[]) AS n
+         ON CONFLICT (launcher_app, project, repository, permission)
+             WHERE launcher_app IS NOT NULL DO NOTHING",
+    )
+    .bind(id.as_str())
+    .bind(&projects)
+    .bind(&repositories)
+    .bind(&repository_ids)
+    .bind(&permissions)
+    .execute(&mut *tx)
+    .await?;
+
+    let event = AuditEvent::LauncherEnrolment(LauncherEnrolment {
+        app_id: id,
+        app: app.clone(),
+        digest,
+        entries: entries.len(),
+    });
+    match to {
+        To::Giving(audit) => {
+            commit_recorded(audit, tx, vec![event]).await?;
+            Ok(StoredEntries::default())
+        }
+        To::Ending(log) => commit_ending(&log, tx, vec![event], now).await,
+    }
+}
+
+/// Whether `p` is a path of an API that has one spelling.
+pub(crate) fn path(p: &str) -> bool {
+    p.len() <= 512 && !p.contains('%') && check_path_prefix(p).is_ok()
+}
+
+pub(crate) fn method(m: &str) -> bool {
+    matches!(m, "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE")
+}
+
+/// Parse rights independently of the operation classifier. Only the operator can offer a right.
+/// Sensitive ones still require a passkey.
+pub(crate) fn level(right: &str) -> Option<Level> {
+    let permission = right.parse::<Permission>().ok()?;
+    (!permission.is_sensitive()).then_some(permission.level())
+}
+
+/// Whether the path `p` is `prefix` or below it.
+pub(crate) fn under(p: &str, prefix: &str) -> bool {
+    p == prefix
+        || p.strip_prefix(prefix)
+            .is_some_and(|suffix| prefix.ends_with('/') || suffix.starts_with('/'))
+}
+
+/// Whether `prefix` is the start of branch names, whole segments of them.
+pub(crate) fn branch_prefix(prefix: &str) -> bool {
+    prefix.ends_with('/')
+        && !prefix.starts_with('/')
+        && prefix.len() <= 160
+        && prefix.split_terminator('/').all(|s| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+        })
+}

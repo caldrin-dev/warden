@@ -5,15 +5,21 @@ use warden_broker_proto::{AgentName, AppName, AppRole, DelegateName, Fingerprint
 use crate::proxy::CallEnd;
 
 mod commit_signing;
+mod daily_limit;
 mod github_token;
+mod launcher;
 mod operation;
 mod relay;
 
 pub use self::commit_signing::{CommitSigned, CommitSigningRefusalsHeld, CommitSigningRefused};
+pub use self::daily_limit::{
+    GrantLimitNotified, GrantLimitReached, RuleLimitNotified, RuleLimitReached,
+};
 pub use self::github_token::{
     GithubGrantUnusedEnded, GithubRepositoriesResolved, GithubTokenGrantReplaced,
     GithubTokenMinted, GithubTokenRefusalsHeld, GithubTokenRefused, GithubUnscopedEnded,
 };
+pub use self::launcher::LauncherEnrolment;
 pub use self::operation::{
     NativeClosed, NativeCommitSigned, NativeOperation, NativeRefusalsHeld, ProxyOperation,
 };
@@ -562,38 +568,14 @@ pub enum AuditEvent {
     },
     /// A commit signing grant reached its limit of signatures for the day. Written
     /// once a day per grant; the refusals themselves are recorded as usual.
-    CommitSigningLimitReached {
-        /// The grant.
-        grant_id: Id,
-        /// The agent.
-        agent: AgentName,
-        /// The limit.
-        limit: u32,
-    },
+    CommitSigningLimitReached(GrantLimitReached),
     /// The owner was told that a commit signing grant reached its daily limit.
-    CommitSigningLimitNotified {
-        /// The grant.
-        grant_id: Id,
-        /// Name of the channel that delivered the notification.
-        channel: String,
-    },
+    CommitSigningLimitNotified(GrantLimitNotified),
     /// An API grant reached its limit of proxied calls for the day. Written once a
     /// day per grant; the refusals themselves are recorded as usual.
-    ProxyCallLimitReached {
-        /// The grant.
-        grant_id: Id,
-        /// The agent.
-        agent: AgentName,
-        /// The limit.
-        limit: u32,
-    },
+    ProxyCallLimitReached(GrantLimitReached),
     /// The owner was told that an API grant reached its daily limit of calls.
-    ProxyCallLimitNotified {
-        /// The grant.
-        grant_id: Id,
-        /// Name of the channel that delivered the notification.
-        channel: String,
-    },
+    ProxyCallLimitNotified(GrantLimitNotified),
     /// Calls refused before they started (by policy, a changed secret, the
     /// calls in flight or the grant's daily limit, or a backend outage), counted
     /// for one agent over one minute instead of recorded one by one.
@@ -605,38 +587,14 @@ pub enum AuditEvent {
     },
     /// A relay grant reached its limit of sessions for the day. Written once a day
     /// per grant; the refusals themselves are recorded as usual.
-    RelaySessionLimitReached {
-        /// The grant.
-        grant_id: Id,
-        /// The agent.
-        agent: AgentName,
-        /// The limit.
-        limit: u32,
-    },
+    RelaySessionLimitReached(GrantLimitReached),
     /// The owner was told that a relay grant reached its daily limit of sessions.
-    RelaySessionLimitNotified {
-        /// The grant.
-        grant_id: Id,
-        /// Name of the channel that delivered the notification.
-        channel: String,
-    },
+    RelaySessionLimitNotified(GrantLimitNotified),
     /// A rule was used for all the calls of `warden launch` that it can be in one day. Written
     /// once a day per rule. The refusals until the next day are not recorded.
-    LaunchCallLimitReached {
-        /// The rule.
-        rule_id: Id,
-        /// The agent.
-        agent: AgentName,
-        /// The limit.
-        limit: u32,
-    },
+    LaunchCallLimitReached(RuleLimitReached),
     /// The owner was told that a rule reached its daily limit of calls.
-    LaunchCallLimitNotified {
-        /// The rule.
-        rule_id: Id,
-        /// Name of the channel that delivered the notification.
-        channel: String,
-    },
+    LaunchCallLimitNotified(RuleLimitNotified),
     /// Sessions refused for one grant were counted over one minute instead of
     /// recorded one by one.
     RelaySessionsRefusedHeld {
@@ -702,6 +660,8 @@ pub enum AuditEvent {
         /// Number of permitted scopes.
         scopes: usize,
     },
+    /// The operator replaced all that a launcher may ask for.
+    LauncherEnrolment(LauncherEnrolment),
     /// A proxy operation changed state. The request bytes stay out of the log.
     ProxyOperation(ProxyOperation),
     /// The Tailscale identity that warden makes for one approved call. Its token is never here.

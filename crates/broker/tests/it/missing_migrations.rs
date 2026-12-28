@@ -19,6 +19,7 @@ mod added_tables;
 mod approvals_by_device;
 mod approver_devices;
 mod catalog;
+mod launcher_enrolment;
 
 const CUTOVER: &str = include_str!("../../postgres/0009_audit_cutover.sql");
 const ONE_PATH: &str = include_str!("../../postgres/0010_one_approval_path.sql");
@@ -28,18 +29,32 @@ const APPROVERS: &str = include_str!("../../postgres/0014_approvers.sql");
 const CHILDREN: &str = include_str!("../../postgres/0015_tailscale_children.sql");
 const DEVICES: &str = include_str!("../../postgres/0016_approver_devices.sql");
 const BY_DEVICE: &str = include_str!("../../postgres/0017_approvals_by_device.sql");
-/// What 0017 changed but for the version. Its constraints go with their columns.
+const ENROLMENT: &str = include_str!("../../postgres/0018_launcher_enrolment.sql");
+/// What 0018 changed but for the version. Its constraints and its index go with their columns.
+macro_rules! undo_enrolment {
+    () => {
+        "ALTER TABLE proxy_launcher_policy DROP COLUMN launcher_app, DROP COLUMN repository_id, \
+             DROP COLUMN permission, ALTER COLUMN agent SET NOT NULL, \
+             ALTER COLUMN fingerprint SET NOT NULL, ALTER COLUMN target SET NOT NULL, \
+             ALTER COLUMN origin SET NOT NULL; "
+    };
+}
+use undo_enrolment;
+/// What 0017 changed but for the version, and 0018. Its constraints go with their columns.
 macro_rules! undo_by_device {
     () => {
-        "ALTER TABLE automatic_rule_versions DROP COLUMN approver_device_id, \
-             ALTER COLUMN passkey_id SET NOT NULL; \
-         ALTER TABLE proxy_operations DROP COLUMN approver_device_id, \
-             ALTER COLUMN passkey_id SET NOT NULL; \
-         ALTER TABLE requests DROP COLUMN approver_device_id, DROP COLUMN denied_app_id; "
+        concat!(
+            undo_enrolment!(),
+            "ALTER TABLE automatic_rule_versions DROP COLUMN approver_device_id, \
+                 ALTER COLUMN passkey_id SET NOT NULL; \
+             ALTER TABLE proxy_operations DROP COLUMN approver_device_id, \
+                 ALTER COLUMN passkey_id SET NOT NULL; \
+             ALTER TABLE requests DROP COLUMN approver_device_id, DROP COLUMN denied_app_id; "
+        )
     };
 }
 use undo_by_device;
-/// What 0017 changed, which came after, goes too.
+/// What 0017 and 0018 changed, which came after, goes too.
 const UNDO_DEVICES: &str = concat!(
     undo_by_device!(),
     "DROP TABLE approver_devices; \
@@ -48,7 +63,7 @@ const UNDO_DEVICES: &str = concat!(
      ALTER TABLE broker_identity \
          ADD CONSTRAINT broker_identity_version_check CHECK (version = 7)"
 );
-/// What 0016 and 0017 changed, which came after, goes too.
+/// What 0016 to 0018 changed, which came after, goes too.
 const UNDO_CHILDREN: &str = concat!(
     undo_by_device!(),
     "DROP TABLE approver_devices, tailscale_children; \
@@ -143,12 +158,13 @@ const PUBLIC_KEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
 
 /// The commands that give access or change it.
-const GIVING: [&[&str]; 6] = [
+const GIVING: [&[&str]; 7] = [
     &["agent", "add", "other"],
     &["agent", "add-device", "device"],
     &["agent", "set-key", "bot", PUBLIC_KEY],
     &["delegate", "add", "other"],
     &["delegate", "configure", "controller"],
+    &["launcher", "configure", "desk-app"],
     &["enroll"],
 ];
 
@@ -220,7 +236,7 @@ impl Server {
             "\"Upgrading from 0.36.0\" in docs/upgrading.md"
         } else if file.starts_with("0011") {
             "\"Upgrading from 0.37.0\" in docs/upgrading.md"
-        } else if ["0012", "0014", "0015", "0016", "0017"].contains(&&file[..4]) {
+        } else if ["0012", "0014", "0015", "0016", "0017", "0018"].contains(&&file[..4]) {
             "\"Upgrading from 0.38.0\" in docs/upgrading.md"
         } else {
             "docs/postgres.md"
@@ -253,6 +269,7 @@ impl Server {
         });
         let said = refused.to_string();
         let number = match migration {
+            ENROLMENT => "0018",
             BY_DEVICE => "0017",
             DEVICES => "0016",
             CHILDREN => "0015",
@@ -390,6 +407,7 @@ fn without_0009_a_change_that_gives_access_names_it_and_works_once_it_is_applied
     server.change(CHILDREN);
     server.change(DEVICES);
     server.change(BY_DEVICE);
+    server.change(ENROLMENT);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -443,6 +461,7 @@ fn without_0010_a_change_that_gives_access_names_it_and_the_others_work() {
     server.change(CHILDREN);
     server.change(DEVICES);
     server.change(BY_DEVICE);
+    server.change(ENROLMENT);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -466,7 +485,7 @@ fn the_database_refuses_0010_where_it_does_not_belong() {
 
     let server = Server::new(&[request]);
     server.refuses(ONE_PATH, "already applied");
-    assert_eq!((server.count(version), server.count(kept)), (9, 1));
+    assert_eq!((server.count(version), server.count(kept)), (10, 1));
 
     let server = Server::new(&[
         UNDO_CHILDREN,
@@ -517,6 +536,7 @@ fn without_0011_a_change_that_gives_access_names_it_and_the_others_work() {
     server.change(CHILDREN);
     server.change(DEVICES);
     server.change(BY_DEVICE);
+    server.change(ENROLMENT);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -565,6 +585,7 @@ fn without_0012_a_change_that_gives_access_names_it_and_the_others_work() {
     server.change(CHILDREN);
     server.change(DEVICES);
     server.change(BY_DEVICE);
+    server.change(ENROLMENT);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -598,6 +619,7 @@ fn after_0011_a_new_key_ends_a_grant_that_its_decision_lost() {
     upgraded.change(CHILDREN);
     upgraded.change(DEVICES);
     upgraded.change(BY_DEVICE);
+    upgraded.change(ENROLMENT);
     for server in [Server::new(&[]), upgraded] {
         server.change(
             "INSERT INTO automatic_rules (id, agent, repository, extras, revision, state, generation)
@@ -663,6 +685,7 @@ fn applying_0011_leaves_what_a_new_database_has() {
     earlier.change(CHILDREN);
     earlier.change(DEVICES);
     earlier.change(BY_DEVICE);
+    earlier.change(ENROLMENT);
     assert_eq!(earlier.schema(), new);
     let counted = "requests counted_by_set boolean NO false";
     assert!(new.iter().any(|line| line == counted), "{new:#?}");
@@ -750,6 +773,7 @@ fn applying_0010_says_what_ended_the_earlier_requests() {
     server.change(CHILDREN);
     server.change(DEVICES);
     server.change(BY_DEVICE);
+    server.change(ENROLMENT);
     let wrong = "SELECT count(*) FROM requests
                  WHERE COALESCE(ended_by, '') <> split_part(id, ':', 2)";
     assert_eq!(server.count(wrong), 0);

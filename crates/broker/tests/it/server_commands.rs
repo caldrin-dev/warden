@@ -14,6 +14,7 @@ use warden_broker::store;
 use warden_broker::testkit::{audit_text, break_audit_log, create_database, with_database};
 
 mod approver_devices;
+mod launchers;
 
 const PUBLIC_KEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOh0zJ+xlPfFH6uwtZmJ2O9GrkMxjqMwPQTsBVmbbBrE bot@host";
