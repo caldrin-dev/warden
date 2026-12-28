@@ -167,8 +167,7 @@ macro_rules! lease_over {
 pub(crate) use lease_over;
 
 /// SQL for whether the trusted app with the ID `$app` is a launcher at `$now`: it was not removed,
-/// and it holds the role. Without that it has no live launch. As
-/// [`is_held`](crate::identity::is_held) has it.
+/// and it holds the role. Without that it has no live launch. As [`is_held`] has it.
 macro_rules! is_launcher {
     ($app:literal, $now:literal) => {
         concat!(
