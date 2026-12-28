@@ -53,6 +53,11 @@ you can remove it. If you did not enroll it, do that at once: someone used your 
 goes to the first channel that takes it. If none does, it is not sent again. It has no entry in the audit
 log, where `approver_device_enrolled` records the enrolment itself.
 
+warden also tells you when an approver device saved a rule: `warden: a phone saved a rule`, with what the rule
+lets which agent do, and until when. It links to **Access**, where you stop the rule. A rule lasts, and removing
+the phone does not stop it. If you did not approve it, stop the rule and remove the phone. An approval that saves no rule sends
+nothing: History names the phone. The rule stays if no channel takes the notice, which the server's log then says.
+
 warden also tells you if its audit log was cut, replaced or changed by something else, which
 may mean that someone tampered with it. Whatever must be recorded first has then stopped. You
 get one notification when it begins, also if the server does not start because of it, and one a

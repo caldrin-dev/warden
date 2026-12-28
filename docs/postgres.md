@@ -381,6 +381,9 @@ be null. A saved rule and a call each name who approved them: a passkey or an [a
 device](approver-devices.md), never both and never neither, which the database checks. Every row that is
 there keeps its passkey. The apps that you trust and the approver devices themselves still name a passkey.
 
+`requests` gets two columns for History, `approver_device_id` for the approver device that approved a request and
+`denied_app_id` for the app in which one was denied. At most one of them is set, and neither in the rows that are there.
+
 It deletes nothing, and the service role needs no new privilege.
 
 Last, it changes `broker_identity.version` from 8, which 0016 sets, to 9, the only value that the table

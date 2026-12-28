@@ -1,5 +1,19 @@
 # Security assessment
 
+**2026-12-28, approving on an approver device.** A phone that the owner enrolled can now approve an ordinary
+request, by a signature of its own key over what it showed. Until now every approval needed the passkey or a rule.
+**So one more key gives access**, and whoever controls the phone's system or ships its app can approve ordinary
+requests: the app can show one thing and sign another. A release, trusting an app, enrolling another phone and a
+sensitive GitHub permission keep the passkey. The app that carries the signature cannot approve: with its key a
+thief reads the requests whose ID they know, denies them, and holds a signature for up to 30 seconds. A phone can save a rule, by
+approving a permission that was asked for ahead. The rule outlives the phone, so the owner is notified, and
+**Approver devices** and `approver-device remove` list such rules until they are stopped. This is part of risk
+1, whose rating does not change: no phone can approve until the owner enrolls one with the passkey, and the
+receipt key is off by default. It was tested with a software key, not yet with a phone's app. The audit log has a new event,
+`device_decision`, with the signed message. Migration 0017 lets a rule, a call and History name a phone. See
+[the threat model](threat-model.md#approval-binding).
+
+
 **2026-12-28, adding the issuer and tailnets to a pinned catalog.** The offline catalog operator can add
 warden's issuer and Tailscale targets, as well as Nomad management targets, while existing approvals remain valid.
 Existing entries must be unchanged, names and credential fields must be new, and an issuer is refused where a
@@ -12,9 +26,8 @@ model](threat-model.md#adding-to-the-catalog).
 **2026-12-27, enrolling an approver device.** An app with the role `approval_screen` can now carry the
 enrolment of an [approver device](approver-devices.md), and list and remove those that it enrolled. This is
 the first thing that the role allows. The owner types the code that the approver device shows and confirms
-with the passkey, so an app that swaps a key on the way enrols nothing. **No approver device can approve
-yet**: warden accepts no decision from one, so no access follows from an enrolment in this version. It will,
-so what is enrolled now matters: risk 1 includes an approver device that was compromised when it was
+with the passkey, so an app that swaps a key on the way enrols nothing. This
+change alone let no approver device approve: the entry above did. What is enrolled matters: risk 1 includes an approver device that was compromised when it was
 enrolled, whose key outlives cleaning it until the owner removes it. The owner gets a notification of each
 enrolment. The receipt key is now used, to sign the answer that says so: whoever has it can make an approver
 device believe that it is enrolled, and gets no access. An app with the role can keep others from enrolling,

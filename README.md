@@ -399,7 +399,7 @@ An operator can authorize a [native controller](docs/native-controller.md)
 to approve individual operations for verified local sessions. This is a
 separate trust decision. No controller or permissions exist on upgrade.
 Agents can request [Nomad job names and status](docs/agent-usage.md#nomad-workload-counts)
-with a 15-minute API grant. Only a passkey decision can save a recurring rule.
+with a 15-minute API grant. Only your passkey, or a [phone that you enrolled](docs/approver-devices.md), can save a recurring rule.
 
 On macOS, the [standalone launcher](docs/agent-usage.md#standalone-launcher)
 can run the stock Nomad CLI, or a single program such as `curl` for [Tailscale's
@@ -429,7 +429,7 @@ a fixed template](docs/native-controller.md#nomad) without receiving an ACL toke
 | [Agent instructions](docs/agent-instructions.md) | The rules an agent follows to ask for access, which `warden prime` prints with what the broker offers it; a session-start hook, a one-line rule or a block to paste. |
 | [Examples](docs/agent-examples.md) | An SSH deployment and an API call, end to end. |
 | [Agent protocol](docs/agent-protocol.md) | The agent API, for writing another client. |
-| [Approver devices](docs/approver-devices.md) | Enrolling a phone that will sign your approvals, and what it and the broker sign, byte for byte, with test vectors. A phone cannot approve yet. |
+| [Approver devices](docs/approver-devices.md) | Enrolling a phone that can approve ordinary requests with a key of its own, what keeps the passkey, and what the phone and the broker sign, byte for byte, with test vectors. |
 | [Verifying a release](docs/verifying-releases.md) | Checking signatures and attestations on the CLI, the image and the tags. |
 | [Reproducing a build](docs/reproducing-builds.md) | Rebuilding a release and comparing it with what was published. |
 | [External interfaces](docs/interfaces.md) | Everything warden accepts and calls, with the approval UI's routes and the SSH relay. |
@@ -447,7 +447,7 @@ a fixed template](docs/native-controller.md#nomad) without receiving an ACL toke
 
 ## Security
 
-- **An agent can only ask.** Your enrolled passkey authorizes individual
+- **An agent can only ask.** Your passkey, or for ordinary requests a phone that you enrolled with it, authorizes individual
   approvals and automatic approval rules. A [broker file](docs/github-app.md#file-managed-approvals)
   can reduce GitHub installation access. Increases require a passkey.
   [Installation rules](docs/github-app.md#installation-rules)

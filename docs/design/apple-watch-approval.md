@@ -1,9 +1,20 @@
 # Approving from an Apple Watch and a native app
 
-**Status: a plan. Nothing here is implemented, and nothing will be built yet:** the
-maintainer has decided not to create the repository or a test app for now. Today
-every grant needs a passkey, and [the threat model](../threat-model.md) says so
-correctly. It changes only when the code does. Tracking issue:
+**Status: the broker's side is built for a phone, and no app is.** [Approver devices](../approver-devices.md)
+is the specification of what is built: enrolling with a check code and the passkey, the signed text, the
+challenge, the signed decision and the receipt. There is no app, no Watch, no push and no list of
+waiting requests for a device. The rest of this page is the plan as it was made. What was built differs:
+
+- **Calls arrive through a relay on the agent API**, from a [trusted app](../trusted-apps.md) that signs each with its own key,
+  and not on the approval listener, which is closed to machines that run agents.
+- **The window is any that the signed statement offers**, or none for a call, and not one of four.
+- **Only an approval is signed by the device.** The app denies by itself.
+- **The owner confirms a device on the approver devices page with the passkey.** There is no command on the host for it.
+- **The receipt key is a file that the operator provides**, and warden never makes one by itself.
+- **`audience` is the broker's opaque identifier**, not its address.
+- **A release, trusting an app and a sensitive GitHub permission keep the passkey.**
+
+ Tracking issue:
 [#149](https://github.com/caldrin-dev/warden/issues/149), with the maintainer's
 decisions in its comments.
 
@@ -22,7 +33,7 @@ decisions in its comments.
 
 - **Each device has its own Secure Enclave key.** The device signs a hash of what it
   displayed, and the broker checks that hash against what it sent.
-- **The new routes sit on the existing approval listener,** behind Tailscale Serve
+- **The plan put the new routes on the existing approval listener** (they were built on the agent API), behind Tailscale Serve
   and the owner's login. That layer stays, so there is no new internet surface.
 
 **What it does not give:**
@@ -279,13 +290,13 @@ A P-256 ECDSA signature over SHA-256, from the Secure Enclave:
 
 ```text
 warden-device-decision-v1
-audience: https://warden.example.ts.net
+audience: <the broker's opaque identifier>
 device: <device id>
-decision: approve | deny
+decision: approve
 request: <request id>
 fingerprint: <full request fingerprint>
 destination: <destination digest>
-window: 15m | 30m | 1h | 4h | none
+window: <any that the statement offers> | none
 display: <SHA-256 of the exact bytes received for display>
 challenge: <256 random bits from the broker>
 signed-at: <Unix seconds>

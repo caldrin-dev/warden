@@ -144,10 +144,10 @@ change with any version.
 
 - **No value can end its line, hide a character or leave a wide gap.** These are written as `\u{…}`, with
   the code point in hex:
-    - every control character, line separator, invisible character and character that changes the
+    - every control character, line separator, invisible character and control that changes the
       direction of text, and a presentation selector with no visible character right before it;
     - every space other than the plain one, U+0020, and a plain space that follows another or that
-      begins or ends a value, as `\u{20}`;
+      begins or ends a value, as `\u{20}`. A header or a body without a value ends at its colon;
     - a backslash, as `\u{5c}`, so a `\u{…}` always stands for one character.
 - **A `sends` line has another form for its bytes.** In a header or a body, a quote, a backslash and each
   byte that is not printable ASCII have a backslash before them or in their place, such as `\\`, `\n` or
@@ -187,12 +187,13 @@ Reading a statement decides nothing and changes nothing.
 | `code` | Status | Meaning |
 |---|---|---|
 | `needs_passkey` | 409 | Only the passkey can approve this request, on the approval page: a release, trusting an app, a sensitive GitHub permission, or a text over 16 KiB. |
-| `not_approvable` | 409 | The approval page would not approve it either: the policy no longer allows it, GitHub did not confirm every repository that it names, the GitHub App's installation lacks a permission that it asks for, or the launch of the call ran out or changed. This comes before `needs_passkey`. |
+| `not_approvable` | 409 | The approval page would not approve it whole either (of a GitHub request it can approve a part): the policy no longer allows it, GitHub did not confirm every repository that it names, the GitHub App's installation lacks a permission that it asks for, or the launch of the call ran out or changed. This comes before `needs_passkey`. |
 | `not_found` | 404 | No such request is waiting. It was decided, withdrawn or expired, or never existed. |
 | `unavailable` | 503 | The broker has no [receipt key](#the-receipt-key), so approver devices are off. |
 
 These are `{"error","code"}`. Any other refusal has only `error`, [as for an enrolment](#errors), and
-`503` also while the broker cannot read its policy or GitHub does not answer. A call whose bytes the
+`503` without a `code` while the broker cannot read its policy, which includes a target that was removed from it, or
+while GitHub does not answer. A call whose bytes the
 broker no longer holds is a `400`.
 
 ## Getting a challenge
@@ -294,7 +295,8 @@ approved. The broker gives an outcome once: one that was lost on the way cannot 
 
 An approval has the same audit entries as one with the passkey, but names the approver device and the
 app in its place. When it saves a rule, [a notification](notifications.md) tells the owner, as a rule
-lasts. The rule stays if the notification fails.
+lasts. The rule stays if the notification fails. **History** names
+the approver device and the app.
 
 ## Denying
 
@@ -306,7 +308,7 @@ signs](trusted-apps.md#calling-warden), denies one waiting request:
 ```
 
 A denial gives no access, so no approver device signs it, there is no receipt, and it works while the
-broker has no receipt key. The audit entry `denied` names the app. If the audit log cannot be written, the
+broker has no receipt key. The audit entry `denied` and **History** name the app. If the audit log cannot be written, the
 request is denied all the same and `message` says so. The answer is `404` with the code `not_pending` when
 no such request waits. The identifier of several requests that were made together denies none of them.
 
@@ -334,8 +336,8 @@ Before it shows anything of a request:
    and an entry that it does not know.
 3. Check that `audience` is the one that it enrolled with.
 4. Check that the SHA-256 of the text to show is the statement's `display`. Show that text, all
-   of it and unchanged. Show each line as its own block, with its label set apart from its value, never
-   as run-on wrapped text: a value of the agent can hold words that look like a line.
+   of it and unchanged. Show each line as its own block, with its label set apart from its value and with left to right as its base
+   direction, as letters of a right-to-left script are not escaped. Never show them as run-on wrapped text: a value of the agent can hold words that look like a line.
 5. Refuse the statement when its clock is at `expires-at` or later.
 
 Before it signs:
@@ -461,6 +463,10 @@ without the passkey, also while the server's clock is wrong. On the server,
 `warden-server approver-device list` and `warden-server approver-device remove <id>` do the same. A removed key is
 never enrolled again: to come back, an approver device needs a new key. Removing an app, or its role, does
 not remove the approver devices that it enrolled.
+
+**Removing an approver device does not stop the rules that it saved.** **Approver devices** lists those that
+still approve requests, also for one that was removed, and the command prints them. Stop each under Saved rules on
+**Access**.
 
 ### Errors
 

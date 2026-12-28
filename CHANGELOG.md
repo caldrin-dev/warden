@@ -29,10 +29,13 @@ the only way back**, and going back loses what happened since.
   page, and `warden-server approver-device list` and `remove <id>`, show and remove the phones. The phone gets the
   [signed text](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#getting-a-statement) of a waiting request
   to show, and [approves it](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#sending-a-decision) with a
-  signature of its own key, which the app only carries. The app itself can only deny. What is most
-  sensitive still needs your passkey, and warden notifies you when a phone saves a rule. The new broker needs
-  [migration 0016](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380), and 0017, which
-  prepares the records of approvals to name a phone in place of a passkey.
+  signature of its own key, which the app only carries. The app itself can only deny. **Releases, trusting an app,
+  enrolling a phone and sensitive GitHub permissions keep your passkey**, and so does a request that is too long to show. A phone
+  can save a rule, by approving a permission that was asked for ahead: warden notifies you, and the page and
+  `remove` list the rules that a phone saved, as removing it does not stop them. History says what each
+  request was approved with, and which app denied one. The new broker needs
+  [migration 0016](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380), and 0017,
+  which lets a rule, a call and a request name the phone that approved it.
 - warden can have a signing identity of its own, an [issuer](https://github.com/caldrin-dev/warden/blob/main/docs/1password-items.md#issuer)
   that other services can trust without a stored secret. It is one 1Password item. `warden-server issuer
   files <dir>` writes its two public files, for you to publish, and `warden-server doctor` checks what is

@@ -125,7 +125,9 @@ WCAG AA contrast in both modes.
   the same confirmation as a removal, which names the app and what the app calls the phone, says what the
   code does not prove, and has the button **Enroll with passkey**. An enrolment that is refused after the
   passkey says why in the confirmation, where only **Cancel** is left. However the confirmation closes,
-  focus goes back to the code. The page never shows a code. Without a receipt key, or with a wrong clock,
+  focus goes back to the code. The page never shows a code. A phone that saved rules which still approve
+  requests lists them in one sentence each, with **Stop a rule under Access**, also once it is removed, and the
+  confirmation of its removal says that they go on. Without a receipt key, or with a wrong clock,
   the card is not there and the page says why.
 - **Trusted app**: a request to trust an app asks "Trust desk-app as an approval screen?". The same
   note comes right under the question, before the agent's reason, on Pending too: its heading says
@@ -264,7 +266,9 @@ WCAG AA contrast in both modes.
   answer after pausing or removing says the same. Approved launcher operations come before the grants,
   each saying whether it was sent, with Revoke and the sentence that what was already sent may
   still take effect.
-- **History**. Keep the agent, time, access, goal and outcome on each card. The access is what was
+- **History**. Keep the agent, time, access, goal and outcome on each card. Under the outcome, one muted line
+  says what the owner approved with, the passkey or a phone and its app, or which app sent a denial. Such a denial has
+  the chip "Denied in an app", as an app can deny without the owner. The access is what was
   asked: Approved in part comes with the "Not granted" line. An approved launcher operation says
   how far it went. An unanswered one is never called failed: its outcome is unknown. One that was
   answered with an HTTP status from 400 on is never called completed.

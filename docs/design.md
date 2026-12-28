@@ -28,7 +28,8 @@ sitting at it. When the operator is away, the agent is stuck.
 warden is a small, self-hosted **approval broker**. The agent asks for access
 with a stated goal; the owner gets a notification on their phone that shows
 *why* (the goal) and *exactly what* is being granted; the owner approves with
-a passkey for a time window; the agent then gets the access **without ever
+a passkey, or on an enrolled [approver device](approver-devices.md), for a time
+window; the agent then gets the access **without ever
 holding a long-lived credential for the target or API**. It holds only its own
 identity key, which can ask for access and use active grants but cannot approve
 anything.
@@ -56,7 +57,7 @@ and secure by construction.
 4. Every request, decision and grant, and every use that passes through warden,
    is recorded in an audit log. Certificate logins go straight to the target, so
    only the target's `sshd` logs them.
-5. The approval is bound to the exact request and window (a passkey assertion
+5. The approval is bound to the exact request and window (a passkey assertion, or the signature of an approver device,
    checked against state the server keeps for that request and window; see
    [Approval binding](threat-model.md#approval-binding)), and only the owner's
    devices can reach the approval page (Tailscale).
@@ -109,7 +110,7 @@ and close an obsolete generation even after a crash.
 
 | Actor | Trust |
 |---|---|
-| Owner (phone, workstation) | Root of trust. Holds the passkey. Edits 1Password. |
+| Owner (phone, workstation) | Root of trust. Holds the passkey and any approver device. Edits 1Password. |
 | Operator (whoever runs the host; usually the owner) | Root of trust, with the warden host: can read everything warden holds. |
 | Agent (an automated agent on the workstation or an agent host) | Semi-trusted: well-intentioned but may be prompt-injected. Bounded by goal, window, targets and destination rules. |
 | warden server | Trusted; holds a **read-only** 1Password Connect token, and reads the SSH CA key at each approval. Compromise = compromise of everything it brokers; hardened accordingly. |
@@ -125,6 +126,7 @@ Who does what, and through which interface:
 | Agent | Ask for access; follow, withdraw or end it; use a grant | Agent API, SSH relay, or `ssh` straight to a certificate target; `warden` wraps them |
 | Agent's operator | Set an agent up and check it | `warden login`, `warden doctor` |
 | Owner | Approve (passkey), deny, revoke, read grants and history | Approval UI |
+| Owner | Approve an ordinary request on an enrolled [approver device](approver-devices.md) | A trusted app, on the agent API |
 | Owner | Enroll a passkey, with a code from the operator | Approval UI |
 | Owner | Decide targets, secrets, where they may go; hold the CA key | 1Password vault |
 | Operator | Configure and run the broker; check it | Environment or files; `warden-server serve`, `doctor`, `healthcheck` |

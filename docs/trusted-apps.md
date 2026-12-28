@@ -3,12 +3,12 @@
 A trusted app is a program that you trust for one or two roles, by a key of its own. An agent on the
 app's machine asks for it, and you approve it with your passkey, for a time that you choose.
 
-**The roles allow little yet.** An app can [read its own roles](#calling-warden). An approval screen can also
+**What the roles allow now.** An app can [read its own roles](#calling-warden). An approval screen can also
 [enroll an approver device](approver-devices.md#enrolling), which you confirm, and list and remove those that it enrolled.
 It can also [read a waiting request](approver-devices.md#getting-a-statement) whose ID it knows, with
-everything that a call of `warden launch` sends, and get
-[a challenge](approver-devices.md#getting-a-challenge) for an approver device that it enrolled, which approves nothing.
-Nothing else in the table below works in this version. You [see and remove the
+everything that a call of `warden launch` sends, [deny it](approver-devices.md#denying), and carry [the signed
+decision](approver-devices.md#sending-a-decision) of an approver device that it enrolled. It cannot approve anything itself.
+The role `launcher` does nothing yet. You [see and remove the
 apps](#seeing-and-removing-apps) on a page of their own.
 
 ## Roles

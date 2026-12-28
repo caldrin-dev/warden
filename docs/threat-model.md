@@ -76,8 +76,9 @@ to go wrong. Both are the project's own, not an independent review.
 warden protects against an agent that holds standing credentials, against
 an agent that approves its own access, and against secrets leaking to the
 agent or to notification services. Grants are bounded in time and scope and
-are audited. The owner's phone passkey authorizes individual approvals and
-every version of an automatic approval rule. Separately, the broker operator
+are audited. The owner's passkey authorizes individual approvals and
+every version of an automatic approval rule. An [approver device](#approval-binding), which only the
+passkey enrols, can approve ordinary requests too, and one of them can save a rule. Separately, the broker operator
 can allow an exact device GET at enrolment. This is standing access.
 
 warden does **not** protect against:
@@ -138,8 +139,9 @@ out. The demo is available only from source.
 A [trusted app](trusted-apps.md) is a program that the owner trusts, by its own key, for one role with an
 end. For now, an app can read its own roles. One with the role `approval_screen` can also carry the
 [enrolment of an approver device](#approval-binding), and list and remove those that it enrolled. It can
-[read any waiting request](#approval-binding) whose ID it knows, of every agent, and get a challenge for an
-approver device that it enrolled, which approves nothing. No role can do more yet.
+[read any waiting request](#approval-binding) whose ID it knows, of every agent, deny it, and carry the signed
+decision of an approver device that it enrolled. It cannot approve by itself. The role `launcher` does
+nothing more yet.
 
 | Role | What the owner trusts it with | What it cannot do |
 |---|---|---|
@@ -290,7 +292,7 @@ to the broker. Restrict changes to cluster administrators.
 
 | Actor | Trust |
 |---|---|
-| Owner (phone, workstation) | Root of trust. Holds the passkey. Edits the 1Password vault. |
+| Owner (phone, workstation) | Root of trust. Holds the passkey and any approver device. Edits the 1Password vault. |
 | The warden host (its root, its container runtime) | Root of trust. Can read everything warden holds and act as warden. |
 | Agent (for example an AI coding agent on the owner's workstation) | Semi-trusted: well-intentioned but may be prompt-injected. Bounded by its stated goal, the approved window, and the targets and users the vault allows. It can request access and use what was granted, never approve it. |
 | warden server | Trusted. Holds a read-only 1Password Connect token in memory, and for short times what it reads with it: the SSH CA private key, from the read at an approval until the certificate is signed, the commit signing key while it signs (the release signing keys are read then too, to check that they are different keys, and dropped), the GitHub App's private key while it mints a token (every agents' App key is also read at each release request, approval check and step, to compare with the release App's, and dropped), API secrets during a call, and relay login credentials (see below). Answering an agent's question about a repository, it also reads the GitHub App's private key to mint a token it drops, and the release signing items, keys included, and where one names the repository, every release App key and every agents' App key to compare them; and for a `GET /v1/offers` it holds no recent answer to, it reads every target and API secret item, so every API secret value and relay credential is read and dropped unused. Compromise of the server is compromise of everything it brokers, so it is hardened accordingly. |
@@ -305,7 +307,8 @@ defends against it.
 
 - **An approval is forged, replayed, widened or applied to a different request
   than the one displayed.** Approval needs a WebAuthn assertion from an
-  enrolled passkey. The approval token is at least 128 bits of randomness,
+  enrolled passkey, a signature of an enrolled [approver device](#approval-binding), or a rule that one of
+  the two saved. The approval token is at least 128 bits of randomness,
   stored only as a SHA-256 hash, single use, tied to one request, or to the requests
   that an agent made together, and expiring with them. A request has one valid token at a
   time. One made together with others has the one of all of them too, and gets a link of its
@@ -484,7 +487,8 @@ could show one thing and have the passkey sign another, and needs no signature t
         that learned the earlier one.
     - Removing one needs the owner login or the app that enrolled it, and no passkey, as it only ends
         trust.
-    - No approver device can approve yet: the broker accepts no decision from one.
+    - Removing one does not stop the rules that it saved. **Approver devices** lists those that still
+        approve requests, also after the removal, and so does `warden-server approver-device remove`.
 - **An approval screen reads what the owner's page alone got until now.** An app with the role
   `approval_screen` can read [the text of any waiting request](approver-devices.md#getting-a-statement) whose
   ID it knows, whichever agent made it: the goal, the session, the link, and all that a call through
@@ -508,12 +512,25 @@ could show one thing and have the passkey sign another, and needs no signature t
   the text is still the one that was shown and the window and the scope were offered. It keeps all of that
   with the challenge, so nothing about it is taken from the app later. A challenge is 256 random bits,
   serves once and ends after 120 seconds. It approves nothing.
-    - What keeps the passkey gets no challenge.
+    - What keeps the passkey gets no challenge: a release, trusting an app, a sensitive GitHub
+        permission, and a request that is too long to show. No approver device enrols another, decides several
+        requests at once, or saves a rule with an approval but for a permission that was asked for ahead.
     - Only the app that enrolled the approver device can ask for one, and only that app can use it.
         Another app that has its ID can neither use it nor spend it, and gets the answer for an unknown one.
     - An approver device has at most four. A fifth, or any new one while every place is taken, ends its
         oldest: its app can end only challenges of its own. There are 64 over all, so 16 approver devices can
         take every place for two minutes. Each of them needed the owner's passkey.
+- **An approver device approves by [a signature](approver-devices.md#sending-a-decision) over all that was
+  shown and chosen.** The broker takes the challenge, which is then spent, rebuilds the signed bytes from
+  what it kept, and verifies them with the enrolled key. The time that was signed may be 30 seconds from the
+  broker's clock, no more. Then come the checks of an approval with the passkey, and the text is made and compared
+  again. The transaction that approves checks that the device is still enrolled. The audit log keeps the
+  signed message and the signature, so they can be verified without the broker, and the answer is an outcome that the
+  receipt key signs.
+    - **A stolen key of an approval screen** reads the requests whose ID the thief knows, denies them, and can hold a
+        signature that it carries for up to 30 seconds. It never approves.
+    - When an approver device saves a rule, the owner is notified. History names the approver device and its app for
+        each approval, and the app for each denial that an app sent.
 - The approval page and the CLI both show a short fingerprint of the request
   (a hash of the agent name and the whole request: target, user, requested
   window, goal, public key, and any session label and link). It is 48 bits, for people to compare, so an agent
@@ -975,6 +992,13 @@ These were recorded during implementation and are accepted for this release.
   The code proves that the key reached warden unchanged, and nothing of the approver device. Warden cannot
   tell a key that a secure chip holds from one that was copied. The page says not to enroll such a device.
   After cleaning one, remove it on **Approver devices**: a removed key is never trusted again.
+- **Whoever ships the phone's app can show one thing and sign another.** The key stays in the secure chip, but
+  the app decides what is on the screen and what the chip signs, and warden cannot tell. A bad update of the app
+  can so approve any ordinary request while you believe that you approve another, or none if the app asks for no
+  confirmation. What keeps the passkey is out of its reach. Enroll only an app whose maker you trust with that.
+- **A rule outlives the approver device that saved it.** Whoever has an unlocked approver device can save a rule
+  that approves again and again, until its end. The notification and the list on **Approver devices** are what tells
+  the owner. Stop the rule under Saved rules on **Access**.
 - **Confirming on the approver device that is being enrolled catches a wrong or malicious app, not a
   compromised system.** The system shows both the code and the page, and can change either. The passkey on
   another device does not help against an approver device that lies about its own code: it helps against one
@@ -1015,7 +1039,7 @@ These were recorded during implementation and are accepted for this release.
   can use the agent's live API grants within their scope, read the answers, list
   and revoke its grants, and cancel its requests. A signing key copied from a file
   gives the same, without needing the owner's login. Neither can approve anything:
-  a new request needs a passkey approval that shows the agent name and goal, unless
+  a new request needs an approval with the passkey or on an approver device, which show the agent name and goal, unless
   the owner enabled an [automatic approval rule](#automatic-approvals) that covers it. Then
   the holder of the copy gets that access without a prompt, as often as they ask.
   Neither can use a live SSH grant, which needs that grant's ephemeral key.
@@ -1053,7 +1077,7 @@ These were recorded during implementation and are accepted for this release.
   client can take up to 30 seconds to see the terminal state.
 - **The approval token is not a second factor against the owner's login.** Since
     the pending screen can issue a new token, holding the owner's login is enough to
-    get one, so only the passkey separates the login from an approval. Whoever has the
+    get one, so only the passkey, or the key of an approver device, separates the login from an approval. Whoever has the
     login, or can [forge it](#deployment-assumptions), still cannot approve anything.
     They can deny any pending request without learning a link, and replace links.
     Replacing kills the link in a notification, and also any page the owner has open:
@@ -1800,7 +1824,7 @@ What holds:
   crash can lose up to about the last minute and a quarter of them. A body over the route's
   2 MiB limit is refused before the signature is verified (413 with an enrolled key, otherwise
   401), and is not recorded, as on every route.
-- **An agent cannot approve it, and nothing renews by itself.** The owner authorizes a grant or an exact rule with a passkey.
+- **An agent cannot approve it, and nothing renews by itself.** The owner authorizes a grant with a passkey or an [approver device](approver-devices.md), and an exact rule with a passkey.
   The agent can request another grant under an enabled rule. warden notifies the owner a few days before a grant ends, and the
   notification names only the agent.
 - **The key is handled like the CA key**: `ssh-ed25519` only, read for each use, in types
@@ -2152,16 +2176,16 @@ What holds:
   limiter commit signing uses, so refused calls cannot fill the log. A body over the route's
   16 KiB limit is refused before the signature is verified (413 with an enrolled key, otherwise
   401), and is not recorded, as on every route.
-- **An agent cannot approve it, and nothing renews by itself.** The owner authorizes a grant or an exact rule with a passkey.
+- **An agent cannot approve it, and nothing renews by itself.** The owner authorizes a grant with a passkey or an [approver device](approver-devices.md), and an exact rule with a passkey.
   The agent can request another grant under an enabled rule. An agent may hold several grants, but two with the same extra permissions never cover the same
   repository: approving one ends the agent's overlapping ones with the same extras. As for commit signing, warden notifies the owner a few days before a grant
   ends, naming only the agent, and **Renew** on Access opens a request that still needs
-  the passkey; the grant works until that approval. If the owner lets it end, the agent's
+  an approval; the grant works until that approval. If the owner lets it end, the agent's
   next call asks the owner again, so the request comes while the agent is working, and the
   owner approves it as a new grant.
 - **The CLI asks for a grant itself** when `git` or `gh` needs a token and there is none, so
   a prompt-injected agent does not need a special command to ask. It is the same request as
-  any other: it needs the passkey, shows the goal the CLI wrote, and counts against the
+  any other: it needs the passkey or an approver device, shows the goal the CLI wrote, and counts against the
   request limits. A denial ends the call with a message not to retry or work around it.
 - **The credential helper answers for `https://github.com` only.** It ignores any other host
   or scheme and every operation but `get`, so other credentials are not touched. `warden

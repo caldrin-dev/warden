@@ -121,7 +121,7 @@ stable API for other clients. The code is in
 | `POST /automatic/{id}/pause`, `POST /automatic/{id}/delete` | `{}` | Disable the rule and revoke its live grants. Owner identity and same-origin JSON are required. |
 | `GET /apps` | | The [trusted apps](trusted-apps.md#seeing-and-removing-apps), with their keys and roles, removed ones too. |
 | `POST /apps/{id}/remove`, `POST /apps/{id}/roles/{role}/remove` | `{}` | Removes a trusted app, or one of its roles. Takes no passkey. `404` if it is removed already. |
-| `GET /devices` | | The [approver devices](approver-devices.md), removed ones too, and the field for the code of a new one. |
+| `GET /devices` | | The [approver devices](approver-devices.md), removed ones too, with the rules that each saved and that still approve requests, and the field for the code of a new one. |
 | `POST /devices/enrol/begin` | `{"code"}`: the check code, as the owner typed it | Finds the enrolment that has the code and starts a passkey ceremony bound to it and its key. Returns the app's name as `app` and its `label` for the approver device. 400 for what cannot be a code, 404 if no enrolment has it, 409 if two have it or the app lost its role, 429 after too many wrong codes. |
 | `POST /devices/enrol/finish` | `{"ceremony","credential"}` | Verifies the assertion and trusts the key. 409 if the enrolment is over, the app lost its role or the key was enrolled before. |
 | `POST /devices/{id}/remove` | `{}` | Removes an approver device. Takes no passkey. `404` if it is removed already. |
