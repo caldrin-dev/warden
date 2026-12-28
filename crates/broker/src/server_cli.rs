@@ -13,6 +13,7 @@ use tracing_subscriber::EnvFilter;
 use warden_broker_proto::AgentName;
 use warden_broker_proto::output::{self, Log, Stream, eprintln, println};
 
+use crate::approver::ReceiptKey;
 use crate::audit::{self, AuditLog};
 use crate::config::{CatalogConfig, Config, UrlTransport};
 use crate::issuer;
@@ -177,6 +178,20 @@ pub fn relay_key() -> Result<()> {
     output::result(format_args!("{}", text.trim_end()))
         .context("cannot write the key, so run `warden-server relay-key` again")?;
     eprintln!("{}", key.fingerprint());
+    Ok(())
+}
+
+/// `warden-server receipt-key`: print a new receipt key, and its fingerprint apart from it,
+/// as [`relay_key`] does.
+///
+/// # Errors
+/// No key can be made, or it cannot be written.
+pub fn receipt_key() -> Result<()> {
+    let receipt = ReceiptKey::generate()?;
+    let text = receipt.file_content()?;
+    output::result(format_args!("{}", text.trim_end()))
+        .context("cannot write the key, so run `warden-server receipt-key` again")?;
+    eprintln!("{}", receipt.fingerprint());
     Ok(())
 }
 

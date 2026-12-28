@@ -106,6 +106,83 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+/// The receipt key follows the rules of the relay's host key, so its tests share that setup.
+mod receipt {
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::PermissionsExt as _;
+
+    use crate::relay_key::{REACHED_THE_PORT, Setup, WAITS, command, fingerprint, has_failed};
+
+    const SETTING: &str = "WARDEN_RECEIPT_KEY_FILE";
+
+    #[test]
+    fn a_receipt_key_that_others_can_read_stops_the_start() {
+        let setup = Setup::new();
+        let file = setup.path("receipt");
+        let made = command(&["receipt-key"]).output().unwrap();
+        fs::write(&file, &made.stdout).unwrap();
+        fs::set_permissions(&file, Permissions::from_mode(0o644)).unwrap();
+        let missing = setup.path("missing");
+        for (path, reason) in [(&file, "other users"), (&missing, "No such file")] {
+            let more = [(SETTING, path.to_str().unwrap())];
+            for name in ["serve", "doctor"] {
+                let said = setup.run(name, &more);
+                assert!(said.contains(reason), "{name} {reason}: {said}");
+                assert!(said.contains(SETTING), "{name}: {said}");
+                if name == "doctor" {
+                    assert!(has_failed(&said, "approver.receipt-key"), "{said}");
+                } else {
+                    assert!(!said.contains(REACHED_THE_PORT), "{said}");
+                }
+            }
+        }
+        assert!(!missing.exists(), "warden made a key");
+        // Waiting for the database cannot make the file right.
+        let id = "0".repeat(32);
+        let database = format!("warden_{id}:{id}");
+        let refused = setup.run(
+            "serve",
+            &[
+                (SETTING, missing.to_str().unwrap()),
+                ("WARDEN_DEPLOYMENT", &database),
+            ],
+        );
+        assert!(!refused.contains(WAITS), "{refused}");
+        assert!(refused.contains("No such file"), "{refused}");
+    }
+
+    #[test]
+    fn receipt_key_prints_a_key_that_the_setting_accepts() {
+        let made = || {
+            // No setting and no database: it is run before there is any.
+            let output = command(&["receipt-key"]).output().unwrap();
+            assert!(output.status.success(), "{:?}", output.status);
+            output
+        };
+        let (one, other) = (made(), made());
+        assert!(one.stdout != other.stdout, "the same file twice");
+        let setup = Setup::new();
+        let file = setup.path("receipt");
+        fs::write(&file, &one.stdout).unwrap();
+        fs::set_permissions(&file, Permissions::from_mode(0o400)).unwrap();
+        let expected = fingerprint(&file);
+        assert_eq!(
+            String::from_utf8(one.stderr).unwrap(),
+            format!("{expected}\n")
+        );
+        let secret = String::from_utf8(one.stdout).unwrap();
+        for name in ["serve", "doctor"] {
+            let said = setup.run(name, &[(SETTING, file.to_str().unwrap())]);
+            assert!(said.contains(&expected), "{name}: {said}");
+            assert!(!has_failed(&said, "approver.receipt-key"), "{said}");
+            assert!(secret.lines().all(|line| !said.contains(line)), "{name}");
+            if name == "serve" {
+                assert!(said.contains(REACHED_THE_PORT), "{said}");
+            }
+        }
+    }
+}
+
 #[test]
 fn revoking_an_agent_is_on_record_when_the_log_works() {
     let server = Server::new();

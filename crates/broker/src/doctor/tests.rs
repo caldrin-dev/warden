@@ -27,6 +27,7 @@ use crate::testkit::{FakeBackend, ManualClock, TEST_START};
 
 mod github_flag;
 mod issuer;
+mod receipt_key;
 mod relay_key;
 mod release;
 mod tailscale;
@@ -88,6 +89,7 @@ struct Fake {
     waiting: Result<i64, String>,
     listener: ListenerProbe,
     relay_host_key: fn() -> Result<String, HostKeyError>,
+    receipt_fingerprint: fn() -> Result<String, HostKeyError>,
     rung: Mutex<Vec<(String, Doorbell)>>,
     asked_for_ca: Mutex<bool>,
     github_app: GithubAppProbe,
@@ -114,6 +116,7 @@ impl Fake {
             waiting: Ok(0),
             listener: ListenerProbe::Accepted,
             relay_host_key: || Ok("SHA256:relay".to_owned()),
+            receipt_fingerprint: || Ok("SHA256:receipt".to_owned()),
             rung: Mutex::new(Vec::new()),
             asked_for_ca: Mutex::new(false),
             github_app: GithubAppProbe::NotConfigured,
@@ -211,6 +214,10 @@ impl Environment for Fake {
 
     async fn relay_host_key(&self, _path: &Path) -> Result<String, HostKeyError> {
         (self.relay_host_key)()
+    }
+
+    async fn receipt_fingerprint(&self, _path: &Path) -> Result<String, HostKeyError> {
+        (self.receipt_fingerprint)()
     }
 }
 

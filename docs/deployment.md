@@ -981,6 +981,7 @@ those items make it exit 7. On an agent machine,
 | `WARDEN_DEPLOYMENT` | Which deployment the database holds. Not secret. | Its two halves are the state schema's name and `deployment` in that schema's `broker_identity`. |
 | `WARDEN_CATALOG_REVISION` | The digest that you approved. Keep it away from the database: it shows a changed catalog. | Verify and approve the catalog again. |
 | The relay's host key, in your secret store | The relay's identity | Make a new one. Agents must ask for relay access again. |
+| The [receipt key](configuration.md#the-receipt-key), in your secret store, if you set one | What approver devices trust warden by | Make a new one. Every approver device must be enrolled again. |
 
 One `pg_dump` holds state and history as they were at one moment, so warden can keep running.
 Before an upgrade, stop the broker and administrative writers first, so that nothing is newer

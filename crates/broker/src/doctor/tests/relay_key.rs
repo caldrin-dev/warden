@@ -22,6 +22,7 @@ async fn with_the_relay(relay_host_key: fn() -> Result<String, HostKeyError>) ->
 
 fn io_error(kind: io::ErrorKind) -> HostKeyError {
     HostKeyError::Io {
+        setting: "WARDEN_RELAY_HOST_KEY_FILE",
         path: PathBuf::from("/run/secrets/relay-key"),
         source: kind.into(),
     }
@@ -38,6 +39,7 @@ async fn the_key_is_named_by_its_fingerprint() {
 async fn a_key_the_server_refuses_fails() {
     let refused = with_the_relay(|| {
         Err(HostKeyError::Invalid {
+            setting: "WARDEN_RELAY_HOST_KEY_FILE",
             path: PathBuf::from("/run/secrets/relay-key"),
             reason: "is encrypted",
         })
@@ -55,6 +57,7 @@ async fn a_key_that_depends_on_the_user_fails_and_names_the_one_doctor_runs_as()
     let unreadable = with_the_relay(|| Err(io_error(io::ErrorKind::PermissionDenied))).await;
     let of_another = with_the_relay(|| {
         Err(HostKeyError::Owner {
+            setting: "WARDEN_RELAY_HOST_KEY_FILE",
             path: PathBuf::from("/run/secrets/relay-key"),
             owner: 65532,
         })

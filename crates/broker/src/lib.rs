@@ -18,6 +18,7 @@ use crate::requests::{Clock, Requests};
 pub mod agents;
 pub mod api;
 pub mod approval;
+pub mod approver;
 pub mod apps;
 pub mod audit;
 pub mod audit_throttle;
@@ -137,6 +138,8 @@ pub struct AppState {
     /// What warden can give a call to each tailnet, as last read; the same as the sweep of
     /// [`AppState::requests`] reads.
     pub ceilings: Arc<tailscale::Ceilings>,
+    /// What the broker holds for approver devices.
+    pub approver: Arc<approver::ApproverState>,
 }
 
 /// The two routers of the broker: the agent API and the approval UI, each
