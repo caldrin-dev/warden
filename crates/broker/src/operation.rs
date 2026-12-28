@@ -69,6 +69,31 @@ pub enum Error {
     NeverSent(Option<u16>),
 }
 
+/// Why a call is refused, before the owner is asked, whose URL would not be sent as it is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "warden cannot send this URL exactly as it is written: percent-encode characters such as ' \
+     (%27), and leave out the path segments . and .."
+)]
+pub struct Rewritten;
+
+/// The URL of `path`, which can have a query, at `origin`, which has no slash at its end.
+///
+/// # Errors
+/// If it would not be exactly the two together: the HTTP client takes only URLs in their normal
+/// form, in which some characters are escaped.
+fn address(origin: &str, path: &str) -> Result<url::Url, Rewritten> {
+    let address = format!("{origin}{path}");
+    url::Url::parse(&address)
+        .ok()
+        .filter(|url| {
+            url.as_str() == address
+                && url.origin().ascii_serialization() == origin
+                && url.fragment().is_none()
+        })
+        .ok_or(Rewritten)
+}
+
 /// The digest of an adapter's policy, whose text starts with its name and version.
 fn digest(policy: &str) -> Result<Digest, Error> {
     hex::encode(Sha256::digest(policy.as_bytes()))
