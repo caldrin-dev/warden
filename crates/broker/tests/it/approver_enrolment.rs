@@ -460,6 +460,32 @@ async fn a_ceremony_for_a_device_decides_nothing_else() {
     assert_eq!(count(&broker, "SELECT count(*) FROM grants").await, 0);
 }
 
+/// This route says of any other ceremony that the review changed.
+#[tokio::test]
+async fn a_ceremony_for_a_device_saves_no_rule() {
+    let (broker, app) = with_screen().await;
+    let agent = crate::common::automatic::AGENT;
+    let key = broker.add_signing_agent(agent, Algorithm::Ed25519).await;
+    let request = TestBroker::pi_request("Check backups", Window::M15);
+    // Everything but the ceremony is right, as its use at the end shows.
+    let (_, finish) =
+        crate::common::automatic::sign_approval_with_rule(&broker, &key, &request).await;
+    let device = SoftDevice::new();
+    let started = device.wait_for_owner(&broker, &app).await;
+    let mut other = broker.signed_device(&device.code(&started)).await;
+    other["input"] = finish["input"].clone();
+    let path = "/automatic/finish";
+    let refused = broker.post_json(path, &other).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
+    assert_none_enrolled(&broker).await;
+    assert_eq!(count(&broker, "SELECT count(*) FROM grants").await, 0);
+    let rules = broker.audit_events("automatic_rule_enabled").await;
+    assert_eq!(rules, [] as [Value; 0]);
+
+    let saved = broker.post_json(path, &finish).await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
+}
+
 /// A key is one approver device for ever.
 #[tokio::test]
 async fn a_key_is_never_enrolled_twice() {

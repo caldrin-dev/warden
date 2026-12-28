@@ -3,7 +3,7 @@
 'use strict';
 
 (() => {
-  const { busy, getAssertion, post, show } = window.wardenParts;
+  const { busy, getAssertion, post } = window.wardenParts;
 
   const setupDevices = () => {
     const find = document.getElementById('find-device');
@@ -12,18 +12,25 @@
     const dialog = document.getElementById('confirm-device');
     const confirm = document.getElementById('enroll-with-passkey');
     const said = dialog.querySelector('.result');
+    const result = document.getElementById('enroll-result');
     let begun = null;
+
+    /** Next to the code: the page's own result is below every phone in the list. */
+    const refuse = (message) => {
+      result.textContent = message;
+      result.classList.toggle('err', message !== '');
+    };
 
     /** A ceremony serves once, so after a failure the owner goes on from the code. */
     const again = (message) => {
       begun = null;
       dialog.close();
-      show(message, false);
+      refuse(message);
     };
 
     find.addEventListener('click', async () => {
       busy([find], true);
-      show('', true);
+      refuse('');
       try {
         begun = await post('/devices/enrol/begin', { code: code.value });
         document.getElementById('device-app').textContent = begun.app;
@@ -32,7 +39,7 @@
         dialog.showModal();
         dialog.querySelector('form[method="dialog"] button').focus();
       } catch (error) {
-        show(error.message, false);
+        refuse(error.message);
       }
       busy([find], false);
     });

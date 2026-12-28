@@ -45,6 +45,7 @@ fn enrollment() -> Html {
                     autocapitalize="characters" spellcheck="false" maxlength="16";
             }
             div.btns { button.btn.approve #find-device type="button" { "Continue" } }
+            p.result #enroll-result role="status" {}
             dialog.rule-confirm #confirm-device aria-labelledby="confirm-device-title" {
                 h2 #confirm-device-title { "Let this phone approve?" }
                 p { "The app " strong { bdi #device-app {} } " calls it " strong { bdi #device-label {} } "." }

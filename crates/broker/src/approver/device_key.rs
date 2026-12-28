@@ -7,6 +7,9 @@ use warden_broker_proto::approver::DeviceKey;
 /// The public key of an approver device, which is a point on P-256 and not the identity. Only
 /// this type may be stored, or used to verify a decision: a [`DeviceKey`] from the wire may be
 /// no point at all.
+///
+/// The broker verifies no decision yet, so `verifies` is in the tests below, which pin what it
+/// takes. The change that verifies a decision moves it out of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CheckedDeviceKey {
     wire: DeviceKey,
