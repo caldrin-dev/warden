@@ -14,6 +14,8 @@ use super::launches::{
     LEASE, OTHER_PROJECT, PROJECT, REGISTER, commits_in, nothing_is_registered, refused, stored,
     until_waiting,
 };
+use crate::common::logs::Logs;
+
 /// The value of every item that the tests store, which no answer may have.
 const VALUE: &str = "the value of an item";
 
@@ -79,6 +81,9 @@ async fn a_registration_returns_what_the_project_may_reach() {
     let mut offer = FakeBackend::example_provider_offer();
     offer.name = "cluster".parse().unwrap();
     broker.backend.set_api_secret(offer, VALUE);
+    broker
+        .backend
+        .set_commit_tagger("Example Builder", "builder@example.com");
     let mut entries = commits_in(&[PROJECT]);
     entries.as_array_mut().unwrap().extend([
         service(PROJECT, "monitor", "GET"),
@@ -100,18 +105,83 @@ async fn a_registration_returns_what_the_project_may_reach() {
         json!({
             "services": [{"service": "monitor", "origin": "https://monitor.example.com:8443"}],
             "ssh": [{"target": "build", "user": "backup", "host": "192.0.2.30", "port": 2222}],
+            "commit": {
+                "name": "Example Builder",
+                "email": "builder@example.com",
+                "public_key": enrolled_signer(&broker),
+            },
         })
     );
     // Each name of the project once, and no value of any item.
     assert_eq!(broker.backend.policy_reads() - reads, 5);
     assert_eq!(broker.backend.relay_reads_started(), 0);
+    assert_eq!(broker.backend.commit_signing_reads(), 1);
+}
+
+/// The signer's public key as git has it, without the comment.
+fn enrolled_signer(broker: &TestBroker) -> String {
+    let mut public = broker.backend.commit_signing_public_key();
+    public.set_comment("");
+    public.to_openssh().unwrap()
+}
+
+/// The entry of one project says nothing of who signs for another.
+#[tokio::test]
+async fn a_project_that_may_not_sign_commits_is_not_told_who_does() {
+    let broker = TestBroker::new().await;
+    store_service(&broker, "monitor");
+    broker
+        .backend
+        .set_commit_tagger("Example Builder", "builder@example.com");
+    let entries = json!([
+        service(PROJECT, "monitor", "GET"),
+        {"project": OTHER_PROJECT, "repository": "example/service",
+         "permission": {"kind": "commit"}},
+    ]);
+    let launcher = TestLauncher::new(&broker, "desk-app", &entries).await;
+    let found = reachable(&register(&launcher).await);
+    assert_eq!(found.get("commit"), None);
+    assert_eq!(found["services"].as_array().unwrap().len(), 1);
     assert_eq!(broker.backend.commit_signing_reads(), 0);
+}
+
+#[tokio::test]
+async fn an_item_that_does_not_say_who_signs_is_left_out() {
+    let logs = Logs::capture_all();
+    let broker = TestBroker::new().await;
+    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let said = "a launcher is not told who signs commits";
+    assert_eq!(reachable(&register(&launcher).await), json!({}));
+    let line = logs.line_with(said).expect("a line about the item");
+    assert!(line.contains("commit-signing"), "{line}");
+    assert!(line.contains("tagger_name"), "{line}");
+
+    // Nor is a key told that could not sign, as it is also another one.
+    broker
+        .backend
+        .set_commit_tagger("Example Builder", "builder@example.com");
+    let own = broker.backend.commit_signing_private_key();
+    let shared = broker.backend.ca_private_key();
+    broker.backend.set_commit_signing_key(Some(shared));
+    assert_eq!(reachable(&register(&launcher).await), json!({}));
+    assert_eq!(logs.count(said), 2);
+
+    // Without an item there is nothing to put right.
+    broker.backend.set_commit_signing_key(None);
+    assert_eq!(reachable(&register(&launcher).await), json!({}));
+    assert_eq!(logs.count(said), 2);
+
+    broker.backend.set_commit_signing_key(Some(own));
+    let found = reachable(&register(&launcher).await);
+    assert_eq!(found["commit"]["public_key"], enrolled_signer(&broker));
 }
 
 #[tokio::test]
 async fn a_project_that_reaches_nothing_by_name_needs_no_backend() {
     let broker = TestBroker::new().await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let entries = json!([{"project": PROJECT, "repository": "example/service",
+                          "repository_id": 1, "permission": {"kind": "fetch"}}]);
+    let launcher = TestLauncher::new(&broker, "desk-app", &entries).await;
     broker.backend.set_api_outage(Some("connect down"));
     broker.backend.set_target_outage(Some("connect down"));
     broker
@@ -126,16 +196,26 @@ async fn a_backend_that_does_not_answer_registers_nothing() {
     let broker = TestBroker::new().await;
     store_service(&broker, "monitor");
     store_target(&broker, target("build", "192.0.2.30", 22));
-    let entries = json!([
+    broker
+        .backend
+        .set_commit_tagger("Example Builder", "builder@example.com");
+    let mut entries = commits_in(&[PROJECT]);
+    entries.as_array_mut().unwrap().extend([
         service(PROJECT, "monitor", "GET"),
-        ssh(PROJECT, "build", "backup")
+        ssh(PROJECT, "build", "backup"),
     ]);
     let launcher = TestLauncher::new(&broker, "desk-app", &entries).await;
     let body = launcher.registration(&Id::random());
     let down = Some("connect down at vault.example");
-    for (services, targets) in [(down, None), (None, down), (down, down)] {
+    for (services, targets, signer) in [
+        (down, None, None),
+        (None, down, None),
+        (None, None, down),
+        (down, down, down),
+    ] {
         broker.backend.set_api_outage(services);
         broker.backend.set_target_outage(targets);
+        broker.backend.set_commit_signing_outage(signer);
         let answer = launcher.post(REGISTER, &body).await;
         refused(&answer, StatusCode::SERVICE_UNAVAILABLE, "unavailable");
         assert!(!answer.body.contains("vault.example"), "{}", answer.body);
@@ -143,8 +223,10 @@ async fn a_backend_that_does_not_answer_registers_nothing() {
     }
     broker.backend.set_api_outage(None);
     broker.backend.set_target_outage(None);
+    broker.backend.set_commit_signing_outage(None);
     let answer = launcher.post(REGISTER, &body).await;
     let found = reachable(&answer);
+    assert_eq!(found["commit"]["email"], "builder@example.com");
     assert_eq!(found["services"].as_array().unwrap().len(), 1);
     assert_eq!(found["ssh"].as_array().unwrap().len(), 1);
     assert_eq!(stored(&broker).await.len(), 1);

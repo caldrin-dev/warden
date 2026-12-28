@@ -1,16 +1,17 @@
 //! What a registration tells a launcher of the places that its project may reach, so that its tools
 //! know which calls to bring to warden: the origin of each service, and the host and port of each
-//! SSH target. Only what is enrolled for the project is looked up, and no value is asked for.
+//! SSH target. For a project that may sign commits also whose signature that is, for git's
+//! configuration. Only what is enrolled for the project is looked up, and no value is asked for.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
-use warden_broker_proto::launch::{ServiceLookup, SshLookup};
+use warden_broker_proto::launch::{CommitLookup, ServiceLookup, SshLookup};
 use warden_broker_proto::{SecretName, TargetName, UnixUser};
 
 use super::enrolment::{Enrolment, MayAsk};
-use crate::policy::{PolicyError, SecretBackend};
+use crate::policy::{CommitSigner, PolicyError, SecretBackend};
 
 /// The most items that are read at once for one registration.
 const AT_ONCE: usize = 8;
@@ -26,6 +27,7 @@ const MAX_PLACE: usize = 300;
 pub(crate) struct Lookups {
     pub(crate) services: Vec<ServiceLookup>,
     pub(crate) ssh: Vec<SshLookup>,
+    pub(crate) commit: Option<CommitLookup>,
 }
 
 /// The items that an enrolment names, each once, in the order of its entries.
@@ -34,6 +36,8 @@ struct Named {
     services: Vec<SecretName>,
     /// With the users of each.
     targets: Vec<(TargetName, Vec<UnixUser>)>,
+    /// Whether commits may be signed. There is one signer, so no name.
+    commits: bool,
 }
 
 impl Named {
@@ -58,10 +62,8 @@ impl Named {
                         users.push(user.clone());
                     }
                 }
-                MayAsk::Github { .. }
-                | MayAsk::Fetch {}
-                | MayAsk::Push { .. }
-                | MayAsk::Commit {} => {}
+                MayAsk::Commit {} => named.commits = true,
+                MayAsk::Github { .. } | MayAsk::Fetch {} | MayAsk::Push { .. } => {}
             }
         }
         named
@@ -76,7 +78,11 @@ pub(crate) async fn look_up(
     backend: &dyn SecretBackend,
     enrolment: &Enrolment,
 ) -> Result<Lookups, PolicyError> {
-    let Named { services, targets } = Named::of(enrolment);
+    let Named {
+        services,
+        targets,
+        commits,
+    } = Named::of(enrolment);
     let reading = async {
         let services: Vec<Option<ServiceLookup>> = stream::iter(services)
             .map(|name| service(backend, name))
@@ -88,9 +94,15 @@ pub(crate) async fn look_up(
             .buffered(AT_ONCE)
             .try_collect()
             .await?;
+        let commit = if commits {
+            commit_signer(backend).await?
+        } else {
+            None
+        };
         Ok(Lookups {
             services: services.into_iter().flatten().collect(),
             ssh: targets.into_iter().flatten().collect(),
+            commit,
         })
     };
     tokio::time::timeout(LIMIT, reading)
@@ -157,4 +169,26 @@ async fn target(
             port: policy.port,
         })
         .collect())
+}
+
+/// Who signs commits, unless no key could sign one or its item does not say whose it is.
+async fn commit_signer(backend: &dyn SecretBackend) -> Result<Option<CommitLookup>, PolicyError> {
+    match backend.commit_signer().await {
+        Ok(CommitSigner {
+            name,
+            email,
+            public_key,
+        }) => Ok(Some(CommitLookup {
+            name,
+            email,
+            public_key,
+        })),
+        Err(PolicyError::NoCommitSigningKey) => Ok(None),
+        Err(e @ PolicyError::Unavailable(_)) => Err(e),
+        // It names the item and the field, and quotes neither. Doctor does not look at who signs.
+        Err(e) => {
+            tracing::warn!(reason = %e, "a launcher is not told who signs commits");
+            Ok(None)
+        }
+    }
 }

@@ -15,7 +15,7 @@ use super::{NAS_HOST, PI_HOST};
 use crate::policy::SecretBackend;
 use crate::policy::{
     AllowedMethods, ApiSecretPolicy, GithubAppKey, GithubPermissionPolicy, Listing, PolicyError,
-    RelayCredential, ReleaseAppKey, ReleaseSigningKey, SshMode, SshTarget, TailscaleTarget,
+    RelayCredential, ReleaseAppKey, ReleaseSigningKey, SshMode, SshTarget, Tagger, TailscaleTarget,
     ValueFormat,
 };
 
@@ -38,6 +38,7 @@ pub struct FakeBackend {
     api_list_hold: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     ca: PrivateKey,
     commit_signing: Mutex<Option<PrivateKey>>,
+    commit_tagger: Mutex<Option<Tagger>>,
     commit_signing_outage: Mutex<Option<String>>,
     commit_signing_reads: std::sync::atomic::AtomicUsize,
     commit_signing_hold: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
@@ -125,6 +126,7 @@ impl FakeBackend {
                 PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519)
                     .expect("key generation"),
             )),
+            commit_tagger: Mutex::new(None),
             commit_signing_outage: Mutex::new(None),
             commit_signing_reads: std::sync::atomic::AtomicUsize::new(0),
             commit_signing_hold: Mutex::new(None),
@@ -414,6 +416,18 @@ impl FakeBackend {
     /// If the lock is poisoned.
     pub fn set_commit_signing_key(&self, key: Option<PrivateKey>) {
         *self.commit_signing.lock().expect("key lock poisoned") = key;
+    }
+
+    /// Have the commit signing item say that it is of `name`, with the address `email`. At
+    /// first it does not say.
+    ///
+    /// # Panics
+    /// If the lock is poisoned.
+    pub fn set_commit_tagger(&self, name: &str, email: &str) {
+        *self.commit_tagger.lock().expect("tagger lock poisoned") = Some(Tagger {
+            name: name.to_owned(),
+            email: email.to_owned(),
+        });
     }
 
     /// Make the next commit signing key read answer, with what it found when it

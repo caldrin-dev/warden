@@ -6,7 +6,7 @@ use sha2::{Digest as _, Sha256};
 use ssh_key::{Algorithm, HashAlg, PrivateKey, PublicKey};
 use warden_broker_proto::CommitSigningGrant;
 
-use super::{CaKey, PolicyError, SecretBackend};
+use super::{CaKey, PolicyError, SecretBackend, Tagger};
 
 /// Why a commit signing key is refused while the SSH CA cannot be used. The CA's own
 /// problem is in doctor's report, and is not repeated here.
@@ -193,6 +193,36 @@ impl CommitSigningPolicy {
             key_fingerprint: self.key_fingerprint.clone(),
             digest: self.destination_digest(),
         }
+    }
+}
+
+/// Who signs the commits that the broker signs: what git needs to know of them, and nothing of
+/// the private key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitSigner {
+    /// The name of the committer.
+    pub name: String,
+    /// The email address of the committer.
+    pub email: String,
+    /// As [`CommitSigningPolicy::public_key`].
+    pub public_key: String,
+}
+
+impl CommitSigner {
+    /// The signer with the key of `policy`, if the item says who that is.
+    ///
+    /// # Errors
+    /// [`PolicyError::CommitSigningKey`] with the reason why `tagger` is not there.
+    pub(crate) fn new(
+        policy: CommitSigningPolicy,
+        tagger: Result<Tagger, String>,
+    ) -> Result<Self, PolicyError> {
+        let Tagger { name, email } = tagger.map_err(PolicyError::CommitSigningKey)?;
+        Ok(Self {
+            name,
+            email,
+            public_key: policy.public_key,
+        })
     }
 }
 

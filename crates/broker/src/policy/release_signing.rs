@@ -360,6 +360,54 @@ pub(super) fn parse_key(title: &str, fields: &[SecretField]) -> Result<PrivateKe
     found.ok_or_else(|| bad("is missing or empty"))
 }
 
+/// Whose signatures a key makes, as its item says: `tagger_name` and `tagger_email`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Tagger {
+    pub(crate) name: String,
+    pub(crate) email: String,
+}
+
+/// Read only the tagger from the fields of a release signing or commit signing item.
+/// `title` names the item in reasons; no reason quotes a field value.
+///
+/// # Errors
+/// A reason naming the field that is missing, repeated or unusable.
+pub(super) fn parse_tagger(title: &str, fields: &[SecretField]) -> Result<Tagger, String> {
+    let bad = |label: &str, why: &str| format!("item \"{title}\": field \"{label}\" {why}");
+    let values = values_by_label(fields, &[TAGGER_NAME_FIELD, TAGGER_EMAIL_FIELD])
+        .map_err(|label| bad(label, "appears more than once"))?;
+    let required = |label: &str| {
+        values
+            .get(label)
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| bad(label, "is missing or empty"))
+    };
+    let name = required(TAGGER_NAME_FIELD)?;
+    if !is_tag_text(name, MAX_TAGGER_NAME_CHARS) {
+        return Err(bad(
+            TAGGER_NAME_FIELD,
+            "must be 1 to 100 characters on one line, without < or >, control characters, or \
+leading or trailing whitespace",
+        ));
+    }
+    let email = required(TAGGER_EMAIL_FIELD)?;
+    if !is_tag_text(email, MAX_TAGGER_EMAIL_CHARS)
+        || email.contains(char::is_whitespace)
+        || !email.contains('@')
+    {
+        return Err(bad(
+            TAGGER_EMAIL_FIELD,
+            "must be an address with an @, at most 254 characters, without whitespace, < or >, \
+or control characters",
+        ));
+    }
+    Ok(Tagger {
+        name: name.to_owned(),
+        email: email.to_owned(),
+    })
+}
+
 /// Read a release signing key from the fields of its item. `title` names the item
 /// in reasons; no reason quotes a field value.
 ///
@@ -386,25 +434,7 @@ pub(super) fn parse_item(title: &str, fields: &[SecretField]) -> Result<ReleaseS
     let repository = RepoName::try_from(required(REPOSITORY_FIELD)?.to_owned())
         .map_err(|_| bad(REPOSITORY_FIELD, "must be owner/name"))?;
     let key = parse_key(title, fields)?;
-    let tagger_name = required(TAGGER_NAME_FIELD)?;
-    if !is_tag_text(tagger_name, MAX_TAGGER_NAME_CHARS) {
-        return Err(bad(
-            TAGGER_NAME_FIELD,
-            "must be 1 to 100 characters on one line, without < or >, control characters, or \
-leading or trailing whitespace",
-        ));
-    }
-    let tagger_email = required(TAGGER_EMAIL_FIELD)?;
-    if !is_tag_text(tagger_email, MAX_TAGGER_EMAIL_CHARS)
-        || tagger_email.contains(char::is_whitespace)
-        || !tagger_email.contains('@')
-    {
-        return Err(bad(
-            TAGGER_EMAIL_FIELD,
-            "must be an address with an @, at most 254 characters, without whitespace, < or >, \
-or control characters",
-        ));
-    }
+    let tagger = parse_tagger(title, fields)?;
     let manifest = match (optional(MANIFEST_FIELD), optional(NAMESPACE_FIELD)) {
         (None, None) => None,
         (None, Some(_)) => {
@@ -441,8 +471,8 @@ or control characters",
     Ok(ReleaseSigningKey {
         repository,
         key,
-        tagger_name: tagger_name.to_owned(),
-        tagger_email: tagger_email.to_owned(),
+        tagger_name: tagger.name,
+        tagger_email: tagger.email,
         manifest,
         publish,
     })

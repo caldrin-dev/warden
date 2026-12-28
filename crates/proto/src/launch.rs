@@ -136,6 +136,10 @@ pub struct LaunchRegistered {
     /// the services are.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ssh: Vec<SshLookup>,
+    /// Who signs commits, if the project is enrolled for that. Left out if warden has no such key,
+    /// or does not know whose it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<CommitLookup>,
 }
 
 /// Where a service is that a project may ask to call. It gives no access.
@@ -156,6 +160,17 @@ pub struct SshLookup {
     /// A host name or an IP address, without brackets.
     pub host: String,
     pub port: u16,
+}
+
+/// Whose commits warden signs, for git's configuration: `user.name`, `user.email` and
+/// `user.signingkey`. It gives no access.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommitLookup {
+    pub name: String,
+    pub email: String,
+    /// An OpenSSH public key on one line, without a comment.
+    pub public_key: String,
 }
 
 /// The answer to the renewal of a lease.

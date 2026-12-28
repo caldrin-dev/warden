@@ -75,16 +75,19 @@ fn an_answer_names_the_places_that_there_are() {
     let plain = json!({"credential": "c", "end_before": 900, "renew_after_secs": 300});
     let read: LaunchRegistered = serde_json::from_value(plain.clone()).unwrap();
     assert_eq!((read.services.len(), read.ssh.len()), (0, 0));
+    assert!(read.commit.is_none());
     assert_eq!(serde_json::to_value(&read).unwrap(), plain);
 
     let whole = json!({
         "credential": "c", "end_before": 900, "renew_after_secs": 300,
         "services": [{"service": "monitor", "origin": "https://monitor.example.com"}],
         "ssh": [{"target": "build", "user": "backup", "host": "192.0.2.30", "port": 22}],
+        "commit": {"name": "Example Builder", "email": "builder@example.com",
+                   "public_key": "ssh-ed25519 AAAA"},
     });
     let read: LaunchRegistered = serde_json::from_value(whole.clone()).unwrap();
     assert_eq!(serde_json::to_value(&read).unwrap(), whole);
-    for at in ["", "/services/0", "/ssh/0"] {
+    for at in ["", "/services/0", "/ssh/0", "/commit"] {
         let mut body = whole.clone();
         let object = body.pointer_mut(at).and_then(Value::as_object_mut);
         object.unwrap().insert("note".to_owned(), json!("more"));

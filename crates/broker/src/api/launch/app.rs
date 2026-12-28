@@ -235,6 +235,7 @@ pub(super) async fn register(
         renew_after_secs: RENEW_AFTER,
         services: found.services,
         ssh: found.ssh,
+        commit: found.commit,
     }))
 }
 

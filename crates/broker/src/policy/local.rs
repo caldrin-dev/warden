@@ -36,8 +36,8 @@ use super::onepassword::{
     ApiItem, ItemUrl, SecretField, TargetItem, parse_api_secret, parse_private_key, parse_target,
 };
 use super::{
-    ApiSecretPolicy, CaKey, CaProbe, CommitSigningKey, CommitSigningProbe, GithubAppKey,
-    GithubPermissionPolicy, Listing, PolicyError, RelayCredential, ReleaseAppKey,
+    ApiSecretPolicy, CaKey, CaProbe, CommitSigner, CommitSigningKey, CommitSigningProbe,
+    GithubAppKey, GithubPermissionPolicy, Listing, PolicyError, RelayCredential, ReleaseAppKey,
     ReleaseSigningKey, SecretBackend, SecretValue, SshMode, SshTarget, not_a_relay_target,
 };
 use crate::audit::{AuditEvent, AuditLog, bounded_text};
@@ -45,12 +45,14 @@ use crate::audit_throttle::{Allowance, FlushHeld, Summary, Throttle};
 use crate::config::LocalSettings;
 use crate::requests::{Clock, SystemClock};
 
+mod commit_signing;
 mod files;
 mod listing;
 mod seal;
 
 pub use seal::{ACCESS_NOTE, SealError, SealedPolicy, Unverified, seal_policy_file, seal_text};
 
+use commit_signing::CommitSigningEntry;
 use files::{Refusal, check_file_name, one_line, read_policy, read_secret};
 
 /// The last line but one of a policy file. A file cut at any byte has lost it or
@@ -79,7 +81,7 @@ const AUDIT_CONTEXT: &str = "local secret backend";
 #[serde(deny_unknown_fields)]
 struct PolicyFile {
     ca: Option<CaEntry>,
-    commit_signing: Option<CaEntry>,
+    commit_signing: Option<CommitSigningEntry>,
     #[serde(default)]
     targets: BTreeMap<String, TargetEntry>,
     #[serde(default)]
@@ -441,24 +443,6 @@ impl Files {
         CaKey::new(key)
     }
 
-    /// The commit signing key the policy names.
-    fn commit_signing(&self, entry: &CaEntry) -> Result<CommitSigningKey, PolicyError> {
-        let key_error =
-            |reason: &str| PolicyError::CommitSigningKey(format!("private_key_file {reason}"));
-        let file = entry.private_key_file.as_str();
-        check_file_name(file).map_err(key_error)?;
-        let text =
-            read_secret(&self.secrets_dir, file, self.euid).map_err(|refusal| match refusal {
-                Refusal::Io(_) => {
-                    PolicyError::Unavailable(format!("commit signing key: {refusal}"))
-                }
-                Refusal::Rule(_) | Refusal::Missing => key_error(&refusal.to_string()),
-            })?;
-        let key = parse_private_key(&text)
-            .ok_or_else(|| key_error("is not a readable OpenSSH or PKCS#8 Ed25519 key"))?;
-        CommitSigningKey::new(key)
-    }
-
     /// Read everything: the policy, each entry with its secrets, and the CA.
     fn probe(&self) -> LocalProbe {
         let policy = match self.policy() {
@@ -749,6 +733,12 @@ impl SecretBackend for LocalBackend {
             None => Err(PolicyError::NoCommitSigningKey),
         })
         .await
+    }
+
+    async fn commit_signer(&self) -> Result<CommitSigner, PolicyError> {
+        // A policy that does not say who signs is in order, so it is no refusal to record.
+        let (policy, tagger) = self.read(Files::commit_signer).await?;
+        CommitSigner::new(policy, tagger)
     }
 
     async fn api_secret(&self, name: &SecretName) -> Result<ApiSecretPolicy, PolicyError> {

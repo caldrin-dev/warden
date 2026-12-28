@@ -1,7 +1,5 @@
 //! Release signing items and the release App items, read from 1Password Connect.
 
-use std::time::Duration;
-
 use futures_util::{StreamExt as _, TryStreamExt as _};
 use ssh_key::PublicKey;
 use warden_broker_proto::release::RepoName;
@@ -14,29 +12,10 @@ use crate::policy::release_app::parse_item as parse_release_app;
 use crate::policy::release_signing::{
     parse_item as parse_release_signing, parse_key as parse_release_key,
 };
-use crate::policy::{
-    CaKey, CommitSigningKey, PolicyError, ReleaseAppKey, ReleaseSigningKey, check_distinct,
-};
+use crate::policy::{CaKey, PolicyError, ReleaseAppKey, ReleaseSigningKey, check_distinct};
 
 /// The most release signing items read from Connect at once.
 const ITEMS_AT_ONCE: usize = 4;
-
-/// The longest the reads for one commit signature may take together. Each request has
-/// its own timeout, but a slow Connect could answer each just within it: the agent's
-/// client gives up after 50 seconds, and must hear the refusal before. The reads for
-/// the approval of a commit signing request and a native controller's have it too, each
-/// of its own.
-const COMMIT_READ_LIMIT: Duration = Duration::from_secs(20);
-
-/// What one item list gave for a commit signature.
-pub(super) struct CommitKeys {
-    /// The commit signing key.
-    pub(super) key: CommitSigningKey,
-    /// The SSH CA key: `None` if it was not asked for or there is none.
-    pub(super) ca: Option<Result<CaKey, PolicyError>>,
-    /// The public half of every release signing key.
-    pub(super) release: Result<Vec<PublicKey>, PolicyError>,
-}
 
 impl OnePasswordConnect {
     /// Every release signing item, each parsed, and all of them checked to be kept
@@ -87,37 +66,6 @@ impl OnePasswordConnect {
         )
         .map_err(PolicyError::ReleaseKey)?;
         Ok(keys)
-    }
-
-    /// The commit signing key and the keys to compare it with, the SSH CA key only if
-    /// `with_ca`, all from one item list. Gives up after [`COMMIT_READ_LIMIT`].
-    pub(super) async fn keys_for_a_commit(&self, with_ca: bool) -> Result<CommitKeys, PolicyError> {
-        let read = async {
-            let items = self.summaries().await?;
-            let ca = async {
-                match with_ca.then(|| with_tag(&items, CA_TAG)) {
-                    None => None,
-                    Some(Ok(tagged)) if tagged.is_empty() => None,
-                    Some(Ok(_)) => Some(self.ssh_ca_among(&items).await),
-                    Some(Err(e)) => Some(Err(e)),
-                }
-            };
-            // A commit signing key that cannot be read ends this without waiting for
-            // the other keys.
-            let (key, (ca, release)) =
-                tokio::try_join!(self.commit_signing_key_among(&items), async {
-                    Ok(tokio::join!(ca, self.release_public_keys_among(&items)))
-                })?;
-            Ok(CommitKeys { key, ca, release })
-        };
-        tokio::time::timeout(COMMIT_READ_LIMIT, read)
-            .await
-            .unwrap_or_else(|_| {
-                Err(PolicyError::Unavailable(format!(
-                    "1Password Connect took more than {} s to give the signing keys",
-                    COMMIT_READ_LIMIT.as_secs()
-                )))
-            })
     }
 
     /// The public half of the key of every release signing item among `items`.

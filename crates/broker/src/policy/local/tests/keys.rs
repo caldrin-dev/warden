@@ -3,7 +3,7 @@
 use ssh_key::PrivateKey;
 
 use super::{API_ENTRY, Setup, ca_policy, cert_entry, ed25519_pem};
-use crate::policy::{PolicyError, SecretBackend};
+use crate::policy::{PolicyError, SAME_AS_CA, SecretBackend};
 
 #[tokio::test]
 async fn loads_the_ca_key() {
@@ -62,6 +62,62 @@ async fn loads_the_commit_signing_key_and_none_is_no_key() {
         without.backend.probe().await.problems(),
         Vec::<String>::new()
     );
+}
+
+/// The section with `lines` beside the file name, in a policy with an SSH CA.
+fn signer_policy(lines: &str) -> String {
+    let section = "[commit_signing]\nprivate_key_file = \"commit-signing\"\n";
+    let ca = "[ca]\nprivate_key_file = \"ssh-ca\"\n";
+    format!("{ca}{section}{lines}\n{API_ENTRY}")
+}
+
+#[tokio::test]
+async fn says_who_signs_commits_if_the_policy_does() {
+    let who = "tagger_name = \"Example Builder\"\ntagger_email = \"builder@example.com\"";
+    let setup = Setup::new(&signer_policy(who));
+    let pem = ed25519_pem();
+    setup.secret("ssh-ca", &ed25519_pem());
+    setup.secret("commit-signing", &pem);
+    let signer = setup.backend.commit_signer().await.unwrap();
+    let mut public = PrivateKey::from_openssh(&pem).unwrap().public_key().clone();
+    public.set_comment("");
+    assert_eq!(signer.public_key, public.to_openssh().unwrap());
+    assert_eq!(signer.name, "Example Builder");
+    assert_eq!(signer.email, "builder@example.com");
+
+    // A key that could not sign is not told either.
+    setup.secret("ssh-ca", &pem);
+    let error = setup.backend.commit_signer().await.err().unwrap();
+    assert!(
+        matches!(&error, PolicyError::CommitSigningKey(why) if why == SAME_AS_CA),
+        "{error}"
+    );
+    let without = Setup::new(API_ENTRY);
+    let error = without.backend.commit_signer().await.err().unwrap();
+    assert!(matches!(error, PolicyError::NoCommitSigningKey), "{error}");
+}
+
+#[tokio::test]
+async fn a_policy_that_does_not_say_who_signs_still_signs() {
+    for (lines, at) in [
+        ("", "tagger_name"),
+        ("tagger_name = \"Example Builder\"", "tagger_email"),
+        (
+            "tagger_name = \"Example Builder\"\ntagger_email = \"nobody<\"",
+            "tagger_email",
+        ),
+    ] {
+        let setup = Setup::new(&signer_policy(lines));
+        setup.secret("ssh-ca", &ed25519_pem());
+        setup.secret("commit-signing", &ed25519_pem());
+        let error = setup.backend.commit_signer().await.err().unwrap();
+        assert!(matches!(error, PolicyError::CommitSigningKey(_)), "{error}");
+        let error = error.to_string();
+        assert!(error.contains("commit_signing") && error.contains(at));
+        assert!(!error.contains("nobody<"), "a reason quotes a setting");
+        assert!(setup.backend.commit_signing_key_of_its_own().await.is_ok());
+        assert_eq!(setup.backend.probe().await.problems(), Vec::<String>::new());
+    }
 }
 
 #[tokio::test]
