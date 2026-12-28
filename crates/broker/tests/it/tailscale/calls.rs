@@ -113,8 +113,13 @@ impl Calls {
     }
 
     pub(super) async fn renew(&self) {
-        let registered = self.post("register", &self.registration).await;
+        let registered = self.register().await;
         assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
+    }
+
+    /// Register the launch, or renew its lease.
+    pub(super) async fn register(&self) -> TestResponse {
+        self.post("register", &self.registration).await
     }
 
     pub(super) async fn post(&self, action: &str, body: &Value) -> TestResponse {

@@ -3,6 +3,7 @@
 
 use http::Method;
 use warden_broker_proto::operation::{Digest, Provider, Request, Transport};
+use warden_broker_proto::tailscale::parts;
 
 use super::permission::{self, Permission};
 use super::{Rewritten, digest};
@@ -146,19 +147,10 @@ pub fn classify(request: Request<'_>, tailnet: &str) -> Result<Classification, R
 /// Whether `path`, however a server reads it, is in the API and names no tailnet but `tailnet`.
 /// `-` is the one that the token is for.
 fn stays_in(path: &str, tailnet: &str) -> bool {
-    let decoded = decoded(path);
-    let mut parts = Vec::new();
-    for part in decoded.split(|b| *b == b'/') {
-        match part {
-            b"" | b"." => {}
-            b".." => {
-                if parts.pop().is_none() {
-                    return false;
-                }
-            }
-            part => parts.push(part),
-        }
-    }
+    let Some(parts) = parts(path) else {
+        return false;
+    };
+    let parts: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
     match parts.as_slice() {
         [b"api", b"v2", kind, name, ..] if kind.eq_ignore_ascii_case(b"tailnet") => {
             *name == b"-" || *name == tailnet.as_bytes()
@@ -166,24 +158,4 @@ fn stays_in(path: &str, tailnet: &str) -> bool {
         [b"api", b"v2", ..] => true,
         _ => false,
     }
-}
-
-/// The bytes that the escapes of `path` stand for. What is no escape stays as it is.
-fn decoded(path: &str) -> Vec<u8> {
-    let digit = |b: Option<&u8>| char::from(*b?).to_digit(16);
-    let mut left = path.as_bytes();
-    let mut decoded = Vec::with_capacity(left.len());
-    while let Some((first, rest)) = left.split_first() {
-        let escaped = digit(rest.first())
-            .zip(digit(rest.get(1)))
-            .and_then(|(high, low)| u8::try_from(high * 16 + low).ok())
-            .filter(|_| *first == b'%');
-        decoded.push(escaped.unwrap_or(*first));
-        left = if escaped.is_some() {
-            rest.get(2..).unwrap_or_default()
-        } else {
-            rest
-        };
-    }
-    decoded
 }

@@ -150,7 +150,7 @@ pub(super) async fn register(
         agent: signer.agent().clone(),
         generation: request.generation.clone(),
         project: request.project,
-        target: request.target,
+        target: request.target.clone(),
         revision,
         end_before,
     };
@@ -162,7 +162,14 @@ pub(super) async fn register(
             let look = "Register it again to see: that changes only its deadline";
             failed(&e.into(), unavailable(), look)
         })?;
-    Ok(Json(Registered { origin, end_before }))
+    // Registered all the same if this fails: a launcher then closes the launch, or renews it
+    // again if it runs already.
+    let tailnet = operation::tailnet_name(&state, signer.agent(), &request.target, &origin).await?;
+    Ok(Json(Registered {
+        origin,
+        end_before,
+        tailnet,
+    }))
 }
 
 /// What the launcher is told of a change that failed with `e`: `known`, unless it may have

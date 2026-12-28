@@ -164,6 +164,20 @@ const UNKNOWN: Call = Call {
     ..READ
 };
 
+const LOG_IN: Call = Call {
+    method: "POST",
+    path: "/api/v2/oauth/token-exchange",
+    tailscale: Some("client_id=example&jwt=example"),
+    texts: Texts {
+        line: "POST /api/v2/oauth/token-exchange",
+        details: "content-type: application/x-www-form-urlencoded\nBody: client_id=example&jwt=example",
+        effects: "Warden sends no token of its own with this, and cannot tell what the credential allows.",
+        disclosure: "HTTP status and the whole answer of Tailscale, which can hold a real token.",
+        ..READ.texts
+    },
+    ..READ
+};
+
 const WHY: &str = "Clean up after the nightly build";
 
 fn page(call: &Call) -> Html {
@@ -232,6 +246,7 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
         ("approve-tailscale-own-login", page(&DELETE_OWN_LOGIN)),
         ("approve-tailscale-stream-logs", page(&STREAM_LOGS)),
         ("approve-tailscale-invite-user", page(&INVITE_USER)),
+        ("approve-tailscale-log-in", page(&LOG_IN)),
         ("approve-tailscale-unknown", page(&UNKNOWN)),
         ("pending-tailscale", pending_page(&waits, &hosts, NOW)),
         ("grants-tailscale", access(&approved, 4, NOW)),
@@ -265,6 +280,7 @@ pub(super) fn rule_pages() -> Vec<(&'static str, Html)> {
             "operation-rule-tailscale-service",
             review(&APPROVE_SERVICE_DEVICE),
         ),
+        ("operation-rule-tailscale-log-in", review(&LOG_IN)),
         ("operation-rule-tailscale-unknown", review(&UNKNOWN)),
     ]
 }
@@ -299,8 +315,31 @@ fn assert_says(action: &tailscale::Action, does: &str, danger: Option<&str>) {
 #[test]
 fn every_page_says_the_same_of_a_call_to_tailscale() {
     let known = KNOWN.iter().map(|(line, body, ..)| (*line, *body));
-    for (line, body) in known.chain([("DELETE /api/v2/tailnet/-", "")]) {
+    let others = [
+        ("DELETE /api/v2/tailnet/-", ""),
+        ("POST /api/v2/oauth/token-exchange", "client_id=a"),
+    ];
+    for (line, body) in known.chain(others) {
         assert_all_say_the_same(line, &shown(line, body));
+    }
+}
+
+/// The tailnet of the target is on each page, and says nothing of a credential of the tool.
+#[test]
+fn a_login_of_the_tool_says_whose_it_is_and_what_comes_back() {
+    let [review, ..] = pages_of(&LOG_IN, None);
+    for page in [page(&LOG_IN), review] {
+        let page = page.into_string();
+        for said in [
+            "a real token",
+            "Warden does not limit it and cannot end it.",
+            "The credential can be for another tailnet.",
+            "Warden sends no token of its own with this",
+            "not warden’s",
+            "danger-note",
+        ] {
+            assert!(page.contains(said), "{said}: {page}");
+        }
     }
 }
 

@@ -329,7 +329,9 @@ parent's scopes and tags are the *ceiling*: the most that any call can be given.
 
 Each call that you approve is sent with an identity of its own, which holds only what that call needs and is
 deleted after it: see [How a call to Tailscale is
-sent](proxy-operation.md#how-a-call-to-tailscale-is-sent). `warden launch` cannot be set up for a tailnet yet.
+sent](proxy-operation.md#how-a-call-to-tailscale-is-sent). Agents make them
+with [`warden launch`](agent-usage.md#tailscales-api), once a [launcher is
+enrolled](postgres.md#trusted-launchers) for the target.
 
 Tag one item per tailnet `warden:tailscale`. Its title is the target's name. The item holds no
 secret, and a field that is not in this table refuses it. As with the issuer, an item that is refused stops

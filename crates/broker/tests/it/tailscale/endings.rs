@@ -3,8 +3,9 @@
 
 use http::StatusCode;
 use serde_json::json;
+use warden_broker::testkit::tailscale::ISSUER_URL;
 use warden_broker::testkit::wait::until;
-use warden_broker::testkit::{break_audit_log, repair_audit_log};
+use warden_broker::testkit::{TEST_START, break_audit_log, repair_audit_log};
 
 use super::calls::{CREATE, Calls, DEVICES, EXCHANGE, SCOPES, devices};
 use super::ceiling::{Sweep, kept_of};
@@ -271,6 +272,62 @@ async fn a_failed_delete_is_tried_again_after_a_minute() {
     let history = calls.history().await;
     assert!(history.contains("Completed"), "{history}");
     assert!(!history.contains("may still work"), "{history}");
+}
+
+/// Each try reads the 1Password item and the ceilings first, so not every second.
+#[tokio::test]
+async fn a_delete_waits_a_minute_even_if_tailscale_asks_for_less() {
+    let calls = Calls::new(SCOPES).await;
+    calls.fail_deletion(429, &[("retry-after", "0")]);
+    assert_eq!(calls.run(&devices()).await.status, StatusCode::OK);
+    calls.settled().await;
+    assert_eq!(calls.deletions(), 1);
+
+    calls.broker.clock.advance(59);
+    let sweep = Sweep::start(&calls.broker);
+    until("the first sweep", || calls.listings() == 1).await;
+    calls.settled().await;
+    assert_eq!(calls.deletions(), 1);
+    calls.broker.clock.advance(1);
+    calls.childless().await;
+    sweep.stop().await;
+}
+
+/// Two targets can be the same tailnet, so one sweep can see a child twice. The clock goes on
+/// between the two.
+#[tokio::test]
+async fn a_refused_deletion_is_not_tried_again_by_the_same_sweep() {
+    let calls = Calls::new(SCOPES).await;
+    let second = calls.fake.target(&calls.parent);
+    calls
+        .broker
+        .backend
+        .set_tailscale("tailnet-02", Some(second));
+    calls.fail_deletion(500, &[]);
+    assert_eq!(calls.run(&devices()).await.status, StatusCode::OK);
+    calls.settled().await;
+    let child = calls.children()[0].id.clone();
+    // Listed after the child, and left to the second target: once it is gone, that is done.
+    let clock = &calls.broker.clock;
+    clock.set(TEST_START - 600);
+    let subject = format!("warden:tailscale:call:{}", "b".repeat(32));
+    let last = calls.fake.add_identity(ISSUER_URL, &subject);
+    calls.fake.fail_next(&last, 500);
+
+    clock.set(TEST_START + 60);
+    let headers = [("retry-after", "600")];
+    calls.fake.fail_next_with_headers(&child, 429, &headers);
+    let gate = calls.fake.hold_next(&child);
+    let sweep = Sweep::start(&calls.broker);
+    until("the sweep's deletion", || calls.deletions() == 2).await;
+    clock.advance(30);
+    gate.open();
+    let is_there = |id: &str| calls.children().iter().any(|child| child.id == id);
+    until("the last is deleted", || !is_there(&last)).await;
+    sweep.stop().await;
+    assert!(is_there(&child));
+    // The call's own, that of the first target, and two of the last.
+    assert_eq!(calls.deletions(), 4);
 }
 
 /// Whichever step of the deletion Tailscale limits, and if the sweep's try is refused too.

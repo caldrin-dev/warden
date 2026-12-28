@@ -93,6 +93,7 @@ pub mod release;
 pub mod request_set;
 mod session;
 pub mod signing;
+pub mod tailscale;
 mod trusted_app;
 mod window;
 mod withheld;

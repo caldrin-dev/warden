@@ -198,6 +198,10 @@ fn kept(offers: &Offers) -> HashSet<Section> {
             Section::Release,
             unknown(OfferPart::Releases) || offers.releases.available,
         ),
+        (
+            Section::Tailscale,
+            unknown(OfferPart::Tailscale) || !offers.tailscale.is_empty(),
+        ),
     ]
     .into_iter()
     .filter_map(|(section, offered)| offered.then_some(section))

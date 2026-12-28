@@ -334,8 +334,8 @@ explicit owner enrollment and a separate client identity, caps grants at
 
 An operation can also be a call to [Tailscale's API](https://tailscale.com/api), if the launch is for a
 [Tailscale target](1password-items.md#tailscale-target). It is asked for, approved, sent once and recorded
-as a call to Nomad is, and a rule or a permission that is asked for ahead can cover it. The broker does all of this,
-but **`warden launch` cannot be set up for a tailnet yet**. Only plain HTTP calls are sent: a
+as a call to Nomad is, and a rule or a permission that is asked for ahead can cover it. An agent makes these calls with
+[`warden launch`](agent-usage.md#tailscales-api). Only plain HTTP calls are sent: a
 WebSocket, a stream and a deployment are Nomad's.
 
 The method and the path of a call say what it does, and for a new key its body does too. The page
@@ -383,6 +383,7 @@ actions, by the names that an agent uses for them, as in `{"tailscale":"delete_d
 | `change_service` | the service | `services`, and to approve a device also `devices:core` |
 | `delete_service` | the service | `services` |
 | `change_own_login`, `delete_own_login` | warden's own identity in the tailnet | those of `change_credential` and `delete_key` |
+| `log_in` | | no token: see [A login of the tool](#a-login-of-the-tool) |
 | `unclassified` | the exact method and path | all that warden can give in the tailnet, except `federated_keys`, `federated_keys:read`, `all` and `all:read` |
 
 The token of a call on devices has every tag that warden can give in the tailnet, because a device is
@@ -418,6 +419,18 @@ Reading the policy file or a log, or listing invites, is Read-only. A line under
 it shows, because it tells more than other reads do. A list of invites has their links, and whoever
 has one can use the device or join the network.
 
+### A login of the tool
+
+A call to `/api/v2/oauth` or below, however its path is spelled, is `log_in`: the tool logs in to Tailscale with a
+credential of its own in the body, such as a client secret or a pass of a workload. Warden makes no identity for it and
+sends it without any token. It cannot tell what the credential allows, nor for which tailnet it is. The page says
+so, with a red warning that the session can receive a real token, which warden does not limit and cannot end. It shows the
+body, and so the credential. An agent cannot ask for this ahead, but a rule that you make from such a call covers any
+later login.
+
+[`warden launch`](agent-usage.md#tailscales-api) answers a `POST` to `/api/v2/oauth/token` itself, with a placeholder, so
+that one never gets here from its tool.
+
 ### How a call to Tailscale is sent
 
 Warden stores no Tailscale secret. Before the owner is asked, it compares what the call needs with the
@@ -425,7 +438,7 @@ Warden stores no Tailscale secret. Before the owner is asked, it compares what t
 the tag that is missing, and no request exists. If warden has not read the ceiling, the page says that the
 call may be refused.
 
-For each approved call, also one that a rule approved, the broker then:
+For each approved call but a [login of the tool](#a-login-of-the-tool), also one that a rule approved, the broker then:
 
 1. notes the call in [`tailscale_children`](postgres.md#migration-0015), and gets a token of the parent
    identity with a pass that it signs;
@@ -447,7 +460,8 @@ the token of the call in it are withheld. A new key or an invite link in the ans
 page says so.
 
 **A child that is left has a token that works for up to an hour.** If Tailscale refuses the deletion, warden tries
-again when Tailscale's `retry-after` says, and after ten minutes at most, or after a minute if it says nothing. Until the
+again when Tailscale's `retry-after` says, but not within a minute and after ten minutes at most, or after a minute if
+it says nothing. Until the
 deletion is confirmed, History says `Its token may still work until` and the time, unless Tailscale refused
 to give a token. At its start and every ten minutes the
 broker also looks in each tailnet that is a target for the children that it made, and deletes those older than ten

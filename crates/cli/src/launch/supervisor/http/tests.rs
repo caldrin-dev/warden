@@ -1,7 +1,94 @@
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http_body_util::BodyExt as _;
-use hyper::StatusCode;
+use hyper::{
+    StatusCode,
+    header::{HeaderMap, HeaderName, HeaderValue},
+};
+use warden_broker_proto::launch::Reply;
 
-use super::{Gone, Refused, denial};
+use super::{Gone, Refused, Rules, denial, kept, response};
+
+const NOMAD: Option<&str> = None;
+const TAILNET: Option<&str> = Some("example.ts.net");
+
+/// What the launcher keeps of the header `name` of a call to `tailnet`.
+fn sent(tailnet: Option<&str>, name: &str, value: &str) -> anyhow::Result<Vec<(String, String)>> {
+    let mut headers = HeaderMap::new();
+    let name: HeaderName = name.parse().unwrap();
+    headers.insert(name, HeaderValue::from_str(value).unwrap());
+    kept(&headers, false, Rules::of(tailnet))
+}
+
+/// Whatever the tool has for a credential, also a real one.
+#[test]
+fn authorization_is_dropped_for_tailscale_and_never_bound() {
+    for credential in ["Bearer tskey-api-warden-placeholder", "Basic dHNrZXk6", "x"] {
+        let kept = sent(TAILNET, "authorization", credential).unwrap();
+        assert_eq!(kept, []);
+    }
+}
+
+#[test]
+fn authorization_still_fails_a_nomad_call() {
+    assert!(sent(NOMAD, "authorization", "Bearer x").is_err());
+}
+
+#[test]
+fn a_cookie_is_still_refused() {
+    for tailnet in [NOMAD, TAILNET] {
+        for name in ["cookie", "proxy-authorization", "x-nomad-token"] {
+            assert!(sent(tailnet, name, "x").is_err(), "{tailnet:?} {name}");
+        }
+    }
+}
+
+/// Python and Node offer several, and take an answer without any.
+#[test]
+fn a_tool_for_tailscale_may_offer_any_compression_but_must_take_none() {
+    for (offered, nomad, tailscale) in [
+        ("gzip", true, true),
+        ("gzip, identity", true, true),
+        ("gzip, deflate, br", false, true),
+        ("br;q=1.0, *;q=0.5", false, true),
+        ("gzip, identity;q=0", false, false),
+        ("gzip, *; q=0", false, false),
+        ("identity;q=0.000", false, false),
+        ("gzip, identity;q=1", false, true),
+        ("gzip, *;q=0.5", false, true),
+        // What is named counts, and not what stands for the rest.
+        ("identity;q=0.5, *;q=0", false, true),
+        ("identity;q=0, *;q=1", false, false),
+        ("identity, identity;q=0", false, false),
+        ("identity;q=high", false, false),
+    ] {
+        for (tailnet, taken) in [(NOMAD, nomad), (TAILNET, tailscale)] {
+            let kept = sent(tailnet, "accept-encoding", offered);
+            assert_eq!(kept.is_ok(), taken, "{tailnet:?} {offered}");
+            assert!(kept.is_ok_and(|kept| kept.is_empty()) || !taken);
+        }
+    }
+}
+
+/// Tailscale's policy file is changed safely with these.
+#[test]
+fn if_match_is_kept_and_etag_returned() {
+    let kept = sent(TAILNET, "if-match", "\"a1\"").unwrap();
+    assert_eq!(kept, [("if-match".to_owned(), STANDARD.encode("\"a1\""))]);
+    let answer = |tailnet, name: &str| {
+        let headers = ["content-type", "retry-after", name];
+        let headers = headers.map(|name| (name.to_owned(), STANDARD.encode("1")));
+        let reply = Reply {
+            status: 200,
+            headers: headers.to_vec(),
+            body_b64: String::new(),
+        };
+        response(reply, Rules::of(tailnet))
+    };
+    assert_eq!(answer(TAILNET, "etag").unwrap().headers()["etag"], "1");
+    assert!(answer(NOMAD, "etag").is_err());
+    assert!(answer(TAILNET, "x-nomad-index").is_err());
+    assert!(answer(NOMAD, "x-nomad-index").is_ok());
+}
 
 /// A stock client prints the status and the body of what it takes for the provider's answer.
 #[tokio::test]

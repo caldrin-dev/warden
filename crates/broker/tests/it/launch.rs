@@ -119,6 +119,9 @@ async fn renewal_cannot_change_identity_extend_expired_leases_or_reopen_closed_g
     let registration: Registered = serde_json::from_str(&first.body).unwrap();
     assert_eq!(registration.origin, "https://cluster.example:4646");
     assert_eq!(registration.end_before, TEST_START + 900);
+    // An earlier launcher refuses an answer with a field that it does not know.
+    let fields: Vec<String> = first.json().as_object().unwrap().keys().cloned().collect();
+    assert_eq!(fields, ["end_before", "origin"]);
     let mut altered = body.clone();
     altered["session"] = json!(Id::random());
     assert_eq!(

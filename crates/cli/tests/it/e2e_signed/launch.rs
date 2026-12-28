@@ -11,6 +11,7 @@ use warden_broker_proto::{
     operation::{self, Operation, Scope},
 };
 
+mod agent;
 mod asked_ahead;
 mod caller;
 mod controller;
@@ -18,6 +19,7 @@ mod deploy;
 mod rehearsal;
 mod relay;
 mod stream;
+mod tailscale;
 mod words;
 
 fn setup(cli: &SignedCli, broker: &HttpsUpstream) -> PathBuf {

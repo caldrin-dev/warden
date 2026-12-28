@@ -438,6 +438,20 @@ impl Requests {
         taken
     }
 
+    /// Give the `place` of `agent` up for a read of the backend that succeeded, and that no
+    /// request follows.
+    ///
+    /// # Errors
+    /// Storage failures. The place is then taken until it leaves the window.
+    pub(crate) async fn give_place_up(
+        &self,
+        agent: &AgentName,
+        place: Place,
+    ) -> Result<(), RequestError> {
+        let mut conn = self.pool.acquire().await?;
+        give_up(&mut conn, agent, Some(place)).await
+    }
+
     /// Take a place in `agent`'s window for a request that is about to read the
     /// backend, or refuse it.
     ///

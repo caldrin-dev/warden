@@ -33,6 +33,10 @@ pub struct Register {
 pub struct Registered {
     pub origin: String,
     pub end_before: i64,
+    /// The tailnet that the calls go to, if the target is one. It is left out otherwise, and by
+    /// an earlier broker. An earlier launcher refuses an answer that has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailnet: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

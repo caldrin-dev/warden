@@ -3,11 +3,40 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http::StatusCode;
 use serde_json::{Value, json};
-use warden_broker::testkit::tailscale::{TAILNET, TOKEN_PREFIX};
+use warden_broker::requests::Clock as _;
+use warden_broker::testkit::tailscale::{TAILNET, TOKEN_PREFIX, issuer};
 
 use super::calls::{Calls, DEVICES, SCOPES, auth_key, bearer, devices, request};
 
 const KEYS: &str = "/api/v2/tailnet/-/keys";
+
+/// The launcher sets its tool up with the name of the tailnet.
+#[tokio::test]
+async fn a_launch_to_a_tailnet_is_told_its_name() {
+    let calls = Calls::new(SCOPES).await;
+    let told = calls.register().await.json();
+    assert_eq!(told["tailnet"], TAILNET, "{told}");
+    // Known from now on, so an outage of the backend ends no launch.
+    let backend = &calls.broker.backend;
+    backend.set_tailscale_outage(Some("connect down"));
+    assert_eq!(calls.register().await.json(), told);
+}
+
+#[tokio::test]
+async fn a_launch_to_a_tailnet_that_cannot_be_read_is_refused() {
+    let mut calls = Calls::new(SCOPES).await;
+    for down in [true, false] {
+        // Nothing is remembered after that.
+        calls.broker = calls.broker.restart().await;
+        let backend = &calls.broker.backend;
+        backend.set_tailscale_outage(down.then_some("connect down"));
+        let target = calls.fake.target(&calls.parent);
+        backend.set_tailscale("tailnet-01", down.then_some(target));
+        let refused = calls.register().await;
+        let status = StatusCode::SERVICE_UNAVAILABLE;
+        assert_eq!(refused.status, status, "{down}: {}", refused.body);
+    }
+}
 
 #[tokio::test]
 async fn an_approved_read_is_sent_with_a_child_that_has_only_its_scope() {
@@ -272,6 +301,40 @@ async fn a_change_of_wardens_own_login_has_its_own_words() {
     }
 }
 
+/// The tool logs in for itself: it gets the token of its own identity, and warden makes none.
+#[tokio::test]
+async fn a_login_of_the_tool_carries_nothing_of_wardens() {
+    const LOGIN: &str = "/api/v2/oauth/token-exchange";
+    // Not even what warden may give is known.
+    let calls = Calls::unread(SCOPES).await;
+    let own = calls.fake.add_parent(&["dns:read"], &[]);
+    let now = calls.broker.clock.now();
+    let audience = format!("api.tailscale.com/{own}");
+    let subject = "warden:tailscale:parent";
+    let pass = issuer().pass(subject, &audience, now).unwrap();
+    let body = format!("client_id={own}&jwt={}", pass.as_str());
+    let raw = request("POST", LOGIN, &body);
+    let (operation, page) = calls.approved_page(&raw).await;
+    assert!(page.contains("cannot end it"), "{page}");
+    assert!(!page.contains("could not read"), "{page}");
+    let sent = calls.send(&operation, &raw).await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.body);
+    let answer = STANDARD.decode(sent.json()["body_b64"].as_str().unwrap());
+    let answer: Value = serde_json::from_slice(&answer.unwrap()).unwrap();
+    let token = answer["access_token"].as_str().unwrap();
+    assert_eq!(calls.fake.holder(token), own);
+
+    let logins = calls.sent(LOGIN);
+    assert_eq!(logins.len(), 1, "warden logged in too");
+    assert!(!logins[0].headers.contains_key("authorization"));
+    assert_eq!(calls.created().len(), 0);
+    calls.rows("TRUE", 0).await;
+    let history = calls.history().await;
+    assert!(history.contains("Completed"), "{history}");
+    assert!(!history.contains("Its token may still work"), "{history}");
+    assert!(!history.contains(token), "{history}");
+}
+
 /// A deployment and a stream are Nomad's.
 #[tokio::test]
 async fn neither_a_deployment_nor_a_stream_goes_to_a_tailnet() {
@@ -287,6 +350,22 @@ async fn neither_a_deployment_nor_a_stream_goes_to_a_tailnet() {
     let nomad = request("GET", "/v1/jobs", "");
     assert_ne!(calls.create(&nomad).await.status, StatusCode::OK);
     assert_eq!(calls.requests().await, 0);
+}
+
+/// Nor does one that registers again and again.
+#[tokio::test]
+async fn the_limits_hold_before_a_registration_reads_an_unreadable_target() {
+    let mut calls = Calls::new(SCOPES).await;
+    // Nothing is remembered after that.
+    calls.broker = calls.broker.restart().await;
+    let backend = &calls.broker.backend;
+    backend.set_tailscale_outage(Some("connect down"));
+    let mut refused = 0;
+    for _ in 0..12 {
+        let answer = calls.register().await;
+        refused += usize::from(answer.status == StatusCode::TOO_MANY_REQUESTS);
+    }
+    assert_eq!(refused, 2);
 }
 
 /// An agent past its limit makes the broker read nothing.

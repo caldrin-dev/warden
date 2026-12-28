@@ -1313,15 +1313,16 @@ These were recorded during implementation and are accepted for this release.
 warden [sends each approved call](proxy-operation.md#how-a-call-to-tailscale-is-sent) with the token of a *child*
 identity that it makes for that call and deletes after it. The child has the scopes and tags of the call that
 the owner was shown. warden refuses one that Tailscale made with others, and deletes it. The session never
-gets a token. These risks remain:
+gets a token of warden's. [`warden launch`](agent-usage.md#tailscales-api) gives its tool a placeholder instead of a key. It
+opens nothing, and it is taken out of each call before the call goes to the broker. These risks remain:
 
 - **The parent's token holds the whole ceiling.** It is in the broker's memory for the few requests around
   each call, for the read every ten minutes and for doctor. Whoever reads that memory can also use the issuer's
   key, which gives the same for longer.
 - **A child that is not deleted has a token that works for up to an hour**, with the scopes and tags of that one
   call. This happens when Tailscale refuses the deletion or cannot be reached, or the broker stops in between.
-  After a refusal the broker tries again when Tailscale allows it, and after ten minutes at most, or after a minute
-  if Tailscale does not say. What a broker that stopped has left is deleted once it is ten minutes old. Until the
+  After a refusal the broker tries again when Tailscale allows it, but not within a minute and after ten minutes at
+  most, or after a minute if Tailscale does not say. What a broker that stopped has left is deleted once it is ten minutes old. Until the
   deletion is confirmed, History says how long the token may work, and doctor lists the child. Only warden had
   the token, and it does not store it.
 - **warden only looks in the tailnets that are targets.** If you remove the item of a target, or change its tailnet,
@@ -1330,6 +1331,11 @@ gets a token. These risks remain:
 - **What a call made outlives it.** Deleting the child does not undo a change, end an auth key that the call
   created or take back an invite. An auth key or an invite link goes to the session in the answer, by design.
   The page says so, and what a new key can do.
+- **A tool can log in with a credential of its own.** A call below `/api/v2/oauth` goes out without a token of
+  warden's, if the owner approves it. The session then has a real token, for whatever that credential allows and in
+  whichever tailnet it is for. Warden can neither limit nor end it, and the page says so in red. The approval page also shows the
+  credential, which is in the body of the call. Warden stores neither. The launcher answers the usual request for a token of an OAuth client itself, so that
+  secret goes nowhere.
 - **A call that warden does not know gets nearly the whole ceiling**: every scope and tag except those that
   make identities. The page says so in red. The parent's scopes are the limit that the owner controls.
 - **A scope can allow more than the call.** Tailscale has no token for one request or one device, so warden
