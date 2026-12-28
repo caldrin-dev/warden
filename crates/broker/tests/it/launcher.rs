@@ -5,6 +5,7 @@ use warden_broker::testkit::wait::within_hang;
 use warden_broker::testkit::{TestBroker, TrustedAppKey, hold_write_lock};
 use warden_broker_proto::{AppRole, Window};
 
+mod asking;
 mod enrolment;
 mod kinds;
 mod launches;

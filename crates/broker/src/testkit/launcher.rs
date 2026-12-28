@@ -11,7 +11,7 @@ use crate::launcher::configure;
 
 mod call;
 
-pub use call::TestCall;
+pub use call::{TestCall, github_payload};
 
 /// The agent that asks to trust the apps.
 const ASKING: &str = "build-agent";

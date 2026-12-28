@@ -38,7 +38,8 @@ string_newtype!(Digest);
 
 impl Digest {
     /// That of `bytes` alone.
-    pub(crate) fn of(bytes: &[u8]) -> Self {
+    #[must_use]
+    pub fn of(bytes: &[u8]) -> Self {
         Self(hex::encode(Sha256::digest(bytes)))
     }
 }

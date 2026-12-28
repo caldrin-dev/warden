@@ -49,7 +49,9 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         .merge(control)
 }
 
-async fn body(
+/// The body of `request`, of at most `limit` bytes that `budget` has room for, within 15 seconds.
+/// The room is held until the reservation is dropped.
+pub(crate) async fn body(
     budget: &BodyBudget,
     request: Request,
     limit: usize,

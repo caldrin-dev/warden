@@ -7,6 +7,7 @@
 use super::Failure;
 pub(super) mod app;
 mod auth;
+pub(super) mod call;
 mod operation;
 mod reviews;
 use crate::{

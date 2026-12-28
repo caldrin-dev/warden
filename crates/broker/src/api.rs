@@ -6,8 +6,8 @@
 //! take a trusted app instead, and only that (`identity::TrustedApp`), the
 //! second with a role (`identity::WithRole`). `/v1/launch/register` and
 //! `/v1/launch/close` take an agent, or such an app with a role, and
-//! `/v1/launch/renew` the credential of an app's launch
-//! (`launch::auth::AppLaunch`), which also closes that launch. Every route
+//! `/v1/launch/renew` and `/v1/launch/describe` the credential of an app's
+//! launch (`launch::auth::AppLaunch`), which also closes that launch. Every route
 //! refuses requests that came through Tailscale Funnel ([`refuse_funnel`]).
 
 use std::time::Duration;
@@ -29,7 +29,7 @@ use warden_broker_proto::release::MAX_MANIFEST_BYTES;
 
 use crate::AppState;
 use crate::identity::{AuthRejection, AuthedAgent, refuse_funnel, require_usable_clock};
-use crate::load::{ApiLoad, AppLookups, WaitSlots};
+use crate::load::{ApiLoad, AppLookups, BodyBudget, WaitSlots};
 use crate::proxy::CallEnd;
 use crate::requests::{BACKEND_UNAVAILABLE, CLOCK_WRONG, KnownKinds, RequestError};
 use crate::signed;
@@ -56,6 +56,9 @@ const MANIFEST_BODY_LIMIT: usize = MAX_MANIFEST_BYTES * 2;
 /// Largest accepted body of a proxied call: a 1 MiB request body, base64
 /// encoded inside JSON with its headers.
 const PROXY_BODY_LIMIT: usize = 2 * 1024 * 1024;
+
+/// The bytes of payloads that are described at once, as of those that delegates have classified.
+const DESCRIBED_AT_ONCE: usize = 8 * 1024 * 1024;
 
 /// What the agent is told when the secret's policy no longer matches its
 /// grant (or the secret is gone).
@@ -185,6 +188,12 @@ fn launch_routes(
             ending(post(launch::app::renew), BODY_LIMIT),
         )
         .route("/v1/launch/close", ending(post(launch::close), BODY_LIMIT))
+        .route(
+            "/v1/launch/describe",
+            // As for a renewal. The route reads its body itself, within this budget.
+            ending(post(launch::call::describe), PROXY_BODY_LIMIT)
+                .layer(Extension(BodyBudget::new(DESCRIBED_AT_ONCE))),
+        )
         .route(
             "/v1/launch/create",
             agent(post(launch::create), PROXY_BODY_LIMIT),
