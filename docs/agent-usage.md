@@ -521,8 +521,11 @@ refused: the owner sees a warning in red.
 - The tool can offer any compression, but must accept an answer without one.
 - There is no deployment, stream or `--stdin` for a tailnet: a launch with one is refused.
 
-A tool also has to use the proxy and the certificate in its environment, as curl does. Clients written in Go, such as
-`gitops-pusher`, are not tested: on macOS they may not take the certificate from there.
+A tool also has to use the proxy and the certificate in its environment, as curl does. **On macOS, a client written in
+Go does not, by default.** Go leaves the check to macOS there and ignores `SSL_CERT_FILE`, so the launch ends with
+`received fatal alert: BadCertificate`, before you are asked about any call. This holds for every tool that uses Go's
+default HTTP client, as `gitops-pusher` does. A Go program of your own works if it loads the file that `SSL_CERT_FILE` names into
+the `RootCAs` of its TLS configuration.
 
 The `tailscale` command does not use this API and does not pass through warden: it acts on the machine that it
 runs on.
