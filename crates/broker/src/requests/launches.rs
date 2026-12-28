@@ -3,7 +3,7 @@
 //! Its launcher ends it, or the sweep does once its lease is over, or once its trusted app is no
 //! launcher any more.
 
-use sqlx::{Row as _, postgres::PgRow};
+use sqlx::{PgConnection, Row as _, postgres::PgRow};
 use warden_broker_proto::operation::Principal;
 use warden_broker_proto::{AgentName, Id};
 
@@ -86,13 +86,13 @@ pub(crate) struct Taken {
     pub(crate) recent: i64,
 }
 
-/// What the launches of `app` take at `now` in `tx`, whose write lock keeps it so. The recent ones
-/// are those registered after `since`.
+/// What the launches of `app` take at `now`. Only the write lock keeps it so. The recent ones are
+/// those registered after `since`.
 ///
 /// # Errors
 /// Storage failures.
 pub(crate) async fn taken(
-    tx: &mut WriteTx,
+    conn: &mut PgConnection,
     app: &Principal,
     now: i64,
     since: i64,
@@ -101,7 +101,7 @@ pub(crate) async fn taken(
         .bind(principal(app))
         .bind(now)
         .bind(since)
-        .fetch_one(&mut **tx)
+        .fetch_one(conn)
         .await?;
     Ok(Taken {
         open: row.try_get("open")?,
@@ -399,6 +399,61 @@ pub(super) async fn close_launches_of(
     app: &Principal,
     now: i64,
 ) -> Result<Vec<Retired>, RequestError> {
+    let open = open_launches_of(tx, app, now).await?;
+    let open = open.into_iter().collect::<Result<Vec<_>, _>>()?;
+    retire_each(tx, app, &open, now).await
+}
+
+/// End in `tx`, at `now`, every open launch of the trusted app `app`, with its calls. The app, or
+/// its role `launcher`, is removed in `tx`.
+///
+/// A launch whose record is damaged is logged and holds up no removal: no call finds it, and with
+/// [`close_launches_of`] the app does not get the role again before it is repaired.
+///
+/// The caller commits the entries of each, and then calls [`Requests::forget_launch`].
+///
+/// # Errors
+/// Storage failures. The caller must not commit `tx` then.
+pub(super) async fn end_launches_of_app(
+    tx: &mut WriteTx,
+    app: &Principal,
+    now: i64,
+) -> Result<Vec<Retired>, RequestError> {
+    // An app can be removed before migration 0019 is applied, which brings the launches of apps.
+    if !has_app_launches(tx).await? {
+        return Ok(Vec::new());
+    }
+    let open = open_launches_of(tx, app, now).await?;
+    let open: Vec<_> = open
+        .into_iter()
+        .filter_map(|launch| {
+            launch
+                .inspect_err(|e| {
+                    tracing::error!(error = %e, "a launch of a removed app has a damaged record, so it was not ended");
+                })
+                .ok()
+        })
+        .collect();
+    retire_each(tx, app, &open, now).await
+}
+
+/// Whether the database can hold launches of apps.
+async fn has_app_launches(tx: &mut WriteTx) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attname = 'is_open' AND NOT attisdropped
+             AND attrelid = to_regclass(quote_ident(current_schema()) || '.proxy_launches'))",
+    )
+    .fetch_one(&mut **tx)
+    .await
+}
+
+/// The launches of `app` that were not ended, each with the cause that the sweep would store at
+/// `now`, or why its record cannot be read.
+async fn open_launches_of(
+    tx: &mut WriteTx,
+    app: &Principal,
+    now: i64,
+) -> Result<Vec<Result<(Id, Ending), RequestError>>, sqlx::Error> {
     let open = sqlx::query(
         "SELECT generation, confirmed_before <= $2 AS is_lapsed FROM proxy_launches
          WHERE is_open AND principal = $1",
@@ -407,16 +462,27 @@ pub(super) async fn close_launches_of(
     .bind(now)
     .fetch_all(&mut **tx)
     .await?;
-    let mut retired = Vec::with_capacity(open.len());
-    for row in &open {
-        let generation = parse(row, "generation")?;
-        // The cause that the sweep would have stored.
+    let read = |row: &PgRow| {
         let ending = if row.try_get("is_lapsed")? {
             Ending::Lapsed
         } else {
             Ending::Closed
         };
-        retired.extend(retire(tx, app, &generation, ending, now).await?);
+        Ok((parse(row, "generation")?, ending))
+    };
+    Ok(open.iter().map(read).collect())
+}
+
+/// [`retire`] each of `launches` of `app`.
+async fn retire_each(
+    tx: &mut WriteTx,
+    app: &Principal,
+    launches: &[(Id, Ending)],
+    now: i64,
+) -> Result<Vec<Retired>, RequestError> {
+    let mut retired = Vec::with_capacity(launches.len());
+    for (generation, ending) in launches {
+        retired.extend(retire(tx, app, generation, *ending, now).await?);
     }
     Ok(retired)
 }

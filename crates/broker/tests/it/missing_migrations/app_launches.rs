@@ -60,6 +60,28 @@ async fn without_0019_revoking_an_agent_ends_its_deployment() {
     }
 }
 
+/// Before 0019 no app has a launch, and removing one or its role needs no migration.
+#[test]
+fn without_0019_an_app_and_its_role_are_removed() {
+    let apps = "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body,
+                    approval_token_hash, status, created_at, expires_at)
+                VALUES ('ask-1', 'bot', 'fp', 'ask-1', '{}', 'ask-1', 'approved', 1, 2);
+                INSERT INTO trusted_apps (id, name, public_key, key_fingerprint, created_at)
+                VALUES ('0123456789abcdef0123456789abcdef', 'desk-app', 'key', 'SHA256:one', 1);
+                INSERT INTO trusted_app_roles (request_id, app_id, role, passkey_id, approved_at,
+                                               ends_at)
+                VALUES ('ask-1', '0123456789abcdef0123456789abcdef', 'launcher', 'p', 1,
+                        99999999999)";
+    for undo in [UNDO_APP_LAUNCHES, UNDO_DEVICES, UNDO_CHILDREN] {
+        let server = Server::new(&[apps, undo]);
+        server.succeeds(&["app", "remove", "desk-app", "--role", "launcher"]);
+        server.succeeds(&["app", "remove", "desk-app"]);
+        let left = "SELECT count(*) FROM trusted_apps WHERE removed_at IS NULL";
+        assert_eq!(server.count(left), 0);
+        assert_eq!(server.logged("trusted_app_removed"), 2);
+    }
+}
+
 /// Undo 0019, then revoke the agent of `f`. Returns the phase of each of its calls and what ended
 /// it.
 async fn revoked_without_0019(f: &Fixture) -> Vec<(String, Option<String>)> {

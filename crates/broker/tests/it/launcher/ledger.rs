@@ -14,6 +14,8 @@ use warden_broker_proto::{AppRole, Id};
 
 use super::{AGENT, open_means_not_closed, trust};
 
+mod removal;
+
 /// How long a launch lives without a renewal.
 const LEASE: i64 = 900;
 
@@ -317,8 +319,13 @@ async fn an_app_without_its_role_has_no_live_launch() {
         let said = told(&broker, &key, &op).await;
         assert!(said.contains("its launch ended"), "{said}");
 
-        // Also the launch that asked for nothing: it must not live again with a new role.
-        assert_eq!(sweep(&broker).await, 2, "{loss:?}");
+        // Also the launch that asked for nothing: it must not live again with a new role. A removal
+        // ended both by itself.
+        let left = match loss {
+            Loss::AppRemoved | Loss::RoleRemoved => 0,
+            Loss::RoleOver => 2,
+        };
+        assert_eq!(sweep(&broker).await, left, "{loss:?}");
         assert_eq!(sweep(&broker).await, 0, "{loss:?}");
         let mut ended = [
             (named(&app), generation.to_string()),
@@ -342,8 +349,10 @@ async fn a_launch_that_was_swept_does_not_come_back_with_the_role() {
     let app = TrustedAppKey::new(&broker, "desk-app");
     trust(&broker, &app, AppRole::Launcher).await;
     let who = principal_of(&broker, &app).await;
+    // Its lease is not over when the role, which has an hour, is.
+    broker.clock.advance(3600 - 10);
     let generation = launch(&broker, &who).await;
-    remove(&broker, "desk-app", Some(AppRole::Launcher)).await;
+    broker.clock.advance(10);
     assert_eq!(sweep(&broker).await, 1);
 
     trust(&broker, &app, AppRole::Launcher).await;
@@ -367,8 +376,8 @@ async fn a_name_shared_with_a_removed_app_shares_no_launch() {
     let call_of_new = approved(&broker, &new, &generation).await;
     is_dead(&broker, &call_of_old).await;
 
-    // The sweep ends that of the old app only.
-    assert_eq!(sweep(&broker).await, 1);
+    // The removal ended that of the old app only, and nothing is left for the sweep.
+    assert_eq!(sweep(&broker).await, 0);
     let number = generation.to_string();
     assert_eq!(closed(&broker).await, [(named(&old), number)]);
     let by = stored_ending(&broker, &call_of_old).await;
@@ -413,11 +422,11 @@ async fn an_agent_and_an_app_with_one_generation_share_no_launch() {
 async fn the_sweep_closes_the_idle_launches_of_apps_in_batches() {
     let (broker, _) = with_agent().await;
     let app = launcher(&broker, "desk-app").await;
-    let removed = launcher(&broker, "other-app").await;
+    let other = launcher(&broker, "other-app").await;
     let of_agent = launch(&broker, &agent()).await;
     let mut lapsed = Vec::new();
     for _ in 0..35 {
-        for who in [&app, &removed] {
+        for who in [&app, &other] {
             let generation = launch(&broker, who).await;
             lapsed.push((named(who), generation.to_string()));
         }
@@ -427,7 +436,6 @@ async fn the_sweep_closes_the_idle_launches_of_apps_in_batches() {
     let live = launch(&broker, &app).await;
     assert_eq!(sweep(&broker).await, 0);
     broker.clock.advance(1);
-    remove(&broker, "other-app", None).await;
     assert_eq!(sweep(&broker).await, 64);
     assert_eq!(closed(&broker).await.len(), 64);
     assert_eq!(sweep(&broker).await, 6);
@@ -491,6 +499,7 @@ async fn a_role_given_again_after_a_gap_revives_no_launch() {
             .collect();
         expected.sort();
         assert_eq!(closed(&broker).await, expected);
+        broker.state().requests.flush_waiting_entries().await;
         let entries = broker.audit_events("proxy_launch_closed").await;
         assert_eq!(entries.len(), 3, "{entries:?}");
 
@@ -515,12 +524,14 @@ async fn a_corrected_clock_revives_no_launch_across_a_gap_in_the_role() {
     let forgotten = launch(&broker, &who).await;
     broker.clock.advance(86400 + LEASE);
     trust(&broker, &app, AppRole::Launcher).await;
+    // The role has an hour.
+    broker.clock.advance(3600 - 10);
     let started = broker.clock.now();
     let idle = launch(&broker, &who).await;
     let generation = launch(&broker, &who).await;
     let op = approved(&broker, &who, &generation).await;
-    remove(&broker, "desk-app", Some(AppRole::Launcher)).await;
 
+    // Both the role and the leases are over.
     broker.clock.advance(LEASE);
     trust(&broker, &app, AppRole::Launcher).await;
     let by = stored_ending(&broker, &op).await;
@@ -627,7 +638,7 @@ async fn a_call_under_way_is_cut_when_the_role_of_its_app_ends() {
     let cut = within_hang("the end of the call", sent).await;
     assert!(matches!(cut, Err(Error::Uncertain)), "{cut:?}");
     assert_eq!(status(&broker, &op).await, Status::Uncertain);
-    assert_eq!(sweep(&broker).await, 1);
+    assert_eq!(sweep(&broker).await, 0);
     let by = stored_ending(&broker, &op).await;
     assert_eq!(by.as_deref(), Some("launch closed"));
 }
@@ -676,10 +687,9 @@ async fn an_unusable_clock_sweeps_no_launch_of_an_app() {
 
     broker.clock.set(FAR_FUTURE);
     remove(&broker, "desk-app", Some(AppRole::Launcher)).await;
-    assert_eq!(sweep(&broker).await, 0);
     broker.clock.set(now);
     is_dead(&broker, &op).await;
-    assert_eq!(sweep(&broker).await, 1);
+    assert_eq!(sweep(&broker).await, 0);
     let ended = (named(&app), generation.to_string());
     assert_eq!(closed(&broker).await, [ended]);
 }
