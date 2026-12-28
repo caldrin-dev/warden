@@ -334,7 +334,9 @@ call](proxy-operation.md#how-a-call-to-tailscale-is-sent). A row has the request
 broker was about to make the identity, its ID, until when a token of it can work, when to try again a deletion
 that Tailscale refused, when it was deleted, and the scope or tag that Tailscale or warden refused, if one was.
 It never has a token. A token may still work only if the row has a time until when, and none of deletion.
-A row without either is of an identity that Tailscale may have made without saying so, and warden got no token of it.
+A row without either has no token that works, as far as the broker knows. It is of a call that is under way, of an
+identity that Tailscale may have made without saying so (then it has no ID), or of one that got no token and
+could not be deleted yet.
 
 It deletes nothing. The service role needs `SELECT`, `INSERT` and `UPDATE` on it, and no `DELETE`:
 
@@ -416,8 +418,10 @@ Bearer agents are ineligible. Insert a `proxy_launcher_policy`
 row containing the enrolled agent name, the view's `key_fingerprint`,
 project ID, lowercase repository, target name and canonical HTTPS origin
 without a trailing slash. For example, a repository can be `example/service`
-and its origin `https://cluster.example:4646`. Use the same project ID
-and repository in the host launcher's checkout policy.
+and its origin `https://cluster.example:4646`. The origin of a [Tailscale
+target](1password-items.md#tailscale-target) is `https://api.tailscale.com`. Use the same project ID
+and repository in the host launcher's checkout policy. A checkout that launches to several
+targets needs a row for each.
 
 Policies start empty. To change a binding close the old launch, remove
 the old policy row and insert a fresh row. Never edit the revision,

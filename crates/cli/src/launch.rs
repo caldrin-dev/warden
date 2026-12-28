@@ -21,6 +21,7 @@ mod broker;
 mod call;
 mod caller;
 mod lease;
+mod provider;
 mod supervisor;
 mod tls;
 pub(super) use supervisor::{Options, enrolled, run};
@@ -108,26 +109,18 @@ fn isolate() -> Result<()> {
     certificate.push(&trust);
     let mut input = OsString::from("INPUT=");
     input.push(std::env::var_os("WARDEN_LAUNCH_INPUT").unwrap_or_else(|| "/dev/null".into()));
+    let tailnet = args.next().context("missing tailnet")?;
+    let tailnet = tailnet.to_str().context("invalid tailnet")?;
+    let tailnet = Some(tailnet).filter(|name| !name.is_empty());
     let client = args.next().context("missing client")?;
     let executable = Path::new(&client).canonicalize()?;
     let mut binding = OsString::from("CLIENT=");
     binding.push(&executable);
-    let addr = format!("http://127.0.0.1:{port}");
     setsid()?;
     check_descriptors()?;
     Err(std::process::Command::new("/usr/bin/sandbox-exec")
         .env_clear()
-        .env("NOMAD_ADDR", format!("https://127.0.0.1:{port}"))
-        .env("NOMAD_CACERT", &trust)
-        // Avoid a separate agent/self request for UI links.
-        .env("NOMAD_CLI_SHOW_HINTS", "false")
-        .env("CURL_CA_BUNDLE", &trust)
-        .env("SSL_CERT_FILE", &trust)
-        .env("REQUESTS_CA_BUNDLE", &trust)
-        .env("HTTP_PROXY", &addr)
-        .env("HTTPS_PROXY", &addr)
-        .env("http_proxy", &addr)
-        .env("https_proxy", &addr)
+        .envs(provider::environment(tailnet, port, &trust))
         .current_dir("/")
         .arg("-D")
         .arg(binding)
@@ -174,9 +167,11 @@ pub(super) struct Launch {
 }
 
 impl Launch {
+    /// Start `client`, whose calls go to `origin`: to `tailnet` there, or to a Nomad cluster
+    /// without one.
     pub(super) async fn spawn(
         client: &Path,
-        origin: &url::Url,
+        (origin, tailnet): (&url::Url, Option<&str>),
         input: &Path,
         stdin: Stdio,
         args: impl FnOnce(SocketAddr) -> Vec<String>,
@@ -191,6 +186,7 @@ impl Launch {
             .arg(BOOTSTRAP)
             .arg(local.port().to_string())
             .arg(tls.certificate())
+            .arg(tailnet.unwrap_or_default())
             .arg(client)
             .args(args(local))
             .stdin(stdin)
@@ -359,7 +355,7 @@ async fn check_route(route: tls::Route) -> Result<()> {
         let origin = url::Url::parse("https://check.invalid/")?;
         let mut launch = Launch::spawn(
             Path::new("/usr/bin/curl"),
-            &origin,
+            (&origin, None),
             Path::new("/dev/null"),
             Stdio::null(),
             |local| {

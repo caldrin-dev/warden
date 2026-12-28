@@ -1,7 +1,7 @@
 //! Use the enrolled device or signer. No bearer fallback, ambient HTTP
 //! proxy or redirects. Nothing is sent twice but a status poll.
 
-use std::time::Duration;
+use std::{sync::OnceLock, time::Duration};
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -15,14 +15,14 @@ use warden_broker_proto::{
     doctor::sanitize,
     launch::{
         Close, Create, Deploy, Entry, Execute, LAUNCH_PROTOCOL, LIVE_SECS, Reference, Register,
-        Registered, Reply, Request, Status, Transport, not_sent,
+        Registered, Reply, Request, Status, Transport, not_sent, not_sent_call,
     },
-    operation::{self, Operation, Principal},
+    operation::{self, Operation, Principal, Provider},
     signing::Audience,
 };
 use zeroize::Zeroizing;
 
-use super::{call::Call, supervisor::controller::Channel};
+use super::{call::Call, provider::Rules, supervisor::controller::Channel};
 use crate::{config::Config, sign::Signer, unix_now};
 mod refused;
 pub(super) mod stream;
@@ -92,9 +92,13 @@ impl Proposal {
             1..120 => format!(", for up to {seconds} seconds"),
             _ => format!(", for up to {} minutes", (seconds + 30) / 60),
         };
+        let provider = match scope.provider {
+            Provider::Nomad { .. } => "nomad",
+            Provider::Tailscale { .. } => "tailscale",
+        };
         format!(
             "warden: {what} waits for the owner's approval{time}. Let this command run: once it \
-             stops waiting, the request is over. `warden request nomad` asks for such calls \
+             stops waiting, the request is over. `warden request {provider}` asks for such calls \
              before you start long work"
         )
     }
@@ -111,6 +115,8 @@ pub(super) struct Broker {
     controller: Option<Channel>,
     poll: Duration,
     pub(super) registration: Register,
+    /// The tailnet that the target is, once the broker said so.
+    tailnet: OnceLock<String>,
 }
 
 impl Broker {
@@ -155,6 +161,7 @@ impl Broker {
             controller,
             poll: POLL,
             registration,
+            tailnet: OnceLock::new(),
         })
     }
 
@@ -249,7 +256,14 @@ impl Broker {
     pub(super) async fn register(&self) -> Result<Registered> {
         let refused = match self.renew().await {
             Err(e) if e.is::<Refused>() => e,
-            done => return done,
+            done => {
+                let registered = done?;
+                if let Some(tailnet) = &registered.tailnet {
+                    ensure!(!tailnet.is_empty(), "the broker named no tailnet");
+                    self.tailnet.get_or_init(|| tailnet.clone());
+                }
+                return Ok(registered);
+            }
         };
         match self.info().await {
             Ok(info) if info.launch_protocol < LAUNCH_PROTOCOL => {
@@ -257,6 +271,16 @@ impl Broker {
             }
             _ => Err(refused),
         }
+    }
+
+    /// The tailnet that the calls of this launch go to, or `None` if they go to a Nomad cluster.
+    pub(super) fn tailnet(&self) -> Option<&str> {
+        self.tailnet.get().map(String::as_str)
+    }
+
+    /// What the launcher does with those calls.
+    pub(super) fn rules(&self) -> &'static Rules {
+        Rules::of(self.tailnet())
     }
 
     async fn info(&self) -> Result<InfoResponse> {
@@ -317,16 +341,20 @@ impl Broker {
         self.proposal(created, request, deployment)
     }
 
-    /// Why the call of `reference`, whose send gave no result, was never sent, if the broker
-    /// says that it was not.
-    pub(super) async fn never_sent(&self, reference: &Reference) -> Option<anyhow::Error> {
+    /// Why the call of `reference` to `target`, whose send gave no result, was never sent, if
+    /// the broker says that it was not.
+    pub(super) async fn never_sent(
+        &self,
+        reference: &Reference,
+        target: &str,
+    ) -> Option<anyhow::Error> {
         let entry = self.exchange::<Entry>("/v1/launch/status", reference);
         let Status::NeverSent { status } = entry.await.ok()?.status else {
             return None;
         };
         let envelope = STANDARD.decode(&reference.operation_b64).ok()?;
         let op = Operation::decode(&envelope).ok()?;
-        let words = not_sent(op.scope().provider.name(), status);
+        let words = not_sent_call(&op.scope().provider, target, status);
         Some(Refused::new(StatusCode::SERVICE_UNAVAILABLE, Some(words), None).into())
     }
 
@@ -353,8 +381,13 @@ impl Broker {
         };
         let op = Operation::parse(&STANDARD.decode(&reference.operation_b64)?, unix_now())?;
         let scope = op.scope();
+        let provider = match &scope.provider {
+            Provider::Tailscale { tailnet } => Some(tailnet.as_str()),
+            Provider::Nomad { .. } => None,
+        };
         ensure!(
-            scope.audience == *self.login.audience()
+            provider == self.tailnet()
+                && scope.audience == *self.login.audience()
                 && scope.principal == Principal::Agent(self.agent.clone())
                 && scope.session == self.registration.session
                 && scope.generation == self.registration.generation

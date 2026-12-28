@@ -235,7 +235,7 @@ fn every_listed_operation_has_an_action_and_its_scopes() {
             assert_ne!(known(&line, body), None, "{line}");
             match call(&line, body).unwrap().needs {
                 Needs::Known { scopes, .. } => needed.extend(scopes),
-                Needs::Ceiling => panic!("{line} is unknown"),
+                Needs::Ceiling | Needs::Nothing => panic!("{line} is unknown"),
             }
         }
         assert_eq!(needed, scopes, "{line}");
@@ -448,9 +448,6 @@ fn what_tailscale_does_not_document_is_unclassified() {
         ("GET /api/v2/tailnet/-/logging/other/stream", ""),
         ("PATCH /api/v2/tailnet/-/contacts/other", "{}"),
         ("DELETE /api/v2/device/n1/attributes/node:os", ""),
-        // An answer to these can be a token.
-        ("POST /api/v2/oauth/token", "client_id=a"),
-        ("POST /api/v2/oauth/token-exchange", "client_id=a&jwt=b"),
         // These act on more than one tailnet, or on invites that no action names.
         ("POST /api/v2/organizations/-/tailnets", "{}"),
         ("POST /api/v2/device-invites/-/accept", "{}"),
@@ -458,6 +455,53 @@ fn what_tailscale_does_not_document_is_unclassified() {
     ] {
         assert_eq!(known(line, body), None, "{line} {body}");
     }
+}
+
+/// The tool sends a credential of its own there, so no spelling may get one of warden's.
+#[test]
+fn a_login_of_the_tool_needs_no_token_of_wardens() {
+    for (line, body) in [
+        ("POST /api/v2/oauth/token", "client_id=a&client_secret=b"),
+        ("POST /api/v2/oauth/token?x=1", "client_id=a"),
+        ("POST /api/v2/oauth/token/", "client_id=a"),
+        ("POST /api/v2/oauth/%74oken", "client_id=a"),
+        ("POST /api/v2/oauth%2Ftoken-exchange", "client_id=a"),
+        ("POST /api/v2/oauth/token-exchange", "client_id=a&jwt=b"),
+        ("POST /api/v2/OAuth/token-exchange", "client_id=a&jwt=b"),
+        ("GET /api/v2/oauth/no-such-thing", ""),
+    ] {
+        let found = call(line, body).unwrap();
+        let action = permission::Action::Tailscale(Action::LogIn);
+        assert_eq!(found.permission.action, action, "{line}");
+        assert_eq!(found.permission.resource, None, "{line}");
+        assert_eq!(found.needs, Needs::Nothing, "{line}");
+        assert!(found.effects.contains("no token of its own"), "{line}");
+        assert!(found.disclosure.contains("a real token"), "{line}");
+    }
+    // Not read as logins: unknown calls, which get a token of warden's.
+    for path in [
+        "/api/v2/oauth/x%2f..%2f..%2fdevice/n1",
+        "/api/v2/%256fauth/token-exchange",
+        "/api/v2/oauth;a/token-exchange",
+    ] {
+        let found = call(&format!("POST {path}"), "").unwrap();
+        let action = permission::Action::Tailscale(Action::Unclassified {
+            method: "POST".to_owned(),
+            path: path.to_owned(),
+        });
+        assert_eq!(found.permission.action, action, "{path}");
+        assert_eq!(found.needs, Needs::Ceiling, "{path}");
+    }
+    assert!(Action::LogIn.danger().unwrap().contains("cannot end it"));
+    let refused = Action::LogIn.check(None, &on_tailnet());
+    assert!(refused.unwrap_err().contains("ahead"));
+    assert!(!Action::names().contains("log_in"));
+    // Nor by the words for a call that warden does not know.
+    let unknown = Action::Unclassified {
+        method: "POST".to_owned(),
+        path: "/api/v2/oauth/token-exchange".to_owned(),
+    };
+    assert!(unknown.check(None, &on_tailnet()).is_err());
 }
 
 #[test]

@@ -402,7 +402,9 @@ Agents can request [Nomad job names and status](docs/agent-usage.md#nomad-worklo
 with a 15-minute API grant. Only a passkey decision can save a recurring rule.
 
 On macOS, the [standalone launcher](docs/agent-usage.md#standalone-launcher)
-can run the stock Nomad CLI without a controller. Request an exact operation
+can run the stock Nomad CLI, or a single program such as `curl` for [Tailscale's
+API](docs/agent-usage.md#tailscales-api), without a controller. It runs no shell script and no
+tool that starts other programs, such as Terraform. Request an exact operation
 up front or review it when the tool sends the request. Each operation is a
 [request](docs/proxy-operation.md#a-call-is-a-request) like any other: the owner finds it
 in Pending and History, and decides on it with a passkey. [Upgrade the broker and CLI](docs/upgrading.md#upgrading-to-0350)

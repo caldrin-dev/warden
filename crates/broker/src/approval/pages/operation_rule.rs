@@ -4,7 +4,7 @@ use maud::{Html, html};
 use warden_broker_proto::AgentName;
 
 use super::format::utc_parts;
-use super::operation_details::whole_warning;
+use super::operation_details::{OTHER_TAILNET, whole_warning};
 use crate::operation::permission::Reach;
 use crate::requests::automatic::{OperationScope, Rule};
 
@@ -43,7 +43,7 @@ pub(super) fn permission(agent: &AgentName, scope: &OperationScope) -> Html {
                 Reach::Namespace | Reach::EveryRegion => { " in " (namespace) }
                 Reach::ById => { " of " (namespace) }
                 Reach::ByIdInAnyRegion => { " of " (namespace) " and any region" }
-                Reach::Cluster | Reach::Tailnet | Reach::Unknown => "",
+                Reach::Cluster | Reach::Tailnet | Reach::OfCredential | Reach::Unknown => "",
             }
             @if scope.logs { ", and read one log of each deployment" }
         }
@@ -61,6 +61,7 @@ pub(super) fn permission(agent: &AgentName, scope: &OperationScope) -> Html {
                 "Nomad finds it by ID, whatever namespace the call names. It can also be in \
                  another region than the call names."
             },
+            Reach::OfCredential => p.detail { (OTHER_TAILNET) },
             Reach::Unknown => p.detail {
                 "The rule is for calls that name " (namespace) " and this region. Warden cannot \
                  tell whether that limits them."

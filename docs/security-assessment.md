@@ -19,7 +19,9 @@ scopes and tags of that call, sends the call with the child's token and deletes 
 a broker that cannot delete a child leaves a token that works for up to an hour, with the scopes and tags of
 that one call. Only the broker had it, and it is not stored. The broker tries again within ten minutes, usually after one, and
 History and doctor show it. A call that warden does not know gets nearly the whole ceiling, and its page says so
-in red. An auth key or an invite link in an answer goes to the agent and outlives the call. This is part
+in red. An auth key or an invite link in an answer goes to the agent and outlives the call. If a tool logs in
+with a credential of its own, the call has no token of warden's, and its page says in red that the session can
+receive a real token that warden does not limit. This is part
 of risks 1, 8 and 10, whose ratings do not change: the owner decides each call or type of call, and chooses
 the parent's scopes. The state version rises to 7, so 0.38.0 refuses the database, and going back means
 restoring the backup. It was tested against a fake of Tailscale's API, not yet against the service. See

@@ -4,7 +4,9 @@
 //! something else.
 
 use http::Method;
+use warden_broker_proto::tailscale::is_login;
 
+use self::words::OWN_CREDENTIAL;
 use super::{Refusal, Request};
 use crate::operation::permission::{self, Permission};
 
@@ -78,6 +80,9 @@ pub enum Action {
     ReadServices,
     ChangeService,
     DeleteService,
+    /// Any call to Tailscale's own login, below `/api/v2/oauth`. The tool logs in with a
+    /// credential of its own, so warden adds none.
+    LogIn,
     /// Any other call, by exactly its method and its path without the query.
     Unclassified {
         method: String,
@@ -139,6 +144,17 @@ pub(super) struct Found {
 /// Refuse a call that Tailscale surely refuses, as it names no tag.
 pub(super) fn find(request: Request<'_>) -> Result<Found, Refusal> {
     let path = request.path_and_query.path();
+    // Before all else: a path that reads as a login, decoded once and with its dot segments
+    // resolved, gets no token of warden's. Other spellings, such as `x%2f..%2f..` after `oauth`,
+    // `%256fauth` or `oauth;a`, are unknown calls: the owner is warned, and they get one.
+    if is_login(path) {
+        return Ok(Found {
+            disclosure: Action::LogIn.disclosure(),
+            permission: Action::LogIn.on(None),
+            needs: Needs::Nothing,
+            effects: OWN_CREDENTIAL.to_owned(),
+        });
+    }
     let known = routes::parts(path)
         .and_then(|parts| created_key(request, &parts).or_else(|| on_path(request, &parts)));
     let Some(found) = known else {

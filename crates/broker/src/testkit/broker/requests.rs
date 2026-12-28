@@ -23,6 +23,7 @@ use warden_broker_proto::{
 };
 
 use super::{TestBroker, TestResponse};
+use crate::policy::TailscaleTarget;
 use crate::requests::Clock;
 use crate::testkit::{CapturingNotifier, TEST_ORIGIN, TEST_OWNER};
 use crate::{agents, delegate};
@@ -59,14 +60,36 @@ impl TestBroker {
         agent
     }
 
+    /// Bind the disposable launcher to the tailnet `target` alone, as `tailnet-01`, and read
+    /// what its parent identity holds.
+    ///
+    /// # Panics
+    /// If test setup fails.
+    pub async fn enroll_tailscale_launcher(&self, target: TailscaleTarget) -> PrivateKey {
+        let key = self
+            .add_signing_agent("build-agent", Algorithm::Ed25519)
+            .await;
+        self.launcher_policy("tailnet-01", &target.origin.origin().ascii_serialization())
+            .await;
+        self.backend.set_issuer(true);
+        self.backend.set_tailscale("tailnet-01", Some(target));
+        let (backend, clock) = (self.state.backend.as_ref(), self.state.clock.as_ref());
+        self.state.ceilings.refresh(backend, clock).await;
+        key
+    }
+
     async fn nomad_policy(
         &self,
         fields: std::collections::HashMap<String, zeroize::Zeroizing<String>>,
     ) {
-        sqlx::query("INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
-            SELECT name,key_fingerprint,'33333333333333333333333333333333','example/service','cluster',$1 FROM agent_identities WHERE name='build-agent'")
-            .bind(fields["origin"].as_str()).execute(&self.state.pool).await.unwrap();
+        self.launcher_policy("cluster", &fields["origin"]).await;
         self.backend.set_nomad(fields);
+    }
+
+    async fn launcher_policy(&self, target: &str, origin: &str) {
+        sqlx::query("INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
+            SELECT name,key_fingerprint,'33333333333333333333333333333333','example/service',$1,$2 FROM agent_identities WHERE name='build-agent'")
+            .bind(target).bind(origin).execute(&self.state.pool).await.unwrap();
     }
 
     /// Add an agent and return its key.

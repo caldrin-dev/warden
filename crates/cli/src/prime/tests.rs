@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
@@ -373,9 +374,12 @@ fn the_brief_offers_name_each_tailnet() {
         })
         .into();
     assert_eq!(brief_offers(&offers), "Tailscale: tailnet-01, tailnet-02");
+    assert_eq!(kept(&offers), HashSet::from([Section::Tailscale]));
     offers.tailscale.clear();
+    assert_eq!(kept(&offers), HashSet::new());
     offers.unavailable = vec![OfferPart::Tailscale];
     assert_eq!(brief_offers(&offers), "Tailscale: could not be read");
+    assert_eq!(kept(&offers), HashSet::from([Section::Tailscale]));
 }
 
 #[test]

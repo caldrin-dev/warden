@@ -25,6 +25,7 @@ async fn proxy_launch_after_hostname_lookup() {
             "--internal-isolated-client",
             "1",
             "/dev/null",
+            "",
             "/usr/bin/true",
         ])
         .output()
@@ -65,6 +66,8 @@ fn stock_client_cannot_use_an_unrelated_loopback_port() {
         .arg("--internal-isolated-client")
         .arg(own.local_addr().unwrap().port().to_string())
         .arg("/private/etc/ssl/cert.pem")
+        // It goes to no tailnet.
+        .arg("")
         .args(["/usr/bin/curl", "-q", "--noproxy", "*", "--max-time", "1"])
         .arg(format!("http://{}/", other.local_addr().unwrap()))
         .status()

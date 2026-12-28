@@ -25,7 +25,7 @@ needs nothing else to ask for access. The reasoning behind these rules is in
     signature. Put this line in the agent's `AGENTS.md` or `CLAUDE.md`:
 
     ```markdown
-    Run `warden prime` before a task that needs an SSH host, an API secret, GitHub, commit signing or a release.
+    Run `warden prime` before a task that needs an SSH host, an API secret, GitHub, commit signing, a release or Tailscale's API.
     ```
 
 - **Pasting the block**, the fallback for an agent with no shell access at
@@ -74,7 +74,7 @@ At the start of long work, check what the task needs, so that the person is not
 needed in the middle of it. `warden check` asks nobody and takes the arguments of
 `warden request` without `--goal`, `--session` and `--link`, such as
 `warden check ssh build-01 --user deploy --for 8h` (also `api`, `signing`,
-`github`, `release` and `nomad`). It exits 0 if all of it is allowed, and 5 if not: then
+`github`, `release`, `nomad` and `tailscale`). It exits 0 if all of it is allowed, and 5 if not: then
 ask for what is missing before you start, while the person is there. For several
 permissions, write a list and ask in one go, so that the person decides once:
 
@@ -103,6 +103,29 @@ Others are `read_job web`, `list_jobs` and `read_logs`; the answer to a wrong na
 lists all. In `needs.json`, one is `{"access": {"kind": "permission",
 "action": {"nomad": "deploy_job"}, "resource": "web"}, "secs": 28800}`. There is no
 grant to revoke: tell the person if the calls are not needed any more.
+
+<!-- warden:section tailscale -->
+Tailscale's API, on macOS, in the root of the checkout that is enrolled for `warden
+launch`. `<target>` is a tailnet that `warden list` shows:
+
+```sh
+warden launch --target <target> --goal "<what and why>" -- \
+  curl -q -fsS https://api.tailscale.com/api/v2/tailnet/-/devices
+```
+
+Each call waits for the person, unless they allowed that kind of call before. No key is
+needed: warden adds its own, and takes out any that you send. `-` is the tailnet. The tool must be a single program
+such as `curl`: shell scripts, `python3`, `ruby` and Terraform do not work, and programs written in Go are not tested. For long work, ask ahead for each kind of
+call, such as `list_devices`, `read_policy` or `read_device <id>`:
+
+```sh
+warden check tailscale list_devices --for 8h || \
+  warden request tailscale list_devices --for 8h --goal "<what and why>"
+```
+
+The `tailscale` command on this machine does not go through warden. It acts on the machine itself: do
+not use it to change something that warden would ask about.
+<!-- warden:end -->
 
 <!-- warden:section ssh -->
 SSH, as the least privileged user that can do the work:

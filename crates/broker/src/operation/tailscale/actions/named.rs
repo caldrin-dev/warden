@@ -13,14 +13,17 @@ impl Action {
     /// Each action that an agent can ask for by its name alone, with what its resource is.
     pub(in crate::operation) fn names() -> String {
         names::list(|action: &Self| {
-            (!action.is_own_login()).then(|| action.resource().unwrap_or_default())
+            (!action.needs_the_call()).then(|| action.resource().unwrap_or_default())
         })
     }
 
-    /// Whether only a call itself shows that it does this, as the agent does not know the
-    /// identity.
-    const fn is_own_login(&self) -> bool {
-        matches!(self, Self::ChangeOwnLogin | Self::DeleteOwnLogin)
+    /// Whether the owner decides on this only with the call itself in sight: one on warden's own
+    /// login, whose identity the agent does not know, and one with a credential of the tool.
+    const fn needs_the_call(&self) -> bool {
+        matches!(
+            self,
+            Self::ChangeOwnLogin | Self::DeleteOwnLogin | Self::LogIn
+        )
     }
 
     /// How an agent is told to name what this action is done to, if it names something.
@@ -45,7 +48,7 @@ impl Action {
         let Provider::Tailscale { tailnet } = provider else {
             return Err("this action is one of Tailscale, and the provider is another");
         };
-        if self.is_own_login() {
+        if self.needs_the_call() {
             return Err(
                 "this action cannot be asked for ahead: make the call, and the owner decides",
             );

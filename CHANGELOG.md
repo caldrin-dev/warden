@@ -38,9 +38,17 @@ the only way back**, and going back loses what happened since.
   `warden list` show the most that a call to it can be given.
 - The broker can send a call to Tailscale's API that you approve, once or with a rule. Each call gets an
   identity of its own, with only the scopes and tags that it needs, which is deleted after it. History says
-  if its token may still work, and the new doctor check `tailscale.children` lists what is left. `warden launch`
-  cannot be set up for a tailnet yet. The new broker needs [migration
+  if its token may still work, and the new doctor check `tailscale.children` lists what is left. The new
+  broker needs [migration
   0015](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380).
+- `warden launch` works for a tailnet: a single program such as `curl` calls Tailscale's API without a key, and each
+  call that it makes asks you first. Shell scripts, Terraform and other tools that start programs do not work in its
+  sandbox. If the tool logs in to Tailscale with a credential of its own, you are told that it can get a real token
+  that warden does not limit, and nothing of warden's is sent with it. One checkout can be enrolled for several targets, with `targets` in
+  `launch.toml` and `warden launch --target`. See [Tailscale's
+  API](https://github.com/caldrin-dev/warden/blob/main/docs/agent-usage.md#tailscales-api).
+- `warden check tailscale` and `warden request tailscale` ask ahead for a type of call to Tailscale, as
+  `nomad` does for Nomad, also in a `--file`. `warden prime` explains it where a tailnet is offered.
 - Approval pages say what a call to Tailscale's API does, warn when it is dangerous and list what
   a new or changed key can do. A call that warden cannot fully read is shown as unknown, in red. See [Tailscale
   calls](https://github.com/caldrin-dev/warden/blob/main/docs/proxy-operation.md#tailscale-calls).
@@ -61,6 +69,12 @@ the only way back**, and going back loses what happened since.
   login, or warden could not log in or set the call up, now says `Not sent: … Nothing was
   changed, and you can ask again.` in History, to the agent and to the launcher. It used to read as one that may
   have been carried out.
+
+### Fixed
+
+- A call to Nomad whose URL warden cannot send exactly as it is written, such as one with a `'` in
+  its query, is refused before you are asked, and the agent is told how to write it. Until now you were
+  asked, and once you approved it the call failed as if warden could not log in to Nomad.
 
 ## [0.38.0] - 2026-12-27
 

@@ -23,11 +23,20 @@ impl SecretBackend for FakeBackend {
     }
 
     async fn tailscale(&self, name: &TargetName) -> Result<TailscaleTarget, PolicyError> {
+        if let Some(left) = self.tailscale_reads_left.lock().unwrap().as_mut() {
+            *left = left
+                .checked_sub(1)
+                .ok_or_else(|| PolicyError::Unavailable("connect down".to_owned()))?;
+        }
         let targets = self.list_tailscale().await?;
         let found = targets.into_iter().find(|(target, _)| target == name);
         found
             .map(|(_, target)| target)
             .ok_or_else(|| PolicyError::NotFound(name.to_string()))
+    }
+
+    fn is_tailscale(&self, origin: &str) -> bool {
+        self.tailscale_origin.lock().unwrap().as_deref() == Some(origin)
     }
 
     async fn list_tailscale(&self) -> Result<Vec<(TargetName, TailscaleTarget)>, PolicyError> {

@@ -51,6 +51,10 @@ pub(crate) struct Options {
     /// Require an enrolled controller and its private launch channel on stdin.
     #[arg(long)]
     managed: bool,
+    /// Where the calls go: one of the targets that this checkout is enrolled for (default: the
+    /// `target` of its launch.toml).
+    #[arg(long)]
+    target: Option<TargetName>,
     /// The operation's purpose, shown to the owner.
     #[arg(long)]
     goal: Goal,
@@ -71,6 +75,9 @@ struct Profile {
     target: TargetName,
     broker_ca: Option<PathBuf>,
     controller: Option<PathBuf>,
+    /// Those that a launch can name instead of `target`.
+    #[serde(default)]
+    targets: Vec<TargetName>,
     tools: std::collections::BTreeMap<String, PathBuf>,
 }
 
@@ -134,6 +141,24 @@ impl Profile {
         Ok(value)
     }
 
+    /// The target that `asked` names, or that of a launch which names none.
+    ///
+    /// # Errors
+    /// One that this checkout is not enrolled for.
+    fn target(&self, asked: Option<&TargetName>) -> Result<TargetName> {
+        let asked = asked.unwrap_or(&self.target);
+        let enrolled = || std::iter::once(&self.target).chain(&self.targets);
+        ensure!(
+            enrolled().any(|target| target == asked),
+            "this checkout is not enrolled for the target {asked}. It is for: {}",
+            enrolled()
+                .map(TargetName::as_str)
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        Ok(asked.clone())
+    }
+
     fn paths(&self, tool: &str, input: Option<&Path>) -> Result<(PathBuf, PathBuf)> {
         let executable = self.tools.get(tool).context("tool not enrolled")?;
         ensure!(
@@ -165,12 +190,14 @@ impl Profile {
 pub(crate) fn enrolled() -> Result<Launches> {
     let Profile {
         target,
+        targets,
         project,
         repository,
         ..
     } = Profile::load()?;
     Ok(Launches {
         target,
+        others: targets,
         project,
         repository,
     })
@@ -178,6 +205,7 @@ pub(crate) fn enrolled() -> Result<Launches> {
 
 pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<()> {
     let profile = Profile::load()?;
+    let target = profile.target(options.target.as_ref())?;
     let (tool, args) = options.command.split_first().context("missing tool")?;
     let (client, input) = profile.paths(tool, options.input.as_deref())?;
     let deployment = options
@@ -204,7 +232,7 @@ pub(crate) async fn run(options: Options, operation: Option<PathBuf>) -> Result<
         generation: Id::random(),
         project: profile.project,
         repository: profile.repository,
-        target: profile.target,
+        target,
         goal: options.goal,
     };
     let ca = profile
@@ -349,6 +377,15 @@ async fn supervise(
     deployment: Option<deploy::Workflow>,
 ) -> Result<()> {
     let registration = broker.register().await?;
+    ensure!(
+        registration.tailnet.is_none() || deployment.is_none(),
+        "only a Nomad cluster takes a deployment, and this target is a tailnet"
+    );
+    // Only a stream takes the input, and a tool that reads it would wait for ever.
+    ensure!(
+        registration.tailnet.is_none() || !tool.interactive,
+        "--stdin is for an exec session of Nomad, and this target is a tailnet"
+    );
     let origin = registration.origin.parse()?;
     let end = registration.end_before;
     let lease = end.saturating_sub(unix_now());
@@ -412,7 +449,8 @@ impl Session<'_> {
         } else {
             Stdio::null()
         };
-        Launch::spawn(&self.tool.client, &self.origin, input, stdin, |_| argv).await
+        let to = (&self.origin, self.broker.tailnet());
+        Launch::spawn(&self.tool.client, to, input, stdin, |_| argv).await
     }
 
     async fn command(&self, args: &[String], step: Step<'_>) -> Result<()> {

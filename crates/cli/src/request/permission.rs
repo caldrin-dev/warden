@@ -1,5 +1,6 @@
-//! `warden request nomad`: ask the owner ahead for the calls that `warden launch` will make. An
-//! approval is a rule on the broker, so there is nothing to set up here.
+//! `warden request nomad` and `warden request tailscale`: ask the owner ahead for the calls that
+//! `warden launch` will make. An approval is a rule on the broker, so there is nothing to set up
+//! here.
 
 use anyhow::{Result, anyhow, bail};
 use warden_broker_proto::doctor::sanitize;

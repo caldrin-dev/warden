@@ -28,8 +28,8 @@ const STAYS_SECS: i64 = 3600 + 60;
 /// longest that a deletion waits, whatever Tailscale asks for.
 pub(crate) const LEFT_SECS: i64 = 600;
 
-/// How long after a deletion that failed the sweep tries again, in seconds, if Tailscale does
-/// not say.
+/// How long after a deletion or a list that failed the sweep tries again, in seconds, unless
+/// Tailscale asks for longer. Each sweep first reads the targets and what their parents hold.
 const AGAIN_SECS: i64 = 60;
 
 /// The child to make for an approved call.
@@ -243,7 +243,8 @@ impl Children {
     /// When to try again what got `refusal`.
     fn next_try(&self, refusal: &Refusal) -> i64 {
         let wait = refusal.retry_after.unwrap_or(AGAIN_SECS);
-        self.clock.now().saturating_add(wait.clamp(1, LEFT_SECS))
+        let wait = wait.clamp(AGAIN_SECS, LEFT_SECS);
+        self.clock.now().saturating_add(wait)
     }
 
     /// From when on the child of each call that is known to be over can be deleted.
@@ -265,9 +266,9 @@ impl Children {
     pub(crate) async fn sweep(&self) -> usize {
         let _alone = self.ceilings.sweeping.lock().await;
         // As for the ceilings: no pass would be valid.
-        let Some(now) = self.clock.usable_now() else {
+        if self.clock.usable_now().is_none() {
             return 0;
-        };
+        }
         let targets = match self.backend.list_tailscale().await {
             Ok(targets) if targets.is_empty() => return 0,
             Ok(targets) => targets,
@@ -296,6 +297,8 @@ impl Children {
                 }
             };
             let over = self.over().await;
+            // Not before: this sweep itself can have left a child for later, at another target.
+            let now = self.clock.now();
             for child in found.children {
                 let after = over.get(child.request.as_str()).copied();
                 // The clock may have been set back since.

@@ -364,6 +364,36 @@ fn verify_calls(case: Case, state: &Broker, result: &std::process::Output) {
 }
 
 #[tokio::test]
+async fn a_tailnet_takes_no_deployment() {
+    let broker = super::HttpsUpstream::start().await;
+    let key = warden_broker::test_keys::random_key(ssh_key::Algorithm::Ed25519);
+    let cli = super::SignedCli::new(&key);
+    let checkout = super::setup(&cli, &broker);
+    fs::write(checkout.join("job.json"), JOB).unwrap();
+    let profile = cli.config_path().with_file_name("launch.toml");
+    let original = fs::read_to_string(&profile).unwrap();
+    fs::write(profile, format!("{original}nomad = '/usr/bin/true'\n")).unwrap();
+    let registered = serde_json::json!({"origin":"https://api.invalid","tailnet":"example.ts.net",
+        "end_before":super::now() + 300});
+    let registered = super::Scripted::with_body(200, registered.to_string());
+    broker.script_route("/v1/launch/register", registered);
+    broker.script_route("/v1/launch/close", super::Scripted::status(204));
+    let result = tokio::process::Command::from(cli.command())
+        .current_dir(&checkout)
+        .args(["launch", "--goal", "deployment", "--input", "job.json"])
+        .args(["--deploy-index", "0", "--", "nomad"])
+        .output()
+        .await
+        .unwrap();
+    let said = String::from_utf8(result.stderr).unwrap();
+    assert!(said.contains("this target is a tailnet"), "{said}");
+    assert_eq!(result.status.code(), Some(1), "{said}");
+    let calls = broker.received();
+    let paths: Vec<_> = calls.iter().map(|call| &*call.path_and_query).collect();
+    assert_eq!(paths, ["/v1/launch/register", "/v1/launch/close"]);
+}
+
+#[tokio::test]
 async fn deployment_refuses_other_tools_commands_and_controller_scopes_before_registration() {
     let broker = super::HttpsUpstream::start().await;
     let cli = super::SignedCli::new(&warden_broker::test_keys::random_key(

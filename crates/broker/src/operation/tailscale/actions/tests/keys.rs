@@ -22,7 +22,7 @@ fn told(line: &str, body: &str) -> String {
 fn token(line: &str, body: &str) -> (Vec<&'static str>, Tags) {
     match call(line, body).unwrap().needs {
         Needs::Known { scopes, tags } => (scopes, tags),
-        Needs::Ceiling => panic!("{line} {body} is unknown"),
+        Needs::Ceiling | Needs::Nothing => panic!("{line} {body} is unknown"),
     }
 }
 
