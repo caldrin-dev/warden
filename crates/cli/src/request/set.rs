@@ -227,6 +227,17 @@ async fn read(file: &str) -> Result<Needs> {
     };
     let needs = from_file(file, key_for, Launches::here, offered_tailnets).await?;
     for (at, need) in needs.as_slice().iter().enumerate() {
+        ensure!(
+            !matches!(need.access, Access::Call(_)),
+            Exit::new(
+                EXIT_USAGE,
+                format!(
+                    "permission {} is one call that only a trusted app can ask for, for its \
+                     launch. Nothing was requested",
+                    at + 1
+                )
+            )
+        );
         if let Access::Ssh { public_key, .. } = &need.access {
             ensure!(
                 found.contains(public_key),

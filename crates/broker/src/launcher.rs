@@ -4,6 +4,7 @@
 pub mod cli;
 pub(crate) mod enrolment;
 pub(crate) mod lookups;
+pub(crate) mod words;
 
 pub use self::enrolment::{Entry, configure, show};
 pub use crate::delegate::{LeftOut, from_delegate};

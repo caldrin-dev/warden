@@ -10,10 +10,21 @@ phone's app has been tested with approver devices. The dependencies got routine 
 which was already in the tree, became a direct one. Risks 1, 8, 9, 10 and 11 are touched, and no rating
 changes.
 
-The upgrade needs migrations 0012 to 0019 with the broker stopped. They take the state version from 4 to
-11, so 0.38.0 refuses the migrated database, and the new broker refuses one without them. Going back means
+The upgrade needs migrations 0012 to 0020 with the broker stopped. They take the state version from 4 to
+12, so 0.38.0 refuses the migrated database, and the new broker refuses one without them. Going back means
 restoring the backup, which undoes what was ended since: see the [upgrade
 guide](upgrading.md#going-back-to-0380).
+
+**2026-12-28, a launcher's call among the requests.** The broker can store, list and name one call that a
+trusted app with the role `launcher` asks for. **No route creates one yet, so no access follows from it in this
+version**, and it could not be approved: the broker holds no bytes to send. Its request is the app's and no
+agent's: the database keeps the app's ID where an agent's name stands, in a form that no agent can have, so no
+agent can read, withdraw or use it, also not one with the app's name. The database refuses a call without an
+app, and anything but a call with one, for a body that it can read. The audit entry of the request has the app's
+ID beside its name, which a later app can have. It keeps the method, path, permissions
+and repository, and the SHA-256 of the call's bytes, never the query or the body. The request limits are those
+of agents and do not count such a call. No rating changes. The state version rises to 12, by migration 0020,
+and going back means restoring the backup. See [the threat model](threat-model.md#actors-and-trust).
 
 **2026-12-28, launches of trusted apps.** An app with the role `launcher` can now register a launch for a
 project that the operator enrolled, renew its lease and close it. Registering returns a credential of 32 random

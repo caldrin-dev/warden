@@ -241,6 +241,7 @@ impl Requests {
             AuditEvent::RequestCreated {
                 id: id.clone(),
                 agent: read.agent.clone(),
+                app_id: None,
                 fingerprint: fp.clone(),
                 summary: format!(
                     "GET {} for {}: {}",

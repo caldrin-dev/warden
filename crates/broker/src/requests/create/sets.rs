@@ -353,7 +353,7 @@ impl Requests {
             .iter()
             .zip(&rows)
             .map(|(m, (id, fp))| {
-                created_event(id, agent, fp, &m.checked.subject, &m.request, false)
+                created_event(id, agent, None, fp, &m.checked.subject, &m.request, false)
             })
             .collect::<Vec<_>>();
         let mut tx = begin_recorded(&self.audit, &self.pool, &events).await?;
@@ -383,6 +383,7 @@ impl Requests {
                 accepts_partial,
                 release: member.checked.release.as_ref(),
                 resolution: None,
+                app: None,
                 permissions: member.checked.permissions.as_ref(),
                 set: Some(InSet {
                     id: set,

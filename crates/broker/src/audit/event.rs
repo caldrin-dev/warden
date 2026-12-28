@@ -32,12 +32,16 @@ pub use self::relay::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AuditEvent {
-    /// An agent asked for access.
+    /// An agent asked for access, or a trusted app for one call.
     RequestCreated {
         /// Request id.
         id: Id,
-        /// Requesting agent.
+        /// Requesting agent, or the trusted app by its name, which no agent can have.
         agent: AgentName,
+        /// The ID of the trusted app, which no later app with its name has. Absent when an agent
+        /// asked, and so in every entry of 0.38.0 and older.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app_id: Option<Id>,
         /// Request fingerprint.
         fingerprint: Fingerprint,
         /// Free-text summary (never secrets).

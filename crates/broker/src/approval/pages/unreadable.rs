@@ -35,6 +35,42 @@ fn ends_with_agent(agent: Option<&AgentName>) -> Html {
     }
 }
 
+/// The name of who asked for a request, which is a trusted app if `is_app`.
+fn asker_name(name: Option<&AgentName>, is_app: bool) -> Html {
+    if is_app && name.is_none() {
+        return html! { "Unknown app" };
+    }
+    agent_name(name)
+}
+
+/// What ends the approved `call`, whose request has a damaged id. No command for agents ends one of
+/// a trusted app.
+fn call_ends(call: &UnreadableOperation) -> Html {
+    match &call.agent {
+        Some(app) if call.is_app => html! {
+            span.detail {
+                "Its id is damaged too, so it cannot be ended here. On the server, "
+                code { "warden-server app remove " (app) }
+                " removes that app and ends this with everything else it has."
+            }
+        },
+        agent => ends_with_agent(agent.as_ref()),
+    }
+}
+
+/// What ends the pending `request`, whose id is damaged. Removing a trusted app ends its requests
+/// by the launch that they name, which cannot be read here.
+fn request_ends(request: &UnreadableRequest) -> Html {
+    if request.is_app {
+        return html! {
+            span.detail {
+                "Its id is damaged too, so it cannot be ended here. It ends by itself when it expires."
+            }
+        };
+    }
+    ends_with_agent(request.agent.as_ref())
+}
+
 /// `time` as a date, unless it is damaged or is none.
 fn date(time: Option<i64>) -> Option<String> {
     time.filter(|time| (0..FAR_FUTURE).contains(time))
@@ -88,7 +124,7 @@ pub(super) fn operation(call: &UnreadableOperation, now: i64) -> Html {
             @if let Some(id) = &call.request {
                 @let (who, named) = (format!("agent-{id}"), format!("request-{id}"));
                 div.field.tight {
-                    span.who #(who) { (agent_name(call.agent.as_ref())) }
+                    span.who #(who) { (asker_name(call.agent.as_ref(), call.is_app)) }
                     (note)
                 }
                 (operation_access::live_area(id, call.state))
@@ -98,8 +134,8 @@ pub(super) fn operation(call: &UnreadableOperation, now: i64) -> Html {
                         aria-describedby=(format!("{who} {named}")) { "Revoke" }
                 }
             } @else {
-                div.field.tight { span.who { (agent_name(call.agent.as_ref())) } }
-                div.field.tight { (note) (ends_with_agent(call.agent.as_ref())) }
+                div.field.tight { span.who { (asker_name(call.agent.as_ref(), call.is_app)) } }
+                div.field.tight { (note) (call_ends(call)) }
             }
         }
     }
@@ -117,7 +153,7 @@ pub(super) fn request(request: &UnreadableRequest) -> Html {
         @if let Some(id) = &request.id {
             @let (who, named) = (format!("agent-{id}"), format!("request-{id}"));
             section.card.pending data-request=(id) {
-                h2.who #(who) { (agent_name(request.agent.as_ref())) }
+                h2.who #(who) { (asker_name(request.agent.as_ref(), request.is_app)) }
                 div.meta { (chip()) span { (expiry) " " span.remaining {} } }
                 div.field.tight {
                     span.detail { (note) }
@@ -131,12 +167,12 @@ pub(super) fn request(request: &UnreadableRequest) -> Html {
             }
         } @else {
             section.card {
-                div.field.tight { span.who { (agent_name(request.agent.as_ref())) } }
+                div.field.tight { span.who { (asker_name(request.agent.as_ref(), request.is_app)) } }
                 (chip())
                 div.field.tight {
                     span.detail { (expiry) }
                     span.detail { (note) }
-                    (ends_with_agent(request.agent.as_ref()))
+                    (request_ends(request))
                 }
             }
         }

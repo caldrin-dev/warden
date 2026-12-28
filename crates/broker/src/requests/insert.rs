@@ -10,10 +10,12 @@ use super::github_permissions::{self, StoredPermissions};
 use super::github_scope::{Resolution, resolution_event};
 use super::limits::{self, Asker, Place};
 use super::{
-    MAX_PENDING_SECS, ReleaseFacts, RequestError, Requests, begin_recorded, commit_recorded, parse,
-    sha256_hex,
+    ActingApp, MAX_PENDING_SECS, ReleaseFacts, RequestError, Requests, begin_recorded,
+    commit_recorded, parse, sha256_hex,
 };
 use crate::audit::AuditEvent;
+use crate::operation::{is_launcher, live_app_lease, principal};
+use warden_broker_proto::operation::{Digest, Principal};
 
 /// Recorded as `by` for a request the owner made for an agent.
 const OWNER: &str = "owner";
@@ -34,11 +36,23 @@ pub(super) struct Attached<'a> {
     /// Whether a GitHub token grant with fewer repositories can be used: the client said
     /// so, or the owner made the request and no client waits for it.
     pub accepts_partial: bool,
-    /// The call through `warden launch` that the request is for.
+    /// The call that the request is for, through `warden launch` or of a trusted app.
     pub call: Option<Call<'a>>,
+    /// The trusted app that asks for the call, if no agent does.
+    pub app: Option<AskedBy<'a>>,
 }
 
-/// What storing a request for a call through `warden launch` depends on.
+/// The trusted app that asks for a call, and how it names the call.
+#[derive(Clone, Copy)]
+pub(super) struct AskedBy<'a> {
+    pub app: &'a ActingApp,
+    /// Names the call for its app.
+    pub nonce: &'a Id,
+    /// The SHA-256 of its description, which tells whether a repeated nonce is for the same call.
+    pub description: &'a Digest,
+}
+
+/// What storing a request for a call depends on.
 #[derive(Clone, Copy)]
 pub(super) struct Call<'a> {
     /// The id for the request, under which its bytes are held already.
@@ -74,6 +88,24 @@ pub(super) struct NewRow<'a> {
     pub resolution: Option<&'a Resolution>,
     pub permissions: Option<&'a StoredPermissions>,
     pub set: Option<InSet<'a>>,
+    pub app: Option<AskedBy<'a>>,
+}
+
+impl NewRow<'_> {
+    /// Refuse a call that is not of the app that asks, and anything else that an app asks for.
+    fn check_asker(&self) -> Result<(), RequestError> {
+        let is_right = match (&self.request.access, self.app) {
+            (Access::Call(call), Some(by)) => call.app == by.app.id,
+            (Access::Call(_), None) | (_, Some(_)) => false,
+            (_, None) => true,
+        };
+        if !is_right {
+            return Err(RequestError::Internal(
+                "a request that is not of whoever asks for it",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// The place of a request in the set it was made in.
@@ -84,10 +116,12 @@ pub(super) struct InSet<'a> {
     pub token_hash: &'a str,
 }
 
-/// The audit entry of a new request for `subject`.
+/// The audit entry of a new request for `subject`, of `agent` or of the trusted `app`, whose name
+/// `agent` is then.
 pub(super) fn created_event(
     id: &Id,
     agent: &AgentName,
+    app: Option<&ActingApp>,
     fingerprint: &Fingerprint,
     subject: &str,
     req: &CreateRequest,
@@ -95,12 +129,13 @@ pub(super) fn created_event(
 ) -> AuditEvent {
     let how_long = match req.access {
         // Its window has no meaning.
-        Access::Operation(_) => "once".to_owned(),
+        Access::Operation(_) | Access::Call(_) => "once".to_owned(),
         _ => format!("for {}", req.window),
     };
     AuditEvent::RequestCreated {
         id: id.clone(),
         agent: agent.clone(),
+        app_id: app.map(|app| app.id.clone()),
         fingerprint: fingerprint.clone(),
         summary: format!("{subject} {how_long}: {}", req.goal),
         session: req.session.as_ref().map(ToString::to_string),
@@ -108,26 +143,36 @@ pub(super) fn created_event(
     }
 }
 
-/// Store `row` as a pending request of `agent`.
+/// Store `row` as a pending request of `agent`, or of the trusted app that asks for it. The row of
+/// an app names it by its ID alone: its name could be that of an agent once.
 ///
 /// # Errors
-/// [`RequestError::AgentRevoked`], or storage failures.
+/// [`RequestError::AgentRevoked`], [`RequestError::Rejected`] for an app that is no launcher, or
+/// storage failures.
 pub(super) async fn store_row(
     conn: &mut PgConnection,
     agent: &AgentName,
     row: &NewRow<'_>,
 ) -> Result<(), RequestError> {
+    row.check_asker()?;
     let accepts_partial =
         row.accepts_partial && matches!(row.request.access, Access::GithubToken(_));
-    let inserted = sqlx::query(
+    let who = row.app.map_or_else(
+        || agent.to_string(),
+        |by| principal(&Principal::Launcher(by.app.id.clone())),
+    );
+    let inserted = sqlx::query(concat!(
         "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, \
          approval_token_hash, status, created_at, expires_at, accepts_partial, \
-         set_id, set_position, set_token_hash) \
-         SELECT $1, $2, $3, $4, $5, $6, 'pending', $7, $8, $9, $10, $11, $12 \
-         WHERE EXISTS (SELECT 1 FROM agents WHERE name = $2 AND revoked_at IS NULL)",
-    )
+         set_id, set_position, set_token_hash, launcher_app, call_nonce, call_description) \
+         SELECT $1, $2, $3, $4, $5, $6, 'pending', $7, $8, $9, $10, $11, $12, $13, $14, $15 \
+         WHERE CASE WHEN $13::text IS NULL \
+             THEN EXISTS (SELECT 1 FROM agents WHERE name = $2 AND revoked_at IS NULL) ELSE ",
+        is_launcher!("$13", "$7"),
+        " END",
+    ))
     .bind(row.id.as_str())
-    .bind(agent.as_str())
+    .bind(who)
     .bind(row.fingerprint.as_str())
     .bind(row.dedupe_key)
     .bind(serde_json::to_string(row.request)?)
@@ -138,10 +183,17 @@ pub(super) async fn store_row(
     .bind(row.set.as_ref().map(|set| set.id.as_str()))
     .bind(row.set.as_ref().map(|set| set.position))
     .bind(row.set.as_ref().map(|set| set.token_hash))
+    .bind(row.app.map(|by| by.app.id.as_str()))
+    .bind(row.app.map(|by| by.nonce.as_str()))
+    .bind(row.app.map(|by| by.description.as_str()))
     .execute(&mut *conn)
     .await?;
     if inserted.rows_affected() == 0 {
-        return Err(RequestError::AgentRevoked);
+        return Err(if row.app.is_some() {
+            RequestError::Rejected("the app is no launcher any more".to_owned())
+        } else {
+            RequestError::AgentRevoked
+        });
     }
     if let Some(facts) = row.release {
         // With the request, so a release request never exists without
@@ -192,7 +244,6 @@ impl Requests {
             .call
             .map_or_else(Id::random, |call| call.request.clone());
         let fp = fingerprint(agent, req);
-        self.require_active(agent).await?;
         let asker = attached.asker();
         let Attached {
             release,
@@ -202,14 +253,23 @@ impl Requests {
             by_owner,
             accepts_partial,
             call,
+            app,
         } = attached;
-        // Checked here so a refused request writes nothing; the transaction that
-        // stores one checks again.
-        let mut conn = self.pool.acquire().await?;
-        let now = self.clock.now();
-        limits::check(&mut conn, &self.limits, agent, asker, dedupe_key, now).await?;
-        drop(conn);
-        let mut events = vec![created_event(&id, agent, &fp, subject, req, by_owner)];
+        if app.is_none() {
+            // Checked here so a refused request writes nothing; the transaction that
+            // stores one checks again.
+            self.require_active(agent).await?;
+            let mut conn = self.pool.acquire().await?;
+            let now = self.clock.now();
+            limits::check(&mut conn, &self.limits, agent, asker, dedupe_key, now).await?;
+        } else {
+            // What an app says goes on the pages of the owner, so the rules for new text hold.
+            req.check_new()
+                .map_err(|refused| RequestError::Rejected(refused.to_string()))?;
+        }
+        let acting = app.map(|by| by.app);
+        let created = created_event(&id, agent, acting, &fp, subject, req, by_owner);
+        let mut events = vec![created];
         if let Some(resolution) = resolution {
             events.push(resolution_event(&id, resolution));
         }
@@ -226,14 +286,24 @@ impl Requests {
             // key between this check and the insert.
             check_key_unbound(&mut tx, agent, target, public_key, now).await?;
         }
-        // Also in the write transaction, so concurrent creates are counted.
-        limits::check(&mut tx, &self.limits, agent, asker, dedupe_key, now).await?;
-        limits::give_up(&mut tx, agent, place).await?;
+        if app.is_none() {
+            // Also in the write transaction, so concurrent creates are counted.
+            limits::check(&mut tx, &self.limits, agent, asker, dedupe_key, now).await?;
+            limits::give_up(&mut tx, agent, place).await?;
+        }
         let mut expires_at = self.pending_until(now);
         if let Some(call) = call {
             // In the write transaction: a launch that is closed cancels the requests it
             // finds, and none may come after.
-            check_launch_open(&mut tx, agent, call.generation).await?;
+            let is_open = match app {
+                None => is_launch_open(&mut tx, agent, call.generation).await?,
+                Some(by) => live_app_lease(&mut tx, &by.app.id, call.generation, now)
+                    .await?
+                    .is_some(),
+            };
+            if !is_open {
+                return Err(RequestError::Rejected("the launch ended".to_owned()));
+            }
             expires_at = expires_at.min(call.waits_until);
         }
         let row = NewRow {
@@ -248,6 +318,7 @@ impl Requests {
             release,
             resolution,
             permissions,
+            app,
             set: None,
         };
         store_row(&mut tx, agent, &row).await?;
@@ -277,21 +348,18 @@ impl Requests {
     }
 }
 
-/// Refuse a call of a launch that `agent` closed.
-async fn check_launch_open(
+/// Whether `agent` did not close the launch `generation`.
+async fn is_launch_open(
     conn: &mut PgConnection,
     agent: &AgentName,
     generation: &Id,
-) -> Result<(), RequestError> {
+) -> Result<bool, sqlx::Error> {
     let closed = sqlx::query("SELECT 1 FROM proxy_closed WHERE principal = $1 AND generation = $2")
         .bind(format!("agent:{agent}"))
         .bind(generation.as_str())
         .fetch_optional(conn)
         .await?;
-    if closed.is_some() {
-        return Err(RequestError::Rejected("the launch ended".to_owned()));
-    }
-    Ok(())
+    Ok(closed.is_none())
 }
 
 /// The answer to a request that repeats the pending one in `row` (`id`, `fingerprint` and

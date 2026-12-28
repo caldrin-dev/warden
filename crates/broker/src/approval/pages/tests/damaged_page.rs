@@ -35,11 +35,13 @@ fn requests() -> Vec<UnreadableRequest> {
         UnreadableRequest {
             id: Some(id(9)),
             agent: Some(bot()),
+            is_app: false,
             expires_at: Some(NOW + 300),
         },
         UnreadableRequest {
             id: None,
             agent: Some(bot()),
+            is_app: false,
             expires_at: None,
         },
     ]

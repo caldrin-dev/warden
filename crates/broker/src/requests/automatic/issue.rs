@@ -373,6 +373,7 @@ impl Requests {
         let mut events = vec![AuditEvent::RequestCreated {
             id: id.clone(),
             agent: snapshot.agent.clone(),
+            app_id: None,
             fingerprint: fp.clone(),
             summary: format!(
                 "{} for {}: {}",

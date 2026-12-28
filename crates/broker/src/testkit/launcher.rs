@@ -9,6 +9,10 @@ use warden_broker_proto::{AppRole, Id, Window};
 use super::{TestBroker, TestResponse, TrustedAppKey};
 use crate::launcher::configure;
 
+mod call;
+
+pub use call::TestCall;
+
 /// The agent that asks to trust the apps.
 const ASKING: &str = "build-agent";
 

@@ -9,14 +9,14 @@ All notable changes to this project are recorded here. The format follows
 ## [0.39.0] - 2026-12-28
 
 **Schedule a stopped upgrade.** Stop the broker, back up the database, apply migrations 0012 to
-0019, with the grant that 0014, 0015 and 0016 need, then start the new version. Follow [the upgrade
+0020, with the grant that 0014, 0015 and 0016 need, then start the new version. Follow [the upgrade
 steps](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/upgrading.md#upgrading-from-0380) in order. The new broker does not
-start without all eight, and 0.38.0 refuses the database once 0012 is applied. **The backup made before is
+start without all nine, and 0.38.0 refuses the database once 0012 is applied. **The backup made before is
 the only way back**, and going back loses what happened since.
 
 **What can stop a working setup:**
 
-- Migrations 0012 to 0019 are applied while the broker is stopped, by the command of the upgrade
+- Migrations 0012 to 0020 are applied while the broker is stopped, by the command of the upgrade
   steps, which ends with a `GRANT` line. Do not leave that line out: the service role must be allowed to use
   the new tables.
 - Let running `warden launch` commands end first: stopping the broker cuts them off.
@@ -118,6 +118,13 @@ address; the owner is warned and nothing is bypassed.
   Your grants, rules and pending requests stay. The preview shows all that the catalog records of each new entry, and
   the ID of the issuer's key. A refused document gets the reason. An issuer is refused if the catalog has a
   Tailscale target already.
+- The broker stores, lists and names a [call of a trusted
+  app](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/launchers.md#calls) with the role `launcher` as a
+  request: on Pending, Access and History, under the app's name, and no agent sees it. In the audit log, the
+  field `agent` of its `request_created` entry is the app's name, and the new field `app_id` is its ID, which an
+  agent's request does not have. No route creates one yet. The new broker needs
+  [migration 0020](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/upgrading.md#upgrading-from-0380),
+  which writes the table of requests again while the broker is stopped.
 
 ### Changed
 

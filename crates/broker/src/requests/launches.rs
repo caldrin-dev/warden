@@ -40,7 +40,7 @@ pub(super) const LAPSED: &str = concat!(
      WHERE l.confirmed_before <= $1 AND NOT ",
     is_closed!("l"),
     " AND (l.principal, l.generation) IN ( \
-         SELECT 'agent:' || agent, ",
+         SELECT CASE WHEN launcher_app IS NULL THEN 'agent:' || agent ELSE agent END, ",
     super::grants::access_field!("body", "generation"),
     " FROM requests WHERE status = 'pending' AND ",
     is_operation!(),
@@ -347,9 +347,9 @@ async fn retire(
         return Ok(None);
     }
     let by = ending.ended_by().as_str();
-    // Every row of `requests` is of an agent, which its foreign key ensures.
     let cancelled = match who {
-        Principal::Agent(agent) => cancel_requests(tx, agent, generation, by, now).await?,
+        Principal::Agent(agent) => cancel_requests(tx, agent.as_str(), generation, by, now).await?,
+        // It has no requests: a row of `requests` is of an agent or of a trusted app.
         Principal::Delegate(_) => Vec::new(),
         Principal::Launcher(_) => {
             sqlx::query(
@@ -360,7 +360,9 @@ async fn retire(
             .bind(generation.as_str())
             .execute(&mut **tx)
             .await?;
-            Vec::new()
+            // The rows of an app name it as the ledger does. This finds none before migration
+            // 0020 is applied, which lets an app have some, and needs nothing that it adds.
+            cancel_requests(tx, &principal(who), generation, by, now).await?
         }
     };
     let mut events: Vec<_> = cancelled
@@ -489,11 +491,12 @@ async fn retire_each(
     Ok(retired)
 }
 
-/// Cancel in `tx` the pending requests of `agent`'s launch `generation`, which `by` ended.
-/// Returns them. One whose time is over is left to expire.
+/// Cancel in `tx` the pending requests for calls of the launch `generation`, which `by` ended, of
+/// `asker`: what the column `agent` holds for the agent or the app. Returns them. One whose time is
+/// over is left to expire.
 async fn cancel_requests(
     tx: &mut WriteTx,
-    agent: &AgentName,
+    asker: &str,
     generation: &Id,
     by: &str,
     now: i64,
@@ -508,7 +511,7 @@ async fn cancel_requests(
     ))
     .bind(by)
     .bind(now)
-    .bind(agent.as_str())
+    .bind(asker)
     .bind(generation.as_str())
     .bind(over_by(now))
     .fetch_all(&mut **tx)

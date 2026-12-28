@@ -257,6 +257,12 @@ mod tests {
                 "0019_app_launches.sql",
                 "Upgrading from 0.38.0",
             ),
+            (
+                "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
+                 UPDATE broker_identity SET version = 11",
+                "0020_launch_calls.sql",
+                "Upgrading from 0.38.0",
+            ),
         ] {
             let files = three_entries().await;
             sqlx::raw_sql(undo).execute(&files.pool).await.unwrap();

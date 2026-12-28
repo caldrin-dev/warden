@@ -189,6 +189,9 @@ pub enum Access {
     /// To trust an app, by its key, for one role. Only the owner's passkey can approve it.
     #[serde(rename = "trusted_app")]
     TrustedApp(Box<TrustedAppAccess>),
+    /// One call that a trusted app asks the broker to make for a launch. Only the broker makes
+    /// such a request, for an app: no agent can ask for one.
+    Call(Box<launch::call::CallAccess>),
 }
 
 impl Access {
@@ -202,6 +205,7 @@ impl Access {
             Self::GithubToken(access) => access.check_new(),
             Self::Release { tag, .. } => tag.check_new(),
             Self::Permission(permission) => permission.check_new(),
+            Self::Call(call) => call.project_label.check_new(),
             Self::Ssh { .. }
             | Self::Api { .. }
             | Self::CommitSigning {}

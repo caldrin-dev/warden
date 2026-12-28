@@ -6,6 +6,7 @@ use warden_broker::testkit::{TestBroker, TrustedAppKey, hold_write_lock};
 use warden_broker_proto::{AppRole, Window};
 
 mod enrolment;
+mod kinds;
 mod launches;
 mod ledger;
 mod lookups;

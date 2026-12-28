@@ -20,21 +20,25 @@ GitHub and choose **Custom**, then **Releases**.
 **0.39.0 needs migrations [0012](postgres.md#migration-0012),
 [0013](postgres.md#migration-0013), [0014](postgres.md#migration-0014),
 [0015](postgres.md#migration-0015), [0016](postgres.md#migration-0016),
-[0017](postgres.md#migration-0017), [0018](postgres.md#migration-0018) and
-[0019](postgres.md#migration-0019), applied while the broker is stopped.** Without all eight the new
+[0017](postgres.md#migration-0017), [0018](postgres.md#migration-0018),
+[0019](postgres.md#migration-0019) and [0020](postgres.md#migration-0020), applied while the broker is
+stopped.** Without all nine the new
 broker does not start, and says so. They delete nothing. 0012 lets the records of operations say that a
 call was never sent, 0013 lets the policy catalog hold [warden's own
 issuer](1password-items.md#issuer), 0014 adds two tables for the [apps that you
 trust](trusted-apps.md), 0015 one for the identities of [calls to
 Tailscale](proxy-operation.md#tailscale-calls), 0016 one for your [approver
 devices](approver-devices.md), 0017 lets an approval name one of those devices, 0018 lets the database
-hold [what a launcher may ask for](trusted-apps.md#what-a-launcher-may-ask-for), and 0019 lets it hold the
-launches of such an app. All but 0013 change the state version, from 4 to 11 together. **0.38.0 then
-refuses the database**, so the way back is the backup that you make in step 1. From 0.37.0, follow [its
+hold [what a launcher may ask for](trusted-apps.md#what-a-launcher-may-ask-for), 0019 lets it hold the
+launches of such an app, and 0020 lets a request be a call of such an app. All but 0013 change the state
+version, from 4 to 12 together. **0.38.0 then refuses the database**, so the way back is the backup that you make in step 1. From 0.37.0, follow [its
 steps](#upgrading-from-0370) to 0.38.0 first, then these. Or do it in one stop: after 0011, run step 2
-below, which applies 0012 to 0019 and lets the service role use the new tables, before you start the
+below, which applies 0012 to 0020 and lets the service role use the new tables, before you start the
 new broker. The way back is then [that to 0.37.0](#going-back-to-0370). From
 0.36.0 or earlier, follow the steps for your version below instead: they apply these migrations too.
+
+0020 writes the table of requests again, so the broker stays stopped for longer the more requests are stored:
+see [what it takes](postgres.md#migration-0020). There is nothing else to do for it by hand.
 
 An agent or a device must not have the name of an app, and an app not that of an agent. Nothing has to be
 renamed: no app is trusted yet.
@@ -46,7 +50,7 @@ Work in the shell that [Upgrading from 0.36.0](#upgrading-from-0360) sets up, wi
 and functions, `runtime` included. There, `broker_identity` must show `4|` instead of `2|`, and read
 0.38.0 for 0.36.0. [Verify the new image](verifying-releases.md) and pull it, or with systemd [install the
 new binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one without moving the link. Get
-the eight migrations at the tag of 0.39.0:
+the nine migrations at the tag of 0.39.0:
 
 ```sh
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.39.0/crates/broker/postgres/0012_operation_not_sent.sql"
@@ -57,6 +61,7 @@ curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.39.0/crates/b
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.39.0/crates/broker/postgres/0017_approvals_by_device.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.39.0/crates/broker/postgres/0018_launcher_enrolment.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.39.0/crates/broker/postgres/0019_app_launches.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.39.0/crates/broker/postgres/0020_launch_calls.sql"
 ```
 
 **1. Stop the broker and back up**, as in steps 1 and 2 of [Upgrading from
@@ -69,15 +74,15 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction \
   -c "SET search_path TO $schema" -f 0012_operation_not_sent.sql -f 0013_federation_kinds.sql \
   -f 0014_approvers.sql -f 0015_tailscale_children.sql \
   -f 0016_approver_devices.sql -f 0017_approvals_by_device.sql \
-  -f 0018_launcher_enrolment.sql -f 0019_app_launches.sql \
+  -f 0018_launcher_enrolment.sql -f 0019_app_launches.sql -f 0020_launch_calls.sql \
   -c "GRANT SELECT, INSERT, UPDATE ON trusted_apps, trusted_app_roles, tailscale_children, approver_devices TO \"$runtime\""
 ```
 
 *Check:* it ends with `GRANT`, and `psql -XAt -c "SELECT version FROM $schema.broker_identity"` prints
-`11`. Each migration but 0013 first waits 5 seconds, so that a broker that just lost its connection has
+`12`. Each migration but 0013 first waits 5 seconds, so that a broker that just lost its connection has
 ended.
 
-*If it fails:* all eight are applied, or none is, so while the version is `4`, nothing has changed. Do what
+*If it fails:* all nine are applied, or none is, so while the version is `4`, nothing has changed. Do what
 the error says and run it again, or start 0.38.0 again:
 
 - `a broker … is running`: it has not stopped yet, or something started it again.
@@ -89,8 +94,9 @@ the error says and run it again, or start 0.38.0 again:
   `-f 0012_operation_not_sent.sql`. If it is `6`, 0014 is applied too: leave out both files. If it is `7`,
   so is 0015: leave out that one too. If it is `8`, so is 0016: leave out that
   one as well. If it is `9`, so is 0017: leave out that one too. If it is `10`, so is 0018: leave
-  out that one too. If it is `11`, so is 0019: run the command again with `-f 0013_federation_kinds.sql`
-  as its only file, which changes nothing if that one is applied.
+  out that one too. If it is `11`, so is 0019: leave out that one too. If it is `12`, so is 0020: run the
+  command again with `-f 0013_federation_kinds.sql` as its only file, which changes nothing if that one is
+  applied.
 
 **3. Pin 0.39.0**, or with systemd [move the
 link](deployment-systemd.md#9-upgrades-and-rollback), **and start it**, then check it as in step 5 of
@@ -303,6 +309,7 @@ curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/c
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0017_approvals_by_device.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0018_launcher_enrolment.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0019_app_launches.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0020_launch_calls.sql"
 ```
 
 **1. Stop, and check the log.** Close traffic. Turn off whatever starts the broker again or runs
@@ -342,24 +349,25 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction \
   -f 0012_operation_not_sent.sql -f 0013_federation_kinds.sql -f 0014_approvers.sql \
   -f 0015_tailscale_children.sql \
   -f 0016_approver_devices.sql -f 0017_approvals_by_device.sql \
-  -f 0018_launcher_enrolment.sql -f 0019_app_launches.sql \
+  -f 0018_launcher_enrolment.sql -f 0019_app_launches.sql -f 0020_launch_calls.sql \
   -c "GRANT SELECT, INSERT, UPDATE ON trusted_apps, trusted_app_roles, tailscale_children, approver_devices TO \"$runtime\""
 psql -XAt -c "SELECT version FROM $schema.broker_identity"
 ```
 
-*Check:* the first command prints `DO` ten times and ends with `GRANT`, and the second prints `11`. Each
+*Check:* the first command prints `DO` eleven times and ends with `GRANT`, and the second prints `12`. Each
 migration but 0013 waits 5 seconds, so that a broker that just lost its connection has ended. 0010 then
 locks the table `requests`, for under 2 seconds with 100,000 requests and the 5 seconds that 0011, 0012,
-0014, 0015, 0016, 0017, 0018 and 0019 each wait.
+0014, 0015, 0016, 0017, 0018, 0019 and 0020 each wait. 0020 also [writes that table
+again](postgres.md#migration-0020).
 
-*If it fails:* all ten are applied, or none is, so while the second command prints `2`, nothing has
+*If it fails:* all eleven are applied, or none is, so while the second command prints `2`, nothing has
 changed. Do what the error says and run it again, or start 0.36.0 again:
 
 - `a broker … is running`: it has not stopped yet, or something started it again.
 - `canceling statement due to lock timeout`: another session uses the table. Close that session.
 - `put the state schema … first`: `schema` is not set, or not to this installation's.
 - `migration 0010 … already applied`: this database is past 0.36.0. Apply 0011 alone, as in step 2
-  of [Upgrading from 0.37.0](#upgrading-from-0370), then 0012 to 0019, as in step 2 of [Upgrading
+  of [Upgrading from 0.37.0](#upgrading-from-0370), then 0012 to 0020, as in step 2 of [Upgrading
   from 0.38.0](#upgrading-from-0380), which also says what to do if 0012 is `already applied`. If 0011
   says that, it is done. Then go on with step 4.
 
@@ -635,6 +643,7 @@ curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/c
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0017_approvals_by_device.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0018_launcher_enrolment.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0019_app_launches.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0020_launch_calls.sql"
 ```
 
 **1. Stop, and check the old log.** Close traffic. Stop the broker and everything that
@@ -764,8 +773,8 @@ second time as late. That is harmless.
 [0011](postgres.md#migration-0011), [0012](postgres.md#migration-0012),
 [0013](postgres.md#migration-0013), [0014](postgres.md#migration-0014),
 [0015](postgres.md#migration-0015), [0016](postgres.md#migration-0016),
-[0017](postgres.md#migration-0017), [0018](postgres.md#migration-0018) and
-[0019](postgres.md#migration-0019)**, in this order, as the schema owner, and let the service role use the
+[0017](postgres.md#migration-0017), [0018](postgres.md#migration-0018),
+[0019](postgres.md#migration-0019) and [0020](postgres.md#migration-0020)**, in this order, as the schema owner, and let the service role use the
 new tables:
 
 ```sh
@@ -774,12 +783,12 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction -c "SET search_path TO $schema" 
   -f 0012_operation_not_sent.sql -f 0013_federation_kinds.sql -f 0014_approvers.sql \
   -f 0015_tailscale_children.sql \
   -f 0016_approver_devices.sql -f 0017_approvals_by_device.sql \
-  -f 0018_launcher_enrolment.sql -f 0019_app_launches.sql \
+  -f 0018_launcher_enrolment.sql -f 0019_app_launches.sql -f 0020_launch_calls.sql \
   -c "GRANT SELECT, INSERT, UPDATE ON trusted_apps, trusted_app_roles, tailscale_children, approver_devices TO \"$runtime\""
 psql -XAt -c "SELECT version FROM $schema.broker_identity"
 ```
 
-The second command must print `11`. All eleven are applied, or none is: while it prints `1`,
+The second command must print `12`. All twelve are applied, or none is: while it prints `1`,
 nothing has changed. Do what the error says and run them again.
 
 From here on, the database refuses the old release: see [Going back](#going-back-to-0350).
@@ -856,7 +865,7 @@ volume and the backup where only root can read them: the volume holds the relay'
 
 If the new broker does not start, its log says why: `docker compose logs --tail 20 warden`, or the
 journal. When the database does not have the deployment that `WARDEN_DEPLOYMENT` names, it stays up,
-serves nothing and tries again until you correct the settings. Without one of the migrations 0008 to 0019 it names the missing file.
+serves nothing and tries again until you correct the settings. Without one of the migrations 0008 to 0020 it names the missing file.
 So do the commands that give access or change it, and `passkey remove` while 0008 is missing.
 `warden-server agent revoke` and `delegate revoke` still end access: their entry waits in the
 database, [as Migration 0009 says](postgres.md#migration-0009).
