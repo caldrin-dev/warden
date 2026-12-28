@@ -151,6 +151,25 @@ pub(super) async fn locked(db: &mut sqlx::PgConnection, pin: &str) -> Result<Cat
         old.digest()? == pin,
         Refused("the catalog in the database has another revision than the one given".into())
     );
+    // A change moves the deployment's pin, and the broker's first start is what sets it.
+    let (is_pinned, is_imported): (bool, bool) = sqlx::query_as(
+        "SELECT catalog IS NOT NULL, current_schema() = 'warden' FROM broker_identity",
+    )
+    .fetch_one(db)
+    .await?;
+    ensure!(
+        is_pinned,
+        Refused(
+            if is_imported {
+                "the imported database has no approved catalog, so there is none to change"
+            } else {
+                "the broker of this deployment has never started, so the deployment is not yet \
+                 approved for a catalog: start it once with this WARDEN_CATALOG_REVISION, stop it, \
+                 then run this again"
+            }
+            .into()
+        )
+    );
     Ok(old)
 }
 
@@ -288,7 +307,10 @@ impl OnePasswordConnect {
             Ok(())
         }
         .await;
-        result.map_err(|_| {
+        result.map_err(|e| {
+            if e.is::<Refused>() {
+                return e.context("catalog change refused, nothing was changed");
+            }
             anyhow!(
                 "catalog change refused or interrupted, verify the deployment and previous revision"
             )

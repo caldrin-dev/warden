@@ -434,10 +434,17 @@ content out of the goal, which the broker stores with the launch.
 For a legacy vault, freeze edits and use the existing read-only Connect
 configuration. `warden-server stage-catalog` checks tagged items, validates
 policy using fresh credentials, repeats discovery and reads the staged rows
-back. It prints a revision digest and rolls back. Add `--commit` after
-reviewing the proposed inventory. Duplicate or incomplete bindings refuse
-the import. Withdrawn items are excluded. Review any untagged or unrelated
-items separately. Free-form notes are never interpreted or copied.
+back. It prints only the number of entries and a revision digest, then rolls back.
+Duplicate or incomplete bindings refuse the import. Withdrawn items are excluded.
+Review any untagged or unrelated items separately. Free-form notes are never
+interpreted or copied.
+
+To review the entries, add `--commit`, which stores them without activating them,
+then run `warden-server stage-catalog --verify DIGEST --export FILE`. The new
+file, mode 0600, has every entry: item ID, name, kind, policy and field IDs, and
+no credential. Check it before you start the broker with that digest. Staging
+refuses a database that already holds a catalog, so to correct one before the
+broker's first start, fix the items and stage into an empty database.
 
 The first import does not need `WARDEN_DEPLOYMENT`, because the deployment is
 made after it. `stage-catalog` reads only the Connect settings,
@@ -507,6 +514,10 @@ Everything else needs [`--replace`](#replacing-policy), and so does an issuer fo
 Tailscale target already: what was approved for that target and needs a token from warden could not be
 carried out, and would start to work. [The threat model](threat-model.md#adding-to-the-catalog) says why the
 kinds above are safe to add.
+
+The broker must have started at least once: its first start approves the deployment for its catalog, and
+that approval is what `--extend` and [`--replace`](#replacing-policy) move. Before it, both refuse and change
+nothing. Start the broker once with the staged `WARDEN_CATALOG_REVISION`, stop it, then run the command again.
 
 Stop the broker and back up the database before you commit. After an upgrade, this is a second backup,
 taken after the migrations: keep the one from before them too, in another place. `--replace` cannot take

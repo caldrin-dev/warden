@@ -368,6 +368,11 @@ host's own approvals still apply. Use the machine's existing
 unset. Serve authenticates the device. No extra signing key or controller
 is needed. All programs on the device share that identity. A goal or session label cannot identify a caller.
 
+The launcher needs an `https://` broker URL, also for a broker on this machine: it refuses the plain
+`http://` loopback address that `warden login` accepts. For a broker with a private certificate authority,
+`broker_ca` in `launch.toml` names its certificate. Only the launcher reads it: the other `warden`
+commands use the system's trust store.
+
 The broker must separately enroll that identity for the project,
 repository, target and origin. The launcher checks the broker's audience
 over HTTPS for each device launch. An explicitly configured SSH-signed
@@ -388,6 +393,11 @@ was sent`. That request can no longer be approved: run the command again. If the
 killed, the end takes two minutes. So give the tool a time limit longer than the owner's time to
 answer, or none. The launch has no time limit of its own: it
 ends with the tool, or when the launcher has not reached the broker for 15 minutes.
+
+Each call or deployment that no [rule](proxy-operation.md#always-approve-a-type-of-call) approves counts as a
+new request against the agent's [request limits](configuration.md#request-limits): by default at most 10 in
+10 minutes (`WARDEN_REQUEST_MAX_NEW_PER_AGENT`). So for work that makes many calls, ask the owner for them
+[ahead](#calls-of-warden-launch-ahead).
 
 If the tool leaves after its call was sent, the launch fails, whatever the exit status of the
 tool, and takes no further call. The launcher first waits for the outcome, for at most 310 seconds, and says so on stderr
@@ -451,7 +461,9 @@ It cannot fork, read the host profile, or contact other services.
 
 **The tool has to be one program that does all of its work itself**, such as the stock Nomad CLI, or the
 `curl` and `perl` of macOS. The sandbox lets it start no other program, and read only the libraries of macOS, its own file, the
-certificate and the file of `--input`. These fail, for Nomad as for a tailnet:
+certificate and the file of `--input`. It can write no file, not even `/dev/null`, so `curl -o` ends with
+exit status 23: leave the output on standard output, and redirect it from your shell. These fail, for Nomad as
+for a tailnet:
 
 - a shell script, and any command run by a shell
 - the `python3` and `ruby` of macOS
@@ -507,7 +519,9 @@ warden launch --target tailnet-01 --goal 'List the devices to find the old one' 
 
 Each call is a request that the owner approves, as for Nomad, and is sent with [an identity of its
 own](proxy-operation.md#how-a-call-to-tailscale-is-sent). A call that warden does not know is not
-refused: the owner sees a warning in red.
+refused: the owner sees a warning in red. Each call that no rule approves counts against the [request
+limits](configuration.md#request-limits), by default 10 new requests in 10 minutes
+(`WARDEN_REQUEST_MAX_NEW_PER_AGENT`).
 
 - The tool finds `TAILSCALE_API_KEY` and `TS_API_KEY` in its environment, because many do not start without a
   key. The value is a placeholder that opens nothing. `TAILSCALE_TAILNET` and `TS_TAILNET` have the name of
