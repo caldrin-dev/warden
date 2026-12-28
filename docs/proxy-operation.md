@@ -426,7 +426,8 @@ credential of its own in the body, such as a client secret or a pass of a worklo
 sends it without any token. It cannot tell what the credential allows, nor for which tailnet it is. The page says
 so, with a red warning that the session can receive a real token, which warden does not limit and cannot end. It shows the
 body, and so the credential. An agent cannot ask for this ahead, but a rule that you make from such a call covers any
-later login.
+later login. Warden logs in for none of these calls, so one that is approved and never sent says that warden could not
+set the call up.
 
 [`warden launch`](agent-usage.md#tailscales-api) answers a `POST` to `/api/v2/oauth/token` itself, with a placeholder, so
 that one never gets here from its tool.

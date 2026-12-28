@@ -15,7 +15,7 @@ use warden_broker_proto::{
     doctor::sanitize,
     launch::{
         Close, Create, Deploy, Entry, Execute, LAUNCH_PROTOCOL, LIVE_SECS, Reference, Register,
-        Registered, Reply, Request, Status, Transport, not_sent,
+        Registered, Reply, Request, Status, Transport, not_sent, not_sent_call,
     },
     operation::{self, Operation, Principal, Provider},
     signing::Audience,
@@ -341,16 +341,20 @@ impl Broker {
         self.proposal(created, request, deployment)
     }
 
-    /// Why the call of `reference`, whose send gave no result, was never sent, if the broker
-    /// says that it was not.
-    pub(super) async fn never_sent(&self, reference: &Reference) -> Option<anyhow::Error> {
+    /// Why the call of `reference` to `target`, whose send gave no result, was never sent, if
+    /// the broker says that it was not.
+    pub(super) async fn never_sent(
+        &self,
+        reference: &Reference,
+        target: &str,
+    ) -> Option<anyhow::Error> {
         let entry = self.exchange::<Entry>("/v1/launch/status", reference);
         let Status::NeverSent { status } = entry.await.ok()?.status else {
             return None;
         };
         let envelope = STANDARD.decode(&reference.operation_b64).ok()?;
         let op = Operation::decode(&envelope).ok()?;
-        let words = not_sent(op.scope().provider.name(), status);
+        let words = not_sent_call(&op.scope().provider, target, status);
         Some(Refused::new(StatusCode::SERVICE_UNAVAILABLE, Some(words), None).into())
     }
 

@@ -622,7 +622,10 @@ pub(in crate::api) async fn execute(
     release(&state, &review);
     let mut reply = match sent {
         Ok(reply) => reply,
-        Err(Error::NeverSent(status)) => return Err(never_sent(&state, &review.op, status).await),
+        Err(Error::NeverSent(status)) => {
+            let target = request.path_and_query.path();
+            return Err(never_sent(&state, &review.op, target, status).await);
+        }
         Err(_) => return Err(unavailable()),
     };
     if reply.status == 200
@@ -647,15 +650,20 @@ pub(in crate::api) async fn execute(
 
 /// What the launcher is told of `op`, which was not sent as warden got no token for it: the words
 /// of History, which can name what was missing.
-async fn never_sent(state: &AppState, op: &Operation, status: Option<u16>) -> Failure {
+async fn never_sent(
+    state: &AppState,
+    op: &Operation,
+    target: &str,
+    status: Option<u16>,
+) -> Failure {
     let told = match state.requests.operation_request(op).await {
         Ok(Some((id, _))) => state.requests.call_words(&id).await.ok().flatten(),
         _ => None,
     };
-    let provider = op.scope().provider.name();
+    let provider = &op.scope().provider;
     Failure::Client(
         StatusCode::SERVICE_UNAVAILABLE,
-        told.unwrap_or_else(|| launch::not_sent(provider, status)),
+        told.unwrap_or_else(|| launch::not_sent_call(provider, target, status)),
     )
 }
 

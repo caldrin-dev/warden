@@ -3,6 +3,7 @@
 
 use std::fs;
 
+use rustix::process::{Pid, Signal, kill_process};
 use serde_json::{Value, json};
 use tokio::process::Child;
 use warden_broker::testkit::{
@@ -199,6 +200,43 @@ async fn a_not_sent_call_prints_that_nothing_was_changed() {
     let (listed, _) = ended(asking, 0).await;
     assert_eq!(listed, "{}");
     agent.end().await;
+}
+
+/// The launcher's own words for it, too, name no login of warden's.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_of_the_tool_that_cannot_be_set_up_prints_no_login_of_wardens() {
+    let (agent, fake) = enrolled().await;
+    const LOGIN_PATH: &str = "/api/v2/oauth/token-exchange";
+    let url = format!("{}{LOGIN_PATH}", agent.named.origin);
+    let curl = ["curl", "-q", "-sS", "-d", "client_id=a&jwt=b", url.as_str()];
+    // The target is read before the approval is used, which refuses the call, and again to set
+    // the call up: let one more read succeed each time until it gets that far.
+    for reads in 0..20 {
+        agent.broker.backend.set_tailscale_outage(None);
+        let asking = launch(&agent, &curl);
+        let token = agent.rung().await;
+        // The launcher sends at once what it learns is approved, so it is stopped meanwhile.
+        let launcher = asking.id().unwrap().try_into().unwrap();
+        let launcher = Pid::from_raw(launcher).unwrap();
+        kill_process(launcher, Signal::STOP).unwrap();
+        agent.approve(&token, Window::M15).await;
+        agent.broker.backend.fail_tailscale_reads_after(reads);
+        let before = sent(&fake, LOGIN_PATH).len();
+        kill_process(launcher, Signal::CONT).unwrap();
+        let (_, said) = ended(asking, 1).await;
+        agent.broker.backend.fail_tailscale_reads_after(usize::MAX);
+        if !said.contains("Not sent: ") {
+            continue;
+        }
+        let not_sent = "Not sent: warden could not set the call up. Nothing was changed, and you \
+                        can ask again.";
+        assert!(said.contains(not_sent), "{said}");
+        assert!(!said.contains("could not log in"), "{said}");
+        assert_eq!(sent(&fake, LOGIN_PATH).len(), before);
+        agent.end().await;
+        return;
+    }
+    panic!("the call was never set up");
 }
 
 const CHECK: [&str; 3] = ["check", "tailscale", "list_devices"];
