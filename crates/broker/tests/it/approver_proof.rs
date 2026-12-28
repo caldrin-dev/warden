@@ -48,12 +48,18 @@ async fn a_grant_by_a_device_names_it_after_what_it_signed() {
     let broker = TestBroker::new().await;
     let request = TestBroker::pi_request("Check the disks", Window::M15);
     let (id, token, device, proof) = decided(&broker, request).await;
-    let before = broker.audit_types().await.len();
+    // Without the entries about notifications, which come when they do.
+    let settled = async || {
+        let mut types = broker.audit_types().await;
+        types.retain(|kind| kind != "notified");
+        types
+    };
+    let before = settled().await.len();
 
     let told = broker.approve_by_device(&token, Window::M15, proof).await;
     assert_eq!(told, Ok("Approved for 15m.".to_owned()));
 
-    let types = broker.audit_types().await;
+    let types = settled().await;
     let own = types[before..].iter().filter(|kind| *kind != "cert_issued");
     assert_eq!(own.collect::<Vec<_>>(), ["device_decision", "approved"]);
     assert_eq!(types[before], "device_decision");

@@ -24,6 +24,13 @@ async fn approve(f: &Fixture, token: &str, window: Window) -> Id {
     device
 }
 
+/// The types of the audit entries, but for those about notifications, which come when they do.
+async fn decided(f: &Fixture) -> Vec<String> {
+    let mut types = f.broker.audit_types().await;
+    types.retain(|kind| kind != "notified");
+    types
+}
+
 /// Every row of `table`, which `count` says how many there are, names `device` alone.
 async fn assert_all_name(f: &Fixture, sql: &'static str, count: usize, device: &Id) {
     let rows = sqlx::query(sql)
@@ -45,9 +52,9 @@ const VERSIONS: &str = "SELECT passkey_id, approver_device_id FROM automatic_rul
 async fn a_permission_by_a_device_and_the_calls_of_its_rule_name_the_device() {
     let f = Fixture::new().await;
     let (_, token) = waiting(&f, &listing(&f).await).await;
-    let before = f.broker.audit_types().await.len();
+    let before = decided(&f).await.len();
     let device = approve(&f, &token, Window::H1).await;
-    let types = f.broker.audit_types().await;
+    let types = decided(&f).await;
     assert_eq!(
         types[before..],
         [
@@ -143,9 +150,9 @@ async fn a_deployment_by_a_device_and_its_steps_name_the_device() {
     assert_eq!(created.json()["status"], "pending", "{}", created.body);
     let root = created.json()["operation_b64"].clone();
     let token = CapturingNotifier::token(&f.broker.capture.next().await);
-    let before = f.broker.audit_types().await.len();
+    let before = decided(&f).await.len();
     let device = approve(&f, &token, Window::M15).await;
-    let types = f.broker.audit_types().await;
+    let types = decided(&f).await;
     assert_eq!(types[before..], ["device_decision", "proxy_operation"]);
 
     let plan =
