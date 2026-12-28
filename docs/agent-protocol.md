@@ -795,7 +795,7 @@ its own launches, also of a project that is not enrolled any more.
 | Status | `code` | When |
 |---|---|---|
 | 400 | `invalid` | The body is missing or not JSON, has a missing, unknown or wrong field, or lacks its `Content-Type`. For a call with the credential, also a body over 16 KiB. |
-| 401 | `unauthorized` | The credential is missing, unknown, malformed or repeated, or the call has a query. |
+| 401 | `unauthorized` | The credential is missing, unknown, malformed or repeated, or a call with the credential has a query. |
 | 403 | `not_enrolled` | Register, renew: nothing is enrolled for the project. |
 | 404 | `not_found` | Close: the app has no such launch, or it is not the credential's own. |
 | 409 | `conflict` | The generation was registered before, or the session has another project or provider. |
