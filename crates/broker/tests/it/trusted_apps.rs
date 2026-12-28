@@ -636,10 +636,6 @@ async fn an_app_is_not_an_agent() {
         ("GET", "/v1/grants"),
         ("GET", "/v1/requests"),
         ("POST", "/v1/requests"),
-        ("POST", "/v1/launch/register"),
-        // Refused as an app, not as a malformed launch call.
-        ("POST", "/v1/launch/register?x=1"),
-        ("POST", "/v1/launch/close"),
         ("GET", "/v1/delegate/requests"),
         ("GET", "/v1/offers"),
     ] {

@@ -19,7 +19,6 @@ use crate::{
 };
 use axum::{
     Json,
-    body::HttpBody as _,
     extract::{FromRequestParts, Request, State},
     handler::Handler as _,
     http::{StatusCode, header::AUTHORIZATION, request::Parts},
@@ -107,10 +106,9 @@ fn lease_end(now: i64) -> Option<i64> {
     now.checked_add(LEASE).filter(|end| *end < FAR_FUTURE)
 }
 
-/// Whether `req` is of an app's own launch: who signed it says so, not what is in it. An app that
-/// sends no body asks for nothing of its own, and is refused as on every route of agents.
+/// Whether a trusted app signed `req`. Only that decides whose call it is, never what is in it.
 fn is_of_app(req: &Request) -> bool {
-    req.extensions().get::<SignedApp>().is_some() && req.body().size_hint().exact() != Some(0)
+    req.extensions().get::<SignedApp>().is_some()
 }
 
 /// Whether `req` shows a credential of a launch, or tries to.
