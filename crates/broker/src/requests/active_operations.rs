@@ -1,11 +1,13 @@
-//! The approved calls of `warden launch` that can still do something, for the owner to see
-//! and end.
+//! The approved calls, of `warden launch` and of trusted apps, that can still do something, for the
+//! owner to see and end.
 
 use sqlx::Row as _;
 use sqlx::postgres::PgRow;
+use warden_broker_proto::launch::call::CallAccess;
 use warden_broker_proto::operation::{Operation, OperationAccess};
 use warden_broker_proto::{Access, AgentName, CreateRequest, Fingerprint, Goal, Id};
 
+use super::app_call::asker;
 use super::transition::detached;
 use super::{
     LISTED_BY_WRONG_CLOCK, LinkedRule, RequestError, Requests, is_unusable, over_by, parse,
@@ -18,7 +20,9 @@ use crate::operation::{Error, Ledger, is_over};
 /// after `is_over` follow from it. They let two small indexes find the calls, as the pages of
 /// the owner ask for this every few seconds and there can be a million calls that are over.
 pub(super) const ACTIVE: &str = concat!(
-    "SELECT r.id, r.agent, r.fingerprint, r.body, o.phase, o.envelope, o.live_until,
+    "SELECT r.id, ",
+    asker!("r"),
+    " AS agent, r.fingerprint, r.body, o.phase, o.envelope, o.live_until,
             d.rule_id, d.revision,
             r.approval_token_hash LIKE 'automatic:%' AS auto_approved
      FROM proxy_operations o JOIN requests r ON r.id = o.request_id
@@ -40,19 +44,28 @@ pub enum OperationState {
     Running,
 }
 
+/// What is stored of an approved call.
+#[derive(Debug, Clone)]
+pub enum ApprovedCall {
+    /// Through `warden launch`.
+    Launch(Box<OperationAccess>),
+    /// That a trusted app asked for.
+    App(Box<CallAccess>),
+}
+
 /// An approved call that can still do something.
 #[derive(Debug, Clone)]
 pub struct ActiveOperation {
     /// The id of its request.
     pub request: Id,
-    /// The agent that asked for it.
+    /// The agent or the trusted app that asked for it, by its name.
     pub agent: AgentName,
     /// Fingerprint of the approved request.
     pub fingerprint: Fingerprint,
-    /// Why the agent asked for it.
+    /// Why it was asked for.
     pub goal: Goal,
     /// What is stored of the call.
-    pub access: OperationAccess,
+    pub access: ApprovedCall,
     /// How far it is.
     pub state: OperationState,
     /// When it ends by itself, Unix seconds.
@@ -125,15 +138,17 @@ fn read(
 ) -> Result<ActiveOperation, RequestError> {
     let body: String = row.try_get("body")?;
     let request: CreateRequest = serde_json::from_str(&body)?;
-    let Access::Operation(access) = request.access else {
-        return Err(RequestError::Corrupt("not a call".to_owned()));
+    let access = match request.access {
+        Access::Operation(access) => ApprovedCall::Launch(access),
+        Access::Call(access) => ApprovedCall::App(access),
+        _ => return Err(RequestError::Corrupt("not a call".to_owned())),
     };
     Ok(ActiveOperation {
         request: parse(row, "id")?,
         agent: parse(row, "agent")?,
         fingerprint: parse(row, "fingerprint")?,
         goal: request.goal,
-        access: *access,
+        access,
         state,
         live_until,
         auto_approved: row.try_get("auto_approved")?,

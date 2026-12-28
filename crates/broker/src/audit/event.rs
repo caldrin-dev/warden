@@ -32,11 +32,11 @@ pub use self::relay::{
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AuditEvent {
-    /// An agent asked for access.
+    /// An agent asked for access, or a trusted app for one call.
     RequestCreated {
         /// Request id.
         id: Id,
-        /// Requesting agent.
+        /// Requesting agent, or the trusted app by its name, which no agent can have.
         agent: AgentName,
         /// Request fingerprint.
         fingerprint: Fingerprint,

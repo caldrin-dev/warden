@@ -15,6 +15,7 @@ use crate::operation::permission::summary;
 use crate::policy::{ApiScope, ApiSecretPolicy, SshMode, methods_label};
 use crate::requests::{ActiveGrant, Destination, GithubPending};
 
+mod app_call;
 mod approve;
 pub(super) mod apps;
 pub(super) mod choose;
@@ -183,6 +184,7 @@ fn access_line(request: &CreateRequest, host: &str, port: u16) -> String {
             repository, tag, ..
         } => format!("release {tag} of {repository}"),
         Access::Operation(call) => summary(call),
+        Access::Call(call) => crate::launcher::words::summary(call),
         Access::Permission(permission) => permission.kind(),
         Access::TrustedApp(asked) => asked.summary(),
     }
@@ -322,6 +324,9 @@ fn destination_access(
             @if let Access::Operation(call) = &request.access {
                 (operation_details::stored_warning(call))
                 (operation_details::access(call))
+            } @else if let Access::Call(call) = &request.access {
+                (app_call::warning(call))
+                (app_call::access(call))
             }
         },
     }

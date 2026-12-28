@@ -7,6 +7,7 @@ use url::form_urlencoded::Serializer;
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{Access, AgentName, AppName, CreateRequest, Id, fingerprint};
 
+use super::app_call::asker;
 use super::automatic::{NO_RULE, asks_permission, check_neither};
 use super::call_outcome::CallOutcome;
 use super::ended::Ended;
@@ -151,7 +152,9 @@ macro_rules! select_history {
     ($requests:expr, $in_repository:expr) => {
         concat!(
             "
-    SELECT r.device_read=1 AS device_read, r.id, r.agent, r.fingerprint, r.body, r.created_at, r.decided_at,
+    SELECT r.device_read=1 AS device_read, r.id, ",
+            asker!("r"),
+            " AS agent, r.fingerprint, r.body, r.created_at, r.decided_at,
            CASE WHEN f.request_id IS NOT NULL THEN 'refused'
                 WHEN g.id IS NOT NULL AND g.revoked_at IS NOT NULL THEN 'revoked'
                 ELSE COALESCE(e.ended, r.status) END AS outcome,
@@ -208,7 +211,7 @@ macro_rules! select_history {
         FROM (SELECT ",
             is_over!("$6"),
             " AS is_over) over) e ON true
-    WHERE ($1 IS NULL OR r.agent = $1)
+    WHERE ($1 IS NULL OR r.agent = $1 OR ($9::text[] IS NOT NULL AND r.agent = ANY($9)))
       AND ",
             $in_repository,
             "
@@ -311,10 +314,8 @@ impl Requests {
             return Ok(None);
         };
         let entry = read_entry(row, now)?;
-        Ok(match (&entry.request.access, &entry.details.call) {
-            (Access::Operation(access), Some(call)) => Some(call.words(access)),
-            _ => None,
-        })
+        let call = entry.details.call.as_ref();
+        Ok(call.and_then(|call| call.words_of(&entry.request.access)))
     }
 
     /// As [`Requests::history`], filtered. A row that cannot be read back takes its
@@ -365,6 +366,14 @@ impl Requests {
         if filter.outcome == "limited" {
             return Ok((Vec::new(), now));
         }
+        // The rows of an app have its ID, so its name finds those of every app that had it. Without
+        // one this is NULL, which leaves the plan as it is for an agent.
+        let apps: Option<Vec<String>> = sqlx::query_scalar(
+            "SELECT array_agg('launcher:' || id) FROM trusted_apps WHERE name = $1",
+        )
+        .bind(agent.as_ref().map(AgentName::as_str))
+        .fetch_one(&self.pool)
+        .await?;
         let rows = sqlx::query(history_statement(filter, repo.is_some()))
             // Planned for these filters each time. PostgreSQL plans a kept statement for any,
             // and such a plan reads everything.
@@ -377,6 +386,7 @@ impl Requests {
             .bind(now)
             .bind(i64::from(limit))
             .bind(filter.request.as_ref().map(Id::as_str))
+            .bind(apps)
             .fetch_all(&self.pool)
             .await?;
         Ok((rows, now))

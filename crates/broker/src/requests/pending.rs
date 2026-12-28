@@ -9,6 +9,7 @@ use url::Url;
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::{Access, AgentName, CreateRequest, Fingerprint, Id, PendingRequest};
 
+use super::app_call::asker;
 use super::ended::NotPending;
 use super::revocation::end_access;
 use super::transition::detached;
@@ -162,11 +163,13 @@ impl Requests {
     /// Storage failures. A policy that cannot be read is not an error: see
     /// [`PendingEntry::destination`].
     pub async fn pending_requests(&self) -> Result<PendingList, RequestError> {
-        let rows = sqlx::query(
-            "SELECT id, set_id, agent, fingerprint, body, expires_at FROM requests \
+        let rows = sqlx::query(concat!(
+            "SELECT id, set_id, ",
+            asker!("requests"),
+            " AS agent, fingerprint, body, expires_at FROM requests \
              WHERE status = 'pending' AND expires_at > $1 \
              ORDER BY expires_at, set_position, rowid",
-        )
+        ))
         .bind(over_by(self.clock.now()))
         .fetch_all(&self.pool)
         .await?;
@@ -327,6 +330,7 @@ impl Requests {
                 repository, tag, ..
             } => Destination::Release(self.release_policy(repository, tag).await?),
             Access::Operation(call) => Destination::Operation(call.digest.clone()),
+            Access::Call(call) => Destination::Operation(call.digest.clone()),
             Access::Permission(wanted) => {
                 Destination::Permission(Box::new(self.permission_terms(agent, wanted).await?))
             }

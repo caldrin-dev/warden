@@ -27,6 +27,7 @@ fn subject(access: &Access) -> String {
             repository, tag, ..
         } => format!("release {tag} of {repository}"),
         Access::Operation(call) => summary(call),
+        Access::Call(call) => crate::launcher::words::summary(call),
         Access::Permission(permission) => summary_ahead(permission),
         Access::TrustedApp(asked) => asked.summary(),
     }
@@ -108,6 +109,8 @@ fn card(entry: &PendingEntry, hosts: &LinkHosts, now: i64) -> Html {
                     " → " bdi { (target) }
                 } @else if let Access::Operation(call) = &entry.request.access {
                     " → " bdi { (call.target) }
+                } @else if let Access::Call(call) = &entry.request.access {
+                    " → " bdi { (call.repository) }
                 }
             }
             (access(entry, now))
@@ -116,6 +119,8 @@ fn card(entry: &PendingEntry, hosts: &LinkHosts, now: i64) -> Html {
                 summary { "Request details" }
                 @if let Access::Operation(call) = &entry.request.access {
                     (operation_details::whole_path(call))
+                } @else if let Access::Call(call) = &entry.request.access {
+                    (crate::launcher::words::kept(call))
                 }
                 (stated_fields(&entry.request, hosts))
                 @if let Some(destination) = &entry.destination {
@@ -126,6 +131,8 @@ fn card(entry: &PendingEntry, hosts: &LinkHosts, now: i64) -> Html {
             div.meta {
                 @if let Access::Operation(call) = &entry.request.access {
                     span { (operation_details::extent(call)) }
+                } @else if matches!(entry.request.access, Access::Call(_)) {
+                    span { "One call" }
                 } @else {
                     span { "Asks for " (window_words(entry.request.window)) }
                 }
@@ -136,11 +143,17 @@ fn card(entry: &PendingEntry, hosts: &LinkHosts, now: i64) -> Html {
     }
 }
 
-/// The agent's reason for `entry`.
+/// The reason for `entry`, in the words of whoever asks.
 fn reason(entry: &PendingEntry) -> Html {
     html! {
         div.field.reason {
-            span { "Agent’s reason" }
+            span {
+                @if matches!(entry.request.access, Access::Call(_)) {
+                    "Reason (from the launcher)"
+                } @else {
+                    "Agent’s reason"
+                }
+            }
             bdi.said { (entry.request.goal) }
         }
     }

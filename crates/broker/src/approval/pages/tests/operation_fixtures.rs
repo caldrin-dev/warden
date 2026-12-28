@@ -21,8 +21,8 @@ use crate::requests::automatic::{OperationScope, RuleTarget, page_fixture};
 use crate::requests::call_outcome::{CallOutcome, Sent};
 use crate::requests::history::Details;
 use crate::requests::{
-    ActiveGrants, ActiveOperation, ActiveOperations, FAR_FUTURE, OperationState, PendingView,
-    UnreadableOperation,
+    ActiveGrants, ActiveOperation, ActiveOperations, ApprovedCall, FAR_FUTURE, OperationState,
+    PendingView, UnreadableOperation,
 };
 
 /// What a fixture call sends, does and returns.
@@ -482,7 +482,7 @@ pub(super) fn active(
         agent: agent("build-agent"),
         fingerprint: fingerprint(n),
         goal: goal(why),
-        access,
+        access: ApprovedCall::Launch(Box::new(access)),
         state,
         live_until: NOW + 240,
         auto_approved: false,

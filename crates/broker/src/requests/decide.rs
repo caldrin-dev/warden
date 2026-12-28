@@ -7,6 +7,7 @@ use sqlx::Row as _;
 use sqlx::postgres::PgRow;
 use warden_broker_proto::{Access, AgentName, AppName, CreateRequest, Id, RequestStatus};
 
+use super::app_call::{NOT_HELD, asker};
 use super::automatic::check_neither;
 use super::bus::next_change;
 use super::choice::{Choice, NOT_IN_PART};
@@ -20,6 +21,21 @@ use super::{
 };
 use crate::audit::AuditEvent;
 use crate::audit::Log;
+
+/// SQL for what [`Requests::view_of`] reads of the request whose column `$which` is `$1`, if it is
+/// pending at `$2`.
+macro_rules! select_viewed {
+    ($which:literal) => {
+        concat!(
+            "SELECT id, ",
+            asker!("requests"),
+            " AS agent, fingerprint, body, expires_at, accepts_partial = 1 AS partial \
+             FROM requests WHERE ",
+            $which,
+            " = $1 AND status = 'pending' AND expires_at > $2"
+        )
+    };
+}
 
 /// Longest a status long-poll may wait.
 const MAX_WAIT: Duration = Duration::from_secs(30);
@@ -123,16 +139,12 @@ impl Requests {
         link: &LinkHash,
         choice: Option<&Choice>,
     ) -> Result<PendingView, RequestError> {
-        let row = sqlx::query(
-            "SELECT id, agent, fingerprint, body, expires_at, accepts_partial = 1 AS partial \
-                         FROM requests \
-                         WHERE approval_token_hash = $1 AND status = 'pending' AND expires_at > $2",
-        )
-        .bind(link.as_str())
-        .bind(self.clock.now())
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or(RequestError::NotFound)?;
+        let row = sqlx::query(select_viewed!("approval_token_hash"))
+            .bind(link.as_str())
+            .bind(self.clock.now())
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(RequestError::NotFound)?;
         self.view_of(&row, choice).await
     }
 
@@ -141,16 +153,12 @@ impl Requests {
     /// # Errors
     /// Those of [`Self::pending_for_token`].
     pub(crate) async fn pending_by_id(&self, id: &Id) -> Result<PendingView, RequestError> {
-        let row = sqlx::query(
-            "SELECT id, agent, fingerprint, body, expires_at, accepts_partial = 1 AS partial \
-                         FROM requests \
-                         WHERE id = $1 AND status = 'pending' AND expires_at > $2",
-        )
-        .bind(id.as_str())
-        .bind(self.clock.now())
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or(RequestError::NotFound)?;
+        let row = sqlx::query(select_viewed!("id"))
+            .bind(id.as_str())
+            .bind(self.clock.now())
+            .fetch_optional(&self.pool)
+            .await?
+            .ok_or(RequestError::NotFound)?;
         self.view_of(&row, None).await
     }
 
@@ -189,6 +197,7 @@ impl Requests {
             | Access::CommitSigning {}
             | Access::Release { .. }
             | Access::Operation(_)
+            | Access::Call(_)
             | Access::Permission(_)
             | Access::TrustedApp(_)
                 if choice.is_some() =>
@@ -205,6 +214,8 @@ impl Requests {
         };
         let operation = match &request.access {
             Access::Operation(call) => Some(self.call_of(&id, call)?),
+            // Nothing holds the bytes of an app's call yet, so there is nothing to approve.
+            Access::Call(_) => return Err(RequestError::Rejected(NOT_HELD.to_owned())),
             _ => None,
         };
         Ok(PendingView {

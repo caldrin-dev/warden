@@ -166,7 +166,8 @@ async fn a_rare_outcome_is_found_without_reading_the_calls_of_rules() {
                 .bind(name)
                 .bind(NOW)
                 .bind(101_i64)
-                .bind(None::<&str>);
+                .bind(None::<&str>)
+                .bind(None::<Vec<String>>);
             let read = rows_read(&pool, query).await;
             assert!(read < 1_000.0, "{name}, {repository:?}: {read} rows");
         }

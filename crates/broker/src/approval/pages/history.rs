@@ -101,6 +101,8 @@ pub(in crate::approval) fn filtered(
                                     @if let Access::Operation(call) = &entry.request.access {
                                         (super::operation_details::whole_path(call))
                                         div { (super::operation_details::extent(call)) }
+                                    } @else if let Access::Call(call) = &entry.request.access {
+                                        (crate::launcher::words::kept(call))
                                     } @else {
                                         div { "Asked " (entry.request.window) }
                                     }
@@ -200,6 +202,11 @@ fn access(access: &Access) -> Html {
             }
             Access::Permission(permission) => { code { bdi { (summary_ahead(permission)) } } }
             Access::TrustedApp(asked) => { span { bdi { (asked.summary()) } } }
+            Access::Call(call) => {
+                span { "GitHub call on " bdi { (call.repository) } }
+                (super::app_call::access(call))
+                (super::app_call::past_warning(call))
+            }
             Access::Operation(call) => {
                 span {
                     (call.provider.name())
@@ -315,8 +322,8 @@ fn decision(entry: &HistoryEntry, clock_wrong: bool) -> Html {
         } @else if let Some(ended) = details.ended && ended.by != EndedBy::Owner {
             span.detail { (ended.told_owner()) }
         }
-        @if let (Access::Operation(access), Some(call)) = (&entry.request.access, &details.call) {
-            span { (call.words(access)) }
+        @if let Some(became) = details.call.as_ref().and_then(|call| call.words_of(&entry.request.access)) {
+            span { (became) }
         }
         @if let Some(ended) = details.revoked_at
             && details.revoked_by.as_deref() == Some(UNUSED) {

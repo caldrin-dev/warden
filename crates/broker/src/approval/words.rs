@@ -49,6 +49,11 @@ pub(crate) fn asks(access: &Access, is_unmerged: bool) -> Asks<'_> {
             };
             (before, Some(call.target.as_str()), ["", ""])
         }
+        Access::Call(call) => (
+            " to send one call to GitHub on ",
+            Some(call.repository.as_str()),
+            ["", ""],
+        ),
         Access::TrustedApp(asked) => (
             " to have ",
             Some(asked.app.as_str()),

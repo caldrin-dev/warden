@@ -3,11 +3,21 @@
 
 use sqlx::Row as _;
 use sqlx::postgres::PgRow;
+use warden_broker_proto::Access;
+use warden_broker_proto::launch::call::CallAction;
 use warden_broker_proto::launch::{not_sent, not_sent_call};
 use warden_broker_proto::operation::OperationAccess;
 
 use super::RequestError;
 use crate::operation::EndedBy;
+
+/// What the words about an outcome say of the call.
+struct Called<'a> {
+    provider: &'a str,
+    deployment: bool,
+    /// That warden's own login failed, with the HTTP status that the provider gave if it did.
+    not_sent: &'a dyn Fn(Option<u16>) -> String,
+}
 
 /// What became of an approved call.
 #[derive(Debug, Clone)]
@@ -131,7 +141,11 @@ impl CallOutcome {
     /// nothing more can happen to it. For a deployment this says which step it was. A token of
     /// the call that can still work is told too.
     pub(crate) fn words(&self, call: &OperationAccess) -> String {
-        let became = self.became(call);
+        let became = self.became(&Called {
+            provider: call.provider.name(),
+            deployment: call.deployment,
+            not_sent: &|status| not_sent_call(&call.provider, &call.path, status),
+        });
         let until = self.token_until.map(jiff::Timestamp::from_second);
         let Some(Ok(until)) = until else {
             return became;
@@ -141,8 +155,27 @@ impl CallOutcome {
         format!("{became}. Its token may still work until {until} UTC.")
     }
 
-    fn became(&self, call: &OperationAccess) -> String {
-        let provider = call.provider.name();
+    /// What became of the call that a request for `access` asked for, whoever asked. `None` if it
+    /// asked for none.
+    pub(crate) fn words_of(&self, access: &Access) -> Option<String> {
+        match access {
+            Access::Operation(call) => Some(self.words(call)),
+            Access::Call(call) => {
+                let provider = match call.action {
+                    CallAction::Github { .. } => "GitHub",
+                };
+                Some(self.became(&Called {
+                    provider,
+                    deployment: false,
+                    not_sent: &|status| not_sent(provider, status),
+                }))
+            }
+            _ => None,
+        }
+    }
+
+    fn became(&self, call: &Called<'_>) -> String {
+        let provider = call.provider;
         let unanswered = |what: &str| match (self.over, self.restarted) {
             (false, _) => format!("{what} started, no answer yet"),
             (true, false) => format!("{what} outcome unknown: it may have been carried out"),
@@ -156,7 +189,7 @@ impl CallOutcome {
                     "Not sent: warden may not give {missing} in {provider}. Nothing was changed. You \
                      can ask again once warden's parent identity there has it."
                 ),
-                None => not_sent_call(&call.provider, &call.path, status),
+                None => (call.not_sent)(status),
             },
             (_, Sent::Refused(status)) => format!("Registration: {}", not_sent(provider, status)),
             (_, Sent::Unanswered) => unanswered("Registration"),

@@ -217,6 +217,7 @@ pub(crate) fn display(view: &PendingView) -> Result<Display, NoDisplay> {
             | Access::CommitSigning {}
             | Access::GithubToken(_)
             | Access::Operation(_)
+            | Access::Call(_)
             | Access::Permission(_),
             _,
         ) => return Err(NoDisplay::Inconsistent),

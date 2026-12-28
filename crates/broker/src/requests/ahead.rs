@@ -274,7 +274,10 @@ impl Requests {
                 self.release_held_until(agent, key, (repository, tag, commit))
                     .await
             }
-            Access::Operation(_) | Access::Permission(_) | Access::TrustedApp(_) => Ok(None),
+            Access::Operation(_)
+            | Access::Call(_)
+            | Access::Permission(_)
+            | Access::TrustedApp(_) => Ok(None),
         }
     }
 

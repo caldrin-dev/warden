@@ -174,6 +174,7 @@ fn access_summary(access: &Access) -> String {
             commit,
         } => format!("release {tag} of {repository} --commit {commit}"),
         Access::Operation(call) => sanitize(&call.summary()),
+        Access::Call(_) => "one call of a trusted app".to_owned(),
         Access::Permission(permission) => calls_command(permission),
         Access::TrustedApp(asked) => {
             // The fingerprint names the key as the owner sees it.
@@ -200,7 +201,7 @@ fn pending_line(request: &PendingRequest) -> String {
         .map_or_else(String::new, |link| format!("  link: {link}"));
     let window = match request.access {
         // It is approved for one use: its window has no meaning.
-        Access::Operation(_) => String::new(),
+        Access::Operation(_) | Access::Call(_) => String::new(),
         _ => format!(" for {}", request.window),
     };
     sanitize(&format!(

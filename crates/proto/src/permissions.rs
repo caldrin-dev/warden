@@ -4,6 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::launch::call::CallAccess;
 use crate::operation::{OperationAccess, Provider};
 use crate::release::{CommitId, ReleaseTag, RepoName};
 use crate::signing::MAX_TARGET_LEN;
@@ -108,6 +109,7 @@ enum StrictAccess {
     Permission(Box<OperationPermission>),
     #[serde(rename = "trusted_app")]
     TrustedApp(Box<TrustedAppAccess>),
+    Call(Box<CallAccess>),
 }
 
 /// One permission, and how long it is needed from now.
@@ -294,7 +296,13 @@ mod tests {
             Access::Operation(_) => operation(|_| {}).get("access")?.clone(),
             Access::Permission(_) => json!({"kind": "trusted_app", "app": "desk-app",
                 "role": "launcher", "public_key": "key", "proof": "proof"}),
-            Access::TrustedApp(_) => return None,
+            Access::TrustedApp(_) => json!({"kind": "call", "app": "1".repeat(32),
+                "project": "2".repeat(32), "project_label": "service",
+                "repository": "example/service", "session": "3".repeat(32),
+                "generation": "4".repeat(32), "digest": "5".repeat(64),
+                "action": {"kind": "github", "method": "POST",
+                    "path": "/repos/example/service/issues", "right": "issues:write"}}),
+            Access::Call(_) => return None,
         })
     }
 
