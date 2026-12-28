@@ -222,6 +222,23 @@ async fn check_binding<'a>(
     Ok((audience, (!pinned).then_some(catalog)))
 }
 
+/// End what was stored before GitHub grants were scoped to repositories: the grants and
+/// requests that name none.
+async fn end_unscoped_github(requests: &Requests) -> Result<()> {
+    let unscoped = requests
+        .end_unscoped_github()
+        .await
+        .context("checking the stored grants and requests")?;
+    if unscoped > 0 {
+        tracing::info!(
+            target: TARGET,
+            count = unscoped,
+            "ended GitHub token grants and requests that name no repository"
+        );
+    }
+    Ok(())
+}
+
 async fn build_app(config: &Arc<Config>) -> Result<App> {
     // First, as neither the database nor waiting for it can make a refused key right.
     let (relay, relay_key) = relay_endpoint(config).await?.unzip();
@@ -279,18 +296,7 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
     if let Some(throttle) = backend_throttle {
         requests.audit_throttles().register(throttle);
     }
-    // GitHub grants are scoped to repositories now; the ones stored before name none.
-    let unscoped = requests
-        .end_unscoped_github()
-        .await
-        .context("checking the stored grants and requests")?;
-    if unscoped > 0 {
-        tracing::info!(
-            target: TARGET,
-            count = unscoped,
-            "ended GitHub token grants and requests that name no repository"
-        );
-    }
+    end_unscoped_github(&requests).await?;
     let passkeys = Passkeys::new(
         pool.clone(),
         audit.clone(),
