@@ -1,9 +1,10 @@
 //! Only the owner-approved plan can start a workflow. A successful response
 //! adds authority only for IDs read on the broker's authenticated connection.
 use super::{
-    Bytes, Digest, Failure, Method, Operation, Request, Review, Transport, answered, denied,
-    launch, nomad, unfit,
+    Bytes, Digest, Failure, Method, Operation, Policy, Request, Review, Transport, answered,
+    denied, launch, nomad, unfit,
 };
+use crate::operation::Reply;
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
 use std::{
@@ -150,7 +151,7 @@ impl Workflow {
     pub(super) fn new(
         deploy: &launch::Deploy,
         plan: Request<'_>,
-        policy: &mut nomad::Classification,
+        policy: &mut Policy,
         details: &mut Zeroizing<String>,
     ) -> Result<Self, Failure> {
         let run_bytes = Bytes::decode(&deploy.run)?;
@@ -230,7 +231,7 @@ impl Workflow {
         self.descriptor.clone()
     }
 
-    pub(super) fn planned(&self, reply: &nomad::Reply) -> Result<(), Failure> {
+    pub(super) fn planned(&self, reply: &Reply) -> Result<(), Failure> {
         let data: Value = serde_json::from_slice(&reply.body).map_err(|_| unfit())?;
         if reply.status != 200
             || data["JobModifyIndex"].as_u64() != Some(self.index)
@@ -370,7 +371,7 @@ impl Step {
         &self.root.op
     }
 
-    pub(super) fn observe(&self, reply: &mut nomad::Reply) -> Result<(), Failure> {
+    pub(super) fn observe(&self, reply: &mut Reply) -> Result<(), Failure> {
         if reply.status != 200 {
             if matches!(self.action, Action::List | Action::Detail) {
                 return Err(denied());
@@ -385,7 +386,7 @@ impl Step {
             Action::List | Action::Detail => {
                 let list = matches!(self.action, Action::List);
                 let revision = state.registration.ok_or_else(denied)?;
-                reply.body = cleanup_reply(&v, &wf.job, revision, list)?;
+                reply.body = cleanup_reply(&v, &wf.job, revision, list)?.into();
                 reply.headers.clear();
                 state.cleanup = Some(if list {
                     Cleanup::Detail

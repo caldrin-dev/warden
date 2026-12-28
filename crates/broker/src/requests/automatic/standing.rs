@@ -4,7 +4,6 @@
 //! by the real request, which then asks the owner.
 
 use warden_broker_proto::commit_signing::DAILY_LIMIT;
-use warden_broker_proto::operation::Provider;
 use warden_broker_proto::permissions::{Answer, OperationPermission};
 use warden_broker_proto::{Access, AgentName, GrantAccess, GrantView};
 
@@ -104,10 +103,6 @@ impl Requests {
         wanted: &OperationPermission,
         end: i64,
     ) -> Result<Answer, RequestError> {
-        // Launches are enrolled for Nomad clusters only.
-        if !matches!(wanted.provider, Provider::Nomad { .. }) {
-            return Err(refused(NOT_ENROLLED));
-        }
         let permission = Permission::asked(wanted).map_err(refused)?;
         let place = permission.action.place(&wanted.provider);
         let call = CallType {

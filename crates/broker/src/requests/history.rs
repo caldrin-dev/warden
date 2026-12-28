@@ -141,7 +141,8 @@ macro_rules! select_history {
            o.phase AS call_phase, o.http_status, e.is_over AS call_over,
            o.ended_by IS NOT DISTINCT FROM 'broker restarted' AS restarted,
            s.steps, s.steps_answered, s.last_step, s.step_status,
-           o.ended_by AS call_ended_by, o.login_status, s.step_ended_by, s.step_login_status
+           o.ended_by AS call_ended_by, o.login_status, s.step_ended_by, s.step_login_status,
+           n.missing, CASE WHEN n.deleted_at IS NULL THEN n.token_until END AS token_until
     FROM ",
             $requests,
             " r
@@ -151,6 +152,7 @@ macro_rules! select_history {
     LEFT JOIN trimmed_approvals t ON t.request_id = r.id AND g.request_id = r.id
     LEFT JOIN github_request_refusals f ON f.request_id = r.id
     LEFT JOIN proxy_operations o ON o.request_id = r.id
+    LEFT JOIN tailscale_children n ON n.request_id = r.id
     LEFT JOIN ",
             given_roles!(),
             " a ON a.request_id = r.id
@@ -261,7 +263,7 @@ impl Requests {
     ///
     /// # Errors
     /// An unreadable stored row or database failures.
-    pub(super) async fn call_words(&self, id: &Id) -> Result<Option<String>, RequestError> {
+    pub(crate) async fn call_words(&self, id: &Id) -> Result<Option<String>, RequestError> {
         let filter = Filter {
             request: Some(id.clone()),
             ..Filter::default()
@@ -517,7 +519,7 @@ fn read_entry(row: &PgRow, now: i64) -> Result<HistoryEntry, RequestError> {
             unused_secs: row.try_get("unused_secs")?,
             grant_expired: revoked_at.is_none() && grant_expires.is_some_and(|end| end <= now),
             withheld: super::trimmed::withheld(row)?,
-            call: CallOutcome::read(row)?,
+            call: CallOutcome::read(row, now)?,
         },
     })
 }

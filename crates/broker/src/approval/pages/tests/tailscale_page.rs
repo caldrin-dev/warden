@@ -12,7 +12,8 @@ use super::{LinkHosts, NOW, goal};
 use crate::api::launch::Texts;
 use crate::operation::permission::{Action, summary};
 use crate::operation::tailscale::{self, KNOWN, TAILNET, call};
-use crate::requests::{ActiveOperations, OperationState};
+use crate::requests::call_outcome::{CallOutcome, Sent};
+use crate::requests::{ActiveOperations, HistoryEntry, OperationState};
 
 const ANSWER: &str = "HTTP status and the whole answer of Tailscale.";
 
@@ -128,6 +129,16 @@ const STREAM_LOGS: Call = Call {
     ..READ
 };
 
+const DELETE_OWN_LOGIN: Call = Call {
+    method: "DELETE",
+    path: "/api/v2/tailnet/-/keys/TexampleCNTRL-kparentCNTRL",
+    texts: Texts {
+        line: "DELETE /api/v2/tailnet/-/keys/TexampleCNTRL-kparentCNTRL",
+        ..READ.texts
+    },
+    ..READ
+};
+
 const INVITE_USER: Call = Call {
     method: "POST",
     path: "/api/v2/tailnet/-/user-invites",
@@ -147,6 +158,7 @@ const UNKNOWN: Call = Call {
     texts: Texts {
         line: "DELETE /api/v2/tailnet/-",
         effects: "",
+        disclosure: "HTTP status and the whole answer of Tailscale, which can hold a new secret.",
         ..READ.texts
     },
     ..READ
@@ -160,6 +172,23 @@ fn page(call: &Call) -> Html {
         &LinkHosts::default(),
         NOW,
     )
+}
+
+/// An answered call whose identity is not known to be deleted.
+fn still_works() -> CallOutcome {
+    CallOutcome {
+        token_until: Some(NOW + 3000),
+        ..ANSWERED
+    }
+}
+
+/// A call that was not sent, as the parent identity had lost a scope that it needs.
+fn not_given() -> CallOutcome {
+    CallOutcome {
+        sent: Sent::Refused(Some(403)),
+        missing: Some("devices:core".to_owned()),
+        ..ANSWERED
+    }
 }
 
 /// The approval pages, and the lists with a call of each.
@@ -185,7 +214,10 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
             .collect(),
         unreadable: Vec::new(),
     };
-    let over = calls.map(|call| past(stored(call), WHY, "approved", Some(ANSWERED)));
+    let mut over = calls.map(|call| past(stored(call), WHY, "approved", Some(ANSWERED)));
+    let of = |entry: &mut HistoryEntry, call| entry.details.call = Some(call);
+    of(&mut over[0], still_works());
+    of(&mut over[2], not_given());
     vec![
         ("approve-tailscale-read", page(&READ)),
         ("approve-tailscale-read-policy", page(&READ_POLICY)),
@@ -197,6 +229,7 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
             "approve-tailscale-change-credential",
             page(&CHANGE_CREDENTIAL),
         ),
+        ("approve-tailscale-own-login", page(&DELETE_OWN_LOGIN)),
         ("approve-tailscale-stream-logs", page(&STREAM_LOGS)),
         ("approve-tailscale-invite-user", page(&INVITE_USER)),
         ("approve-tailscale-unknown", page(&UNKNOWN)),
@@ -498,10 +531,32 @@ fn a_read_of_the_policy_a_log_or_invites_says_what_it_shows() {
 }
 
 #[test]
+fn history_says_what_can_still_work_and_what_was_not_given() {
+    let until = jiff::Timestamp::from_second(NOW + 3000).unwrap();
+    let until = until.strftime("%Y-%m-%d %H:%M UTC");
+    for (call, said) in [
+        (
+            still_works(),
+            format!("Completed. Its token may still work until {until}."),
+        ),
+        (
+            not_given(),
+            "Not sent: warden may not give devices:core in Tailscale. Nothing was changed. You can \
+             ask again once warden's parent identity there has it."
+                .to_owned(),
+        ),
+    ] {
+        let entry = past(stored(&READ), WHY, "approved", Some(call));
+        let page = history(&[entry], &LinkHosts::default()).into_string();
+        assert!(page.contains(&said), "{said}: {page}");
+    }
+}
+
+#[test]
 fn an_unknown_call_says_it_gets_the_whole_ceiling() {
     let said = "Unknown to warden: sent with all that warden can give in this tailnet, except \
-                making identities. Can change anything there and return secrets. Can create access \
-                that warden cannot end.";
+                the scopes that reach federated identities. Can change anything there and return \
+                secrets. Can create access that warden cannot end, such as an OAuth client.";
     let (_, _, pages, rule) = shown(UNKNOWN.texts.line, "");
     for page in pages.iter().map(|(_, page)| page).chain(&rule) {
         assert!(page.contains(said), "{page}");
@@ -609,7 +664,7 @@ fn every_page_says_what_else_there_is_to_know() {
 #[test]
 fn a_key_page_lists_what_the_key_can_do_and_that_the_session_receives_it() {
     let policy = call(AUTH_KEY.texts.line, AUTH_KEY.tailscale.unwrap()).unwrap();
-    assert!(policy.returns_secret);
+    assert_eq!(policy.disclosure, AUTH_KEY.texts.disclosure);
     assert_eq!(policy.effects, AUTH_KEY.texts.effects);
     let page = page(&AUTH_KEY).into_string();
     assert!(page.contains(&policy.effects), "{page}");

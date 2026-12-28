@@ -153,6 +153,7 @@ def stage(source, target):
     # For a catalog that an earlier version staged. It changes nothing in any other.
     target.execute((BROKER / "postgres" / "0013_federation_kinds.sql").read_text())
     target.execute((BROKER / "postgres" / "0014_approvers.sql").read_text())
+    target.execute((BROKER / "postgres" / "0015_tailscale_children.sql").read_text())
     target.execute("ANALYZE requests, automatic_checks, grants")
     return counts
 

@@ -102,15 +102,21 @@ struct Kept {
 struct Round {
     begun: Option<i64>,
     wait: i64,
+    /// When there is an identity to delete before that.
+    sooner: Option<i64>,
 }
 
 /// The ceiling of each Tailscale target, as last read. In memory only.
 #[derive(Default)]
 pub struct Ceilings {
     kept: Mutex<BTreeMap<String, Kept>>,
+    /// The targets that agents asked for calls to, as last read.
+    targets: Mutex<BTreeMap<String, TailscaleTarget>>,
     round: Mutex<Round>,
     /// Held while reading, so that an older answer never replaces a newer one.
     reading: tokio::sync::Mutex<()>,
+    /// Held while deleting what calls left, so that two sweeps never delete the same.
+    pub(super) sweeping: tokio::sync::Mutex<()>,
 }
 
 impl Ceilings {
@@ -131,6 +137,21 @@ impl Ceilings {
             ceiling,
         };
         self.kept().insert(name.as_str().to_owned(), kept);
+    }
+
+    /// The target `name` as [`Self::keep_target`] last kept it. It can have changed since, so it
+    /// tells what a call would be, and never where one goes.
+    pub(crate) fn target(&self, name: &TargetName) -> Option<TailscaleTarget> {
+        self.targets().get(name.as_str()).cloned()
+    }
+
+    /// Keep `target`, which was just read as `name`.
+    pub(crate) fn keep_target(&self, name: &TargetName, target: TailscaleTarget) {
+        self.targets().insert(name.as_str().to_owned(), target);
+    }
+
+    fn targets(&self) -> MutexGuard<'_, BTreeMap<String, TailscaleTarget>> {
+        self.targets.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Read the ceiling of every target of `backend`. One that cannot be read stays as it was,
@@ -170,7 +191,7 @@ impl Ceilings {
         for (name, target) in &targets {
             match read(target, &issuer, clock).await {
                 Ok(ceiling) => self.set(name, &target.destination, ceiling),
-                Err(Refusal(status, _)) => {
+                Err(Refusal { status, .. }) => {
                     is_whole = false;
                     tracing::warn!(
                         target_name = %name,
@@ -184,20 +205,29 @@ impl Ceilings {
     }
 
     /// Whether the sweep is to read them at `now`: at the first call, and then ten minutes
-    /// after the last time, or one if a ceiling could not be read then. If so, that is noted.
+    /// after the last time, or one if a ceiling could not be read then, or when
+    /// [`Self::sweep_at`] says. If so, that is noted.
     pub(crate) fn is_due(&self, now: i64) -> bool {
         let mut round = self.round();
         // A clock that was set back does not put off the next read.
         let due = round
             .begun
-            .is_none_or(|last| now < last || now - last >= round.wait);
+            .is_none_or(|last| now < last || now - last >= round.wait)
+            || round.sooner.is_some_and(|at| now >= at);
         if due {
             *round = Round {
                 begun: Some(now),
                 wait: EVERY_SECS,
+                sooner: None,
             };
         }
         due
+    }
+
+    /// Have the sweep come at `at` if it would come later. It forgets this once it comes.
+    pub(super) fn sweep_at(&self, at: i64) {
+        let mut round = self.round();
+        round.sooner = Some(round.sooner.map_or(at, |sooner| sooner.min(at)));
     }
 
     fn round(&self) -> MutexGuard<'_, Round> {
@@ -244,6 +274,24 @@ mod tests {
         ] {
             assert_eq!(ceilings.is_due(now), due, "{now}");
         }
+    }
+
+    #[tokio::test]
+    async fn an_identity_to_delete_brings_the_sweep_forward_once() {
+        let (ceilings, clock) = (Ceilings::default(), ManualClock::new(1000));
+        assert!(ceilings.is_due(1000));
+        ceilings.sweep_at(1090);
+        ceilings.sweep_at(1060);
+        ceilings.sweep_at(1120);
+        // A read that ends meanwhile does not put it off.
+        ceilings.refresh(&FakeBackend::default(), &clock).await;
+        assert!(!ceilings.is_due(1059));
+        assert!(ceilings.is_due(1060));
+        assert!(!ceilings.is_due(1659));
+        assert!(ceilings.is_due(1660));
+        // Nor is it later for that.
+        ceilings.sweep_at(9000);
+        assert!(ceilings.is_due(2260));
     }
 
     #[tokio::test]

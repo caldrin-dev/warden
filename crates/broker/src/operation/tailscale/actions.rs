@@ -50,6 +50,10 @@ pub enum Action {
     CreateOauthClient,
     CreateFederatedIdentity,
     ChangeCredential,
+    /// [`Self::ChangeCredential`] of the parent identity of the target.
+    ChangeOwnLogin,
+    /// [`Self::DeleteKey`] of the parent identity of the target.
+    DeleteOwnLogin,
     ListUsers,
     ReadUser,
     ChangeUserRole,
@@ -99,19 +103,17 @@ impl Action {
 
     /// See [`crate::operation::permission::Action::quotes_body`].
     pub(in crate::operation) const fn quotes_body(&self) -> bool {
-        self.creates_key() || matches!(self, Self::ChangeCredential)
+        self.creates_key() || matches!(self, Self::ChangeCredential | Self::ChangeOwnLogin)
     }
 
-    /// Whether the answer can carry a new secret, which the session then has. A federated
-    /// identity has none, and warden cannot tell for a call that it does not know.
-    const fn returns_secret(&self) -> bool {
-        matches!(
-            self,
-            Self::CreateAuthKey
-                | Self::CreateOauthClient
-                | Self::CreateWebhook
-                | Self::Unclassified { .. }
-        )
+    /// The same action on the identity that is warden's own login to the tailnet, if that is
+    /// another one: whoever can do this to any other key must not do it to that one.
+    pub(super) const fn on_own_login(&self) -> Option<Self> {
+        match self {
+            Self::ChangeCredential => Some(Self::ChangeOwnLogin),
+            Self::DeleteKey => Some(Self::DeleteOwnLogin),
+            _ => None,
+        }
     }
 
     fn on(self, resource: Option<&str>) -> Permission {
@@ -128,7 +130,7 @@ pub(super) struct Found {
     pub(super) needs: Needs,
     /// What the body asks of a key, or what else there is to know of the call, or nothing.
     pub(super) effects: String,
-    pub(super) returns_secret: bool,
+    pub(super) disclosure: &'static str,
 }
 
 /// What `request` does. Its tailnet is known to be the one of the target.
@@ -145,7 +147,7 @@ pub(super) fn find(request: Request<'_>) -> Result<Found, Refusal> {
             path: path.to_owned(),
         };
         return Ok(Found {
-            returns_secret: action.returns_secret(),
+            disclosure: action.disclosure(),
             permission: action.on(None),
             needs: Needs::Ceiling,
             effects: String::new(),
@@ -160,7 +162,7 @@ pub(super) fn find(request: Request<'_>) -> Result<Found, Refusal> {
 /// A call whose path says what it does, and for a changed credential also its body.
 fn on_path(request: Request<'_>, parts: &[&str]) -> Option<Found> {
     let known = routes::known(request, parts)?;
-    let returns_secret = known.action.returns_secret();
+    let disclosure = known.action.disclosure();
     let (needs, effects) = if known.action == Action::ChangeCredential {
         let asked = keys::changed(request.body)?;
         (Needs::named(asked.scopes, asked.tags), asked.effects)
@@ -171,7 +173,7 @@ fn on_path(request: Request<'_>, parts: &[&str]) -> Option<Found> {
         (Needs::Known { scopes, tags }, effects)
     };
     Some(Found {
-        returns_secret,
+        disclosure,
         effects,
         needs,
         permission: known.action.on(known.resource),
@@ -191,7 +193,7 @@ fn created_key(request: Request<'_>, parts: &[&str]) -> Option<Found> {
     }
     let key = keys::created(request.body)?;
     Some(Found {
-        returns_secret: key.action.returns_secret(),
+        disclosure: key.action.disclosure(),
         needs: Needs::named(key.asked.scopes, key.asked.tags),
         permission: key.action.on(Some(&key.line)),
         effects: key.asked.effects,

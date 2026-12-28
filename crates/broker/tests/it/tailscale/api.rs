@@ -85,7 +85,7 @@ async fn a_parent_token_then_a_child_then_its_token() {
     let token = api.token(&id, &made.subject).await.unwrap();
     // It holds what the child holds, and so cannot read identities.
     let refused = api.read(&token, &id).await.unwrap_err();
-    assert_eq!(refused, Refusal(Some(403), None));
+    assert_eq!(refused, Refusal::of(403));
 
     // The parent and the auth key are no children.
     let listed = Listed {
@@ -164,7 +164,7 @@ async fn only_what_this_warden_made_is_its_child() {
     for nothing in [json!({}), json!({"keys": null}), json!({"keys": {}})] {
         setup.fake.answer_next("/keys", &nothing);
         let refused = api.children(&parent).await;
-        assert_eq!(refused, Err(Refusal(None, None)), "{nothing}");
+        assert_eq!(refused, Err(Refusal::default()), "{nothing}");
     }
 }
 
@@ -179,7 +179,7 @@ async fn a_deleted_identity_is_neither_read_nor_listed() {
         .unwrap();
     api.read(&parent, &id).await.unwrap();
     api.delete(&parent, &id).await.unwrap();
-    let unusable = Err(Refusal(None, None));
+    let unusable = Err(Refusal::default());
     assert_eq!(api.read(&parent, &id).await, unusable);
     let gone = api.children(&parent).await.unwrap();
     assert_eq!((gone.children.len(), gone.skipped), (0, 0));
@@ -211,7 +211,7 @@ async fn a_child_made_otherwise_than_asked_is_deleted_and_refused() {
         let mut wrong = right.clone();
         wrong[member] = value;
         setup.fake.answer_next("/keys", &wrong);
-        assert_eq!(make().await, Err(Refusal(None, None)), "{wrong}");
+        assert_eq!(make().await, Err(Refusal::default()), "{wrong}");
         assert_eq!(setup.fake.identities().len(), 1, "{wrong}");
     }
     // It is refused also if it cannot be deleted.
@@ -219,7 +219,7 @@ async fn a_child_made_otherwise_than_asked_is_deleted_and_refused() {
     wrong["scopes"] = json!(["devices:core"]);
     setup.fake.answer_next("/keys", &wrong);
     setup.fake.fail_next("/keys/", 503);
-    assert_eq!(make().await, Err(Refusal(None, None)));
+    assert_eq!(make().await, Err(Refusal::default()));
     assert_eq!(setup.fake.identities().len(), 2);
 
     // Tailscale documents the subject, but was not seen to answer it.
@@ -250,14 +250,20 @@ async fn the_child_cannot_have_a_scope_the_parent_lacks() {
     let request = Id::random();
     let ci = &["tag:ci"];
     let refused = create(&api, &parent, &request, &["devices:core", "dns"], ci).await;
-    let named = |status, name: &str| Err(Refusal(Some(status), Some(name.to_owned())));
+    let named = |status, name: &str| {
+        let missing = Some(name.to_owned());
+        Err(Refusal {
+            missing,
+            ..Refusal::of(status)
+        })
+    };
     assert_eq!(refused, named(403, "dns"));
     let refused = create(&api, &parent, &request, &["auth_keys"], &["tag:prod"]).await;
     assert_eq!(refused, named(400, "tag:prod"));
     // Nothing is named when Tailscale names nothing.
     for scope in ["auth_keys", "devices:core"] {
         let refused = create(&api, &parent, &request, &[scope], &[]).await;
-        assert_eq!(refused, Err(Refusal(Some(400), None)), "{scope}");
+        assert_eq!(refused, Err(Refusal::of(400)), "{scope}");
     }
     assert_eq!(setup.fake.identities().len(), 1);
 }
@@ -275,7 +281,7 @@ async fn deleting_the_child_ends_its_token() {
     let token = api.token(&id, &subject(&request)).await.unwrap();
     api.read(&token, &id).await.unwrap();
     api.delete(&parent, &id).await.unwrap();
-    let ended = Refusal(Some(401), None);
+    let ended = Refusal::of(401);
     assert_eq!(api.read(&token, &id).await.unwrap_err(), ended);
     let again = api.token(&id, &subject(&request)).await;
     assert_eq!(again.unwrap_err(), ended);
@@ -293,7 +299,7 @@ async fn deleting_twice_is_ok() {
     api.delete(&parent, &id).await.unwrap();
     setup.fake.fail_next(&id, 500);
     let failed = api.delete(&parent, &id).await;
-    assert_eq!(failed, Err(Refusal(Some(500), None)));
+    assert_eq!(failed, Err(Refusal::of(500)));
 }
 
 #[tokio::test]
@@ -307,19 +313,19 @@ async fn a_pass_for_one_child_does_not_work_for_another() {
     let second = create(&api, &parent, &two, read, &[]).await.unwrap();
     for (id, request) in [(&first, &two), (&second, &one)] {
         let refused = api.token(id, &subject(request)).await.unwrap_err();
-        assert_eq!(refused, Refusal(Some(401), None));
+        assert_eq!(refused, Refusal::of(401));
     }
     api.token(&first, &subject(&one)).await.unwrap();
     // The subject of the parent does not do for a child either.
     let parents = api.token(&first, "warden:tailscale:parent").await;
-    assert_eq!(parents.unwrap_err(), Refusal(Some(401), None));
+    assert_eq!(parents.unwrap_err(), Refusal::of(401));
 }
 
 #[tokio::test]
 async fn a_429_is_a_refusal_with_its_status() {
     let setup = Setup::new(SCOPES).await;
     let api = setup.api();
-    let limited = Refusal(Some(429), None);
+    let limited = Refusal::of(429);
     setup.fake.fail_next("/token-exchange", 429);
     assert_eq!(api.parent().await.unwrap_err(), limited);
     let parent = api.parent().await.unwrap();
@@ -330,6 +336,18 @@ async fn a_429_is_a_refusal_with_its_status() {
     assert_eq!(api.children(&parent).await.unwrap_err(), limited);
     // It is not tried again by itself.
     assert_eq!(setup.fake.calls().len(), 4);
+
+    // How long to wait is passed on, as a number of seconds or from a date.
+    let date = jiff::Timestamp::from_second(TEST_START + 90).unwrap();
+    let date = date.strftime("%a, %d %b %Y %H:%M:%S GMT").to_string();
+    for (said, seconds) in [("120", Some(120)), (&date, Some(90)), ("soon", None)] {
+        let headers = [("retry-after", said)];
+        let fake = &setup.fake;
+        fake.fail_next_with_headers("/token-exchange", 429, &headers);
+        let refused = api.parent().await.unwrap_err();
+        assert_eq!(refused.retry_after, seconds, "{said}");
+        assert_eq!(refused.status, Some(429));
+    }
 }
 
 #[tokio::test]
@@ -338,7 +356,7 @@ async fn no_answer_is_a_refusal_without_a_status() {
     // A redirect is an answer, and is not followed.
     setup.fake.fail_next("/token-exchange", 302);
     let refused = setup.api().parent().await.unwrap_err();
-    assert_eq!(refused, Refusal(Some(302), None));
+    assert_eq!(refused, Refusal::of(302));
     // A client that trusts another CA has no connection to it.
     let other = FakeTailscale::start(&setup.issuer.jwks(None).unwrap()).await;
     let untrusted = TailscaleTarget {
@@ -348,7 +366,7 @@ async fn no_answer_is_a_refusal_without_a_status() {
     let refused = Api::new(&untrusted, &setup.issuer, &setup.clock)
         .parent()
         .await;
-    assert_eq!(refused.unwrap_err(), Refusal(None, None));
+    assert_eq!(refused.unwrap_err(), Refusal::default());
     assert_eq!(setup.fake.calls().len(), 1);
 }
 
@@ -359,7 +377,7 @@ async fn an_answer_that_warden_cannot_use_is_a_refusal_without_a_status() {
     let (api, fake) = (setup.api(), &setup.fake);
     let parent = api.parent().await.unwrap();
     let id = setup.target.parent.as_str();
-    let unusable = Refusal(None, None);
+    let unusable = Refusal::default();
     for entry in [
         json!({"scopes": ["dns"], "tags": ["<token>"]}),
         json!({"scopes": ["dns\u{202e}"]}),

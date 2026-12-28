@@ -1,19 +1,27 @@
 //! What a call to Tailscale's API is, as the owner decides on it: what it does, what its token
-//! needs and what the session gets back. Nothing here sends one.
+//! needs and what the session gets back. [`execute`] sends an approved one.
 
 use http::Method;
 use warden_broker_proto::operation::{Digest, Provider, Request, Transport};
 
 use super::digest;
-use super::permission::Permission;
+use super::permission::{self, Permission};
+use crate::policy::TailscaleTarget;
 
 mod actions;
+mod send;
 #[cfg(test)]
 pub(crate) use actions::tests::{KNOWN, TAILNET, call};
 pub use actions::{Action, Needs, Tags};
+pub use send::execute;
 
 /// Where every path of the API starts.
 const ROOT: &str = "/api/v2/";
+
+/// Whether `request` can only be one to Tailscale: no path of Nomad's starts like this.
+pub(crate) fn is_call(request: Request<'_>) -> bool {
+    request.path_and_query.path().starts_with(ROOT)
+}
 
 /// Longest body that a call can have, in bytes.
 const MAX_BODY: usize = 1024 * 1024;
@@ -25,7 +33,12 @@ pub enum Refusal {
     Call,
     #[error("{UNTAGGED}")]
     Untagged,
+    #[error("{REWRITTEN}")]
+    Rewritten,
 }
+
+const REWRITTEN: &str = "warden cannot send this URL exactly as it is written: percent-encode \
+     characters such as ' (%27), and leave out the path segments . and ..";
 
 /// Why, for an agent.
 const UNTAGGED: &str = "this names no tag: Tailscale makes no auth key without one for warden, and \
@@ -43,9 +56,57 @@ pub struct Classification {
     /// call can do comes from it.
     pub permission: Permission,
     pub needs: Needs,
-    /// Whether the answer can carry a new secret, which the session then has. Warden cannot rule
-    /// that out for a call that it does not know.
-    pub returns_secret: bool,
+    /// What the session gets back, and whether that can carry a new secret.
+    pub disclosure: &'static str,
+}
+
+/// [`classify`] for a call to `target`, whose parent identity is warden's own login: a change of
+/// that is an action of its own.
+///
+/// # Errors
+/// As for [`classify`], and a URL that could not be sent exactly as the owner would approve it.
+pub fn classify_for(
+    request: Request<'_>,
+    target: &TailscaleTarget,
+) -> Result<Classification, Refusal> {
+    let found = classify(request, &target.tailnet)?;
+    address(request, target)?;
+    with_own_login(found, &target.parent)
+}
+
+/// Where `request` goes at `target`.
+///
+/// # Errors
+/// [`Refusal::Rewritten`] if the URL would not be exactly the one of the request: the HTTP client
+/// takes only URLs in their normal form, in which some characters are escaped.
+fn address(request: Request<'_>, target: &TailscaleTarget) -> Result<url::Url, Refusal> {
+    let origin = target.origin.origin();
+    let address = format!("{}{}", origin.ascii_serialization(), request.path_and_query);
+    url::Url::parse(&address)
+        .ok()
+        .filter(|url| url.as_str() == address && url.origin() == origin && url.fragment().is_none())
+        .ok_or(Refusal::Rewritten)
+}
+
+/// `found`, with an action of its own if it is on the identity `parent`. The end of a client ID
+/// is taken for the whole, in any case: Tailscale does not say that it knows no key by that.
+fn with_own_login(mut found: Classification, parent: &str) -> Result<Classification, Refusal> {
+    let end = parent.rsplit_once('-').map_or(parent, |(_, end)| end);
+    let is_parent = |key: &str| key.eq_ignore_ascii_case(parent) || key.eq_ignore_ascii_case(end);
+    if let permission::Action::Tailscale(action) = &found.permission.action
+        && found.permission.resource.as_deref().is_some_and(is_parent)
+        && let Some(own) = action.on_own_login()
+    {
+        found.permission.action = permission::Action::Tailscale(own);
+        found.authority = authority(&found.permission, &found.needs, &found.effects)?;
+    }
+    Ok(found)
+}
+
+/// What the owner's decision commits to of a call, besides its bytes.
+fn authority(permission: &Permission, needs: &Needs, effects: &str) -> Result<Digest, Refusal> {
+    let does = serde_json::to_string(&(permission, needs, effects)).map_err(|_| Refusal::Call)?;
+    digest(&format!("tailscale-federation-v1/{does}")).map_err(|_| Refusal::Call)
 }
 
 /// Determine what `request` does in `tailnet`, the one of its target.
@@ -76,22 +137,17 @@ pub fn classify(request: Request<'_>, tailnet: &str) -> Result<Classification, R
         return Err(Refusal::Call);
     }
     let found = actions::find(request)?;
-    let does = serde_json::to_string(&(&found.permission, &found.needs, &found.effects))
-        .map_err(|_| Refusal::Call)?;
-    let digest = |policy: &str| digest(policy).map_err(|_| Refusal::Call);
     Ok(Classification {
         provider: Provider::Tailscale {
             tailnet: tailnet.to_owned(),
         },
-        authority: digest(&format!("tailscale-federation-v1/{does}"))?,
-        output: digest(&format!(
-            "tailscale-response-v1/{}",
-            if found.returns_secret { "secret" } else { "" }
-        ))?,
+        authority: authority(&found.permission, &found.needs, &found.effects)?,
+        output: digest(&format!("tailscale-response-v1/{}", found.disclosure))
+            .map_err(|_| Refusal::Call)?,
         effects: found.effects,
         permission: found.permission,
         needs: found.needs,
-        returns_secret: found.returns_secret,
+        disclosure: found.disclosure,
     })
 }
 

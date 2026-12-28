@@ -30,8 +30,10 @@ impl<'de> Deserializer<'de> for &mut Names {
 }
 
 /// Each `Action` that an agent can ask for by its name alone, with what `resource` says that it
-/// takes.
-pub(super) fn list<Action: DeserializeOwned>(resource: fn(&Action) -> &'static str) -> String {
+/// takes. One without an answer is left out.
+pub(super) fn list<Action: DeserializeOwned>(
+    resource: fn(&Action) -> Option<&'static str>,
+) -> String {
     let mut names = Names(&[]);
     // It always fails, once it has the names.
     let _ = Action::deserialize(&mut names);
@@ -39,7 +41,7 @@ pub(super) fn list<Action: DeserializeOwned>(resource: fn(&Action) -> &'static s
         let read: value::StrDeserializer<'_, value::Error> = name.into_deserializer();
         // One that takes more than its name is not among them.
         let action = Action::deserialize(read).ok()?;
-        Some(format!("{name}{}", resource(&action)))
+        Some(format!("{name}{}", resource(&action)?))
     });
     known.collect::<Vec<_>>().join(", ")
 }

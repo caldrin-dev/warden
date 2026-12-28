@@ -238,8 +238,9 @@ A [Tailscale target](1password-items.md#tailscale-target) trusts the issuer for 
 scopes and tags are the most that warden, or whoever poses as warden, can do in that tailnet. They
 include `federated_keys`, so such a person can also make identities there that outlive the issuer's
 key: after a leak, look for identities that warden did not make. warden signs in as the parent every ten
-minutes, only to read what it holds. The token is kept in memory for that read and is never logged. No agent
-can ask for a call with it yet.
+minutes, to read what it holds and to delete what a call left, and once for each approved call. The token is
+kept in memory for that and is never logged. No call of an agent is ever sent with it: [each has a token of its
+own](#calls-to-tailscale).
 
 The Nomad management identity is reserved for the broker. Its resolver checks
 both public keys against active Nomad entries, including when resolving
@@ -1306,6 +1307,41 @@ These were recorded during implementation and are accepted for this release.
         well: it must not read as evidence, and the page says so. Opening a link tells
         that host the owner's address, and acts as the owner if they are signed in there,
         as any link does.
+
+## Calls to Tailscale
+
+warden [sends each approved call](proxy-operation.md#how-a-call-to-tailscale-is-sent) with the token of a *child*
+identity that it makes for that call and deletes after it. The child has the scopes and tags of the call that
+the owner was shown. warden refuses one that Tailscale made with others, and deletes it. The session never
+gets a token. These risks remain:
+
+- **The parent's token holds the whole ceiling.** It is in the broker's memory for the few requests around
+  each call, for the read every ten minutes and for doctor. Whoever reads that memory can also use the issuer's
+  key, which gives the same for longer.
+- **A child that is not deleted has a token that works for up to an hour**, with the scopes and tags of that one
+  call. This happens when Tailscale refuses the deletion or cannot be reached, or the broker stops in between.
+  After a refusal the broker tries again when Tailscale allows it, and after ten minutes at most, or after a minute
+  if Tailscale does not say. What a broker that stopped has left is deleted once it is ten minutes old. Until the
+  deletion is confirmed, History says how long the token may work, and doctor lists the child. Only warden had
+  the token, and it does not store it.
+- **warden only looks in the tailnets that are targets.** If you remove the item of a target, or change its tailnet,
+  while a child is left there, warden never deletes that child and doctor no longer lists it. Its token still
+  ends after its hour. Run doctor before you change the item, and delete at Tailscale what it lists.
+- **What a call made outlives it.** Deleting the child does not undo a change, end an auth key that the call
+  created or take back an invite. An auth key or an invite link goes to the session in the answer, by design.
+  The page says so, and what a new key can do.
+- **A call that warden does not know gets nearly the whole ceiling**: every scope and tag except those that
+  make identities. The page says so in red. The parent's scopes are the limit that the owner controls.
+- **A scope can allow more than the call.** Tailscale has no token for one request or one device, so warden
+  itself holds the call to the exact method, path and body that were approved. All that a scope allows beyond that
+  call is open only to someone who takes the token out of the broker's memory.
+- **warden can only sweep what it can recognize.** It deletes an identity only if its issuer and its subject are
+  those that warden uses. Someone with the scope `federated_keys` can change a child so that warden no
+  longer knows it, or make one that warden deletes. If the list has identities that warden cannot read, doctor
+  says so.
+- **Tailscale's own audit log gains three entries for each call**, and Tailscale may limit how often it is
+  called. warden reports a 429 as Tailscale's refusal and does not try again by itself, so a busy rule can
+  see calls refused.
 
 ## Proxy mode residual risks
 
