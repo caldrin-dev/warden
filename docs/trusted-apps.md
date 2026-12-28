@@ -111,7 +111,10 @@ An app is not an agent. Every other call of the agent API that asks who is calli
 `401 {"error":"unauthorized"}` (`GET /healthz` and `GET /v1/info` ask nobody). The calls for apps answer an
 agent with the same. Those under `/v1/approver/` are for an approval screen, and
 [have a document of their own](approver-devices.md#enrolling): an app that does not hold that role now gets
-`403 {"error":"forbidden"}`. The other one is for every app:
+`403 {"error":"forbidden"}`. A launcher also calls `/v1/launch/register` and `/v1/launch/close`, which agents
+use for [launches of their own](agent-protocol.md#trusted-launcher-registration), and the credential of its
+launch calls [`/v1/launch/renew` and `close`](agent-protocol.md#launches-of-a-trusted-app). The call below is
+for every app:
 
 `GET /v1/apps/self` gives the app's name and the roles that it holds now, with their ends in Unix seconds:
 

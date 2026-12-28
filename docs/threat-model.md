@@ -146,6 +146,13 @@ decision of an approver device that it enrolled. It cannot approve by itself. Th
 an app register, renew and close launches of its own, for the projects that the operator enrolled. A launch gives no
 access.
 
+Each [launch](launchers.md#launches) has a credential, which warden gives to the app once and stores only as a
+digest. Whoever holds it is that launch, without the app's key: they can close it, and keep it alive by
+renewing it. Once a launch can ask for something, they will make that launch's calls until the lease ends.
+Whoever has a launcher's key can register a launch of any project enrolled for it, under any session and
+label that they choose. Once a launcher can ask for something, a stolen key will get for such a launch what
+the owner's saved rules allow. The launcher and whatever holds a credential must keep it as a password.
+
 What a launcher may ask for is a [list that the operator
 enrols](trusted-apps.md#what-a-launcher-may-ask-for) on the server, by project and permission. It is there so
 that whoever has the key of a launcher can ask for nothing outside it, nor have the owner asked. For now
@@ -591,13 +598,13 @@ the changes it records, so a change and its entries are committed together.
 
 - **Recorded, or the action does not happen.** Creating a request, approving one, adding an
   agent or changing its key, enrolling or removing a passkey, making an enrollment code,
-  registering a launch, saving a rule and the changes of a controller that give access are
-  committed in one transaction with their entries. If the log does not take an entry,
-  nothing is changed and the caller gets an error. If the database does not confirm the
-  commit, the change and its entries are both there or both absent, and the caller is told
-  to look. If one connection to the database dies silently in the middle of an approval, warden
-  can wait on it: the limits on its statements are PostgreSQL's, whose answer is lost too.
-  Further requests and approvals then wait too, for about 10 minutes: the server then writes an
+  registering a launch, renewing that of a trusted app, saving a rule and the changes of a
+  controller that give access are committed in one transaction with their entries. If the log
+  does not take an entry, nothing is changed and the caller gets an error. If the database does
+  not confirm the commit, the change and its entries are both there or both absent, and the
+  caller is told to look. If one connection to the database dies silently in the middle of an
+  approval, warden can wait on it: the limits on its statements are PostgreSQL's, whose answer
+  is lost too. Further requests and approvals then wait too, for about 10 minutes: the server then writes an
   error that says what is stuck and exits, which cuts the calls and relay sessions under way, and its
   [supervisor](deployment.md#what-restarts-warden) starts it again. Without one, warden stays
   down. Revocations do not take that lock, and the database lets go of its own after 10 s. The

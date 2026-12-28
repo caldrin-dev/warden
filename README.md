@@ -431,7 +431,7 @@ a fixed template](docs/native-controller.md#nomad) without receiving an ACL toke
 | [Examples](docs/agent-examples.md) | An SSH deployment and an API call, end to end. |
 | [Agent protocol](docs/agent-protocol.md) | The agent API, for writing another client. |
 | [Trusted apps](docs/trusted-apps.md) | Trusting a program by a key of its own, for a role with an end, and removing it. |
-| [Launchers](docs/launchers.md) | Storing what a trusted app with the role `launcher` may ask for, with an example of each kind, and converting the ceiling of a native controller. A launcher can ask for no access yet. |
+| [Launchers](docs/launchers.md) | Storing what a trusted app with the role `launcher` may ask for, with an example of each kind, converting the ceiling of a native controller, and how a launcher registers, renews and closes a launch. A launcher can ask for no access yet. |
 | [Approver devices](docs/approver-devices.md) | Enrolling a phone that can approve ordinary requests with a key of its own, what keeps the passkey, and what the phone and the broker sign, byte for byte, with test vectors. |
 | [Verifying a release](docs/verifying-releases.md) | Checking signatures and attestations on the CLI, the image and the tags. |
 | [Reproducing a build](docs/reproducing-builds.md) | Rebuilding a release and comparing it with what was published. |

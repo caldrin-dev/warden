@@ -27,6 +27,8 @@ specified. Interfaces with a reference of their own are linked, not repeated.
 | Interface | Who uses it | Reference |
 |---|---|---|
 | Launch registration and closure | Enrolled device or signed launcher | [Launcher protocol](agent-protocol.md#trusted-launcher-registration) |
+| `POST /v1/launch/{register,close}` on the agent API | Trusted apps with the role `launcher`: they register a launch of an enrolled project, and close their own | [Launches of a trusted app](agent-protocol.md#launches-of-a-trusted-app) |
+| `POST /v1/launch/{renew,close}` on the agent API | The credential of a trusted app's launch: it renews the lease and closes that launch | [Launches of a trusted app](agent-protocol.md#launches-of-a-trusted-app) |
 | `POST /v1/launch/{create,status,cancel,use}` | Enrolled launcher for this generation | [Launcher operations](agent-protocol.md#launcher-operations) |
 | `GET /v1/launch/stream/{digest}` over WebSocket | Enrolled launcher for this generation | [Launcher streams](agent-protocol.md#launcher-streams) |
 | `POST /v1/launch/deploy` | Enrolled launcher for this generation | [Approved deployments](proxy-operation.md#approved-deployments) |
