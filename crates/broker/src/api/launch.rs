@@ -7,7 +7,7 @@ mod reviews;
 use crate::{
     AppState,
     audit::AuditEvent,
-    identity::{AuthRejection, AuthedAgent, RuleIdentity},
+    identity::{AuthRejection, AuthedAgent, RuleIdentity, refuse_signed_by_no_agent},
     operation::{Error, Ledger},
     requests::{FAR_FUTURE, automatic::launcher_policy, begin, commit_recorded},
 };
@@ -63,6 +63,8 @@ impl FromRequestParts<AppState> for Launcher {
     type Rejection = Failure;
 
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Failure> {
+        // A trusted app is refused before anything of the launch protocol is looked at.
+        refuse_signed_by_no_agent(parts)?;
         let auth = parts.headers.get("authorization");
         if parts.uri.query().is_some()
             || auth.is_some_and(|v| !v.as_bytes().starts_with(b"WardenDevice "))
