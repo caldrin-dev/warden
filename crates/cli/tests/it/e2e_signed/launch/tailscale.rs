@@ -205,8 +205,8 @@ async fn a_not_sent_call_prints_that_nothing_was_changed() {
 /// The launcher's own words for it, too, name no login of warden's.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_login_of_the_tool_that_cannot_be_set_up_prints_no_login_of_wardens() {
-    let (agent, fake) = enrolled().await;
     const LOGIN_PATH: &str = "/api/v2/oauth/token-exchange";
+    let (agent, fake) = enrolled().await;
     let url = format!("{}{LOGIN_PATH}", agent.named.origin);
     let curl = ["curl", "-q", "-sS", "-d", "client_id=a&jwt=b", url.as_str()];
     // The target is read before the approval is used, which refuses the call, and again to set
