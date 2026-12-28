@@ -1,9 +1,9 @@
 //! Authenticate each classified call at a fixed upstream. A matching
 //! installation, numerical repository ID, repository name and exact set of
 //! rights are all required. The token never travels to a controller.
-use super::{Failure, Use, requests};
+use super::{Failure, Use, authority::Step};
 use crate::{
-    delegate::{intent, intent::Action, limit},
+    delegate::{intent, intent::Action},
     github_app::{self, InstallationToken, MintError},
     github_http::{self, Payload},
     proxy,
@@ -46,7 +46,7 @@ enum Binding {
     Subject(String),
 }
 
-struct Call {
+pub(crate) struct Call {
     repo: RepoName,
     action: Action,
     method: Method,
@@ -56,7 +56,19 @@ struct Call {
     binding: Binding,
 }
 
-fn parse(data: &[u8]) -> Result<Call, Failure> {
+/// What [`execute`] compares with the approval can be read outside this module, not changed.
+impl Call {
+    pub(crate) fn repository(&self) -> &RepoName {
+        &self.repo
+    }
+
+    pub(crate) fn action(&self) -> &Action {
+        &self.action
+    }
+}
+
+/// The call in `data`, with the rights it needs. Whether it is approved is for [`execute`].
+pub(crate) fn parse(data: &[u8]) -> Result<Call, Failure> {
     let wire: Wire = serde_json::from_slice(data).map_err(|_| Failure::Invalid)?;
     if !intent::path(&wire.path)
         || wire
@@ -134,34 +146,22 @@ fn parse(data: &[u8]) -> Result<Call, Failure> {
     })
 }
 
-pub(crate) fn classify(data: &[u8]) -> Result<Value, Failure> {
-    let call = parse(data)?;
-    Ok(json!({"repository":call.repo,"action":call.action,"digest":requests::digest(data)}))
-}
-
 pub(super) async fn mint(grant: &Use<'_>) -> Result<InstallationToken, Failure> {
-    let state = grant.state;
-    let i = &grant.entry.intent;
-    let (revision, id) = limit::authorized(state, grant.delegate, i).await?;
-    let id = id.ok_or(Failure::Denied)?;
-    let (app, wanted) = limit::app_for(state, i).await?;
-    if revision != grant.entry.revision
-        || app.policy().destination_digest() != grant.entry.destination
-    {
-        return Err(Failure::Denied);
-    }
-    grant.live().await?;
+    let state = grant.state();
+    let need = grant.github().await?;
+    let compared = grant.same_destination(&need.app.policy().destination_digest())?;
+    grant.before_checked_send(Step::Before, &compared).await?;
     let minted = github_app::mint_native(
         &state.github,
-        &app,
-        id,
-        &i.repository,
-        &wanted,
+        &need.app,
+        need.repository_id,
+        grant.repository(),
+        &need.rights,
         state.clock.now(),
     )
     .await
     .map_err(|error| {
-        tracing::warn!(delegate = %grant.delegate, %error, "minting a GitHub token for a controller failed");
+        grant.mint_failed(&error);
         match error {
             // The installation lacks a permission or the repository. Nothing was sent, and
             // a retry gets the same answer.
@@ -169,7 +169,7 @@ pub(super) async fn mint(grant: &Use<'_>) -> Result<InstallationToken, Failure> 
             _ => Failure::Unavailable,
         }
     })?;
-    if minted.granted != wanted || minted.token.expires_at <= state.clock.now() {
+    if minted.granted != need.rights || minted.token.expires_at <= state.clock.now() {
         return Err(Failure::Denied);
     }
     grant.live().await?;
@@ -179,12 +179,13 @@ pub(super) async fn mint(grant: &Use<'_>) -> Result<InstallationToken, Failure> 
 pub(super) async fn send(
     grant: &Use<'_>,
     token: &InstallationToken,
+    step: Step,
     method: Method,
     resource: &str,
     accept: &'static str,
     payload: Payload,
 ) -> Result<reqwest::Response, Failure> {
-    let api = &grant.state.github;
+    let api = &grant.state().github;
     let url = api.base().join(resource).map_err(|_| Failure::Invalid)?;
     if url.origin() != api.base().origin()
         || url.path() != resource.split('?').next().unwrap_or_default()
@@ -203,8 +204,8 @@ pub(super) async fn send(
         payload,
     )
     .map_err(|_| Failure::Unavailable)?;
-    grant.before_send().await?;
-    if token.expires_at <= grant.state.clock.now() {
+    grant.before_send(step).await?;
+    if token.expires_at <= grant.state().clock.now() {
         return Err(Failure::Expired);
     }
     let response = github_http::send(request)
@@ -221,7 +222,7 @@ async fn verify_node(
     token: &InstallationToken,
     binding: &Binding,
 ) -> Result<(), Failure> {
-    let repo = &grant.entry.intent.repository;
+    let repo = grant.repository();
     let (id, shape) = match binding {
         Binding::Direct => return Ok(()),
         Binding::Repository(id) => (id, "...on Repository{nameWithOwner}"),
@@ -235,6 +236,7 @@ async fn verify_node(
     let resp = send(
         grant,
         token,
+        Step::Before,
         Method::POST,
         "/graphql",
         github_http::JSON,
@@ -267,11 +269,10 @@ async fn verify_node(
 
 /// An explicitly bound endpoint uses the exact approved path and method.
 /// Payload fields cannot override headers, credentials or the URL.
-fn repository_call(
-    grant: &Use<'_>,
+pub(crate) fn repository_call(
+    repository: &RepoName,
+    action: &Action,
     data: &[u8],
-    method: &str,
-    path: &str,
 ) -> Result<Call, Failure> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -279,6 +280,10 @@ fn repository_call(
         query: Vec<(String, String)>,
         body_b64: String,
     }
+    // No caller passes another action. One that did would be refused.
+    let Action::GithubRest { method, path, .. } = action else {
+        return Err(Failure::Denied);
+    };
     let body: Body = serde_json::from_slice(data).map_err(|_| Failure::Invalid)?;
     if body.query.len() > 128
         || body.query.iter().any(|(k, _)| {
@@ -301,7 +306,7 @@ fn repository_call(
     let payload = if body.body_b64.is_empty() {
         Payload::Empty
     } else {
-        if matches!(method, "GET" | "HEAD") {
+        if matches!(method.as_str(), "GET" | "HEAD") {
             return Err(Failure::Invalid);
         }
         let raw = STANDARD
@@ -312,8 +317,8 @@ fn repository_call(
         Payload::Json(json)
     };
     Ok(Call {
-        repo: grant.entry.intent.repository.clone(),
-        action: grant.entry.intent.action.clone(),
+        repo: repository.clone(),
+        action: action.clone(),
         method: method.parse().map_err(|_| Failure::Invalid)?,
         resource,
         accept: github_http::JSON,
@@ -322,12 +327,8 @@ fn repository_call(
     })
 }
 
-pub(crate) async fn execute(grant: &Use<'_>, data: &[u8]) -> Result<Value, Failure> {
-    let call = match &grant.entry.intent.action {
-        Action::GithubRest { method, path, .. } => repository_call(grant, data, method, path)?,
-        _ => parse(data)?,
-    };
-    if call.action != grant.entry.intent.action || call.repo != grant.entry.intent.repository {
+pub(crate) async fn execute(grant: &Use<'_>, call: Call) -> Result<Value, Failure> {
+    if !grant.approves(&call.repo, &call.action) {
         return Err(Failure::Denied);
     }
     let token = mint(grant).await?;
@@ -335,6 +336,7 @@ pub(crate) async fn execute(grant: &Use<'_>, data: &[u8]) -> Result<Value, Failu
     let response = send(
         grant,
         &token,
+        Step::Call,
         call.method,
         &call.resource,
         call.accept,
