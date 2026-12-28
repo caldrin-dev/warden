@@ -103,12 +103,22 @@ impl EndedBy {
 /// Nor is one that was not sent when its launch closed ended again: that is what ended it, also
 /// if the clock was unusable then and [`stop_launch`] recorded nothing.
 ///
-/// `$lease` is SQL for whether the lease of the launch of the operation `o` is over at `$2`.
+/// `$launch_over` is SQL for whether the launch of the operation `o` is over at `$2` by itself: by
+/// its lease, or by the role of its app. The steps that a deployment had left ended by that.
 macro_rules! stop_those {
     ($which:literal) => {
-        stop_those!($which, lease_over!("o.principal", "o.generation", "$2"))
+        stop_those!(
+            $which,
+            concat!(
+                "(",
+                lease_over!("o.principal", "o.generation", "$2"),
+                " OR ",
+                role_over!("$2"),
+                ")"
+            )
+        )
     };
-    ($which:literal, $lease:expr) => {
+    ($which:literal, $launch_over:expr) => {
         concat!(
             "UPDATE proxy_operations o SET stopped=true, changed=$1, ended_by=$3,
                 phase=CASE WHEN phase='consumed' THEN phase ELSE 'revoked' END
@@ -121,7 +131,7 @@ macro_rules! stop_those {
             "       AND $3 IN ('owner','agent revoked','broker restarted',
                                'automatic approval rule stopped','agent key changed')
                     AND NOT ",
-            $lease,
+            $launch_over,
             ")) AND (live_until>$2 OR ($3='owner' AND phase<>'consumed')) AND ",
             $which,
             " RETURNING phase,envelope"

@@ -264,8 +264,8 @@ pub(super) async fn sweep_with_clock(
                 sweep.moved();
                 match requests.sweep_launches().await {
                     Ok(0) => {}
-                    Ok(n) => tracing::info!(ended = n, "ended launches whose lease is over"),
-                    Err(e) => tracing::error!(error = %e, "ending launches whose lease is over failed"),
+                    Ok(n) => tracing::info!(ended = n, "ended launches whose lease or role is over"),
+                    Err(e) => tracing::error!(error = %e, "ending launches whose lease or role is over failed"),
                 }
                 sweep.moved();
                 match requests.cancel_unheard().await {

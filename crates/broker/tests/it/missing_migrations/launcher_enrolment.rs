@@ -108,7 +108,6 @@ async fn of_launches(pool: &PgPool) -> Vec<(String, String)> {
 async fn migration_0018_keeps_the_policies_and_rules_of_warden_launch() {
     let f = Fixture::new().await;
     let pool = f.broker.state().pool.clone();
-
     let list = proposal(&f, &call("GET", "/v1/jobs?namespace=build", ""));
     always(&f, "create", &list).await;
     // The broker needs what 0019 adds, so it runs only before and after.

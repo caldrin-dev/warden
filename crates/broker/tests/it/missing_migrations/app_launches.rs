@@ -39,6 +39,30 @@ async fn without_0019_revoking_an_agent_ends_its_calls() {
     let f = Fixture::new().await;
     let (_, url, _) = f.propose().await;
     f.approve(&url).await;
+    let ended = revoked_without_0019(&f).await;
+    assert_eq!(ended, [("revoked".into(), Some("agent revoked".into()))]);
+}
+
+/// So do the steps that its deployment has left, unless the lease of the launch ended them.
+#[tokio::test]
+async fn without_0019_revoking_an_agent_ends_its_deployment() {
+    let live = ("revoked".to_owned(), Some("agent revoked".to_owned()));
+    for (waited, expected) in [(899, live), (900, ("completed".to_owned(), None))] {
+        let f = Fixture::new().await;
+        let (_, url, _) = f.propose().await;
+        f.approve(&url).await;
+        let planned = "UPDATE proxy_operations SET phase = 'completed', http_status = 200,
+                           deployment = true, live_until = live_until + 900";
+        let pool = &f.broker.state().pool;
+        sqlx::query(planned).execute(pool).await.unwrap();
+        f.broker.clock.advance(waited);
+        assert_eq!(revoked_without_0019(&f).await, [expected], "{waited}");
+    }
+}
+
+/// Undo 0019, then revoke the agent of `f`. Returns the phase of each of its calls and what ended
+/// it.
+async fn revoked_without_0019(f: &Fixture) -> Vec<(String, Option<String>)> {
     let pool = f.broker.state().pool.clone();
     sqlx::raw_sql(UNDO_APP_LAUNCHES)
         .execute(&pool)
@@ -49,12 +73,10 @@ async fn without_0019_revoking_an_agent_ends_its_calls() {
     warden_broker::requests::revoke_agent(&pool, &agent, now)
         .await
         .unwrap();
-    let ended: Vec<(String, Option<String>)> =
-        sqlx::query_as("SELECT phase, ended_by FROM proxy_operations")
-            .fetch_all(&pool)
-            .await
-            .unwrap();
-    assert_eq!(ended, [("revoked".into(), Some("agent revoked".into()))]);
+    sqlx::query_as("SELECT phase, ended_by FROM proxy_operations")
+        .fetch_all(&pool)
+        .await
+        .unwrap()
 }
 
 #[test]

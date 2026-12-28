@@ -257,6 +257,36 @@ async fn revision(db: &mut PgConnection, who: &Principal, now: i64) -> Result<i6
     value.ok_or(Error::Refused)
 }
 
+/// Whether the launch `generation` of the trusted app `app` is live at `now`: it is in the
+/// records, began, was not closed, its lease goes on, and the app is a launcher. Whatever gives
+/// something by an app's launch asks this in its own write transaction, as the end of the launch
+/// or of the role then waits for it. An unusable `now` gives `false`.
+///
+/// # Errors
+/// Storage failures.
+pub(crate) async fn is_app_launch_live(
+    db: &mut PgConnection,
+    app: &Id,
+    generation: &Id,
+    now: i64,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(concat!(
+        "SELECT EXISTS (SELECT 1 FROM proxy_launches l
+                        WHERE l.principal = 'launcher:' || $1 AND l.generation = $2
+                          AND l.started <= $3 AND l.confirmed_before > $3
+                          AND NOT EXISTS (SELECT 1 FROM proxy_closed c
+                                          WHERE (c.principal, c.generation)
+                                              = (l.principal, l.generation)))
+            AND ",
+        is_launcher!("$1", "$3"),
+    ))
+    .bind(app.as_str())
+    .bind(generation.as_str())
+    .bind(now)
+    .fetch_one(db)
+    .await
+}
+
 fn event(op: &Operation, outcome: &str, approver: Option<&Approver>) -> AuditEvent {
     entry(op, outcome, approver, None, None)
 }
@@ -395,7 +425,8 @@ impl<'a> Ledger<'a> {
     /// `origin` and of `approver`.
     ///
     /// # Errors
-    /// Refuses a used or expired identity, and one whose launch was closed or not renewed.
+    /// Refuses a used or expired identity, one whose launch was closed or not renewed, and one of
+    /// an app whose launch is not live.
     /// The caller must not commit `tx` then.
     pub(crate) async fn insert_approved(
         self,
@@ -417,6 +448,15 @@ impl<'a> Ledger<'a> {
             return Err(Error::Refused);
         }
         let rev = revision(tx, &scope.principal, now).await?;
+        let is_live = match &scope.principal {
+            Principal::Launcher(app) => is_app_launch_live(tx, app, &scope.generation, now).await?,
+            // The routes of `warden launch` look up its launch, and the statement below refuses
+            // one that ended since. A delegate has no launch.
+            Principal::Agent(_) | Principal::Delegate(_) => true,
+        };
+        if !is_live {
+            return Err(Error::Refused);
+        }
         let (request, parent) = match origin {
             Origin::Request(id) => (Some(id.as_str()), None),
             Origin::Deployment(id) => (None, Some(id.as_str())),

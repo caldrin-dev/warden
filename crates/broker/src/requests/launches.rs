@@ -90,11 +90,17 @@ impl Requests {
         let Some(cancelled) = end_access(&self.audit, change).await? else {
             return Ok(false);
         };
+        self.forget_launch(who, generation, &cancelled);
+        Ok(true)
+    }
+
+    /// Forget the calls of `who`'s launch `generation`, whose end is committed, and tell whoever
+    /// waits for the requests that it `cancelled`.
+    pub(super) fn forget_launch(&self, who: &Principal, generation: &Id, cancelled: &[Id]) {
         self.reviews.end_launch(who, generation);
-        for request in &cancelled {
+        for request in cancelled {
             self.bus.publish(request);
         }
-        Ok(true)
     }
 
     /// Returns the requests that this cancelled, or `None` if the launch goes on.
@@ -111,35 +117,12 @@ impl Requests {
         if matches!(ending, Ending::Lapsed) && !self.is_lapsed(&mut tx, &actor, generation).await? {
             return Ok(None);
         }
-        let inserted = sqlx::query(
-            "INSERT INTO proxy_closed (principal,generation) VALUES ($1,$2) ON CONFLICT DO NOTHING",
-        )
-        .bind(&actor)
-        .bind(generation.as_str())
-        .execute(&mut *tx)
-        .await?;
-        if inserted.rows_affected() == 0 {
+        let Some(retired) = retire(&mut tx, who, generation, ending, now).await? else {
             return Ok(Some(Vec::new()));
-        }
-        let mut events = Vec::new();
-        let mut cancelled = Vec::new();
-        // Every row of `requests` is of an agent, which its foreign key ensures.
-        if let Principal::Agent(agent) = who {
-            let by = ending.ended_by().as_str();
-            cancelled = cancel_requests(&mut tx, agent, generation, by, now).await?;
-            events.extend(cancelled.iter().map(|id| AuditEvent::RequestEnded {
-                id: id.clone(),
-                by: by.to_owned(),
-            }));
-        }
-        events.extend(stop_launch(&mut tx, who, generation, ending.ended_by(), now).await?);
-        events.push(AuditEvent::ProxyLaunchClosed {
-            principal: who.clone(),
-            generation: generation.clone(),
-        });
-        let entries = commit_ending(&log, tx, events, now).await?;
+        };
+        let entries = commit_ending(&log, tx, retired.events, now).await?;
         self.settle_entries(&entries).await;
-        Ok(Some(cancelled))
+        Ok(Some(retired.cancelled))
     }
 
     /// Whether the lease of `actor`'s launch `generation` is over in `tx`, whose write lock
@@ -168,8 +151,8 @@ impl Requests {
     /// could be sent any more: this ends what the owner would review for nothing, and gives up
     /// the bytes. Does nothing while the clock is unusable, as every lease would be over.
     ///
-    /// A launch of an app without the role ends for good, also if the owner gives the role again
-    /// in the meantime: it was not live in between.
+    /// A launch of an app without the role ends for good, also if the owner gives the role again:
+    /// if that comes before this, the approval of the role ends the launch.
     ///
     /// A launch that cannot be ended, or whose record is damaged, is logged and holds up no
     /// other. The next call tries it again. Nothing of it can be sent meanwhile.
@@ -273,6 +256,89 @@ impl Requests {
         }
         Ok(())
     }
+}
+
+/// What the end of the launch `generation` did in a transaction that is not committed yet.
+pub(super) struct Retired {
+    pub(super) generation: Id,
+    /// Its requests that waited.
+    pub(super) cancelled: Vec<Id>,
+    /// The audit entries for all of it.
+    pub(super) events: Vec<AuditEvent>,
+}
+
+/// Retire `who`'s launch `generation` in `tx` at `now`, as [`Requests::end_launch`] says. `None`
+/// if it ended before.
+async fn retire(
+    tx: &mut WriteTx,
+    who: &Principal,
+    generation: &Id,
+    ending: Ending,
+    now: i64,
+) -> Result<Option<Retired>, RequestError> {
+    let inserted = sqlx::query(
+        "INSERT INTO proxy_closed (principal,generation) VALUES ($1,$2) ON CONFLICT DO NOTHING",
+    )
+    .bind(principal(who))
+    .bind(generation.as_str())
+    .execute(&mut **tx)
+    .await?;
+    if inserted.rows_affected() == 0 {
+        return Ok(None);
+    }
+    let by = ending.ended_by().as_str();
+    let cancelled = match who {
+        Principal::Agent(agent) => cancel_requests(tx, agent, generation, by, now).await?,
+        // Every row of `requests` is of an agent, which its foreign key ensures.
+        Principal::Delegate(_) | Principal::Launcher(_) => Vec::new(),
+    };
+    let mut events: Vec<_> = cancelled
+        .iter()
+        .map(|id| AuditEvent::RequestEnded {
+            id: id.clone(),
+            by: by.to_owned(),
+        })
+        .collect();
+    events.extend(stop_launch(tx, who, generation, ending.ended_by(), now).await?);
+    events.push(AuditEvent::ProxyLaunchClosed {
+        principal: who.clone(),
+        generation: generation.clone(),
+    });
+    Ok(Some(Retired {
+        generation: generation.clone(),
+        cancelled,
+        events,
+    }))
+}
+
+/// Close in `tx`, at `now`, the launches of the trusted app `app` whose lease goes on. The app gets
+/// the role `launcher` again after a time without it, in which they were not live, and the new
+/// role must not revive them. One whose lease is over cannot come back.
+///
+/// The caller commits the entries of each, and then calls [`Requests::forget_launch`].
+///
+/// # Errors
+/// Storage failures, and a stored launch that cannot be read. The caller must not commit `tx` then.
+pub(super) async fn close_launches_of(
+    tx: &mut WriteTx,
+    app: &Principal,
+    now: i64,
+) -> Result<Vec<Retired>, RequestError> {
+    let open = sqlx::query(
+        "SELECT generation FROM proxy_launches l WHERE principal = $1 AND confirmed_before > $2
+         AND NOT EXISTS (SELECT 1 FROM proxy_closed c
+                         WHERE (c.principal, c.generation) = (l.principal, l.generation))",
+    )
+    .bind(principal(app))
+    .bind(now)
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut retired = Vec::with_capacity(open.len());
+    for row in &open {
+        let generation = parse(row, "generation")?;
+        retired.extend(retire(tx, app, &generation, Ending::Closed, now).await?);
+    }
+    Ok(retired)
 }
 
 /// Cancel in `tx` the pending requests of `agent`'s launch `generation`, which `by` ended.
