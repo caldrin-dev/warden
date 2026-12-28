@@ -3,17 +3,20 @@
 use axum::body::Body;
 use axum::http::{HeaderValue, header};
 use serde_json::json;
+use ssh_key::Algorithm;
 use warden_broker::requests::{Clock as _, remove_app};
 use warden_broker::testkit::wait::within_hang;
-use warden_broker::testkit::{TestBroker, TestLaunch, TestLauncher, hold_write_lock};
-use warden_broker_proto::Id;
+use warden_broker::testkit::{
+    TestBroker, TestLaunch, TestLauncher, TrustedAppKey, hold_write_lock,
+};
+use warden_broker_proto::{AppRole, Id};
 
 use super::{
-    CLOSE, OTHER_PROJECT, PROJECT, REGISTER, RENEW, close, closed, commits_in, plainly_refused,
-    refused, renew, stored, until_waiting,
+    CLOSE, OTHER_PROJECT, PROJECT, REGISTER, RENEW, close, closed, commits_in,
+    nothing_is_registered, plainly_refused, refused, renew, stored, until_waiting,
 };
 use crate::common::logs::Logs;
-use crate::launcher::StatusCode;
+use crate::launcher::{StatusCode, trust};
 
 /// It was enrolled when the call came, and is not when the call has the write lock.
 #[tokio::test]
@@ -133,6 +136,85 @@ async fn a_body_that_is_not_json_is_refused_with_a_code() {
     let scheme = HeaderValue::from_static("WardenLaunchX 1");
     request.headers_mut().insert(header::AUTHORIZATION, scheme);
     plainly_refused(&broker.api_send(request).await, StatusCode::FORBIDDEN);
+}
+
+/// Who signed a call says whose it is, not what is in it.
+#[tokio::test]
+async fn a_call_without_a_body_is_of_whoever_signed_it() {
+    let broker = TestBroker::new().await;
+    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let screen = TrustedAppKey::new(&broker, "screen-app");
+    trust(&broker, &screen, AppRole::ApprovalScreen).await;
+    let agent = broker
+        .add_signing_agent("signing-agent", Algorithm::Ed25519)
+        .await;
+    let (register_with_query, close_with_query) =
+        (format!("{REGISTER}?x=1"), format!("{CLOSE}?x=1"));
+    let paths = [REGISTER, &register_with_query, CLOSE, &close_with_query];
+    for path in paths {
+        let answer = broker
+            .api_signed(&launcher.app.key, "desk-app", "POST", path, b"")
+            .await;
+        refused(&answer, StatusCode::BAD_REQUEST, "invalid");
+        // The role is looked at before the body.
+        let answer = broker
+            .api_signed(&screen.key, "screen-app", "POST", path, b"")
+            .await;
+        plainly_refused(&answer, StatusCode::FORBIDDEN);
+        assert_eq!(answer.body, r#"{"error":"forbidden"}"#, "{path}");
+        let answer = broker
+            .api_signed(&agent, "signing-agent", "POST", path, b"")
+            .await;
+        plainly_refused(&answer, StatusCode::FORBIDDEN);
+        assert_eq!(answer.body, r#"{"error":"launch refused"}"#, "{path}");
+    }
+    // Only the credential of a launch renews it.
+    let answer = broker
+        .api_signed(&launcher.app.key, "desk-app", "POST", RENEW, b"")
+        .await;
+    refused(&answer, StatusCode::UNAUTHORIZED, "unauthorized");
+
+    let (pool, now) = (&broker.state().pool, broker.clock.now());
+    remove_app(pool, &"desk-app".parse().unwrap(), None, now)
+        .await
+        .unwrap();
+    for path in paths {
+        let answer = broker
+            .api_signed(&launcher.app.key, "desk-app", "POST", path, b"")
+            .await;
+        plainly_refused(&answer, StatusCode::UNAUTHORIZED);
+    }
+    nothing_is_registered(&broker).await;
+}
+
+#[tokio::test]
+async fn a_call_by_an_agent_and_an_app_at_once_is_refused() {
+    let broker = TestBroker::new().await;
+    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let bearer = broker.add_agent("other-agent").await;
+    let registration = launcher.registration(&Id::random());
+    let generation = json!({"generation": registration["generation"]});
+    for (path, body) in [
+        (REGISTER, registration.to_string()),
+        (RENEW, json!({}).to_string()),
+        (CLOSE, generation.to_string()),
+    ] {
+        for body in [body.into_bytes(), Vec::new()] {
+            for value in [
+                format!("Bearer {bearer}"),
+                "WardenDevice other-agent".to_owned(),
+            ] {
+                let key = &launcher.app.key;
+                let mut request =
+                    broker.signed_request(key, "desk-app", "POST", path, body.clone());
+                let value = HeaderValue::from_str(&value).unwrap();
+                request.headers_mut().insert(header::AUTHORIZATION, value);
+                let answer = broker.api_send(request).await;
+                plainly_refused(&answer, StatusCode::UNAUTHORIZED);
+            }
+        }
+    }
+    nothing_is_registered(&broker).await;
 }
 
 #[tokio::test]

@@ -761,7 +761,7 @@ its own launches, also of a project that is not enrolled any more.
 
 | Status | `code` | When |
 |---|---|---|
-| 400 | `invalid` | The body is not JSON, has a missing, unknown or wrong field, or lacks its `Content-Type`. For a call with the credential, also a body over 16 KiB. |
+| 400 | `invalid` | The body is missing or not JSON, has a missing, unknown or wrong field, or lacks its `Content-Type`. For a call with the credential, also a body over 16 KiB. |
 | 401 | `unauthorized` | The credential is missing, unknown, malformed or repeated, or the call has a query. |
 | 403 | `not_enrolled` | Register, renew: nothing is enrolled for the project. |
 | 404 | `not_found` | Close: the app has no such launch, or it is not the credential's own. |
@@ -775,8 +775,8 @@ The checks that every signed call has answer without a code, as `{"error":"…"}
 app, `Warden-*` headers beside `Authorization` (401), an app without the role (403), a body that is too slow,
 too large or finds no room (408, 413, 503). A signed call while the broker's clock is unusable also gets 503
 without a code.
-An app's call to `register` or `close` **without a body** gets the same plain `401 {"error":"unauthorized"}` as
-on a route of agents.
+Who signed a call to `register` or `close` decides whose it is, never its body: an app's call without a body gets
+400 `invalid`.
 
 **Audit log.** A registration writes `launch_registered`, a renewal that is not quiet `launch_renewed`, and the end of a launch
 `proxy_launch_closed`, once. None holds the credential, its digest or the labels. Registering and renewing are
