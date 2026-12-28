@@ -26,11 +26,11 @@ the only way back**, and going back loses what happened since.
 - A phone can be [enrolled as an approver device](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#enrolling),
   through an app that you trust as an approval screen. You type the code that the phone shows on the new page
   behind **Manage approver devices** on Access, and confirm with your passkey. warden then notifies you. The
-  page, and `warden-server approver-device list` and `remove <id>`, show and remove the phones. **A phone cannot
-  approve anything yet**: this version enrolls it, gives it the
+  page, and `warden-server approver-device list` and `remove <id>`, show and remove the phones. The phone gets the
   [signed text](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#getting-a-statement) of a waiting request
-  to show, and a [challenge](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#getting-a-challenge) to sign, and
-  takes no decision from it. The new broker needs
+  to show, and [approves it](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#sending-a-decision) with a
+  signature of its own key, which the app only carries. The app itself can only deny. What is most
+  sensitive still needs your passkey, and warden notifies you when a phone saves a rule. The new broker needs
   [migration 0016](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380), and 0017, which
   prepares the records of approvals to name a phone in place of a passkey.
 - warden can have a signing identity of its own, an [issuer](https://github.com/caldrin-dev/warden/blob/main/docs/1password-items.md#issuer)

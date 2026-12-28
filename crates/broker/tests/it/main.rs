@@ -17,6 +17,8 @@ mod approval;
 #[cfg(test)]
 mod approval_refusals;
 #[cfg(test)]
+mod approver_decisions;
+#[cfg(test)]
 mod approver_display;
 #[cfg(test)]
 mod approver_enrolment;

@@ -16,7 +16,7 @@ mod abandoned;
 mod access;
 mod ahead;
 mod asked_ahead;
-mod by_device;
+pub(crate) mod by_device;
 mod causes;
 mod deploy;
 mod device;

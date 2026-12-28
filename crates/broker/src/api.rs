@@ -234,6 +234,14 @@ fn approver_routes(
             "/v1/approver/challenges",
             agent(post(approver::challenge), BODY_LIMIT),
         )
+        .route(
+            "/v1/approver/decisions",
+            agent(post(approver::decide), BODY_LIMIT),
+        )
+        .route(
+            "/v1/approver/requests/{id}/deny",
+            agent(post(approver::deny), BODY_LIMIT),
+        )
 }
 
 async fn no_store(mut resp: Response) -> Response {

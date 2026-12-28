@@ -12,8 +12,10 @@ use super::{
     ENABLED, OperationScope, PreparedRules, Revoked, Rule, RulePlan, RuleTarget, enrolled_key,
     refused,
 };
+use crate::approver::display::rule_in_words;
 use crate::approver::proof::{Approver, Enrolled, Proof};
 use crate::audit::AuditEvent;
+use crate::notify::Doorbell;
 use crate::operation::permission::Permission;
 use crate::requests::ahead::must_last_until;
 use crate::requests::approve::approve_row;
@@ -294,12 +296,41 @@ impl Requests {
             let affected = prepared
                 .apply(&mut tx, &enrolled, this.clock.now(), &mut events)
                 .await?;
+            let is_by_device = enrolled.approver().device_id().is_some();
             commit_recorded(&this.audit, tx, events).await?;
             this.end_rule_activity(affected);
             this.bus.publish(prepared.id());
+            // Here and not where the decision is answered: an app that hangs up does not stop it.
+            if is_by_device {
+                this.tell_owner_rule_saved(&plan);
+            }
             Ok(rule)
         })
         .await
+    }
+
+    /// Tell the owner, in the background, that an approver device saved the rule of `plan`: it
+    /// lasts, and whoever has the approver device could have saved it.
+    fn tell_owner_rule_saved(&self, plan: &RulePlan) {
+        let this = self.clone();
+        let saved: Vec<String> = plan.scopes.iter().map(rule_in_words).collect();
+        self.background.spawn(async move {
+            let mut url = this.public_url.clone();
+            if let Ok(mut path) = url.path_segments_mut() {
+                path.pop_if_empty().push("grants");
+            }
+            let bell = Doorbell {
+                title: "warden: a phone saved a rule".to_owned(),
+                message: format!(
+                    "{}. If this was not you, stop the rule and remove the phone.",
+                    saved.join(". ")
+                ),
+                url,
+            };
+            if let Err(e) = this.notifier.ring(&bell).await {
+                tracing::error!(error = %e, "could not tell the owner of a rule that a phone saved");
+            }
+        });
     }
 
     /// The state of the approved request `id` for a permission, as its agent is told it: that

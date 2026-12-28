@@ -4,8 +4,12 @@
 
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row as _};
+use warden_broker_proto::approver::{Decision, UnixSeconds};
+use warden_broker_proto::signing::Audience;
 use warden_broker_proto::{AppName, Id};
 
+use super::challenge::{ApproverError, Challenge};
+use super::device_key::signature_in;
 use crate::approval::passkeys::{Assertion, check_enrolled};
 use crate::audit::{AuditEvent, AuditLog};
 use crate::requests::{RequestError, WriteTx, begin_recorded};
@@ -90,6 +94,55 @@ impl Enrolled {
     }
 }
 
+/// How far the time that an approver device signed at can be from the broker's, in seconds,
+/// before or after it.
+const MAX_SKEW_SECS: u64 = 30;
+
+/// The decision that the approver device of `challenge` signed, with the proof that it did, which
+/// the app `app` carried. `signed_at` is when it signed, by its own word, and `signature` is that
+/// of the message, as it was sent. The message is made here, from what the broker kept with the
+/// challenge, so whoever carried the decision had no say in it.
+///
+/// This checks nothing that can have changed since the challenge: neither the approver device nor
+/// the request.
+///
+/// # Errors
+/// [`ApproverError::Stale`] if `signed_at` is more than [`MAX_SKEW_SECS`] from `now`, and
+/// [`ApproverError::BadSignature`].
+pub(crate) fn verify<'a>(
+    challenge: &'a Challenge,
+    app: AppName,
+    (signed_at, signature): (i64, &str),
+    audience: &'a Audience,
+    now: i64,
+) -> Result<(Decision<'a>, DeviceProof), ApproverError> {
+    if now.abs_diff(signed_at) > MAX_SKEW_SECS {
+        return Err(ApproverError::Stale);
+    }
+    let Challenge { chosen, value, .. } = challenge;
+    let decision = Decision {
+        audience,
+        device: &chosen.device.id,
+        request: &chosen.request,
+        fingerprint: &chosen.fingerprint,
+        destination: chosen.destination,
+        window: chosen.window,
+        scope: chosen.scope,
+        display_sha256: chosen.display_sha256,
+        challenge: *value,
+        // No time before 1970 can be written in a decision.
+        signed_at: UnixSeconds::try_from(signed_at).map_err(|_| ApproverError::Stale)?,
+    };
+    let message = decision.message();
+    let bytes = signature_in(signature).ok_or(ApproverError::BadSignature)?;
+    if !chosen.device.key.verifies(&message, &bytes) {
+        return Err(ApproverError::BadSignature);
+    }
+    let (device, request) = (chosen.device.id.clone(), chosen.request.clone());
+    let proof = DeviceProof::verified(device, app, request, message, signature.to_owned());
+    Ok((decision, proof))
+}
+
 /// The signature of an approver device under one decision, which verified.
 #[derive(Debug)]
 pub struct DeviceProof {
@@ -106,13 +159,6 @@ pub struct DeviceProof {
 
 impl DeviceProof {
     /// Only for a signature by the approver device `device` that has just been verified.
-    #[cfg_attr(
-        not(feature = "testkit"),
-        expect(
-            dead_code,
-            reason = "called by the check of a signature, which comes next"
-        )
-    )]
     const fn verified(
         device: Id,
         app: AppName,

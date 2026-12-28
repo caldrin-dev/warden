@@ -368,6 +368,6 @@ impl Requests {
             .iter()
             .map(|row| parse(row, "id"))
             .collect::<Result<Vec<Id>, _>>()?;
-        self.finish_denial(&log, tx, &denied, now).await
+        self.finish_denial(&log, tx, (&denied, None), now).await
     }
 }

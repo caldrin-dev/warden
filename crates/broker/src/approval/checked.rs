@@ -48,6 +48,24 @@ pub(crate) struct Checked {
     now: i64,
 }
 
+impl Checked {
+    /// Refuse it unless `shown`, the SHA-256 of the text that an approver device showed, is that
+    /// of the text it would show now: what the owner read is then what this approves.
+    ///
+    /// # Errors
+    /// The refusal, which for a request without such a text is that only the passkey approves it.
+    pub(crate) fn shows(&self, shown: &[u8; 32]) -> Result<(), Refusal> {
+        let now = display(&self.view).map_err(|_| Refusal::from(&RequestError::PasskeyOnly))?;
+        if now.sha256() == *shown {
+            return Ok(());
+        }
+        Err(Refusal::new(
+            StatusCode::CONFLICT,
+            "the request reads differently now, so nothing was approved: show it again",
+        ))
+    }
+}
+
 /// What a committed approval gave.
 pub(crate) struct Recorded {
     pub(crate) message: String,
@@ -60,8 +78,8 @@ pub(crate) enum Gave {
     Call,
     /// A grant.
     Grant { not_after: i64 },
-    /// A rule that it saved, which may have no end.
-    Rule { ends: Option<i64> },
+    /// The rule `id` that it saved, which may have no end.
+    Rule { id: Id, ends: Option<i64> },
     /// A role for an app.
     Role { ends_at: i64 },
 }

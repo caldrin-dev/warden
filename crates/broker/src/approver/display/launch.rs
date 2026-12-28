@@ -1,16 +1,18 @@
 //! What an approver device shows of a call through `warden launch`, and of a permission for such
 //! calls that is asked for ahead.
 
+use std::fmt::Write as _;
+
 use warden_broker_proto::AgentName;
 use warden_broker_proto::operation::{OperationAccess, Provider};
 use warden_broker_proto::permissions::OperationPermission;
 
-use super::{Lines, NAMED_BELOW};
+use super::{Form, Lines, NAMED_BELOW, push_visible};
 use crate::api::launch::Review;
 use crate::approval::pages::utc_parts;
 use crate::approval::words;
 use crate::operation::permission::{Action, Reach};
-use crate::requests::automatic::{OperationScope, PermissionTerms, Rule};
+use crate::requests::automatic::{OperationScope, PermissionTerms, Rule, RuleScope, RuleTarget};
 
 /// The worst of `action`, with that of the log that a deployment returns too if `logs`.
 fn danger(action: &Action, logs: bool) -> Option<String> {
@@ -97,8 +99,43 @@ pub(super) fn call(lines: &mut Lines, call: &OperationAccess, review: &Review) {
     }
 }
 
-/// What a rule of `scope` lets its agent do, with the names that the agent gave left out.
-fn allows(agent: &AgentName, scope: &OperationScope) -> String {
+/// Longest name of the agent's in the words of a rule, in characters. It is the longest name of a
+/// job.
+const NAME_LIMIT: usize = 128;
+
+/// What the saved rule of `scope` lets its agent do, and until when, on one line for a
+/// notification. The page of the rules has all of it.
+pub(crate) fn rule_in_words(scope: &RuleScope) -> String {
+    let agent = &scope.agent;
+    let mut said = match &scope.target {
+        RuleTarget::Operation(operation) => {
+            let permission = &operation.permission;
+            let call = permission.action.unclassified();
+            let call = call.map(|(method, path)| format!("{method} {path}"));
+            let name = permission.resource.clone().or(call).unwrap_or_default();
+            let mut shown = String::new();
+            let short: String = name.chars().take(NAME_LIMIT).collect();
+            push_visible(&mut shown, &short, Form::Plain);
+            if short.len() < name.len() {
+                shown.push('…');
+            }
+            let target = &operation.target;
+            format!("{} on {target}", allows(agent, operation, &shown))
+        }
+        _ => format!("{agent} has a new rule"),
+    };
+    match scope.expires_at {
+        Some(end) => {
+            let (date, time) = utc_parts(end);
+            let _ = write!(said, ", until {date} {time}");
+        }
+        None => said.push_str(", with no end date"),
+    }
+    said
+}
+
+/// What a rule of `scope` lets its agent do. `named` stands for the names that the agent gave.
+fn allows(agent: &AgentName, scope: &OperationScope, named: &str) -> String {
     let action = &scope.permission.action;
     let (before, after) = action.words().rule;
     let namespace = match scope.place.namespace.as_deref() {
@@ -108,7 +145,7 @@ fn allows(agent: &AgentName, scope: &OperationScope) -> String {
     };
     let mut said = format!("{agent} can {before}");
     if scope.permission.resource.is_some() || action.unclassified().is_some() {
-        said = format!("{said} {NAMED_BELOW}");
+        said = format!("{said} {named}");
     }
     if !after.is_empty() {
         said = format!("{said} {after}");
@@ -183,7 +220,7 @@ pub(super) fn ahead(
     }
     lines.say("access", access);
     let danger = danger(action, scope.logs);
-    lines.can(&allows(agent, scope), danger.as_deref());
+    lines.can(&allows(agent, scope, NAMED_BELOW), danger.as_deref());
     if let Some(rule) = &terms.replaces {
         lines.say("warning", replaces(rule));
     }

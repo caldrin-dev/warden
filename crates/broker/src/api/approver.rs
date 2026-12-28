@@ -1,5 +1,6 @@
 //! What an approval screen can do for approver devices: carry an enrolment, get what they show of
-//! a request and the challenge that they sign over, and list and remove those that it enrolled.
+//! a request and the challenge that they sign over, carry what they decide, deny a request, and
+//! list and remove those that it enrolled.
 //! The formats are in `docs/approver-devices.md`.
 
 use axum::Json;
@@ -22,6 +23,10 @@ use crate::approver::enrolment::{EnrolmentError, Progress, label_shown};
 use crate::approver::{self, ReceiptKey, store};
 use crate::identity::{ApprovalScreen, WithRole};
 use crate::requests::{CLOCK_WRONG, PendingView, RemovingApp, RequestError};
+
+mod decision;
+
+pub(super) use self::decision::{decide, deny};
 
 /// Why a call failed.
 pub(super) enum Refused {
@@ -66,6 +71,8 @@ impl From<ApproverError> for Refused {
         let (status, code) = match e {
             ApproverError::Busy => (StatusCode::TOO_MANY_REQUESTS, "busy"),
             ApproverError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
+            ApproverError::Stale => (StatusCode::FORBIDDEN, "stale"),
+            ApproverError::BadSignature => (StatusCode::FORBIDDEN, "bad_signature"),
             ApproverError::Internal(what) => return RequestError::Internal(what).into(),
         };
         Self::Coded(status, code, e.to_string())
@@ -369,6 +376,14 @@ pub(super) struct ChallengeBegun {
     expires_at: i64,
 }
 
+/// Now, by a clock that can judge a challenge and a decision.
+fn usable_now(state: &AppState) -> Result<i64, Refused> {
+    state.clock.usable_now().ok_or_else(|| {
+        let why = CLOCK_WRONG.to_owned();
+        Refused::Plain(Failure::Client(StatusCode::SERVICE_UNAVAILABLE, why))
+    })
+}
+
 fn unknown_device() -> Refused {
     let why = "this approver device is not enrolled".to_owned();
     Refused::Coded(StatusCode::FORBIDDEN, "unknown_device", why)
@@ -408,10 +423,7 @@ pub(super) async fn challenge(
             Refused::Coded(StatusCode::BAD_REQUEST, "unsupported_scope", why)
         })?;
     let destination = destination_of(&view)?;
-    let now = state.clock.usable_now().ok_or_else(|| {
-        let why = CLOCK_WRONG.to_owned();
-        Refused::Plain(Failure::Client(StatusCode::SERVICE_UNAVAILABLE, why))
-    })?;
+    let now = usable_now(&state)?;
     let device_id = device.id.clone();
     let chosen = Chosen {
         device,

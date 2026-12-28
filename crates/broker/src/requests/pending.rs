@@ -7,7 +7,9 @@ use sqlx::Row as _;
 use sqlx::postgres::PgRow;
 use url::Url;
 use warden_broker_proto::github_permissions::PermissionSet;
-use warden_broker_proto::{Access, AgentName, CreateRequest, Fingerprint, Id, PendingRequest};
+use warden_broker_proto::{
+    Access, AgentName, AppName, CreateRequest, Fingerprint, Id, PendingRequest,
+};
 
 use super::ended::NotPending;
 use super::revocation::end_access;
@@ -351,13 +353,6 @@ impl Requests {
     ///
     /// # Errors
     /// [`RequestError::NotFound`] unless it is pending and not expired; storage failures.
-    #[cfg_attr(
-        not(all(test, feature = "testkit")),
-        expect(
-            dead_code,
-            reason = "called by the route for decisions, which comes next"
-        )
-    )]
     pub(crate) async fn link_of(&self, id: &Id) -> Result<LinkHash, RequestError> {
         let hash = sqlx::query_scalar(
             "SELECT approval_token_hash FROM requests \
@@ -460,25 +455,55 @@ impl Requests {
     /// [`RequestError::NotFound`] if no request with that id, or of that set, is pending any
     /// more; storage failures.
     pub async fn deny_pending(&self, id: &Id) -> Result<AuditOutcome, RequestError> {
+        self.deny_pending_by(id, None).await
+    }
+
+    /// Deny the pending request `id` for the owner, who said so in the app `app`: an entry names
+    /// it. The ID of a set is none of a request here, as an app shows one request.
+    ///
+    /// # Errors
+    /// Those of [`Requests::deny_pending`].
+    pub(crate) async fn deny_in_app(
+        &self,
+        id: &Id,
+        app: AppName,
+    ) -> Result<AuditOutcome, RequestError> {
+        self.deny_pending_by(id, Some(app)).await
+    }
+
+    async fn deny_pending_by(
+        &self,
+        id: &Id,
+        app: Option<AppName>,
+    ) -> Result<AuditOutcome, RequestError> {
         let this = self.clone();
         let id = id.clone();
         detached(&self.background, async move {
-            end_access(&this.audit, |log| this.deny_pending_once(log, &id)).await
+            end_access(&this.audit, |log| {
+                this.deny_pending_once(log, &id, app.as_ref())
+            })
+            .await
         })
         .await
     }
 
-    async fn deny_pending_once(&self, log: Log, id: &Id) -> Result<AuditOutcome, RequestError> {
+    async fn deny_pending_once(
+        &self,
+        log: Log,
+        id: &Id,
+        app: Option<&AppName>,
+    ) -> Result<AuditOutcome, RequestError> {
         let now = self.clock.now();
         let mut tx = begin(&self.pool).await?;
         let denied = sqlx::query(
             "UPDATE requests SET status = 'denied', ended_by = 'owner', decided_at = $1 \
-             WHERE (id = $2 OR set_id = $2) AND status = 'pending' AND expires_at > $3 \
+             WHERE (id = $2 OR (set_id = $2 AND $4)) AND status = 'pending' AND expires_at > $3 \
              RETURNING id",
         )
         .bind(now)
         .bind(id.as_str())
         .bind(over_by(now))
+        .bind(app.is_none())
         .fetch_all(&mut *tx)
         .await?;
         if denied.is_empty() {
@@ -488,7 +513,19 @@ impl Requests {
             .iter()
             .map(|row| parse(row, "id"))
             .collect::<Result<Vec<Id>, _>>()?;
-        self.finish_denial(&log, tx, &denied, now).await
+        self.finish_denial(&log, tx, (&denied, app), now).await
+    }
+
+    /// Why the request `id`, just found not to be pending, is not.
+    ///
+    /// # Errors
+    /// Storage failures.
+    pub(crate) async fn why_request_ended(&self, id: &Id) -> Result<NotPending, RequestError> {
+        let whys = self.why_ended(vec![id.clone()]).await?;
+        Ok(whys
+            .into_iter()
+            .next()
+            .map_or(NotPending::Unknown, |(_, why)| why))
     }
 }
 

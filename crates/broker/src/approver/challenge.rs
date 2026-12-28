@@ -22,7 +22,7 @@ const MAX_PER_DEVICE: usize = 4;
 /// Challenges at once, over all approver devices.
 const MAX_CHALLENGES: usize = 64;
 
-/// Why there is no challenge, as the app is told.
+/// Why there is no challenge, or no decision under one, as the app is told.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ApproverError {
     /// There is no place for another.
@@ -31,6 +31,12 @@ pub(crate) enum ApproverError {
     /// Never begun by this app, used, or over.
     #[error("no such challenge; start again")]
     NotFound,
+    /// The approver device signed too long before now, or after it.
+    #[error("the approver device signed at another time than now; set its clock and start again")]
+    Stale,
+    /// Not the approver device's signature of what it was to sign.
+    #[error("this is not the approver device's signature of this decision; start again")]
+    BadSignature,
     /// Randomness or the lock is unusable.
     #[error("internal error: {0}")]
     Internal(&'static str),
@@ -55,35 +61,14 @@ pub(crate) struct Chosen {
     /// The window chosen, one of those that the statement offered.
     pub(crate) window: DecidedWindow,
     /// The scope chosen, one of those that the statement offered.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "read by the route for decisions, which comes next"
-        )
-    )]
     pub(crate) scope: DecisionScope,
     /// SHA-256 of the text that the approver device showed.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "read by the route for decisions, which comes next"
-        )
-    )]
     pub(crate) display_sha256: [u8; 32],
 }
 
 impl Chosen {
     /// What the approval is bound to, on `link`, which is the one that the request has when the
     /// decision comes: a new link for the owner is not another request.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "called by the route for decisions, which comes next"
-        )
-    )]
     pub(crate) fn binding(&self, link: LinkHash) -> ApprovalBinding {
         ApprovalBinding {
             request_id: self.request.clone(),
@@ -106,13 +91,6 @@ pub(crate) struct Challenge {
     /// What the decision is about.
     pub(crate) chosen: Chosen,
     /// The 256 random bits that the approver device signs.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "read by the route for decisions, which comes next"
-        )
-    )]
     pub(crate) value: [u8; 32],
     issued_at: i64,
 }
@@ -200,13 +178,6 @@ impl Challenges {
     /// # Errors
     /// [`ApproverError::NotFound`] if it was used, is over, or never was. Also for another app,
     /// which leaves it as it is: that app learns nothing, and cannot spend it.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "called by the route for decisions, which comes next"
-        )
-    )]
     pub(crate) fn take(&self, id: &Id, app: &Id, now: i64) -> Result<Challenge, ApproverError> {
         let mut kept = self.at(now)?;
         let place = kept

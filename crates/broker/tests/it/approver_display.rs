@@ -11,7 +11,7 @@ use warden_broker::policy::GithubPermissionPolicy;
 use warden_broker::requests::Clock as _;
 use warden_broker::testkit::upstream::Scripted;
 use warden_broker::testkit::{
-    FakeBackend, SoftDevice, TestBroker, TestResponse, TrustedAppKey, bytes_in,
+    FakeBackend, HttpsUpstream, SoftDevice, TestBroker, TestResponse, TrustedAppKey, bytes_in,
 };
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::{AppRole, Id, Window};
@@ -25,7 +25,7 @@ const CHALLENGES: &str = "/v1/approver/challenges";
 
 /// The app `desk-app`, which the owner of `broker` trusts as an approval screen because `agent`
 /// asked.
-async fn screen(broker: &TestBroker, agent: &str) -> TrustedAppKey {
+pub(crate) async fn screen(broker: &TestBroker, agent: &str) -> TrustedAppKey {
     let app = TrustedAppKey::new(broker, "desk-app");
     app.into_screen(broker, agent, Window::D30).await
 }
@@ -44,12 +44,16 @@ async fn waiting(broker: &TestBroker, window: Window) -> (Id, i64) {
     (created.id, created.expires_at.unwrap())
 }
 
-async fn show(broker: &TestBroker, app: &TrustedAppKey, id: &Id) -> TestResponse {
+pub(crate) async fn show(broker: &TestBroker, app: &TrustedAppKey, id: &Id) -> TestResponse {
     let path = format!("/v1/approver/requests/{id}/display");
     app.call(broker, "GET", &path, None).await
 }
 
-async fn challenge(broker: &TestBroker, app: &TrustedAppKey, asked: &Value) -> TestResponse {
+pub(crate) async fn challenge(
+    broker: &TestBroker,
+    app: &TrustedAppKey,
+    asked: &Value,
+) -> TestResponse {
     app.call(broker, "POST", CHALLENGES, Some(asked)).await
 }
 
@@ -68,35 +72,35 @@ async fn challenge_after(broker: &TestBroker, app: &TrustedAppKey, id: &Id) -> T
 }
 
 #[track_caller]
-fn begun(answer: &TestResponse) -> Value {
+pub(crate) fn begun(answer: &TestResponse) -> Value {
     assert_eq!(answer.status, StatusCode::CREATED, "{}", answer.body);
     answer.json()
 }
 
 /// The hash that the statement in `answer` gives of its text.
-fn display_line(answer: &Value) -> String {
+pub(crate) fn display_line(answer: &Value) -> String {
     line(text(answer, "statement"), "display").to_owned()
 }
 
 #[track_caller]
-fn shown(answer: &TestResponse) -> Value {
+pub(crate) fn shown(answer: &TestResponse) -> Value {
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
     answer.json()
 }
 
 #[track_caller]
-fn assert_refused(answer: &TestResponse, status: StatusCode, code: &str) {
+pub(crate) fn assert_refused(answer: &TestResponse, status: StatusCode, code: &str) {
     assert_eq!(answer.status, status, "{}", answer.body);
     assert_eq!(answer.json()["code"], code, "{}", answer.body);
 }
 
-fn text<'a>(answer: &'a Value, name: &str) -> &'a str {
+pub(crate) fn text<'a>(answer: &'a Value, name: &str) -> &'a str {
     answer[name].as_str().unwrap()
 }
 
 /// The value of the one line `name` of a statement or a text.
 #[track_caller]
-fn line<'a>(message: &'a str, name: &str) -> &'a str {
+pub(crate) fn line<'a>(message: &'a str, name: &str) -> &'a str {
     let start = format!("{name}: ");
     let values: Vec<&str> = message
         .lines()
@@ -236,9 +240,9 @@ async fn agent_text_cannot_lay_out_a_line_with_spaces() {
     assert!(!display.contains("  "), "{display}");
 }
 
-/// The display of a request for GitHub tokens with `extra`, which the App has and the owner allows,
-/// and the answer to asking for a challenge on it.
-async fn github_answers(extra: &str) -> (TestResponse, TestResponse) {
+/// A waiting request of `bot` for GitHub tokens with `extra`, which the App has and the owner
+/// allows. GitHub answers one look at it after each call of [`resolve_github`].
+pub(crate) async fn github_waiting(extra: &str) -> (TestBroker, TrustedAppKey, HttpsUpstream, Id) {
     let (broker, _key, upstream) = configured_on_fake().await;
     let legacy = "contents:write,issues:write,metadata:read,pull_requests:write";
     let set = |permissions: &str| PermissionSet::parse(permissions).unwrap();
@@ -256,19 +260,31 @@ async fn github_answers(extra: &str) -> (TestResponse, TestResponse) {
         .collect();
     let held: Vec<(&str, &str)> = held.iter().map(|(name, level)| (&**name, *level)).collect();
     upstream.answer_github_installation(Some(installation(&held)));
-    let repository = "example-owner/example-repo";
     let request = TestBroker::github_token_request_with_extras(
         "push the fix",
         Window::M30,
-        &[repository],
+        &[GITHUB_REPOSITORY],
         extra,
     );
     let (created, _) = broker.create_request("bot", request).await;
-    let resolve = || upstream.script_github_token(resolved(&broker, &[(1001, repository)]));
-    resolve();
-    let display = show(&broker, &app, &created.id).await;
-    resolve();
-    (display, challenge_after(&broker, &app, &created.id).await)
+    (broker, app, upstream, created.id)
+}
+
+const GITHUB_REPOSITORY: &str = "example-owner/example-repo";
+
+/// Have GitHub say once what [`GITHUB_REPOSITORY`] is.
+pub(crate) fn resolve_github(broker: &TestBroker, upstream: &HttpsUpstream) {
+    upstream.script_github_token(resolved(broker, &[(1001, GITHUB_REPOSITORY)]));
+}
+
+/// The display of the request of [`github_waiting`], and the answer to asking for a challenge on
+/// it.
+async fn github_answers(extra: &str) -> (TestResponse, TestResponse) {
+    let (broker, app, upstream, id) = github_waiting(extra).await;
+    resolve_github(&broker, &upstream);
+    let display = show(&broker, &app, &id).await;
+    resolve_github(&broker, &upstream);
+    (display, challenge_after(&broker, &app, &id).await)
 }
 
 #[tokio::test]

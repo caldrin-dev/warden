@@ -15,6 +15,8 @@ use crate::requests::{BACKEND_UNAVAILABLE, Ended, LinkHash, NotPending, RequestE
 pub(crate) struct Refusal {
     pub(crate) status: StatusCode,
     pub(crate) message: String,
+    /// Whether it is certain that nothing was changed. The broker signs a refusal only then.
+    pub(crate) is_certain: bool,
 }
 
 impl Refusal {
@@ -22,13 +24,18 @@ impl Refusal {
         Self {
             status,
             message: message.into(),
+            is_certain: true,
         }
     }
 
-    /// The fixed answer to a failure of the server; `error` is logged only.
+    /// The fixed answer to a failure of the server; `error` is logged only. Where it failed is
+    /// not known here, so neither is what was done before.
     pub(super) fn internal(context: &str, error: &dyn std::fmt::Display) -> Self {
         tracing::error!(context, error = %error, "approval endpoint failed");
-        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+        Self {
+            is_certain: false,
+            ..Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+        }
     }
 
     /// The fixed answer when the secret backend cannot answer; `detail` is
@@ -42,7 +49,10 @@ impl Refusal {
     /// the owner sees whether it was.
     pub(super) fn unconfirmed(cause: &dyn std::fmt::Display, look: &str) -> Self {
         tracing::error!(error = %cause, "a change was not confirmed");
-        Self::new(StatusCode::SERVICE_UNAVAILABLE, format!("{cause}. {look}"))
+        Self {
+            is_certain: false,
+            ..Self::new(StatusCode::SERVICE_UNAVAILABLE, format!("{cause}. {look}"))
+        }
     }
 }
 

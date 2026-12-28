@@ -44,13 +44,11 @@ pub(super) async fn approve(
     proof: Proof,
 ) -> Result<Recorded, RequestError> {
     let ends = rule.scopes.iter().find_map(|scope| scope.expires_at);
-    state
-        .requests
-        .approve_permission(link, id, rule, proof)
-        .await?;
-    tracing::info!(request = %id, "permission approved");
+    let requests = &state.requests;
+    let saved = requests.approve_permission(link, id, rule, proof).await?;
+    tracing::info!(request = %id, rule = %saved, "permission approved");
     Ok(Recorded {
         message: format!("Approved for {window}."),
-        gave: Gave::Rule { ends },
+        gave: Gave::Rule { id: saved, ends },
     })
 }

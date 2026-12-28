@@ -35,6 +35,7 @@ pub(crate) use self::refusal::Refusal;
 
 mod apps;
 mod automatic;
+pub(crate) mod by_device;
 pub(crate) mod checked;
 mod choose;
 mod decision;
@@ -102,7 +103,7 @@ const REVOKED_UNAUDITED: &str = "Revoked: access has stopped. But the audit log 
                                  written, so this is not on record. Check the server's log.";
 
 /// What the owner is told when a denial could not be recorded.
-const DENIED_UNAUDITED: &str = "Denied. But the audit log could not be written, so this is not \
+pub(crate) const DENIED_UNAUDITED: &str = "Denied. But the audit log could not be written, so this is not \
                                 on record yet. Check the server's log.";
 
 /// A ceremony's approval link was replaced before it finished. The request may

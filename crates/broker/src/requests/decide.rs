@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use sqlx::Row as _;
 use sqlx::postgres::PgRow;
-use warden_broker_proto::{Access, AgentName, CreateRequest, Id, RequestStatus};
+use warden_broker_proto::{Access, AgentName, AppName, CreateRequest, Id, RequestStatus};
 
 use super::automatic::check_neither;
 use super::bus::next_change;
@@ -256,22 +256,22 @@ impl Requests {
                 return Err(self.not_pending(&hash).await);
             };
         let id: Id = parse(&row, "id")?;
-        self.finish_denial(&log, tx, &[id], now).await
+        self.finish_denial(&log, tx, (&[id], None), now).await
     }
 
-    /// Commit the denial of the requests `ids` made in `tx`, with an audit entry for each,
-    /// and tell whoever waits on them.
+    /// Commit the denial of the requests `ids` made in `tx`, with an audit entry for each, which
+    /// names the app that the owner denied them in, if any, and tell whoever waits on them.
     pub(super) async fn finish_denial(
         &self,
         log: &Log,
         tx: crate::requests::WriteTx,
-        ids: &[Id],
+        (ids, app): (&[Id], Option<&AppName>),
         now: i64,
     ) -> Result<AuditOutcome, RequestError> {
-        let denied = ids
-            .iter()
-            .cloned()
-            .map(|id| AuditEvent::Denied { id, app: None });
+        let denied = ids.iter().cloned().map(|id| AuditEvent::Denied {
+            id,
+            app: app.cloned(),
+        });
         let entries = commit_ending(log, tx, denied.collect(), now).await?;
         let outcome = self.settle_entries(&entries).await;
         for id in ids {

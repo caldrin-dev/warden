@@ -67,6 +67,32 @@ async fn a_permission_by_a_device_and_the_calls_of_its_rule_name_the_device() {
     assert_all_name(&f, CALLS, 1, &device).await;
 }
 
+/// Ask for the permission to deploy the job of [`deployment`]. Returns the ID of the request.
+pub(crate) async fn ask_to_deploy(f: &Fixture) -> Id {
+    let mut access = listing(f).await;
+    access["action"] = json!({"nomad":"deploy_job"});
+    access["provider"] = json!({"nomad":{"namespace":"default","region":"global"}});
+    access["resource"] = json!("demo");
+    waiting(f, &access).await.0.parse().unwrap()
+}
+
+/// Deploy that job, which the only rule approves. The rule, the deployment and the step that
+/// warden derived from it name `device` alone.
+pub(crate) async fn assert_deploys_for(f: &Fixture, device: &Id) {
+    assert_all_name(f, VERSIONS, 1, device).await;
+    let body = deployment(f, "one", false);
+    let created = f.post("deploy", &body).await;
+    assert_eq!(created.json()["status"], "approved", "{}", created.body);
+    let root = created.json()["operation_b64"].clone();
+    let plan =
+        json!({"JobModifyIndex":8,"Diff":{"ID":"demo","Type":"Edited"},"FailedTGAllocs":null});
+    let planned = execute(f, &root, &body["plan"], plan).await;
+    assert_eq!(planned, StatusCode::OK);
+    let registration = propose(f, &body["run"]).await;
+    assert_eq!(registration.json()["status"], "approved");
+    assert_all_name(f, CALLS, 2, device).await;
+}
+
 /// The entry of a call keeps `passkey_id`, as null: see `ProxyOperation::passkey_id`.
 #[tokio::test]
 async fn a_deployment_by_a_device_and_its_steps_name_the_device() {

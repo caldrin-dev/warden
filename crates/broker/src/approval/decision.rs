@@ -190,7 +190,7 @@ fn told_approved(recorded: Recorded) -> Response {
         Gave::Role { ends_at } => {
             serde_json::json!({ "message": message, "trusted_until": ends_at })
         }
-        Gave::Rule { ends } => serde_json::json!({ "message": message, "rule_ends": ends }),
+        Gave::Rule { ends, .. } => serde_json::json!({ "message": message, "rule_ends": ends }),
         Gave::Grant { not_after } => {
             serde_json::json!({ "message": message, "not_after": not_after })
         }

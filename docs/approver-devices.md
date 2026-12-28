@@ -4,11 +4,10 @@ An approver device is a phone, or another device, that holds a P-256 key in its 
 can sign an approval with it. This document gives the exact bytes of what an approver device and
 the broker sign, and the rules for accepting them, for whoever writes the approver device's side.
 
-**An approver device can be [enrolled](#enrolling), can show a waiting request and can get a
-challenge for it, and cannot approve anything yet.** Of the messages below, the broker sends the
-enrolled one and [the statement](#getting-a-statement), and it gives [challenges](#getting-a-challenge).
-It sends no outcome, and accepts no decision, so what this document says of decisions and outcomes is
-defined here and enforced when decisions are added.
+An approver device is [enrolled](#enrolling) once. Then, for each request, it shows [the
+statement](#getting-a-statement), signs over [a challenge](#getting-a-challenge) for what the owner chose,
+and verifies [the outcome](#sending-a-decision). A trusted app carries all of it and can approve nothing
+itself. It can only [deny](#denying).
 
 An approver device is not a [trusted device](trusted-devices.md), which is a machine that
 asks for access under its Tailscale identity.
@@ -91,7 +90,7 @@ statement that the approver device verified.
 The broker makes a new [challenge](#getting-a-challenge) when the owner has chosen a window and a
 scope, and keeps it with that choice, the request and the approver device.
 
-Defined here, enforced when decisions are added:
+For [each decision](#sending-a-decision):
 
 - A challenge serves once. The broker uses it up before it verifies the signature, so a challenge
   is spent also when the signature is wrong.
@@ -236,6 +235,80 @@ refuse [a statement](#getting-a-statement) for, with the same codes. It also ans
 | `busy` | 429 | All 64 places are taken, none of them by this approver device. One is free within 120 seconds. |
 
 A window that the statement does not offer is a `400` without a `code`, as a malformed body is.
+
+## Sending a decision
+
+When the approver device has signed, the app that asked for the challenge sends the signature.
+`POST /v1/approver/decisions`, a call that [the app signs](trusted-apps.md#calling-warden):
+
+```json
+{"challenge":"8899aabbccddeeff0011223344556677","signed_at":1800000000,"signature":"<base64>"}
+```
+
+`challenge` is the `id` that came with the challenge, not its value. `signed_at` is the number in the line
+`signed-at`, and `signature` the approver device's, of the 64 bytes `r || s`. Nothing else is sent: the
+broker makes the message itself. `200`, for an approval and for a refusal:
+
+```json
+{"receipt":"warden-device-outcome-v1\n…","signature":"<base64>","message":"Approved for 15m."}
+```
+
+`receipt` is the exact bytes of the outcome, and `signature` the receipt key's signature over them. The app
+passes both on unchanged. **Only the receipt says whether the request was approved.** `message` says it in
+words, with the reason of a refusal. It is not signed and its text can change.
+
+The broker checks in this order, and stops at the first that fails:
+
+1. It uses up the challenge. Whatever follows, it is gone, also when the signature is malformed.
+2. The approver device is still enrolled by this app, and learned the receipt key in use.
+3. `signed_at` is at most 30 seconds from the broker's clock.
+4. The signature is the approver device's, over the message that the broker makes.
+5. The request still waits, and all that the approval page checks still holds. A new link for the owner
+   does not matter.
+6. The text to show is still the one that was signed.
+7. It approves, in one commit with the audit entries. The commit fails if the approver device was removed
+   until then.
+
+A failure in steps 1 to 4 is an error without a receipt:
+
+| `code` | Status | Meaning |
+|---|---|---|
+| `not_found` | 404 | No such challenge: used, over, of another app, or never given. |
+| `unknown_device` | 403 | The approver device was removed since, or learned another [receipt key](#the-receipt-key). |
+| `stale` | 403 | `signed_at` is more than 30 seconds from the broker's clock, earlier or later. |
+| `bad_signature` | 403 | Not the approver device's signature of this decision, or not base64 of 64 bytes. |
+| `unavailable` | 503 | The broker has no [receipt key](#the-receipt-key). The challenge is not used up. |
+
+A malformed body is a `400` without a `code`, and uses up nothing.
+
+A failure in steps 5 to 7 is a `200` with a signed `outcome: refused`, and nothing was approved. The
+request was decided, withdrawn or expired, the policy or the destination changed, or only the passkey can
+approve it. A destination can change while the text stays the same, as with a new host key of a server: the
+decision holds the earlier `destination`, so it is refused too. If the request still waits, get the
+statement again.
+
+**`503` or `500` without a `code` can mean that the broker does not know** what became of the approval, such
+as when the database did not confirm the commit. There is no receipt then. The approver device says that the
+decision is not confirmed, and the owner sees on **Pending**, **Access** and **History** whether it was
+approved. The broker gives an outcome once: one that was lost on the way cannot be asked for again.
+
+An approval has the same audit entries as one with the passkey, but names the approver device and the
+app in its place. When it saves a rule, [a notification](notifications.md) tells the owner, as a rule
+lasts. The rule stays if the notification fails.
+
+## Denying
+
+`POST /v1/approver/requests/{id}/deny` with the body `{}`, a call that [the app
+signs](trusted-apps.md#calling-warden), denies one waiting request:
+
+```json
+{"message":"Denied."}
+```
+
+A denial gives no access, so no approver device signs it, there is no receipt, and it works while the
+broker has no receipt key. The audit entry `denied` names the app. If the audit log cannot be written, the
+request is denied all the same and `message` says so. The answer is `404` with the code `not_pending` when
+no such request waits. The identifier of several requests that were made together denies none of them.
 
 ## How an approver device gets the messages
 

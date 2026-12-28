@@ -35,6 +35,8 @@ specified. Interfaces with a reference of their own are linked, not repeated.
 | `POST /v1/approver/enrolments`, `POST /v1/approver/enrolments/{id}/reveal`, `GET /v1/approver/enrolments/{id}`, `GET /v1/approver/devices`, `POST /v1/approver/devices/{id}/remove` on the agent API | Trusted apps with the role `approval_screen`: they carry the enrolment of an approver device, and list and remove those that they enrolled | [Enrolling](approver-devices.md#enrolling) |
 | `GET /v1/approver/requests/{id}/display` on the agent API | Trusted apps with the role `approval_screen`: what an approver device shows of a waiting request, and the signed statement of what may be chosen | [Getting a statement](approver-devices.md#getting-a-statement) |
 | `POST /v1/approver/challenges` on the agent API | Trusted apps with the role `approval_screen`: the challenge that an approver device they enrolled signs over, for what the owner chose | [Getting a challenge](approver-devices.md#getting-a-challenge) |
+| `POST /v1/approver/decisions` on the agent API | Trusted apps with the role `approval_screen`: they carry the decision that an approver device signed, and get the signed outcome | [Sending a decision](approver-devices.md#sending-a-decision) |
+| `POST /v1/approver/requests/{id}/deny` on the agent API | Trusted apps with the role `approval_screen`: deny a waiting request | [Denying](approver-devices.md#denying) |
 | SSH relay (SSH, through a Serve TCP forward) | Agents | [Below](#ssh-relay), and [using a relay grant](agent-protocol.md#relay-grants-kindrelay) |
 | Approval UI (HTTPS, through Serve) | The owner's browser | [Below](#approval-ui) |
 | `warden-server` commands | The operator | [Server commands](configuration.md#server-commands) |
