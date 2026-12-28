@@ -15,9 +15,11 @@ use crate::requests::SystemClock;
 #[derive(Debug, Subcommand)]
 pub enum LauncherCommand {
     /// Replace all that a launcher may ask for with a JSON array on stdin: projects, and the
-    /// permissions of each. Whatever is not in it is refused without asking you. The app needs
-    /// the role launcher now. Use [] to end all of it, which works after the role ended too:
-    /// what is left would count again once the app gets the role again.
+    /// permissions of each. docs/trusted-apps.md in warden's repository describes the format. No
+    /// call uses the list yet. Once one does, whatever is not in it will be refused without
+    /// asking the owner. The app needs the role launcher now. Use [] to end all of it, which
+    /// works after the role ended too: what is left would count again once the app gets the
+    /// role again.
     Configure {
         /// The name of the trusted app, as `app list` shows it.
         app: AppName,

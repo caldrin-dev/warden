@@ -151,8 +151,8 @@ wait for the log. So without 0008 or 0009:
 - `warden-server serve` stops at once, before it serves anything, and `warden-server doctor`
   fails. Both name the file to apply.
 - The commands that give access or change it (`agent add`, `agent add-device`,
-  `agent set-key`, `delegate add`, `delegate configure` and `enroll`) refuse with the same
-  message and change nothing.
+  `agent set-key`, `delegate add`, `delegate configure`, `enroll`, and `launcher configure`, also
+  with `[]`) refuse with the same message and change nothing.
 - `agent revoke` and `delegate revoke` still end access. Their entry waits in the database,
   and the command says that it is not in the audit log and exits with status 1. A broker
   adds it to the log once both migrations are applied. `agent list`, `delegate list` and

@@ -125,10 +125,10 @@ agent with the same. Those under `/v1/approver/` are for an approval screen, and
 
 ## What a launcher may ask for
 
-An app with the role `launcher` may ask only for what the operator of the server enrolled it for: a list of
-projects, with the permissions of each. This is its enrolment. **A call outside it is refused, and you are not
-asked.** An entry gives no access by itself. **For now warden only stores the enrolment**: no call with which a
-launcher asks for something exists yet.
+The operator of the server enrols what an app with the role `launcher` may ask for: a list of projects, with
+the permissions of each. This is its enrolment. **For now warden only stores it**: no call with which a
+launcher asks for something exists yet. **Once a launcher can ask for something, a call outside the list will
+be refused without asking you.** An entry gives no access by itself.
 
 Only this command changes it, on the server and as the schema owner. No page and no API call does. It reads
 the whole list from standard input, and puts it in place of the one before:
@@ -136,6 +136,15 @@ the whole list from standard input, and puts it in place of the one before:
 ```sh
 warden-server launcher configure desk-app < enrolment.json
 ```
+
+With [the Compose file](deployment.md#the-compose-file), run it in a container of its own. Mount whatever
+credential the owner role needs:
+
+```sh
+docker compose run --rm -T -e PGUSER=<schema owner> warden launcher configure desk-app < enrolment.json
+```
+
+The list looks like this:
 
 ```json
 [
@@ -153,15 +162,24 @@ project, never for one session. It has one permission:
 |---|---|---|
 | `github` | `right` | Calls of GitHub's API that need this one right, such as `issues:write`. A sensitive one is refused. |
 | `fetch` | | Fetching from the repository. |
-| `push` | `prefix` | Pushing to the branches that start with `prefix`, which ends in `/`. |
+| `push` | `prefix` | Pushing to the branches that start with `prefix`, such as `topic/`. |
 | `api` | `service`, `method`, `prefix` | Calls of an API secret with one method, at the path `prefix` and below. |
 | `ssh` | `target`, `user` | Commands on an SSH target as one user, never `root`. |
 | `commit` | | Signing commits. |
 
+- **The `prefix` of `push`** ends in `/` and does not start with it. Each segment has only ASCII letters,
+  digits, `-` and `_`, and none is empty. It has at most 160 bytes.
+- **The `method` of `api`** is `GET`, `HEAD`, `POST`, `PUT`, `PATCH` or `DELETE`.
+- **The `prefix` of `api`** starts with `/`. It is printable ASCII without spaces, `%`, `?`, `#`, `;` or `\`,
+  and has no `//` and no segment `.` or `..`. It has at most 512 bytes.
+
+**`push` does not limit what `github` allows.** `contents:write` is an ordinary permission, with which GitHub's
+API writes to any branch: enrolled beside `push`, it is not held to the branches of its `prefix`.
+
 `github`, `fetch` and `push` need `repository_id`, the ID that GitHub gives the repository, so that another
-repository that later gets the name is not meant. The others refuse it. One repository has one ID in the
-whole list. The list has at most 1,024 entries and 256 KiB. If anything in it is wrong, such as an unknown
-field or an entry that is there twice, nothing changes and the command says where.
+repository that later gets the name is not meant. The others refuse it. In the whole list, one repository has
+one ID, and one ID is of one repository. The list has at most 1,024 entries and 256 KiB. If anything in it is
+wrong, such as an unknown field or an entry that is there twice, nothing changes and the command says where.
 
 - **A list with entries needs an app that has the role `launcher` now.**
 - **`[]` ends all of it.** It works for every app that is still trusted, also when its role has ended or you
@@ -171,7 +189,10 @@ field or an entry that is there twice, nothing changes and the command says wher
   `[]` if you do not want that. That of a removed app never counts again, as its key is never trusted again.
 
 Each change has an entry `launcher_enrolment` in the audit log, with the app, how many entries there are and
-their digest: the SHA-256 of the list in compact JSON, with the entries sorted by their text.
+their digest: the SHA-256 of the list in compact JSON, without a line break at the end, with the entries
+sorted by their text. The keys of an entry are in the order `project`, `repository`, `repository_id` (left out
+if the entry has none), `permission`. Those of `permission` are `kind`, then the other fields in the order of
+the table. Keep each enrolment file: the log can confirm which list was stored, but not give it back.
 
 ## Seeing and removing apps
 

@@ -88,7 +88,7 @@ enum Command {
     /// List or remove trusted apps. An agent asks for one, and a passkey approves it.
     #[command(subcommand)]
     App(AppCommand),
-    /// Say what a launcher may ask for, a trusted app with that role.
+    /// Set what a launcher, a trusted app with the role launcher, may ask for.
     #[command(subcommand)]
     Launcher(LauncherCommand),
     /// List or remove approver devices, phones that may answer requests. A trusted app enrolls

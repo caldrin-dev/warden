@@ -1,6 +1,7 @@
-//! What a launcher may ask for: a list of projects and the permissions of each. A call outside it
-//! is refused and nobody is asked. An entry is a permission of the project, never of one session.
-//! Only the operator of the host replaces it. No route does.
+//! What a launcher may ask for: a list of projects and the permissions of each. No call reads it
+//! yet. Once a launcher can ask for something, a call outside the list will be refused without
+//! asking the owner. An entry is a permission of the project, never of one session. Only the
+//! operator of the host replaces it. No route does.
 
 use std::collections::{HashMap, HashSet};
 
@@ -61,7 +62,9 @@ impl MayAsk {
             ),
             Self::Push { prefix } => (
                 branch_prefix(prefix),
-                "prefix must be the start of a branch name that ends in /, such as topic/",
+                "prefix must be the start of a branch name that ends in / and does not start with \
+                 it, such as topic/: at most 160 bytes, with only ASCII letters, digits, - and _ \
+                 in each segment",
             ),
             Self::Api {
                 method: verb,
@@ -69,7 +72,8 @@ impl MayAsk {
                 ..
             } => (
                 method(verb) && path(prefix),
-                "method must be one in capitals, and prefix a path without escapes",
+                "method must be GET, HEAD, POST, PUT, PATCH or DELETE, and prefix a path that \
+                 starts with / and has no % escapes",
             ),
             Self::Ssh { user, .. } => (user.as_str() != "root", "user must not be root"),
             Self::Fetch {} | Self::Commit {} => return Ok(()),
