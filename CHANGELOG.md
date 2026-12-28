@@ -75,7 +75,9 @@ the only way back**, and going back loses what happened since.
   as `launcher configure` reads it. `warden-server launcher from-delegate <delegate>` prints the ceiling of a native
   controller in the same form, and says what it leaves out and why. Neither changes anything.
 - The database can hold launches of trusted apps with the role `launcher`, beside those of `warden launch`. No route
-  makes one yet. The new broker needs
+  makes one yet. The envelope of an operation can name such an app as its principal, as
+  [`{"launcher":"<app id>"}`](https://github.com/caldrin-dev/warden/blob/main/docs/proxy-operation.md#canonical-encoding).
+  The new broker needs
   [migration 0019](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380).
 - `warden request app` asks for a [trusted app](docs/trusted-apps.md#asking) from the command line, and
   `--print-message` prints what the app has to sign. `warden status` lists such a request while it waits.

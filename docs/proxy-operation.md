@@ -118,10 +118,11 @@ broker soon cancels its waiting requests, with the cause `launch not renewed`, r
 approved calls and cuts those in progress. A lease that is over cannot be renewed.
 
 The records can also hold launches of a [trusted app](trusted-apps.md) with the role `launcher`, though no
-route makes one yet. Such a launch has the same lease, and it is live only while the app is trusted and holds
-the role. When the app or its role is removed, or the role's time is over, nothing of the launch is sent any
-more. The broker soon closes it for good, with the cause `launch closed`: it does not come back if you give
-the role again later.
+route makes one yet. Such a launch has a lease, which ends it in the same way, and it is live only while the app
+is trusted and holds the role. When the app or its role is removed, or the role's time is over, nothing of the
+launch is sent any more. The broker soon closes it for good, with the cause `launch closed`, or `launch not
+renewed` if its lease is over by then too. It does not come back if you give the role again, however soon: that
+closes at once what is still open. If you give the role again before it ends, the launch goes on.
 
 The tool can have a time limit of its own, shorter than the owner's time to answer. When it
 closes its connection before the call is sent, the launcher tells the broker at once. The call

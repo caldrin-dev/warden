@@ -50,8 +50,8 @@ pub(super) const LAPSED: &str = concat!(
 );
 
 /// SQL for the launches `l` whose lease is not over at `$1`, that were not ended, and whose app is
-/// no launcher any more. Also those of which nothing waits: the owner can give the role again
-/// while the lease goes on.
+/// no launcher any more. Also those of which nothing waits, so that the end of each is on record
+/// before the owner may give the role again.
 pub(super) const WITHOUT_ROLE: &str = concat!(
     "SELECT l.agent, l.launcher_app, l.generation \
      FROM trusted_apps t JOIN proxy_launches l ON l.principal = 'launcher:' || t.id \

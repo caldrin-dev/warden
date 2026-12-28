@@ -21,8 +21,9 @@ GitHub and choose **Custom**, then **Releases**.
 [0013](postgres.md#migration-0013), [0014](postgres.md#migration-0014),
 [0015](postgres.md#migration-0015), [0016](postgres.md#migration-0016),
 [0017](postgres.md#migration-0017), [0018](postgres.md#migration-0018) and
-[0019](postgres.md#migration-0019), applied while the broker is stopped.** Without all eight the new broker does not start, and says so. They delete nothing. 0012 lets
-the records of operations say that a call was never sent, 0013 lets the policy catalog hold [warden's own
+[0019](postgres.md#migration-0019), applied while the broker is stopped.** Without all eight the new
+broker does not start, and says so. They delete nothing. 0012 lets the records of operations say that a
+call was never sent, 0013 lets the policy catalog hold [warden's own
 issuer](1password-items.md#issuer), 0014 adds two tables for the [apps that you
 trust](trusted-apps.md), 0015 one for the identities of [calls to
 Tailscale](proxy-operation.md#tailscale-calls), 0016 one for your [approver
@@ -88,7 +89,8 @@ the error says and run it again, or start 0.38.0 again:
   `-f 0012_operation_not_sent.sql`. If it is `6`, 0014 is applied too: leave out both files. If it is `7`,
   so is 0015: leave out that one too. If it is `8`, so is 0016: leave out that
   one as well. If it is `9`, so is 0017: leave out that one too. If it is `10`, so is 0018: leave
-  out that one too. If it is `11`, so is 0019: run the command again with `-f 0013_federation_kinds.sql` as its only file, which changes nothing if that one is applied.
+  out that one too. If it is `11`, so is 0019: run the command again with `-f 0013_federation_kinds.sql`
+  as its only file, which changes nothing if that one is applied.
 
 **3. Pin the new release**, or with systemd [move the
 link](deployment-systemd.md#9-upgrades-and-rollback), **and start it**, then check it as in step 5 of
@@ -760,7 +762,8 @@ second time as late. That is harmless.
 [0013](postgres.md#migration-0013), [0014](postgres.md#migration-0014),
 [0015](postgres.md#migration-0015), [0016](postgres.md#migration-0016),
 [0017](postgres.md#migration-0017), [0018](postgres.md#migration-0018) and
-[0019](postgres.md#migration-0019)**, in this order, as the schema owner, and let the service role use the new tables:
+[0019](postgres.md#migration-0019)**, in this order, as the schema owner, and let the service role use the
+new tables:
 
 ```sh
 psql -X -v ON_ERROR_STOP=1 --single-transaction -c "SET search_path TO $schema" \

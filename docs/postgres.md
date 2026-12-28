@@ -421,20 +421,20 @@ installation, apply it as 0014 is, after 0017 and before you start the new broke
 launches of trusted apps with the role `launcher`, beside those of agents. No route makes one yet. It adds these
 columns:
 
-- `launcher_app`: the ID of the app. `agent` then has the app's name, only to be shown: a removed app leaves its
-  name free for another.
+- `launcher_app`: the ID of the app, not its name: a removed app leaves its name free for another.
 - `principal`: whose launch it is, `agent:<name>` or `launcher:<app id>`, as `proxy_operations` and `proxy_closed`
-  name it. The broker finds a launch by it. The database makes it from the other columns.
-- `agent_ref`: the agent, for a launch of one, which must exist. The database makes it too.
+  name it. The database makes it from the other columns. With `generation` it is now the primary key, so two
+  apps, or an app and an agent, can have the same generation. `agent` and `generation` stay unique together.
 - `provider`, `project_label` and `session_label`: what the app says of its session.
 - `credential_hash`: the SHA-256 of the credential of the launch. The credential itself is not stored.
 
-A row is of an agent or of an app, which the database checks. That of an agent has `repository`, `target`,
-`goal`, `origin` and `revision`, as before, and no provider or label. That of an app has none of those five, which
-can now be null for it, and has all of the other four.
+A row is of an agent or of an app, which the database checks. That of an agent has `agent`, which must exist,
+`repository`, `target`, `goal`, `origin` and `revision`, as before, and none of the new columns but `principal`.
+That of an app has none of those six, which can now be null for it, and has all of the others.
 
 It deletes nothing, and every launch that is there stays as it is. PostgreSQL writes the table again for the new
-columns. The service role needs no new privilege.
+columns. Two more indexes, by `principal` with the end of the lease and with the session, keep the broker from
+reading every launch that an app ever had. The service role needs no new privilege.
 
 Last, it changes `broker_identity.version` from 10, which 0018 sets, to 11, the only value that the table
 then takes. Fresh installations and offline SQLite imports apply it themselves. For an existing
