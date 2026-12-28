@@ -48,11 +48,10 @@ pub(super) fn environment(
 /// What the launcher does with a call of the tool, and with the answer.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Rules {
-    /// Whether the credential of a call is taken out of it. A call with one is refused otherwise.
-    pub(super) drops_authorization: bool,
-    /// Whether the launcher itself answers a tool that asks for a token for the secret of an
-    /// OAuth client, with the placeholder.
-    pub(super) answers_token: bool,
+    /// Whether the tool has the placeholder for a credential. The launcher then takes the one of
+    /// a call out of it, and itself gives the placeholder to a tool that asks for a token for the
+    /// secret of an OAuth client. A call with a credential is refused otherwise.
+    pub(super) has_placeholder: bool,
     /// Whether a tool may offer any compression, if it also takes none, as no answer has one. A
     /// tool that offers another than gzip, or gives a weight, is refused otherwise.
     pub(super) any_compression: bool,
@@ -63,8 +62,7 @@ pub(super) struct Rules {
 }
 
 const NOMAD: Rules = Rules {
-    drops_authorization: false,
-    answers_token: false,
+    has_placeholder: false,
     any_compression: false,
     returned: &[
         "content-type",
@@ -78,8 +76,7 @@ const NOMAD: Rules = Rules {
 };
 
 const TAILSCALE: Rules = Rules {
-    drops_authorization: true,
-    answers_token: true,
+    has_placeholder: true,
     any_compression: true,
     returned: &["content-type", "etag", "retry-after"],
     withholds: false,

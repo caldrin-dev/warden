@@ -681,7 +681,8 @@ registration nor renewal grants or extends provider access.
 
 For a [Tailscale target](1password-items.md#tailscale-target) the response also has `tailnet`, the name of
 the tailnet. Without the field the calls go to Nomad. If the broker cannot read the target, it answers 503
-instead of leaving the field out. A launcher that does not know the field refuses the response, so
+instead of leaving the field out. Each such answer counts as a request towards the [limits](configuration.md#request-limits) of
+the agent, and past them it answers 429. A launcher that does not know the field refuses the response, so
 upgrade the launchers before they are enrolled for a tailnet.
 
 `protocol` is the launch protocol the launcher speaks, `2` now. A renewal must repeat the

@@ -106,7 +106,7 @@ fn kept(headers: &HeaderMap, ws: bool, rules: &Rules) -> Result<Vec<(String, Str
                 ensure!(is_taken, "unsupported compression preference");
             }
             // It is worth nothing where the call goes, and the broker adds its own.
-            "authorization" if rules.drops_authorization => {}
+            "authorization" if rules.has_placeholder => {}
             "connection"
                 if value.as_bytes().eq_ignore_ascii_case(b"close")
                     || value.as_bytes().eq_ignore_ascii_case(b"keep-alive") => {}
@@ -334,7 +334,7 @@ async fn explained(
 /// What the server may read as another path is the owner's to decide on, as any call.
 fn asks_token(req: &Request<Incoming>, expected: &str, rules: &Rules) -> Result<bool> {
     target(req, expected)?;
-    Ok(rules.answers_token
+    Ok(rules.has_placeholder
         && req.method() == hyper::Method::POST
         && tailscale::is_token(req.uri().path()))
 }

@@ -35,8 +35,10 @@ the only way back**, and going back loses what happened since.
   if its token may still work, and the new doctor check `tailscale.children` lists what is left. The new
   broker needs [migration
   0015](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380).
-- `warden launch` works for a tailnet: a script or client for Tailscale's API runs without a key, and each call
-  that it makes asks you first. One checkout can be enrolled for several targets, with `targets` in
+- `warden launch` works for a tailnet: a single program such as `curl` calls Tailscale's API without a key, and each
+  call that it makes asks you first. Shell scripts, Terraform and other tools that start programs do not work in its
+  sandbox. If the tool logs in to Tailscale with a credential of its own, you are told that it can get a real token
+  that warden does not limit, and nothing of warden's is sent with it. One checkout can be enrolled for several targets, with `targets` in
   `launch.toml` and `warden launch --target`. See [Tailscale's
   API](https://github.com/caldrin-dev/warden/blob/main/docs/agent-usage.md#tailscales-api).
 - `warden check tailscale` and `warden request tailscale` ask ahead for a type of call to Tailscale, as

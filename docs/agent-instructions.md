@@ -114,8 +114,8 @@ warden launch --target <target> --goal "<what and why>" -- \
 ```
 
 Each call waits for the person, unless they allowed that kind of call before. No key is
-needed: warden adds its own, and takes out any that you send. `-` is the tailnet. The tool cannot start another program,
-so one that does, such as Terraform, does not work. For long work, ask ahead for each kind of
+needed: warden adds its own, and takes out any that you send. `-` is the tailnet. The tool must be a single program
+such as `curl`: shell scripts, `python3`, `ruby` and Terraform do not work, and programs written in Go are not tested. For long work, ask ahead for each kind of
 call, such as `list_devices`, `read_policy` or `read_device <id>`:
 
 ```sh

@@ -448,6 +448,16 @@ Tailscale](#tailscales-api).
 It disables Nomad UI hints to avoid an extra agent lookup. Each
 ordinary invocation receives a fresh session, generation and public CA certificate.
 It cannot fork, read the host profile, or contact other services.
+
+**The tool has to be one program that does all of its work itself**, such as the stock Nomad CLI, or the
+`curl` and `perl` of macOS. The sandbox lets it start no other program, and read only the libraries of macOS, its own file, the
+certificate and the file of `--input`. These fail, for Nomad as for a tailnet:
+
+- a shell script, and any command run by a shell
+- the `python3` and `ruby` of macOS
+- Terraform and OpenTofu, which start their providers as programs
+- a program that needs a library or a file from elsewhere
+
 Use `--input` to let the tool read one regular input file in the checkout.
 The tool starts at `/`, so use the absolute path in its arguments.
 For the enrolled `nomad job plan` and `nomad job run`, when the last
@@ -486,8 +496,8 @@ an operation the provider already received.
 
 ### Tailscale's API
 
-A script or client that calls `https://api.tailscale.com` with an API key or an OAuth client works through the
-same launcher, with no key. The target is a [tailnet](1password-items.md#tailscale-target) that
+A single program that calls `https://api.tailscale.com`, such as `curl`, works through the same launcher, with no
+key. Scripts and Terraform do not: [the tool can start no other program](#standalone-launcher). The target is a [tailnet](1password-items.md#tailscale-target) that
 `warden list` shows, as `target` or one of `targets` in `launch.toml`:
 
 ```sh
@@ -503,14 +513,16 @@ refused: the owner sees a warning in red.
   key. The value is a placeholder that opens nothing. `TAILSCALE_TAILNET` and `TS_TAILNET` have the name of
   the tailnet. In a path, that name and `-` are the same.
 - The launcher takes the `Authorization` header out of each call, whatever is in it.
-- A tool with an OAuth client asks for a token first, at `/api/v2/oauth/token`. The launcher answers that itself,
-  with the placeholder, and asks nobody. Any client ID and secret will do: do not give it real ones.
+- A tool with an OAuth client asks for a token first, with a `POST` to `/api/v2/oauth/token`. The launcher answers
+  that itself, with the placeholder, and asks nobody. Any client ID and secret will do: do not give it real ones.
+- Any other call below `/api/v2/oauth`, such as `token-exchange`, is a login with a credential of the tool's own. [The
+  owner decides on it](proxy-operation.md#a-login-of-the-tool), and sees the credential in the body. The tool gets the
+  real token, but its later calls through the launcher do not use it, as their `Authorization` header is taken out.
 - The tool can offer any compression, but must accept an answer without one.
-- There is no deployment, stream or `--stdin` for a tailnet.
+- There is no deployment, stream or `--stdin` for a tailnet: a launch with one is refused.
 
-The sandbox is the same as for Nomad: the tool can start no other program, and of your files it can read only that of
-`--input`. So Terraform and OpenTofu, which start their providers as programs, do not work in it. A tool also has to use the
-proxy and the certificate in its environment, as curl does.
+A tool also has to use the proxy and the certificate in its environment, as curl does. Clients written in Go, such as
+`gitops-pusher`, are not tested: on macOS they may not take the certificate from there.
 
 The `tailscale` command does not use this API and does not pass through warden: it acts on the machine that it
 runs on.
