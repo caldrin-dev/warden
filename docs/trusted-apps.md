@@ -5,6 +5,9 @@ app's machine asks for it, and you approve it with your passkey, for a time that
 
 **The roles allow little yet.** An app can [read its own roles](#calling-warden). An approval screen can also
 [enroll an approver device](approver-devices.md#enrolling), which you confirm, and list and remove those that it enrolled.
+It can also [read a waiting request](approver-devices.md#getting-a-statement) whose ID it knows, with
+everything that a call of `warden launch` sends, and get
+[a challenge](approver-devices.md#getting-a-challenge) for an approver device that it enrolled, which approves nothing.
 Nothing else in the table below works in this version. You [see and remove the
 apps](#seeing-and-removing-apps) on a page of their own.
 

@@ -1,5 +1,6 @@
-//! What an approval screen can do for approver devices: carry an enrolment, and list and remove
-//! those that it enrolled. The formats are in `docs/approver-devices.md`.
+//! What an approval screen can do for approver devices: carry an enrolment, get what they show of
+//! a request and the challenge that they sign over, and list and remove those that it enrolled.
+//! The formats are in `docs/approver-devices.md`.
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -9,15 +10,18 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde::{Deserialize, Serialize};
 use warden_broker_proto::Id;
-use warden_broker_proto::approver::{DeviceKey, Enrolled, UnixSeconds};
+use warden_broker_proto::approver::{DeviceKey, Enrolled, Statement, UnixSeconds};
 use warden_broker_proto::signing::Audience;
 
 use super::{ApiJson, Failure};
 use crate::AppState;
+use crate::approval::{Refusal, call_ended, check_policy};
+use crate::approver::challenge::{ApproverError, Chosen};
+use crate::approver::display::{Display, NoDisplay, display};
 use crate::approver::enrolment::{EnrolmentError, Progress, label_shown};
 use crate::approver::{self, ReceiptKey, store};
 use crate::identity::{ApprovalScreen, WithRole};
-use crate::requests::{RemovingApp, RequestError};
+use crate::requests::{CLOCK_WRONG, PendingView, RemovingApp, RequestError};
 
 /// Why a call failed.
 pub(super) enum Refused {
@@ -57,6 +61,17 @@ impl From<EnrolmentError> for Refused {
     }
 }
 
+impl From<ApproverError> for Refused {
+    fn from(e: ApproverError) -> Self {
+        let (status, code) = match e {
+            ApproverError::Busy => (StatusCode::TOO_MANY_REQUESTS, "busy"),
+            ApproverError::NotFound => (StatusCode::NOT_FOUND, "not_found"),
+            ApproverError::Internal(what) => return RequestError::Internal(what).into(),
+        };
+        Self::Coded(status, code, e.to_string())
+    }
+}
+
 impl From<RequestError> for Refused {
     fn from(e: RequestError) -> Self {
         Self::Plain(e.into())
@@ -69,6 +84,13 @@ impl From<sqlx::Error> for Refused {
     }
 }
 
+/// As the approval page answers it.
+impl From<Refusal> for Refused {
+    fn from(refusal: Refusal) -> Self {
+        Self::Plain(Failure::Client(refusal.status, refusal.message))
+    }
+}
+
 fn malformed(why: &str) -> Refused {
     Refused::Plain(Failure::Client(StatusCode::BAD_REQUEST, why.to_owned()))
 }
@@ -76,6 +98,16 @@ fn malformed(why: &str) -> Refused {
 fn no_device() -> Refused {
     let why = "no such approver device".to_owned();
     Refused::Coded(StatusCode::NOT_FOUND, "not_found", why)
+}
+
+fn no_request() -> Refused {
+    let why = "no such request is waiting".to_owned();
+    Refused::Coded(StatusCode::NOT_FOUND, "not_found", why)
+}
+
+/// The refusal of a request that the approval page would not approve either, for `why`.
+fn not_approvable(why: String) -> Refused {
+    Refused::Coded(StatusCode::CONFLICT, "not_approvable", why)
 }
 
 /// The receipt key and its public half.
@@ -115,10 +147,11 @@ pub(super) struct Started {
     expires_at: i64,
 }
 
-fn commitment_in(text: &str) -> Option<[u8; 32]> {
+/// The digest that `text` is, if it is 64 lowercase hex characters.
+fn digest_in(text: &str) -> Option<[u8; 32]> {
     let is_lowercase = !text.bytes().any(|b| b.is_ascii_uppercase());
-    let mut commitment = [0; 32];
-    (is_lowercase && hex::decode_to_slice(text, &mut commitment).is_ok()).then_some(commitment)
+    let mut digest = [0; 32];
+    (is_lowercase && hex::decode_to_slice(text, &mut digest).is_ok()).then_some(digest)
 }
 
 /// `POST /v1/approver/enrolments`: keep a commitment, and give the broker's nonce for it.
@@ -135,7 +168,7 @@ pub(super) async fn start(
     let (_, public) = receipt_of(&state)?;
     let label = label_shown(&label)
         .ok_or_else(|| malformed("label must be 1 to 64 characters, all of them visible"))?;
-    let commitment = commitment_in(&commitment)
+    let commitment = digest_in(&commitment)
         .ok_or_else(|| malformed("commitment must be 64 lowercase hex characters"))?;
     let enrolments = state.approver.enrolments();
     let started = enrolments.start((&app.id, &app.name), label, commitment, state.clock.now())?;
@@ -242,6 +275,164 @@ pub(super) async fn standing(
         Progress::Committed => Standing::Committed,
         Progress::Waiting => Standing::Waiting,
     }))
+}
+
+/// The waiting request `id`, and what an approver device shows of it now. Refused if no proof could
+/// approve it, or only the passkey can.
+async fn described(state: &AppState, id: &Id) -> Result<(PendingView, Display), Refused> {
+    let view = match state.requests.pending_by_id(id).await {
+        Ok(view) => view,
+        Err(RequestError::NotFound) => return Err(no_request()),
+        Err(e) => return Err(Refusal::from(&e).into()),
+    };
+    check_policy(&view, state.requests.relay()).map_err(not_approvable)?;
+    if let Some(ended) = call_ended(state, &view).await {
+        return Err(not_approvable(ended.message));
+    }
+    let shown = display(&view).map_err(|why| match why {
+        NoDisplay::NeedsPasskey(why) => {
+            let why = format!("{why}: open the request on the approval page");
+            Refused::Coded(StatusCode::CONFLICT, "needs_passkey", why)
+        }
+        NoDisplay::Inconsistent => {
+            RequestError::Internal("a request does not match what it is for").into()
+        }
+    })?;
+    Ok((view, shown))
+}
+
+/// The destination digest that an approval of `view` is bound to.
+fn destination_of(view: &PendingView) -> Result<[u8; 32], RequestError> {
+    digest_in(&view.destination_digest()).ok_or(RequestError::Internal(
+        "a destination digest is not 32 bytes of hex",
+    ))
+}
+
+#[derive(Serialize)]
+pub(super) struct Shown {
+    display: String,
+    statement: String,
+    signature: String,
+}
+
+/// `GET /v1/approver/requests/{id}/display`: what an approver device shows of a waiting request,
+/// and the broker's word for what may be chosen. It names no approver device, so any can use it.
+pub(super) async fn show(
+    WithRole { .. }: WithRole<ApprovalScreen>,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Shown>, Refused> {
+    let (receipt, _) = receipt_of(&state)?;
+    let id: Id = id.parse().map_err(|_| no_request())?;
+    let (view, shown) = described(&state, &id).await?;
+    let destination = destination_of(&view)?;
+    let nothing_offered = |_| RequestError::Internal("nothing to choose for a request");
+    let statement = Statement {
+        audience: &state.audience,
+        request: &view.id,
+        fingerprint: &view.fingerprint,
+        destination,
+        display_sha256: shown.sha256(),
+        windows: &shown.windows.try_into().map_err(nothing_offered)?,
+        scopes: &shown.scopes.try_into().map_err(nothing_offered)?,
+        expires_at: UnixSeconds::try_from(view.expires_at)
+            .map_err(|_| RequestError::Internal("a request that expired before 1970"))?,
+    }
+    .message();
+    let signature = receipt
+        .sign(&statement)
+        .ok_or(RequestError::Internal("the receipt key is not Ed25519"))?;
+    Ok(Json(Shown {
+        display: shown.text,
+        statement,
+        signature,
+    }))
+}
+
+/// What the owner chose on an approver device.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Choice {
+    device: String,
+    request: String,
+    window: String,
+    scope: String,
+    /// The hash of the text that the approver device showed, 64 lowercase hex characters.
+    display: String,
+}
+
+#[derive(Serialize)]
+pub(super) struct ChallengeBegun {
+    id: Id,
+    /// 64 lowercase hex characters, as in the message that is signed.
+    challenge: String,
+    expires_at: i64,
+}
+
+fn unknown_device() -> Refused {
+    let why = "this approver device is not enrolled".to_owned();
+    Refused::Coded(StatusCode::FORBIDDEN, "unknown_device", why)
+}
+
+/// `POST /v1/approver/challenges`: what an approver device signs over to approve a request with
+/// the window and the scope that the owner chose, if what it showed still holds.
+pub(super) async fn challenge(
+    WithRole { app, .. }: WithRole<ApprovalScreen>,
+    State(state): State<AppState>,
+    ApiJson(choice): ApiJson<Choice>,
+) -> Result<(StatusCode, Json<ChallengeBegun>), Refused> {
+    let (receipt, _) = receipt_of(&state)?;
+    let display_sha256 = digest_in(&choice.display)
+        .ok_or_else(|| malformed("display must be 64 lowercase hex characters"))?;
+    let device: Id = choice.device.parse().map_err(|_| unknown_device())?;
+    let live = store::live(&state.pool, &device, receipt).await?;
+    let device = live
+        .filter(|device| device.app_id == app.id)
+        .ok_or_else(unknown_device)?;
+    let request: Id = choice.request.parse().map_err(|_| no_request())?;
+    let (view, shown) = described(&state, &request).await?;
+    if shown.sha256() != display_sha256 {
+        let why = "the request reads differently now: show it again".to_owned();
+        return Err(Refused::Coded(StatusCode::CONFLICT, "display_changed", why));
+    }
+    // Each has one spelling, so what was offered is compared as text.
+    let mut windows = shown.windows.iter();
+    let window = windows
+        .find(|window| window.to_string() == choice.window)
+        .ok_or_else(|| malformed("window must be one that the statement offers"))?;
+    let mut scopes = shown.scopes.iter();
+    let scope = scopes
+        .find(|scope| scope.to_string() == choice.scope)
+        .ok_or_else(|| {
+            let why = "scope must be one that the statement offers".to_owned();
+            Refused::Coded(StatusCode::BAD_REQUEST, "unsupported_scope", why)
+        })?;
+    let destination = destination_of(&view)?;
+    let now = state.clock.usable_now().ok_or_else(|| {
+        let why = CLOCK_WRONG.to_owned();
+        Refused::Plain(Failure::Client(StatusCode::SERVICE_UNAVAILABLE, why))
+    })?;
+    let device_id = device.id.clone();
+    let chosen = Chosen {
+        device,
+        app: app.id,
+        request: view.id,
+        fingerprint: view.fingerprint,
+        destination,
+        asked: view.request.window,
+        request_expires_at: view.expires_at,
+        window: *window,
+        scope: *scope,
+        display_sha256,
+    };
+    let begun = state.approver.challenges().begin(chosen, now)?;
+    tracing::info!(app = %app.name, device = %device_id, %request, "an approver device can decide");
+    let begun = ChallengeBegun {
+        id: begun.id,
+        challenge: hex::encode(begun.value),
+        expires_at: begun.expires_at,
+    };
+    Ok((StatusCode::CREATED, Json(begun)))
 }
 
 #[derive(Serialize)]

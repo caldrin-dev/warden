@@ -351,7 +351,13 @@ impl Requests {
     ///
     /// # Errors
     /// [`RequestError::NotFound`] unless it is pending and not expired; storage failures.
-    #[cfg(all(test, feature = "testkit"))]
+    #[cfg_attr(
+        not(all(test, feature = "testkit")),
+        expect(
+            dead_code,
+            reason = "called by the route for decisions, which comes next"
+        )
+    )]
     pub(crate) async fn link_of(&self, id: &Id) -> Result<LinkHash, RequestError> {
         let hash = sqlx::query_scalar(
             "SELECT approval_token_hash FROM requests \

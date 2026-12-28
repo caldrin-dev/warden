@@ -5,6 +5,7 @@ use maud::{Html, html};
 use warden_broker_proto::operation::OperationAccess;
 use warden_broker_proto::{Access, AgentName, CreateRequest, Window};
 
+use super::words;
 use super::{
     choose, destination_access, github_token, icon, layout, operation_details, release,
     stated_fields, trusted_app, window_words,
@@ -23,27 +24,11 @@ fn is_unmerged(view: &PendingView) -> bool {
 /// What `request` asks to be allowed to do, after the name of its agent. `view` is what
 /// warden read of it, if it could.
 pub(super) fn asks(request: &CreateRequest, view: Option<&PendingView>) -> Html {
+    let asks = words::asks(&request.access, view.is_some_and(is_unmerged));
     html! {
-        @match &request.access {
-            Access::Ssh { target, .. } => {
-                " to run commands on " em { bdi { (target) } }
-            }
-            Access::Api { .. } => " to make API calls",
-            Access::GithubToken(_) => " to get GitHub tokens",
-            Access::CommitSigning {} => " to sign commits",
-            Access::Release { .. } if view.is_some_and(is_unmerged) => " to release unmerged code",
-            Access::Release { .. } => " to publish a release",
-            Access::Permission(permission) => {
-                " to send calls to " em { bdi { (permission.target) } }
-            }
-            Access::Operation(call) => {
-                @if call.deployment { " to make one deployment on " } @else { " to send one call to " }
-                em { bdi { (call.target) } }
-            }
-            Access::TrustedApp(asked) => {
-                " to have " em { bdi { (asked.app) } } " trusted as " (asked.role.words())
-            }
-        }
+        (asks.before)
+        @if let Some(name) = asks.name { em { bdi { (name) } } }
+        @for words in asks.after { (words) }
     }
 }
 
@@ -114,8 +99,9 @@ pub(super) fn access_asked(view: &PendingView, now: i64) -> Html {
             @if matches!(view.destination, Destination::Permission(_)) {
                 // How long is said beside the buttons, which is in view on every phone.
                 p.detail {
-                    "Approval covers all such calls, whatever else they say."
-                    span.no-once { " You cannot approve just one, as none is made yet." }
+                    @let [covers, no_once] = words::COVERS_ALL;
+                    (covers)
+                    span.no-once { (no_once) }
                 }
             }
         }

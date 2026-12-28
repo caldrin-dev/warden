@@ -44,7 +44,7 @@ pub(super) fn idle_label(secs: u64) -> String {
 }
 
 /// A window in words (`1 day 2 h 30 min`).
-pub(super) fn window_words(window: Window) -> String {
+pub(crate) fn window_words(window: Window) -> String {
     let minutes = window.secs() / 60;
     let days = minutes / (24 * 60);
     let hours = minutes / 60 % 24;
@@ -76,7 +76,7 @@ pub(super) fn ends(not_after: i64, now: i64) -> Html {
 
 /// `YYYY-MM-DD` and `HH:MM:SS UTC` for Unix seconds `ts`, so a narrow
 /// column can break between them and nowhere else.
-pub(super) fn utc_parts(ts: i64) -> (String, String) {
+pub(crate) fn utc_parts(ts: i64) -> (String, String) {
     let [year, month, day, hour, minute, second] = utc_fields(ts);
     (
         format!("{year:04}-{month:02}-{day:02}"),

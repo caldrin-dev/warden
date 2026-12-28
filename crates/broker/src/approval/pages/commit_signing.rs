@@ -4,11 +4,8 @@
 
 use maud::{Html, html};
 
+use super::words::{SIGNATURE_MEANING, SIGNS_ANYTHING, SIGNS_WITHOUT_ASKING};
 use super::{icon, warning_icon};
-
-/// What a signature does and does not mean.
-const MEANING: &str = "A signature means warden signed the commit for this agent, not that you \
-                       reviewed the change.";
 
 /// What approving commit signing gives, for the approval and pending pages.
 pub(super) fn access(key_fingerprint: &str) -> Html {
@@ -16,8 +13,7 @@ pub(super) fn access(key_fingerprint: &str) -> Html {
         span { "Sign this agent's commits with key " code { (key_fingerprint) } }
         (badge())
         span.detail {
-            "warden signs anything this agent commits during the grant, and records each one. "
-            (MEANING)
+            (SIGNS_ANYTHING) (SIGNATURE_MEANING)
         }
     }
 }
@@ -25,7 +21,7 @@ pub(super) fn access(key_fingerprint: &str) -> Html {
 pub(super) fn badge() -> Html {
     html! {
         strong.badge.modify {
-            (icon(14, "2.4", &warning_icon())) " Signs without asking, until it ends or is revoked"
+            (icon(14, "2.4", &warning_icon())) " " (SIGNS_WITHOUT_ASKING)
         }
     }
 }
@@ -34,7 +30,7 @@ pub(super) fn badge() -> Html {
 pub(super) fn grant_access(key_fingerprint: &str) -> Html {
     html! {
         span { "Signs this agent's commits with key " code { (key_fingerprint) } }
-        span.detail { (MEANING) }
+        span.detail { (SIGNATURE_MEANING) }
     }
 }
 

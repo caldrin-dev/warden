@@ -14,6 +14,8 @@ use super::device_key::CheckedDeviceKey;
 
 /// An approver device that the broker trusts now.
 pub(crate) struct ApproverDevice {
+    /// Its ID.
+    pub(crate) id: Id,
     /// Its key.
     pub(crate) key: CheckedDeviceKey,
     /// The app that carried its enrolment.
@@ -77,6 +79,7 @@ pub(crate) async fn live(
     .await?;
     row.map(|row| {
         Ok(ApproverDevice {
+            id: id.clone(),
             key: read_key(&row)?,
             app_id: read_id(&row, "app_id")?,
             created_at: row.try_get("created_at")?,

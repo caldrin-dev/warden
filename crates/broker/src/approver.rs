@@ -1,9 +1,9 @@
 //! What the broker holds for approver devices (`docs/approver-devices.md`): its receipt key,
-//! which signs what it tells an approver device, the enrolments under way, and the approver
-//! devices that the owner enrolled. The receipt key is an unencrypted OpenSSH Ed25519 key in the
-//! secret file that `WARDEN_RECEIPT_KEY_FILE` names, which warden only reads, under the rules of
-//! the [relay's host key](crate::relay::host_key). Without the setting, approver devices are
-//! off.
+//! which signs what it tells an approver device, the enrolments under way, the approver
+//! devices that the owner enrolled, and the challenges that they sign over. The receipt key is an
+//! unencrypted OpenSSH Ed25519 key in the secret file that `WARDEN_RECEIPT_KEY_FILE` names, which
+//! warden only reads, under the rules of the [relay's host key](crate::relay::host_key). Without
+//! the setting, approver devices are off.
 
 use std::fmt;
 use std::path::Path;
@@ -14,10 +14,13 @@ use ed25519_dalek::{Signer as _, SigningKey};
 use ssh_key::{HashAlg, PrivateKey};
 use zeroize::Zeroizing;
 
+use self::challenge::Challenges;
 use self::enrolment::Enrolments;
 use crate::relay::host_key::{self, HostKeyError};
 
+pub(crate) mod challenge;
 pub(crate) mod device_key;
+pub(crate) mod display;
 pub(crate) mod enrolment;
 pub(crate) mod store;
 
@@ -97,6 +100,7 @@ pub fn new_receipt_file() -> Result<Zeroizing<String>, HostKeyError> {
 pub struct ApproverState {
     receipt: Option<ReceiptKey>,
     enrolments: Enrolments,
+    challenges: Challenges,
 }
 
 impl ApproverState {
@@ -109,6 +113,7 @@ impl ApproverState {
         Ok(Self {
             receipt,
             enrolments: Enrolments::default(),
+            challenges: Challenges::default(),
         })
     }
 
@@ -126,6 +131,11 @@ impl ApproverState {
     /// The enrolments under way.
     pub(crate) const fn enrolments(&self) -> &Enrolments {
         &self.enrolments
+    }
+
+    /// The challenges that a decision can still use.
+    pub(crate) const fn challenges(&self) -> &Challenges {
+        &self.challenges
     }
 }
 

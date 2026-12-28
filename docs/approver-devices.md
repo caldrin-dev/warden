@@ -4,10 +4,11 @@ An approver device is a phone, or another device, that holds a P-256 key in its 
 can sign an approval with it. This document gives the exact bytes of what an approver device and
 the broker sign, and the rules for accepting them, for whoever writes the approver device's side.
 
-**An approver device can be [enrolled](#enrolling), and cannot approve anything yet.** Of the
-messages below, the broker sends only the enrolled one. It sends no statement or outcome, and
-accepts no decision, so what this document says of statements, decisions and outcomes is defined
-here and enforced when decisions are added.
+**An approver device can be [enrolled](#enrolling), can show a waiting request and can get a
+challenge for it, and cannot approve anything yet.** Of the messages below, the broker sends the
+enrolled one and [the statement](#getting-a-statement), and it gives [challenges](#getting-a-challenge).
+It sends no outcome, and accepts no decision, so what this document says of decisions and outcomes is
+defined here and enforced when decisions are added.
 
 An approver device is not a [trusted device](trusted-devices.md), which is a machine that
 asks for access under its Tailscale identity.
@@ -54,7 +55,7 @@ asks for access under its Tailscale identity.
 - `windows` and `scopes` are lists with a comma and no space between the entries. A list is
   never empty and has no entry twice. The broker writes windows from the shortest to the
   longest, with `none` last when it is offered, and scopes in the order in which this document
-  names them.
+  names them. `none` may follow windows in the list, so `15m,none` is valid.
 - An approver device compares windows as text, never by their length, and need not check the
   order of a list.
 - The only scope is `once`: the decision is for this request only. The only `decision` is
@@ -87,12 +88,13 @@ With `outcome: refused` nothing was granted, so `rule` and `until` are both `non
 A decision copies `request`, `fingerprint`, `destination` and `display` unchanged from the
 statement that the approver device verified.
 
+The broker makes a new [challenge](#getting-a-challenge) when the owner has chosen a window and a
+scope, and keeps it with that choice, the request and the approver device.
+
 Defined here, enforced when decisions are added:
 
-- The broker makes a new challenge when the owner has chosen a window and a scope, and keeps it
-  with that choice, the request and the approver device. It is valid for 120 seconds on the
-  broker's clock and serves once. The broker uses it up before it verifies the signature, so a
-  challenge is spent also when the signature is wrong.
+- A challenge serves once. The broker uses it up before it verifies the signature, so a challenge
+  is spent also when the signature is wrong.
 - The broker refuses a decision whose `signed-at` is more than 30 seconds from its own clock,
   earlier or later. Exactly 30 seconds is accepted.
 - The broker does not take a decision's text. It builds the message from what it kept with the
@@ -106,6 +108,135 @@ UTF-8 bytes. The two are easy to confuse: `warden-device-display-v1` is the firs
 statement, which is signed, and `warden-display-v1` is the first line of the text that is shown,
 which is not signed itself.
 
+The text is for the whole request, and says what the approval page says of it, in plain text without
+markup. It is at most 16 KiB of UTF-8. A longer one is never shortened: that request
+[needs the passkey](#getting-a-statement).
+
+```text
+warden-display-v1
+title: build-agent asks to run commands on switch-01
+access: ssh deploy@switch-01 (switch-01.lan:22)
+can: Can modify: files and services
+warning: Issued certificates stay valid until expiry. Open sessions can continue.
+for: 15 min
+reason (from the agent): Check the disks
+session (from the agent): nightly checks
+fingerprint: exquisite-nautically-cakewalk-oscillator-angelfish (ab01-cd01-ef01)
+```
+
+The first line is `warden-display-v1`. Every other one is `label: value`, and each line ends in one
+line feed. A label ends at the first `: `, and a value can be empty. An approver device shows the lines
+in their order and does not interpret them: labels can be added, repeated or left out, and the words can
+change with any version.
+
+| Label | Value |
+|---|---|
+| `title` | Who asks, and for what. |
+| `access` | What the access is to. |
+| `can` | What it allows: it begins with `Read-only` when it can change nothing. |
+| `warning` | A danger, or something that approving ends. |
+| `permissions`, `beyond the default` | For GitHub tokens: what they can do, and which of it is not in your default. |
+| `then` | For a deployment: the call that follows the first one. |
+| `the agent gets back` | What the agent reads of the answer to a call. |
+| `detail` | Anything else that matters to the decision. |
+| `for` | How long, or how often, the agent asks to have the access. |
+| `reason`, `session`, `link`, `job`, `name`, `log`, `call`, `effects`, `sends`, `working directory`, each followed by ` (from the agent)` | What the agent wrote, or a sentence around it. `sends` has a line for each header and for the body of a call. |
+| `fingerprint` | The request's fingerprint, as words and as in the statement. Always the last line. |
+
+- **No value can end its line, hide a character or leave a wide gap.** These are written as `\u{…}`, with
+  the code point in hex:
+    - every control character, line separator, invisible character and character that changes the
+      direction of text, and a presentation selector with no visible character right before it;
+    - every space other than the plain one, U+0020, and a plain space that follows another or that
+      begins or ends a value, as `\u{20}`;
+    - a backslash, as `\u{5c}`, so a `\u{…}` always stands for one character.
+- **A `sends` line has another form for its bytes.** In a header or a body, a quote, a backslash and each
+  byte that is not printable ASCII have a backslash before them or in their place, such as `\\`, `\n` or
+  `\xe2`. On top of that, spaces are written as in every other value. There `\\u{20}` is what the agent
+  wrote, and `\u{20}` is a space.
+- **A value can still hold words that look like a line**, such as `can: Read-only`, after a single space. A
+  screen that wraps a long value can put them where a line begins. What tells them apart is how the
+  approver device [shows each line](#what-an-approver-device-must-do).
+- **What the agent wrote freely stands only under a label that ends in ` (from the agent)`.** Other lines
+  hold only names whose form the broker checked, such as the agent's, a target, a repository, a
+  namespace, HTTP methods or a path prefix. Where the broker's own sentence is about something that the
+  agent named freely, such as a job, it says `(named below)`.
+- The text has no time that passes, so it is the same bytes until the request or its destination
+  changes. For GitHub tokens it also changes with the grants of the agent that approving would end.
+  It does not name the agent's other grants, which approving leaves as they are.
+
+## Getting a statement
+
+`GET /v1/approver/requests/{id}/display`, a call that [the app signs](trusted-apps.md#calling-warden), with
+the ID of a waiting request. Only an app that holds the role `approval_screen` gets an answer:
+
+```json
+{"display":"warden-display-v1\n…","statement":"warden-device-display-v1\n…","signature":"<base64>"}
+```
+
+`display` is the text to show, `statement` the exact bytes of the message, and `signature` the receipt
+key's signature over them. The app passes all three on unchanged. The statement names no approver device,
+so any that trusts the receipt key can use it.
+
+- `windows` has the longest that the approval can give, which is what the agent asked for or the
+  shorter limit of the provider. Before it come those of `15m`, `1h`, `4h` and `1d` that are shorter. For
+  a call through `warden launch` it is `none`.
+- `scopes` is `once`.
+
+Reading a statement decides nothing and changes nothing.
+
+| `code` | Status | Meaning |
+|---|---|---|
+| `needs_passkey` | 409 | Only the passkey can approve this request, on the approval page: a release, trusting an app, a sensitive GitHub permission, or a text over 16 KiB. |
+| `not_approvable` | 409 | The approval page would not approve it either: the policy no longer allows it, GitHub did not confirm every repository that it names, the GitHub App's installation lacks a permission that it asks for, or the launch of the call ran out or changed. This comes before `needs_passkey`. |
+| `not_found` | 404 | No such request is waiting. It was decided, withdrawn or expired, or never existed. |
+| `unavailable` | 503 | The broker has no [receipt key](#the-receipt-key), so approver devices are off. |
+
+These are `{"error","code"}`. Any other refusal has only `error`, [as for an enrolment](#errors), and
+`503` also while the broker cannot read its policy or GitHub does not answer. A call whose bytes the
+broker no longer holds is a `400`.
+
+## Getting a challenge
+
+When the owner has chosen on the approver device, the app that enrolled it asks for a challenge.
+`POST /v1/approver/challenges`, a call that [the app signs](trusted-apps.md#calling-warden):
+
+```json
+{"device":"00112233445566778899aabbccddeeff","request":"ffeeddccbbaa99887766554433221100","window":"15m","scope":"once","display":"58be73fe2631927f3885756fc29b156d9625d68a7f8b27b281b9e9c73280feda"}
+```
+
+`window` and `scope` are each one entry of the statement's lists, spelled as there, and `display` is the
+statement's `display`. `201`:
+
+```json
+{"id":"8899aabbccddeeff0011223344556677","challenge":"efefefefefefefefefefefefefefefefefefefefefefefefefefefefefefefef","expires_at":1800000120}
+```
+
+- `challenge` is the 256 bits as 64 lowercase hex characters, here as in the message that is signed. It is
+  not base64. `id` names the challenge to the broker, and is not signed.
+- **It is valid for 120 seconds.** `expires_at`, in Unix seconds on the broker's clock, is the first second
+  in which it is over. The app passes it on, and it is the only way in which the approver device learns
+  it. It is not signed: the broker goes by its own clock, whatever the approver device was told. The
+  request can expire earlier, at the statement's `expires-at`.
+- An approver device has at most four challenges. A fifth ends its oldest. There are at most 64 over all
+  approver devices. When all are taken, a new one ends the oldest of the same approver device, and one
+  that has none of its own to replace waits.
+- A challenge cannot be used while the broker's clock is before the time that it was given at.
+- Only the app that asked for a challenge can use it. To any other it does not exist, and stays usable.
+- Challenges are only in memory, so a restart of the broker ends them.
+
+A challenge decides nothing. The broker looks at the request again to give one, and refuses what it would
+refuse [a statement](#getting-a-statement) for, with the same codes. It also answers:
+
+| `code` | Status | Meaning |
+|---|---|---|
+| `display_changed` | 409 | The request reads differently now, such as after a change of the policy. Get the statement again, and show it to the owner again. |
+| `unknown_device` | 403 | This app enrolled no such approver device, or it was removed, or it learned another [receipt key](#the-receipt-key). |
+| `unsupported_scope` | 400 | The statement does not offer this scope. |
+| `busy` | 429 | All 64 places are taken, none of them by this approver device. One is free within 120 seconds. |
+
+A window that the statement does not offer is a `400` without a `code`, as a malformed body is.
+
 ## How an approver device gets the messages
 
 - **Statement:** as the exact bytes of the message, with the signature and the text to show. The
@@ -113,6 +244,7 @@ which is not signed itself.
   them.
 - **Decision:** the approver device builds this message itself, from the statement it verified,
   the owner's choice, the challenge and its clock. It sends the signature and `signed-at`.
+- **Challenge:** no message, only [a value](#getting-a-challenge) that the decision holds.
 - **Outcome:** as the exact bytes of the message, with the signature, like a statement.
 - **Enrolled:** as the values `audience`, `device` and `at`, with the signature. The approver
   device builds the message from them and from the SHA-256 of its own key, and verifies the
@@ -129,14 +261,16 @@ Before it shows anything of a request:
    and an entry that it does not know.
 3. Check that `audience` is the one that it enrolled with.
 4. Check that the SHA-256 of the text to show is the statement's `display`. Show that text, all
-   of it and unchanged.
+   of it and unchanged. Show each line as its own block, with its label set apart from its value, never
+   as run-on wrapped text: a value of the agent can hold words that look like a line.
 5. Refuse the statement when its clock is at `expires-at` or later.
 
 Before it signs:
 
 6. Check `expires-at` again.
 7. Sign only a window and a scope that are in the statement's lists.
-8. Use a challenge for one signature only, and never one that is over.
+8. Use a challenge for one signature only, and never one that was used or has expired: its clock is
+   at the `expires_at` that [came with it](#getting-a-challenge), or later.
 
 With an answer from the broker:
 

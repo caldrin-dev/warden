@@ -148,3 +148,10 @@ path = "fuzz_targets/git_config.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "approver_signature"
+path = "fuzz_targets/approver_signature.rs"
+test = false
+doc = false
+bench = false

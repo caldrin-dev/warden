@@ -136,6 +136,24 @@ impl Requests {
         self.view_of(&row, choice).await
     }
 
+    /// As [`Self::pending_for_token`], for the request `id`, whichever link it has now.
+    ///
+    /// # Errors
+    /// Those of [`Self::pending_for_token`].
+    pub(crate) async fn pending_by_id(&self, id: &Id) -> Result<PendingView, RequestError> {
+        let row = sqlx::query(
+            "SELECT id, agent, fingerprint, body, expires_at, accepts_partial = 1 AS partial \
+                         FROM requests \
+                         WHERE id = $1 AND status = 'pending' AND expires_at > $2",
+        )
+        .bind(id.as_str())
+        .bind(self.clock.now())
+        .fetch_optional(&self.pool)
+        .await?
+        .ok_or(RequestError::NotFound)?;
+        self.view_of(&row, None).await
+    }
+
     /// The pending request in `row`, or what `choice` keeps of it, with the current policy of
     /// what it asks for. The columns are those that [`Self::pending_with_choice`] reads.
     pub(super) async fn view_of(

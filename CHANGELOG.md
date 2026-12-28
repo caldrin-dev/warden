@@ -17,7 +17,8 @@ the only way back**, and going back loses what happened since.
 - An agent can ask you to [trust an app](https://github.com/caldrin-dev/warden/blob/main/docs/trusted-apps.md) by the app's own
   key, as a launcher or as an approval screen, for a time that you choose. Only your passkey can approve
   it, on a page that says in red what the role allows and shows the whole fingerprint of the key before the
-  button. History says when the role ends. The only use of a role so far is to enroll a phone. The new broker needs
+  button. History says when the role ends. An approval screen can enroll a phone, and read a waiting request to
+  show it there, with all that a call of `warden launch` sends. The new broker needs
   [migration 0014](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380).
 - A new setting, `WARDEN_RECEIPT_KEY_FILE`, names the key that signs what warden tells an
   [approver device](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md), and `warden-server receipt-key` prints a new
@@ -26,7 +27,10 @@ the only way back**, and going back loses what happened since.
   through an app that you trust as an approval screen. You type the code that the phone shows on the new page
   behind **Manage approver devices** on Access, and confirm with your passkey. warden then notifies you. The
   page, and `warden-server approver-device list` and `remove <id>`, show and remove the phones. **A phone cannot
-  approve anything yet**: this version only enrolls it. The new broker needs
+  approve anything yet**: this version enrolls it, gives it the
+  [signed text](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#getting-a-statement) of a waiting request
+  to show, and a [challenge](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#getting-a-challenge) to sign, and
+  takes no decision from it. The new broker needs
   [migration 0016](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380).
 - warden can have a signing identity of its own, an [issuer](https://github.com/caldrin-dev/warden/blob/main/docs/1password-items.md#issuer)
   that other services can trust without a stored secret. It is one 1Password item. `warden-server issuer

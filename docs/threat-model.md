@@ -137,8 +137,9 @@ out. The demo is available only from source.
 
 A [trusted app](trusted-apps.md) is a program that the owner trusts, by its own key, for one role with an
 end. For now, an app can read its own roles. One with the role `approval_screen` can also carry the
-[enrolment of an approver device](#approval-binding), and list and remove those that it enrolled. No role
-can do more yet.
+[enrolment of an approver device](#approval-binding), and list and remove those that it enrolled. It can
+[read any waiting request](#approval-binding) whose ID it knows, of every agent, and get a challenge for an
+approver device that it enrolled, which approves nothing. No role can do more yet.
 
 | Role | What the owner trusts it with | What it cannot do |
 |---|---|---|
@@ -381,7 +382,8 @@ inputs only. [Authenticated launcher routes](agent-protocol.md#launcher-operatio
 create an [ordinary request](proxy-operation.md#a-call-is-a-request). Only the owner listener
 can approve it, on the same page and through the same checks as any other request, or a
 [rule](#automatic-approvals) that the owner saved there.
-The broker holds the query, headers and body in memory, and sends them to the owner page. It
+The broker holds the query, headers and body in memory, and sends them to the owner page and to a
+[trusted app](#actors-and-trust) with the role `approval_screen` that asks for the request. It
 forgets them when the request ends without an approval, when the operation was answered or
 cancelled, when the launch or its agent ends, or 5 minutes after the approval. They are never in
 the database, the logs, the audit log or a notification, except the ID of the job that a body
@@ -483,6 +485,35 @@ could show one thing and have the passkey sign another, and needs no signature t
     - Removing one needs the owner login or the app that enrolled it, and no passkey, as it only ends
         trust.
     - No approver device can approve yet: the broker accepts no decision from one.
+- **An approval screen reads what the owner's page alone got until now.** An app with the role
+  `approval_screen` can read [the text of any waiting request](approver-devices.md#getting-a-statement) whose
+  ID it knows, whichever agent made it: the goal, the session, the link, and all that a call through
+  `warden launch` sends, its query, headers and body included. Such a body can hold a secret that somebody
+  put there. Whoever has the app's key, or can read its memory, its logs or its screen, can read the same.
+  Trust an app as an approval screen only if it may see all of that, and keep secrets out of requests.
+    - The app is not trusted with what it passes on. The receipt key signs the SHA-256 of the text with the
+        request, its destination, what may be chosen and when it expires, so an approver device detects a text
+        that the app changed or swapped. The app can still withhold a request, or show the owner something
+        else on its own screen: only what the approver device itself shows counts.
+    - What the agent wrote freely stands only on lines whose label says so. No value can end its line: every
+        hidden character is written out, and so is every space beyond a single plain one, which could push
+        what follows to where a line begins. A value can still hold words that look like a line of warden's,
+        and a screen can wrap it just before them. So it also takes an approver device that
+        [shows each line as its own block](approver-devices.md#what-an-approver-device-must-do), with the label
+        set apart. warden cannot check that it does. A text that would be too long is refused, never shortened.
+    - A release, trusting an app and a sensitive GitHub permission have no such text: they keep the passkey.
+    - The broker does not log the text, and reading it changes nothing and leaves no audit entry.
+- **A [challenge](approver-devices.md#getting-a-challenge) binds a decision to what was shown.** Once the
+  owner chose on an approver device, the broker describes the request again, and gives a challenge only if
+  the text is still the one that was shown and the window and the scope were offered. It keeps all of that
+  with the challenge, so nothing about it is taken from the app later. A challenge is 256 random bits,
+  serves once and ends after 120 seconds. It approves nothing.
+    - What keeps the passkey gets no challenge.
+    - Only the app that enrolled the approver device can ask for one, and only that app can use it.
+        Another app that has its ID can neither use it nor spend it, and gets the answer for an unknown one.
+    - An approver device has at most four. A fifth, or any new one while every place is taken, ends its
+        oldest: its app can end only challenges of its own. There are 64 over all, so 16 approver devices can
+        take every place for two minutes. Each of them needed the owner's passkey.
 - The approval page and the CLI both show a short fingerprint of the request
   (a hash of the agent name and the whole request: target, user, requested
   window, goal, public key, and any session label and link). It is 48 bits, for people to compare, so an agent

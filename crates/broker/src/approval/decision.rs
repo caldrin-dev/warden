@@ -25,7 +25,7 @@ use crate::requests::{
 };
 
 /// Whether the current destination policy still allows the requested access.
-pub(super) fn check_policy(
+pub(crate) fn check_policy(
     view: &PendingView,
     relay: Option<&RelayEndpoint>,
 ) -> Result<(), String> {
@@ -201,7 +201,7 @@ fn told_approved(recorded: Recorded) -> Response {
 
 /// The refusal of a call whose launch ended, or whose policy or destination changed. `None`
 /// if it can still be sent, and for the other kinds.
-pub(super) async fn call_ended(state: &AppState, view: &PendingView) -> Option<Refusal> {
+pub(crate) async fn call_ended(state: &AppState, view: &PendingView) -> Option<Refusal> {
     let review = view.operation.as_ref()?;
     if review.live(state).await.is_some() {
         return None;

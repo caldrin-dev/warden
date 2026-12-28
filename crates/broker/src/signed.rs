@@ -675,10 +675,12 @@ pub mod fuzzing {
     use axum::http::HeaderMap;
     use ssh_key::PublicKey;
     use warden_broker_proto::AgentName;
+    use warden_broker_proto::approver::DeviceKey;
     use warden_broker_proto::operation::{Request, Transport};
     use warden_broker_proto::signing::Nonce;
 
     use super::{NAMESPACE, SignatureHeaders, check_signature, decode_signature};
+    use crate::approver::device_key::{CheckedDeviceKey, signature_in};
     use crate::operation::tailscale::{self, Needs};
     use crate::release_signing::check_manifest;
 
@@ -705,6 +707,25 @@ pub mod fuzzing {
         decode_signature(value)
             .and_then(|signature| check_signature(key, &signature, NAMESPACE, message))
             .is_ok()
+    }
+
+    /// The public half of an approver device that `text` is, written out again, or `None` if the
+    /// broker would not enroll it.
+    #[must_use]
+    pub fn approver_point(text: &str) -> Option<String> {
+        let point = CheckedDeviceKey::try_from(text.parse::<DeviceKey>().ok()?).ok()?;
+        Some(point.wire().to_string())
+    }
+
+    /// Whether `signature`, as an approver device sends it, is that of `message` by the one whose
+    /// public half is `public`.
+    #[must_use]
+    pub fn approver_signature_accepted(public: &str, message: &str, signature: &str) -> bool {
+        let signer = public.parse::<DeviceKey>().ok();
+        let signer = signer.and_then(|wire| CheckedDeviceKey::try_from(wire).ok());
+        signer
+            .zip(signature_in(signature))
+            .is_some_and(|(signer, signature)| signer.verifies(message, &signature))
     }
 }
 
