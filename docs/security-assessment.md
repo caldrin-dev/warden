@@ -1,10 +1,10 @@
 # Security assessment
 
-**2026-12-28, sending a Tailscale call.** An agent can ask for a call to a tailnet that the owner set up as a
+**2026-12-27, sending a Tailscale call.** An agent can ask for a call to a tailnet that the owner set up as a
 target. For each approved call the broker signs in as the parent, makes a child identity with exactly the
 scopes and tags of that call, sends the call with the child's token and deletes the child. What is new is that
 a broker that cannot delete a child leaves a token that works for up to an hour, with the scopes and tags of
-that one call. Only the broker had it, and it is not stored. The broker tries again every ten minutes, and
+that one call. Only the broker had it, and it is not stored. The broker tries again within ten minutes, usually after one, and
 History and doctor show it. A call that warden does not know gets nearly the whole ceiling, and its page says so
 in red. An auth key or an invite link in an answer goes to the agent and outlives the call. This is part
 of risks 1, 8 and 10, whose ratings do not change: the owner decides each call or type of call, and chooses

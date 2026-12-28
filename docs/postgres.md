@@ -331,8 +331,10 @@ entry in the audit log for its approval. To go back, see [Going back to
 [0015_tailscale_children.sql](../crates/broker/postgres/0015_tailscale_children.sql) adds the table
 `tailscale_children`, for the identity that warden makes at Tailscale [for each approved
 call](proxy-operation.md#how-a-call-to-tailscale-is-sent). A row has the request, the name of the target, when the
-broker was about to make the identity, its ID, when it was deleted, and the scope or tag that Tailscale or
-warden refused, if one was. It never has a token. Without a time of deletion, the token may still work.
+broker was about to make the identity, its ID, until when a token of it can work, when to try again a deletion
+that Tailscale refused, when it was deleted, and the scope or tag that Tailscale or warden refused, if one was.
+It never has a token. A token may still work only if the row has a time until when, and none of deletion.
+A row without either is of an identity that Tailscale may have made without saying so, and warden got no token of it.
 
 It deletes nothing. The service role needs `SELECT`, `INSERT` and `UPDATE` on it, and no `DELETE`:
 

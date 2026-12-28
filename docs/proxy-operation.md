@@ -431,21 +431,27 @@ For each approved call, also one that a rule approved, the broker then:
 4. sends the call with that token, once;
 5. deletes the child, which ends its token, also when the call failed, was revoked or lost its launcher.
 
-A failure before step 4 is recorded as [never sent](#recovery-contract), with Tailscale's status or the scope that it
-would not give, after which warden reads the ceiling again. Warden does not try again by itself, also not
-after a 429. A failure from step 4 on leaves the outcome unknown.
+If warden gets no token, or cannot set the call up, the call is recorded as [never sent](#recovery-contract), with
+Tailscale's status or the scope or tag that it would not give. If Tailscale named one, warden reads the ceiling
+again. Warden does not try again by itself, also not after a 429. A failure from step 4 on leaves the outcome
+unknown. So does an approval or a launch that ends before it, or that warden cannot check at that moment, although
+nothing was sent then.
 
 The session gets the status, the whole body and the headers `content-type`, `etag` and `retry-after`. A body
 over 1 MiB, or over `WARDEN_PROXY_MAX_RESPONSE_BYTES` if that is less, an encoded one, and an answer that has
 the token of the call in it are withheld. A new key or an invite link in the answer goes to the session, and the
 page says so.
 
-**A child that is left has a token that works for up to an hour.** Warden tries twice to delete it, and
-History says `Its token may still work until` and the time, until the deletion is confirmed. At its start and every ten minutes the
-broker looks in each tailnet for the children that it made, and deletes those older than ten minutes. It
+**A child that is left has a token that works for up to an hour.** If Tailscale refuses the deletion, warden tries
+again when Tailscale's `retry-after` says, and after ten minutes at most, or after a minute if it says nothing. Until the
+deletion is confirmed, History says `Its token may still work until` and the time, unless Tailscale refused
+to give a token. At its start and every ten minutes the
+broker also looks in each tailnet that is a target for the children that it made, and deletes those older than ten
+minutes, which a broker that stopped can have left. It
 knows them by its issuer and their subject, `warden:tailscale:call:<request ID>`, and deletes no other
-identity. The audit log has an entry `tailscale_child` for each that is `created`, `deleted` or `swept`,
-and [doctor](configuration.md#checking-a-setup) lists those that are left.
+identity. The audit log has an entry `tailscale_child` for each that is `created`, `deleted` or `swept`. One that
+Tailscale made without telling warden has no `created`. [Doctor](configuration.md#checking-a-setup) lists those that
+are left.
 
 ### New keys
 
@@ -476,7 +482,9 @@ These leave the call `unclassified`:
 - a change without a `keyType`, or of an identity without its `audience`
 
 Warden refuses a call without asking you when it names no tag and Tailscale needs one: for an auth
-key, and for a client or an identity with the scope `auth_keys` or `devices:core`.
+key, and for a client or an identity with the scope `auth_keys` or `devices:core`. It also refuses a URL
+that it could not send exactly as it is written, because its HTTP client escapes some characters: write `'` in
+a query as `%27`, and no `.` or `..` as a part of the path.
 
 The page says when the session receives a new secret: that of an auth key, an OAuth client or a
 webhook. A federated identity has none.

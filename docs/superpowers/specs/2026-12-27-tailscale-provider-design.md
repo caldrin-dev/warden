@@ -170,9 +170,10 @@ For each approved call, inside the supervised dispatch that Nomad calls use:
 - Step 5 does not run inside the call's own future: a revocation, an expiry or a lost
   launch drops that future. The broker notes the child before it creates it, and a task
   of its own deletes it, with a new parent token. The same task serves the sweep.
-- If step 5 fails, that task retries it, then leaves it to the sweep. The request
-  stores that its token may still live, until the deletion is confirmed, and History
-  says so.
+- If step 5 fails, that task leaves it to the sweep, which then comes when Tailscale's
+  `retry-after` says, or after a minute. A try at once would meet the same refusal. The
+  request stores that its token may still live, until the deletion is confirmed, and
+  History says so.
 - **The sweep.** At start and every ten minutes the broker lists the identities whose
   subject starts with `warden:tailscale:call:` and deletes those older than ten
   minutes. Each deletion is audited. Doctor reports any that exist.

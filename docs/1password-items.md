@@ -372,6 +372,9 @@ its time, and tries again after a minute. `warden list` says when the ceiling wa
 doctor says why. Tailscale enforces the real one at each call, whatever
 warden last read. To take a scope away from every call, take it from the parent.
 
+Before you remove the item or change its tailnet, run doctor: warden deletes what [a call
+left](threat-model.md#calls-to-tailscale) only in a tailnet that is still a target.
+
 warden must reach `api.tailscale.com` on port 443. If you limit its egress as [the deployment
 guide](deployment.md) shows, allow it.
 

@@ -809,7 +809,8 @@ pub enum AuditEvent {
     },
     /// The Tailscale identity that warden makes for one approved call. Its token is never here.
     TailscaleChild {
-        /// `created`, `deleted` once its call is over, or `swept` if it was left.
+        /// `created`, `deleted` once its call is over, or `swept` if it was left. One that
+        /// Tailscale made without telling warden has no `created`.
         outcome: String,
         /// The request of the call.
         request_id: Id,

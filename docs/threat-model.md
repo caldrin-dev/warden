@@ -1320,9 +1320,13 @@ gets a token. These risks remain:
   key, which gives the same for longer.
 - **A child that is not deleted has a token that works for up to an hour**, with the scopes and tags of that one
   call. This happens when Tailscale refuses the deletion or cannot be reached, or the broker stops in between.
-  The broker tries twice, and again at its start and every ten minutes. Until the deletion is confirmed, History
-  says how long the token may work, and doctor lists the child. Only warden had the token, and it does not
-  store it.
+  After a refusal the broker tries again when Tailscale allows it, and after ten minutes at most, or after a minute
+  if Tailscale does not say. What a broker that stopped has left is deleted once it is ten minutes old. Until the
+  deletion is confirmed, History says how long the token may work, and doctor lists the child. Only warden had
+  the token, and it does not store it.
+- **warden only looks in the tailnets that are targets.** If you remove the item of a target, or change its tailnet,
+  while a child is left there, warden never deletes that child and doctor no longer lists it. Its token still
+  ends after its hour. Run doctor before you change the item, and delete at Tailscale what it lists.
 - **What a call made outlives it.** Deleting the child does not undo a change, end an auth key that the call
   created or take back an invite. An auth key or an invite link goes to the session in the answer, by design.
   The page says so, and what a new key can do.
