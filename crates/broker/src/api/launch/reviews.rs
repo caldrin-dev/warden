@@ -27,7 +27,11 @@ use crate::{
     requests::{RequestError, automatic::OperationScope},
 };
 
-/// Calls that can be held at once.
+mod app;
+use app::AppRoom;
+pub(crate) use app::{APP_COUNT, AppCall, AppCapacity};
+
+/// Calls of agents that can be held at once.
 const COUNT: usize = 128;
 
 /// Calls of them that one agent can hold: its five pending requests, and a deployment with all
@@ -242,13 +246,46 @@ impl Review {
     }
 }
 
+/// A call that is held, by who asked for it. Whatever reviews, approves or sends the call of an
+/// agent takes a [`Review`], so it cannot be given one of an app.
+enum Kind {
+    Agent(Arc<Review>),
+    App(Arc<AppCall>),
+}
+
+impl Kind {
+    fn agents(&self) -> Option<&Arc<Review>> {
+        match self {
+            Self::Agent(review) => Some(review),
+            Self::App(_) => None,
+        }
+    }
+
+    fn apps(&self) -> Option<&Arc<AppCall>> {
+        match self {
+            Self::Agent(_) => None,
+            Self::App(call) => Some(call),
+        }
+    }
+
+    fn over_at(&self) -> i64 {
+        match self {
+            Self::Agent(review) => review.over_at(),
+            Self::App(call) => call.op.scope().end_before,
+        }
+    }
+}
+
 /// The calls held, each under the id of its request. A step that the broker derives from a
 /// deployment has no request: it is held under the id of its operation.
 pub(crate) struct Reviews {
-    entries: Mutex<HashMap<Id, Arc<Review>>>,
+    entries: Mutex<HashMap<Id, Kind>>,
+    /// For the calls of agents. Those of apps take nothing of it.
     all: Room,
     /// What each agent that made a call can hold.
     agents: Mutex<HashMap<AgentName, Room>>,
+    /// What each app that asked for a call can hold, by its ID.
+    apps: Mutex<HashMap<Id, AppRoom>>,
 }
 
 impl Default for Reviews {
@@ -257,19 +294,59 @@ impl Default for Reviews {
             entries: Mutex::default(),
             all: Room::new(COUNT, BYTES),
             agents: Mutex::default(),
+            apps: Mutex::default(),
         }
     }
 }
 
 impl Reviews {
-    fn lock(&self) -> MutexGuard<'_, HashMap<Id, Arc<Review>>> {
+    fn lock(&self) -> MutexGuard<'_, HashMap<Id, Kind>> {
         // Every update is one call to the map, which leaves it whole.
         self.entries.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Forget the calls whose time is over at `now`.
     pub(crate) fn expire(&self, now: i64) {
-        self.lock().retain(|_, review| review.over_at() > now);
+        self.lock().retain(|_, held| held.over_at() > now);
+    }
+
+    /// Room for a call of `app` that takes `size` bytes to show. `None` if what it can hold is
+    /// used up.
+    pub(crate) fn reserve_app(&self, app: &Id, now: i64, size: usize) -> Option<AppCapacity> {
+        self.expire(now);
+        let bytes = u32::try_from(size).ok()?;
+        let mut apps = self.apps.lock().unwrap_or_else(PoisonError::into_inner);
+        apps.entry(app.clone()).or_default().take(bytes)
+    }
+
+    /// Hold `call` for request `id`.
+    ///
+    /// # Errors
+    /// [`RequestError::Internal`] if another call is held for it.
+    pub(crate) fn insert_app(&self, id: &Id, call: AppCall) -> Result<(), RequestError> {
+        let mut entries = self.lock();
+        if entries.contains_key(id) {
+            return Err(RequestError::Internal("a call has the id of another"));
+        }
+        entries.insert(id.clone(), Kind::App(Arc::new(call)));
+        Ok(())
+    }
+
+    /// The call of an app that is held for request `id`.
+    pub(crate) fn app_call(&self, id: &Id) -> Option<Arc<AppCall>> {
+        self.lock().get(id)?.apps().cloned()
+    }
+
+    /// The launches of apps whose calls are held.
+    pub(crate) fn app_launches(&self) -> Vec<(Principal, Id)> {
+        let held = self.lock();
+        let calls = held.values().filter_map(Kind::apps);
+        calls
+            .map(|call| {
+                let scope = call.op.scope();
+                (scope.principal.clone(), scope.generation.clone())
+            })
+            .collect()
     }
 
     /// Room for a call of `agent` with `size` bytes.
@@ -304,6 +381,7 @@ impl Reviews {
         if review.deployment()
             && entries
                 .values()
+                .filter_map(Kind::agents)
                 .any(|held| held.deployment() && held.is_of(review.agent(), generation))
         {
             return Err(RequestError::Rejected(
@@ -313,12 +391,13 @@ impl Reviews {
         if entries.contains_key(id) {
             return Err(RequestError::Internal("a call has the id of another"));
         }
-        entries.insert(id.clone(), Arc::new(review));
+        entries.insert(id.clone(), Kind::Agent(Arc::new(review)));
         Ok(())
     }
 
+    /// The call of an agent that is held for request `id`.
     pub(crate) fn get(&self, id: &Id) -> Option<Arc<Review>> {
-        self.lock().get(id).cloned()
+        self.lock().get(id)?.agents().cloned()
     }
 
     /// Forget the call of request `id`, if it is held. One that is being sent goes on.
@@ -329,15 +408,21 @@ impl Reviews {
     /// Forget the call `op`, which cannot be sent again.
     pub(super) fn end_call(&self, op: &Operation) {
         let id = &op.scope().operation;
-        self.lock()
-            .retain(|_, review| &review.op.scope().operation != id);
+        self.retain_agents(|review| &review.op.scope().operation != id);
     }
 
-    /// The calls whose time is still that of their envelope, by the id they are held under:
-    /// no approval is known.
+    /// Forget the calls of agents that are not to `keep`.
+    fn retain_agents(&self, keep: impl Fn(&Review) -> bool) {
+        self.lock()
+            .retain(|_, held| held.agents().is_none_or(|review| keep(review)));
+    }
+
+    /// The calls of agents whose time is still that of their envelope, by the id they are held
+    /// under: no approval is known.
     pub(crate) fn with_whole_time(&self) -> HashMap<Id, Arc<Review>> {
         self.lock()
             .iter()
+            .filter_map(|(id, held)| Some((id, held.agents()?)))
             .filter(|(_, review)| review.over_at() == review.op.scope().end_before)
             .map(|(id, review)| (id.clone(), review.clone()))
             .collect()
@@ -346,23 +431,26 @@ impl Reviews {
     /// The agents whose calls are held.
     pub(crate) fn agents(&self) -> HashSet<AgentName> {
         let held = self.lock();
-        held.values().map(|review| review.agent().clone()).collect()
+        let reviews = held.values().filter_map(Kind::agents);
+        reviews.map(|review| review.agent().clone()).collect()
     }
 
     /// Forget every call of `agent`.
     pub(crate) fn end_agent(&self, agent: &AgentName) {
-        self.lock().retain(|_, review| review.agent() != agent);
+        self.retain_agents(|review| review.agent() != agent);
     }
 
     /// Forget every call of `who`'s launch `generation`.
     pub(crate) fn end_launch(&self, who: &Principal, generation: &Id) {
         match who {
             Principal::Agent(agent) => {
-                self.lock()
-                    .retain(|_, review| !review.is_of(agent, generation));
+                self.retain_agents(|review| !review.is_of(agent, generation));
             }
-            // Every call that is held is of an agent: see `Review::agent`.
-            Principal::Delegate(_) | Principal::Launcher(_) => {}
+            Principal::Launcher(_) => self
+                .lock()
+                .retain(|_, held| held.apps().is_none_or(|call| !call.is_of(who, generation))),
+            // No call of a delegate is held.
+            Principal::Delegate(_) => {}
         }
     }
 
@@ -375,6 +463,7 @@ impl Reviews {
     ) -> Option<Arc<Review>> {
         self.lock()
             .values()
+            .filter_map(Kind::agents)
             .find(|review| {
                 review.deployment() && review.is_of(agent, generation) && review.over_at() > now
             })
@@ -389,6 +478,7 @@ impl Reviews {
     ) -> Result<Arc<Review>, Failure> {
         self.lock()
             .values()
+            .filter_map(Kind::agents)
             .find(|review| {
                 signer.agent() == review.agent()
                     && signer.key_fingerprint() == review.launch.fingerprint
