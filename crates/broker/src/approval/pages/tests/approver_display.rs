@@ -203,7 +203,7 @@ detail: Project {project}
 for: One call
 call (from the agent): GET /v1/jobs?namespace=build
 sends (from the agent): accept: application/json
-sends (from the agent): Body:\\u{{20}}
+sends (from the agent): Body:
 reason (from the agent): Check the disks
 "
         ),

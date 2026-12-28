@@ -34,7 +34,8 @@ macro_rules! undo_by_device {
         "ALTER TABLE automatic_rule_versions DROP COLUMN approver_device_id, \
              ALTER COLUMN passkey_id SET NOT NULL; \
          ALTER TABLE proxy_operations DROP COLUMN approver_device_id, \
-             ALTER COLUMN passkey_id SET NOT NULL; "
+             ALTER COLUMN passkey_id SET NOT NULL; \
+         ALTER TABLE requests DROP COLUMN approver_device_id, DROP COLUMN denied_app_id; "
     };
 }
 use undo_by_device;

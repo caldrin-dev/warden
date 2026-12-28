@@ -102,10 +102,10 @@ pub use self::active_operations::{
     ActiveOperation, ActiveOperations, OperationState, UnreadableOperation,
 };
 pub use self::approver_device::remove_approver_device;
-pub(crate) use self::approver_device::{NO_ROLE, OVER, RemovingApp};
+pub(crate) use self::approver_device::{ActingApp, NO_ROLE, OVER};
 pub use self::audit_notices::Teller;
 pub(crate) use self::audit_notices::{Trouble, trouble_read_only};
-pub use self::automatic::PermissionTerms;
+pub use self::automatic::{DeviceRule, PermissionTerms, rules_saved_by_device};
 pub use self::bus::StatusBus;
 pub use self::choice::{ALL_REPOSITORIES, Choice, LEAVE_ONE, LeftOut, NOT_ASKED};
 pub(crate) use self::choice::{LEAVE_A_METHOD, NOT_IN_PART, NOT_RESOLVED};

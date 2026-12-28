@@ -168,7 +168,14 @@ impl<'a> PreparedPermission<'a> {
         now: i64,
         events: &mut Vec<AuditEvent>,
     ) -> Result<Vec<Revoked>, RequestError> {
-        approve_row(tx, &self.id, self.hash, now).await?;
+        approve_row(
+            tx,
+            &self.id,
+            self.hash,
+            enrolled.approver().device_id(),
+            now,
+        )
+        .await?;
         let affected = self.rules.replace(tx, enrolled, now, events).await?;
         self.rules.link_request(tx, &self.id).await?;
         Ok(affected)

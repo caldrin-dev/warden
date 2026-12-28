@@ -497,6 +497,7 @@ fn kind_pages() -> impl Iterator<Item = (&'static str, Html)> {
         .chain([approve_page::no_passkey_page()])
         .chain(wrong_clock_page::wrong_clock_pages())
         .chain([history_page::damaged_page()])
+        .chain(history_page::decided_pages())
         .chain(damaged_page::damaged_pages())
         .chain(operation_fixtures::operation_pages())
         .chain(operation_fixtures::operation_rule_pages())

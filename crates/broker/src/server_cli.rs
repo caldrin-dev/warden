@@ -10,8 +10,8 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use sqlx::PgPool;
 use tracing_subscriber::EnvFilter;
-use warden_broker_proto::AgentName;
 use warden_broker_proto::output::{self, Log, Stream, eprintln, println};
+use warden_broker_proto::{AgentName, Id};
 
 use crate::approver::ReceiptKey;
 use crate::audit::{self, AuditLog};
@@ -485,6 +485,43 @@ pub async fn export_audit(db: &Deployment) -> Result<()> {
         .context("exporting the audit log: the output is not whole")?;
     eprintln!("exported {} entries, last hash {}", end.seq, end.hash);
     Ok(())
+}
+
+/// Print the rules that the approver device `id`, which was just removed, saved and that still
+/// approve requests at `now`: removing it stops none of them. That they cannot be read is said,
+/// and undoes nothing.
+pub async fn tell_rules_left(pool: &PgPool, id: &Id, now: i64) {
+    let left = match store::rules_name_devices(pool).await {
+        Ok(true) => requests::rules_saved_by_device(pool, Some(id), now).await,
+        Ok(false) => return,
+        Err(e) => Err(e.into()),
+    };
+    let rules = match left {
+        Ok(rules) => rules,
+        Err(e) => {
+            eprintln!(
+                "warning: the rules that it saved are not stopped, and cannot be listed: {e}. \
+                 Look for them under Saved rules on the Access page (/grants)"
+            );
+            return;
+        }
+    };
+    let (what, them) = match rules.len() {
+        0 => return,
+        1 => (
+            "1 rule that it saved still approves requests".to_owned(),
+            "it",
+        ),
+        n => (
+            format!("{n} rules that it saved still approve requests"),
+            "them",
+        ),
+    };
+    eprintln!("{what}:");
+    for rule in rules {
+        eprintln!("- {}", rule.words);
+    }
+    eprintln!("to stop {them}, open the Access page (/grants) and look under Saved rules");
 }
 
 /// Write `entries`, those of a revocation of `subject` (such as `agent build-agent`)

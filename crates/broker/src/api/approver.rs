@@ -22,7 +22,7 @@ use crate::approver::display::{Display, NoDisplay, display};
 use crate::approver::enrolment::{EnrolmentError, Progress, label_shown};
 use crate::approver::{self, ReceiptKey, store};
 use crate::identity::{ApprovalScreen, WithRole};
-use crate::requests::{CLOCK_WRONG, PendingView, RemovingApp, RequestError};
+use crate::requests::{ActingApp, CLOCK_WRONG, PendingView, RequestError};
 
 mod decision;
 
@@ -225,8 +225,8 @@ pub(super) async fn reveal(
     Path(id): Path<String>,
     ApiJson(body): ApiJson<Reveal>,
 ) -> Result<Json<Standing>, Refused> {
-    let id = enrolment_id(&id)?;
     let (_, public) = receipt_of(&state)?;
+    let id = enrolment_id(&id)?;
     let key: DeviceKey = body
         .public_key
         .parse()
@@ -251,8 +251,8 @@ pub(super) async fn standing(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<Standing>, Refused> {
-    let id = enrolment_id(&id)?;
     let (receipt, _) = receipt_of(&state)?;
+    let id = enrolment_id(&id)?;
     // Looked at before the database: an enrolment that is stored in between is then found there.
     // The other way round it could be in neither, and its app would be told that it is over.
     let enrolments = state.approver.enrolments();
@@ -493,7 +493,7 @@ pub(super) async fn remove(
     ApiJson(Nothing {}): ApiJson<Nothing>,
 ) -> Result<Json<serde_json::Value>, Refused> {
     let id: Id = id.parse().map_err(|_| no_device())?;
-    let by = RemovingApp {
+    let by = ActingApp {
         id: app.id,
         name: app.name.clone(),
     };

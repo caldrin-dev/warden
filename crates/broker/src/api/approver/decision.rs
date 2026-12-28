@@ -18,7 +18,7 @@ use crate::approver::challenge::ApproverError;
 use crate::approver::proof::verify;
 use crate::approver::{ReceiptKey, store};
 use crate::identity::{ApprovalScreen, WithRole};
-use crate::requests::{AuditOutcome, RequestError};
+use crate::requests::{ActingApp, AuditOutcome, RequestError};
 
 /// A decision as an app carries it. It names what was decided only by the challenge.
 #[derive(Deserialize)]
@@ -137,7 +137,11 @@ pub(in crate::api) async fn deny(
     ApiJson(Nothing {}): ApiJson<Nothing>,
 ) -> Result<Json<Denied>, Refused> {
     let id: Id = id.parse().map_err(|_| not_pending())?;
-    let message = match state.requests.deny_in_app(&id, app.name.clone()).await {
+    let acting = ActingApp {
+        id: app.id,
+        name: app.name.clone(),
+    };
+    let message = match state.requests.deny_in_app(&id, acting).await {
         Ok(AuditOutcome::Recorded) => "Denied.",
         Ok(AuditOutcome::Missing) => DENIED_UNAUDITED,
         Err(RequestError::NotFound) => return Err(not_pending()),

@@ -256,7 +256,8 @@ impl Requests {
         let Prepared {
             id, agent, grant, ..
         } = prepared;
-        approve_row(tx, id, prepared.hash, self.clock.now()).await?;
+        let device = enrolled.approver().device_id();
+        approve_row(tx, id, prepared.hash, device, self.clock.now()).await?;
         sqlx::query(
             "INSERT INTO grants \
                              (id, request_id, agent, window_secs, not_before, not_after, view) \
@@ -385,7 +386,8 @@ impl Requests {
 
 /// Mark request `id` approved in `tx` at `now`, which is read after waiting for the write
 /// lock. The token, hashed as `hash`, is checked again too: a link that was replaced
-/// approves nothing. It is that of the request's own link, or of its set's.
+/// approves nothing. It is that of the request's own link, or of its set's. History names the
+/// approver device `device`, if one approved the request.
 ///
 /// # Errors
 /// [`RequestError::AlreadyDecided`] if it is no longer pending.
@@ -393,10 +395,11 @@ pub(super) async fn approve_row(
     tx: &mut WriteTx,
     id: &Id,
     hash: &str,
+    device: Option<&Id>,
     now: i64,
 ) -> Result<(), RequestError> {
     let approved = sqlx::query(
-        "UPDATE requests SET status = 'approved', decided_at = $1 \
+        "UPDATE requests SET status = 'approved', decided_at = $1, approver_device_id = $4 \
                          WHERE id = $2 AND (approval_token_hash = $3 OR set_token_hash = $3) \
                          AND status = 'pending' AND expires_at > $1 \
                          AND EXISTS (SELECT 1 FROM agents \
@@ -405,6 +408,7 @@ pub(super) async fn approve_row(
     .bind(now)
     .bind(id.as_str())
     .bind(hash)
+    .bind(device.map(Id::as_str))
     .execute(&mut **tx)
     .await?;
     if approved.rows_affected() == 0 {

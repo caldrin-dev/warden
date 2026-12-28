@@ -202,12 +202,14 @@ async fn agent_text_cannot_forge_a_line() {
 
     // A path takes no such character as it is, only its escape.
     for hidden in ["\n", "\u{7f}", "\u{202e}", " ", "\u{a0}"] {
-        let raw = request(
-            "POST",
-            &format!("/api/v2/tailnet/-/a{hidden}?q={hidden}"),
-            "",
-        );
-        assert_eq!(calls.create(&raw).await.status, StatusCode::FORBIDDEN);
+        for path in [
+            format!("/api/v2/tailnet/-/a{hidden}"),
+            format!("/api/v2/tailnet/-/a?q={hidden}"),
+        ] {
+            let raw = request("POST", &path, "");
+            let answer = calls.create(&raw).await;
+            assert_eq!(answer.status, StatusCode::FORBIDDEN, "{path:?}");
+        }
     }
 }
 

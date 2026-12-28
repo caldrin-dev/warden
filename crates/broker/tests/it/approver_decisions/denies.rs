@@ -62,6 +62,15 @@ async fn an_app_can_deny_and_the_log_says_which() {
     broker.state().requests.deny_pending(&kept).await.unwrap();
     let denied = wait_for_audit_kind(&broker.state().pool, "denied", 2).await;
     assert_eq!(denied[1], json!({"type": "denied", "id": kept}));
+
+    let page = broker.get("/history").await.body;
+    for said in [
+        "Denied in an app",
+        "The app <bdi>desk-app</bdi> sent the denial.",
+        "Denied by owner",
+    ] {
+        assert_eq!(page.matches(said).count(), 1, "{said}: {page}");
+    }
 }
 
 /// Denying gives nothing, so it needs no approver device, and no receipt key.
@@ -74,6 +83,15 @@ async fn an_app_can_deny_while_approver_devices_are_off() {
     let body = json!({"challenge": Id::random(), "signed_at": 1, "signature": ""});
     let off = app.call(&broker, "POST", DECISIONS, Some(&body)).await;
     assert_refused(&off, StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+    // That they are off comes before anything about the enrolment.
+    let shown = json!({"public_key": "", "device_nonce": ""});
+    for (method, path, body) in [
+        ("GET", "/v1/approver/enrolments/no-id", None),
+        ("POST", "/v1/approver/enrolments/no-id/reveal", Some(&shown)),
+    ] {
+        let off = app.call(&broker, method, path, body).await;
+        assert_refused(&off, StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+    }
     let answer = deny(&broker, &app, id.as_str()).await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
     assert_eq!(status(&broker, &id).await, RequestStatus::Denied);

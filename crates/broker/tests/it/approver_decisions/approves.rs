@@ -63,6 +63,79 @@ async fn a_device_approves_an_ordinary_request() {
     let message = text(decision, "message");
     assert_eq!(message, begun.message(now));
     public.verify(message.as_bytes(), &signature).unwrap();
+
+    // History names the phone and its app, also once the phone is removed, and the passkey of
+    // the request that asked for the app.
+    let remove = format!("/devices/{}/remove", phone.id);
+    let removed = broker.post_json(&remove, &json!({})).await;
+    assert_eq!(removed.status, StatusCode::OK, "{}", removed.body);
+    let page = broker.get("/history").await.body;
+    for said in [
+        "Approved by the phone <bdi>Test phone</bdi>, through the app <bdi>desk-app</bdi>.",
+        "Approved with your passkey.",
+    ] {
+        assert_eq!(page.matches(said).count(), 1, "{said}: {page}");
+    }
+}
+
+/// Removing the phone does not stop the rule, so the owner is shown it until it is stopped.
+#[tokio::test]
+async fn the_devices_page_lists_a_rule_that_a_phone_saved_until_it_is_stopped() {
+    let f = Box::pin(Fixture::new()).await;
+    let broker = &f.broker;
+    let app = screen(broker, "launcher").await;
+    let phone = Phone::enrol(broker, &app).await;
+    let other = Phone::enrol(broker, &app).await;
+    let id = ask_to_deploy(&f).await;
+    let begun = begin(broker, &app, &phone, (&id, "1h")).await;
+    let answer = decide(broker, &app, &phone, &begun).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let rule: String = sqlx::query_scalar("SELECT id FROM automatic_rules")
+        .fetch_one(&broker.state().pool)
+        .await
+        .unwrap();
+
+    let words = "launcher can deploy any version of job demo in namespace default on scheduler";
+    let listed = async || broker.get("/devices").await.body.matches(words).count();
+    assert_eq!(listed().await, 1);
+    for phone in [&other, &phone] {
+        let remove = format!("/devices/{}/remove", phone.id);
+        let removed = broker.post_json(&remove, &json!({})).await;
+        assert_eq!(removed.status, StatusCode::OK, "{}", removed.body);
+    }
+    assert_eq!(listed().await, 1);
+    let page = broker.get("/history").await.body;
+    let said = "Approved by the phone <bdi>Test phone</bdi>";
+    assert_eq!(page.matches(said).count(), 1, "{page}");
+
+    let stop = format!("/automatic/{rule}/delete");
+    let stopped = broker.post_json(&stop, &json!({})).await;
+    assert_eq!(stopped.status, StatusCode::OK, "{}", stopped.body);
+    assert_eq!(listed().await, 0);
+}
+
+/// A rule that ran out approves nothing, so nothing is left to stop.
+#[tokio::test]
+async fn the_devices_page_leaves_out_a_rule_that_ran_out() {
+    let f = Box::pin(Fixture::new()).await;
+    let broker = &f.broker;
+    let app = screen(broker, "launcher").await;
+    let phone = Phone::enrol(broker, &app).await;
+    let id = ask_to_deploy(&f).await;
+    let begun = begin(broker, &app, &phone, (&id, "1h")).await;
+    let answer = decide(broker, &app, &phone, &begun).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let listed = async || {
+        broker
+            .get("/devices")
+            .await
+            .body
+            .contains("launcher can deploy")
+    };
+    broker.clock.advance(3599);
+    assert!(listed().await);
+    broker.clock.advance(1);
+    assert!(!listed().await);
 }
 
 /// The permission is to deploy a job. The deployment that follows is approved by the rule, and so

@@ -68,6 +68,41 @@ fn removing_an_approver_device_ends_it_and_is_on_record() {
     assert_eq!(waiting(&server), [] as [String; 0]);
 }
 
+/// Three rules: one that the phone saved and one that it saved before the owner paused it, and
+/// one that a passkey saved. The first cannot be read, which does not hide it.
+const RULES: &str = "INSERT INTO automatic_rules (id, agent, repository, extras, revision, state,
+                                                  generation)
+     VALUES ('00000000000000000000000000000001', 'build-agent', 'a', '', 1, 'enabled', 1),
+            ('00000000000000000000000000000002', 'build-agent', 'b', '', 1, 'paused', 1),
+            ('00000000000000000000000000000003', 'build-agent', 'c', '', 1, 'enabled', 1);
+     INSERT INTO automatic_rule_versions (rule_id, revision, scope, passkey_id,
+                                          approver_device_id, created_at)
+     VALUES ('00000000000000000000000000000001', 1, '{}', NULL,
+             '00112233445566778899aabbccddeeff', 1),
+            ('00000000000000000000000000000002', 1, '{}', NULL,
+             '00112233445566778899aabbccddeeff', 1),
+            ('00000000000000000000000000000003', 1, '{}', 'p', NULL, 1)";
+
+#[test]
+fn removing_an_approver_device_lists_the_rules_that_it_leaves() {
+    let server = with_phones();
+    server.change(RULES);
+    let removed = server.succeeds(&["approver-device", "remove", LIVE]);
+    let said = stderr(&removed);
+    for part in [
+        "1 rule that it saved still approves requests",
+        "build-agent has a rule that cannot be read",
+        "/grants",
+    ] {
+        assert_eq!(said.matches(part).count(), 1, "{part}: {said}");
+    }
+
+    let without = with_phones();
+    let removed = without.succeeds(&["approver-device", "remove", LIVE]);
+    let said = stderr(&removed);
+    assert!(!said.contains("rule"), "{said}");
+}
+
 /// As for an app: nothing about the log can keep the phone.
 #[tokio::test]
 async fn an_approver_device_is_removed_even_if_the_audit_log_cannot_be_opened() {

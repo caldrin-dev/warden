@@ -219,7 +219,7 @@ impl Requests {
         .bind(review.waits_until)
         .execute(&mut *tx)
         .await?;
-        approve_row(&mut tx, id, &hash, now).await?;
+        approve_row(&mut tx, id, &hash, None, now).await?;
         let live_until = Ledger::new(state)
             .approve_in(&mut tx, id, &review, &approver, rule.scope.expires_at)
             .await?;
@@ -380,7 +380,7 @@ impl Requests {
                 })
                 .await?;
             let now = this.clock.now();
-            approve_row(&mut tx, &id, hash, now).await?;
+            approve_row(&mut tx, &id, hash, enrolled.approver().device_id(), now).await?;
             let live_until = Ledger::new(&state)
                 .approve_in(&mut tx, &id, &review, enrolled.approver(), None)
                 .await?;

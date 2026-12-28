@@ -502,6 +502,21 @@ pub async fn open_approver_devices(deployment: &Deployment) -> Result<PgPool> {
     }
 }
 
+/// Whether a rule can name the approver device that saved it, which 0017 brings. Before it, no
+/// approver device could save one.
+///
+/// # Errors
+/// Storage failures.
+pub async fn rules_name_devices(pool: &PgPool) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_attribute \
+             WHERE attname = 'approver_device_id' AND NOT attisdropped AND attrelid = \
+                 to_regclass(quote_ident(current_schema()) || '.automatic_rule_versions'))",
+    )
+    .fetch_one(pool)
+    .await
+}
+
 /// [`open_existing`], for a command that needs the audit log but no later migration: those on
 /// the log itself, which come before it, and the removal of a passkey.
 ///

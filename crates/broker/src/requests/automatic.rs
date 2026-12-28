@@ -57,10 +57,12 @@ macro_rules! rules_where {
     };
 }
 
+mod by_device;
 mod current;
 mod eligible;
 mod file;
 mod issue;
+pub use by_device::{DeviceRule, rules_saved_by_device};
 pub(crate) use current::CurrentSettings;
 pub(super) use eligible::PASSKEY_ONLY;
 pub(crate) use eligible::{ENROLL_COMMAND, Eligibility};

@@ -38,6 +38,13 @@ BEGIN
         ADD COLUMN approver_device_id TEXT REFERENCES approver_devices(id),
         ADD CONSTRAINT proxy_operations_approver
             CHECK (num_nonnulls(passkey_id, approver_device_id) = 1);
+    -- For History: the approver device that approved a request, or the app in which it was denied.
+    -- A request that the owner decided with neither was decided on warden's own page.
+    ALTER TABLE requests
+        ADD COLUMN approver_device_id TEXT REFERENCES approver_devices(id),
+        ADD COLUMN denied_app_id TEXT REFERENCES trusted_apps(id),
+        ADD CONSTRAINT requests_decided_through
+            CHECK (num_nonnulls(approver_device_id, denied_app_id) <= 1);
 
     -- An earlier broker cannot read a rule or an entry without a passkey, so it must not run on
     -- this database. It looks for the versions that it knows, and without one uses no table of this

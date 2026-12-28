@@ -12,7 +12,7 @@ use super::{Chip, Nav, empty_icon, fingerprint_forms, layout, utc_parts};
 use crate::operation::EndedBy;
 use crate::operation::permission::summary_ahead;
 use crate::policy::methods_label;
-use crate::requests::history::{Filter, ListedLimited, OUTCOMES};
+use crate::requests::history::{ApprovedBy, Details, Filter, ListedLimited, OUTCOMES};
 use crate::requests::{HistoryEntry, LinkHosts, UNUSED, is_unusable};
 
 /// What still works while the clock is wrong. Nothing can be ended from this page.
@@ -251,6 +251,25 @@ fn unused_for(secs: Option<i64>) -> String {
     }
 }
 
+/// What the owner approved a request with, or the app in which it was denied. An app needs no
+/// passkey for that, so this does not say that the owner did it.
+fn decided_with(details: &Details) -> Html {
+    html! {
+        @match &details.approved_by {
+            Some(ApprovedBy::Passkey) => { span.detail { "Approved with your passkey." } }
+            Some(ApprovedBy::Device { label, app }) => {
+                span.detail {
+                    "Approved by the phone " bdi { (label) } ", through the app " bdi { (app) } "."
+                }
+            }
+            None => {}
+        }
+        @if let Some(app) = &details.denied_in {
+            span.detail { "The app " bdi { (app) } " sent the denial." }
+        }
+    }
+}
+
 /// How `entry` was decided and how its access ended or will. While the clock is
 /// wrong, whether the end of a grant has passed cannot be told.
 fn decision(entry: &HistoryEntry, clock_wrong: bool) -> Html {
@@ -270,6 +289,7 @@ fn decision(entry: &HistoryEntry, clock_wrong: bool) -> Html {
             span.chip {
                 @match entry.status.as_str() {
                     "refused" => "Refused by policy",
+                    "denied" if details.denied_in.is_some() => "Denied in an app",
                     "denied" => "Denied by owner",
                     "error" => "Failed",
                     // Only a request that was approved has something withheld.
@@ -284,6 +304,7 @@ fn decision(entry: &HistoryEntry, clock_wrong: bool) -> Html {
                     other => (other),
                 }
             }
+            (decided_with(details))
             @if let Some(saved) = &details.saved_rule { (version_link(saved)) }
         }
         @if let Some(withheld) = &details.withheld {

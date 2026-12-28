@@ -7,15 +7,13 @@ use sqlx::Row as _;
 use sqlx::postgres::PgRow;
 use url::Url;
 use warden_broker_proto::github_permissions::PermissionSet;
-use warden_broker_proto::{
-    Access, AgentName, AppName, CreateRequest, Fingerprint, Id, PendingRequest,
-};
+use warden_broker_proto::{Access, AgentName, CreateRequest, Fingerprint, Id, PendingRequest};
 
 use super::ended::NotPending;
 use super::revocation::end_access;
 use super::transition::detached;
 use super::{
-    AuditOutcome, Destination, LinkHash, RequestError, Requests, approval_token, begin,
+    ActingApp, AuditOutcome, Destination, LinkHash, RequestError, Requests, approval_token, begin,
     begin_recorded, commit_recorded, over_by, parse,
 };
 use crate::audit::{AuditEvent, Log};
@@ -466,7 +464,7 @@ impl Requests {
     pub(crate) async fn deny_in_app(
         &self,
         id: &Id,
-        app: AppName,
+        app: ActingApp,
     ) -> Result<AuditOutcome, RequestError> {
         self.deny_pending_by(id, Some(app)).await
     }
@@ -474,7 +472,7 @@ impl Requests {
     async fn deny_pending_by(
         &self,
         id: &Id,
-        app: Option<AppName>,
+        app: Option<ActingApp>,
     ) -> Result<AuditOutcome, RequestError> {
         let this = self.clone();
         let id = id.clone();
@@ -491,12 +489,13 @@ impl Requests {
         &self,
         log: Log,
         id: &Id,
-        app: Option<&AppName>,
+        app: Option<&ActingApp>,
     ) -> Result<AuditOutcome, RequestError> {
         let now = self.clock.now();
         let mut tx = begin(&self.pool).await?;
         let denied = sqlx::query(
-            "UPDATE requests SET status = 'denied', ended_by = 'owner', decided_at = $1 \
+            "UPDATE requests SET status = 'denied', ended_by = 'owner', decided_at = $1, \
+                                 denied_app_id = $5 \
              WHERE (id = $2 OR (set_id = $2 AND $4)) AND status = 'pending' AND expires_at > $3 \
              RETURNING id",
         )
@@ -504,6 +503,7 @@ impl Requests {
         .bind(id.as_str())
         .bind(over_by(now))
         .bind(app.is_none())
+        .bind(app.map(|app| app.id.as_str()))
         .fetch_all(&mut *tx)
         .await?;
         if denied.is_empty() {
@@ -513,7 +513,8 @@ impl Requests {
             .iter()
             .map(|row| parse(row, "id"))
             .collect::<Result<Vec<Id>, _>>()?;
-        self.finish_denial(&log, tx, (&denied, app), now).await
+        let name = app.map(|app| &app.name);
+        self.finish_denial(&log, tx, (&denied, name), now).await
     }
 
     /// Why the request `id`, just found not to be pending, is not.

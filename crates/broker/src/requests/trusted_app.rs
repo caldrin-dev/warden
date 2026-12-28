@@ -356,7 +356,7 @@ impl Requests {
             .begin_recorded(&self.audit, &self.pool, |passkey| vec![entry(passkey)])
             .await?;
         // The time again: waiting for the write lock may have taken long.
-        approve_row(&mut tx, id, link.as_str(), self.clock.now()).await?;
+        approve_row(&mut tx, id, link.as_str(), None, self.clock.now()).await?;
         let asked = asked_in(&mut tx, id).await?;
         let key = check(&mut tx, &asked).await?;
         let current = TrustedAppTerms {

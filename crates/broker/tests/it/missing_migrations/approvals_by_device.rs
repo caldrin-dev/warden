@@ -13,13 +13,15 @@ const UNDO_BY_DEVICE: &str = concat!(
          ADD CONSTRAINT broker_identity_version_check CHECK (version = 8)"
 );
 
-/// The phone `phone-1`, whose enrolment an app carried.
+const PHONE_ID: &str = "00112233445566778899aabbccddeeff";
+/// The phone [`PHONE_ID`], whose enrolment an app carried.
 const PHONE: &str = "INSERT INTO trusted_apps (id, name, public_key, key_fingerprint, created_at)
          VALUES ('app', 'phone-app', 'key', 'SHA256:one', 1);
      INSERT INTO approver_devices (id, kind, label, public_key, receipt_key, app_id, passkey_id,
                                    created_at)
-         SELECT 'phone-1', 'phone', 'Test phone', decode(repeat(md5(random()::text), 4) || '00',
-                'hex'), 'SHA256:receipt', 'app', 'passkey-1', 1";
+         SELECT '00112233445566778899aabbccddeeff', 'phone', 'Test phone',
+                decode(repeat(md5(random()::text), 4) || '00', 'hex'), 'SHA256:receipt', 'app',
+                'passkey-1', 1";
 
 #[test]
 fn without_0017_a_change_that_gives_access_names_it_and_the_others_work() {
@@ -30,6 +32,12 @@ fn without_0017_a_change_that_gives_access_names_it_and_the_others_work() {
     server.succeeds(&["audit", "verify"]);
     server.succeeds(&["app", "list"]);
     server.succeeds(&["approver-device", "list"]);
+    // No phone could save a rule yet, so there is none to list.
+    server.change(PHONE);
+    let removed = server.run(&["approver-device", "remove", PHONE_ID]);
+    assert!(removed.status.success(), "{removed:?}");
+    let said = String::from_utf8_lossy(&removed.stderr);
+    assert!(!said.contains("rule"), "{said}");
     server.succeeds(REMOVE_PASSKEY);
     server.succeeds(&["agent", "revoke", "bot"]);
     server.change(BY_DEVICE);
@@ -74,6 +82,8 @@ fn applying_0017_leaves_what_a_new_database_has() {
     for line in [
         "automatic_rule_versions_approver_device_id_fkey FOREIGN KEY",
         "proxy_operations_approver_device_id_fkey FOREIGN KEY",
+        "requests_approver_device_id_fkey FOREIGN KEY",
+        "requests_denied_app_id_fkey FOREIGN KEY",
         // Only a passkey trusts an app or an approver device.
         "trusted_app_roles passkey_id text NO",
         "approver_devices passkey_id text NO",
@@ -109,7 +119,7 @@ fn a_rule_and_a_call_have_one_approver() {
                          changed, live_until, parent, deployment, passkey_id, approver_device_id)
                     VALUES ($1::bigint::text, $1::bigint::text, 'agent:bot', 'launch', 1, '',
                             repeat('0', 64), 'approved', 1, 2, $1::bigint::text, false, $2, $3)";
-        let (passkey, phone) = (Some("passkey-1"), Some("phone-1"));
+        let (passkey, phone) = (Some("passkey-1"), Some(PHONE_ID));
         for (sql, limit) in [
             (rule, "automatic_rule_versions_approver"),
             (call, "proxy_operations_approver"),

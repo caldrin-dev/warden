@@ -95,7 +95,16 @@ pub(super) fn call(lines: &mut Lines, call: &OperationAccess, review: &Review) {
     }
     // A line feed in a header or a body is escaped there, so each of these is one part of it.
     for part in review.details.lines().filter(|part| !part.is_empty()) {
-        lines.quote_escaped("sends", part);
+        lines.quote_escaped("sends", sent(part));
+    }
+}
+
+/// A `part` of what a call sends, `name: value`. Without a value it is `name:`, as the space would
+/// come out as an escape that the agent did not write.
+pub(super) fn sent(part: &str) -> &str {
+    match part.split_once(": ") {
+        Some((_, "")) => part.trim_end_matches(' '),
+        _ => part,
     }
 }
 

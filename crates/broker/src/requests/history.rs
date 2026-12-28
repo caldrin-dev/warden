@@ -5,7 +5,7 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row as _};
 use url::form_urlencoded::Serializer;
 use warden_broker_proto::release::RepoName;
-use warden_broker_proto::{Access, AgentName, CreateRequest, Id, fingerprint};
+use warden_broker_proto::{Access, AgentName, AppName, CreateRequest, Id, fingerprint};
 
 use super::automatic::{NO_RULE, asks_permission, check_neither};
 use super::call_outcome::CallOutcome;
@@ -24,7 +24,7 @@ pub(crate) const OUTCOMES: [(&str, &str); 13] = [
     ("approved", "Approved"),
     ("refused", "Refused by policy"),
     ("pending", "Pending"),
-    ("denied", "Denied by owner"),
+    ("denied", "Denied"),
     ("cancelled", "Cancelled"),
     ("caller_timeout", "Caller timeout"),
     ("expired", "Expired"),
@@ -72,6 +72,10 @@ impl Filter {
 pub(crate) struct Details {
     pub device_read: bool,
     pub automatic: Option<AutomaticDecision>,
+    /// What approved the request, if no rule did.
+    pub approved_by: Option<ApprovedBy>,
+    /// The app in which the request was denied, if it was not on warden's own page.
+    pub denied_in: Option<AppName>,
     /// The rule that approving a permission asked for ahead saved.
     pub saved_rule: Option<LinkedRule>,
     pub grant: Option<Id>,
@@ -94,6 +98,35 @@ pub(crate) struct Details {
     pub withheld: Option<warden_broker_proto::Withheld>,
     /// What became of an approved call of `warden launch`.
     pub call: Option<CallOutcome>,
+}
+
+/// What the owner approved a request with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ApprovedBy {
+    Passkey,
+    /// An approver device, which may be removed since.
+    Device {
+        /// What its app calls it.
+        label: String,
+        /// The app that carried its enrolment, and so its decision.
+        app: AppName,
+    },
+}
+
+impl ApprovedBy {
+    /// Of the approved request in `row`, which no rule approved.
+    fn read(row: &PgRow) -> Result<Self, RequestError> {
+        if row
+            .try_get::<Option<String>, _>("approver_device_id")?
+            .is_none()
+        {
+            return Ok(Self::Passkey);
+        }
+        Ok(Self::Device {
+            label: row.try_get("device_label")?,
+            app: parse(row, "device_app")?,
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -123,6 +156,11 @@ macro_rules! select_history {
                 WHEN g.id IS NOT NULL AND g.revoked_at IS NOT NULL THEN 'revoked'
                 ELSE COALESCE(e.ended, r.status) END AS outcome,
            r.ended_by, r.expires_at,
+           r.status IN ('approved', 'revoked') AS was_approved, r.approver_device_id,
+           (SELECT label FROM approver_devices WHERE id = r.approver_device_id) AS device_label,
+           (SELECT app.name FROM approver_devices device JOIN trusted_apps app ON app.id = device.app_id
+            WHERE device.id = r.approver_device_id) AS device_app,
+           r.denied_app_id, (SELECT name FROM trusted_apps WHERE id = r.denied_app_id) AS denied_in,
            CASE WHEN r.approval_token_hash LIKE 'automatic:%' THEN d.rule_id END AS rule_id,
            d.request_id IS NOT NULL AND d.grant_id IS NULL AND d.operation IS NULL AS gives_neither,
            d.rule_id AS saved_rule, r.status = 'approved' AS is_approved,
@@ -485,6 +523,13 @@ fn read_entry(row: &PgRow, now: i64) -> Result<HistoryEntry, RequestError> {
     } else {
         None
     };
+    let device_read: bool = row.try_get("device_read")?;
+    let by_owner = automatic.is_none() && !device_read && row.try_get("was_approved")?;
+    let approved_by = by_owner.then(|| ApprovedBy::read(row)).transpose()?;
+    let denied_in = row
+        .try_get::<Option<String>, _>("denied_app_id")?
+        .map(|_| parse(row, "denied_in"))
+        .transpose()?;
     let grant_expires: Option<i64> = row.try_get("not_after")?;
     let revoked_at: Option<i64> = row.try_get("revoked_at")?;
     let grant = row
@@ -504,8 +549,10 @@ fn read_entry(row: &PgRow, now: i64) -> Result<HistoryEntry, RequestError> {
         created_at: row.try_get("created_at")?,
         granted_secs: row.try_get("window_secs")?,
         details: Details {
-            device_read: row.try_get("device_read")?,
+            device_read,
             automatic,
+            approved_by,
+            denied_in,
             saved_rule,
             grant,
             grant_request,
