@@ -155,6 +155,7 @@ def stage(source, target):
     target.execute((BROKER / "postgres" / "0014_approvers.sql").read_text())
     target.execute((BROKER / "postgres" / "0015_tailscale_children.sql").read_text())
     target.execute((BROKER / "postgres" / "0016_approver_devices.sql").read_text())
+    target.execute((BROKER / "postgres" / "0017_approvals_by_device.sql").read_text())
     target.execute("ANALYZE requests, automatic_checks, grants")
     return counts
 

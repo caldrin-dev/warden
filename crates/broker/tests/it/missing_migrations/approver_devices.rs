@@ -1,15 +1,9 @@
 //! A database without 0016, which has the table of the approver devices.
 
 use super::{
-    BrokerLease, DEVICES, GIVING, NOT_FIRST, REMOVE_PASSKEY, Server, UNDO_APPROVERS, UNDO_CHILDREN,
-    with_database,
+    BY_DEVICE, BrokerLease, DEVICES, GIVING, NOT_FIRST, REMOVE_PASSKEY, Server, UNDO_APPROVERS,
+    UNDO_CHILDREN, UNDO_DEVICES, with_database,
 };
-
-const UNDO_DEVICES: &str = "DROP TABLE approver_devices; \
-     ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
-     UPDATE broker_identity SET version = 7; \
-     ALTER TABLE broker_identity \
-         ADD CONSTRAINT broker_identity_version_check CHECK (version = 7)";
 
 /// The commands that read the table of 0016.
 const APPROVER_DEVICES: [&[&str]; 2] = [
@@ -36,6 +30,7 @@ fn without_0016_a_change_that_gives_access_names_it_and_the_others_work() {
     server.succeeds(REMOVE_PASSKEY);
     server.succeeds(&["agent", "revoke", "bot"]);
     server.change(DEVICES);
+    server.change(BY_DEVICE);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -89,6 +84,7 @@ fn applying_0016_leaves_what_a_new_database_has() {
     let earlier = Server::new(&[UNDO_DEVICES]);
     assert_ne!(earlier.schema(), new);
     earlier.change(DEVICES);
+    earlier.change(BY_DEVICE);
     assert_eq!(earlier.schema(), new);
     for start in [
         "approver_devices_public_key_key UNIQUE",

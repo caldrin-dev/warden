@@ -365,13 +365,29 @@ GRANT SELECT, INSERT, UPDATE ON warden.approver_devices TO run_warden;
 ```
 
 Last, it changes `broker_identity.version` from 7, which 0015 sets, to 8, the only value that the table
-then takes. Fresh installations and offline SQLite imports apply it themselves. For an existing
+then takes until 0017. Fresh installations and offline SQLite imports apply it themselves. For an existing
 installation, apply it as 0014 is, after 0015 and before you start the new broker, as [Upgrading from
 0.38.0](upgrading.md#upgrading-from-0380) says. Without it, the new release refuses what it refuses [without
 0010](#migration-0010), and names this file.
 
 0.38.0, which refuses the database from 0012 on, cannot read the entries in the audit log for an
 approver device either. To go back, see [Going back to 0.38.0](upgrading.md#going-back-to-0380).
+
+### Migration 0017
+
+[0017_approvals_by_device.sql](../crates/broker/postgres/0017_approvals_by_device.sql) adds the column
+`approver_device_id` to `automatic_rule_versions` and `proxy_operations`, beside `passkey_id`, which can now
+be null. A saved rule and a call each name who approved them: a passkey or an [approver
+device](approver-devices.md), never both and never neither, which the database checks. Every row that is
+there keeps its passkey. The apps that you trust and the approver devices themselves still name a passkey.
+
+It deletes nothing, and the service role needs no new privilege.
+
+Last, it changes `broker_identity.version` from 8, which 0016 sets, to 9, the only value that the table
+then takes. Fresh installations and offline SQLite imports apply it themselves. For an existing
+installation, apply it as 0014 is, after 0016 and before you start the new broker, as [Upgrading from
+0.38.0](upgrading.md#upgrading-from-0380) says. Without it, the new release refuses what it refuses [without
+0010](#migration-0010), and names this file.
 
 ## Proxy operation records
 

@@ -7,9 +7,9 @@ All notable changes to this project are recorded here. The format follows
 ## [Unreleased]
 
 **Schedule a stopped upgrade.** Stop the broker, back up the database, apply migrations 0012 to
-0016, the last three with their grant, then start the new version. Follow [the upgrade
+0017, with the grant that 0014, 0015 and 0016 need, then start the new version. Follow [the upgrade
 steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380) in order. The new broker does not
-start without all five, and 0.38.0 refuses the database once 0012 is applied. **The backup made before is
+start without all six, and 0.38.0 refuses the database once 0012 is applied. **The backup made before is
 the only way back**, and going back loses what happened since.
 
 ### Added
@@ -31,7 +31,8 @@ the only way back**, and going back loses what happened since.
   [signed text](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#getting-a-statement) of a waiting request
   to show, and a [challenge](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#getting-a-challenge) to sign, and
   takes no decision from it. The new broker needs
-  [migration 0016](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380).
+  [migration 0016](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380), and 0017, which
+  prepares the records of approvals to name a phone in place of a passkey.
 - warden can have a signing identity of its own, an [issuer](https://github.com/caldrin-dev/warden/blob/main/docs/1password-items.md#issuer)
   that other services can trust without a stored secret. It is one 1Password item. `warden-server issuer
   files <dir>` writes its two public files, for you to publish, and `warden-server doctor` checks what is

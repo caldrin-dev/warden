@@ -19,7 +19,7 @@ enrolled, whose key outlives cleaning it until the owner removes it. The owner g
 enrolment. The receipt key is now used, to sign the answer that says so: whoever has it can make an approver
 device believe that it is enrolled, and gets no access. An app with the role can keep others from enrolling,
 by filling the four places. No rating changes. The audit log has two new events, `approver_device_enrolled`
-and `approver_device_removed`. The state version rises to 8, and going back means restoring the backup. See
+and `approver_device_removed`. The state version rises to 9, and going back means restoring the backup. See
 [the threat model](threat-model.md#approval-binding).
 
 **2026-12-27, sending a Tailscale call.** An agent can ask for a call to a tailnet that the owner set up as a
