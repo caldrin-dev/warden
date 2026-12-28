@@ -319,8 +319,15 @@ impl Requests {
         op: &Operation,
     ) -> Result<Option<(Id, String, i64)>, RequestError> {
         let scope = op.scope();
-        let Principal::Agent(agent) = &scope.principal else {
-            return Ok(None);
+        let agent = match &scope.principal {
+            Principal::Agent(agent) => agent,
+            Principal::Delegate(_) => return Ok(None),
+            // An app's call comes from a request, which this would have to find.
+            Principal::Launcher(_) => {
+                return Err(RequestError::Internal(
+                    "the request of an app's call cannot be looked up",
+                ));
+            }
         };
         // The bound on the time keeps the lookup short. It allows for a clock set back.
         let row = sqlx::query(REQUEST_OF_OPERATION)

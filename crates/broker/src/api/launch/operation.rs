@@ -5,7 +5,7 @@ use super::{
     unavailable,
 };
 use crate::{
-    operation::{Status, nomad},
+    operation::{Status, nomad, principal},
     requests::{Admission, Place, RequestError, automatic::CallType},
 };
 use axum::{
@@ -518,10 +518,10 @@ async fn ending_of(
         return Ok(None);
     }
     let knows: Option<bool> = sqlx::query_scalar(
-        "SELECT protocol >= 2 FROM proxy_launches WHERE generation = $1 AND agent = $2",
+        "SELECT protocol >= 2 FROM proxy_launches WHERE generation = $1 AND principal = $2",
     )
     .bind(op.scope().generation.as_str())
-    .bind(signer.agent().as_str())
+    .bind(principal(&op.scope().principal))
     .fetch_optional(&state.pool)
     .await
     .map_err(|_| unavailable())?;

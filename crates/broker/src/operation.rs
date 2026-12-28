@@ -9,6 +9,7 @@ use crate::{
     api::launch::{Review, Step},
     approver::proof::Approver,
     audit::{AuditError, AuditEvent, Log, ProxyOperation},
+    identity::is_held,
     requests::{
         Clock, FAR_FUTURE, RequestError, begin, commit_recorded, is_unusable, over_by,
         revocation::{commit_ending, end_access},
@@ -17,7 +18,7 @@ use crate::{
 use sha2::{Digest as _, Sha256};
 use sqlx::{PgConnection, PgPool, Row as _};
 use warden_broker_proto::{
-    Id,
+    AppRole, Id,
     launch::LIVE_SECS,
     operation::{Digest, Operation, Principal},
 };
@@ -148,15 +149,14 @@ impl From<Error> for RequestError {
 pub struct Ledger<'a>(&'a AppState);
 
 /// SQL for whether the lease of the launch `$generation` of `$principal` is over at `$now`.
-/// Nothing of such a launch is sent, and it cannot be renewed. Only agents have leases. The
-/// prefix `agent:` is dropped, not matched, so that the primary key finds the launch: what
-/// is left of a delegate's name is no agent's.
+/// Nothing of such a launch is sent, and it cannot be renewed. Agents and trusted apps have
+/// launches, and no delegate has one.
 macro_rules! lease_over {
     ($principal:literal, $generation:literal, $now:literal) => {
         concat!(
-            "EXISTS (SELECT 1 FROM proxy_launches l WHERE l.agent = substr(",
+            "EXISTS (SELECT 1 FROM proxy_launches l WHERE l.principal = ",
             $principal,
-            ", 7) AND l.generation = ",
+            " AND l.generation = ",
             $generation,
             " AND l.confirmed_before <= ",
             $now,
@@ -165,6 +165,36 @@ macro_rules! lease_over {
     };
 }
 pub(crate) use lease_over;
+
+/// SQL for whether the trusted app with the ID `$app` is a launcher at `$now`: it was not removed,
+/// and it holds the role. Without that it has no live launch. As [`is_held`] has it.
+macro_rules! is_launcher {
+    ($app:literal, $now:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM trusted_apps app JOIN trusted_app_roles held ON held.app_id = app.id
+                     WHERE app.id = ",
+            $app,
+            " AND app.removed_at IS NULL AND held.role = 'launcher'
+                       AND held.removed_at IS NULL AND held.ends_at > ",
+            $now,
+            ")"
+        )
+    };
+}
+pub(crate) use is_launcher;
+
+/// SQL for whether the row `o` of `proxy_operations` is of a trusted app that is no launcher at
+/// `$now`.
+macro_rules! role_over {
+    ($now:literal) => {
+        concat!(
+            "(starts_with(o.principal, 'launcher:') AND NOT ",
+            $crate::operation::is_launcher!("substr(o.principal, 10)", $now),
+            ")"
+        )
+    };
+}
+pub(crate) use role_over;
 
 /// SQL for whether the answered row `o` of `proxy_operations` is a deployment that can still
 /// take steps. The provider accepted its plan, and its registration was neither refused nor
@@ -181,7 +211,8 @@ pub(crate) use steps_left;
 
 /// SQL for whether nothing more can happen at `$now` by the approval in the row `o` of
 /// `proxy_operations`: it was answered and has no steps left, it was ended, its time is over,
-/// or its launch or its agent is. The ledger, Access and History all go by this.
+/// or its launch, its agent or the role of its app is. The ledger, Access and History all go by
+/// this. What is left of the name of a delegate or an app without six characters is no agent's.
 macro_rules! is_over {
     ($now:literal) => {
         concat!(
@@ -195,6 +226,8 @@ macro_rules! is_over {
                          WHERE a.name = substr(o.principal, 7) AND a.revoked_at IS NOT NULL)
               OR ",
             $crate::operation::lease_over!("o.principal", "o.generation", $now),
+            " OR ",
+            $crate::operation::role_over!($now),
             ")"
         )
     };
@@ -206,19 +239,52 @@ pub(crate) fn principal(who: &Principal) -> String {
     match who {
         Principal::Agent(name) => format!("agent:{name}"),
         Principal::Delegate(name) => format!("delegate:{name}"),
+        Principal::Launcher(app) => format!("launcher:{app}"),
     }
 }
 
-// A principal's two namespaces remain separate even when names coincide.
+// The namespaces of principals remain separate even when names coincide.
 // Enrollment, policy replacement and revocation share the broker write lock.
-async fn revision(db: &mut PgConnection, who: &Principal) -> Result<i64, Error> {
+// An app counts only while it is a launcher at `now`.
+async fn revision(db: &mut PgConnection, who: &Principal, now: i64) -> Result<i64, Error> {
     let value = match who {
         Principal::Agent(name) => sqlx::query_scalar("SELECT 0::bigint FROM agents WHERE name=$1 AND revoked_at IS NULL")
             .bind(name.as_str()).fetch_optional(db).await?,
         Principal::Delegate(name) => sqlx::query_scalar("SELECT COALESCE(l.revision,0) FROM delegates d LEFT JOIN delegate_limits l ON l.delegate=d.name WHERE d.name=$1 AND d.revoked IS NULL")
             .bind(name.as_str()).fetch_optional(db).await?,
+        Principal::Launcher(app) => is_held(db, app, AppRole::Launcher, now).await?.then_some(0),
     };
     value.ok_or(Error::Refused)
+}
+
+/// Whether the launch `generation` of the trusted app `app` is live at `now`: it is in the
+/// records, began, was not closed, its lease goes on, and the app is a launcher. Whatever gives
+/// something by an app's launch asks this in its own write transaction, as the end of the launch
+/// or of the role then waits for it. An unusable `now` gives `false`.
+///
+/// # Errors
+/// Storage failures.
+pub(crate) async fn is_app_launch_live(
+    db: &mut PgConnection,
+    app: &Id,
+    generation: &Id,
+    now: i64,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(concat!(
+        "SELECT EXISTS (SELECT 1 FROM proxy_launches l
+                        WHERE l.principal = 'launcher:' || $1 AND l.generation = $2
+                          AND l.started <= $3 AND l.confirmed_before > $3
+                          AND NOT EXISTS (SELECT 1 FROM proxy_closed c
+                                          WHERE (c.principal, c.generation)
+                                              = (l.principal, l.generation)))
+            AND ",
+        is_launcher!("$1", "$3"),
+    ))
+    .bind(app.as_str())
+    .bind(generation.as_str())
+    .bind(now)
+    .fetch_one(db)
+    .await
 }
 
 fn event(op: &Operation, outcome: &str, approver: Option<&Approver>) -> AuditEvent {
@@ -359,7 +425,8 @@ impl<'a> Ledger<'a> {
     /// `origin` and of `approver`.
     ///
     /// # Errors
-    /// Refuses a used or expired identity, and one whose launch was closed or not renewed.
+    /// Refuses a used or expired identity, one whose launch was closed or not renewed, and one of
+    /// an app whose launch is not live.
     /// The caller must not commit `tx` then.
     pub(crate) async fn insert_approved(
         self,
@@ -380,7 +447,16 @@ impl<'a> Ledger<'a> {
         {
             return Err(Error::Refused);
         }
-        let rev = revision(tx, &scope.principal).await?;
+        let rev = revision(tx, &scope.principal, now).await?;
+        let is_live = match &scope.principal {
+            Principal::Launcher(app) => is_app_launch_live(tx, app, &scope.generation, now).await?,
+            // The routes of `warden launch` look up its launch, and the statement below refuses
+            // one that ended since. A delegate has no launch.
+            Principal::Agent(_) | Principal::Delegate(_) => true,
+        };
+        if !is_live {
+            return Err(Error::Refused);
+        }
         let (request, parent) = match origin {
             Origin::Request(id) => (Some(id.as_str()), None),
             Origin::Deployment(id) => (None, Some(id.as_str())),
@@ -456,7 +532,7 @@ impl<'a> Ledger<'a> {
     /// not over. Returns when that is.
     async fn check(self, db: &mut PgConnection, op: &Operation, phase: &str) -> Result<i64, Error> {
         let scope = op.scope();
-        let rev = revision(db, &scope.principal).await?;
+        let rev = revision(db, &scope.principal, self.now()?).await?;
         let row = sqlx::query(concat!(
             "SELECT revision,envelope,digest,nonce,principal,generation,live_until
              FROM proxy_operations o WHERE operation=$1 AND phase=$2 AND NOT ",

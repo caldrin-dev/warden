@@ -3,7 +3,9 @@
 use super::active_operations::ACTIVE;
 use super::grants::{ACTIVE_RELAY_GRANTS, ENDED_GRANTS};
 use super::insert::LIVE_SSH_KEYS;
+use super::launches::{LAPSED, WITHOUT_ROLE, launch};
 use super::operation::REQUEST_OF_OPERATION;
+use crate::operation::principal;
 use crate::store;
 use sqlx::Row as _;
 
@@ -41,14 +43,18 @@ async fn a_waiting_audit_entry_that_cannot_be_read_is_not_quoted() {
     }
 }
 
+/// The time by which [`seed_calls_of_a_rule`] ends, when the sweep looks for launches to end.
+const SWEPT: i64 = 20_000;
+
 /// The query plan of `sql`, one step per line.
 async fn plan(pool: &sqlx::PgPool, sql: &str) -> Vec<String> {
     // Test-only: `sql` is one of this module's constant queries.
-    let query = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN {sql}"))).bind(0_i64);
+    let query = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN {sql}")));
     let query = match sql {
-        LIVE_SSH_KEYS => query.bind(-60_i64),
-        ENDED_GRANTS => query.bind("[\"x\"]"),
-        _ => query.bind("x"),
+        LIVE_SSH_KEYS => query.bind(0_i64).bind(-60_i64),
+        ENDED_GRANTS => query.bind(0_i64).bind("[\"x\"]"),
+        LAPSED | WITHOUT_ROLE => query.bind(SWEPT),
+        _ => query.bind(0_i64).bind("x"),
     };
     query
         .fetch_all(pool)
@@ -229,6 +235,81 @@ async fn a_live_call_is_found_without_reading_those_that_are_over() {
             .bind(operation);
         let read = rows_read(&pool, query).await;
         assert!(read < 100.0, "{operation}: {read} rows");
+    }
+}
+
+/// Every sweep asks for the launches to end, among all that there ever were.
+#[tokio::test]
+async fn the_plan_of_the_lapsed_lookup_uses_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = store::open(&dir.path().join("warden.db")).await.unwrap();
+    seed_calls_of_a_rule(&pool).await;
+    // 10000 launches each of an agent, of an app that keeps its role and of one that was removed.
+    // All are over but the last ones, and two more of the removed app, of which one was closed.
+    // Those of the apps that are over were closed too, but for two of the first app, and one more of
+    // its last ones is open. One each of the agent and of the first app has a call that can be sent.
+    sqlx::raw_sql(
+        "INSERT INTO trusted_apps(id,name,public_key,key_fingerprint,created_at,removed_at)
+            VALUES(repeat('b',32),'desk-app','one','SHA256:one',0,NULL),
+                  (repeat('c',32),'desk-app','two','SHA256:two',0,9000);
+        INSERT INTO trusted_app_roles(request_id,app_id,role,passkey_id,approved_at,ends_at)
+            VALUES('call-1',repeat('b',32),'launcher','key',0,90000),
+                  ('call-2',repeat('c',32),'launcher','key',0,90000);
+        INSERT INTO proxy_launches(agent,generation,session_id,project,repository,target,goal,
+                                   revision,origin,started,end_before,confirmed_before)
+            SELECT 'bot',lpad(i::text,32,'0'),'s','p','example/service','cluster','goal',1,'o',i,
+                i+900,i+900 FROM generate_series(1,10000) i;
+        INSERT INTO proxy_launches(launcher_app,generation,session_id,project,provider,
+                                   project_label,session_label,credential_hash,started,end_before,
+                                   confirmed_before,is_open)
+            SELECT CASE WHEN i<=20000 THEN repeat('b',32) ELSE repeat('c',32) END,
+                lpad(i::text,32,'0'),'s','p','claude','service','goal',lpad(i::text,64,'0'),
+                at,at+900,at+900,i IN (12000,15000,19500,30002)
+            FROM generate_series(10001,30002) i, LATERAL (SELECT CASE WHEN i<=20000 THEN i
+                WHEN i<=30000 THEN i-20000 ELSE 20000 END AS at) started;
+        INSERT INTO proxy_closed SELECT principal,generation FROM proxy_launches WHERE NOT is_open;
+        UPDATE proxy_operations SET phase='approved',http_status=NULL,live_until=30000,
+            generation=lpad('5000',32,'0') WHERE operation='op-5000';
+        UPDATE proxy_operations SET phase='approved',http_status=NULL,live_until=30000,
+            principal='launcher:'||repeat('b',32),generation=lpad('15000',32,'0')
+            WHERE operation='op-15000';
+        ANALYZE agents, requests, proxy_operations, proxy_launches, proxy_closed, trusted_apps,
+            trusted_app_roles;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let agent = "agent:bot".to_owned();
+    let app = |digit: &str| format!("launcher:{}", digit.repeat(32));
+    for (sql, expected) in [
+        (LAPSED, vec![(agent, 5000), (app("b"), 15000)]),
+        (WITHOUT_ROLE, vec![(app("c"), 30002)]),
+    ] {
+        let mut found: Vec<(String, i64)> = sqlx::query(sql)
+            .bind(SWEPT)
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| {
+                let (who, generation) = launch(row).unwrap();
+                (principal(&who), generation.as_str().parse().unwrap())
+            })
+            .collect();
+        found.sort();
+        assert_eq!(found, expected);
+        let steps = plan(&pool, sql).await;
+        // The first looks for launches that it knows, the second for those of apps that are open.
+        let index = if sql == LAPSED {
+            "proxy_launches_pkey"
+        } else {
+            "proxy_launches_lease"
+        };
+        let explained = sqlx::AssertSqlSafe(format!("EXPLAIN (ANALYZE, FORMAT JSON) {sql}"));
+        let read = rows_read(&pool, sqlx::query_scalar(explained).bind(SWEPT)).await;
+        assert!(read < 100.0, "{read} rows: {steps:#?}");
+        assert!(steps.iter().any(|s| s.contains(index)), "{steps:#?}");
     }
 }
 

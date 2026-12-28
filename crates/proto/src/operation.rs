@@ -46,6 +46,9 @@ const fn invalid(reason: &'static str) -> ParseError {
 pub enum Principal {
     Agent(AgentName),
     Delegate(DelegateName),
+    /// A trusted app with the role `launcher`, by the ID that the broker gave it: its name can
+    /// become that of another app.
+    Launcher(Id),
 }
 
 /// Effective provider routing, including defaults resolved by the broker.

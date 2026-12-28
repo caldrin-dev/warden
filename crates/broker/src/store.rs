@@ -112,10 +112,10 @@ async fn connect(deployment: &Deployment, used: For, new: bool) -> Result<PgPool
                     .bind(expected.schema()).fetch_one(&mut *conn).await?;
                 // Migration 0009 makes version 2 of version 1, 0010 version 3 of that, 0011
                 // version 4, 0012 version 5, 0014 version 6, 0015 version 7, 0016 version 8, 0017
-                // version 9 and 0018 version 10. Some commands run before them:
+                // version 9, 0018 version 10 and 0019 version 11. Some commands run before them:
                 // `missing_migration` stops the others.
                 let ours = exists && sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM broker_identity WHERE version IN (1,2,3,4,5,6,7,8,9,10) AND deployment=$1)")
+                    "SELECT EXISTS (SELECT 1 FROM broker_identity WHERE version IN (1,2,3,4,5,6,7,8,9,10,11) AND deployment=$1)")
                     .bind(expected.id().as_str()).fetch_one(&mut *conn).await?;
                 if !ours {
                     // An unrecognized connection must never resolve a broker table, even
@@ -221,10 +221,13 @@ pub async fn initialize() -> Result<(PgPool, Deployment)> {
     sqlx::raw_sql(include_str!("../postgres/0018_launcher_enrolment.sql"))
         .execute(&mut *tx)
         .await?;
+    sqlx::raw_sql(include_str!("../postgres/0019_app_launches.sql"))
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("INSERT INTO broker_run_time (id,secs) VALUES(1,0)")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("INSERT INTO broker_identity (version,deployment,audience) VALUES(10,$1,$2)")
+    sqlx::query("INSERT INTO broker_identity (version,deployment,audience) VALUES(11,$1,$2)")
         .bind(deployment.id().as_str())
         .bind(Audience::random().as_str())
         .execute(&mut *tx)
@@ -412,6 +415,14 @@ pub enum MissingMigration {
         self.upgrade_section()
     )]
     LauncherEnrolment,
+    /// The ledger knows only the launches of agents, none of a trusted app.
+    #[error(
+        "the database lacks migration 0019. With warden stopped, apply \
+         crates/broker/postgres/0019_app_launches.sql as the owner of the schema: see \"{}\" in \
+         docs/upgrading.md",
+        self.upgrade_section()
+    )]
+    AppLaunches,
 }
 
 impl MissingMigration {
@@ -427,7 +438,8 @@ impl MissingMigration {
             | Self::TailscaleChildren
             | Self::ApproverDevices
             | Self::ApprovalsByDevice
-            | Self::LauncherEnrolment => "Upgrading from 0.38.0",
+            | Self::LauncherEnrolment
+            | Self::AppLaunches => "Upgrading from 0.38.0",
         }
     }
 }
@@ -468,7 +480,8 @@ pub(crate) async fn missing_migration(
             Some(7) => Some(MissingMigration::ApproverDevices),
             Some(8) => Some(MissingMigration::ApprovalsByDevice),
             Some(9) => Some(MissingMigration::LauncherEnrolment),
-            Some(10..) => None,
+            Some(10) => Some(MissingMigration::AppLaunches),
+            Some(11..) => None,
         }
     })
 }
@@ -556,7 +569,8 @@ pub async fn open_audit_log(deployment: &Deployment, read_only: bool) -> Result<
             | MissingMigration::TailscaleChildren
             | MissingMigration::ApproverDevices
             | MissingMigration::ApprovalsByDevice
-            | MissingMigration::LauncherEnrolment,
+            | MissingMigration::LauncherEnrolment
+            | MissingMigration::AppLaunches,
         ) => Ok(pool),
     }
 }

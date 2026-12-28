@@ -9,7 +9,7 @@ use warden_broker_proto::{
     operation::{Operation, Principal},
 };
 
-use super::{Error, Ledger, Tx, entry, lease_over, principal, steps_left};
+use super::{Error, Ledger, Tx, entry, lease_over, principal, role_over, steps_left};
 use crate::audit::{AuditEvent, Log};
 use crate::requests::launches::Ending;
 use crate::requests::revocation::{commit_ending, end_access};
@@ -102,8 +102,23 @@ impl EndedBy {
 ///
 /// Nor is one that was not sent when its launch closed ended again: that is what ended it, also
 /// if the clock was unusable then and [`stop_launch`] recorded nothing.
+///
+/// `$launch_over` is SQL for whether the launch of the operation `o` is over at `$2` by itself: by
+/// its lease, or by the role of its app. The steps that a deployment had left ended by that.
 macro_rules! stop_those {
     ($which:literal) => {
+        stop_those!(
+            $which,
+            concat!(
+                "(",
+                lease_over!("o.principal", "o.generation", "$2"),
+                " OR ",
+                role_over!("$2"),
+                ")"
+            )
+        )
+    };
+    ($which:literal, $launch_over:expr) => {
         concat!(
             "UPDATE proxy_operations o SET stopped=true, changed=$1, ended_by=$3,
                 phase=CASE WHEN phase='consumed' THEN phase ELSE 'revoked' END
@@ -116,7 +131,7 @@ macro_rules! stop_those {
             "       AND $3 IN ('owner','agent revoked','broker restarted',
                                'automatic approval rule stopped','agent key changed')
                     AND NOT ",
-            lease_over!("o.principal", "o.generation", "$2"),
+            $launch_over,
             ")) AND (live_until>$2 OR ($3='owner' AND phase<>'consumed')) AND ",
             $which,
             " RETURNING phase,envelope"
@@ -126,6 +141,9 @@ macro_rules! stop_those {
 
 /// What ended the approval of the operation `id` before it was sent, as of `now`, or of a
 /// deployment before its last step. `None` if nothing did.
+///
+/// The launch of an app that is no launcher any more counts as closed, unless its lease is over
+/// too: that is also what the sweep makes of it.
 ///
 /// # Errors
 /// Storage failures.
@@ -146,7 +164,10 @@ pub(crate) async fn ending_of(
                          THEN 'agent revoked'
                      WHEN ",
         lease_over!("o.principal", "o.generation", "$2"),
-        "                THEN 'launch not renewed' END
+        "                THEN 'launch not renewed'
+                     WHEN ",
+        role_over!("$2"),
+        "                THEN 'launch closed' END
          FROM proxy_operations o WHERE o.operation=$1"
     ))
     .bind(id.as_str())
@@ -236,13 +257,20 @@ pub(crate) async fn stop_agent(
         return Ok(Vec::new());
     }
     let by = EndedBy::AgentRevoked;
-    let stopped = sqlx::query(stop_those!("principal=$4"))
-        .bind(now)
-        .bind(now)
-        .bind(by.as_str())
-        .bind(principal(&Principal::Agent(agent.clone())))
-        .fetch_all(&mut **tx)
-        .await?;
+    // An agent can be revoked before migration 0019 is applied, which adds the column that
+    // `lease_over` reads. This finds the same launches: that of an app has no `agent`.
+    let stopped = sqlx::query(stop_those!(
+        "principal=$4",
+        "EXISTS (SELECT 1 FROM proxy_launches l
+                 WHERE (l.agent,l.generation)=(substr(o.principal,7),o.generation)
+                     AND l.confirmed_before<=$2)"
+    ))
+    .bind(now)
+    .bind(now)
+    .bind(by.as_str())
+    .bind(principal(&Principal::Agent(agent.clone())))
+    .fetch_all(&mut **tx)
+    .await?;
     Ok(stopped_events(&stopped, by)?)
 }
 

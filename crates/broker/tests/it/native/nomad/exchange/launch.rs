@@ -114,7 +114,7 @@ impl Fixture {
     }
 
     /// Register the launch, or renew its lease.
-    async fn renew(&self) {
+    pub(crate) async fn renew(&self) {
         let registered = self.post("register", &self.registration).await;
         assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
     }
@@ -164,13 +164,13 @@ impl Fixture {
     }
 
     /// Approve the request at `url` as the owner does.
-    async fn approve(&self, url: &str) {
+    pub(crate) async fn approve(&self, url: &str) {
         let token = url.strip_prefix("/approve/").unwrap();
         let done = self.broker.approve(token, Window::M15).await;
         assert_eq!(done.status, StatusCode::OK, "{}", done.body);
     }
 
-    async fn status(&self, reference: &Value) -> String {
+    pub(crate) async fn status(&self, reference: &Value) -> String {
         let answer = self.post("status", reference).await;
         assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
         answer.json()["status"].as_str().unwrap().to_owned()

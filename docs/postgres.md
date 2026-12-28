@@ -410,8 +410,38 @@ It deletes nothing, and every row that is there stays as it is. The service role
 keeps only `SELECT` on this table, which the schema owner writes.
 
 Last, it changes `broker_identity.version` from 9, which 0017 sets, to 10, the only value that the table
-then takes. Fresh installations and offline SQLite imports apply it themselves. For an existing
+then takes until 0019. Fresh installations and offline SQLite imports apply it themselves. For an existing
 installation, apply it as 0014 is, after 0017 and before you start the new broker, as [Upgrading from
+0.38.0](upgrading.md#upgrading-from-0380) says. Without it, the new release refuses what it refuses [without
+0010](#migration-0010), and names this file.
+
+### Migration 0019
+
+[0019_app_launches.sql](../crates/broker/postgres/0019_app_launches.sql) lets the table `proxy_launches` hold the
+launches of trusted apps with the role `launcher`, beside those of agents. No route makes one yet. It adds these
+columns:
+
+- `launcher_app`: the ID of the app, not its name: a removed app leaves its name free for another.
+- `principal`: whose launch it is, `agent:<name>` or `launcher:<app id>`, as `proxy_operations` and `proxy_closed`
+  name it. The database makes it from the other columns. With `generation` it is now the primary key, so two
+  apps, or an app and an agent, can have the same generation. `agent` and `generation` stay unique together.
+- `provider`, `project_label` and `session_label`: what the app says of its session.
+- `credential_hash`: the SHA-256 of the credential of the launch. The credential itself is not stored.
+- `is_open`: whether an app's launch is not in `proxy_closed` yet, for an index with just those. Whether a launch
+  was closed is what `proxy_closed` says.
+
+A row is of an agent or of an app, which the database checks. That of an agent has `agent`, which must exist,
+`repository`, `target`, `goal`, `origin` and `revision`, as before, and none of the new columns but `principal`.
+That of an app has none of those six, which can now be null for it, and has all of the others.
+
+It deletes nothing, and every launch that is there stays as it is. PostgreSQL writes the table again for the new
+columns. Three more indexes keep the broker from reading every launch that an app ever had: by `principal` with the
+end of the lease, only of launches that are open, by `principal` with the start, and by `principal` with the
+session. The service role needs no new privilege.
+
+Last, it changes `broker_identity.version` from 10, which 0018 sets, to 11, the only value that the table
+then takes. Fresh installations and offline SQLite imports apply it themselves. For an existing
+installation, apply it as 0014 is, after 0018 and before you start the new broker, as [Upgrading from
 0.38.0](upgrading.md#upgrading-from-0380) says. Without it, the new release refuses what it refuses [without
 0010](#migration-0010), and names this file.
 

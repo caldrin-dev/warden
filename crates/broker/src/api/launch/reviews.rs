@@ -354,9 +354,13 @@ impl Reviews {
 
     /// Forget every call of `who`'s launch `generation`.
     pub(crate) fn end_launch(&self, who: &Principal, generation: &Id) {
-        if let Principal::Agent(agent) = who {
-            self.lock()
-                .retain(|_, review| !review.is_of(agent, generation));
+        match who {
+            Principal::Agent(agent) => {
+                self.lock()
+                    .retain(|_, review| !review.is_of(agent, generation));
+            }
+            // Every call that is held is of an agent: see `Review::agent`.
+            Principal::Delegate(_) | Principal::Launcher(_) => {}
         }
     }
 

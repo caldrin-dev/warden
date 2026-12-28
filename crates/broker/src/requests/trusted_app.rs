@@ -4,6 +4,7 @@
 
 use sqlx::{PgConnection, Row as _};
 use warden_broker_proto::approver::UnixSeconds;
+use warden_broker_proto::operation::Principal;
 use warden_broker_proto::signing::Audience;
 use warden_broker_proto::{
     Access, AgentName, AppName, AppRole, CreateRequest, ENROLMENT_NAMESPACE, Id, RequestStatus,
@@ -11,6 +12,7 @@ use warden_broker_proto::{
 };
 
 use super::approve::approve_row;
+use super::launches::{Retired, close_launches_of};
 use super::transition::detached;
 use super::{LinkHash, RequestError, Requests, WriteTx, commit_recorded, parse, sha256_hex};
 use crate::agents::{AgentPublicKey, is_agent_key, is_agent_name};
@@ -212,9 +214,30 @@ struct Enabling<'a> {
     terms: &'a TrustedAppTerms,
     now: i64,
     ends_at: i64,
+    /// The time when the transaction had the write lock.
+    stored_at: i64,
 }
 
 impl Enabling<'_> {
+    /// End the launches of the app `who` if this gives it the role `launcher` again after a time
+    /// without it, also if that is over only since the owner approved. Before [`Enabling::store`],
+    /// which gives the role. A role that goes on ends none.
+    ///
+    /// Only a server approves, and none runs on a database without the table that this reads.
+    async fn end_launches(
+        &self,
+        tx: &mut WriteTx,
+        who: &Principal,
+    ) -> Result<Vec<Retired>, RequestError> {
+        let goes_on = |(_, until): &(Id, Option<i64>)| until.is_some_and(|at| at > self.stored_at);
+        match self.terms.role {
+            AppRole::Launcher if !self.terms.existing.as_ref().is_some_and(goes_on) => {
+                close_launches_of(tx, who, self.stored_at).await
+            }
+            AppRole::Launcher | AppRole::ApprovalScreen => Ok(Vec::new()),
+        }
+    }
+
     /// Store the app with `key`, if it is new, and its role in place of the one it had. The caller
     /// holds the write lock and checked that nothing else has the name or the key.
     async fn store(
@@ -356,11 +379,12 @@ impl Requests {
             ends_at,
             passkey_id: passkey_id.to_owned(),
         };
-        let (mut tx, passkey, events) = assertion
+        let (mut tx, passkey, mut events) = assertion
             .begin_recorded(&self.audit, &self.pool, |passkey| vec![entry(passkey)])
             .await?;
         // The time again: waiting for the write lock may have taken long.
-        approve_row(&mut tx, id, link.as_str(), None, self.clock.now()).await?;
+        let stored_at = self.clock.now();
+        approve_row(&mut tx, id, link.as_str(), None, stored_at).await?;
         let asked = asked_in(&mut tx, id).await?;
         let key = check(&mut tx, &asked).await?;
         let current = TrustedAppTerms {
@@ -377,9 +401,16 @@ impl Requests {
             terms,
             now,
             ends_at,
+            stored_at,
         };
+        let who = Principal::Launcher(app_id.clone());
+        let ended = enabling.end_launches(&mut tx, &who).await?;
         enabling.store(&mut tx, &app_id, &key, &passkey).await?;
+        events.extend(ended.iter().flat_map(|launch| launch.events.clone()));
         commit_recorded(&self.audit, tx, events).await?;
+        for launch in &ended {
+            self.forget_launch(&who, &launch.generation, &launch.cancelled);
+        }
         self.bus.publish(id);
         Ok(ends)
     }

@@ -16,10 +16,13 @@ use crate::audit_cutover::UNDO_CUTOVER;
 use crate::common::own_database::OwnDatabase;
 
 mod added_tables;
+mod app_launches;
 mod approvals_by_device;
 mod approver_devices;
 mod catalog;
 mod launcher_enrolment;
+mod one_approval_path;
+mod request_sets;
 
 const CUTOVER: &str = include_str!("../../postgres/0009_audit_cutover.sql");
 const ONE_PATH: &str = include_str!("../../postgres/0010_one_approval_path.sql");
@@ -30,17 +33,38 @@ const CHILDREN: &str = include_str!("../../postgres/0015_tailscale_children.sql"
 const DEVICES: &str = include_str!("../../postgres/0016_approver_devices.sql");
 const BY_DEVICE: &str = include_str!("../../postgres/0017_approvals_by_device.sql");
 const ENROLMENT: &str = include_str!("../../postgres/0018_launcher_enrolment.sql");
-/// What 0018 changed but for the version. Its constraints and its index go with their columns.
+const APP_LAUNCHES: &str = include_str!("../../postgres/0019_app_launches.sql");
+/// What 0019 changed but for the version. Its other constraints and its indexes go with their
+/// columns.
+macro_rules! undo_app_launches {
+    () => {
+        "ALTER TABLE proxy_launches DROP CONSTRAINT proxy_launches_of_agent, \
+             DROP COLUMN principal, DROP COLUMN launcher_app, DROP COLUMN provider, \
+             DROP COLUMN project_label, DROP COLUMN session_label, DROP COLUMN credential_hash, \
+             DROP COLUMN is_open, ALTER COLUMN agent SET NOT NULL, \
+             ALTER COLUMN target SET NOT NULL, ALTER COLUMN goal SET NOT NULL, \
+             ALTER COLUMN origin SET NOT NULL, ALTER COLUMN repository SET NOT NULL, \
+             ALTER COLUMN revision SET NOT NULL, \
+             ADD CONSTRAINT proxy_launches_pkey PRIMARY KEY (agent, generation); "
+    };
+}
+use undo_app_launches;
+/// What 0018 changed but for the version, and 0019. Its constraints and its index go with their
+/// columns.
 macro_rules! undo_enrolment {
     () => {
-        "ALTER TABLE proxy_launcher_policy DROP COLUMN launcher_app, DROP COLUMN repository_id, \
-             DROP COLUMN permission, ALTER COLUMN agent SET NOT NULL, \
-             ALTER COLUMN fingerprint SET NOT NULL, ALTER COLUMN target SET NOT NULL, \
-             ALTER COLUMN origin SET NOT NULL; "
+        concat!(
+            undo_app_launches!(),
+            "ALTER TABLE proxy_launcher_policy DROP COLUMN launcher_app, \
+                 DROP COLUMN repository_id, DROP COLUMN permission, \
+                 ALTER COLUMN agent SET NOT NULL, ALTER COLUMN fingerprint SET NOT NULL, \
+                 ALTER COLUMN target SET NOT NULL, ALTER COLUMN origin SET NOT NULL; "
+        )
     };
 }
 use undo_enrolment;
-/// What 0017 changed but for the version, and 0018. Its constraints go with their columns.
+/// What 0017 changed but for the version, and what came after. Its constraints go with their
+/// columns.
 macro_rules! undo_by_device {
     () => {
         concat!(
@@ -54,7 +78,7 @@ macro_rules! undo_by_device {
     };
 }
 use undo_by_device;
-/// What 0017 and 0018 changed, which came after, goes too.
+/// What 0017 to 0019 changed, which came after, goes too.
 const UNDO_DEVICES: &str = concat!(
     undo_by_device!(),
     "DROP TABLE approver_devices; \
@@ -63,7 +87,7 @@ const UNDO_DEVICES: &str = concat!(
      ALTER TABLE broker_identity \
          ADD CONSTRAINT broker_identity_version_check CHECK (version = 7)"
 );
-/// What 0016 to 0018 changed, which came after, goes too.
+/// What 0016 to 0019 changed, which came after, goes too.
 const UNDO_CHILDREN: &str = concat!(
     undo_by_device!(),
     "DROP TABLE approver_devices, tailscale_children; \
@@ -236,7 +260,7 @@ impl Server {
             "\"Upgrading from 0.36.0\" in docs/upgrading.md"
         } else if file.starts_with("0011") {
             "\"Upgrading from 0.37.0\" in docs/upgrading.md"
-        } else if ["0012", "0014", "0015", "0016", "0017", "0018"].contains(&&file[..4]) {
+        } else if ["0012", "0014", "0015", "0016", "0017", "0018", "0019"].contains(&&file[..4]) {
             "\"Upgrading from 0.38.0\" in docs/upgrading.md"
         } else {
             "docs/postgres.md"
@@ -269,6 +293,7 @@ impl Server {
         });
         let said = refused.to_string();
         let number = match migration {
+            APP_LAUNCHES => "0019",
             ENROLMENT => "0018",
             BY_DEVICE => "0017",
             DEVICES => "0016",
@@ -408,6 +433,7 @@ fn without_0009_a_change_that_gives_access_names_it_and_works_once_it_is_applied
     server.change(DEVICES);
     server.change(BY_DEVICE);
     server.change(ENROLMENT);
+    server.change(APP_LAUNCHES);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -437,34 +463,6 @@ fn without_0009_the_commands_on_the_log_work() {
     server.change(CUTOVER);
 }
 
-#[test]
-fn without_0010_a_change_that_gives_access_names_it_and_the_others_work() {
-    let server = Server::new(&[
-        UNDO_CHILDREN,
-        UNDO_APPROVERS,
-        UNDO_UNSENT,
-        UNDO_SETS,
-        UNDO_ONE_PATH,
-        PROXY_RULES,
-    ]);
-    for args in GIVING {
-        server.names(args, "0010_one_approval_path.sql");
-    }
-    server.succeeds(&["audit", "verify"]);
-    server.succeeds(REMOVE_PASSKEY);
-    server.succeeds(&["agent", "revoke", "bot"]);
-    assert_eq!(server.logged("agent_revoked"), 1);
-    server.change(ONE_PATH);
-    server.change(SETS);
-    server.change(UNSENT);
-    server.change(APPROVERS);
-    server.change(CHILDREN);
-    server.change(DEVICES);
-    server.change(BY_DEVICE);
-    server.change(ENROLMENT);
-    server.succeeds(&["agent", "add", "other"]);
-}
-
 /// Session settings under which a migration does not find the state schema first. The tables are
 /// found on both of the first paths, and the views would go to the wrong schema.
 const NOT_FIRST: [&str; 3] = [
@@ -472,176 +470,6 @@ const NOT_FIRST: [&str; 3] = [
     "SELECT set_config('search_path', 'missing_schema,public,' || current_schema(), false)",
     "SELECT set_config('search_path', 'missing_schema', false)",
 ];
-
-/// Each time in an operator's words, and nothing has changed after it.
-#[test]
-fn the_database_refuses_0010_where_it_does_not_belong() {
-    let version = "SELECT version FROM broker_identity";
-    // What 0010 would make of this request again is `agent`.
-    let request = "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body,
-             approval_token_hash, status, created_at, expires_at, decided_at, ended_by)
-         VALUES ('ended', 'bot', '', 'd', '{}', 't', 'cancelled', 1, 3, 2, 'caller timeout')";
-    let kept = "SELECT count(*) FROM requests WHERE ended_by = 'caller timeout'";
-
-    let server = Server::new(&[request]);
-    server.refuses(ONE_PATH, "already applied");
-    assert_eq!((server.count(version), server.count(kept)), (10, 1));
-
-    let server = Server::new(&[
-        UNDO_CHILDREN,
-        UNDO_APPROVERS,
-        UNDO_UNSENT,
-        UNDO_SETS,
-        UNDO_ONE_PATH,
-        PROXY_RULES,
-        UNDO_CUTOVER,
-    ]);
-    server.refuses(ONE_PATH, "lacks migration 0009");
-    assert_eq!(server.count(version), 1);
-
-    let server = Server::new(&[
-        UNDO_CHILDREN,
-        UNDO_APPROVERS,
-        UNDO_UNSENT,
-        UNDO_SETS,
-        UNDO_ONE_PATH,
-        PROXY_RULES,
-    ]);
-    with_database(&server.db(), async |pool| {
-        let running = BrokerLease::claim(pool, || ()).await.unwrap();
-        server.refuses(ONE_PATH, "a broker");
-        drop(running);
-    });
-    for path in NOT_FIRST {
-        server.refuses_after(path, ONE_PATH, "put the state schema");
-    }
-    assert_eq!(server.count(version), 2);
-    let added = "SELECT count(*) FROM pg_attribute WHERE attrelid = 'requests'::regclass
-                 AND attname = 'listened' AND NOT attisdropped";
-    assert_eq!(server.count(added), 0);
-}
-
-#[test]
-fn without_0011_a_change_that_gives_access_names_it_and_the_others_work() {
-    let server = Server::new(&[UNDO_CHILDREN, UNDO_APPROVERS, UNDO_UNSENT, UNDO_SETS]);
-    for args in GIVING {
-        server.names(args, "0011_request_sets.sql");
-    }
-    server.succeeds(&["audit", "verify"]);
-    server.succeeds(REMOVE_PASSKEY);
-    server.succeeds(&["agent", "revoke", "bot"]);
-    server.change(SETS);
-    server.change(UNSENT);
-    server.change(APPROVERS);
-    server.change(CHILDREN);
-    server.change(DEVICES);
-    server.change(BY_DEVICE);
-    server.change(ENROLMENT);
-    server.succeeds(&["agent", "add", "other"]);
-}
-
-#[test]
-fn the_database_refuses_0011_where_it_does_not_belong() {
-    let version = "SELECT version FROM broker_identity";
-    Server::new(&[]).refuses(SETS, "already applied");
-    let earlier = Server::new(&[
-        UNDO_CHILDREN,
-        UNDO_APPROVERS,
-        UNDO_UNSENT,
-        UNDO_SETS,
-        UNDO_ONE_PATH,
-        PROXY_RULES,
-    ]);
-    earlier.refuses(SETS, "lacks migration 0010");
-    assert_eq!(earlier.count(version), 2);
-
-    let server = Server::new(&[UNDO_CHILDREN, UNDO_APPROVERS, UNDO_UNSENT, UNDO_SETS]);
-    // 0.37.0 would serve on beside it until it loses its connections.
-    with_database(&server.db(), async |pool| {
-        let running = BrokerLease::claim(pool, || ()).await.unwrap();
-        server.refuses(SETS, "a broker");
-        drop(running);
-    });
-    for path in NOT_FIRST {
-        server.refuses_after(path, SETS, "put the state schema");
-    }
-    assert_eq!(server.count(version), 3);
-    let added = "SELECT count(*) FROM pg_attribute WHERE attrelid = 'requests'::regclass
-                 AND attname = 'set_id' AND NOT attisdropped";
-    assert_eq!(server.count(added), 0);
-}
-
-#[test]
-fn without_0012_a_change_that_gives_access_names_it_and_the_others_work() {
-    let server = Server::new(&[UNDO_CHILDREN, UNDO_APPROVERS, UNDO_UNSENT]);
-    for args in GIVING {
-        server.names(args, "0012_operation_not_sent.sql");
-    }
-    server.succeeds(&["audit", "verify"]);
-    server.succeeds(REMOVE_PASSKEY);
-    server.succeeds(&["agent", "revoke", "bot"]);
-    server.change(UNSENT);
-    server.change(APPROVERS);
-    server.change(CHILDREN);
-    server.change(DEVICES);
-    server.change(BY_DEVICE);
-    server.change(ENROLMENT);
-    server.succeeds(&["agent", "add", "other"]);
-}
-
-#[test]
-fn the_database_refuses_0012_where_it_does_not_belong() {
-    let version = "SELECT version FROM broker_identity";
-    Server::new(&[]).refuses(UNSENT, "already applied");
-    let earlier = Server::new(&[UNDO_CHILDREN, UNDO_APPROVERS, UNDO_UNSENT, UNDO_SETS]);
-    earlier.refuses(UNSENT, "lacks migration 0011");
-    assert_eq!(earlier.count(version), 3);
-
-    let server = Server::new(&[UNDO_CHILDREN, UNDO_APPROVERS, UNDO_UNSENT]);
-    with_database(&server.db(), async |pool| {
-        let running = BrokerLease::claim(pool, || ()).await.unwrap();
-        server.refuses(UNSENT, "a broker");
-        drop(running);
-    });
-    for path in NOT_FIRST {
-        server.refuses_after(path, UNSENT, "put the state schema");
-    }
-    assert_eq!(server.count(version), 4);
-}
-
-/// A new key ends the grant of a rule whose decision lost it, which only the request still names.
-#[test]
-fn after_0011_a_new_key_ends_a_grant_that_its_decision_lost() {
-    let upgraded = Server::new(&[UNDO_CHILDREN, UNDO_APPROVERS, UNDO_UNSENT, UNDO_SETS]);
-    upgraded.change(SETS);
-    upgraded.change(UNSENT);
-    upgraded.change(APPROVERS);
-    upgraded.change(CHILDREN);
-    upgraded.change(DEVICES);
-    upgraded.change(BY_DEVICE);
-    upgraded.change(ENROLMENT);
-    for server in [Server::new(&[]), upgraded] {
-        server.change(
-            "INSERT INTO automatic_rules (id, agent, repository, extras, revision, state, generation)
-                 VALUES (repeat('1', 32), 'bot', 'nas', '', 1, 'enabled', 1);
-             INSERT INTO automatic_rule_versions (rule_id, revision, scope, passkey_id, created_at)
-                 VALUES (repeat('1', 32), 1, '{}', 'passkey-1', 1);
-             INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, approval_token_hash,
-                                   status, created_at, expires_at, decided_at)
-                 VALUES (repeat('2', 32), 'bot', '', '', '{}', 'automatic:1', 'approved', 1, 2, 1);
-             INSERT INTO grants (id, request_id, agent, window_secs, not_before, not_after, view)
-                 VALUES (repeat('3', 32), repeat('2', 32), 'bot', 60, 1, 99999999999, '{}');
-             INSERT INTO automatic_decisions (request_id, rule_id, revision, reused)
-                 VALUES (repeat('2', 32), repeat('1', 32), 1, 0)",
-        );
-        server.succeeds(&["agent", "set-key", "bot", PUBLIC_KEY]);
-        let ended = "SELECT count(*) FROM grants g JOIN requests r ON r.id = g.request_id
-                     WHERE g.revoked_by = 'agent key changed' AND r.status = 'revoked'";
-        assert_eq!(server.count(ended), 1);
-        assert_eq!(server.logged("grant_revoked"), 1);
-        assert_eq!(server.waiting(), 0);
-    }
-}
 
 impl Server {
     /// Every column, constraint, index, view and function of its database.
@@ -671,113 +499,6 @@ impl Server {
             .unwrap()
         })
     }
-}
-
-/// A database made by 0001 to 0010 and one made with 0011 have the same.
-#[test]
-fn applying_0011_leaves_what_a_new_database_has() {
-    let new = Server::new(&[]).schema();
-    let earlier = Server::new(&[UNDO_CHILDREN, UNDO_APPROVERS, UNDO_UNSENT, UNDO_SETS]);
-    assert_ne!(earlier.schema(), new);
-    earlier.change(SETS);
-    earlier.change(UNSENT);
-    earlier.change(APPROVERS);
-    earlier.change(CHILDREN);
-    earlier.change(DEVICES);
-    earlier.change(BY_DEVICE);
-    earlier.change(ENROLMENT);
-    assert_eq!(earlier.schema(), new);
-    let counted = "requests counted_by_set boolean NO false";
-    assert!(new.iter().any(|line| line == counted), "{new:#?}");
-    // Replacing a function drops its path, and then the session decides which tables it changes.
-    let keys = "CREATE OR REPLACE FUNCTION state.invalidate_agent_rules()";
-    let of_keys = new.iter().find(|line| line.starts_with(keys)).unwrap();
-    let path = "SET search_path TO 'pg_catalog', 'state', 'pg_temp'";
-    assert!(of_keys.contains(path), "{of_keys}");
-    let named = |line: &&String| line.starts_with("automatic_decisions_for_one ");
-    let limits: Vec<_> = new.iter().filter(named).collect();
-    assert_eq!(
-        limits,
-        ["automatic_decisions_for_one CHECK (((grant_id IS NULL) OR (operation IS NULL)))"]
-    );
-}
-
-/// A role or a database can have limits that are shorter than what 0010 waits for.
-#[test]
-fn a_limit_on_statements_or_locks_does_not_stop_0010() {
-    let server = Server::new(&[
-        UNDO_CHILDREN,
-        UNDO_APPROVERS,
-        UNDO_UNSENT,
-        UNDO_SETS,
-        UNDO_ONE_PATH,
-        PROXY_RULES,
-    ]);
-    let lock = with_database(&server.db(), async |pool| {
-        let mut tx = pool.begin().await.unwrap();
-        sqlx::raw_sql("SET LOCAL statement_timeout TO '2s'; SET LOCAL lock_timeout TO '1ms'")
-            .execute(&mut *tx)
-            .await
-            .unwrap();
-        sqlx::raw_sql(ONE_PATH).execute(&mut *tx).await.unwrap();
-        let lock: String = sqlx::query_scalar("SELECT current_setting('lock_timeout')")
-            .fetch_one(&mut *tx)
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-        lock
-    });
-    assert_eq!(lock, "30s");
-    assert_eq!(server.count("SELECT version FROM broker_identity"), 3);
-}
-
-/// What ended the requests of an earlier version is read from what it stored of them.
-#[test]
-fn applying_0010_says_what_ended_the_earlier_requests() {
-    let server = Server::new(&[
-        UNDO_CHILDREN,
-        UNDO_APPROVERS,
-        UNDO_UNSENT,
-        UNDO_SETS,
-        UNDO_ONE_PATH,
-        PROXY_RULES,
-    ]);
-    // The id of each is the cause it should get, after a number.
-    server.change(
-        "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, approval_token_hash,
-                               status, error, created_at, expires_at, decided_at)
-         SELECT id, 'bot', '', id, body, id, status, error, 1, 3, decided_at FROM (VALUES
-            ('1:owner', 'denied', '{}', NULL, 2),
-            ('2:agent', 'cancelled', '{}', NULL, 2),
-            ('3:no answer', 'expired', '{\"access\":{\"kind\":\"ssh\"}}', NULL, 3),
-            ('4:no answer', 'expired',
-             '{\"access\":{\"kind\":\"github_token\",\"repositories\":[\"example/service\"]}}', NULL, 3),
-            ('5:no repositories named', 'expired', '{\"access\":{\"kind\":\"github_token\"}}', NULL, 2),
-            ('6:agent revoked', 'revoked', '{}', NULL, 2),
-            ('7:', 'revoked', '{}', NULL, 2),
-            ('8:not notified', 'error', '{}', 'could not notify the owner: offline', 2),
-            ('9:', 'error', '{}', 'another failure', 2),
-            ('10:', 'approved', '{}', NULL, 2),
-            ('11:', 'pending', '{}', NULL, NULL),
-            -- Its time ran out before a broker that needs a repository started.
-            ('12:no answer', 'expired', '{\"access\":{\"kind\":\"github_token\"}}', NULL, 3),
-            ('13:no answer', 'expired', '{\"access\":{\"kind\":\"github_token\"}}', NULL, 4)
-            ) AS old (id, status, body, error, decided_at);
-         INSERT INTO grants (id, request_id, agent, window_secs, not_before, not_after, view)
-         VALUES ('grant', '7:', 'bot', 1, 1, 2, '{}')",
-    );
-    server.change(ONE_PATH);
-    server.change(SETS);
-    server.change(UNSENT);
-    server.change(APPROVERS);
-    server.change(CHILDREN);
-    server.change(DEVICES);
-    server.change(BY_DEVICE);
-    server.change(ENROLMENT);
-    let wrong = "SELECT count(*) FROM requests
-                 WHERE COALESCE(ended_by, '') <> split_part(id, ':', 2)";
-    assert_eq!(server.count(wrong), 0);
-    assert_eq!(server.count("SELECT count(*) FROM requests"), 13);
 }
 
 #[test]

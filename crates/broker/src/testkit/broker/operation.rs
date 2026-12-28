@@ -12,7 +12,8 @@ use crate::requests::{Clock as _, begin, commit_recorded};
 impl TestBroker {
     /// Approve `op` as the owner does on the page of its request: the request, its row in the
     /// ledger and the audit entry are one commit. A delegate has no requests of its own, so
-    /// the request is that of the agent with the same name.
+    /// the request is that of the agent with the same name. Nor has a trusted app: there it is
+    /// that of the agent that asked to trust the app.
     ///
     /// # Errors
     /// Those of the ledger. Nothing is stored then.
@@ -22,8 +23,17 @@ impl TestBroker {
     pub async fn approve_call(&self, op: &Operation) -> Result<(), Error> {
         let (state, scope) = (self.state(), op.scope());
         let agent = match &scope.principal {
-            Principal::Agent(name) => name.as_str(),
-            Principal::Delegate(name) => name.as_str(),
+            Principal::Agent(name) => name.to_string(),
+            Principal::Delegate(name) => name.to_string(),
+            Principal::Launcher(app) => sqlx::query_scalar(
+                "SELECT asked.agent FROM trusted_app_roles held
+                 JOIN requests asked ON asked.id = held.request_id
+                 WHERE held.app_id = $1 LIMIT 1",
+            )
+            .bind(app.as_str())
+            .fetch_one(&state.pool)
+            .await
+            .expect("the agent that asked to trust the app"),
         };
         let request = warden_broker_proto::CreateRequest {
             goal: "check status".parse().expect("goal"),
