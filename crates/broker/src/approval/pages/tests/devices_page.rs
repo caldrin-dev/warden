@@ -45,9 +45,9 @@ fn outdated() -> DeviceInfo {
 /// cannot be read.
 fn rules(phone: &DeviceInfo) -> [DeviceRule; 3] {
     [
-        "build-agent can deploy any version of job demo in namespace default on scheduler, until \
+        "build-agent can deploy any version of job web in namespace default on scheduler, until \
          2027-01-22 08:00:00 UTC",
-        "build-agent can restart job demo in namespace default on scheduler, with no end date",
+        "build-agent can restart job web in namespace default on scheduler, with no end date",
         "build-agent has a rule that cannot be read",
     ]
     .map(|words| saved(phone, words))
