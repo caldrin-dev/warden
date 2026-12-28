@@ -69,6 +69,7 @@ pub mod test_wait;
     reason = "test helpers: a panic fails the test"
 )]
 pub mod testkit;
+mod upstream;
 
 /// One or more PEM certificates, each usable as a TLS trust anchor.
 fn check_ca_pem(pem: &str) -> Result<(), &'static str> {

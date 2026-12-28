@@ -1,10 +1,10 @@
 //! Git smart HTTP, with a single fixed service for each direction.
 //! The controller supplies "advertise" or "rpc\n" + the native packet bytes.
 //! It cannot choose headers, a URL or a different repository.
-use super::super::limit;
 use super::{Entry, Failure, Use, github};
 use crate::{
     AppState,
+    delegate::limit,
     github_app::InstallationToken,
     github_http::{self, Payload},
     load::BodyReservation,
@@ -85,7 +85,7 @@ struct Change<'a> {
     branch: &'a str,
 }
 #[cfg(feature = "fuzzing")]
-pub(in crate::delegate) fn packet_directions(data: &[u8]) -> (bool, Option<&str>) {
+pub(crate) fn packet_directions(data: &[u8]) -> (bool, Option<&str>) {
     (
         fetch(data).is_ok(),
         push(data).ok().map(|change| change.branch),
@@ -231,7 +231,7 @@ async fn unprotected(
     Ok(())
 }
 
-pub(in crate::delegate) struct Stream {
+pub(crate) struct Stream {
     response: reqwest::Response,
     token: InstallationToken,
     encoded: Zeroizing<String>,
@@ -412,7 +412,7 @@ impl Stream {
             }
         }
     }
-    pub(in crate::delegate) fn relay(
+    pub(crate) fn relay(
         self,
         state: AppState,
         name: DelegateName,

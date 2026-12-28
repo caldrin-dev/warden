@@ -2,7 +2,7 @@
 //! owns enforcement. Adding a service must choose every field explicitly.
 use super::intent::Action;
 
-pub(super) enum Admission {
+pub(crate) enum Admission {
     Proxy,
     Relay,
     NoExtraSlot,
@@ -22,15 +22,15 @@ pub(super) enum Outcome {
     GitStream,
 }
 
-pub(super) struct Profile {
+pub(crate) struct Profile {
     pub(super) body_limit: usize,
-    pub(super) admission: Admission,
+    pub(crate) admission: Admission,
     pub(super) budget: Budget,
     pub(super) outcome: Outcome,
 }
 
 impl Action {
-    pub(super) fn profile(&self) -> Profile {
+    pub(crate) fn profile(&self) -> Profile {
         match self {
             Self::GithubRest { .. } | Self::Github { .. } => Profile {
                 body_limit: 2 * 1024 * 1024,
@@ -73,8 +73,8 @@ impl Action {
 }
 
 impl Outcome {
-    pub(super) fn label(self, reply: &super::dispatch::Reply) -> Result<String, super::Failure> {
-        use super::dispatch::Reply;
+    pub(super) fn label(self, reply: &crate::upstream::Reply) -> Result<String, super::Failure> {
+        use crate::upstream::Reply;
         match (self, reply) {
             (Self::GitStream, Reply::Git(_)) => Ok("stream_started".into()),
             (Self::Http, Reply::Data(data)) => Ok(data["status"]

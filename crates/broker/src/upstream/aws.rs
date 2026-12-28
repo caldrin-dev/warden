@@ -153,7 +153,7 @@ async fn send(
     Ok((code, data))
 }
 
-pub(in crate::delegate) fn policy(r: &AwsRequest) -> Result<PolicyDocument, Failure> {
+pub(crate) fn policy(r: &AwsRequest) -> Result<PolicyDocument, Failure> {
     // Explicit denies also constrain permissions from resource policies.
     let mut statements = vec![
         json!({"Effect":"Allow","Action":r.actions,"Resource":r.resource}),

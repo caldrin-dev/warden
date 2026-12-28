@@ -6,14 +6,14 @@ use warden_broker_proto::{SecretName, TargetName, UnixUser, release::RepoName};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum Provider {
+pub(crate) enum Provider {
     Claude,
     Codex,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-pub(super) enum Action {
+pub(crate) enum Action {
     Aws {
         request: AwsRequest,
     },
@@ -53,7 +53,7 @@ pub(super) enum Action {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Intent {
+pub(crate) struct Intent {
     pub version: u8,
     pub session: String,
     pub generation: String,
@@ -80,7 +80,7 @@ pub(super) fn uuid(s: &str) -> bool {
             _ => lower(b),
         })
 }
-pub(super) fn path(p: &str) -> bool {
+pub(crate) fn path(p: &str) -> bool {
     p.len() <= 512 && !p.contains('%') && check_path_prefix(p).is_ok()
 }
 pub(super) fn method(m: &str) -> bool {
@@ -139,7 +139,7 @@ pub(super) fn under(p: &str, prefix: &str) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct AwsRequest {
+pub(crate) struct AwsRequest {
     pub target: TargetName,
     pub actions: Vec<String>,
     pub resource: String,
@@ -149,7 +149,7 @@ pub(super) struct AwsRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct NomadRequest {
+pub(crate) struct NomadRequest {
     pub target: TargetName,
     pub namespace: TargetName,
     pub job: TargetName,
@@ -158,7 +158,7 @@ pub(super) struct NomadRequest {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub(super) enum NomadOperation {
+pub(crate) enum NomadOperation {
     Status,
     Dispatch,
 }
@@ -173,7 +173,7 @@ impl NomadOperation {
 }
 
 impl Action {
-    pub(super) fn valid(&self, repo: &RepoName) -> bool {
+    pub(crate) fn valid(&self, repo: &RepoName) -> bool {
         match self {
             Self::Aws { request: r } => {
                 method(&r.method) && path(&r.path) && super::limit::valid_aws(r)
@@ -270,7 +270,7 @@ impl Intent {
             && v.action.valid(&v.repository))
         .then_some(v)
     }
-    pub(super) fn live(&self, now: i64) -> bool {
+    pub(crate) fn live(&self, now: i64) -> bool {
         self.issued <= now && now < self.expires
     }
 }

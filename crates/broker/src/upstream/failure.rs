@@ -10,7 +10,7 @@ use axum::{
 };
 
 #[derive(Debug)]
-pub(super) enum Failure {
+pub(crate) enum Failure {
     Invalid,
     Denied,
     Missing,

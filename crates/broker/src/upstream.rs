@@ -1,26 +1,27 @@
 //! A controller may spend an approval on the immutable operation once.
 //! Each adapter constructs its own upstream call. No endpoint returns a key.
-use super::{
-    Failure,
+use crate::audit::{AuditEvent, NativeCommitSigned};
+use crate::delegate::{
     intent::Action,
     requests::{self, Entry},
 };
-use crate::audit::{AuditEvent, NativeCommitSigned};
 use crate::{AppState, commit_signing, proxy};
 use axum::body::Bytes;
-pub(super) mod aws;
+pub(crate) mod aws;
+pub(crate) mod failure;
 mod git;
 mod github;
 mod nomad;
+use failure::Failure;
 pub(crate) use nomad::{agent_login, management_login, read_health};
 mod ssh;
-pub(super) use github::classify;
+pub(crate) use github::classify;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
 use warden_broker_proto::{DelegateName, ProxyRequest};
 #[cfg(feature = "fuzzing")]
-pub(super) use {git::packet_directions, github::graph_right};
+pub(crate) use {git::packet_directions, github::graph_right};
 
 pub(super) struct Use<'a> {
     state: &'a AppState,
@@ -65,12 +66,12 @@ impl Use<'_> {
     }
 }
 
-pub(super) enum Reply {
+pub(crate) enum Reply {
     Data(Value),
     Git(Box<git::Stream>),
 }
 
-pub(super) async fn run(
+pub(crate) async fn run(
     state: &AppState,
     delegate: &DelegateName,
     entry: &Entry,
@@ -83,7 +84,7 @@ pub(super) async fn run(
         return Err(Failure::Denied);
     }
     let (_api, _ssh) = match entry.intent.action.profile().admission {
-        super::profile::Admission::Proxy => (
+        crate::delegate::profile::Admission::Proxy => (
             Some(
                 state
                     .requests
@@ -93,7 +94,7 @@ pub(super) async fn run(
             ),
             None,
         ),
-        super::profile::Admission::Relay => {
+        crate::delegate::profile::Admission::Relay => {
             let config = crate::relay::RelayLimits::default();
             let slots = state.requests.relay_slots(
                 state.config.relay.max_sessions,
@@ -107,7 +108,7 @@ pub(super) async fn run(
                 Some(slots.try_acquire(&launch).map_err(|_| Failure::Busy)?),
             )
         }
-        super::profile::Admission::NoExtraSlot => (None, None),
+        crate::delegate::profile::Admission::NoExtraSlot => (None, None),
     };
     requests::consume(state, delegate, entry).await?;
     let grant = Use {
