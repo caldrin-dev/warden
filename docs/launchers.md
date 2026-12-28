@@ -148,7 +148,7 @@ It fails for a controller that is unknown or revoked: what you revoked is not ha
 
 A launch is one run of one session: the app tells warden "this is session X of project Y, run by this tool",
 and gets a credential for it. **A launch gives no access.** Today its credential renews and closes it, and
-does nothing else. No call of a launch asks for anything yet, so none is judged.
+has warden [describe a call](#describing-a-call). No call of a launch asks for anything yet, so none is judged.
 
 [The agent protocol](agent-protocol.md#launches-of-a-trusted-app) has the fields, the answers and the errors.
 
@@ -231,8 +231,8 @@ too. So three more limits hold, with the same answer, before anything is read:
 The answer to the registration holds the credential, `wdl_` and 43 more characters.
 
 - **It is shown once.** Warden stores only its SHA-256 digest, and cannot give it back.
-- **Keep it like a password.** Whoever holds it acts as that launch. Today that means renewing and closing it.
-  Once a launch can ask for something, whoever holds it will make that launch's calls.
+- **Keep it like a password.** Whoever holds it acts as that launch. Today that means renewing and closing it,
+  and having calls described. Once a launch can ask for something, whoever holds it will make that launch's calls.
 - It is of one launch. It opens no other launch and no other call of warden.
 - If it is lost, also because the answer never arrived, let the lease run out and register a new generation.
 
@@ -241,6 +241,34 @@ The app sends it in a header, without a signature:
 ```text
 Authorization: WardenLaunch wdl_<the rest of the credential>
 ```
+
+### Describing a call
+
+Before an app can ask for a call, it has to say what the call does, in the very words that warden will show you.
+It gets them from warden: `POST /v1/launch/describe`, with the credential and the exact bytes of the call, answers
+with the repository, the call and the SHA-256 of the bytes. The app keeps the bytes. **Nobody can ask for the call
+yet.**
+
+```json
+{"repository":"example/service","method":"POST","path":"/repos/example/service/issues",
+ "body_b64":"eyJ0aXRsZSI6Ik5pZ2h0bHkgYnVpbGQgZmFpbGVkIn0="}
+```
+
+- **Warden finds out which permissions the call needs**, from its method, path and body. An app cannot name them:
+  a field for them is refused.
+- It takes the calls that [a native controller can have classified](native-controller.md#operator-setup), and refuses
+  the others.
+- The body in the answer is the one that GitHub would get: the same JSON, written by warden without spaces between its
+  parts and with the fields of each object in alphabetical order. Of a field that is there twice, only the last counts.
+  A GraphQL query is written anew too.
+- A body that is longer than 8,192 bytes, or that [could hide
+  something](proxy-operation.md#when-a-body-is-shown-as-text), has only its size and its SHA-256.
+- **The description does not have the `accept` of the call.** It says only in which form GitHub answers a `GET`: as JSON,
+  as a diff or patch, or the raw file.
+- It changes nothing: it asks nobody, reads nothing from 1Password, and leaves no request and no entry in the audit log.
+  It does not say whether the project is enrolled for the call either.
+
+[The agent protocol](agent-protocol.md#describing-a-call) has the fields, the limits and the errors.
 
 ### The lease
 

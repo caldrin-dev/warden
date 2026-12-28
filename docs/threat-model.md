@@ -160,6 +160,9 @@ denied or expires, and it cannot be approved.
 Each [launch](launchers.md#launches) has a credential, which warden gives to the app once and stores only as a
 digest. Whoever holds it is that launch, without the app's key: they can close it, and keep it alive by
 renewing it. Once a launch can ask for something, they will make that launch's calls until the lease ends.
+They can also have warden [describe a GitHub call](launchers.md#describing-a-call) from its bytes. That reads no secret,
+calls nothing, stores nothing and gives nothing: it tells them which permissions warden finds in bytes that they have
+already. At most 8 MiB of such bytes are read at once for all launches, apart from what agents and delegates send.
 Removing the app, or its role `launcher`, ends all of its launches and their calls in the same transaction, also
 without the audit log.
 However often they renew it, that writes at most one audit entry a minute, and a renewal in between does not wait

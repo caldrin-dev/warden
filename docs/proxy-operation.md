@@ -643,7 +643,8 @@ Its operation digest is
 ### The call of a trusted app
 
 No route takes such a call yet. This is its [wire form](../crates/proto/src/launch/call.rs). The broker
-already [stores and lists it](launchers.md#calls) as a request.
+already [stores and lists it](launchers.md#calls) as a request, and [describes
+it](agent-protocol.md#describing-a-call) from its bytes.
 
 The app first describes the call and names the SHA-256 of the bytes that make it. It hands
 over the bytes once the call is approved. Three hashes hold them together:
@@ -756,8 +757,7 @@ the bytes
 `{"repository":"example/service","method":"POST","path":"/repos/example/service/issues","body_b64":"eyJ0aXRsZSI6Ik5pZ2h0bHkgYnVpbGQgZmFpbGVkIn0="}`.
 Its operation digest is
 `3e0bda2c136f1b2e4a1dd6585ce6a5060209211770f2b20de87ab08fa9b6849b`.
-These bytes are arbitrary and only for the vector. Nothing defines their format yet: that comes
-with the route that takes a call.
+[Describing a call](agent-protocol.md#describing-a-call) defines the format of these bytes.
 
 A second vector is for the escapes. Its text holds line feeds, a tab, quotes, a backslash, `/` and
 characters beyond ASCII. With the same [stored call](../fuzz/seeds/proxy_operation/call_access)

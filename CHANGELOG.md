@@ -104,6 +104,10 @@ the only way back**, and going back loses what happened since.
   agent's request does not have. No route creates one yet. The new broker needs
   [migration 0020](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380),
   which writes the table of requests again while the broker is stopped.
+- A launcher can have the broker [describe a GitHub
+  call](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#describing-a-call) from its exact bytes, with
+  `POST /v1/launch/describe` and the credential of a launch: the method, path, query and body that would be sent, and the
+  permissions that the broker finds it needs. It stores nothing and asks nobody. No call can be asked for yet.
 
 ### Changed
 
