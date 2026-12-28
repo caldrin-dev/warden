@@ -70,8 +70,8 @@ macro_rules! undo_app_launches {
     };
 }
 use undo_app_launches;
-/// What 0018 changed but for the version, and 0019. Its constraints and its index go with their
-/// columns.
+/// What 0018 changed but for the version, and what came after. Its constraints and its index go
+/// with their columns.
 macro_rules! undo_enrolment {
     () => {
         concat!(

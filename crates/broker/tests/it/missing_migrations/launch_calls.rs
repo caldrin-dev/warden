@@ -93,6 +93,7 @@ fn applying_0020_leaves_what_a_new_database_has() {
         "requests_agent_ref_fkey FOREIGN KEY (agent_ref) REFERENCES agents(name)",
         "requests_call CHECK",
         "requests_of_launcher CHECK",
+        "requests_call_kind CHECK",
         "CREATE UNIQUE INDEX requests_call_nonce ",
         "CREATE INDEX requests_of_app ",
         "requests agent text NO",
@@ -199,7 +200,9 @@ fn a_request_is_of_an_agent_or_a_call_of_an_app() {
                 "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body,
                      approval_token_hash, status, created_at, expires_at, launcher_app, call_nonce,
                      call_description)
-                 VALUES ($1, $2, 'fp', $1, '{}', $1, 'pending', 1, 2, $3, $4, $5)",
+                 VALUES ($1, $2, 'fp', $1, CASE WHEN $3::text IS NULL THEN '{}'
+                             ELSE '{\"access\": {\"kind\": \"call\", \"repository\": \"a/b\"}}' END,
+                         $1, 'pending', 1, 2, $3, $4, $5)",
             )
             .bind(id)
             .bind(agent)
@@ -244,6 +247,48 @@ fn a_request_is_of_an_agent_or_a_call_of_an_app() {
         ] {
             let refused = stored("4", agent, app, call).await;
             assert_eq!(refused.as_deref(), Some(by), "{agent} {app:?} {call:?}");
+        }
+    });
+}
+
+/// Only an app asks for a call, and it asks for nothing else. A body that cannot be read says
+/// neither, and its request can still end.
+#[test]
+fn a_request_for_a_call_is_of_an_app_and_no_other_is() {
+    let of_both = "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body,
+                       approval_token_hash, status, created_at, expires_at, launcher_app,
+                       call_nonce, call_description)
+                   VALUES ('agent', 'bot', 'fp', 'a', '{\"access\": {\"kind\": \"ssh\"}}', 'a',
+                           'pending', 1, 2, NULL, NULL, NULL),
+                          ('app', 'launcher:new', 'fp', 'b',
+                           '{\"access\": {\"kind\": \"call\", \"repository\": \"a/b\"}}', 'b',
+                           'pending', 1, 2, 'new', 'nonce', 'description')";
+    let server = Server::new(&[APPS, of_both]);
+    with_database(&server.db(), async |pool| {
+        let stored = async |id: &str, body: &str| {
+            let changed = sqlx::query("UPDATE requests SET body = $2 WHERE id = $1");
+            refused_by(changed.bind(id).bind(body).execute(pool).await)
+        };
+        let mut refused = Vec::new();
+        for (id, body) in [
+            ("agent", r#"{"access": {"kind": "call"}}"#),
+            ("app", r#"{"access": {"kind": "ssh"}}"#),
+            ("app", "{}"),
+        ] {
+            refused.push((id, stored(id, body).await));
+        }
+        let by = Some("requests_call_kind".to_owned());
+        assert_eq!(
+            refused,
+            [("agent", by.clone()), ("app", by.clone()), ("app", by)]
+        );
+        // The second is JSON, but not what the database can read as such.
+        for body in ["damaged", r#"{"access": {"kind": "\u0000"}}"#] {
+            for id in ["agent", "app"] {
+                assert_eq!(stored(id, body).await, None, "{id} {body}");
+            }
+            let ended = "UPDATE requests SET status = 'denied', ended_by = 'owner'";
+            assert_eq!(refused_by(sqlx::query(ended).execute(pool).await), None);
         }
     });
 }

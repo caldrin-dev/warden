@@ -35,11 +35,16 @@ BEGIN
     ALTER TABLE requests DROP CONSTRAINT requests_agent_fkey,
         ADD COLUMN launcher_app TEXT REFERENCES trusted_apps(id),
         ADD COLUMN agent_ref TEXT GENERATED ALWAYS AS (CASE WHEN launcher_app IS NULL THEN agent END) STORED REFERENCES agents(name),
-        -- `call_nonce` names the call for its app. `call_description` is the SHA-256 of the
-        -- description, for a repeated nonce.
+        -- `call_nonce` names the call for its app. `call_description` tells whether a repeated nonce
+        -- is for the same call: the SHA-256 of the whole canonical `CreateCall`, which is the
+        -- generation, the nonce, the repository, the call with its query and its body, and the
+        -- digest.
         ADD COLUMN call_nonce TEXT, ADD COLUMN call_description TEXT,
         ADD CONSTRAINT requests_call CHECK (num_nonnulls(call_nonce, call_description, launcher_app) IN (0, 3)),
-        ADD CONSTRAINT requests_of_launcher CHECK (launcher_app IS NULL OR agent = 'launcher:' || launcher_app);
+        ADD CONSTRAINT requests_of_launcher CHECK (launcher_app IS NULL OR agent = 'launcher:' || launcher_app),
+        -- Only an app asks for a call, and for nothing else. A body that cannot be read passes, so
+        -- that its request can still end.
+        ADD CONSTRAINT requests_call_kind CHECK (CASE WHEN json_valid(body) THEN (body::jsonb #>> '{access,kind}' IS NOT DISTINCT FROM 'call') = (launcher_app IS NOT NULL) ELSE true END);
     CREATE UNIQUE INDEX requests_call_nonce ON requests (launcher_app, call_nonce) WHERE call_nonce IS NOT NULL;
     CREATE INDEX requests_of_app ON requests (launcher_app, created_at) WHERE launcher_app IS NOT NULL;
     -- History can be searched for the repository of such a call too.
