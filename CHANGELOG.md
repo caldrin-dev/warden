@@ -27,6 +27,10 @@ the only way back**, and going back loses what happened since.
 - warden can sign in to a tailnet with that issuer, by a [Tailscale
   target](https://github.com/caldrin-dev/warden/blob/main/docs/1password-items.md#tailscale-target) that holds no secret. Doctor and
   `warden list` show the most that a call to it can be given. No agent can ask for a call yet.
+- Approval pages can say what a call to Tailscale's API does, warn when it is dangerous and list what
+  a new or changed key can do. A call that warden cannot fully read is shown as unknown, in red. No
+  target can be a tailnet yet, so no such call can be made. See [Tailscale
+  calls](https://github.com/caldrin-dev/warden/blob/main/docs/proxy-operation.md#tailscale-calls).
 - An agent can ask you to [trust an app](docs/trusted-apps.md) by the app's own key, as a launcher or as
   an approval screen, for a time that you choose. Only your passkey can approve it, on a page that says in
   red what the role allows and shows the whole fingerprint of the key. Nothing uses the roles yet. The new

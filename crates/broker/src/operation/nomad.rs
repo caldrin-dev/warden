@@ -1,8 +1,7 @@
 //! A broker-derived Nomad policy bound to one owner decision.
 use super::permission::Permission;
-use super::{Answer, Error, Guard, Sent};
+use super::{Answer, Error, Guard, Sent, digest};
 use http::{HeaderValue, Method};
-use sha2::{Digest as _, Sha256};
 use std::time::Duration;
 use warden_broker_proto::operation::{Digest, Operation, Provider, Request, Transport};
 use warden_broker_proto::signing::MAX_TARGET_LEN;
@@ -59,12 +58,6 @@ fn identity(name: &str) -> bool {
         && name
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-}
-
-fn digest(value: &str) -> Result<Digest, Error> {
-    hex::encode(Sha256::digest(value.as_bytes()))
-        .parse()
-        .map_err(|_| Error::Refused)
 }
 
 /// Determine the effective query scope and versioned adapter policy.

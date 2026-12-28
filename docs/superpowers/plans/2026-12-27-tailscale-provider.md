@@ -243,7 +243,7 @@ pub enum Provider { Nomad { namespace: String, region: String }, Tailscale { tai
 
 // crates/broker/src/operation/permission.rs
 pub enum Action { Nomad(nomad::Action), Tailscale(tailscale::Action) }
-// place() for Tailscale: Place { namespace: None, region: None }
+// place() for Tailscale: Place { namespace: None, region: None, tailnet: Some(…) }
 
 // crates/broker/src/operation/tailscale.rs
 pub struct Classification {
@@ -257,7 +257,8 @@ pub struct Classification {
 }
 pub enum Needs { Known { scopes: Vec<&'static str>, tags: Tags }, Ceiling }
 pub enum Tags { None, Ceiling, Named(Vec<String>) }
-pub fn classify(request: Request<'_>, tailnet: &str) -> Result<Classification, Error>;
+pub fn classify(request: Request<'_>, tailnet: &str) -> Result<Classification, Refusal>;
+pub enum Refusal { Call, Untagged } // its text is the reason, for the agent
 ```
 
 **Actions** (`#[serde(rename_all = "snake_case")]`, names never change meaning). The resource is in brackets.
@@ -268,16 +269,20 @@ pub fn classify(request: Request<'_>, tailnet: &str) -> Result<Classification, E
 | DNS | `read_dns`, `change_dns` |
 | Policy | `read_policy`, `preview_policy`, `validate_policy`, `replace_policy` |
 | Ways in | `list_keys`, `read_key` [key], `create_auth_key` [canonical line], `delete_key` [key], `list_device_invites`, `invite_device` [device], `list_user_invites`, `invite_user` |
-| Standing credentials | `create_oauth_client` [canonical line], `create_federated_identity` [canonical line], `create_api_token` [canonical line], `change_credential` [key] |
+| Standing credentials | `create_oauth_client` [canonical line], `create_federated_identity` [canonical line], `change_credential` [key] |
 | People | `list_users`, `read_user` [user], `change_user_role` [user], `suspend_user` [user], `restore_user` [user], `approve_user` [user], `delete_user` [user] |
 | Where data goes | `read_webhooks`, `create_webhook`, `change_webhook` [webhook], `delete_webhook` [webhook], `read_log_streaming`, `change_log_streaming`, `read_logs`, `read_network_logs`, `read_posture_integrations`, `change_posture_integrations` |
 | Settings and services | `read_settings`, `change_settings`, `read_contacts`, `change_contacts`, `read_services`, `change_service` [service], `delete_service` [service] |
 | Unknown | `unclassified { method, path }` |
 
-- The canonical line of a create-key call, from `actions/keys.rs`: `scopes=a,b;tags=tag:x,tag:y;reusable=no;ephemeral=yes;preauthorized=no;seconds=3600`, lists sorted, absent parts left out. `returns_secret` is true for the four create actions and for `create_webhook`.
-- `Tags::Named` for `create_auth_key` (the body's tags), `Tags::Ceiling` for every device action, `Tags::None` otherwise.
+- The canonical line of a create-key call, from `actions/keys.rs`: `scopes=a,b;tags=tag:x,tag:y;reusable=no;ephemeral=yes;preauthorized=no;seconds=3600`, lists sorted, absent parts left out. That of a federated identity starts with `issuer=…;subject=…;audience=…;claims=name=pattern,…`, with `%`, `;`, `,` and `=` escaped in each value, so a rule covers one exact identity. `returns_secret` is true for `create_auth_key`, `create_oauth_client`, `create_webhook` and `unclassified`, and false for `create_federated_identity`, which has no secret.
+- `keyType: api` is `unclassified`: Tailscale documents no way to create such a token. So are a scope that Tailscale does not publish, and a body with more than 20 scopes, 20 tags or 10 claims.
+- `change_credential` reads its body as a create call does, and `effects` says what the credential becomes. A body that warden cannot fully read is `unclassified`.
+- The scopes of `create_oauth_client`, `create_federated_identity` and `change_credential` are their own and those of the body, because Tailscale lets a maker give only what it holds.
+- `Refusal::Untagged`: a key or a credential that Tailscale refuses for want of a tag never reaches the owner, and the agent is told why. Part 5 returns that text.
+- `Tags::Named` for a call that creates a key or changes a credential (the body's tags, never an empty list), `Tags::Ceiling` for every device action and for any other known call whose scopes include `auth_keys` or `devices:core` (write forms), `Tags::None` otherwise. Changed while building: Tailscale makes no identity with one of these scopes and without a tag, so `delete_key` and the service calls that need `devices:core` get the ceiling's tags too. The page says so, in the same words as for a device.
 - `Needs::Ceiling` only for `unclassified`.
-- Words and danger follow the spec's table "What the owner is told". `danger()` is `None` exactly for the `list_`, `read_`, `preview_` and `validate_` actions except `read_policy`, `read_logs` and `read_network_logs`, which carry a note that is not red.
+- Words and danger follow the spec's table "What the owner is told". `danger()` is `None` exactly for the `list_`, `read_`, `preview_` and `validate_` actions except `read_policy`, `read_logs` and `read_network_logs`, which carry a note that is not red. So do `list_device_invites` and `list_user_invites`, because their answers have the invite links.
 
 ### Task 1: The provider and the patterns
 
@@ -334,9 +339,12 @@ pub async fn sweep(state: &AppState) -> usize; // deleted
 - The sweep deletes `Listing::children` whatever `Listing::skipped` says, and doctor reports a `skipped` over zero.
 - Returned headers: `content-type`, `etag`, `retry-after`. The body is whole, capped at the configured response limit and 1 MiB. `Accept-Encoding` is refused before approval, as for Nomad.
 - Before the owner is asked, in `propose`: `Needs::Known` is checked with `Ceiling::allows`. A missing scope refuses with `Tailscale target {name} may not be given {scope}: it is not in the parent identity's scopes.` and creates no request. With no ceiling read, the request is created and its page carries `Warden could not read what it may do in Tailscale. This call may be refused.`
+- Also before the owner is asked: a `PUT` or a `DELETE` of `…/keys/{key}` whose key is the target's own parent identity gets words of its own, on the page and in a rule: it changes or ends warden's own login to this tailnet. `classify` does not know the parent's client ID, so `propose` compares it. The usual words say that the credential "lives outside warden", which is wrong for this one.
 - Audit: `tailscale_child` entries `created`, `deleted`, `swept`, with `request_id` and the child's ID, never a token.
 
 ### Task 1: A call through the launch route
+
+A policy read is rehearsed against the live service in Part 7, because Tailscale's docs name extra scopes for it (`devices:core:read`, `devices:posture_attributes:read`) that the API file does not.
 
 - [ ] Write in `launch.rs` with `FakeTailscale`: `an_approved_read_is_sent_with_a_child_that_has_only_its_scope` (the fake records the child's scopes as `["devices:core:read"]`, the call's bearer as the child's token, and the child deleted afterwards), `the_parent_token_is_never_used_for_the_call`, `the_answer_is_returned_whole_with_its_etag`, `a_call_beyond_the_ceiling_is_refused_before_a_request_exists`, `an_unknown_call_gets_the_ceiling_without_federated_keys`, `an_auth_key_call_gets_the_bodys_tags`.
 - [ ] Run: fail. Implement `send.rs`, and the provider `match` at each call site the Part 1 survey lists: `api/launch/operation.rs:125,290,324,389,425,690,742,757`, `workflow.rs:153,159,174,233,373`, `requests/automatic/operation.rs:304`. Streams and deployments stay Nomad-only: a Tailscale request for either is refused. Run: pass. Commit.
@@ -349,7 +357,7 @@ pub async fn sweep(state: &AppState) -> usize; // deleted
 ### Task 3: The sweep, and rules
 
 - [ ] Write in `sweep.rs`: `a_child_left_by_a_dead_broker_is_deleted_at_start`, `a_child_younger_than_ten_minutes_is_left`, `an_identity_that_is_not_wardens_is_never_deleted` (another subject prefix), `a_sweep_that_tailscale_refuses_changes_nothing_and_doctor_reports_the_children`.
-- [ ] Write in `rules.rs`: `a_rule_for_read_devices_covers_the_next_read_and_each_gets_its_own_child`, `a_rule_for_one_device_does_not_cover_another`, `a_changed_parent_puts_the_rule_in_review`, `a_rule_for_an_auth_key_does_not_cover_another_lifetime`.
+- [ ] Write in `rules.rs`: `a_rule_for_list_devices_covers_the_next_read_and_each_gets_its_own_child`, `a_rule_for_one_device_does_not_cover_another`, `a_changed_parent_puts_the_rule_in_review`, `a_rule_for_an_auth_key_does_not_cover_another_lifetime`.
 - [ ] Run: fail. Implement `children::sweep`, called at start (`main/startup.rs`, beside `end_lost_calls`) and from the sweep loop every ten minutes by the clock; `launches_to` and `covering_rule` use `backend.tailscale` for a Tailscale target. Run: pass.
 - [ ] Docs: the new risks of the spec into `docs/threat-model.md`; a claim and its evidence in `docs/assurance-case.md`; `docs/security-assessment.md` with today's date; `docs/proxy-operation.md` for the lifecycle; `docs/postgres.md` and `docs/upgrading.md` for `0014`.
 - [ ] `scripts/gate.sh`. Commit, push, pull request.
@@ -385,7 +393,7 @@ pub async fn sweep(state: &AppState) -> usize; // deleted
 
 ### Task 3: Asking ahead, and the guide
 
-- [ ] Write: `check_tailscale_read_devices_is_sent_as_a_permission`, `a_wrong_action_lists_the_names`, `request_tailscale_needs_a_goal`.
+- [ ] Write: `check_tailscale_list_devices_is_sent_as_a_permission`, `a_wrong_action_lists_the_names`, `request_tailscale_needs_a_goal`.
 - [ ] Run: fail. Implement `needs/tailscale.rs`, `RequestKind::Tailscale`, `Kind::Tailscale`. Run: pass.
 - [ ] Docs: `docs/agent-instructions.md` (the text of `warden prime`): how to call Tailscale and ask ahead, and that `tailscale` the command does not pass through warden; `docs/agent-usage.md`; `docs/agent-protocol.md`; `README.md` and `site/index.html` where they list what warden brokers.
 - [ ] `scripts/gate.sh`. Commit, push, pull request.
@@ -399,6 +407,7 @@ Needs the owner: a 1Password issuer item, the two public files published, and a 
 - [ ] With the owner's approval, on a broker built from `main`: `warden-server doctor` shows `issuer.files` and `tailscale.parent` passing, with the ceiling.
 - [ ] Through `warden launch` with `curl`: list devices (approved once), then with a rule; a call beyond the ceiling; an unknown call; a single-use auth key that expires in five minutes, deleted afterwards. Check in Tailscale that no `warden:tailscale:call:` identity is left.
 - [ ] Check three things that the fake assumes and nobody has seen: (a) a parent that holds `devices:core` can make a child with `devices:core:read`; (b) the list of keys gives `subject` and `issuer` for federated identities, and whether deleted ones are in it, with `invalid`; (c) whether the `tags` of a parent without a tag are absent, empty or null. Correct the fake and the client if one differs.
+- [ ] Read the policy file through `warden launch`, with only `policy_file:read` on the token. Tailscale's docs name extra scopes for it (`devices:core:read`, `devices:posture_attributes:read`) that the API file does not. If it is refused, add them in a pull request of its own before releasing.
 - [ ] Run the Terraform provider's `plan` through the launcher, to prove the placeholder credential with a real tool. If it fails, fix it in a pull request of its own before releasing.
 - [ ] Kill the broker between create and delete, start it, and check that the sweep deleted the child and History says the token may have worked.
 - [ ] Record what was and was not rehearsed in the release pull request. Release by `docs/releasing.md`, upgrade the running broker by `docs/deployment.md#upgrades`, then `warden-server doctor` and `warden status` clean.

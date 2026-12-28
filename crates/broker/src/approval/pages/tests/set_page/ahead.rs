@@ -269,8 +269,10 @@ fn a_line_names_the_region_and_the_log_unless_they_are_the_usual() {
         let Access::Permission(mut wanted) = deploy().request.access else {
             panic!("not a permission")
         };
-        let Provider::Nomad { region: named, .. } = &mut wanted.provider;
-        region.clone_into(named);
+        wanted.provider = Provider::Nomad {
+            namespace: "default".to_owned(),
+            region: region.to_owned(),
+        };
         wanted.logs = logs;
         permission::summary_ahead(&wanted)
     };

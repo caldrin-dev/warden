@@ -13,7 +13,7 @@ const LOG_DANGER: &str = "The log can contain secrets.";
 
 /// The worst that `action` can do, in red, or that it only reads. `logs` is whether a
 /// deployment gives the agent a log too.
-pub(super) fn warning(action: &Action, logs: bool) -> Html {
+fn warning(action: &Action, logs: bool) -> Html {
     html! {
         @if let Some(danger) = action.danger() {
             p.danger-note {
@@ -24,20 +24,32 @@ pub(super) fn warning(action: &Action, logs: bool) -> Html {
             }
         } @else {
             (read_only_badge())
+            @if let Some(note) = action.note() { p.detail { (note) } }
         }
     }
 }
 
-/// [`warning`] of a stored call.
+/// [`warning`], and what else there is to know of any call of `action`, or of a rule for it on
+/// `resource`.
+pub(super) fn whole_warning(action: &Action, resource: Option<&str>, logs: bool) -> Html {
+    html! {
+        (warning(action, logs))
+        @if let Some(more) = action.more(resource) { p.detail { (more) } }
+    }
+}
+
+/// [`whole_warning`] of a stored call.
 pub(super) fn stored_warning(call: &OperationAccess) -> Html {
-    warning(&Action::of(call), call.logs)
+    whole_warning(&Action::of(call), None, call.logs)
 }
 
 /// [`warning`] of a stored call in plain text, for History, where nothing can be decided.
 pub(super) fn past_warning(call: &OperationAccess) -> Html {
+    let action = Action::of(call);
     html! {
         span.detail {
-            (Action::of(call).danger().unwrap_or("Read-only"))
+            (action.danger().unwrap_or("Read-only"))
+            @if let Some(note) = action.note() { ". " (note) }
             @if call.logs { " " (LOG_DANGER) }
         }
     }
@@ -55,9 +67,13 @@ fn does(action: &Action, job: Option<&str>) -> Html {
     }
 }
 
-/// The namespace and the region that a call names, unless it is not held to them at all.
+/// The namespace and the region that a call names, unless it is not held to them at all, or its
+/// tailnet.
 fn place(provider: &Provider, reach: Reach) -> Html {
-    let Provider::Nomad { namespace, region } = provider;
+    let (namespace, region) = match provider {
+        Provider::Nomad { namespace, region } => (namespace, region),
+        Provider::Tailscale { tailnet } => return html! { "Tailnet " bdi { (tailnet) } },
+    };
     html! {
         @if reach == Reach::Cluster {
             "Region " bdi { (region) }
@@ -80,7 +96,7 @@ const fn unchecked(reach: Reach) -> Option<&'static str> {
             Some("Nomad finds it by ID and does not check this namespace, nor always the region.")
         }
         Reach::Unknown => Some("Warden cannot tell whether that limits it."),
-        Reach::Namespace | Reach::EveryRegion | Reach::Cluster => None,
+        Reach::Namespace | Reach::EveryRegion | Reach::Cluster | Reach::Tailnet => None,
     }
 }
 
@@ -107,11 +123,14 @@ fn asked(name: &str) -> usize {
 /// Characters of the names above the call, of its agent and what it targets, with the room
 /// that the note of [`unchecked`] takes there.
 fn names(access: &OperationAccess, review: &Review) -> usize {
-    let Provider::Nomad { namespace, region } = &access.provider;
+    let (place, within) = match &access.provider {
+        Provider::Nomad { namespace, region } => (namespace.as_str(), region.as_str()),
+        Provider::Tailscale { tailnet } => (tailnet.as_str(), ""),
+    };
     let job = review.job.as_deref().unwrap_or_default();
     let note = unchecked(review.permission.action.reach()).map_or(0, |_| UNCHECKED);
     let question = asked(review.agent().as_str()) + asked(access.target.as_str());
-    let names = [namespace, region, job].map(|name| name.chars().count());
+    let names = [place, within, job].map(|name| name.chars().count());
     question + names.iter().sum::<usize>() + note
 }
 
@@ -146,7 +165,7 @@ pub(super) fn sent(access: &OperationAccess, review: &Review) -> Html {
 }
 
 /// What the call targets, as warden reads it, and how long the call is if a part of it can be
-/// out of sight.
+/// out of sight. What its body asks of a key is a part of it.
 fn target(access: &OperationAccess, review: &Review) -> Html {
     let reach = review.permission.action.reach();
     let registration = if review.deployment() {
@@ -154,7 +173,12 @@ fn target(access: &OperationAccess, review: &Review) -> Html {
     } else {
         0
     };
-    let length = review.line.chars().count() + registration;
+    let quoted = if review.permission.action.quotes_body() {
+        review.effects.chars().count()
+    } else {
+        0
+    };
+    let length = review.line.chars().count() + registration + quoted;
     html! {
         div.field.target {
             span {
