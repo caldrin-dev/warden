@@ -402,6 +402,24 @@ async fn a_list_that_cannot_be_asked_for_asks_for_nothing() {
     assert_eq!(statuses(&broker).await, [] as [&str; 0]);
 }
 
+/// The broker is not even asked: it would refuse, whoever sends this.
+#[test]
+fn a_call_of_a_trusted_app_is_not_asked_for() {
+    let (cli, broker) = scripted_broker(Vec::new());
+    let call = json!({"access": {"kind": "call", "app": "1".repeat(32),
+        "project": "2".repeat(32), "project_label": "service", "repository": "example/service",
+        "session": "3".repeat(32), "generation": "4".repeat(32), "digest": "5".repeat(64),
+        "action": {"kind": "github", "method": "POST", "path": "/repos/example/service/issues",
+                   "right": "issues:write"}}, "secs": 900});
+    let file = list(&cli, &json!([signing(), call]));
+    let asked = cli.run(&["request", "--file", &file, "--goal", "Sign"]);
+    let (stdout, stderr) = exited(&asked, EXIT_USAGE);
+    assert_eq!(stdout, "");
+    let refusal = "permission 2 is one call that only a trusted app can ask for";
+    assert!(stderr.contains(refusal), "{stderr}");
+    assert_eq!(broker.join().unwrap(), [] as [&str; 0]);
+}
+
 #[test]
 fn an_older_broker_is_asked_for_nothing() {
     let (cli, broker) = scripted_broker(vec![("404 Not Found", Value::Null)]);
