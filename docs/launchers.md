@@ -18,18 +18,22 @@ GitHub's API. **No route creates one yet.** The broker already stores it as a re
 it shows requests:
 
 - **Pending**, while it waits: the app and the repository, the method and path, whether it can modify
-  anything, and the app's reason. You can deny it. You cannot approve it yet: its approval page says that the
-  broker does not hold this call.
+  anything, and the app's reason. You can deny it. You cannot approve it yet: its approval page is titled
+  "Cannot approve this call" and says that the broker does not hold it.
 - **Access**, for an approved one that can still do something: you can revoke it there. Nothing can approve one
   yet.
-- **History**, afterwards, and filtered by the app's name. It keeps the repository, method, path, permissions,
-  project label and the app's ID, never the query or the body.
+- **History**, afterwards, and filtered by the app's name. "Trusted app" stands under that name. It shows the
+  repository, method, path, permissions and project label. The query and the body are not kept.
+
+Removing the app cancels its calls that wait. One whose stored request is too damaged to say its launch stays on
+Pending until you deny it or it expires.
 
 It is the app's request and no agent's: no agent sees it, also not one with the app's name. `POST /v1/requests`
 and `POST /v1/permissions/request` refuse an access of the kind `call` with `400`, `POST
 /v1/permissions/check` answers `impossible` for it, and an app that calls these routes gets `401`, as on every
 route of the agents. `warden request --file` refuses it too, with exit status 64. In the [audit
-log](threat-model.md#actors-and-trust), the field `agent` of its `request_created` entry is the app's name.
+log](threat-model.md#actors-and-trust), the field `agent` of its `request_created` entry is the app's
+name, and `app_id` is its ID.
 
 ## Setting one up
 

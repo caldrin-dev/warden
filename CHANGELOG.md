@@ -100,7 +100,8 @@ the only way back**, and going back loses what happened since.
 - The broker stores, lists and names a [call of a trusted
   app](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#calls) with the role `launcher` as a
   request: on Pending, Access and History, under the app's name, and no agent sees it. In the audit log, the
-  field `agent` of its `request_created` entry is the app's name. No route creates one yet. The new broker needs
+  field `agent` of its `request_created` entry is the app's name, and the new field `app_id` is its ID, which an
+  agent's request does not have. No route creates one yet. The new broker needs
   [migration 0020](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380),
   which writes the table of requests again while the broker is stopped.
 

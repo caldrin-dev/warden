@@ -455,21 +455,25 @@ such a request yet, so every request that is there is an agent's and stays as it
 - `agent_ref`: the database makes it. It is `agent` in the row of an agent, where that agent must exist, and
   null in the row of an app. It takes over the reference to `agents` that `agent` had.
 - `call_nonce`: names the call for its app.
-- `call_description`: the SHA-256 of the description of the call, by which a repeated nonce can be told from
-  another call.
+- `call_description`: the SHA-256 of the whole canonical description of the call: its launch, nonce, repository,
+  the call with its query and body, and the digest of its bytes. It tells a repeated nonce from another call.
 
 `agent` stays filled in every row. In that of an app it is `launcher:<app id>`, as `proxy_operations` names
 the app. No agent can have such a name, so nothing that looks for the requests of an agent finds one of an
 app, whatever the app is called. The database checks that `launcher_app`, `call_nonce` and `call_description`
-are either all set or all null, and that `agent` of a row with an app is `launcher:` and its ID. An app uses
+are either all set or all null, and that `agent` of a row with an app is `launcher:` and its ID. The check
+`requests_call_kind` lets a request be of the kind `call` only in the row of an app, and that row be of no other
+kind. A `body` that is not valid JSON passes it, so that a damaged request can still be denied or expire. An app uses
 a nonce once, which the unique index `requests_call_nonce` keeps, and the index `requests_of_app` finds the
 requests of an app. The view `request_repository_names` names the repository of such a call too.
 
 It deletes nothing, and the service role needs no new privilege. **PostgreSQL writes the table `requests` and
 its indexes again** for `agent_ref`, and nothing else can read or write the table meanwhile. That takes longer
 the more requests are stored, and needs free disk space for a second copy of the table and its indexes. On a
-current laptop it took about 1 second with 100,000 requests and 5 seconds with a million, which were 1 GB with
-their indexes. A slower disk takes longer. The file lifts `statement_timeout`, so that this is not cut off.
+current laptop it took about 1 second with 100,000 requests and 6 seconds with a million, which were 1 GB with
+their indexes. A slower disk takes longer. The file lifts `statement_timeout`, so that this is not cut off. As
+with the earlier files that do so, that holds for the rest of the database session that applies it, which is
+over when `psql` ends.
 
 Last, it changes `broker_identity.version` from 11, which 0019 sets, to 12, the only value that the table
 then takes. Fresh installations and offline SQLite imports apply it themselves. For an existing

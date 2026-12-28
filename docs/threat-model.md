@@ -149,11 +149,13 @@ access.
 The broker can store one **call** of such an app among the requests: a method, path and permissions on one
 repository, for one launch. **No route creates one yet.** The owner sees it on Pending, Access and History
 under the app's name, and can deny it. It cannot be approved yet, as nothing holds the bytes that would be sent.
-Access lists an approved one, to revoke it, but nothing can approve one yet. It is no agent's: no agent can list, read or withdraw it, also not one with the
-app's name. Its entry `request_created` in the audit log has the app's **name** in the field `agent`. A name
-is never of both an agent and an app, also after a revocation or a removal, so the entry cannot be taken for
-an agent's. A removed app's name can go to another app, and the entry does not have the app's ID: the request
-has it.
+Access lists an approved one, to revoke it, but nothing can approve one yet. It is no agent's: no agent can list,
+read or withdraw it, also not one with the app's name. Its entry `request_created` in the audit log has the
+app's **name** in the field `agent` and its **ID** in the field `app_id`, which no entry of an agent's request
+has. A name is never of both an agent and an app, also after a revocation or a removal. A removed app's name can
+go to another app, and then the ID tells whose request it was. Removing an app cancels its waiting calls, except
+one whose stored request is so damaged that it does not say its launch. That one stays on Pending until it is
+denied or expires, and it cannot be approved.
 
 Each [launch](launchers.md#launches) has a credential, which warden gives to the app once and stores only as a
 digest. Whoever holds it is that launch, without the app's key: they can close it, and keep it alive by

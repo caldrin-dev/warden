@@ -266,7 +266,8 @@ WCAG AA contrast in both modes.
   answer after pausing or removing says the same. Approved launcher operations come before the grants,
   each saying whether it was sent, with Revoke and the sentence that what was already sent may
   still take effect.
-- **History**. Keep the agent, time, access, goal and outcome on each card. Under the outcome, one muted line
+- **History**. Keep the agent, time, access, goal and outcome on each card. A call of a trusted app has the app's
+  name in the place of the agent, with "Trusted app" under it. Under the outcome, one muted line
   says what the owner approved with, the passkey or a phone and its app, or which app sent a denial. Such a denial has
   the chip "Denied in an app", as an app can deny without the owner. The access is what was
   asked: Approved in part comes with the "Not granted" line. An approved launcher operation says
