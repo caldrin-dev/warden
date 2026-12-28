@@ -1,7 +1,7 @@
 //! REST classification is independent of the client's claimed permission.
 use super::{Failure, Payload};
 use serde_json::Value;
-use warden_broker_proto::release::RepoName;
+use warden_broker_proto::{launch::call::is_query, release::RepoName};
 
 fn positive(s: &str) -> bool {
     s.parse::<u64>().is_ok_and(|i| i > 0 && i.to_string() == s)
@@ -161,11 +161,7 @@ fn query_valid(q: &str) -> bool {
     if q.is_empty() {
         return true;
     }
-    if q.len() > 4096
-        || !q
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-._~=&%+,:/".contains(&b))
-    {
+    if !is_query(q) {
         return false;
     }
     let mut seen = std::collections::HashSet::new();

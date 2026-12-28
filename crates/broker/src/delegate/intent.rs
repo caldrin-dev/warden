@@ -2,7 +2,10 @@
 //! Exact payloads (including commands) are checked at use and are never stored.
 use crate::launcher::enrolment::{level, method, path, under};
 use serde::{Deserialize, Serialize};
-use warden_broker_proto::{SecretName, TargetName, UnixUser, release::RepoName};
+use warden_broker_proto::{
+    SecretName, TargetName, UnixUser, github_permissions::Level, launch::call::is_rights,
+    release::RepoName,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -96,22 +99,13 @@ fn rest_rights(selection: &str) -> bool {
 }
 
 fn rights(r: &str, method: &str, graph: bool) -> bool {
-    let mut previous = "";
-    let mut writes = false;
-    if r.len() > 1024 {
+    if !is_rights(r) {
         return false;
     }
-    for right in r.split(',') {
-        let Some(rank) = level(right) else {
-            return false;
-        };
-        if previous >= right {
-            return false;
-        }
-        writes |= rank == warden_broker_proto::github_permissions::Level::Write;
-        previous = right;
-    }
-    if writes {
+    let Some(levels) = r.split(',').map(level).collect::<Option<Vec<_>>>() else {
+        return false;
+    };
+    if levels.contains(&Level::Write) {
         matches!(method, "POST" | "PATCH" | "PUT")
     } else {
         method == "GET" || graph
