@@ -38,7 +38,7 @@ async fn an_enrolment_that_expires_while_the_passkey_is_checked_is_not_stored() 
 async fn an_enrolment_that_turns_out_ambiguous_is_not_stored() {
     for during in [false, true] {
         let (broker, app) = with_screen().await;
-        broker.repeat_broker_nonce([5; 32]);
+        broker.repeat_broker_nonce(SoftDevice::new().nonce);
         let device = SoftDevice::new();
         let first = device.wait_for_owner(&broker, &app).await;
         let code = device.code(&first);

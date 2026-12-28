@@ -186,7 +186,7 @@ async fn the_owner_confirms_the_code_that_the_device_shows() {
 async fn a_reveal_that_does_not_match_its_commitment_ends_the_enrolment() {
     let (broker, app) = with_screen().await;
     let honest = SoftDevice::new();
-    let other_nonce = honest.clone().with_nonce([7; 32]);
+    let other_nonce = honest.clone().with_nonce(SoftDevice::new().nonce);
     let other_public = SoftDevice::new().with_nonce(honest.nonce);
     for other in [other_public, other_nonce] {
         let started = honest.start(&broker, &app).await.json();
@@ -273,7 +273,7 @@ async fn a_relay_that_swaps_the_receipt_key_or_the_nonce_gets_another_code() {
 #[tokio::test]
 async fn a_code_of_two_entries_enrols_neither() {
     let (broker, app) = with_screen().await;
-    broker.repeat_broker_nonce([5; 32]);
+    broker.repeat_broker_nonce(SoftDevice::new().nonce);
     let device = SoftDevice::new();
     let first = device.wait_for_owner(&broker, &app).await;
     let second = device.wait_for_owner(&broker, &app).await;
