@@ -112,7 +112,9 @@ While step 2 of the upgrade has not succeeded, start 0.38.0 again: nothing has c
 nothing. It cannot read a call that was never sent, a request to trust an app, or the entries in the
 audit log of its approval, of a call to Tailscale, of an approver device and of what a launcher may ask for.
 The way back is the backup of step 1, in a **new database**: follow [Going back to 0.36.0](#going-back-to-0360) with it, and read 0.38.0
-for 0.36.0 there. In its step 2, the restored database prints `4`. **You lose what happened since the
+for 0.36.0 there. In its step 2, the restored database prints `4`. With the local backend, take `tagger_name` and
+`tagger_email` out of [`[commit_signing]`](local-backend.md#commit_signing) if you added them: 0.38.0 refuses a policy
+file that has them. **You lose what happened since the
 backup**, as that section says, the apps that you trusted and the approver devices that you enrolled included.
 
 ## Upgrading from 0.37.0

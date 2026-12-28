@@ -730,18 +730,26 @@ The body of a registration has all of these fields:
 - Each label has 1 to 64 characters, under the rules of a session label.
 
 It answers with the credential, the exclusive end of the lease in Unix seconds, how often to renew, and the places
-that the project may reach:
+that the project may reach, with who signs its commits:
 
 ```json
 {"credential":"wdl_…","end_before":1800000900,"renew_after_secs":300,
  "services":[{"service":"monitor","origin":"https://monitor.example.com"}],
- "ssh":[{"target":"build","user":"deploy","host":"192.0.2.30","port":22}]}
+ "ssh":[{"target":"build","user":"deploy","host":"192.0.2.30","port":22}],
+ "commit":{"name":"Example Builder","email":"builder@example.com","public_key":"ssh-ed25519 AAAA…"}}
 ```
 
 `services` has each service that is enrolled for the project, once, and `ssh` each target and user. Either is left
 out when it would be empty. What the secret backend does not have, or cannot be used, is left out of them, and so is
 an origin or host longer than 300 bytes. Neither ever holds a secret, or anything of another project. As an enrolment
-has at most 1,024 entries, so have both together. A registration that is refused for another reason reads nothing
+has at most 1,024 entries, so have both together.
+
+`commit` is there if the project is enrolled to sign commits: the `name` and `email` that the [commit signing
+item](1password-items.md#commit-signing-key) has, and its public key as [`GET /v1/commit-signing/key`](#get-v1commit-signingkey) gives it, an OpenSSH key on one
+line without a comment. They are for git's `user.name`, `user.email` and `user.signingkey`. It is left out if warden
+has no commit signing key or one that could not sign, or if the item does not have both a valid name and address.
+
+A registration that is refused for another reason reads nothing
 of the backend.
 
 The credential is `wdl_` and 32 random bytes in base64url without padding. It is given only here, and warden

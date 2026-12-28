@@ -78,12 +78,16 @@ the only way back**, and going back loses what happened since.
   every five minutes and close it, on `/v1/launch/register`, `/v1/launch/renew` and `/v1/launch/close`. It gets a
   credential for each launch, which warden keeps only as a hash. An app has at most 256 live launches and registers
   at most 1,024 in 15 minutes. A renewal within a minute of the last changes nothing. The answer to a registration has
-  the origin of each service and the host and port of each SSH target that the project is enrolled for. Removing the app
+  the origin of each service and the host and port of each SSH target that the project is enrolled for, and the name,
+  email address and public key of the commit signer if the project may sign commits. Removing the app
   or its launcher role ends its launches at once. A launch gives no access, and no call can ask for
   any by it yet. The envelope of an operation can name such an app as its principal, as
   [`{"launcher":"<app id>"}`](https://github.com/caldrin-dev/warden/blob/main/docs/proxy-operation.md#canonical-encoding).
   The new broker needs
   [migration 0019](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380).
+- The [commit signing item](https://github.com/caldrin-dev/warden/blob/main/docs/1password-items.md#commit-signing-key), or
+  `[commit_signing]` in a local policy, can have a `tagger_name` and a `tagger_email`: whose commits the key signs, which a
+  launcher is told. Signing works without them. An older warden refuses a local policy, or a catalog, that has them.
 - `warden request app` asks for a [trusted app](docs/trusted-apps.md#asking) from the command line, and
   `--print-message` prints what the app has to sign. `warden status` lists such a request while it waits.
 

@@ -4,7 +4,8 @@
 project that the operator enrolled, renew its lease and close it. Registering returns a credential of 32 random
 bytes, once, of which only the SHA-256 is stored. Whoever holds it can renew and close that one launch until the
 lease ends, at most 15 minutes after the last renewal. The answer also names the origin of each service and the host and port of
-each SSH target that the project is enrolled for, and no secret. **No access follows from it in this version**, as no call
+each SSH target that the project is enrolled for, and for a project that may sign commits the name, email address and public key of
+the commit signer, and no secret. The private key is read for that, and wiped inside the secret backend. **No access follows from it in this version**, as no call
 that gives any takes the credential. An app has at most 256 live launches, and registers at most 1,024 in 15
 minutes, closed ones included. A renewal within 60 seconds of the last changes nothing and writes no entry, so
 whoever has a credential cannot fill the audit log with it. Closing a launch that is closed already answers at

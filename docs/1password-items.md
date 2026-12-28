@@ -392,6 +392,21 @@ key cannot be read to compare.
 warden reads it for each signature and approval page, and never gives it out. Replacing it ends every grant made
 for the old key: see [rotating the key](threat-model.md#rotating-the-commit-signing-key).
 
+Two optional text fields say whose commits the key signs. Warden tells them, with the public key, to a
+[launcher](launchers.md#registering) whose project may sign commits, which puts them in git's configuration.
+They are matched by label (case-sensitive, each label once) and have the names and rules of a
+[release signing key](#release-signing-key)'s:
+
+| Field | Rule |
+|---|---|
+| `tagger_name` | The name on the commits: 1 to 100 characters on one line, without `<` or `>`, control characters, or leading or trailing whitespace. |
+| `tagger_email` | The email on those commits: an address that contains an `@`, with no whitespace, `<`, `>` or control characters, no leading or trailing whitespace, and at most 254 characters. Use one that the account with the public key has. |
+
+**Without both, or with one that breaks a rule, signing works all the same.** Only launchers are not told who signs, and
+the server's log says which item and field is the reason, never what it holds. With a
+[pinned catalog](postgres.md#replacing-policy) warden uses the two fields that the catalog has, so replace it after
+you add them.
+
 ## GitHub App
 
 Tag: `warden:github-app`. Optional. Without an item GitHub tokens are off.

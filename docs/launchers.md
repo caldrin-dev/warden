@@ -135,12 +135,17 @@ The project must be in the app's enrolment at that moment. This is what reads th
 registration, and each renewal. Warden believes the app about the session, the tool and the labels.
 
 The answer also says **what the project may reach**, for the launcher's own tools: the origin of each service
-that is enrolled for it, and the host and port of each SSH target, with the user. Warden reads them from
-1Password, or from the local policy file, at each registration.
+that is enrolled for it, and the host and port of each SSH target, with the user. If the project is enrolled to
+sign commits, it has the name, the email address and the public key of the commit signer too. The launcher
+writes these into git's configuration for the session, so that the commits that warden signs verify. Warden reads
+all of it from 1Password, or from the local policy file, at each registration.
 
 - It says nothing of what only another project is enrolled for, and never has a secret. It gives no access.
 - A service or target that warden does not find, or whose item cannot be used, is left out. So is a user that the
   target does not take, and a service that stands for a provider's own API, such as Nomad's.
+- The commit signer is left out if the [commit signing item](1password-items.md#commit-signing-key) does not have a
+  valid `tagger_name` and `tagger_email`, or its key could not sign. The server's log says why. The private key
+  never leaves warden.
 - An item with `list` set to `name` or `hidden` is in the answer like any other: you enrolled it for the project.
 - If 1Password does not answer within 20 seconds, nothing is registered. The app can send the same registration
   again. The same holds if you change the project's enrolment at that moment.

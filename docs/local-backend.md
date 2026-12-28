@@ -213,6 +213,8 @@ stops the server from starting like any other entry:
 ```toml
 [commit_signing]
 private_key_file = "commit-signing"
+tagger_name = "Example Builder"
+tagger_email = "builder@example.com"
 ```
 
 ```sh
@@ -221,6 +223,12 @@ ssh-keygen -t ed25519 -N '' -C warden-commit-signing -f /var/lib/warden/secrets/
 
 Register the `.pub` file as a signing key on the account that commits. See
 [signing commits](threat-model.md#commit-signing).
+
+`tagger_name` and `tagger_email` are optional, and say whose commits the key signs. Warden tells them, with the
+public key, to a [launcher](launchers.md#registering) whose project may sign commits. The rules are those of the
+[1Password item](1password-items.md#commit-signing-key). Without both, or with one that breaks a rule, the server
+starts and signs all the same, and only launchers are not told who signs. A warden that does not know the two
+settings refuses the whole file, so take them out before you go back to 0.38.0.
 
 ### GitHub tokens
 
