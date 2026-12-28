@@ -49,9 +49,17 @@ fn a_tool_for_tailscale_may_offer_any_compression_but_must_take_none() {
         ("gzip", true, true),
         ("gzip, identity", true, true),
         ("gzip, deflate, br", false, true),
-        ("br;q=1.0, *;q=0.5", false, false),
+        ("br;q=1.0, *;q=0.5", false, true),
         ("gzip, identity;q=0", false, false),
         ("gzip, *; q=0", false, false),
+        ("identity;q=0.000", false, false),
+        ("gzip, identity;q=1", false, true),
+        ("gzip, *;q=0.5", false, true),
+        // What is named counts, and not what stands for the rest.
+        ("identity;q=0.5, *;q=0", false, true),
+        ("identity;q=0, *;q=1", false, false),
+        ("identity, identity;q=0", false, false),
+        ("identity;q=high", false, false),
     ] {
         for (tailnet, taken) in [(NOMAD, nomad), (TAILNET, tailscale)] {
             let kept = sent(tailnet, "accept-encoding", offered);

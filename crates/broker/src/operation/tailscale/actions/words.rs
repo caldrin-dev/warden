@@ -20,6 +20,10 @@ const MORE_FOR_LOGS: &str = "To set where logs go, the token also holds the scop
 const MAY_BE_REFUSED: &str = "Tailscale may refuse this: it takes invites from a person’s own \
      token only, and warden’s is not one.";
 
+/// What the owner is told of [`Action::LogIn`], as the call does not say it.
+pub(super) const OWN_CREDENTIAL: &str = "Warden sends no token of its own with this, and cannot \
+     tell what the credential allows.";
+
 /// `call` for one call, and `rule` around the device, the user, the key or whatever else a rule
 /// names.
 const fn words(call: &'static str, rule: (&'static str, &'static str)) -> Words {
@@ -183,6 +187,13 @@ impl Action {
                 ),
             ),
             Self::DeleteService => words("delete a service", ("delete service", "")),
+            Self::LogIn => words(
+                "use Tailscale’s login with a credential of its own, not warden’s",
+                (
+                    "use Tailscale’s login with any credential of its own, not warden’s",
+                    "",
+                ),
+            ),
             _ => words(
                 "send a call that warden does not know",
                 ("send", "with any query and content"),
@@ -281,6 +292,10 @@ impl Action {
             Self::ChangeContacts => "Can send security notices to someone else.",
             Self::ChangeService => "Can send the traffic of this service to other devices.",
             Self::DeleteService => "Whatever uses this service stops working.",
+            Self::LogIn => {
+                "The session can receive a real token, which works outside warden. Warden does not \
+                 limit it and cannot end it."
+            }
             _ => {
                 "Unknown to warden: sent with all that warden can give in this tailnet, except \
                  the scopes that reach federated identities. Can change anything there and return \
@@ -319,6 +334,7 @@ impl Action {
             Self::ReadServices | Self::ChangeService => CAN_HAVE_ALL_TAGS,
             Self::ChangeLogStreaming => MORE_FOR_LOGS,
             Self::InviteDevice | Self::InviteUser => MAY_BE_REFUSED,
+            Self::LogIn => OWN_CREDENTIAL,
             _ => return resource.filter(|_| self.creates_key()).and_then(powers_in),
         };
         Some(said.to_owned())
@@ -336,6 +352,9 @@ impl Action {
             }
             Self::InviteDevice | Self::InviteUser => {
                 "HTTP status and the whole answer of Tailscale, with the invite links."
+            }
+            Self::LogIn => {
+                "HTTP status and the whole answer of Tailscale, which can hold a real token."
             }
             Self::Unclassified { .. } => {
                 "HTTP status and the whole answer of Tailscale, which can hold a new secret."

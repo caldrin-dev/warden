@@ -88,6 +88,9 @@ fn place(provider: &Provider, reach: Reach) -> Html {
     }
 }
 
+/// What the owner is told of [`Reach::OfCredential`], under the tailnet of the target.
+pub(super) const OTHER_TAILNET: &str = "The credential can be for another tailnet.";
+
 /// What may not limit a call although [`place`] names it.
 const fn unchecked(reach: Reach) -> Option<&'static str> {
     match reach {
@@ -95,6 +98,7 @@ const fn unchecked(reach: Reach) -> Option<&'static str> {
         Reach::ByIdInAnyRegion => {
             Some("Nomad finds it by ID and does not check this namespace, nor always the region.")
         }
+        Reach::OfCredential => Some(OTHER_TAILNET),
         Reach::Unknown => Some("Warden cannot tell whether that limits it."),
         Reach::Namespace | Reach::EveryRegion | Reach::Cluster | Reach::Tailnet => None,
     }

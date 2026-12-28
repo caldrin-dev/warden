@@ -104,6 +104,69 @@ async fn a_tool_that_asks_for_an_oauth_token_first_works() {
     agent.end().await;
 }
 
+/// Tailscale could read each of these as the same path, so none takes a credential anywhere.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_token_is_answered_however_its_path_is_spelled() {
+    const SPELLINGS: [&str; 7] = [
+        "/api/v2/oauth/token?x=1",
+        "/api/v2/oauth/token/",
+        "/api/v2/oauth/%74oken",
+        "/api/v2/oauth%2Ftoken",
+        "/api/v2//oauth/token",
+        "/api/v2/oauth/./token",
+        "/api/v2/OAuth/Token",
+    ];
+    let (agent, fake) = enrolled().await;
+    let before = fake.calls().len();
+    let urls = SPELLINGS.map(|path| format!("{}{path}", agent.named.origin));
+    let mut curl = vec!["curl"];
+    for url in &urls {
+        if curl.len() > 1 {
+            curl.push("--next");
+        }
+        curl.extend(["-q", "-fsS", "--path-as-is", "-d", "client_secret=b", url]);
+    }
+    let (answers, _) = ended(launch(&agent, &curl), 1).await;
+    let given = answers.matches("tskey-api-warden-placeholder").count();
+    assert_eq!(given, SPELLINGS.len(), "{answers}");
+    assert_eq!(agent.broker.capture.rung().len(), 0);
+    assert_eq!(fake.calls().len(), before);
+    agent.end().await;
+}
+
+/// The owner decides on any other login, and warden's own login has no part in it.
+#[tokio::test(flavor = "multi_thread")]
+async fn another_login_of_a_tool_is_asked_for_and_sent_without_a_token() {
+    const LOGIN_PATH: &str = "/api/v2/oauth/token-exchange";
+    let (agent, fake) = enrolled().await;
+    let url = format!("{}{LOGIN_PATH}", agent.named.origin);
+    let own = "client_id=own&jwt=a";
+    let curl = ["curl", "-q", "-sS", "-H", LOGIN, "-d", own, &url];
+    let asking = launch(&agent, &curl);
+    agent.approve(&agent.rung().await, Window::M15).await;
+    ended(asking, 0).await;
+    let mut calls = sent(&fake, LOGIN_PATH);
+    calls.retain(|call| call.body == own.as_bytes());
+    assert_eq!(calls.len(), 1);
+    assert!(!calls[0].headers.contains_key("authorization"));
+    agent.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tailnet_takes_no_input_of_the_launch() {
+    let (agent, fake) = enrolled().await;
+    let before = fake.calls().len();
+    let to = ["launch", "--target", "tailnet-01", "--stdin"];
+    let asking = agent.start(&[&to[..], &["--goal", "Look", "--", "env"]].concat());
+    let (found, said) = ended(asking, 1).await;
+    assert!(said.contains("--stdin"), "{said}");
+    assert!(said.contains("this target is a tailnet"), "{said}");
+    // The tool never started.
+    assert_eq!(found, "");
+    assert_eq!(fake.calls().len(), before);
+    agent.end().await;
+}
+
 /// A tool that makes no other call did nothing.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_token_alone_is_no_use_of_a_launch() {

@@ -6,6 +6,7 @@ use warden_broker_proto::operation::{Digest, Provider, Request};
 
 use super::{AppState, Failure, Launch, denied, unavailable};
 use crate::operation::permission::Permission;
+use crate::operation::tailscale::Needs;
 use crate::operation::{Guard, Reply, Sent, nomad, tailscale};
 use crate::policy::TailscaleTarget;
 use crate::requests::Place;
@@ -141,6 +142,9 @@ impl Policy {
         target: &TailscaleTarget,
     ) -> Result<Self, Failure> {
         let found = tailscale::classify_for(request, target).map_err(|e| refused(e.to_string()))?;
+        if found.needs == Needs::Nothing {
+            return Ok(Self::to_tailnet(found, target));
+        }
         let ceiling = state.ceilings.get(name, &target.destination);
         let given = found.needs.given(ceiling.as_ref());
         let mut policy = Self::to_tailnet(found, target);

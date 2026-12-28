@@ -50,11 +50,11 @@ pub(super) fn environment(
 pub(super) struct Rules {
     /// Whether the credential of a call is taken out of it. A call with one is refused otherwise.
     pub(super) drops_authorization: bool,
-    /// Where a tool asks for a token of its own with a `POST`. The launcher answers that itself,
-    /// with the placeholder.
-    pub(super) token_path: Option<&'static str>,
-    /// Whether a tool may offer any compression. No answer has one. A tool that offers another
-    /// than gzip is refused otherwise.
+    /// Whether the launcher itself answers a tool that asks for a token for the secret of an
+    /// OAuth client, with the placeholder.
+    pub(super) answers_token: bool,
+    /// Whether a tool may offer any compression, if it also takes none, as no answer has one. A
+    /// tool that offers another than gzip, or gives a weight, is refused otherwise.
     pub(super) any_compression: bool,
     /// The headers of an answer that the tool gets. One with any other is withheld.
     pub(super) returned: &'static [&'static str],
@@ -64,7 +64,7 @@ pub(super) struct Rules {
 
 const NOMAD: Rules = Rules {
     drops_authorization: false,
-    token_path: None,
+    answers_token: false,
     any_compression: false,
     returned: &[
         "content-type",
@@ -79,7 +79,7 @@ const NOMAD: Rules = Rules {
 
 const TAILSCALE: Rules = Rules {
     drops_authorization: true,
-    token_path: Some("/api/v2/oauth/token"),
+    answers_token: true,
     any_compression: true,
     returned: &["content-type", "etag", "retry-after"],
     withholds: false,

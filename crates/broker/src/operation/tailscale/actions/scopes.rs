@@ -15,6 +15,8 @@ pub enum Needs {
     /// Warden does not know the call: every scope and tag that it can give, except the scope
     /// to make identities.
     Ceiling,
+    /// No token: the call has a credential of the tool, and goes out without any of warden's.
+    Nothing,
 }
 
 /// The tags of the token.
@@ -54,8 +56,10 @@ impl Needs {
     /// The scopes and the tags of the token, for a target that can give `ceiling`. `None` if they
     /// depend on that and nothing is known of it.
     pub(crate) fn given(&self, ceiling: Option<&Ceiling>) -> Option<(Vec<String>, Vec<String>)> {
-        let Self::Known { scopes, tags } = self else {
-            return ceiling.map(Ceiling::for_unknown);
+        let (scopes, tags) = match self {
+            Self::Known { scopes, tags } => (scopes, tags),
+            Self::Ceiling => return ceiling.map(Ceiling::for_unknown),
+            Self::Nothing => return Some((Vec::new(), Vec::new())),
         };
         let tags = match tags {
             Tags::None => Vec::new(),
@@ -82,7 +86,7 @@ impl Needs {
             Self::Known { scopes, tags } => {
                 *tags == Tags::None && scopes.iter().any(|scope| NEED_A_TAG.contains(scope))
             }
-            Self::Ceiling => false,
+            Self::Ceiling | Self::Nothing => false,
         }
     }
 }

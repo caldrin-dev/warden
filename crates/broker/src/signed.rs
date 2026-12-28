@@ -667,7 +667,7 @@ pub mod fuzzing {
         let found = tailscale::classify(request, "example.ts.net").ok()?;
         let scopes = match found.needs {
             Needs::Known { scopes, .. } => Some(scopes.len()),
-            Needs::Ceiling => None,
+            Needs::Ceiling | Needs::Nothing => None,
         };
         Some((found.authority.to_string(), scopes))
     }

@@ -381,6 +381,11 @@ async fn supervise(
         registration.tailnet.is_none() || deployment.is_none(),
         "only a Nomad cluster takes a deployment, and this target is a tailnet"
     );
+    // Only a stream takes the input, and a tool that reads it would wait for ever.
+    ensure!(
+        registration.tailnet.is_none() || !tool.interactive,
+        "--stdin is for an exec session of Nomad, and this target is a tailnet"
+    );
     let origin = registration.origin.parse()?;
     let end = registration.end_before;
     let lease = end.saturating_sub(unix_now());

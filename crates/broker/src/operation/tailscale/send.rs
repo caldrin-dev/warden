@@ -22,8 +22,8 @@ const SETUP: Unready = Unready::Refused(None);
 struct Prepared {
     client: reqwest::Client,
     call: reqwest::Request,
-    /// Until this is dropped the token works.
-    held: Held,
+    /// Until this is dropped the token works. `None` if the call goes without one.
+    held: Option<Held>,
 }
 
 /// Rebuild the operation from actual bytes and trusted catalog state, and send it. A failure to
@@ -61,9 +61,30 @@ async fn prepare(guard: &Guard<'_>, request: Request<'_>) -> Result<Prepared, Un
     }
     let mut call = call(&target, request).ok_or(SETUP)?;
     guard.check_live().await.map_err(|_| Unready::Over)?;
+    let client = target.client.clone();
+    let destination = target.destination.clone();
+    let held = match &policy.needs {
+        // It has a credential of the tool: one of warden's must never go with it.
+        Needs::Nothing => None,
+        needs => Some(hold(guard, target, needs).await?),
+    };
+    // The owner of the item can have changed it since.
+    if read().await?.destination != destination {
+        return Err(SETUP);
+    }
+    if let Some(held) = &held {
+        let bearer = held.token().header().ok_or(SETUP)?;
+        call.headers_mut().insert(AUTHORIZATION, bearer);
+    }
+    Ok(Prepared { client, call, held })
+}
+
+/// The token of an identity made for this call, which holds what the call `needs`.
+async fn hold(guard: &Guard<'_>, target: TailscaleTarget, needs: &Needs) -> Result<Held, Unready> {
+    let (state, scope) = (guard.state(), guard.scope());
     let id = request_of(state, &scope.operation).await.ok_or(SETUP)?;
     let children = state.requests.children();
-    let (scopes, tags) = match given(state, guard, &target, &policy.needs).await {
+    let (scopes, tags) = match given(state, guard, &target, needs).await {
         Ok(given) => given,
         Err(missing) => {
             if let Some(missing) = missing {
@@ -72,8 +93,6 @@ async fn prepare(guard: &Guard<'_>, request: Request<'_>) -> Result<Prepared, Un
             return Err(SETUP);
         }
     };
-    let client = target.client.clone();
-    let destination = target.destination.clone();
     let asked = Asked {
         request: id,
         name: scope.target.clone(),
@@ -83,14 +102,7 @@ async fn prepare(guard: &Guard<'_>, request: Request<'_>) -> Result<Prepared, Un
         tags,
     };
     let held = children.make(asked).await;
-    let held = held.map_err(|refusal| Unready::Refused(refusal.status))?;
-    // The owner of the item can have changed it since.
-    if read().await?.destination != destination {
-        return Err(SETUP);
-    }
-    let bearer = held.token().header().ok_or(SETUP)?;
-    call.headers_mut().insert(AUTHORIZATION, bearer);
-    Ok(Prepared { client, call, held })
+    held.map_err(|refusal| Unready::Refused(refusal.status))
 }
 
 /// `request` as it goes to `target`, without a token. `None` if its URL would not be exactly the
@@ -155,12 +167,13 @@ async fn send(guard: Guard<'_>, prepared: Prepared) -> Option<Reply> {
     let left = u64::try_from(live_until - state.clock.now()).ok()?;
     *call.timeout_mut() = Some(Duration::from_secs(left));
     let response = client.execute(call).await.ok()?;
-    read(response, limit, held.token()).await
+    read(response, limit, held.as_ref().map(Held::token)).await
 }
 
 /// The whole body of `response` and the headers that say how to use it, unless it is encoded,
 /// longer than `limit` or repeats `token`.
-async fn read(response: reqwest::Response, limit: usize, token: &Token) -> Option<Reply> {
+async fn read(response: reqwest::Response, limit: usize, token: Option<&Token>) -> Option<Reply> {
+    let repeats = |bytes: &[u8]| token.is_some_and(|token| token.is_in(bytes));
     let status = response.status().as_u16();
     let mut headers = Vec::new();
     for name in [CONTENT_TYPE, ETAG, RETRY_AFTER] {
@@ -168,13 +181,13 @@ async fn read(response: reqwest::Response, limit: usize, token: &Token) -> Optio
         let Some(value) = values.next() else {
             continue;
         };
-        if values.next().is_some() || token.is_in(value.as_bytes()) {
+        if values.next().is_some() || repeats(value.as_bytes()) {
             return None;
         }
         headers.push((name.to_string(), value.to_str().ok()?.to_owned()));
     }
     let body = github_http::read_answer(response, limit).await.ok()?;
-    if token.is_in(&body) {
+    if repeats(&body) {
         return None;
     }
     Some(Reply {

@@ -61,6 +61,9 @@ pub enum Reach {
     Cluster,
     /// In the tailnet of the target. The token of a call works in no other.
     Tailnet,
+    /// In whichever tailnet the credential in the call is for, which can be another than that of
+    /// the target.
+    OfCredential,
     /// Warden cannot tell.
     Unknown,
 }
@@ -203,6 +206,7 @@ impl Action {
     pub const fn reach(&self) -> Reach {
         match self {
             Self::Nomad(action) => action.reach(),
+            Self::Tailscale(tailscale::Action::LogIn) => Reach::OfCredential,
             Self::Tailscale(_) => Reach::Tailnet,
         }
     }

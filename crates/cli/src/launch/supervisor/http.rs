@@ -18,6 +18,7 @@ use hyper::{
 };
 use hyper_util::rt::TokioIo;
 use warden_broker_proto::launch::{self, Reference, Reply, Transport};
+use warden_broker_proto::tailscale;
 
 use super::{Generation, Step};
 use crate::launch::broker::{Refused, Use, stream};
@@ -57,6 +58,32 @@ fn target<'a>(req: &'a Request<Incoming>, expected: &str) -> Result<&'a str> {
     Ok(path)
 }
 
+/// Whether `offered`, an `Accept-Encoding`, lets an answer have no compression. Only a weight of 0
+/// for `identity`, or for `*` if it does not name `identity`, says that it must have one. A weight
+/// that is no number counts as 0.
+fn takes_none(offered: &str) -> bool {
+    let takes = |wanted: &str| {
+        let weights = offered.split(',').filter_map(|item| {
+            let (name, weight) = match item.split_once(';') {
+                Some((name, weight)) => (name, Some(weight)),
+                None => (item, None),
+            };
+            name.trim().eq_ignore_ascii_case(wanted).then_some(weight)
+        });
+        weights
+            .map(|weight| {
+                weight.is_none_or(|weight| {
+                    let number = weight.split_once('=').map(|(_, number)| number.trim());
+                    number
+                        .and_then(|number| number.parse::<f32>().ok())
+                        .is_some_and(|number| number > 0.0)
+                })
+            })
+            .reduce(|all, one| all && one)
+    };
+    takes("identity").or_else(|| takes("*")).unwrap_or(true)
+}
+
 /// Those of `headers` that belong to the call, and not to the connection or to a credential that
 /// `rules` leave out. `ws` says that the call opens a stream.
 fn kept(headers: &HeaderMap, ws: bool, rules: &Rules) -> Result<Vec<(String, String)>> {
@@ -66,23 +93,17 @@ fn kept(headers: &HeaderMap, ws: bool, rules: &Rules) -> Result<Vec<(String, Str
             "upgrade" | "connection" | "sec-websocket-version" | "sec-websocket-key" if ws => {}
             "host" | "content-length" => {}
             "accept-encoding" => {
+                let offered = value.to_str()?;
                 // Stock Nomad offers gzip. Only accept simple lists that
                 // also permit an uncompressed response.
-                ensure!(
-                    value.to_str()?.split(',').all(|item| {
-                        let mut parts = item.split(';').map(str::trim);
-                        let name = parts.next().unwrap_or_default();
-                        let has_weight = parts.next().is_some();
-                        let is = |other: &str| name.eq_ignore_ascii_case(other);
-                        if rules.any_compression {
-                            // Only a weight can say that it must be compressed.
-                            !has_weight || !(is("identity") || is("*"))
-                        } else {
-                            !has_weight && (is("gzip") || is("identity"))
-                        }
-                    }),
-                    "unsupported compression preference"
-                );
+                let is_taken = if rules.any_compression {
+                    takes_none(offered)
+                } else {
+                    offered.split(',').map(str::trim).all(|name| {
+                        name.eq_ignore_ascii_case("gzip") || name.eq_ignore_ascii_case("identity")
+                    })
+                };
+                ensure!(is_taken, "unsupported compression preference");
             }
             // It is worth nothing where the call goes, and the broker adds its own.
             "authorization" if rules.drops_authorization => {}
@@ -309,9 +330,13 @@ async fn explained(
     never_sent
 }
 
-/// Whether `req` asks for a token that the launcher itself answers.
+/// Whether `req` asks for a token that the launcher itself answers, however its path is spelled.
+/// What the server may read as another path is the owner's to decide on, as any call.
 fn asks_token(req: &Request<Incoming>, expected: &str, rules: &Rules) -> Result<bool> {
-    Ok(req.method() == hyper::Method::POST && rules.token_path == Some(target(req, expected)?))
+    target(req, expected)?;
+    Ok(rules.answers_token
+        && req.method() == hyper::Method::POST
+        && tailscale::is_token(req.uri().path()))
 }
 
 /// The placeholder as the token that `req` asks for. The credentials in it can be real ones, so
