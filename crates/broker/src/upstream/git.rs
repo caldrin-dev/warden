@@ -1,9 +1,8 @@
 //! Git smart HTTP, with a single fixed service for each direction.
 //! The controller supplies "advertise" or "rpc\n" + the native packet bytes.
 //! It cannot choose headers, a URL or a different repository.
-use super::{Failure, Use, github};
+use super::{Failure, Use, authority::Step, github};
 use crate::{
-    delegate::{limit, run::Reply},
     github_app::InstallationToken,
     github_http::{self, Payload},
 };
@@ -149,6 +148,7 @@ async fn get(
     let response = github::send(
         grant,
         token,
+        Step::Before,
         Method::GET,
         path,
         github_http::JSON,
@@ -174,7 +174,7 @@ async fn unprotected(
     token: &InstallationToken,
     change: &Change<'_>,
 ) -> Result<(), Failure> {
-    let base = format!("/repos/{}", grant.entry.intent.repository);
+    let base = format!("/repos/{}", grant.repository());
     let repo = get(grant, token, &base, false)
         .await?
         .ok_or(Failure::Denied)?;
@@ -225,7 +225,7 @@ async fn unprotected(
 
 pub(crate) struct Stream {
     response: reqwest::Response,
-    pub(crate) token: InstallationToken,
+    token: InstallationToken,
     encoded: Zeroizing<String>,
     pub(crate) media: String,
 }
@@ -238,14 +238,7 @@ async fn authorize(grant: &Use<'_>, data: &[u8], read: bool) -> Result<Installat
             fetch(bytes)?;
         } else {
             let update = push(bytes)?;
-            limit::writable(
-                grant.state,
-                grant.delegate,
-                &grant.entry.intent,
-                grant.entry.revision,
-                update.branch,
-            )
-            .await?;
+            grant.writable(update.branch).await?;
             change = Some(update);
         }
     }
@@ -261,19 +254,22 @@ pub(crate) enum Direction {
     Push,
 }
 
-pub(crate) async fn execute(
+/// Send the request. Its answer is in the stream, for [`Stream::pump`]. The caller passes
+/// the `direction` that was approved, and has compared `data` with the approved digest:
+/// neither is compared here.
+pub(crate) async fn open(
     grant: &Use<'_>,
     data: Bytes,
     direction: Direction,
-) -> Result<Reply, Failure> {
+) -> Result<Stream, Failure> {
     let (read, service) = match direction {
         Direction::Fetch => (true, "git-upload-pack"),
         Direction::Push => (false, "git-receive-pack"),
     };
-    let repo = &grant.entry.intent.repository;
+    let repo = grant.repository();
     let advertise = data.as_ref() == b"advertise";
     let token = authorize(grant, &data, read).await?;
-    let api = &grant.state.github;
+    let api = &grant.state().github;
     let client = api.client().map_err(|_| Failure::Unavailable)?;
     let (resource, media) = if advertise {
         (
@@ -314,8 +310,7 @@ pub(crate) async fn execute(
     .basic_auth("x-access-token", Some(secret))
     .timeout(
         grant
-            .entry
-            .deadline
+            .deadline()
             .saturating_duration_since(tokio::time::Instant::now()),
     )
     .header(header::ACCEPT, &media)
@@ -324,8 +319,8 @@ pub(crate) async fn execute(
     if read {
         request = request.header("git-protocol", "version=2");
     }
-    grant.before_send().await?;
-    if token.expires_at <= grant.state.clock.now() {
+    grant.before_send(Step::Call).await?;
+    if token.expires_at <= grant.state().clock.now() {
         return Err(Failure::Expired);
     }
     let response = request.send().await.map_err(|_| Failure::Unavailable)?;
@@ -341,12 +336,12 @@ pub(crate) async fn execute(
     {
         return Err(Failure::Denied);
     }
-    Ok(Reply::Git(Box::new(Stream {
+    Ok(Stream {
         response,
         token,
         encoded,
         media,
-    })))
+    })
 }
 
 pub(crate) enum Frame {
@@ -357,6 +352,11 @@ pub(crate) enum Frame {
 type Sender = mpsc::Sender<Frame>;
 
 impl Stream {
+    /// Unix seconds. Nothing of the answer may be given out from then on.
+    pub(crate) fn expires_at(&self) -> i64 {
+        self.token.expires_at
+    }
+
     pub(crate) async fn pump(mut self, grant: &Use<'_>, send: &Sender) -> Result<(), Failure> {
         let mut pending = Vec::with_capacity(CHUNK * 2);
         let token = self.token.token.expose_secret().as_bytes();
@@ -392,7 +392,7 @@ impl Stream {
             if n > 0 {
                 let permit = send.reserve().await.map_err(|_| Failure::Unavailable)?;
                 grant.live().await?;
-                if self.token.expires_at <= grant.state.clock.now() {
+                if self.token.expires_at <= grant.state().clock.now() {
                     return Err(Failure::Expired);
                 }
                 let next = pending.split_off(n);
