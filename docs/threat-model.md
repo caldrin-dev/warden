@@ -149,13 +149,18 @@ access.
 Each [launch](launchers.md#launches) has a credential, which warden gives to the app once and stores only as a
 digest. Whoever holds it is that launch, without the app's key: they can close it, and keep it alive by
 renewing it. Once a launch can ask for something, they will make that launch's calls until the lease ends.
+Removing the app, or its role `launcher`, ends all of its launches and their calls in the same transaction, also
+without the audit log.
 However often they renew it, that writes at most one audit entry a minute, and a renewal in between does not wait
 for or hold the broker's write lock. Closing a launch that is closed already answers at once, without that
 lock, so a credential that outlives its launch cannot be used to delay approvals or revocations by closing it
 over and over. An app registers at most 1,024 launches in 15 minutes, closed ones included, which bounds what a
 hostile launcher can add to the database and the audit log.
 Whoever has a launcher's key can register a launch of any project enrolled for it, under any session and
-label that they choose. Once a launcher can ask for something, a stolen key will get for such a launch what
+label that they choose. The answer tells them the origin of each service and the host and port of each SSH
+target that the project is enrolled for, whatever the `list` field of the item says, and nothing of a project
+that the app is not enrolled for. It never has a secret, and warden asks its backend for none. Each registration can have the backend read as many items as
+the project has names, at most 1,024 and 8 at a time, for at most 20 seconds. Once a launcher can ask for something, a stolen key will get for such a launch what
 the owner's saved rules allow. The launcher and whatever holds a credential must keep it as a password.
 
 What a launcher may ask for is a [list that the operator

@@ -3,7 +3,8 @@
 **2026-12-28, launches of trusted apps.** An app with the role `launcher` can now register a launch for a
 project that the operator enrolled, renew its lease and close it. Registering returns a credential of 32 random
 bytes, once, of which only the SHA-256 is stored. Whoever holds it can renew and close that one launch until the
-lease ends, at most 15 minutes after the last renewal. **No access follows from it in this version**, as no call
+lease ends, at most 15 minutes after the last renewal. The answer also names the origin of each service and the host and port of
+each SSH target that the project is enrolled for, and no secret. **No access follows from it in this version**, as no call
 that gives any takes the credential. An app has at most 256 live launches, and registers at most 1,024 in 15
 minutes, closed ones included. A renewal within 60 seconds of the last changes nothing and writes no entry, so
 whoever has a credential cannot fill the audit log with it. Closing a launch that is closed already answers at
@@ -11,8 +12,9 @@ once, without the broker's write lock, so it cannot delay approvals or revocatio
 `launch_registered` and `launch_renewed`. An app's launch is named by the app's ID, so an app that later gets
 the name of a removed one shares no launch with it. It counts only while its lease goes on, the app is trusted
 and the app holds the role, which is checked in the transaction that approves or sends a call. A call of an app
-is approved only for a launch that is in the records. The broker's sweep closes the launches of an app without
-the role, and those of any app whose lease is over, 64 at a time, also those that asked for nothing. If the owner
+is approved only for a launch that is in the records. Removing an app or its role closes its launches
+and ends their calls in the same transaction, also when the audit log cannot be written. The broker's sweep closes the
+launches of an app whose role ran out, and those of any app whose lease is over, 64 at a time, also those that asked for nothing. If the owner
 gives the role again before the next sweep, the transaction that stores the new role first closes every launch of
 the app that is not closed yet, also one whose lease is over: if the clock ran ahead, such a lease goes on once
 it is corrected. So no launch, and no call approved for one, counts again after a time without the role. That

@@ -729,11 +729,20 @@ The body of a registration has all of these fields:
 - `provider` names the tool that runs the session. It matches `^[a-z0-9][a-z0-9-]{0,31}$`.
 - Each label has 1 to 64 characters, under the rules of a session label.
 
-It answers with the credential, the exclusive end of the lease in Unix seconds, and how often to renew:
+It answers with the credential, the exclusive end of the lease in Unix seconds, how often to renew, and the places
+that the project may reach:
 
 ```json
-{"credential":"wdl_…","end_before":1800000900,"renew_after_secs":300}
+{"credential":"wdl_…","end_before":1800000900,"renew_after_secs":300,
+ "services":[{"service":"monitor","origin":"https://monitor.example.com"}],
+ "ssh":[{"target":"build","user":"deploy","host":"192.0.2.30","port":22}]}
 ```
+
+`services` has each service that is enrolled for the project, once, and `ssh` each target and user. Either is left
+out when it would be empty. What the secret backend does not have, or cannot be used, is left out of them, and so is
+an origin or host longer than 300 bytes. Neither ever holds a secret, or anything of another project. As an enrolment
+has at most 1,024 entries, so have both together. A registration that is refused for another reason reads nothing
+of the backend.
 
 The credential is `wdl_` and 32 random bytes in base64url without padding. It is given only here, and warden
 keeps only its SHA-256. A call shows it as `Authorization: WardenLaunch wdl_…`, where the scheme and the prefix
@@ -768,7 +777,7 @@ its own launches, also of a project that is not enrolled any more.
 | 409 | `conflict` | The generation was registered before, or the session has another project or provider. |
 | 410 | `launch_over` | Renew: the launch was closed, its lease is over, or the app is no launcher. Register a new one. |
 | 429 | `busy` | Register: a limit is reached, which `error` names. Close a launch first, or try again later. There is no `Retry-After`. |
-| 503 | `unavailable` | Nothing changed: the database or the audit log failed, the enrolment cannot be read, or the clock was set back to before the launch began. For a renewal, also an unusable clock. Try again. |
+| 503 | `unavailable` | Nothing changed: the database or the audit log failed, the enrolment cannot be read, or the clock was set back to before the launch began. For a registration, also a secret backend that does not answer within 20 seconds, or an enrolment that changed meanwhile: the same generation can be registered again. For a renewal, also an unusable clock. Try again. |
 | 503 | `unconfirmed` | The change may have been made. After a registration, use a new generation. A renewal or a close can be sent again. |
 
 The checks that every signed call has answer without a code, as `{"error":"…"}`: a refused signature, a removed
@@ -779,7 +788,7 @@ An app's call to `register` or `close` **without a body** gets the same plain `4
 on a route of agents.
 
 **Audit log.** A registration writes `launch_registered`, a renewal that is not quiet `launch_renewed`, and the end of a launch
-`proxy_launch_closed`, once. None holds the credential, its digest or the labels. Registering and renewing are
+`proxy_launch_closed`, once, also when the owner removes the app or its role. None holds the credential, its digest or the labels. Registering and renewing are
 refused if the audit log cannot take the entry.
 
 ### Launcher operations

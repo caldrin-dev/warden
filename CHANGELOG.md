@@ -77,7 +77,9 @@ the only way back**, and going back loses what happened since.
 - A trusted app with the role `launcher` can register a launch for a project that you enrolled for it, renew it
   every five minutes and close it, on `/v1/launch/register`, `/v1/launch/renew` and `/v1/launch/close`. It gets a
   credential for each launch, which warden keeps only as a hash. An app has at most 256 live launches and registers
-  at most 1,024 in 15 minutes. A renewal within a minute of the last changes nothing. A launch gives no access, and no call can ask for
+  at most 1,024 in 15 minutes. A renewal within a minute of the last changes nothing. The answer to a registration has
+  the origin of each service and the host and port of each SSH target that the project is enrolled for. Removing the app
+  or its launcher role ends its launches at once. A launch gives no access, and no call can ask for
   any by it yet. The envelope of an operation can name such an app as its principal, as
   [`{"launcher":"<app id>"}`](https://github.com/caldrin-dev/warden/blob/main/docs/proxy-operation.md#canonical-encoding).
   The new broker needs

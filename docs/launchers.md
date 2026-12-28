@@ -134,6 +134,18 @@ The app signs `POST /v1/launch/register` with its own key, while it holds the ro
 The project must be in the app's enrolment at that moment. This is what reads the enrolment today: the
 registration, and each renewal. Warden believes the app about the session, the tool and the labels.
 
+The answer also says **what the project may reach**, for the launcher's own tools: the origin of each service
+that is enrolled for it, and the host and port of each SSH target, with the user. Warden reads them from
+1Password, or from the local policy file, at each registration.
+
+- It says nothing of what only another project is enrolled for, and never has a secret. It gives no access.
+- A service or target that warden does not find, or whose item cannot be used, is left out. So is a user that the
+  target does not take, and a service that stands for a provider's own API, such as Nomad's.
+- An item with `list` set to `name` or `hidden` is in the answer like any other: you enrolled it for the project.
+- If 1Password does not answer within 20 seconds, nothing is registered. The app can send the same registration
+  again. The same holds if you change the project's enrolment at that moment.
+- What you change later does not reach a launch that is registered already. The next registration has it.
+
 Three limits hold for each app, and a registration beyond one is refused with `429` and the code `busy`:
 
 - **256 live launches.** A launch that was closed, or whose lease is over, does not count. One that was
@@ -171,7 +183,8 @@ A renewal less than 60 seconds after the last one, or after the registration, ch
 the end that the lease has already, and the audit log gets no entry.
 
 A launch is also over at once when it is closed, when the app's role `launcher` ends or you remove it, or when
-you remove the app. If you take its project out of the enrolment, renewing is refused. It goes on if the
+you remove the app. [Removing either](trusted-apps.md#seeing-and-removing-apps) closes every launch of the app in the
+same step, for good. If you take its project out of the enrolment, renewing is refused. It goes on if the
 project is back before the lease ends.
 
 If you give the role `launcher` again **after a time without it**, every launch of the app that is not closed yet
