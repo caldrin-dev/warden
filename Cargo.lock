@@ -4857,6 +4857,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "ssh-key",
+ "subtle",
  "thiserror 2.0.24",
  "unicode-properties",
  "url",

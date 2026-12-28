@@ -595,6 +595,11 @@ versions. All hashes are SHA-256 in lowercase hex.
   accepts the literal `*`, which must be displayed as all namespaces.
   The scope of a tailnet is `{"tailscale":{"tailnet":"example.ts.net"}}`, with 1
   to 253 bytes of ASCII letters, digits, hyphens or periods.
+- The scope of a trusted app's call has no `target` and no `provider`. In their
+  place it has `call`, the [commitment to what was shown](#the-call-of-a-trusted-app).
+  A scope with both forms, with neither or with half of one is refused, when
+  an envelope is made and when it is read. An envelope of an agent or a
+  delegate has no field `call`, not even an empty one.
 - The broker supplies three mandatory policy digests. `destination` binds
   the upstream origin, TLS trust and credential configuration. `authority`
   binds permissions, effects, workflow step and constraints, including job
@@ -633,3 +638,49 @@ HTTP `POST /v1/jobs?region=global&namespace=build`, the sole header
 `content-type` with value `application/json` and the two bytes `{}`.
 Its operation digest is
 `a4bbe401f905182d44755348b6278376691cf8fb6585c201c67ced1927873b15`.
+
+### The call of a trusted app
+
+No route takes such a call yet. This is its [wire form](../crates/proto/src/launch/call.rs).
+
+The app first describes the call and names the SHA-256 of the bytes that make it. It hands
+over the bytes once the call is approved. Three hashes hold them together:
+
+| Hash | Covers |
+|---|---|
+| `request` of the envelope | the exact bytes of the call, as plain SHA-256 without a prefix |
+| `call` of the scope | what the broker stores of the call, and all that the owner was shown |
+| the operation digest, which is approved | the whole envelope, and so both of the others |
+
+`call` is the SHA-256 of, in order,
+
+1. ASCII `warden-launcher-call-v1` then a zero byte.
+2. One frame for `CallAccess`, what the broker stores: the app, project and its label,
+   repository and its ID, session, launch, action, and the SHA-256 of the bytes. The
+   action is the kind of call and, for GitHub, its method, path and permissions.
+3. One frame for `Call`, what the owner is shown: the action again, the query, and the size,
+   SHA-256 and text of the body. Without a text the field is left out.
+
+Both are compact UTF-8 JSON in the field order of the vectors for [what is
+stored](../fuzz/seeds/proxy_operation/call_access) and [what is asked
+for](../fuzz/seeds/proxy_operation/create_call), whose `call` is the second frame.
+Fields without a value are left out. The query and the body are never stored, because they
+can hold secrets, but another query or body is another commitment.
+
+The app chooses the bytes, so they could spell what the hash of a request to a target covers.
+Therefore bytes are bound only to a scope with `call`, and a request only to one with a target.
+Bytes that were changed, another scope and a use at or after `dispatch_before` all fail
+verification.
+
+The body is shown as text only if it is at most 8 KiB of valid UTF-8 and every character
+shows as itself: a line feed, a tab, or one that is not a control, bidirectional, zero-width or
+other invisible character. Otherwise only its size and SHA-256 are shown, as text that hides
+something could pass for another body. A text whose size or hash is not the one beside it is
+refused. An app can leave out a text that could be shown, so the broker must derive the
+whole description from the bytes again before it sends them.
+
+The [envelope of a call](../fuzz/seeds/proxy_operation/call) is made from those two vectors, for
+the bytes
+`{"repository":"example/service","method":"POST","path":"/repos/example/service/issues","body_b64":"eyJ0aXRsZSI6Ik5pZ2h0bHkgYnVpbGQgZmFpbGVkIn0="}`.
+Its operation digest is
+`3e0bda2c136f1b2e4a1dd6585ce6a5060209211770f2b20de87ab08fa9b6849b`.

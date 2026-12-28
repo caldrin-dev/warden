@@ -11,6 +11,7 @@ use std::{fmt, str::FromStr};
 use http::{HeaderName, HeaderValue, Method, uri::PathAndQuery};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
+use subtle::ConstantTimeEq as _;
 
 use crate::{
     AgentName, DelegateName, Id, ParseError, TargetName, is_lower_hex,
@@ -35,6 +36,13 @@ impl TryFrom<String> for Digest {
     }
 }
 string_newtype!(Digest);
+
+impl Digest {
+    /// That of `bytes` alone.
+    pub(crate) fn of(bytes: &[u8]) -> Self {
+        Self(hex::encode(Sha256::digest(bytes)))
+    }
+}
 
 const fn invalid(reason: &'static str) -> ParseError {
     ParseError::new("proxy operation", reason)
@@ -120,8 +128,17 @@ pub struct Scope {
     pub generation: Id,
     pub project: Id,
     pub repository: RepoName,
-    pub target: TargetName,
-    pub provider: Provider,
+    /// What an agent or a delegate calls, with [`Self::provider`]. Read both with
+    /// [`Self::on_target`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<TargetName>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<Provider>,
+    /// [`CallAccess::commitment`](crate::launch::call::CallAccess::commitment) of a launcher's
+    /// call. A scope has either this or a target and its provider, which [`Operation`] checks
+    /// whenever one is made or read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub call: Option<Digest>,
     /// Origin, transport trust, provider identity and configuration.
     pub destination: Digest,
     /// Effective permissions, workflow constraints and operation effects.
@@ -142,6 +159,24 @@ pub struct Scope {
 }
 
 impl Scope {
+    /// The target and its provider, or `None` for the call of a launcher and for a scope that is
+    /// not clearly of a target.
+    #[must_use]
+    pub const fn on_target(&self) -> Option<(&TargetName, &Provider)> {
+        match (&self.target, &self.provider, &self.call) {
+            (Some(target), Some(provider), None) => Some((target, provider)),
+            _ => None,
+        }
+    }
+
+    /// Whether it is of a launcher's call, and of nothing else.
+    const fn is_of_call(&self) -> bool {
+        matches!(
+            (&self.target, &self.provider, &self.call),
+            (None, None, Some(_))
+        )
+    }
+
     fn check(&self, now: i64) -> Result<(), ParseError> {
         self.check_form()?;
         if now < self.issued || now >= self.dispatch_before {
@@ -180,7 +215,13 @@ impl Scope {
         {
             return Err(invalid("expected lowercase repository"));
         }
-        self.provider.check()
+        match self.on_target() {
+            Some((_, provider)) => provider.check(),
+            None if self.is_of_call() => Ok(()),
+            None => Err(invalid(
+                "a scope is of a target or a call, and never of both",
+            )),
+        }
     }
 }
 
@@ -280,7 +321,8 @@ pub struct Request<'a> {
     pub body: &'a [u8],
 }
 
-fn frame(hash: &mut Sha256, bytes: &[u8]) -> Result<(), ParseError> {
+/// Adds `bytes` with their length before them, so that no two lists of fields hash the same.
+pub(crate) fn frame(hash: &mut Sha256, bytes: &[u8]) -> Result<(), ParseError> {
     let len = u64::try_from(bytes.len()).map_err(|_| invalid("oversized field"))?;
     hash.update(len.to_be_bytes());
     hash.update(bytes);
@@ -367,13 +409,36 @@ impl Operation {
     /// Build from the broker's effective scope and request.
     ///
     /// # Errors
-    /// Rejects inconsistent scopes, expired dispatches and invalid requests.
+    /// Rejects inconsistent scopes, that of a launcher's call, expired dispatches and invalid
+    /// requests.
     pub fn bind(scope: &Scope, request: Request<'_>, now: i64) -> Result<Self, ParseError> {
+        if scope.on_target().is_none() {
+            return Err(invalid("a request needs the scope of a target"));
+        }
+        Self::commit(scope, request.digest()?, now)
+    }
+
+    /// Build from the broker's effective scope of a launcher's call and the SHA-256 of the exact
+    /// bytes that make it, which are not known yet when the owner is asked.
+    ///
+    /// The launcher chooses those bytes, so they could spell what [`Request::digest`] hashes.
+    /// That is why neither this nor [`Self::bind`] takes the scope of the other.
+    ///
+    /// # Errors
+    /// Rejects inconsistent scopes, that of a target and expired dispatches.
+    pub fn bind_bytes(scope: &Scope, bytes: &Digest, now: i64) -> Result<Self, ParseError> {
+        if !scope.is_of_call() {
+            return Err(invalid("a call needs the scope of a call"));
+        }
+        Self::commit(scope, bytes.clone(), now)
+    }
+
+    fn commit(scope: &Scope, request: Digest, now: i64) -> Result<Self, ParseError> {
         scope.check(now)?;
         Ok(Self(Wire {
             version: 1,
             scope: scope.clone(),
-            request: request.digest()?,
+            request,
         }))
     }
 
@@ -443,6 +508,20 @@ impl Operation {
     /// Refuses changes to any field or an operation outside its dispatch window.
     pub fn verify(&self, live: &Scope, actual: Request<'_>, now: i64) -> Result<(), ParseError> {
         if *self != Self::bind(live, actual, now)? {
+            return Err(invalid("operation changed"));
+        }
+        Ok(())
+    }
+
+    /// As [`Self::verify`], of a launcher's call: compare the approved commitment with a
+    /// reconstruction from trusted live state and the exact bytes about to be sent.
+    ///
+    /// # Errors
+    /// Refuses another scope, a change to any byte or an operation outside its dispatch window.
+    pub fn verify_bytes(&self, live: &Scope, bytes: &[u8], now: i64) -> Result<(), ParseError> {
+        let actual = Self::bind_bytes(live, &Digest::of(bytes), now)?.digest();
+        // In constant time, as a digest can identify bytes that are guessable.
+        if !bool::from(self.digest().0.as_bytes().ct_eq(actual.0.as_bytes())) {
             return Err(invalid("operation changed"));
         }
         Ok(())

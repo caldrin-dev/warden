@@ -592,6 +592,8 @@ impl<'a> Ledger<'a> {
     pub(crate) async fn approve_step(self, op: &Operation, step: &Step) -> Result<(), Error> {
         let scope = op.scope();
         let root = step.root().scope();
+        // A step is on a target, as its deployment is.
+        let on_target = scope.on_target().ok_or(Error::Refused)?;
         if root.deployment.is_none()
             || scope.deployment != Some(step.root().digest())
             || scope.generation != root.generation
@@ -599,8 +601,7 @@ impl<'a> Ledger<'a> {
             || scope.project != root.project
             || scope.repository != root.repository
             || scope.principal != root.principal
-            || scope.target != root.target
-            || scope.provider != root.provider
+            || root.on_target() != Some(on_target)
             || scope.destination != root.destination
             || scope.issued < root.issued
             || scope.end_before > root.end_before

@@ -101,7 +101,7 @@ impl Launch {
             session: scope.session.clone(),
             project: scope.project.clone(),
             repository: scope.repository.clone(),
-            target: scope.target.clone(),
+            target: scope.on_target().unwrap().0.clone(),
             goal,
             origin: "https://cluster.example:4646".to_owned(),
             revision: 0,
@@ -214,7 +214,8 @@ fn reserve_step(
     deploying: bool,
 ) -> Result<Option<Step>, Failure> {
     let workflow = root.workflow.as_ref().ok_or_else(denied)?;
-    if &root.launch != launch || deploying || root.op.scope().provider != policy.provider {
+    let (_, provider) = root.op.scope().on_target().ok_or_else(denied)?;
+    if &root.launch != launch || deploying || *provider != policy.provider {
         return Err(denied());
     }
     if workflow.purge(request)? {
@@ -296,8 +297,9 @@ async fn propose(
         project: launch.project.clone(),
         generation: generation.clone(),
         repository: launch.repository.clone(),
-        target: launch.target.clone(),
-        provider: policy.provider.clone(),
+        target: Some(launch.target.clone()),
+        provider: Some(policy.provider.clone()),
+        call: None,
         destination,
         authority: policy.authority.clone(),
         deployment: workflow
@@ -381,7 +383,8 @@ async fn ask(
     let requests = &state.requests;
     let admission = match admission {
         Admission::Rule(rule) => {
-            let rule = requests.covering_rule(*rule, review.rule_scope());
+            let scope = review.rule_scope().ok_or_else(denied)?;
+            let rule = requests.covering_rule(*rule, scope);
             match Box::pin(rule).await.map_err(not_handed_out)? {
                 Some(rule) => Admission::Rule(Box::new(rule)),
                 None => Admission::Place(requests.take_place(&agent).await?),
@@ -660,11 +663,13 @@ async fn never_sent(
         Ok(Some((id, _))) => state.requests.call_words(&id).await.ok().flatten(),
         _ => None,
     };
-    let provider = &op.scope().provider;
-    Failure::Client(
-        StatusCode::SERVICE_UNAVAILABLE,
-        told.unwrap_or_else(|| launch::not_sent_call(provider, target, status)),
-    )
+    let words = told.or_else(|| {
+        let (_, provider) = op.scope().on_target()?;
+        Some(launch::not_sent_call(provider, target, status))
+    });
+    words.map_or_else(unavailable, |words| {
+        Failure::Client(StatusCode::SERVICE_UNAVAILABLE, words)
+    })
 }
 
 /// The end of a deployment whose call was sent and answered, because of `why`.
@@ -711,9 +716,10 @@ async fn consume<'a>(
         .map_err(|_| denied())?;
     let mut scope = review.live(state).await.ok_or_else(denied)?;
     // As it was just read, which the adapter checks again.
-    let tailnet = state.ceilings.target(&scope.target);
+    let (target, _) = scope.on_target().ok_or_else(denied)?;
+    let tailnet = state.ceilings.target(target);
     let policy = Policy::of(request, tailnet.as_ref())?;
-    scope.provider = policy.provider;
+    scope.provider = Some(policy.provider);
     scope.authority = policy.authority;
     scope.output = policy.output;
     ledger

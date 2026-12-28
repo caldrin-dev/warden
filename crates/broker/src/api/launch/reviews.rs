@@ -174,20 +174,21 @@ impl Review {
         self.workflow.is_some()
     }
 
-    /// What a rule for calls such as this one covers.
-    pub(crate) fn rule_scope(&self) -> OperationScope {
+    /// What a rule for calls such as this one covers. `None` if it is not on a target.
+    pub(crate) fn rule_scope(&self) -> Option<OperationScope> {
         let scope = self.op.scope();
-        OperationScope {
-            target: scope.target.clone(),
+        let (target, provider) = scope.on_target()?;
+        Some(OperationScope {
+            target: target.clone(),
             project: scope.project.clone(),
             repository: scope.repository.clone(),
-            place: self.permission.action.place(&scope.provider),
+            place: self.permission.action.place(provider),
             permission: self.permission.clone(),
             logs: self.deployment_log().is_some(),
             destination: scope.destination.clone(),
             origin: self.launch.origin.clone(),
             policy_revision: self.launch.revision,
-        }
+        })
     }
 
     pub(super) fn goal(&self) -> &Goal {
@@ -215,8 +216,9 @@ impl Review {
     /// owner reviews, and the lease of the launch is not over.
     pub(crate) async fn live(&self, state: &AppState) -> Option<Scope> {
         let scope = self.op.scope();
+        let (_, provider) = scope.on_target()?;
         // Check the lease and policy *after* any slow catalog I/O.
-        let destination = self.launch.destination(state, &scope.provider).await;
+        let destination = self.launch.destination(state, provider).await;
         if destination.ok()? != scope.destination {
             return None;
         }

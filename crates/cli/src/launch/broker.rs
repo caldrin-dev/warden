@@ -74,6 +74,8 @@ pub(super) struct Proposal {
     operation: Operation,
     status: Status,
     call: Call,
+    /// As `warden request` names it.
+    provider: &'static str,
 }
 
 impl Proposal {
@@ -92,10 +94,7 @@ impl Proposal {
             1..120 => format!(", for up to {seconds} seconds"),
             _ => format!(", for up to {} minutes", (seconds + 30) / 60),
         };
-        let provider = match scope.provider {
-            Provider::Nomad { .. } => "nomad",
-            Provider::Tailscale { .. } => "tailscale",
-        };
+        let provider = self.provider;
         format!(
             "warden: {what} waits for the owner's approval{time}. Let this command run: once it \
              stops waiting, the request is over. `warden request {provider}` asks for such calls \
@@ -354,7 +353,8 @@ impl Broker {
         };
         let envelope = STANDARD.decode(&reference.operation_b64).ok()?;
         let op = Operation::decode(&envelope).ok()?;
-        let words = not_sent_call(&op.scope().provider, target, status);
+        let (_, provider) = op.scope().on_target()?;
+        let words = not_sent_call(provider, target, status);
         Some(Refused::new(StatusCode::SERVICE_UNAVAILABLE, Some(words), None).into())
     }
 
@@ -381,19 +381,21 @@ impl Broker {
         };
         let op = Operation::parse(&STANDARD.decode(&reference.operation_b64)?, unix_now())?;
         let scope = op.scope();
-        let provider = match &scope.provider {
-            Provider::Tailscale { tailnet } => Some(tailnet.as_str()),
-            Provider::Nomad { .. } => None,
+        let on_target = scope.on_target();
+        let (target, provider) = on_target.context("broker returned a call without a target")?;
+        let (provider, tailnet) = match provider {
+            Provider::Tailscale { tailnet } => ("tailscale", Some(tailnet.as_str())),
+            Provider::Nomad { .. } => ("nomad", None),
         };
         ensure!(
-            provider == self.tailnet()
+            tailnet == self.tailnet()
                 && scope.audience == *self.login.audience()
                 && scope.principal == Principal::Agent(self.agent.clone())
                 && scope.session == self.registration.session
                 && scope.generation == self.registration.generation
                 && scope.project == self.registration.project
                 && scope.repository == self.registration.repository
-                && scope.target == self.registration.target
+                && *target == self.registration.target
                 && scope.deployment.as_ref() == deployment,
             "broker returned a different launch"
         );
@@ -403,6 +405,7 @@ impl Broker {
             operation: op,
             status: created.status,
             call: Call::of(request),
+            provider,
         })
     }
 

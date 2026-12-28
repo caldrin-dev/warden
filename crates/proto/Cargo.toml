@@ -24,6 +24,7 @@ sha2.workspace = true
 # the one key-type policy the broker and CLI share. Public-key parsing only:
 # no private keys, no signature crypto (see the workspace features).
 ssh-key.workspace = true
+subtle.workspace = true
 thiserror.workspace = true
 unicode-properties.workspace = true
 

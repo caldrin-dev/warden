@@ -1,4 +1,5 @@
-use super::{Operation, OperationAccess, Principal, Provider, Request, Transport};
+use super::{Operation, OperationAccess, Principal, Provider, Request, Scope, Transport};
+use crate::launch::call::Shown;
 use http::{HeaderName, HeaderValue, Method, header::CONTENT_TYPE, uri::PathAndQuery};
 use proptest::prelude::*;
 
@@ -307,10 +308,10 @@ fn the_summary_names_the_job_of_the_body() {
 #[test]
 fn a_nomad_operation_keeps_its_digest() {
     let mut scope = approved().scope().clone();
-    scope.provider = Provider::Nomad {
+    scope.provider = Some(Provider::Nomad {
         namespace: "*".to_owned(),
         region: "west".to_owned(),
-    };
+    });
     let operation = Operation::bind(&scope, request(), NOW).unwrap();
     assert_eq!(
         operation.digest().as_str(),
@@ -332,7 +333,7 @@ fn a_tailscale_provider_round_trips() {
     let provider: Provider = serde_json::from_str(STORED).unwrap();
     assert_eq!(serde_json::to_string(&provider).unwrap(), STORED);
     assert_eq!(provider.name(), "Tailscale");
-    assert_eq!(on_tailnet(STORED).unwrap().scope().provider, provider);
+    assert_eq!(on_tailnet(STORED).unwrap().scope().provider, Some(provider));
 }
 
 #[test]
@@ -354,6 +355,179 @@ fn a_tailnet_with_a_slash_is_refused() {
         assert_eq!(on_tailnet(&provider).is_ok(), accepted, "{tailnet}");
     }
     assert!(on_tailnet(r#"{"tailscale":{"tailnet":"example","region":"a"}}"#).is_err());
+}
+
+/// The digests were computed without this code. Those of approvals that are stored depend on
+/// every byte, so what a launcher's call adds must not show in them.
+#[test]
+fn envelopes_of_agents_and_delegates_keep_their_bytes() {
+    let nomad = r#"{"nomad":{"namespace":"build","region":"global"}}"#;
+    let tailnet = r#"{"tailscale":{"tailnet":"example.ts.net"}}"#;
+    let on_tailnet = VECTOR.trim_end().replacen(nomad, tailnet, 1);
+    let of_delegate = on_tailnet.replacen("agent\":", "delegate\":", 1);
+    for (recorded, digest) in [
+        (
+            VECTOR.trim_end(),
+            "a4bbe401f905182d44755348b6278376691cf8fb6585c201c67ced1927873b15",
+        ),
+        (
+            on_tailnet.as_str(),
+            "fa9600c05caee14a16290c0205be1668ca385a1f99e088052ef138aae88d4a58",
+        ),
+        (
+            of_delegate.as_str(),
+            "ca3c30515a456af3eb14e22bfc2a264b0ce038bdec5b76f3b2c59a433e417206",
+        ),
+    ] {
+        let read = Operation::parse(recorded.as_bytes(), NOW).unwrap();
+        assert_eq!(read.encode(), recorded.as_bytes());
+        assert_eq!(read.digest().as_str(), digest);
+        let made = Operation::bind(read.scope(), request(), NOW).unwrap();
+        assert_eq!(made.encode(), recorded.as_bytes());
+    }
+}
+
+const CALL: &str = include_str!("../../../../fuzz/seeds/proxy_operation/call");
+/// The bytes that the call of [`CALL`] sends.
+const SENT: &[u8] = br#"{"repository":"example/service","method":"POST","path":"/repos/example/service/issues","body_b64":"eyJ0aXRsZSI6Ik5pZ2h0bHkgYnVpbGQgZmFpbGVkIn0="}"#;
+
+fn approved_call() -> Operation {
+    Operation::parse(CALL.trim_end().as_bytes(), NOW).unwrap()
+}
+
+#[test]
+fn a_call_matches_its_independent_commitment() {
+    let operation = approved_call();
+    let bytes = Shown::of(SENT).sha256;
+    let made = Operation::bind_bytes(operation.scope(), &bytes, NOW).unwrap();
+    assert_eq!(made.encode(), CALL.trim_end().as_bytes());
+    assert_eq!(
+        made.digest().as_str(),
+        "3e0bda2c136f1b2e4a1dd6585ce6a5060209211770f2b20de87ab08fa9b6849b"
+    );
+}
+
+#[test]
+fn a_scope_is_of_a_target_or_of_a_call() {
+    let (of_target, of_call) = (approved().scope().clone(), approved_call().scope().clone());
+    let (target, provider) = of_target.on_target().unwrap();
+    assert_eq!((target.as_str(), provider.name()), ("cluster", "Nomad"));
+    assert!(of_call.on_target().is_none());
+
+    let both = Scope {
+        call: of_call.call.clone(),
+        ..of_target.clone()
+    };
+    let neither = Scope {
+        call: None,
+        ..of_call.clone()
+    };
+    let only_target = Scope {
+        provider: None,
+        ..of_target.clone()
+    };
+    let only_provider = Scope {
+        target: None,
+        ..of_target.clone()
+    };
+    let with_a_target = Scope {
+        target: of_target.target.clone(),
+        ..of_call.clone()
+    };
+    let bytes = Shown::of(SENT).sha256;
+    for (scope, recorded) in [
+        (both, VECTOR),
+        (neither, CALL),
+        (only_target, VECTOR),
+        (only_provider, VECTOR),
+        (with_a_target, CALL),
+    ] {
+        assert!(scope.on_target().is_none());
+        assert!(Operation::bind(&scope, request(), NOW).is_err());
+        assert!(Operation::bind_bytes(&scope, &bytes, NOW).is_err());
+        // In the order of a scope, so that nothing but its form is wrong.
+        let recorded: serde_json::Value = serde_json::from_str(recorded).unwrap();
+        let wire = format!(
+            r#"{{"version":1,"scope":{},"request":{}}}"#,
+            serde_json::to_string(&scope).unwrap(),
+            recorded.get("request").unwrap()
+        );
+        let refused = Operation::decode(wire.as_bytes()).unwrap_err().to_string();
+        assert!(refused.contains("a target or a call"), "{refused}");
+    }
+    // Another spelling of a field that is left out.
+    let null = VECTOR
+        .trim_end()
+        .replacen("\"destination\"", "\"call\":null,\"destination\"", 1);
+    assert!(Operation::decode(null.as_bytes()).is_err());
+}
+
+/// The bytes of a call are chosen by whoever asks. They could spell what a request to a target
+/// hashes to.
+#[test]
+fn a_call_is_never_a_request_to_a_target() {
+    let bytes = Shown::of(SENT).sha256;
+    let (of_target, of_call) = (approved(), approved_call());
+    assert!(Operation::bind(of_call.scope(), request(), NOW).is_err());
+    assert!(Operation::bind_bytes(of_target.scope(), &bytes, NOW).is_err());
+    assert!(of_call.verify(of_call.scope(), request(), NOW).is_err());
+    let refused = of_target.verify_bytes(of_target.scope(), SENT, NOW);
+    assert!(refused.is_err());
+}
+
+#[test]
+fn bytes_verify_only_as_they_were_bound() {
+    let operation = approved_call();
+    let scope = operation.scope();
+    operation.verify_bytes(scope, SENT, NOW).unwrap();
+
+    for at in 0..SENT.len() {
+        let mut changed = SENT.to_vec();
+        *changed.get_mut(at).unwrap() ^= 1;
+        let refused = operation.verify_bytes(scope, &changed, NOW).unwrap_err();
+        assert_eq!(
+            refused.to_string(),
+            "invalid proxy operation: operation changed"
+        );
+    }
+    let shorter = SENT.strip_suffix(b"}").unwrap();
+    for changed in [shorter, &[SENT, b"\n"].concat(), b""] {
+        assert!(operation.verify_bytes(scope, changed, NOW).is_err());
+    }
+
+    for (before, after) in [
+        ("aaaaaaaa", "bbbbbbbb"),
+        ("99999999", "9999999a"),
+        ("11111111", "1111111a"),
+        ("22222222", "2222222a"),
+        ("33333333", "3333333a"),
+        ("example/service", "example/other"),
+        ("6ee9c001", "6ee9c002"),
+        ("dddddddd", "ddddddda"),
+        ("eeeeeeee", "eeeeeeea"),
+        ("ffffffff", "fffffffa"),
+        ("44444444", "4444444a"),
+        ("55555555", "5555555a"),
+        ("1700000000", "1700000001"),
+        ("1700000300", "1700000200"),
+        ("1700000900", "1700000800"),
+    ] {
+        let wire = CALL.trim_end().replacen(before, after, 1);
+        let other = Operation::parse(wire.as_bytes(), NOW).unwrap();
+        assert_ne!(other.digest(), operation.digest(), "{before}");
+        let refused = operation.verify_bytes(other.scope(), SENT, NOW);
+        assert!(refused.is_err(), "{before}");
+    }
+
+    for (now, live) in [
+        (1_699_999_999, false),
+        (1_700_000_000, true),
+        (1_700_000_299, true),
+        (1_700_000_300, false),
+        (i64::MAX, false),
+    ] {
+        assert_eq!(operation.verify_bytes(scope, SENT, now).is_ok(), live);
+    }
 }
 
 proptest! {

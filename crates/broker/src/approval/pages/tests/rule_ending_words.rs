@@ -80,7 +80,7 @@ fn installation() -> RuleTarget {
 
 fn operation() -> RuleTarget {
     let asked = view(&DEPLOY, goal("Deploy the nightly build"), false, None);
-    RuleTarget::Operation(Box::new(asked.operation.unwrap().rule_scope()))
+    RuleTarget::Operation(Box::new(asked.operation.unwrap().rule_scope().unwrap()))
 }
 
 const KEY: &str = "SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8";

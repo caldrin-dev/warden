@@ -8,9 +8,10 @@ use crate::operation::permission::{self, Permission};
 /// The review of a new rule for `action`, that of a saved one and its card.
 fn pages(action: Action, resource: Option<&str>, logs: bool) -> [String; 3] {
     let asked = view(&READ, goal("the reason"), false, None);
-    let mut scope = asked.operation.as_ref().unwrap().rule_scope();
+    let mut scope = asked.operation.as_ref().unwrap().rule_scope().unwrap();
     let action = permission::Action::Nomad(action);
-    scope.place = action.place(&asked.operation.as_ref().unwrap().op.scope().provider);
+    let op = &asked.operation.as_ref().unwrap().op;
+    scope.place = action.place(op.scope().on_target().unwrap().1);
     scope.permission = Permission {
         action,
         resource: resource.map(str::to_owned),

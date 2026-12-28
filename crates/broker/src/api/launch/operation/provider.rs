@@ -254,8 +254,9 @@ pub(super) async fn destination(
 
 /// Send the approved `request`.
 pub(super) async fn send(guard: Guard<'_>, request: Request<'_>) -> Sent<Reply> {
-    match &guard.scope().provider {
-        Provider::Nomad { .. } => nomad::execute(guard, request).await,
-        Provider::Tailscale { .. } => tailscale::execute(guard, request).await,
+    match guard.scope().on_target() {
+        Some((_, Provider::Nomad { .. })) => nomad::execute(guard, request).await,
+        Some((_, Provider::Tailscale { .. })) => tailscale::execute(guard, request).await,
+        None => Sent::Never(None),
     }
 }

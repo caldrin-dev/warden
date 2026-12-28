@@ -83,7 +83,9 @@ impl Requests {
             return Err(refused("choose at least one GitHub repository"));
         } else if let Some(view) = pending {
             vec![if let Some(call) = &view.operation {
-                RuleTarget::Operation(Box::new(call.rule_scope()))
+                let scope = call.rule_scope();
+                let scope = scope.ok_or_else(|| refused("this call cannot have a rule"))?;
+                RuleTarget::Operation(Box::new(scope))
             } else if let Destination::Permission(terms) = &view.destination {
                 RuleTarget::Operation(Box::new(terms.scope.clone()))
             } else {

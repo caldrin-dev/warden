@@ -172,8 +172,9 @@ async fn prepare(guard: &Guard<'_>, request: Request<'_>) -> Result<Prepared, Un
     const SETUP: Unready = Unready::Refused(None);
     let state = guard.state();
     let scope = guard.scope();
+    let (name, provider) = scope.on_target().ok_or(SETUP)?;
     let policy = classify(request).map_err(|_| SETUP)?;
-    if scope.provider != policy.provider
+    if *provider != policy.provider
         || scope.authority != policy.authority
         || scope.output != policy.output
         || Operation::bind(scope, request, state.clock.now())
@@ -183,7 +184,7 @@ async fn prepare(guard: &Guard<'_>, request: Request<'_>) -> Result<Prepared, Un
     {
         return Err(SETUP);
     }
-    let target = state.backend.nomad_management(&scope.target).await;
+    let target = state.backend.nomad_management(name).await;
     let target = target.map_err(|_| SETUP)?;
     if scope.destination.as_str() != target.destination() {
         return Err(SETUP);
@@ -201,7 +202,7 @@ async fn prepare(guard: &Guard<'_>, request: Request<'_>) -> Result<Prepared, Un
         .map_err(Unready::Refused)?;
     // Rotation can race a successful login. Re-read the destination and
     // peer identities before the final launch and revocation check.
-    let current = state.backend.nomad_management(&scope.target).await;
+    let current = state.backend.nomad_management(name).await;
     if current.map_err(|_| SETUP)?.destination() != target.destination() {
         return Err(SETUP);
     }
