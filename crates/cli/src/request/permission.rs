@@ -41,7 +41,7 @@ pub(crate) async fn request_permission(
         link,
     };
     match decision(&config, &client, &req, &subject, Pending::Same).await? {
-        Approval::Calls { until } => tell(&format!("approved: {what}, {}", approved(until))),
+        Approval::Allowed { until } => tell(&format!("approved: {what}, {}", approved(until))),
         Approval::Grant(..) => bail!("the broker returned a grant for a permission"),
     }
 }
@@ -72,10 +72,10 @@ pub(super) fn approved(until: Option<i64>) -> String {
 }
 
 /// What is said of request `id`, which was approved before it could be withdrawn. An agent
-/// cannot end a rule.
+/// cannot end a rule, nor the role of a trusted app.
 pub(super) fn approved_first(id: &Id) -> String {
     format!(
-        "request {id} was approved first, and the calls it asked for stay allowed until the \
+        "request {id} was approved first, and what it asked for stays allowed until the \
          approval ends. Only the owner can end it sooner, on the Access page: tell them if it is \
          not needed"
     )

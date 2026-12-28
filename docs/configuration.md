@@ -273,6 +273,8 @@ need an initialized PostgreSQL deployment.
 | `agent set-key <name> '<line>'` | Switches a non-device agent to key-signed requests, or replaces its signing key. Its bearer key or previous key stops working at once. | same as `agent add <name>` |
 | `agent list` | Lists agents: name, creation time, `active` or `revoked@<time>`, the authentication kind and its identity (`device:<name>`, an SSH fingerprint or `-` for a bearer key). | `WARDEN_DEPLOYMENT` |
 | `agent revoke <name>` | Disables the agent, ends its pending requests and grants, and ends its relay sessions. A running server notices within about 30 seconds for waiting clients and within seconds for relay sessions. It revokes even if the audit log cannot be used, then prints the entries that could not be written and exits with an error; a running server writes them once the log works. | `WARDEN_DEPLOYMENT` |
+| `app list` | Lists the [trusted apps](trusted-apps.md): name, creation time, `trusted` or `removed@<time>`, the fingerprint of the key, and each role with `ends@`, `ended@` or `removed@<time>`. | `WARDEN_DEPLOYMENT` |
+| `app remove <name> [--role <role>]` | Removes a trusted app, or only its role `launcher` or `approval_screen`. A running server refuses its next call. It removes even if the audit log cannot be used, then prints the entry that could not be written and exits 1. | `WARDEN_DEPLOYMENT` |
 | `audit verify [--from <file>]` | Checks the audit log's hash chain, and that it ends with the last entry warden recorded. Prints how many entries it has and the hash of the last. With `--from`, checks a file instead: an export, or the log of an earlier version. | `WARDEN_DEPLOYMENT`, except with `--from` |
 | `audit export` | Writes the log to standard output as JSON lines, verifying it on the way. | `WARDEN_DEPLOYMENT` |
 | `audit import <file>` | Moves the log that an earlier version kept in a file into the database, which must have none. Stop warden first. It waits 5 seconds, as `serve` does. Run it as the schema owner. The file is not changed. | `WARDEN_DEPLOYMENT` |
@@ -372,9 +374,9 @@ What doctor does and does not do:
   the names in front of the keys, and it does not judge validity periods or
   patterns in `namespaces`: a key listed only with those is not a pass.
 - **It writes nothing to the audit log, even with a flag.** The commands that
-  change an agent or a passkey (`agent add`, `agent set-key`, `agent revoke`,
-  `passkey remove`) are audited, as are enrolling a passkey and `enroll`, which makes
-  a code. Those that only read (`agent list`, `passkey list`,
+  change an agent, an app or a passkey (`agent add`, `agent set-key`, `agent revoke`,
+  `app remove`, `passkey remove`) are audited, as are enrolling a passkey and `enroll`, which makes
+  a code. Those that only read (`agent list`, `app list`, `passkey list`,
   `audit verify`) are not. Doctor is one of those: a test message changes no
   state and decides no access, and doctor has to work when the audit log is
   what is broken.
@@ -519,6 +521,7 @@ requires a reachable broker and a live grant.
 | `warden release publish <owner/name> <tag>` | Has the broker make the draft release public. Prints the tag. |
 | `warden request nomad <action> [<resource>] [--namespace <name>] [--region <name>] [--logs] [--target <target> --project <id> --repository <owner/name>] [--for <window>] --goal "<goal>" [--session <label>] [--link <url>]` | Asks ahead for a type of call that `warden launch` will make, 8 hours by default, and waits. The target, project and repository default to those of the enrolled checkout, on macOS. Approved calls are made without asking and have no grant. See [Calls of `warden launch` ahead](agent-usage.md#calls-of-warden-launch-ahead). |
 | `warden request --file <path\|-> --goal "<goal>" [--session <label>] [--link <url>] [--json]` | Asks in one go for what this agent does not have yet of a list of permissions, waits and sets up what was approved. Exits 0 only if all of the list is then allowed, 5 if not. See [Asking for several permissions at once](agent-usage.md#asking-for-several-permissions-at-once). |
+| `warden request app <name> --role <role> --public-key <file> (--print-message \| --proof <file> --for <window> --goal "<goal>" [--session <label>] [--link <url>])` | Asks the owner to [trust an app](trusted-apps.md#asking) for one role, and waits. With `--print-message`, prints what the app has to sign and asks the owner nothing: it reads the broker's public information, to name the broker in the message. It takes no `--proof`, `--for`, `--goal`, `--session` or `--link` then. |
 | `warden request cancel <id>` | Withdraws one of this agent's pending requests, or with the ID of a set all of it that waits. |
 | `warden request collect <grant>` | Starts using an `api` grant approved after the `warden request` that asked for it was gone. Refuses an SSH grant, whose key was lost with that run, and a commit signing or GitHub token grant, which need nothing on the machine. See [Agent usage](agent-usage.md#if-the-warden-request-is-gone). |
 | `warden ssh <target> [-- <command>…]` | Runs `ssh` through the active grant for the target that stays valid longest. |

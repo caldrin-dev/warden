@@ -17,6 +17,10 @@ use crate::approval::passkeys::Assertion;
 use crate::audit::AuditEvent;
 use crate::signed;
 
+mod removal;
+
+pub use self::removal::remove_app;
+
 /// Why several requests at once cannot have one for a trusted app among them.
 pub(super) const ON_ITS_OWN: &str = "ask for a trusted app on its own";
 
@@ -63,19 +67,27 @@ impl TrustedAppTerms {
 }
 
 /// SQL for the role that each approval gave, by `request_id`, and how it ends: at `ends_at`, or
-/// before that at `revoked_at`, when a later approval replaced it or its app was removed. What
-/// happens to the row or the app once the role is over revokes nothing, so `revoked_at` is NULL
-/// then. Whatever says how a role ended reads this, not the `removed_at` columns.
+/// before that at `revoked_at`, when a later approval replaced it, or the owner removed it or its
+/// app. What happens to the row or the app once the role is over revokes nothing, so `revoked_at`
+/// is NULL then. Whatever says how a role ended reads this, not the `removed_at` columns.
+///
+/// A removal by an unusable clock is at `FAR_FUTURE`, the number below. Whether the role was over
+/// by then cannot be told, and it is over now, so it counts as revoked: to take it for a later
+/// time would say that the app has the role until `ends_at`.
+///
+/// `is_current` says that no later approval of the role, and no removal of it or of its app, took
+/// the place of this approval.
 macro_rules! given_roles {
     () => {
-        "(SELECT role.request_id, role.approved_at, role.ends_at,
-               NULLIF(LEAST(role.ends_at, role.removed_at,
-                            (SELECT app.removed_at FROM trusted_apps app WHERE app.id = role.app_id)),
-                      role.ends_at) AS revoked_at
-        FROM trusted_app_roles role)"
+        "(SELECT role.request_id, role.app_id, role.role, role.approved_at, role.ends_at,
+               ended.removed_at IS NULL AS is_current,
+               CASE WHEN ended.removed_at < role.ends_at OR ended.removed_at >= 253402300799
+                    THEN ended.removed_at END AS revoked_at
+        FROM trusted_app_roles role JOIN trusted_apps app ON app.id = role.app_id
+        CROSS JOIN LATERAL (SELECT COALESCE(role.removed_at, app.removed_at) AS removed_at) ended)"
     };
 }
-pub(super) use given_roles;
+pub(crate) use given_roles;
 
 /// The slot of a pending request of `agent` for `asked`.
 pub(super) fn slot(agent: &AgentName, asked: &TrustedAppAccess) -> String {
@@ -394,5 +406,17 @@ impl Requests {
                 until: Some(ends_at),
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::requests::FAR_FUTURE;
+
+    /// The macro can take only a literal, so this pins it to the constant.
+    #[test]
+    fn the_macro_reads_far_future_as_a_wrong_clock() {
+        let far = FAR_FUTURE.to_string();
+        assert!(given_roles!().split_whitespace().any(|word| word == far));
     }
 }

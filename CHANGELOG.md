@@ -31,12 +31,14 @@ the only way back**, and going back loses what happened since.
   a new or changed key can do. A call that warden cannot fully read is shown as unknown, in red. No
   target can be a tailnet yet, so no such call can be made. See [Tailscale
   calls](https://github.com/caldrin-dev/warden/blob/main/docs/proxy-operation.md#tailscale-calls).
-- An agent can ask you to [trust an app](docs/trusted-apps.md) by the app's own key, as a launcher or as
-  an approval screen, for a time that you choose. Only your passkey can approve it, on a page that says in
-  red what the role allows and shows the whole fingerprint of the key. Nothing uses the roles yet. The new
-  broker needs [migration 0012](docs/upgrading.md#upgrading-from-0380).
 - A trusted app can [sign calls](docs/trusted-apps.md#calling-warden) with its key, as agents do.
   `GET /v1/apps/self` tells it which roles it holds, and until when. It is refused everywhere else.
+- You can [see and remove trusted apps](docs/trusted-apps.md#seeing-and-removing-apps): the page behind
+  **Manage apps** on Access shows each with its key and when its roles end, and removes a role or
+  the app without a passkey. `warden-server app list` and `warden-server app remove <name> [--role <role>]`
+  do the same on the server.
+- `warden request app` asks for a [trusted app](docs/trusted-apps.md#asking) from the command line, and
+  `--print-message` prints what the app has to sign. `warden status` lists such a request while it waits.
 
 ### Changed
 

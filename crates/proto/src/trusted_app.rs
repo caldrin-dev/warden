@@ -71,6 +71,26 @@ impl AppRole {
             Self::ApprovalScreen => "an approval screen",
         }
     }
+
+    /// The role itself, for people: `the approval screen role`.
+    #[must_use]
+    pub const fn noun(self) -> &'static str {
+        match self {
+            Self::Launcher => "the launcher role",
+            Self::ApprovalScreen => "the approval screen role",
+        }
+    }
+}
+
+impl FromStr for AppRole {
+    type Err = ParseError;
+
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        [Self::Launcher, Self::ApprovalScreen]
+            .into_iter()
+            .find(|role| role.as_str() == name)
+            .ok_or_else(|| ParseError::new("role", "expected launcher or approval_screen"))
+    }
 }
 
 /// A request to trust an app for one role.
@@ -153,7 +173,9 @@ mod tests {
         assert_eq!(serde_json::to_value(&access).unwrap(), wire);
         for role in [AppRole::Launcher, AppRole::ApprovalScreen] {
             assert_eq!(serde_json::to_value(role).unwrap(), role.as_str());
+            assert_eq!(role.as_str().parse::<AppRole>().unwrap(), role);
         }
+        assert!("approver".parse::<AppRole>().is_err());
         for (field, value) in [
             ("app", json!("Desk")),
             ("app", json!("")),

@@ -132,7 +132,8 @@ pub use self::release_approval::ReleaseProgress;
 pub(crate) use self::release_outcome::PublishChange;
 pub use self::release_steps::{ActiveRelease, RecordedManifest, ReleaseStep, RunningRelease};
 pub(crate) use self::trimmed::Extent;
-pub use self::trusted_app::TrustedAppTerms;
+pub(crate) use self::trusted_app::given_roles;
+pub use self::trusted_app::{TrustedAppTerms, remove_app};
 pub(crate) use self::unused::UNUSED;
 pub use self::unused::{UNUSED_DAYS, Unused};
 

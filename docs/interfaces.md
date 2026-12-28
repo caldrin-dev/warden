@@ -114,6 +114,8 @@ stable API for other clients. The code is in
 | `GET /automatic/github-permissions?owner=…` | One GitHub owner | Owner-only permission catalogue and revision. The picker sends the revision to review. See [native controllers](native-controller.md#inspect-github-permissions) for the separate, scoped controller endpoint. |
 | `POST /automatic/begin`, `POST /automatic/finish` | Reviewed rule input and digest at begin, input and passkey assertion at finish | Bind a single-use passkey ceremony to the exact review and check it again before enabling any rule. |
 | `POST /automatic/{id}/pause`, `POST /automatic/{id}/delete` | `{}` | Disable the rule and revoke its live grants. Owner identity and same-origin JSON are required. |
+| `GET /apps` | | The [trusted apps](trusted-apps.md#seeing-and-removing-apps), with their keys and roles, removed ones too. |
+| `POST /apps/{id}/remove`, `POST /apps/{id}/roles/{role}/remove` | `{}` | Removes a trusted app, or one of its roles. Takes no passkey. `404` if it is removed already. |
 | `GET /automatic/{id}/versions/{revision}` | | The historical scope and duration of that rule version. |
 | `GET /enroll` | | The page for enrolling a passkey. |
 | `POST /enroll/begin` | `{"code","label"}` | Spends an enrollment code and starts registration. |
