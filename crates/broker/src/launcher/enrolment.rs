@@ -245,28 +245,73 @@ fn entries(rows: Vec<Row>) -> Result<Vec<Entry>> {
     Ok(entries)
 }
 
-/// Whether the launcher `app` may ask for anything in `project` now. Without that, a call is
-/// refused with nobody asked.
+/// One permission of a project, as it is stored.
+#[derive(PartialEq, Eq)]
+pub(crate) struct Enrolled {
+    /// Another one is another permission, also if it says the same.
+    pub(crate) revision: i64,
+    pub(crate) repository: RepoName,
+    pub(crate) repository_id: Option<u64>,
+    pub(crate) may_ask: MayAsk,
+}
+
+/// What a launcher may ask for in one project: at least one permission. Two are equal if nothing of
+/// it was changed, or withdrawn and given again, in between.
+#[derive(PartialEq, Eq)]
+pub(crate) struct Enrolment {
+    pub(crate) project: Id,
+    entries: Vec<Enrolled>,
+}
+
+impl Enrolment {
+    /// Each permission, in the order in which they were stored.
+    pub(crate) fn may_ask(&self) -> impl Iterator<Item = &MayAsk> {
+        self.entries.iter().map(|entry| &entry.may_ask)
+    }
+}
+
+/// The enrolment of the launcher `app` for `project`, read now. `None` when it has no row: a call
+/// is refused then with nobody asked.
 ///
 /// # Errors
 /// The database failed, or what is stored for the project could not be enrolled now: whoever
 /// asks must refuse then.
-pub(crate) async fn is_enrolled(
+pub(crate) async fn read(
     conn: &mut PgConnection,
     app: &Id,
     project: &Id,
-) -> Result<bool, RequestError> {
-    let rows = sqlx::query_as(
-        "SELECT project, repository, repository_id, permission
+) -> Result<Option<Enrolment>, RequestError> {
+    let rows: Vec<(i64, String, String, Option<i64>, String)> = sqlx::query_as(
+        "SELECT revision, project, repository, repository_id, permission
          FROM proxy_launcher_policy WHERE launcher_app = $1 AND project = $2 ORDER BY revision",
     )
     .bind(app.as_str())
     .bind(project.as_str())
     .fetch_all(conn)
     .await?;
+    let (revisions, rows): (Vec<i64>, Vec<Row>) = rows
+        .into_iter()
+        .map(|(revision, project, repository, id, permission)| {
+            (revision, (project, repository, id, permission))
+        })
+        .unzip();
     let entries = entries(rows)
         .map_err(|e| RequestError::Corrupt(format!("the enrolment of the app {app}: {e:#}")))?;
-    Ok(!entries.is_empty())
+    let entries: Vec<_> = revisions
+        .into_iter()
+        .zip(entries)
+        .map(|(revision, entry)| Enrolled {
+            revision,
+            repository: entry.repository,
+            // `entries` refuses one that is not above 0.
+            repository_id: entry.repository_id.map(i64::unsigned_abs),
+            may_ask: entry.permission,
+        })
+        .collect();
+    Ok((!entries.is_empty()).then(|| Enrolment {
+        project: project.clone(),
+        entries,
+    }))
 }
 
 /// Replace all that the launcher `app` may ask for with `input`, a JSON list, in one transaction

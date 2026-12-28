@@ -26,31 +26,34 @@ use async_trait::async_trait;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use sha2::{Digest as _, Sha256};
-use ssh_key::{HashAlg, PublicKey};
+use ssh_key::PublicKey;
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{SecretName, TargetName};
 use zeroize::Zeroizing;
 
-use super::commit_signing_key::compare_with_ca;
 use super::onepassword::{
     ApiItem, ItemUrl, SecretField, TargetItem, parse_api_secret, parse_private_key, parse_target,
 };
 use super::{
-    ApiSecretPolicy, CaKey, CaProbe, CommitSigningKey, CommitSigningProbe, GithubAppKey,
-    GithubPermissionPolicy, Listing, PolicyError, RelayCredential, ReleaseAppKey,
-    ReleaseSigningKey, SecretBackend, SecretValue, SshMode, SshTarget, not_a_relay_target,
+    ApiSecretPolicy, CaKey, CommitSigner, CommitSigningKey, GithubAppKey, GithubPermissionPolicy,
+    PolicyError, RelayCredential, ReleaseAppKey, ReleaseSigningKey, SecretBackend, SecretValue,
+    SshTarget, not_a_relay_target,
 };
 use crate::audit::{AuditEvent, AuditLog, bounded_text};
 use crate::audit_throttle::{Allowance, FlushHeld, Summary, Throttle};
 use crate::config::LocalSettings;
 use crate::requests::{Clock, SystemClock};
 
+mod commit_signing;
 mod files;
 mod listing;
+mod probe;
 mod seal;
 
+pub use probe::LocalProbe;
 pub use seal::{ACCESS_NOTE, SealError, SealedPolicy, Unverified, seal_policy_file, seal_text};
 
+use commit_signing::CommitSigningEntry;
 use files::{Refusal, check_file_name, one_line, read_policy, read_secret};
 
 /// The last line but one of a policy file. A file cut at any byte has lost it or
@@ -79,7 +82,7 @@ const AUDIT_CONTEXT: &str = "local secret backend";
 #[serde(deny_unknown_fields)]
 struct PolicyFile {
     ca: Option<CaEntry>,
-    commit_signing: Option<CaEntry>,
+    commit_signing: Option<CommitSigningEntry>,
     #[serde(default)]
     targets: BTreeMap<String, TargetEntry>,
     #[serde(default)]
@@ -177,64 +180,6 @@ fn optional_field(
 /// A name from the policy file, safe to show: it may be anything.
 fn shown_name(name: &str) -> String {
     name.escape_default().take(64).collect()
-}
-
-/// What `warden-server doctor` and the startup check find.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LocalProbe {
-    /// The policy file cannot be used at all. Holds the reason.
-    Unreadable(String),
-    /// The policy file parsed.
-    Read {
-        /// Entries under `[targets]`.
-        targets: usize,
-        /// Entries under `[api_secrets]`.
-        api_secrets: usize,
-        /// What is wrong with each unusable entry. Never a secret.
-        problems: Vec<String>,
-        /// Whether the CA key loads, or is needed.
-        ca: CaProbe,
-        /// Whether the commit signing key loads, or is configured.
-        commit_signing: CommitSigningProbe,
-    },
-}
-
-impl LocalProbe {
-    /// Everything that keeps the server from starting.
-    #[must_use]
-    pub fn problems(&self) -> Vec<String> {
-        match self {
-            Self::Unreadable(reason) => vec![reason.clone()],
-            Self::Read {
-                problems,
-                ca,
-                commit_signing,
-                ..
-            } => {
-                let ca = match ca {
-                    CaProbe::Loaded { .. } | CaProbe::NotNeeded => None,
-                    CaProbe::Missing { cert_targets } => Some(format!(
-                        "{cert_targets} certificate target(s) need a [ca] section"
-                    )),
-                    CaProbe::Invalid(reason) | CaProbe::Unknown(reason) => {
-                        Some(format!("SSH CA: {reason}"))
-                    }
-                };
-                let commit_signing = match commit_signing {
-                    CommitSigningProbe::Loaded { .. } | CommitSigningProbe::NotConfigured => None,
-                    CommitSigningProbe::Invalid(reason) | CommitSigningProbe::Unknown(reason) => {
-                        Some(format!("commit signing key: {reason}"))
-                    }
-                };
-                problems
-                    .iter()
-                    .cloned()
-                    .chain(ca)
-                    .chain(commit_signing)
-                    .collect()
-            }
-        }
-    }
 }
 
 /// The digest line for `sealed`, which is everything before that line.
@@ -440,103 +385,6 @@ impl Files {
             .ok_or_else(|| ca_error("is not a readable OpenSSH or PKCS#8 Ed25519 key"))?;
         CaKey::new(key)
     }
-
-    /// The commit signing key the policy names.
-    fn commit_signing(&self, entry: &CaEntry) -> Result<CommitSigningKey, PolicyError> {
-        let key_error =
-            |reason: &str| PolicyError::CommitSigningKey(format!("private_key_file {reason}"));
-        let file = entry.private_key_file.as_str();
-        check_file_name(file).map_err(key_error)?;
-        let text =
-            read_secret(&self.secrets_dir, file, self.euid).map_err(|refusal| match refusal {
-                Refusal::Io(_) => {
-                    PolicyError::Unavailable(format!("commit signing key: {refusal}"))
-                }
-                Refusal::Rule(_) | Refusal::Missing => key_error(&refusal.to_string()),
-            })?;
-        let key = parse_private_key(&text)
-            .ok_or_else(|| key_error("is not a readable OpenSSH or PKCS#8 Ed25519 key"))?;
-        CommitSigningKey::new(key)
-    }
-
-    /// Read everything: the policy, each entry with its secrets, and the CA.
-    fn probe(&self) -> LocalProbe {
-        let policy = match self.policy() {
-            Ok(policy) => policy,
-            Err(e) => return LocalProbe::Unreadable(e.to_string()),
-        };
-        let mut problems = Vec::new();
-        let mut cert_targets = 0;
-        for (key, entry) in &policy.targets {
-            let Ok(name) = TargetName::try_from(key.clone()) else {
-                problems.push(format!(
-                    "[targets]: \"{}\" is not a valid target name",
-                    shown_name(key)
-                ));
-                continue;
-            };
-            match self.parse_target(&name, entry) {
-                Ok((target, _credential)) => {
-                    cert_targets += usize::from(target.mode == SshMode::Cert);
-                    if target.listing == Listing::Invalid {
-                        problems.push(bad_list(&format!("[targets.{key}]")));
-                    }
-                }
-                Err(e) => problems.push(e.to_string()),
-            }
-        }
-        for (key, entry) in &policy.api_secrets {
-            let Ok(name) = SecretName::try_from(key.clone()) else {
-                problems.push(format!(
-                    "[api_secrets]: \"{}\" is not a valid secret name",
-                    shown_name(key)
-                ));
-                continue;
-            };
-            match self.parse_api(&name, entry) {
-                Ok((policy, _value)) if policy.listing == Listing::Invalid => {
-                    problems.push(bad_list(&format!("[api_secrets.{key}]")));
-                }
-                Ok(_) => {}
-                Err(e) => problems.push(e.to_string()),
-            }
-        }
-        let ca = match &policy.ca {
-            None if cert_targets == 0 => CaProbe::NotNeeded,
-            None => CaProbe::Missing { cert_targets },
-            Some(entry) => match self.ca(entry) {
-                Ok(key) => CaProbe::Loaded {
-                    fingerprint: key.public_key().fingerprint(HashAlg::Sha256).to_string(),
-                },
-                Err(PolicyError::Ca(reason)) => CaProbe::Invalid(reason),
-                Err(e) => CaProbe::Unknown(e.to_string()),
-            },
-        };
-        LocalProbe::Read {
-            targets: policy.targets.len(),
-            api_secrets: policy.api_secrets.len(),
-            problems,
-            ca,
-            commit_signing: match &policy.commit_signing {
-                None => CommitSigningProbe::NotConfigured,
-                Some(entry) => {
-                    CommitSigningProbe::of(self.commit_signing(entry).and_then(|key| {
-                        // The server does not start on this, as `problems` says.
-                        match &policy.ca {
-                            Some(ca) => compare_with_ca(&key, self.ca(ca)).map(|()| key),
-                            None => Ok(key),
-                        }
-                    }))
-                }
-            },
-        }
-    }
-}
-
-/// The probe's problem for an entry whose `list` is not a known value; the
-/// value itself is never quoted.
-fn bad_list(entry: &str) -> String {
-    format!("{entry}: list must be full, name or hidden")
 }
 
 /// The error for a secret file that was not read. A failure of the system may
@@ -637,10 +485,11 @@ impl LocalBackend {
     }
 
     /// Write a refusal to the audit log. The caller refuses whether or not
-    /// this works.
-    async fn record(&self, message: &str) {
+    /// this works. Says whether the server's log is to have it too: as often as
+    /// the audit log, and always where there is none.
+    async fn record(&self, message: &str) -> bool {
         let Some(audit) = &self.audit else {
-            return;
+            return true;
         };
         let event = AuditEvent::Error {
             context: AUDIT_CONTEXT.to_owned(),
@@ -648,7 +497,7 @@ impl LocalBackend {
         };
         self.throttle
             .record(audit, &(), SystemClock.now(), 1, event)
-            .await;
+            .await
     }
 
     /// Run `work` off the async workers, and audit what it refuses. A name that
@@ -663,9 +512,9 @@ impl LocalBackend {
             .unwrap_or_else(|_| Err(PolicyError::Unavailable("the read task failed".to_owned())));
         if let Err(e) = &result
             && !matches!(e, PolicyError::NotFound(_) | PolicyError::UnknownSecret(_))
+            && self.record(&e.to_string()).await
         {
             tracing::warn!(error = %e, "local secret backend refused");
-            self.record(&e.to_string()).await;
         }
         result
     }
@@ -749,6 +598,14 @@ impl SecretBackend for LocalBackend {
             None => Err(PolicyError::NoCommitSigningKey),
         })
         .await
+    }
+
+    async fn commit_signer(&self) -> Result<CommitSigner, PolicyError> {
+        // A launcher asks this: a policy with no section is in order, so it is no
+        // refusal to record, unlike one of a key that signing asks for.
+        let signer = self.read(Files::commit_signer).await?;
+        let (policy, tagger) = signer.ok_or(PolicyError::NoCommitSigningKey)?;
+        CommitSigner::new(policy, tagger)
     }
 
     async fn api_secret(&self, name: &SecretName) -> Result<ApiSecretPolicy, PolicyError> {

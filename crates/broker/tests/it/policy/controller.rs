@@ -98,6 +98,16 @@ async fn a_key_of_its_own_is_checked_against_one_item_list() {
             (read, _) => panic!("expected {refused:?}, got {read:?}"),
         }
         assert_eq!(item_lists(&server).await, 1, "{refused:?}");
+        // Who signs is told of the same key only. This item does not say it.
+        let Err(PolicyError::CommitSigningKey(reason)) = backend(&server).commit_signer().await
+        else {
+            panic!("expected {refused:?}, got a signer");
+        };
+        match refused {
+            Some(expected) => assert_eq!(reason, expected),
+            None => assert!(reason.contains("tagger_name"), "{reason}"),
+        }
+        assert_eq!(item_lists(&server).await, 2, "{refused:?}");
     }
 }
 

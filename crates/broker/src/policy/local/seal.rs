@@ -133,8 +133,10 @@ fn access_lines(policy: &PolicyFile) -> Vec<String> {
     }
     if let Some(key) = &policy.commit_signing {
         lines.push(format!(
-            "commit signing: secret file {}",
-            secret_file(Some(&key.private_key_file))
+            "commit signing: secret file {}, tagger name {}, tagger email {}",
+            secret_file(Some(&key.private_key_file)),
+            shown(key.tagger_name.as_deref()),
+            shown(key.tagger_email.as_deref()),
         ));
     }
     for (name, entry) in &policy.targets {

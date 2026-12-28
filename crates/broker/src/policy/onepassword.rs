@@ -15,11 +15,10 @@ use zeroize::Zeroizing;
 
 use crate::issuer::Issuer;
 
-use super::commit_signing_key::{compare_with_ca, compare_with_release_keys};
 use super::{
-    ApiSecretPolicy, CaKey, CommitSigningKey, GithubAppKey, GithubPermissionPolicy, LoginSecret,
-    PolicyError, RelayCredential, ReleaseAppKey, ReleaseSigningKey, SecretBackend, SecretValue,
-    SshTarget, not_a_relay_target,
+    ApiSecretPolicy, CaKey, CommitSigner, CommitSigningKey, GithubAppKey, GithubPermissionPolicy,
+    LoginSecret, PolicyError, RelayCredential, ReleaseAppKey, ReleaseSigningKey, SecretBackend,
+    SecretValue, SshTarget, not_a_relay_target,
 };
 
 const TARGET_TAG: &str = "warden:ssh-target";
@@ -42,6 +41,7 @@ const TIMEOUT: Duration = Duration::from_secs(5);
 
 mod aws;
 mod catalog;
+mod commit_signing;
 mod issuer;
 mod item_probe;
 mod items;
@@ -65,7 +65,6 @@ pub(super) use items::{
     required_field, values_by_label,
 };
 pub use probe::{CaProbe, VaultProbe};
-use release::CommitKeys;
 use vault::VaultId;
 
 #[derive(Clone, Deserialize)]
@@ -130,7 +129,7 @@ impl From<FetchError> for PolicyError {
     }
 }
 
-/// Why [`OnePasswordConnect::tagged_key`] found no key.
+/// Why [`OnePasswordConnect::tagged_item`] found no item, or [`key_in`] no key in it.
 enum KeyItemError {
     /// No item has the tag.
     Absent,
@@ -478,30 +477,13 @@ impl OnePasswordConnect {
         Ok((summary.title, item))
     }
 
-    /// The title and private key of the one item of `items` tagged `tag`; `what` names
-    /// the item in messages, none of which quote it.
-    async fn tagged_key(
-        &self,
-        items: &[ItemSummary],
-        tag: &str,
-        what: &str,
-    ) -> Result<(String, PrivateKey), KeyItemError> {
-        let (title, item) = self.tagged_item(items, tag, what).await?;
-        let unusable = |reason: &str| KeyItemError::Unusable(format!("item \"{title}\": {reason}"));
-        let text = required_field(&item.fields, CA_FIELD_ID).ok_or_else(|| {
-            unusable(&format!(
-                "field with id \"{CA_FIELD_ID}\" is missing or empty"
-            ))
-        })?;
-        let key = parse_private_key(text).ok_or_else(|| {
-            unusable("the private key is not a readable OpenSSH or PKCS#8 Ed25519 key")
-        })?;
-        Ok((title, key))
-    }
-
     /// The SSH CA key, from its item among `items`.
     async fn ssh_ca_among(&self, items: &[ItemSummary]) -> Result<CaKey, PolicyError> {
-        let (title, key) = match self.tagged_key(items, CA_TAG, "CA").await {
+        let read = self
+            .tagged_item(items, CA_TAG, "CA")
+            .await
+            .and_then(|(title, item)| Ok((key_in(&title, &item)?, title)));
+        let (key, title) = match read {
             Ok(found) => found,
             Err(KeyItemError::Absent) => {
                 return Err(PolicyError::Ca(format!("no item is tagged \"{CA_TAG}\"")));
@@ -511,30 +493,6 @@ impl OnePasswordConnect {
         };
         CaKey::new(key).map_err(|e| match e {
             PolicyError::Ca(reason) => PolicyError::Ca(format!("item \"{title}\": {reason}")),
-            other => other,
-        })
-    }
-
-    /// The commit signing key, from its item among `items`.
-    async fn commit_signing_key_among(
-        &self,
-        items: &[ItemSummary],
-    ) -> Result<CommitSigningKey, PolicyError> {
-        let read = self
-            .tagged_key(items, COMMIT_SIGNING_TAG, "commit signing")
-            .await;
-        let (title, key) = match read {
-            Ok(found) => found,
-            Err(KeyItemError::Absent) => return Err(PolicyError::NoCommitSigningKey),
-            Err(KeyItemError::Unusable(reason)) => {
-                return Err(PolicyError::CommitSigningKey(reason));
-            }
-            Err(KeyItemError::Backend(e)) => return Err(e),
-        };
-        CommitSigningKey::new(key).map_err(|e| match e {
-            PolicyError::CommitSigningKey(reason) => {
-                PolicyError::CommitSigningKey(format!("item \"{title}\": {reason}"))
-            }
             other => other,
         })
     }
@@ -577,6 +535,18 @@ impl OnePasswordConnect {
         drop(body);
         parse_target(name, &item)
     }
+}
+
+/// The private key of `item`, whose title is `title`. No reason quotes a field.
+fn key_in(title: &str, item: &KeyItem) -> Result<PrivateKey, KeyItemError> {
+    let unusable = |reason: &str| KeyItemError::Unusable(format!("item \"{title}\": {reason}"));
+    let text = required_field(&item.fields, CA_FIELD_ID).ok_or_else(|| {
+        unusable(&format!(
+            "field with id \"{CA_FIELD_ID}\" is missing or empty"
+        ))
+    })?;
+    parse_private_key(text)
+        .ok_or_else(|| unusable("the private key is not a readable OpenSSH or PKCS#8 Ed25519 key"))
 }
 
 /// The error for a response that is not the JSON we expect. Only the position
@@ -708,17 +678,17 @@ impl SecretBackend for OnePasswordConnect {
         PolicyError,
     > {
         let keys = self.keys_for_a_commit(false).await?;
-        Ok((keys.key, keys.release))
+        Ok(keys.with_release_keys())
     }
 
     async fn commit_signing_key_compared(
         &self,
     ) -> Result<(CommitSigningKey, Result<(), PolicyError>), PolicyError> {
-        let CommitKeys { key, ca, release } = self.keys_for_a_commit(true).await?;
-        let own = ca
-            .map_or(Ok(()), |ca| compare_with_ca(&key, ca))
-            .and_then(|()| compare_with_release_keys(&key, release));
-        Ok((key, own))
+        Ok(self.keys_for_a_commit(true).await?.compared())
+    }
+
+    async fn commit_signer(&self) -> Result<CommitSigner, PolicyError> {
+        self.read_commit_signer().await
     }
 
     async fn ssh_target_for_login(

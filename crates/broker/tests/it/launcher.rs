@@ -8,6 +8,7 @@ use warden_broker_proto::{AppRole, Window};
 mod enrolment;
 mod launches;
 mod ledger;
+mod lookups;
 
 /// The agent that asks to trust an app.
 const AGENT: &str = "build-agent";

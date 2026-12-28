@@ -9,6 +9,8 @@ use zeroize::Zeroizing;
 
 mod edit;
 mod extend;
+#[cfg(test)]
+mod tests;
 
 use super::{
     API_TAG, CA_TAG, COMMIT_SIGNING_TAG, GITHUB_APP_TAG, ItemSummary, ItemUrl, OnePasswordConnect,
@@ -106,7 +108,8 @@ fn public_fields(tag: &str) -> Result<&'static [&'static str]> {
             "manifest_namespace",
             "publish",
         ],
-        CA_TAG | COMMIT_SIGNING_TAG => &[],
+        COMMIT_SIGNING_TAG => &["tagger_name", "tagger_email"],
+        CA_TAG => &[],
         _ => anyhow::bail!("unrecognized Warden tag"),
     })
 }

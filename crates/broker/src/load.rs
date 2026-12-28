@@ -5,6 +5,8 @@
 //! - [`BodyBudget`] and [`BodyShares`]: request bodies being read before
 //!   their signature is verified: their bytes, overall and per agent, and
 //!   their number per agent. A body beyond any of these is a 503.
+//! - [`AppLookups`]: what trusted apps have the secret backend read, at once
+//!   and lately. A lookup beyond that is a 429.
 //!
 //! The listeners' connection caps are in [`crate::serve`].
 
@@ -13,6 +15,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use warden_broker_proto::AgentName;
+
+mod app_lookups;
+
+pub use self::app_lookups::{
+    AppLookup, AppLookups, LOOKUP_WINDOW, LOOKUPS, LOOKUPS_PER_APP, LookupsFull, RECENT_LOOKUPS,
+};
 
 /// Most status long-polls one agent may have waiting at once. Each
 /// `warden request` holds one while it waits, so this covers sixteen
@@ -50,6 +58,8 @@ pub struct ApiLoad {
     pub bodies: BodyBudget,
     /// The same bodies, per agent.
     pub body_shares: BodyShares,
+    /// What trusted apps have the secret backend read.
+    pub lookups: AppLookups,
 }
 
 impl Default for ApiLoad {
@@ -58,6 +68,7 @@ impl Default for ApiLoad {
             waits: WaitSlots::new(MAX_WAITS_PER_AGENT),
             bodies: BodyBudget::new(PRE_SIGNATURE_BODY_BUDGET),
             body_shares: BodyShares::new(PRE_SIGNATURE_BODY_SHARE),
+            lookups: AppLookups::default(),
         }
     }
 }

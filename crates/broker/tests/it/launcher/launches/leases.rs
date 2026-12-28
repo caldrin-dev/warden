@@ -287,6 +287,30 @@ async fn a_launch_closed_while_a_renewal_waits_is_over() {
     assert_eq!(broker.audit_events("launch_renewed").await.len(), 0);
 }
 
+/// A removal closes the launches too. Here only the role or the app goes, so nothing but that says
+/// that the launch is over. Its lease is not.
+#[tokio::test]
+async fn a_renewal_that_waits_while_its_app_stops_being_a_launcher_is_over() {
+    for removal in [
+        "UPDATE trusted_app_roles SET removed_at = $1 WHERE role = 'launcher'",
+        "UPDATE trusted_apps SET removed_at = $1",
+    ] {
+        let broker = TestBroker::new().await;
+        let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+        let launch = launcher.register(&Id::random()).await;
+        broker.clock.advance(60);
+        let mut lock = hold_write_lock(&broker.state().pool).await;
+        let (answer, ()) = tokio::join!(renew(&broker, &launch), async {
+            until_waiting(&mut lock, 1).await;
+            let gone = sqlx::query(removal).bind(broker.clock.now());
+            assert_eq!(gone.execute(&mut *lock).await.unwrap().rows_affected(), 1);
+            lock.commit().await.unwrap();
+        });
+        refused(&answer, StatusCode::GONE, "launch_over");
+        assert_eq!(broker.audit_events("launch_renewed").await.len(), 0);
+    }
+}
+
 #[tokio::test]
 async fn a_restart_of_the_broker_keeps_launches() {
     let broker = TestBroker::new().await;

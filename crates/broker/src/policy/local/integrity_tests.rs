@@ -428,6 +428,26 @@ fn a_malformed_secret_file_setting_never_prints() {
     assert!(!shown.contains("leaked"), "{shown}");
 }
 
+/// Whose signature commits get is a setting to check too, also when it is not said.
+#[test]
+fn the_list_says_who_signs_commits() {
+    let shown = |lines: &str| {
+        let draft = format!(
+            "[commit_signing]\nprivate_key_file = \"commits\"\n{lines}[api_secrets.home-api]\n\
+             website = \"https://home.example.com\"\ncredential_file = \"home-api\"\n{END_MARKER}\n"
+        );
+        let (_guard, root, _backend) = setup(&draft);
+        let access = seal_file(&root.join("policy.toml"), None).unwrap().access;
+        access.join("\n")
+    };
+    let told = shown("tagger_name = \"Example Builder\"\ntagger_email = \"builder@example.com\"\n");
+    let line = "secret file commits, tagger name Example Builder, tagger email builder@example.com";
+    assert!(told.contains(line), "{told}");
+    let untold = shown("");
+    let line = "secret file commits, tagger name (not set), tagger email (not set)";
+    assert!(untold.contains(line), "{untold}");
+}
+
 /// Ordinary settings are shown whole: the difference a person is looking for can be
 /// past any length, and anything a terminal could act on is escaped.
 #[test]

@@ -13,6 +13,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 mod api;
 pub(crate) mod aws;
 mod ca;
+mod commit_signer;
 mod commit_signing;
 mod connect;
 mod controller;

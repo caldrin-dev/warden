@@ -45,8 +45,8 @@ pub(crate) use api::{
 };
 pub(crate) use commit_signing_key::compare_with_release_keys;
 pub use commit_signing_key::{
-    CA_UNREADABLE, CommitSigningKey, CommitSigningPolicy, CommitSigningProbe, RELEASE_UNREADABLE,
-    SAME_AS_CA, SAME_AS_RELEASE, check_separate_from_other_keys,
+    CA_UNREADABLE, CommitSigner, CommitSigningKey, CommitSigningPolicy, CommitSigningProbe,
+    RELEASE_UNREADABLE, SAME_AS_CA, SAME_AS_RELEASE, check_separate_from_other_keys,
 };
 pub use github_app::{
     AccountProbe, GithubAppKey, GithubAppProbe, GithubPermissionPolicy, GithubTokenPolicy,
@@ -56,8 +56,8 @@ pub use listing::Listing;
 pub use local::{LocalBackend, LocalProbe};
 pub use onepassword::{AwsKey, AwsTarget, CaProbe, ItemsProbe, OnePasswordConnect, VaultProbe};
 pub use release_app::{ReleaseAppKey, ReleaseAppProbe};
-pub(crate) use release_signing::TAG_NAMESPACE;
 pub use release_signing::{ManifestSpec, ReleaseSigningKey, ReleaseSigningProbe, check_distinct};
+pub(crate) use release_signing::{TAG_NAMESPACE, Tagger};
 
 /// How warden grants access to an SSH target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -559,6 +559,16 @@ pub trait SecretBackend: Send + Sync + 'static {
         let (key, own) = self.commit_signing_key_compared().await?;
         own.map(|()| key)
     }
+
+    /// Who signs commits with the key that [`SecretBackend::commit_signing_key_of_its_own`]
+    /// gives, from one read of its item. The backend reads the private key to derive the
+    /// public one, and drops it before this returns.
+    ///
+    /// # Errors
+    /// As [`SecretBackend::commit_signing_key_of_its_own`], and
+    /// [`PolicyError::CommitSigningKey`] naming the field if the item does not say who
+    /// signs, or not in a form that can be used. No reason quotes a field.
+    async fn commit_signer(&self) -> Result<CommitSigner, PolicyError>;
 
     /// Load the release App selected by the repository owner. Only the
     /// 1Password backend can hold release Apps.

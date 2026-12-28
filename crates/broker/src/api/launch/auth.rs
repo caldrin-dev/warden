@@ -15,7 +15,7 @@ use crate::AppState;
 use crate::agents::key_hash;
 use crate::api::coded::Refused;
 use crate::audit::{AuditError, AuditEvent};
-use crate::launcher::enrolment::is_enrolled;
+use crate::launcher::enrolment;
 use crate::operation::{is_closed, is_launcher, live_app_lease};
 use crate::requests::launches::Ending;
 use crate::requests::{RequestError, WriteTx, begin_recorded, commit_recorded, parse};
@@ -125,8 +125,8 @@ impl AppLaunch {
                 not_now()
             });
         };
-        let is_allowed = is_enrolled(&mut tx, &launch.app, &project).await;
-        if !is_allowed.map_err(unavailable)? {
+        let enrolled = enrolment::read(&mut tx, &launch.app, &project).await;
+        if enrolled.map_err(unavailable)?.is_none() {
             return Err(not_enrolled());
         }
         Ok(Confirmed {
@@ -210,7 +210,8 @@ pub(super) fn unavailable(e: impl Into<RequestError>) -> Refused {
     not_now()
 }
 
-fn not_now() -> Refused {
+/// The answer to a call that can be made again as it is: nothing was changed.
+pub(super) fn not_now() -> Refused {
     let why = "launch state unavailable: try again".to_owned();
     Refused::Coded(StatusCode::SERVICE_UNAVAILABLE, "unavailable", why)
 }
@@ -321,8 +322,8 @@ impl FromRequestParts<AppState> for AppLaunch {
             return Err(not_now());
         }
         let mut conn = state.pool.acquire().await.map_err(unavailable)?;
-        let is_allowed = is_enrolled(&mut conn, &launch.app, &project).await;
-        if !is_allowed.map_err(unavailable)? {
+        let enrolled = enrolment::read(&mut conn, &launch.app, &project).await;
+        if enrolled.map_err(unavailable)?.is_none() {
             return Err(not_enrolled());
         }
         Ok(Self {

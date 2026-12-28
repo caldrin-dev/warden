@@ -729,11 +729,41 @@ The body of a registration has all of these fields:
 - `provider` names the tool that runs the session. It matches `^[a-z0-9][a-z0-9-]{0,31}$`.
 - Each label has 1 to 64 characters, under the rules of a session label.
 
-It answers with the credential, the exclusive end of the lease in Unix seconds, and how often to renew:
+It answers with the credential, the exclusive end of the lease in Unix seconds, how often to renew, and the places
+that the project may reach, with who signs its commits:
 
 ```json
-{"credential":"wdl_…","end_before":1800000900,"renew_after_secs":300}
+{"credential":"wdl_…","end_before":1800000900,"renew_after_secs":300,
+ "services":[{"service":"monitor","origin":"https://monitor.example.com"}],
+ "ssh":[{"target":"build","user":"deploy","host":"192.0.2.30","port":22}],
+ "commit":{"name":"Example Builder","email":"builder@example.com","public_key":"ssh-ed25519 AAAA…"}}
 ```
+
+`services` has each service that is enrolled for the project, once, and `ssh` each target and user. Either is left
+out when it would be empty. Left out of them is an item that the secret backend does not have or that has a missing or
+wrong field (with a local policy, also a secret file that is missing or has the wrong permissions), a service that stands
+for a provider's own API, a target without host keys, a user that the target does not take, and an origin or host longer
+than 300 bytes. Neither ever holds a secret, or anything of another project. As an enrolment has at most 1,024 entries,
+so have both together.
+
+The registration is refused with 503 `unavailable` instead if the secret backend does not answer or answers with an
+error, if what it gives for a service or a target cannot be parsed as an item, if an item no longer matches a pinned
+catalog, or if the local policy file cannot be used or the system fails to read a file. It stays refused until the
+operator repairs the fault.
+
+`commit` is there if the project is enrolled to sign commits: the `name` and `email` that the [commit signing
+item](1password-items.md#commit-signing-key) has, and its public key as
+[`GET /v1/commit-signing/key`](#get-v1commit-signingkey) gives it, an OpenSSH key on one line without a comment. They
+are for git's `user.name`, `user.email` and `user.signingkey`. Set them with `git config` or `GIT_CONFIG_VALUE_<n>`, not
+as text of a configuration file, as a name can hold `"`, `\`, `#` or `;`. `commit` is left out if warden has no commit
+signing key or one that could not sign, or if the item does not have both a valid name and address. A key could not sign
+also if the commit signing item, the SSH CA item or a release signing item is one that the backend gives but warden
+cannot parse or use: the registration succeeds then without `commit`, and the server's log says why. If the backend fails
+to give one of these items, the registration is refused with 503 `unavailable` as above. An SSH CA item that is gone
+from a pinned catalog only leaves out `commit`.
+
+A registration that is refused before the lookups reads nothing of the backend: one that another check or a limit
+refuses. All of that but the limits on lookups is checked once more after them, so a registration can also be refused then.
 
 The credential is `wdl_` and 32 random bytes in base64url without padding. It is given only here, and warden
 keeps only its SHA-256. A call shows it as `Authorization: WardenLaunch wdl_…`, where the scheme and the prefix
@@ -750,7 +780,10 @@ resume is the same `session` with a new `generation`. A session keeps its `proje
 and a fork is a session of its own.
 
 **Limits** for each app: 256 live launches, 1,024 registrations in any 900 seconds, closed ones included, and
-512 launches that are not closed, with those whose lease is over and that the broker has not closed yet.
+512 launches that are not closed, with those whose lease is over and that the broker has not closed yet. While the
+broker looks up the places, an app has at most 2 registrations at once, and all apps together 4. An app begins at most
+1,024 lookups in any 900 seconds, whatever became of the registrations. A restart of the broker forgets this count. Beyond any
+limit the answer is 429 `busy`. For one of those at once, send the same registration again when another is answered.
 
 **Closing** is 204 also for a launch that is closed or lapsed already. The credential closes its own launch
 only, also when the lease is over, the role or the enrolment is gone, the broker's clock is unusable or the
@@ -762,13 +795,13 @@ its own launches, also of a project that is not enrolled any more.
 | Status | `code` | When |
 |---|---|---|
 | 400 | `invalid` | The body is missing or not JSON, has a missing, unknown or wrong field, or lacks its `Content-Type`. For a call with the credential, also a body over 16 KiB. |
-| 401 | `unauthorized` | The credential is missing, unknown, malformed or repeated, or the call has a query. |
+| 401 | `unauthorized` | The credential is missing, unknown, malformed or repeated, or a call with the credential has a query. |
 | 403 | `not_enrolled` | Register, renew: nothing is enrolled for the project. |
 | 404 | `not_found` | Close: the app has no such launch, or it is not the credential's own. |
 | 409 | `conflict` | The generation was registered before, or the session has another project or provider. |
 | 410 | `launch_over` | Renew: the launch was closed, its lease is over, or the app is no launcher. Register a new one. |
 | 429 | `busy` | Register: a limit is reached, which `error` names. Close a launch first, or try again later. There is no `Retry-After`. |
-| 503 | `unavailable` | Nothing changed: the database or the audit log failed, the enrolment cannot be read, or the clock was set back to before the launch began. For a renewal, also an unusable clock. Try again. |
+| 503 | `unavailable` | Nothing changed: the database or the audit log failed, the enrolment cannot be read, or the clock was set back to before the launch began. For a registration, also a secret backend that does not answer within 20 seconds or fails as said under the registration, or an enrolment that changed meanwhile: the same generation can be registered again. For a renewal, also an unusable clock. Try again. |
 | 503 | `unconfirmed` | The change may have been made. After a registration, use a new generation. A renewal or a close can be sent again. |
 
 The checks that every signed call has answer without a code, as `{"error":"…"}`: a refused signature, a removed
@@ -779,7 +812,7 @@ Who signed a call to `register` or `close` decides whose it is, never its body: 
 400 `invalid`.
 
 **Audit log.** A registration writes `launch_registered`, a renewal that is not quiet `launch_renewed`, and the end of a launch
-`proxy_launch_closed`, once. None holds the credential, its digest or the labels. Registering and renewing are
+`proxy_launch_closed`, once, also when the owner removes the app or its role. None holds the credential, its digest or the labels. Registering and renewing are
 refused if the audit log cannot take the entry.
 
 ### Launcher operations

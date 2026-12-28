@@ -139,7 +139,51 @@ The app signs `POST /v1/launch/register` with its own key, while it holds the ro
 The project must be in the app's enrolment at that moment. This is what reads the enrolment today: the
 registration, and each renewal. Warden believes the app about the session, the tool and the labels.
 
-Three limits hold for each app, and a registration beyond one is refused with `429` and the code `busy`:
+The answer also says **what the project may reach**, for the launcher's own tools: the origin of each service
+that is enrolled for it, and the host and port of each SSH target, with the user. If the project is enrolled to
+sign commits, it has the name, the email address and the public key of the commit signer too. The launcher
+gives these to git's configuration for the session, so that the commits that warden signs verify. Warden reads
+all of it from 1Password, or from the local policy file, at each registration.
+
+**Give the name and the address to git as values**, with `git config` or with `GIT_CONFIG_COUNT`,
+`GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`. A launcher that writes the text of a configuration file itself gets
+it wrong: a name can hold `"`, `\`, `#` or `;`, which mean something there.
+
+- It says nothing of what only another project is enrolled for, and never has a secret. It gives no access.
+- **Left out** is a service or target that warden does not find, or whose item it can read but not use, such as one
+  with a missing or wrong field. With the local policy file, a secret file that is missing or has the wrong
+  permissions is such a fault. Left out too is a target without host keys, a user that the target does not take, a
+  service that stands for a provider's own API, such as Nomad's, and an origin or host longer than 300 bytes. The
+  server's log has one line for the registration, which says how many were left out and why. It does not mention
+  what warden did not find. With the local policy file, an entry that cannot be used also gets a line of its own in
+  the log and an entry in the audit log: at most 10 of each in a minute for all faults of that backend, and the rest
+  are only counted.
+- The commit signer is left out if the [commit signing item](1password-items.md#commit-signing-key) does not have a
+  valid `tagger_name` and `tagger_email`, or its key could not sign. A key could not sign if it is also the SSH CA
+  key or a release signing key. Nor could it if 1Password gives a commit signing item, SSH CA item or release
+  signing item that warden cannot parse, or several commit signing or SSH CA items, as warden then cannot tell that
+  the key is one of its own. With the local policy file, the same holds for a key file that is missing, has the
+  wrong permissions or holds no usable key. The same line of the log says why. If there is no commit signing item,
+  the signer is left out without a line. The private key never leaves warden.
+- An item with `list` set to `name` or `hidden` is in the answer like any other: you enrolled it for the project.
+- **Refused** with `503` is the whole registration if warden cannot get what it needs from the backend. That is
+  so if:
+  - 1Password does not answer or answers with an error, or all of the reads take longer than 20 seconds;
+  - 1Password reports for an item a state that warden does not know, or gives for a service or a target something
+    that warden cannot parse as an item;
+  - an item no longer matches the [pinned catalog](postgres.md#replacing-policy): it is gone, or a field that the
+    catalog names is missing or changed. One case differs: if the SSH CA item is gone, only the commit signer is
+    left out;
+  - the local policy file cannot be used, or the system fails to read it or a file that it names.
+
+  For a project that may sign commits, this counts for the commit signing item, the SSH CA item and every release
+  signing item too, as the key is compared with theirs. **Repair the fault:** until then no launch of such a
+  project can be registered.
+- Nothing is registered then, and the app can send the same registration again. The same holds if you change the
+  project's enrolment at that moment.
+- What you change later does not reach a launch that is registered already. The next registration has it.
+
+Three limits hold for the launches of each app, and a registration beyond one is refused with `429` and the code `busy`:
 
 - **256 live launches.** A launch that was closed, or whose lease is over, does not count. One that was
   registered while warden's clock ran ahead counts until its lease ends, and the app can close it.
@@ -147,6 +191,16 @@ Three limits hold for each app, and a registration beyond one is refused with `4
   audit entries for good. An app with 256 sessions can start all of them again three times in that time.
 - **512 launches that are not closed**, with those whose lease is over. Warden closes these by itself soon after,
   so an app meets this limit only if that is held up.
+
+Looking up what a project may reach costs 1Password a read for each item, and approvals and signing need 1Password
+too. So three more limits hold, with the same answer, before anything is read:
+
+- **2 registrations of one app at once** while warden looks up what their projects may reach. An app that starts many
+  sessions registers them two at a time, or tries again after a `429`.
+- **4 registrations of all apps at once**, in the same way.
+- **1,024 lookups of one app in 15 minutes**, also for registrations that failed, or that the app gave up. An app whose
+  registrations work never meets this limit before that of 1,024 registrations. It is kept in memory, so a restart
+  of warden begins it anew.
 
 ### The credential
 
@@ -176,7 +230,8 @@ A renewal less than 60 seconds after the last one, or after the registration, ch
 the end that the lease has already, and the audit log gets no entry.
 
 A launch is also over at once when it is closed, when the app's role `launcher` ends or you remove it, or when
-you remove the app. If you take its project out of the enrolment, renewing is refused. It goes on if the
+you remove the app. [Removing either](trusted-apps.md#seeing-and-removing-apps) closes every launch of the app in the
+same step, for good. If you take its project out of the enrolment, renewing is refused. It goes on if the
 project is back before the lease ends.
 
 If you give the role `launcher` again **after a time without it**, every launch of the app that is not closed yet

@@ -15,12 +15,12 @@ use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 use crate::policy::{TOKEN, VAULT_ID, backend, connect_mock, ed25519_openssh, mount_item};
 
-const TAG: &str = "warden:commit-signing";
+pub(super) const TAG: &str = "warden:commit-signing";
 
 /// The item list Connect gives, which a test changes as the owner would.
 type ItemList = Arc<Mutex<Value>>;
 
-fn summary(id: &str, tag: &str, state: Option<&str>) -> Value {
+pub(super) fn summary(id: &str, tag: &str, state: Option<&str>) -> Value {
     json!({
         "id": id, "title": format!("item-{id}"), "category": "SSH_KEY", "state": state,
         "vault": {"id": VAULT_ID}, "tags": [tag]
@@ -62,7 +62,7 @@ async fn asked(server: &MockServer) -> (usize, usize) {
     (lists, requests.len())
 }
 
-async fn sign(broker: &TestBroker, key: &str) -> TestResponse {
+pub(super) async fn sign(broker: &TestBroker, key: &str) -> TestResponse {
     let person = "build-agent <build-agent@example.com> 1800000000 +0000";
     let commit = format!(
         "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nauthor {person}\ncommitter {person}\n\n\

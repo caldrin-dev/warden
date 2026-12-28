@@ -214,6 +214,9 @@ the list, after the others.
   key, and can ask for the role again.
 - **Remove app** ends all of it: warden refuses the app's next call, and never trusts that key again.
 
+Removing the app or its launcher role also ends every [launch](launchers.md#launches) of the app in the same step,
+so the credentials of its launches are refused at once. Removing the approval screen role ends none.
+
 Either leaves the approver devices that the app enrolled: remove those on [**Approver
 devices**](approver-devices.md#listing-and-removing).
 
@@ -226,9 +229,9 @@ warden-server app remove desk-app --role launcher
 warden-server app remove desk-app
 ```
 
-Each removal has an entry `trusted_app_removed` in the audit log. If the log cannot be written, the removal
-still counts and its entry waits in the database. If the entry cannot be stored there either, nothing is
-removed and you get an error.
+Each removal has an entry `trusted_app_removed` in the audit log, and each launch that it ended an entry
+`proxy_launch_closed`. If the log cannot be written, the removal still counts and its entries wait in the
+database. If they cannot be stored there either, nothing is removed and you get an error.
 
 You can remove apps while the server's clock is wrong. The removal then has no time, and warden cannot
 tell whether a role had ended before it. So the role that you remove, or every role of the app that you

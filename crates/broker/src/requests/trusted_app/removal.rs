@@ -2,8 +2,10 @@
 //! whatever state the clock and the audit log are in.
 
 use sqlx::PgPool;
+use warden_broker_proto::operation::Principal;
 use warden_broker_proto::{AppName, AppRole, Id};
 
+use super::super::launches::{Retired, end_launches_of_app};
 use super::super::revocation::{commit_ending, end_access};
 use super::super::{AuditOutcome, RequestError, Requests, StoredEntries, begin, detached, parse};
 use crate::audit::{AuditEvent, Log};
@@ -20,10 +22,15 @@ struct Removed {
     app: AppName,
     /// Its audit entries, those that wait in the database.
     entries: StoredEntries,
+    /// How the ledger names the app.
+    who: Principal,
+    /// Its launches that this ended.
+    launches: Vec<Retired>,
 }
 
 /// Remove `role` of the app `which` at `now`, or the app with all of them, in one transaction with
-/// its entry to `log`. A role that is over by itself can be removed too, and stays expired: a
+/// its entry to `log`. If the app can be no launcher then, the same transaction ends its launches
+/// and their calls. A role that is over by itself can be removed too, and stays expired: a
 /// clock that was wrong may have ended it too early.
 ///
 /// # Errors
@@ -69,16 +76,28 @@ async fn remove_to(
     if ended.execute(&mut *tx).await?.rows_affected() == 0 {
         return Err(RequestError::NotFound);
     }
-    let event = AuditEvent::TrustedAppRemoved {
+    let who = Principal::Launcher(app_id.clone());
+    let launches = match role {
+        None | Some(AppRole::Launcher) => end_launches_of_app(&mut tx, &who, now).await?,
+        Some(AppRole::ApprovalScreen) => Vec::new(),
+    };
+    let mut events = vec![AuditEvent::TrustedAppRemoved {
         app_id,
         app: app.clone(),
         role,
-    };
-    let entries = commit_ending(&log, tx, vec![event], now).await?;
-    Ok(Removed { app, entries })
+    }];
+    events.extend(launches.iter().flat_map(|launch| launch.events.clone()));
+    let entries = commit_ending(&log, tx, events, now).await?;
+    Ok(Removed {
+        app,
+        entries,
+        who,
+        launches,
+    })
 }
 
-/// Remove `role` of the app `name` at `now`, or the app with all of them, without the audit log:
+/// Remove `role` of the app `name` at `now`, or the app with all of them, and end its launches if it
+/// can be no launcher then. Without the audit log:
 /// the entry waits in the database, and the caller then writes it with
 /// [`write_entries`](crate::requests::write_entries). A running server looks at the app again on
 /// its next call.
@@ -110,10 +129,18 @@ impl Requests {
         let this = self.clone();
         let id = id.clone();
         detached(&self.background, async move {
-            let Removed { app, entries } = end_access(&this.audit, |log| {
+            let Removed {
+                app,
+                entries,
+                who,
+                launches,
+            } = end_access(&this.audit, |log| {
                 remove_to(log, &this.pool, Which::Id(&id), role, this.clock.now())
             })
             .await?;
+            for launch in &launches {
+                this.forget_launch(&who, &launch.generation, &launch.cancelled);
+            }
             let outcome = this.settle_entries(&entries).await;
             if outcome == AuditOutcome::Missing {
                 this.tell_owner_unaudited(match role {

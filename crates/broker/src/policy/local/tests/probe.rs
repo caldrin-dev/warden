@@ -1,5 +1,6 @@
 //! The probe, and the audit of refused opens and requests.
 
+use std::fs::File;
 use std::sync::Arc;
 
 use super::{API_ENTRY, Setup, ca_policy, cert_entry, chmod, ed25519_pem, secret};
@@ -110,6 +111,11 @@ async fn a_refused_request_is_audited_but_an_unknown_name_is_not() {
         matches!(unknown, PolicyError::UnknownSecret(_)),
         "{unknown}"
     );
+    // Nor is a section that the policy does not have, which a launcher's registration asks for.
+    let Err(none) = backend.commit_signer().await else {
+        panic!("a signer that the policy does not have was served");
+    };
+    assert!(matches!(none, PolicyError::NoCommitSigningKey), "{none}");
     assert_eq!(crate::testkit::audit_text(&pool).await, "");
 
     chmod(&setup.secret_path("home-api"), 0o644);
@@ -121,6 +127,55 @@ async fn a_refused_request_is_audited_but_an_unknown_name_is_not() {
     assert_eq!(log.lines().count(), 1, "{log}");
     assert!(log.contains("group or others"), "{log}");
     Setup::assert_no_secret(&log);
+}
+
+/// An agent's signing asks for the key itself: unlike a launcher's question of who signs, it is
+/// refused on record.
+#[tokio::test]
+async fn a_missing_commit_signing_key_is_audited_for_signing() {
+    let setup = Setup::new(API_ENTRY);
+    let pool = crate::store::open(&setup.root.join("warden.db"))
+        .await
+        .unwrap();
+    let audit = Arc::new(AuditLog::open(&pool).await.unwrap());
+    let backend = LocalBackend::open(&setup.settings, audit).await.unwrap();
+
+    let Err(none) = backend.commit_signing_key().await else {
+        panic!("a key that the policy does not have was served");
+    };
+    assert!(matches!(none, PolicyError::NoCommitSigningKey), "{none}");
+    let log = crate::testkit::audit_text(&pool).await;
+    assert_eq!(log.lines().count(), 1, "{log}");
+    assert!(log.contains("local secret backend"), "{log}");
+    assert!(log.contains(&none.to_string()), "{log}");
+}
+
+/// Whoever can ask often cannot fill the server's log: its warnings share the allowance of the
+/// audit entries.
+#[tokio::test]
+async fn the_log_is_warned_as_often_as_the_audit_log_is_written() {
+    let setup = Setup::new(API_ENTRY);
+    let pool = crate::store::open(&setup.root.join("warden.db"))
+        .await
+        .unwrap();
+    let audit = Arc::new(AuditLog::open(&pool).await.unwrap());
+    let backend = LocalBackend::open(&setup.settings, audit).await.unwrap();
+    chmod(&setup.secret_path("home-api"), 0o644);
+    let path = setup.root.join("log");
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(Arc::new(File::create(&path).unwrap()))
+        .finish();
+    let guard = tracing::subscriber::set_default(subscriber);
+
+    for _ in 0..25 {
+        assert!(backend.api_secret(&secret("home-api")).await.is_err());
+    }
+    drop(guard);
+
+    let written = crate::testkit::audit_text(&pool).await.lines().count();
+    let log = std::fs::read_to_string(&path).unwrap();
+    let warned = log.matches("local secret backend refused").count();
+    assert_eq!((warned, written), (10, 10), "{log}");
 }
 
 #[tokio::test]

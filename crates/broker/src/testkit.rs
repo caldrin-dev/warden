@@ -29,7 +29,7 @@ pub use audit::{
     Lowered, audit_entries, audit_events, audit_text, break_audit_log, give_up_on_the_lock_soon,
     hold_write_lock, let_fewer_entries_wait, repair_audit_log, wait_for_audit, wait_for_audit_kind,
 };
-pub use backend::{CaState, FakeBackend};
+pub use backend::{CaState, FakeBackend, ItemFault};
 pub use broker::{BaseUrls, LiveHold, TestBroker, TestResponse, request_signature};
 pub use clock::ManualClock;
 pub use closed_port::ClosedPort;
