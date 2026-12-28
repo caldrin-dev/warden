@@ -1,15 +1,35 @@
 //! A commitment has one spelling and a finite dispatch window, whether it is of a request to a
-//! target or of a launcher's call. What a launcher says of a call reads as it is written, and
-//! its text is that of its bytes.
+//! target or of a launcher's call. What a launcher says of a call, and what it is told, reads as
+//! it is written, and its text is that of its bytes.
 #![no_main]
 use libfuzzer_sys::fuzz_target;
-use warden_broker_proto::launch::call::{Call, CallAccess, CreateCall, Shown};
-use warden_broker_proto::operation::Operation;
+use warden_broker_proto::launch::call::{
+    Call, CallAccess, CallReference, CallStatus, CreateCall, Decided, Shown,
+};
+use warden_broker_proto::operation::{Operation, Principal};
+
+/// The value of this type in the bytes, if they hold one. It is written so that it reads the same.
+macro_rules! read {
+    ($type:ty, $data:expr) => {{
+        let read = serde_json::from_slice::<$type>($data).ok();
+        if let Some(read) = &read {
+            let written = serde_json::to_vec(read).unwrap();
+            assert!(serde_json::from_slice::<$type>(&written).unwrap() == *read);
+        }
+        read
+    }};
+}
 
 fuzz_target!(|data: &[u8]| {
     let data = data.strip_suffix(b"\n").unwrap_or(data);
     shown(data);
     call(data);
+    read!(CallAccess, data);
+    read!(Decided, data);
+    read!(CallStatus, data);
+    if let Some(reference) = read!(CallReference, data) {
+        assert!(reference.wait <= 30);
+    }
     if let Ok(operation) = Operation::parse(data, 1_700_000_001) {
         let scope = operation.scope();
         assert_eq!(operation.encode(), data);
@@ -19,6 +39,10 @@ fuzz_target!(|data: &[u8]| {
         assert!(Operation::parse(data, scope.issued - 1).is_err());
         assert!(Operation::parse(data, scope.dispatch_before).is_err());
         assert_ne!(scope.on_target().is_some(), scope.call.is_some());
+        if scope.call.is_some() {
+            assert!(matches!(scope.principal, Principal::Launcher(_)));
+            assert!(scope.deployment.is_none());
+        }
         bytes(&operation, data);
     }
 });
@@ -34,21 +58,28 @@ fn shown(data: &[u8]) {
     assert!(serde_json::from_slice::<Shown>(&written).unwrap() == shown);
 }
 
-/// What was read is written so that it reads the same.
+/// A call that was read can be committed to, and sent only as the bytes that were stored.
 fn call(data: &[u8]) {
-    if let Ok(asked) = serde_json::from_slice::<CreateCall>(data) {
-        let Call::Github { body, .. } = &asked.call;
-        if let Some(text) = &body.text {
-            assert!(Shown::of(text.as_bytes()) == *body);
-        }
-        let written = serde_json::to_vec(&asked).unwrap();
-        assert!(serde_json::from_slice::<CreateCall>(&written).unwrap() == asked);
+    let Some(asked) = read!(CreateCall, data) else {
+        return;
+    };
+    asked.call.check().unwrap();
+    let Call::Github { body, .. } = &asked.call;
+    if let Some(text) = &body.text {
+        assert!(Shown::of(text.as_bytes()) == *body);
     }
-    if let Ok(access) = serde_json::from_slice::<CallAccess>(data) {
-        let written = serde_json::to_vec(&access).unwrap();
-        let read: CallAccess = serde_json::from_slice(&written).unwrap();
-        assert_eq!(read, access);
-    }
+    let stored = CallAccess {
+        action: asked.call.action(),
+        digest: Shown::of(data).sha256,
+        ..serde_json::from_str(include_str!("../seeds/proxy_operation/call_access")).unwrap()
+    };
+    let commitment = stored.commitment(&asked.call).unwrap();
+    assert_eq!(
+        stored.live_commitment(&asked.call, data).unwrap(),
+        commitment
+    );
+    let other = [data, b" "].concat();
+    assert!(stored.live_commitment(&asked.call, &other).is_err());
 }
 
 /// Only a call is bound to bytes, and only those bytes verify.
