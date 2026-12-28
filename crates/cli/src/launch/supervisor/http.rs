@@ -292,7 +292,7 @@ async fn call(
     let answer = match answer {
         // Only the broker's own answer can say that nothing was sent.
         Err(why) if why.is::<Refused>() => {
-            return Err(explained(why, reference, caller, generation).await);
+            return Err(explained(why, reference, target, caller, generation).await);
         }
         answer => answer?,
     };
@@ -320,10 +320,11 @@ async fn call(
 async fn explained(
     why: anyhow::Error,
     reference: &Reference,
+    target: &str,
     caller: &Arc<Caller>,
     generation: &Generation<'_>,
 ) -> anyhow::Error {
-    let Some(never_sent) = generation.broker.never_sent(reference).await else {
+    let Some(never_sent) = generation.broker.never_sent(reference, target).await else {
         return why;
     };
     generation.sent.never_sent(caller);
@@ -462,7 +463,10 @@ async fn dispatch(
                 biased;
                 opened = transfer::open(generation, &body, opening, upgrade, input, sender) => {
                     match opened {
-                        Err(why) => Err(explained(why, &reference, caller, generation).await),
+                        Err(why) => {
+                            let target = &body.request.path_and_query;
+                            Err(explained(why, &reference, target, caller, generation).await)
+                        }
                         opened => opened,
                     }
                 }

@@ -7,7 +7,7 @@ use warden_broker::testkit::tailscale::ISSUER_URL;
 use warden_broker::testkit::wait::until;
 use warden_broker::testkit::{TEST_START, break_audit_log, repair_audit_log};
 
-use super::calls::{CREATE, Calls, DEVICES, EXCHANGE, SCOPES, devices};
+use super::calls::{CREATE, Calls, DEVICES, EXCHANGE, SCOPES, devices, request};
 use super::ceiling::{Sweep, kept_of};
 
 /// The call `devices()` that a refusal of Tailscale's stopped with `status`, which the agent and
@@ -38,6 +38,34 @@ async fn a_refused_parent_exchange_is_not_sent_with_its_status() {
     let sent = calls.run(&devices()).await;
     assert_eq!(sent.status, StatusCode::OK, "{}", sent.body);
     calls.childless().await;
+}
+
+/// Warden logs in for none of the tool's own logins, so it does not say that it could not.
+#[tokio::test]
+async fn a_login_of_the_tool_that_cannot_be_set_up_is_not_told_as_a_login_of_wardens() {
+    let login = request("POST", "/api/v2/oauth/token-exchange", "client_id=a&jwt=b");
+    // The target is read before the approval is used, which refuses the call, and again to set
+    // the call up.
+    let mut reads = 0;
+    let (calls, sent) = loop {
+        let calls = Calls::new(SCOPES).await;
+        let operation = calls.approved(&login).await;
+        calls.broker.backend.fail_tailscale_reads_after(reads);
+        let sent = calls.send(&operation, &login).await;
+        if sent.body.contains("Not sent: ") {
+            break (calls, sent);
+        }
+        reads += 1;
+        assert!(reads < 10, "{}", sent.body);
+    };
+    assert_eq!(sent.status, StatusCode::SERVICE_UNAVAILABLE);
+    let said = "Not sent: warden could not set the call up. Nothing was changed, and you can ask \
+                again.";
+    assert!(sent.body.contains(said), "{}", sent.body);
+    let history = calls.history().await;
+    assert!(history.contains(said), "{history}");
+    assert!(!history.contains("could not log in"), "{history}");
+    assert_eq!(calls.sent(EXCHANGE).len(), 0);
 }
 
 #[tokio::test]

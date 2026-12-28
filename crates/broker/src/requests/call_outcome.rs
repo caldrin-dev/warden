@@ -3,7 +3,7 @@
 
 use sqlx::Row as _;
 use sqlx::postgres::PgRow;
-use warden_broker_proto::launch::not_sent;
+use warden_broker_proto::launch::{not_sent, not_sent_call};
 use warden_broker_proto::operation::OperationAccess;
 
 use super::RequestError;
@@ -156,7 +156,7 @@ impl CallOutcome {
                     "Not sent: warden may not give {missing} in {provider}. Nothing was changed. You \
                      can ask again once warden's parent identity there has it."
                 ),
-                None => not_sent(provider, status),
+                None => not_sent_call(&call.provider, &call.path, status),
             },
             (_, Sent::Refused(status)) => format!("Registration: {}", not_sent(provider, status)),
             (_, Sent::Unanswered) => unanswered("Registration"),

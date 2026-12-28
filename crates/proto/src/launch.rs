@@ -2,7 +2,7 @@
 //! Base64 fields use the standard alphabet and padding. The first item of a
 //! header pair is a lower-case name, the second its base64-encoded bytes.
 
-use crate::{Ended, Goal, Id, TargetName, release::RepoName};
+use crate::{Ended, Goal, Id, TargetName, operation::Provider, release::RepoName, tailscale};
 use serde::{Deserialize, Serialize};
 
 /// The launch protocol of this version. In protocol 1, which names itself by leaving the field
@@ -126,6 +126,21 @@ pub fn not_sent(provider: &str, status: Option<u16>) -> String {
         |status| format!("{provider} refused warden's own login ({status})"),
     );
     format!("Not sent: {why}. Nothing was changed, and you can ask again.")
+}
+
+/// As [`not_sent`], of the call to `target`, a path with or without its query. Warden logs in
+/// for none where the tool logs in to Tailscale itself, so only setting the call up can have
+/// failed there.
+#[must_use]
+pub fn not_sent_call(provider: &Provider, target: &str, status: Option<u16>) -> String {
+    let path = target.split_once('?').map_or(target, |(path, _)| path);
+    let own_login = matches!(provider, Provider::Tailscale { .. }) && tailscale::is_login(path);
+    if own_login && status.is_none() {
+        return "Not sent: warden could not set the call up. Nothing was changed, and you can \
+                ask again."
+            .to_owned();
+    }
+    not_sent(provider.name(), status)
 }
 
 #[derive(Clone, Serialize, Deserialize)]
