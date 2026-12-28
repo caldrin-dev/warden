@@ -1,8 +1,8 @@
 //! A regional AWS operation with one use of an attenuated STS session.
 //! The controller never chooses an origin or receives the credentials.
-use super::{Failure, Use};
+use super::Failure;
 use crate::{
-    delegate::intent::AwsRequest,
+    delegate::{intent::AwsRequest, run::DelegateUse},
     policy::{AwsKey, AwsTarget},
     proxy,
 };
@@ -64,7 +64,7 @@ fn origin(key: &AwsKey, service: &str) -> String {
     format!("https://{service}.{}.amazonaws.com", key.region)
 }
 
-fn client(grant: &Use<'_>, key: &AwsKey) -> Result<Client, Failure> {
+fn client(grant: &DelegateUse<'_>, key: &AwsKey) -> Result<Client, Failure> {
     #[cfg(not(feature = "testkit"))]
     let _ = key;
     let builder = Client::builder()
@@ -132,7 +132,7 @@ fn signed(
 }
 
 async fn send(
-    grant: &Use<'_>,
+    grant: &DelegateUse<'_>,
     client: &Client,
     request: Request,
     limit: usize,
@@ -171,7 +171,7 @@ fn assume(
     key: &AwsKey,
     role: &AwsTarget,
     r: &AwsRequest,
-    grant: &Use<'_>,
+    grant: &DelegateUse<'_>,
 ) -> Result<Request, Failure> {
     let doc = policy(r)?;
     let payload = url::form_urlencoded::Serializer::new(String::new())
@@ -242,7 +242,7 @@ fn operation(
 }
 
 pub(crate) async fn execute(
-    grant: &Use<'_>,
+    grant: &DelegateUse<'_>,
     r: &AwsRequest,
     bytes: &[u8],
 ) -> Result<Value, Failure> {

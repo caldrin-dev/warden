@@ -54,12 +54,17 @@ one of each kind:
 
 In the order of the list, the app may ask to:
 
-- write issues through GitHub's API
+- write issues, with the GitHub calls that Warden classifies as `issues:write`
 - fetch from the repository
 - push to the branches that start with `topic/`
 - send `GET` calls with the API secret `home-api`, to `/api/states/` and below
 - run commands on the SSH target `nas` as `deploy`
 - sign commits
+
+The kind `github` means what a delegate's `github` right means: the [GitHub calls that Warden
+classifies](native-controller.md#operator-setup) as needing that one right, not every call that GitHub would
+take with it. The fixed limits of a delegate's `push` will hold for a launcher too: one branch update that
+deletes nothing, no tags, not the default branch, not protected branches, no branch rules and no push options.
 
 [What a launcher may ask for](trusted-apps.md#what-a-launcher-may-ask-for) has the rules for each field, the
 limits, and what happens to the list when the role ends.
@@ -107,7 +112,7 @@ widened:
 |---|---|
 | An entry with a `session` or a `generation` | A launcher is enrolled for the whole project. |
 | `aws`, `nomad` and `nomad_acl` | A launcher cannot be enrolled for them. |
-| `github_rest` | It is for one path of GitHub's API. The kind `github` is for a right on every path. |
+| `github_rest` | It is for every call of one method and path, whether Warden classifies it or not. A launcher cannot be enrolled for that. |
 | A sensitive GitHub permission | It cannot be enrolled. |
 | The entries of two repositories with the same `repository_id` | An ID is of one repository, and the ceiling does not say of which. |
 | A `repository_id` above 9223372036854775807 | It cannot be stored. |
