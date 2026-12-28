@@ -334,6 +334,28 @@ async fn a_delegates_ceiling_converts_and_says_what_it_leaves_out() {
     assert_eq!(stored(&broker).await.len(), expected.len());
 }
 
+/// An ID that the ceiling gives to two names is ambiguous also when the entry of one of them is
+/// left out for another reason.
+#[tokio::test]
+async fn an_id_shared_with_a_left_out_entry_is_left_out_too() {
+    let broker = TestBroker::new().await;
+    broker.add_delegate("controller").await;
+    let fetch = json!({"kind":"fetch"});
+    let named = |name: &str| with(scope(Some(2002), &fetch), "repository", json!(name));
+    let scopes = [
+        named("example/first"),
+        bound(named("example/second"), false),
+    ];
+    limit(&broker, &scopes).await;
+
+    let (list, left_out) = converted(&broker, "controller").await.unwrap();
+    assert_eq!(list, json!([]));
+    let (entries, why): (Vec<_>, Vec<_>) = left_out.into_iter().unzip();
+    assert_eq!(entries, scopes);
+    assert!(why[0].contains("another repository"), "{why:?}");
+    assert!(why[1].contains("session"), "{why:?}");
+}
+
 #[tokio::test]
 async fn only_a_delegate_with_access_converts() {
     let broker = TestBroker::new().await;

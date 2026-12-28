@@ -1,11 +1,14 @@
 //! Job mode builds fixed requests and filters results. API mode relies on the
 //! selected Nomad ACLs and requires explicit opt-in for response bodies.
-use super::{Failure, Use};
+use super::Failure;
 use crate::policy::NomadTarget;
 use warden_broker_proto::TargetName;
 mod health;
 mod login;
-use crate::delegate::intent::{NomadOperation, NomadRequest};
+use crate::delegate::{
+    intent::{NomadOperation, NomadRequest},
+    run::DelegateUse,
+};
 pub(crate) use health::read_health;
 pub(crate) use login::management_login;
 
@@ -41,7 +44,7 @@ use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 async fn send(
-    grant: &Use<'_>,
+    grant: &DelegateUse<'_>,
     target: &NomadTarget,
     rights: &[String],
     builder: reqwest::RequestBuilder,
@@ -84,7 +87,7 @@ struct Payload {
 }
 
 pub(crate) async fn api(
-    grant: &Use<'_>,
+    grant: &DelegateUse<'_>,
     name: &TargetName,
     rights: &[String],
     method: &str,
@@ -152,7 +155,7 @@ struct Receipt<'a> {
 }
 
 pub(crate) async fn execute(
-    grant: &Use<'_>,
+    grant: &DelegateUse<'_>,
     request: &NomadRequest,
     rights: &[String],
     bytes: &[u8],

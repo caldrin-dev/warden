@@ -1,6 +1,9 @@
 //! One SSH exec channel. No external agent, forwarding, client-supplied
 //! address, persistent control connection or reusable certificate.
-use super::{Failure, Use};
+use super::{
+    Failure, Use,
+    authority::{Compared, Step},
+};
 use crate::{
     policy::{LoginSecret, SshTarget},
     relay::{self, Login, Program},
@@ -13,7 +16,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use ssh_key::{Algorithm, PrivateKey};
 use std::{sync::Arc, time::Duration};
-use warden_broker_proto::{AgentName, Id, TargetName, UnixUser};
+use warden_broker_proto::{TargetName, UnixUser};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_OUTPUT: usize = 4 * 1024 * 1024;
@@ -25,20 +28,16 @@ struct Input {
     stdin_b64: Option<String>,
 }
 
-fn check(
-    grant: &Use<'_>,
+fn check<'a>(
+    grant: &'a Use<'_>,
     target: &SshTarget,
     name: &TargetName,
     user: &UnixUser,
-) -> Result<(), Failure> {
-    if &target.name != name
-        || !target.users.contains(user)
-        || target.host_keys.is_empty()
-        || target.destination_digest() != grant.entry.destination
-    {
+) -> Result<Compared<'a>, Failure> {
+    if &target.name != name || !target.users.contains(user) || target.host_keys.is_empty() {
         return Err(Failure::Denied);
     }
-    Ok(())
+    grant.same_destination(&target.destination_digest())
 }
 
 async fn login(
@@ -46,7 +45,7 @@ async fn login(
     name: &TargetName,
     user: &UnixUser,
 ) -> Result<(SshTarget, Login), Failure> {
-    let backend = &grant.state.backend;
+    let backend = &grant.state().backend;
     let accept = |target: &SshTarget| check(grant, target, name, user).is_ok();
     let (target, secret) = backend
         .ssh_target_for_login(name, &accept)
@@ -57,13 +56,7 @@ async fn login(
         LoginSecret::Ca(ca) => {
             let key = PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519)
                 .map_err(|_| Failure::Unavailable)?;
-            // These identifiers label only the broker-held certificate.
-            // The normal agent and grant tables are never consulted.
-            let name_hash = super::requests::digest(grant.delegate.as_str().as_bytes());
-            let agent = AgentName::try_from(format!("ctl-{}", &name_hash[..24]))
-                .map_err(|_| Failure::Invalid)?;
-            let id = Id::try_from(grant.entry.intent.nonce.replace('-', ""))
-                .map_err(|_| Failure::Invalid)?;
+            let (agent, id) = grant.certificate_id()?;
             let cert = ssh_ca::issue(
                 &ca,
                 &ssh_ca::IssueInput {
@@ -72,8 +65,8 @@ async fn login(
                     target: name,
                     user,
                     public_key: key.public_key(),
-                    now: grant.state.clock.now(),
-                    not_after: grant.entry.intent.expires,
+                    now: grant.state().clock.now(),
+                    not_after: grant.expires(),
                 },
             )
             .map_err(|_| Failure::Unavailable)?;
@@ -82,6 +75,9 @@ async fn login(
     }
 }
 
+/// Run one command on the target `name` as `user`. The caller passes the `name` and `user`
+/// that were approved, and has compared `bytes` with the approved digest: only the
+/// destination is compared here.
 pub(crate) async fn execute(
     grant: &Use<'_>,
     name: &TargetName,
@@ -99,14 +95,16 @@ pub(crate) async fn execute(
         .decode(input.stdin_b64.unwrap_or_default())
         .map_err(|_| Failure::Invalid)?;
     let (target, credential) = login(grant, name, user).await?;
-    grant.live().await?;
+    // The login compared it before it read the secret, and could keep no proof of that.
+    let compared = check(grant, &target, name, user)?;
+    grant.before_checked_send(Step::Before, &compared).await?;
     let connection = relay::connect_with(&target, user, credential, TIMEOUT)
         .await
         .map_err(|_| Failure::Unavailable)?;
     let _cutoff = connection.on_cancel();
-    let current = grant.state.backend.ssh_target(name).await?;
-    check(grant, &current, name, user)?;
-    grant.live().await?;
+    let current = grant.state().backend.ssh_target(name).await?;
+    let compared = check(grant, &current, name, user)?;
+    grant.before_checked_send(Step::Call, &compared).await?;
     let started = connection
         .start(
             None,
