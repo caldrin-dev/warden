@@ -13,6 +13,8 @@ use super::{BackendSettings, Config, ConfigError, ConnectSettings, SettingWarnin
 use crate::notify::ChannelSettings;
 use crate::requests::{LinkHosts, RequestLimits};
 
+mod receipt_key;
+
 const TOKEN_FILE: &str = "WARDEN_OP_CONNECT_TOKEN_FILE";
 const SECRET: &str = "ops_not-a-real-token";
 

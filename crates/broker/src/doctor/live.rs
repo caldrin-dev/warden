@@ -16,6 +16,7 @@ use super::{
     unusable_client_report,
 };
 use crate::approval::passkeys;
+use crate::approver::ReceiptKey;
 use crate::config::{BackendSettings, Config};
 use crate::github_app::GithubApi;
 use crate::github_http;
@@ -242,6 +243,11 @@ impl Environment for Live {
 
     async fn relay_host_key(&self, path: &Path) -> Result<String, HostKeyError> {
         tokio::task::block_in_place(|| host_key::load(path)).map(|key| key.fingerprint())
+    }
+
+    async fn receipt_fingerprint(&self, path: &Path) -> Result<String, HostKeyError> {
+        tokio::task::block_in_place(|| ReceiptKey::load(path))
+            .map(|receipt| receipt.fingerprint().to_owned())
     }
 }
 

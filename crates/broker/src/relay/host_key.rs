@@ -2,6 +2,9 @@
 //! `WARDEN_RELAY_HOST_KEY_FILE` names. warden never writes that file: `warden-server
 //! relay-key` prints a new key for the owner to store. Its public half goes into every relay
 //! grant so the CLI can pin it.
+//!
+//! The loader and the generator also serve the [receipt key](crate::approver), which is kept
+//! in the same way: they are told the setting that names the file.
 
 use std::fmt;
 use std::fs::File;
@@ -17,13 +20,19 @@ use zeroize::Zeroizing;
 /// Largest key file read; an OpenSSH Ed25519 key is about 400 bytes.
 const MAX_FILE_BYTES: u16 = 16 * 1024;
 
-/// The relay host key could not be loaded or made. Messages never carry key material.
+/// The setting that names the relay's host key file.
+const SETTING: &str = "WARDEN_RELAY_HOST_KEY_FILE";
+
+/// A key file of warden's could not be loaded, or a key could not be made. Messages never
+/// carry key material.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum HostKeyError {
     /// The file could not be read.
-    #[error("relay host key {}: {source}", path.display())]
+    #[error("{setting} {}: {source}", path.display())]
     Io {
+        /// The setting that names the file.
+        setting: &'static str,
         /// The key file.
         path: PathBuf,
         /// The I/O failure.
@@ -31,8 +40,10 @@ pub enum HostKeyError {
         source: io::Error,
     },
     /// The file is not a usable key, or others could change or read it.
-    #[error("relay host key {}: {reason}", path.display())]
+    #[error("{setting} {}: {reason}", path.display())]
     Invalid {
+        /// The setting that names the file.
+        setting: &'static str,
         /// The key file.
         path: PathBuf,
         /// What is wrong with it.
@@ -40,11 +51,13 @@ pub enum HostKeyError {
     },
     /// The file belongs to a user who could change it.
     #[error(
-        "relay host key {} belongs to user {owner}, who could change it: it must belong to the \
+        "{setting} {} belongs to user {owner}, who could change it: it must belong to the \
          user the server runs as, or to root",
         path.display()
     )]
     Owner {
+        /// The setting that names the file.
+        setting: &'static str,
         /// The key file.
         path: PathBuf,
         /// Whose it is.
@@ -53,17 +66,19 @@ pub enum HostKeyError {
     /// The key could not be generated or encoded.
     /// (Not a `#[source]`: `ssh_key::Error` only implements `Error` with the
     /// `std` feature, which stays off, see the workspace manifest.)
-    #[error("relay host key: {0}")]
-    Key(ssh_key::Error),
+    #[error("the key for {setting}: {error}")]
+    Key {
+        /// The setting that names the key's file.
+        setting: &'static str,
+        /// What failed.
+        error: ssh_key::Error,
+    },
     /// The system gave no random numbers to make a key from.
-    #[error("relay host key: OS random number generator unavailable")]
-    Random,
-}
-
-impl From<ssh_key::Error> for HostKeyError {
-    fn from(e: ssh_key::Error) -> Self {
-        Self::Key(e)
-    }
+    #[error("the key for {setting}: OS random number generator unavailable")]
+    Random {
+        /// The setting that names the key's file.
+        setting: &'static str,
+    },
 }
 
 /// The relay's Ed25519 host key. The private half is wiped from memory when
@@ -87,7 +102,8 @@ impl RelayHostKey {
     /// # Errors
     /// If the key cannot be encoded.
     pub fn public_key_openssh(&self) -> Result<String, HostKeyError> {
-        Ok(self.key.public_key().to_openssh()?)
+        let encoded = self.key.public_key().to_openssh();
+        encoded.map_err(|error| key_error(SETTING, error))
     }
 
     /// The private key as the content of a file that [`load`] reads.
@@ -95,7 +111,7 @@ impl RelayHostKey {
     /// # Errors
     /// If the key cannot be encoded.
     pub fn private_key_openssh(&self) -> Result<Zeroizing<String>, HostKeyError> {
-        Ok(self.key.to_openssh(LineEnding::LF)?)
+        openssh_file(&self.key, SETTING)
     }
 
     /// The private key, for the SSH server. The copy is wiped on drop too.
@@ -118,10 +134,30 @@ impl RelayHostKey {
 /// # Errors
 /// If the system gives no random numbers.
 pub fn generate() -> Result<RelayHostKey, HostKeyError> {
+    Ok(RelayHostKey {
+        key: new_ed25519(SETTING)?,
+    })
+}
+
+const fn key_error(setting: &'static str, error: ssh_key::Error) -> HostKeyError {
+    HostKeyError::Key { setting, error }
+}
+
+/// A new Ed25519 private key, without a passphrase, for the file that `setting` names.
+pub(crate) fn new_ed25519(setting: &'static str) -> Result<PrivateKey, HostKeyError> {
     let mut seed = Zeroizing::new([0; 32]);
-    getrandom::fill(seed.as_mut()).map_err(|_| HostKeyError::Random)?;
-    let key = PrivateKey::new(Ed25519Keypair::from_seed(&seed).into(), "")?;
-    Ok(RelayHostKey { key })
+    getrandom::fill(seed.as_mut()).map_err(|_| HostKeyError::Random { setting })?;
+    PrivateKey::new(Ed25519Keypair::from_seed(&seed).into(), "")
+        .map_err(|error| key_error(setting, error))
+}
+
+/// `key` as the content of the file that `setting` names, which [`read_ed25519`] reads.
+pub(crate) fn openssh_file(
+    key: &PrivateKey,
+    setting: &'static str,
+) -> Result<Zeroizing<String>, HostKeyError> {
+    key.to_openssh(LineEnding::LF)
+        .map_err(|error| key_error(setting, error))
 }
 
 /// Load the host key at `path`, which holds an unencrypted OpenSSH Ed25519 private key.
@@ -143,11 +179,25 @@ pub fn load(path: &Path) -> Result<RelayHostKey, HostKeyError> {
 
 /// [`load`] for the user `euid`.
 fn load_as(path: &Path, euid: u32) -> Result<RelayHostKey, HostKeyError> {
+    Ok(RelayHostKey {
+        key: read_ed25519(path, SETTING, euid)?,
+    })
+}
+
+/// The unencrypted Ed25519 private key in the file at `path`, which `setting` names, under the
+/// rules of [`load`], for the user `euid`.
+pub(crate) fn read_ed25519(
+    path: &Path,
+    setting: &'static str,
+    euid: u32,
+) -> Result<PrivateKey, HostKeyError> {
     let io_error = |source| HostKeyError::Io {
+        setting,
         path: path.to_owned(),
         source,
     };
     let invalid = |reason| HostKeyError::Invalid {
+        setting,
         path: path.to_owned(),
         reason,
     };
@@ -163,6 +213,7 @@ fn load_as(path: &Path, euid: u32) -> Result<RelayHostKey, HostKeyError> {
     }
     if meta.uid() != euid && meta.uid() != 0 {
         return Err(HostKeyError::Owner {
+            setting,
             path: path.to_owned(),
             owner: meta.uid(),
         });
@@ -189,12 +240,12 @@ fn load_as(path: &Path, euid: u32) -> Result<RelayHostKey, HostKeyError> {
     let key = PrivateKey::from_openssh(text.as_slice())
         .map_err(|_| invalid("is not an OpenSSH private key"))?;
     if key.is_encrypted() {
-        return Err(invalid("is encrypted; the relay needs it unencrypted"));
+        return Err(invalid("is encrypted; warden needs it unencrypted"));
     }
     if key.algorithm() != Algorithm::Ed25519 {
         return Err(invalid("is not an Ed25519 key"));
     }
-    Ok(RelayHostKey { key })
+    Ok(key)
 }
 
 #[cfg(test)]
@@ -203,7 +254,7 @@ mod tests {
     use std::os::unix::fs::{PermissionsExt as _, symlink};
     use std::path::{Path, PathBuf};
 
-    use super::{HostKeyError, MAX_FILE_BYTES, generate, load, load_as};
+    use super::{HostKeyError, MAX_FILE_BYTES, SETTING, generate, load, load_as};
 
     /// A file with `content` and `mode`, in place of the one before.
     fn write(dir: &tempfile::TempDir, content: &[u8], mode: u32) -> PathBuf {
@@ -309,6 +360,33 @@ mod tests {
             let why = refused(&path);
             assert!(why.contains(reason), "{why}");
             assert_eq!(fs::read_to_string(&path).unwrap(), content);
+        }
+    }
+
+    #[test]
+    fn an_rsa_key_in_the_openssh_form_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rsa");
+        let made = std::process::Command::new("ssh-keygen")
+            .args(["-t", "rsa", "-b", "2048", "-q", "-N", "", "-C", "", "-f"])
+            .arg(&path)
+            .stdin(std::process::Stdio::null())
+            .status();
+        assert!(made.unwrap().success());
+        let why = refused(&path);
+        assert!(why.contains("not an Ed25519 key"), "{why}");
+    }
+
+    #[test]
+    fn a_key_that_cannot_be_made_or_written_names_its_setting() {
+        for setting in [SETTING, crate::approver::SETTING] {
+            let error = ssh_key::Error::Crypto;
+            for error in [
+                HostKeyError::Key { setting, error },
+                HostKeyError::Random { setting },
+            ] {
+                assert!(error.to_string().contains(setting), "{error}");
+            }
         }
     }
 

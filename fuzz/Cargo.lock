@@ -4382,6 +4382,7 @@ dependencies = [
 name = "warden-broker-proto"
 version = "0.38.0"
 dependencies = [
+ "base64 0.23.1",
  "getrandom 0.4.4",
  "hex",
  "http",

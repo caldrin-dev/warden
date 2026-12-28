@@ -11,13 +11,13 @@ use std::process::{Command, Output, Stdio};
 use crate::local_backend_support::Files;
 
 /// What a server that got past every check says here: its port is taken.
-const REACHED_THE_PORT: &str = "binding the agent API";
+pub(crate) const REACHED_THE_PORT: &str = "binding the agent API";
 /// What a server says that waits for its database, which it does for as long as it takes.
-const WAITS: &str = "It stays up and tries again";
+pub(crate) const WAITS: &str = "It stays up and tries again";
 const FILE: &str = "WARDEN_RELAY_HOST_KEY_FILE";
 const RELAY: (&str, &str) = ("WARDEN_RELAY_PUBLIC_ADDR", "relay.example.ts.net:2222");
 
-fn command(args: &[&str]) -> Command {
+pub(crate) fn command(args: &[&str]) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_warden-server"));
     command
         .args(args)
@@ -36,7 +36,7 @@ fn said(output: &Output) -> String {
 }
 
 /// A directory with the server's database and policy, and a key that OpenSSH made.
-struct Setup {
+pub(crate) struct Setup {
     dir: tempfile::TempDir,
     files: Files,
     taken: TcpListener,
@@ -45,7 +45,7 @@ struct Setup {
 }
 
 impl Setup {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         warden_broker::testkit::create_database(&dir.path().join("warden.db"));
         let files = Files::new();
@@ -58,13 +58,13 @@ impl Setup {
         }
     }
 
-    fn path(&self, name: &str) -> PathBuf {
+    pub(crate) fn path(&self, name: &str) -> PathBuf {
         self.dir.path().join(name)
     }
 
     /// Run `serve` or `doctor` with the settings `more`. The API's port is taken, so a
     /// server that starts stops too. One that waits for its database is stopped here.
-    fn run(&self, name: &str, more: &[(&str, &str)]) -> String {
+    pub(crate) fn run(&self, name: &str, more: &[(&str, &str)]) -> String {
         let mut child = command(&[name])
             .current_dir(self.cwd.path())
             .env(
@@ -110,7 +110,7 @@ impl Setup {
 }
 
 /// Whether doctor's report `said` has `check` as failed.
-fn has_failed(said: &str, check: &str) -> bool {
+pub(crate) fn has_failed(said: &str, check: &str) -> bool {
     said.lines().any(|line| {
         let mut words = line.split_whitespace();
         words.next() == Some("FAIL") && words.next() == Some(check)
@@ -130,7 +130,7 @@ fn ssh_keygen(args: &[&str], path: &Path) -> String {
 }
 
 /// The fingerprint OpenSSH gives the key at `path`.
-fn fingerprint(path: &Path) -> String {
+pub(crate) fn fingerprint(path: &Path) -> String {
     let line = ssh_keygen(&["-l", "-f"], path);
     line.split_whitespace().nth(1).unwrap().to_owned()
 }

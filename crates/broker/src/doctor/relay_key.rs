@@ -42,7 +42,7 @@ pub(super) async fn check(config: &Config, env: &dyn Environment) -> Option<Chec
 }
 
 /// Whether the file may be right for another user, such as the server's.
-fn depends_on_the_user(e: &HostKeyError) -> bool {
+pub(super) fn depends_on_the_user(e: &HostKeyError) -> bool {
     match e {
         HostKeyError::Owner { .. } => true,
         HostKeyError::Io { source, .. } => source.kind() == io::ErrorKind::PermissionDenied,

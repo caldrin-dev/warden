@@ -19,6 +19,9 @@ the only way back**, and going back loses what happened since.
   it, on a page that says in red what the role allows and shows the whole fingerprint of the key before the
   button. History says when the role ends. Nothing uses the roles yet. The new broker needs
   [migration 0014](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380).
+- A new setting, `WARDEN_RECEIPT_KEY_FILE`, names the key that will sign what warden tells an
+  [approver device](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md), and `warden-server receipt-key` prints a new
+  one. `warden-server doctor` checks it. The messages are defined, and nothing uses them yet.
 - warden can have a signing identity of its own, an [issuer](https://github.com/caldrin-dev/warden/blob/main/docs/1password-items.md#issuer)
   that other services can trust without a stored secret. It is one 1Password item. `warden-server issuer
   files <dir>` writes its two public files, for you to publish, and `warden-server doctor` checks what is
@@ -47,6 +50,7 @@ the only way back**, and going back loses what happened since.
 ### Changed
 
 - An agent or a device cannot be added under the name of a trusted app, nor get the key of one.
+- Errors about the relay's host key file now name its setting, `WARDEN_RELAY_HOST_KEY_FILE`.
 - An approved call that was never sent, because Nomad refused or did not answer warden's own
   login, or warden could not log in or set the call up, now says `Not sent: … Nothing was
   changed, and you can ask again.` in History, to the agent and to the launcher. It used to read as one that may

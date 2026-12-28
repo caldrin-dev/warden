@@ -12,6 +12,7 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+base64.workspace = true
 http.workspace = true
 url.workspace = true
 getrandom.workspace = true

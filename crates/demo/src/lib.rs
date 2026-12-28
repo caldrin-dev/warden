@@ -393,6 +393,7 @@ impl Prepared {
             github: GithubApi::public(),
             repository_offers: Arc::new(RepositoryOfferCache::new()),
             ceilings: requests.ceilings(),
+            approver: Arc::default(),
         };
         let (api, approval) = build_routers(state);
 

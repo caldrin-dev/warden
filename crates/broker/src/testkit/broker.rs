@@ -587,6 +587,7 @@ impl TestBroker {
             audience,
             github: limits.github_api.clone(),
             repository_offers: Arc::new(RepositoryOfferCache::new()),
+            approver: Arc::default(),
         };
         Box::pin(Ledger::new(&state).end_lost_calls())
             .await

@@ -37,7 +37,7 @@ const LIMITS: [&str; 13] = [
 ];
 
 /// The server's settings that are in no other list.
-const OTHER_SETTINGS: [&str; 14] = [
+const OTHER_SETTINGS: [&str; 15] = [
     ALLOW_PLAIN_HTTP,
     LOCAL_POLICY_FILE,
     LOCAL_SECRETS_DIR,
@@ -47,6 +47,7 @@ const OTHER_SETTINGS: [&str; 14] = [
     "WARDEN_GITHUB_RULES_FILE",
     "WARDEN_OWNER_LOGIN",
     "WARDEN_PUBLIC_URL",
+    "WARDEN_RECEIPT_KEY_FILE",
     "WARDEN_RELAY_HOST_KEY_FILE",
     "WARDEN_RELAY_LISTEN",
     "WARDEN_RELAY_PUBLIC_ADDR",
