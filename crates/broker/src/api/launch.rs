@@ -8,7 +8,7 @@ use crate::{
     AppState,
     audit::AuditEvent,
     identity::{AuthRejection, AuthedAgent, RuleIdentity, refuse_signed_by_no_agent},
-    operation::{Error, Ledger},
+    operation::{Error, Ledger, principal},
     requests::{FAR_FUTURE, automatic::launcher_policy, begin, commit_recorded},
 };
 use axum::{
@@ -189,10 +189,11 @@ pub(super) async fn close(
 ) -> Result<StatusCode, Failure> {
     let Json(request) = body.map_err(|_| denied())?;
     // A withdrawn policy must not block closure of its existing generations.
+    let who = Principal::Agent(signer.agent().clone());
     let registered: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM proxy_launches WHERE agent=$1 AND generation=$2)",
+        "SELECT EXISTS (SELECT 1 FROM proxy_launches WHERE principal=$1 AND generation=$2)",
     )
-    .bind(signer.agent().as_str())
+    .bind(principal(&who))
     .bind(request.generation.as_str())
     .fetch_one(&state.pool)
     .await
@@ -201,10 +202,7 @@ pub(super) async fn close(
         return Err(denied());
     }
     Ledger::new(&state)
-        .close(
-            &Principal::Agent(signer.agent().clone()),
-            &request.generation,
-        )
+        .close(&who, &request.generation)
         .await
         .map_err(|e| {
             let look = "Close it again to see: a closed launch stays closed";

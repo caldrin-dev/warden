@@ -1,4 +1,4 @@
-use super::{Operation, OperationAccess, Provider, Request, Transport};
+use super::{Operation, OperationAccess, Principal, Provider, Request, Transport};
 use http::{HeaderName, HeaderValue, Method, header::CONTENT_TYPE, uri::PathAndQuery};
 use proptest::prelude::*;
 
@@ -32,6 +32,25 @@ fn matches_independent_v1_commitment() {
         operation.digest().as_str(),
         "a4bbe401f905182d44755348b6278376691cf8fb6585c201c67ced1927873b15"
     );
+}
+
+/// An app is named by its ID alone, so a name in its place is no envelope.
+#[test]
+fn an_app_is_named_by_its_id() {
+    let of = |principal: &str| {
+        let wire = VECTOR
+            .trim_end()
+            .replacen(r#"{"agent":"build-agent"}"#, principal, 1);
+        Operation::parse(wire.as_bytes(), NOW)
+    };
+    let id = "9".repeat(32);
+    let operation = of(&format!(r#"{{"launcher":"{id}"}}"#)).unwrap();
+    assert_eq!(
+        operation.scope().principal,
+        Principal::Launcher(id.parse().unwrap())
+    );
+    assert_ne!(operation.digest(), approved().digest());
+    assert!(of(r#"{"launcher":"desk-app"}"#).is_err());
 }
 
 #[test]

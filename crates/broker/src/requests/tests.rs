@@ -3,7 +3,9 @@
 use super::active_operations::ACTIVE;
 use super::grants::{ACTIVE_RELAY_GRANTS, ENDED_GRANTS};
 use super::insert::LIVE_SSH_KEYS;
+use super::launches::{LAPSED, WITHOUT_ROLE, launch};
 use super::operation::REQUEST_OF_OPERATION;
+use crate::operation::principal;
 use crate::store;
 use sqlx::Row as _;
 
@@ -48,6 +50,7 @@ async fn plan(pool: &sqlx::PgPool, sql: &str) -> Vec<String> {
     let query = match sql {
         LIVE_SSH_KEYS => query.bind(-60_i64),
         ENDED_GRANTS => query.bind("[\"x\"]"),
+        LAPSED | WITHOUT_ROLE => query,
         _ => query.bind("x"),
     };
     query
@@ -229,6 +232,80 @@ async fn a_live_call_is_found_without_reading_those_that_are_over() {
             .bind(operation);
         let read = rows_read(&pool, query).await;
         assert!(read < 100.0, "{operation}: {read} rows");
+    }
+}
+
+/// Every sweep asks for the launches to end, among all that there ever were.
+#[tokio::test]
+async fn the_plan_of_the_lapsed_lookup_uses_the_index() {
+    let dir = tempfile::tempdir().unwrap();
+    let pool = store::open(&dir.path().join("warden.db")).await.unwrap();
+    seed_calls_of_a_rule(&pool).await;
+    // 10000 launches of an agent and as many of an app that keeps its role. All are over but the
+    // last ones. One of each has a call that can be sent. The other app was removed.
+    sqlx::raw_sql(
+        "INSERT INTO trusted_apps(id,name,public_key,key_fingerprint,created_at,removed_at)
+            VALUES(repeat('b',32),'desk-app','one','SHA256:one',0,NULL),
+                  (repeat('c',32),'desk-app','two','SHA256:two',0,9000);
+        INSERT INTO trusted_app_roles(request_id,app_id,role,passkey_id,approved_at,ends_at)
+            VALUES('call-1',repeat('b',32),'launcher','key',0,90000),
+                  ('call-2',repeat('c',32),'launcher','key',0,90000);
+        INSERT INTO proxy_launches(agent,generation,session_id,project,repository,target,goal,
+                                   revision,origin,started,end_before,confirmed_before)
+            SELECT 'bot',lpad(i::text,32,'0'),'s','p','example/service','cluster','goal',1,'o',i,
+                i+900,i+900 FROM generate_series(1,10000) i;
+        INSERT INTO proxy_launches(agent,launcher_app,generation,session_id,project,provider,
+                                   project_label,session_label,credential_hash,started,end_before,
+                                   confirmed_before)
+            SELECT 'desk-app',repeat('b',32),lpad(i::text,32,'0'),'s','p','claude','service',
+                'goal',lpad(i::text,64,'0'),i,i+900,i+900 FROM generate_series(10001,20000) i;
+        INSERT INTO proxy_launches(agent,launcher_app,generation,session_id,project,provider,
+                                   project_label,session_label,credential_hash,started,end_before,
+                                   confirmed_before)
+            SELECT 'desk-app',repeat('c',32),lpad(i::text,32,'0'),'s','p','claude','service',
+                'goal',lpad(i::text,64,'0'),20000,20900,20900 FROM generate_series(20001,20002) i;
+        INSERT INTO proxy_closed VALUES('launcher:'||repeat('c',32),lpad('20001',32,'0'));
+        UPDATE proxy_operations SET phase='approved',http_status=NULL,live_until=30000,
+            generation=lpad('5000',32,'0') WHERE operation='op-5000';
+        UPDATE proxy_operations SET phase='approved',http_status=NULL,live_until=30000,
+            principal='launcher:'||repeat('b',32),generation=lpad('15000',32,'0')
+            WHERE operation='op-15000';
+        ANALYZE agents, requests, proxy_operations, proxy_launches, proxy_closed, trusted_apps,
+            trusted_app_roles;",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let agent = "agent:bot".to_owned();
+    let app = |digit: &str| format!("launcher:{}", digit.repeat(32));
+    for (sql, expected) in [
+        (LAPSED, vec![(agent, 5000), (app("b"), 15000)]),
+        (WITHOUT_ROLE, vec![(app("c"), 20002)]),
+    ] {
+        let mut found: Vec<(String, i64)> = sqlx::query(sql)
+            .bind(20_000_i64)
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| {
+                let (who, generation) = launch(row).unwrap();
+                (principal(&who), generation.as_str().parse().unwrap())
+            })
+            .collect();
+        found.sort();
+        assert_eq!(found, expected);
+        let steps = plan(&pool, sql).await;
+        // Both indexes start with whose launch it is, which is all that the second one looks for.
+        let by_index = |s: &String| {
+            s.contains("proxy_launches_principal")
+                || (sql == WITHOUT_ROLE && s.contains("proxy_launches_session"))
+        };
+        assert!(steps.iter().any(by_index), "{steps:#?}");
+        let explained = sqlx::AssertSqlSafe(format!("EXPLAIN (ANALYZE, FORMAT JSON) {sql}"));
+        let read = rows_read(&pool, sqlx::query_scalar(explained).bind(20_000_i64)).await;
+        assert!(read < 100.0, "{read} rows: {steps:#?}");
     }
 }
 

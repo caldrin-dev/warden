@@ -5,6 +5,7 @@ use warden_broker::testkit::{TestBroker, TrustedAppKey};
 use warden_broker_proto::{AppRole, Window};
 
 mod enrolment;
+mod ledger;
 
 /// The agent that asks to trust an app.
 const AGENT: &str = "build-agent";
