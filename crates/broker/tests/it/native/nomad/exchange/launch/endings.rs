@@ -1,7 +1,6 @@
 //! What became of an approved call: the agent, History and the audit log say the same.
 
 use base64::Engine as _;
-use futures_util::future::join_all;
 use warden_broker::operation::Ledger;
 use warden_broker::requests::{Clock as _, FAR_FUTURE};
 use warden_broker::testkit::upstream::Gate;
@@ -695,44 +694,57 @@ async fn history_counts_the_reads_that_were_answered() {
     assert!(page.contains(said), "{page}");
 }
 
-#[tokio::test]
-async fn the_agent_history_and_the_audit_log_say_the_same_of_each_ending() {
-    let endings = [
-        Then::Nothing,
-        Then::Expired,
-        Then::ExpiredThenClosed,
-        Then::RevokedByOwner,
-        Then::CancelledByAgent,
-        Then::Abandoned,
-        Then::LaunchClosed,
-        Then::LaunchLapsed,
-        Then::ClosedAtWrongTimeThenRestarted,
-        Then::AgentRevoked,
-        Then::BrokerRestarted,
-        Then::RuleRemoved,
-        Then::RuleRemovedAtWrongTime,
-        Then::LostThenRuleRemoved,
-        Then::PlanThenRuleRemoved,
-        Then::AnsweredThenClosed,
-        Then::ClosedInFlight,
-        Then::LostThenClosed,
-        Then::LostThenExpiredThenClosed,
-        Then::LostThenRevoked,
-        Then::LostThenRestarted,
-        Then::PlanRevoked,
-        Then::UnsentRegistrationRevoked,
-        Then::LostRegistrationRevoked,
-        Then::RegisteredRevoked,
-        Then::PlanThenClosed,
-        Then::PlanThenClosedThenRestarted,
-        Then::PlanThenAgentRevoked,
-        Then::PlanThenRestarted,
-        Then::Refused,
-        Then::Failed,
-        Then::PlanRefused,
-        Then::PlanFailed,
-        Then::RegistrationRefused,
-        Then::RegistrationFailed,
-    ];
-    join_all(endings.map(|then| Box::pin(assert_all_say_the_same(then)))).await;
+/// One test for each ending. A test runs on one thread, and the broker gives each check of a call
+/// under way one second: with the brokers of all endings on that thread, a check waited for the
+/// work of the others, and on a slow machine the broker stopped the call.
+macro_rules! the_agent_history_and_the_audit_log_say_the_same_when {
+    ($($name:ident => $then:ident,)+) => {
+        mod the_agent_history_and_the_audit_log_say_the_same_when {
+            use super::{Then, assert_all_say_the_same};
+            $(
+                #[tokio::test]
+                async fn $name() {
+                    assert_all_say_the_same(Then::$then).await;
+                }
+            )+
+        }
+    };
+}
+
+the_agent_history_and_the_audit_log_say_the_same_when! {
+    nothing => Nothing,
+    expired => Expired,
+    expired_then_closed => ExpiredThenClosed,
+    revoked_by_owner => RevokedByOwner,
+    cancelled_by_agent => CancelledByAgent,
+    abandoned => Abandoned,
+    launch_closed => LaunchClosed,
+    launch_lapsed => LaunchLapsed,
+    closed_at_wrong_time_then_restarted => ClosedAtWrongTimeThenRestarted,
+    agent_revoked => AgentRevoked,
+    broker_restarted => BrokerRestarted,
+    rule_removed => RuleRemoved,
+    rule_removed_at_wrong_time => RuleRemovedAtWrongTime,
+    lost_then_rule_removed => LostThenRuleRemoved,
+    plan_then_rule_removed => PlanThenRuleRemoved,
+    answered_then_closed => AnsweredThenClosed,
+    closed_in_flight => ClosedInFlight,
+    lost_then_closed => LostThenClosed,
+    lost_then_expired_then_closed => LostThenExpiredThenClosed,
+    lost_then_revoked => LostThenRevoked,
+    lost_then_restarted => LostThenRestarted,
+    plan_revoked => PlanRevoked,
+    unsent_registration_revoked => UnsentRegistrationRevoked,
+    lost_registration_revoked => LostRegistrationRevoked,
+    registered_revoked => RegisteredRevoked,
+    plan_then_closed => PlanThenClosed,
+    plan_then_closed_then_restarted => PlanThenClosedThenRestarted,
+    plan_then_agent_revoked => PlanThenAgentRevoked,
+    plan_then_restarted => PlanThenRestarted,
+    refused => Refused,
+    failed => Failed,
+    plan_refused => PlanRefused,
+    plan_failed => PlanFailed,
+    registration_refused => RegistrationRefused,
+    registration_failed => RegistrationFailed,
 }
