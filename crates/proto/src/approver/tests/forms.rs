@@ -88,7 +88,7 @@ fn every_message_has_only_its_own_lines() {
                 device: &device,
                 request: &request,
                 challenge: bytes,
-                outcome: OutcomeKind::Approved,
+                kind: OutcomeKind::Approved,
                 scope: DecisionScope::Once,
                 rule: Some(&request),
                 until: Some(time),

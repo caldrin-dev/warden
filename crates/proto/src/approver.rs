@@ -362,30 +362,64 @@ impl Decision<'_> {
     }
 }
 
-/// What the broker did with a decision. Signed by the broker.
+/// What the broker did with a decision. Signed by the broker. It is made only from the decision
+/// that it answers, and one that was refused gave nothing: no rule, and no access that ends.
 #[derive(Debug, Clone, Copy)]
 pub struct Outcome<'a> {
     /// The broker's audience, not its URL.
-    pub audience: &'a Audience,
+    audience: &'a Audience,
     /// The approver device that decided.
-    pub device: &'a Id,
+    device: &'a Id,
     /// The request.
-    pub request: &'a Id,
+    request: &'a Id,
     /// The challenge of the decision that this answers.
-    pub challenge: [u8; 32],
+    challenge: [u8; 32],
     /// What happened.
-    pub outcome: OutcomeKind,
+    kind: OutcomeKind,
     /// The scope of the decision.
-    pub scope: DecisionScope,
+    scope: DecisionScope,
     /// The rule that the decision made, if any.
-    pub rule: Option<&'a Id>,
+    rule: Option<&'a Id>,
     /// When the access ends, if it has an end.
-    pub until: Option<UnixSeconds>,
+    until: Option<UnixSeconds>,
     /// When the broker decided.
-    pub at: UnixSeconds,
+    at: UnixSeconds,
 }
 
-impl Outcome<'_> {
+impl<'a> Outcome<'a> {
+    /// `decision` approved its request at `at`. It saved `rule`, if any, and the access that it
+    /// gave ends at `until`, if ever.
+    #[must_use]
+    pub const fn approved(
+        decision: &Decision<'a>,
+        rule: Option<&'a Id>,
+        until: Option<UnixSeconds>,
+        at: UnixSeconds,
+    ) -> Self {
+        Self {
+            kind: OutcomeKind::Approved,
+            rule,
+            until,
+            ..Self::refused(decision, at)
+        }
+    }
+
+    /// `decision` approved nothing, as the broker found at `at`.
+    #[must_use]
+    pub const fn refused(decision: &Decision<'a>, at: UnixSeconds) -> Self {
+        Self {
+            audience: decision.audience,
+            device: decision.device,
+            request: decision.request,
+            challenge: decision.challenge,
+            kind: OutcomeKind::Refused,
+            scope: decision.scope,
+            rule: None,
+            until: None,
+            at,
+        }
+    }
+
     /// The bytes that are signed.
     #[must_use]
     pub fn message(&self) -> String {
@@ -394,7 +428,7 @@ impl Outcome<'_> {
             device,
             request,
             challenge,
-            outcome,
+            kind,
             scope,
             rule,
             until,
@@ -405,7 +439,7 @@ impl Outcome<'_> {
         let until = or_none(*until);
         format!(
             "warden-device-outcome-v1\naudience: {audience}\ndevice: {device}\n\
-             request: {request}\nchallenge: {challenge}\noutcome: {outcome}\nscope: {scope}\n\
+             request: {request}\nchallenge: {challenge}\noutcome: {kind}\nscope: {scope}\n\
              rule: {rule}\nuntil: {until}\nat: {at}\n"
         )
     }
@@ -611,7 +645,7 @@ mod tests {
             device: &device,
             request: &request,
             challenge: [0xef; 32],
-            outcome: OutcomeKind::Approved,
+            kind: OutcomeKind::Approved,
             scope: DecisionScope::Once,
             rule: None,
             until: Some(at(1_800_000_900)),
@@ -641,7 +675,7 @@ mod tests {
             "7c63e6368a5512fc6bf201b94a26c2bbb7676277a84cc7d840cc9b33b3a3bf73",
         );
         let nothing = Outcome {
-            outcome: OutcomeKind::Refused,
+            kind: OutcomeKind::Refused,
             until: None,
             ..outcome
         };
@@ -650,7 +684,7 @@ mod tests {
             "f8cc919a1d10e5c8179ef7c998fbe6ea5d89bb27bcff1549d55be3c93490e86d",
         );
         let refused = Outcome {
-            outcome: OutcomeKind::Refused,
+            kind: OutcomeKind::Refused,
             rule: Some(&request),
             until: None,
             ..outcome
@@ -658,6 +692,42 @@ mod tests {
         assert!(refused.message().contains(
             "\noutcome: refused\nscope: once\nrule: ffeeddccbbaa99887766554433221100\nuntil: none\n"
         ));
+    }
+
+    /// The documented outcomes, each made from the documented decision.
+    #[test]
+    fn an_outcome_answers_its_decision_and_a_refused_one_gave_nothing() {
+        let (audience, device, request) = (audience(), id(DEVICE), id(REQUEST));
+        let (fingerprint, rule) = (fingerprint(), id(RULE));
+        let decision = Decision {
+            audience: &audience,
+            device: &device,
+            request: &request,
+            fingerprint: &fingerprint,
+            destination: [0xab; 32],
+            window: M15,
+            scope: DecisionScope::Once,
+            display_sha256: Sha256::digest(DISPLAY).into(),
+            challenge: [0xef; 32],
+            signed_at: at(1_800_000_000),
+        };
+        let (until, now) = (Some(at(1_800_000_900)), at(1_800_000_001));
+        for (outcome, digest) in [
+            (
+                Outcome::approved(&decision, None, until, now),
+                "0c594f49068807ebd38a178325c8c39efa14d59e2fc2dd7d86913dc7689a2e32",
+            ),
+            (
+                Outcome::approved(&decision, Some(&rule), until, now),
+                "7c63e6368a5512fc6bf201b94a26c2bbb7676277a84cc7d840cc9b33b3a3bf73",
+            ),
+            (
+                Outcome::refused(&decision, now),
+                "f8cc919a1d10e5c8179ef7c998fbe6ea5d89bb27bcff1549d55be3c93490e86d",
+            ),
+        ] {
+            shown(&outcome.message(), digest);
+        }
     }
 
     #[test]
