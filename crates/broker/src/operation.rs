@@ -272,31 +272,31 @@ async fn revision(db: &mut PgConnection, who: &Principal, now: i64) -> Result<i6
     value.ok_or(Error::Refused)
 }
 
-/// Whether the launch `generation` of the trusted app `app` is live at `now`: it is in the
-/// records, began, was not closed, its lease goes on, and the app is a launcher. Whatever gives
-/// something by an app's launch asks this in its own write transaction, as the end of the launch
-/// or of the role then waits for it. An unusable `now` gives `false`.
+/// When the lease of the launch `generation` of the trusted app `app` ends, if the launch is live at
+/// `now`: it is in the records, began, was not closed, its lease goes on, and the app is a
+/// launcher. Whatever gives something by an app's launch asks this in its own write transaction, as
+/// the end of the launch or of the role then waits for it. An unusable `now` gives `None`.
 ///
 /// # Errors
 /// Storage failures.
-pub(crate) async fn is_app_launch_live(
+pub(crate) async fn live_app_lease(
     db: &mut PgConnection,
     app: &Id,
     generation: &Id,
     now: i64,
-) -> Result<bool, sqlx::Error> {
+) -> Result<Option<i64>, sqlx::Error> {
     sqlx::query_scalar(concat!(
-        "SELECT EXISTS (SELECT 1 FROM proxy_launches l
-                        WHERE l.principal = 'launcher:' || $1 AND l.generation = $2
-                          AND l.started <= $3 AND l.confirmed_before > $3 AND NOT ",
+        "SELECT l.confirmed_before FROM proxy_launches l
+         WHERE l.principal = 'launcher:' || $1 AND l.generation = $2
+             AND l.started <= $3 AND l.confirmed_before > $3 AND NOT ",
         is_closed!("l"),
-        ") AND ",
+        " AND ",
         is_launcher!("$1", "$3"),
     ))
     .bind(app.as_str())
     .bind(generation.as_str())
     .bind(now)
-    .fetch_one(db)
+    .fetch_optional(db)
     .await
 }
 
@@ -462,7 +462,9 @@ impl<'a> Ledger<'a> {
         }
         let rev = revision(tx, &scope.principal, now).await?;
         let is_live = match &scope.principal {
-            Principal::Launcher(app) => is_app_launch_live(tx, app, &scope.generation, now).await?,
+            Principal::Launcher(app) => live_app_lease(tx, app, &scope.generation, now)
+                .await?
+                .is_some(),
             // The routes of `warden launch` look up its launch, and the statement below refuses
             // one that ended since. A delegate has no launch.
             Principal::Agent(_) | Principal::Delegate(_) => true,

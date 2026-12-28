@@ -8,6 +8,7 @@ use warden_broker::testkit::{TestBroker, TestLaunch, TestResponse};
 use super::StatusCode;
 
 mod leases;
+mod limits;
 mod registering;
 
 const REGISTER: &str = "/v1/launch/register";

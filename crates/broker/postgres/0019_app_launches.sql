@@ -43,18 +43,26 @@ BEGIN
         ADD COLUMN provider TEXT, ADD COLUMN project_label TEXT, ADD COLUMN session_label TEXT,
         -- The SHA-256 of what the launcher shows to call by this launch.
         ADD COLUMN credential_hash TEXT UNIQUE CHECK (credential_hash ~ '^[0-9a-f]{64}$'),
+        -- Whether an app's launch is not in `proxy_closed`. Whatever puts it there unsets this too,
+        -- so that an index can hold the launches that are left. It is only for finding those:
+        -- whether a launch was closed is what `proxy_closed` says.
+        ADD COLUMN is_open BOOLEAN,
         ADD CONSTRAINT proxy_launches_kind CHECK (CASE WHEN launcher_app IS NULL
             THEN num_nulls(agent, repository, target, goal, origin, revision) = 0
-                AND num_nonnulls(provider, project_label, session_label, credential_hash) = 0
+                AND num_nonnulls(provider, project_label, session_label, credential_hash, is_open) = 0
             ELSE num_nonnulls(agent, repository, target, goal, origin, revision) = 0
-                AND num_nulls(provider, project_label, session_label, credential_hash) = 0 END),
+                AND num_nulls(provider, project_label, session_label, credential_hash, is_open) = 0
+            END),
         ADD CONSTRAINT proxy_launches_pkey PRIMARY KEY (principal, generation),
         -- `warden launch` registers by these two. An app's row has no agent, so it is never equal
         -- to another here.
         ADD CONSTRAINT proxy_launches_of_agent UNIQUE (agent, generation);
-    -- The sweep looks for the launches of an app without the role whose lease goes on, among all
-    -- that the app ever had.
-    CREATE INDEX proxy_launches_lease ON proxy_launches (principal, confirmed_before);
+    -- The launches of apps that were not closed, for the sweep, for the limit of an app and for the
+    -- approval that gives it the role again: a few, among all that the apps ever had.
+    CREATE INDEX proxy_launches_lease ON proxy_launches (principal, confirmed_before)
+        WHERE is_open;
+    -- How many launches an app registered of late, and what the session of one is of.
+    CREATE INDEX proxy_launches_started ON proxy_launches (principal, started);
     CREATE INDEX proxy_launches_session ON proxy_launches (principal, session_id);
 
     -- An earlier broker takes every launch for an agent's, so it must not run on this database.

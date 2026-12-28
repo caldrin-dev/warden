@@ -80,8 +80,8 @@ async fn launch_as(broker: &TestBroker, who: &Principal, generation: &Id) {
         Principal::Launcher(app) => (
             "INSERT INTO proxy_launches (launcher_app, provider, project_label, session_label,
                  credential_hash, generation, session_id, project, started, end_before,
-                 confirmed_before)
-             VALUES ($1, 'claude', 'service', 'fix the build', $2, $3, $4, $5, $6, $7, $7)",
+                 confirmed_before, is_open)
+             VALUES ($1, 'claude', 'service', 'fix the build', $2, $3, $4, $5, $6, $7, $7, true)",
             app.as_str(),
             Some(hex::encode(Sha256::digest(format!("{app}{generation}")))),
         ),
@@ -407,6 +407,42 @@ async fn an_agent_and_an_app_with_one_generation_share_no_launch() {
     }
 }
 
+/// Those of an agent are left as they are unless something waits for them.
+#[tokio::test]
+async fn the_sweep_closes_the_idle_launches_of_apps_in_batches() {
+    let (broker, _) = with_agent().await;
+    let app = launcher(&broker, "desk-app").await;
+    let removed = launcher(&broker, "other-app").await;
+    let of_agent = launch(&broker, &agent()).await;
+    let mut lapsed = Vec::new();
+    for _ in 0..35 {
+        for who in [&app, &removed] {
+            let generation = launch(&broker, who).await;
+            lapsed.push((named(who), generation.to_string()));
+        }
+    }
+    lapsed.sort();
+    broker.clock.advance(LEASE - 1);
+    let live = launch(&broker, &app).await;
+    assert_eq!(sweep(&broker).await, 0);
+    broker.clock.advance(1);
+    remove(&broker, "other-app", None).await;
+    assert_eq!(sweep(&broker).await, 64);
+    assert_eq!(closed(&broker).await.len(), 64);
+    assert_eq!(sweep(&broker).await, 6);
+    assert_eq!(sweep(&broker).await, 0);
+    assert_eq!(closed(&broker).await, lapsed);
+    broker.state().requests.flush_waiting_entries().await;
+    let entries = broker.audit_events("proxy_launch_closed").await;
+    assert_eq!(entries.len(), 70);
+
+    approved(&broker, &app, &live).await;
+    let late = broker
+        .approve_call(&call(&broker, &agent(), &of_agent))
+        .await;
+    assert!(matches!(late, Err(Error::Refused)), "{late:?}");
+}
+
 /// The launches of an app end with its role, also if it gets the role again before a sweep.
 #[tokio::test]
 async fn a_role_given_again_after_a_gap_revives_no_launch() {
@@ -474,8 +510,8 @@ async fn a_corrected_clock_revives_no_launch_across_a_gap_in_the_role() {
     let app = TrustedAppKey::new(&broker, "desk-app");
     trust(&broker, &app, AppRole::Launcher).await;
     let who = trusted(&broker, &app).await;
-    // Its lease has been over for a day at the end, so it stays as it is.
-    launch(&broker, &who).await;
+    // No sweep found it, and its lease has been over for more than a day at the end.
+    let forgotten = launch(&broker, &who).await;
     broker.clock.advance(86400 + LEASE);
     trust(&broker, &app, AppRole::Launcher).await;
     let started = broker.clock.now();
@@ -491,7 +527,8 @@ async fn a_corrected_clock_revives_no_launch_across_a_gap_in_the_role() {
     is_dead(&broker, &op).await;
     let late = broker.approve_call(&call(&broker, &who, &idle)).await;
     assert!(matches!(late, Err(Error::Refused)), "{late:?}");
-    let mut expected = [idle, generation].map(|ended| (named(&who), ended.to_string()));
+    let ended = [forgotten, idle, generation];
+    let mut expected = ended.map(|ended| (named(&who), ended.to_string()));
     expected.sort();
     assert_eq!(closed(&broker).await, expected);
     assert_eq!(by.as_deref(), Some("launch not renewed"));

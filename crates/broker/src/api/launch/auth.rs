@@ -16,7 +16,7 @@ use crate::agents::key_hash;
 use crate::api::coded::Refused;
 use crate::audit::{AuditError, AuditEvent};
 use crate::launcher::enrolment::is_enrolled;
-use crate::operation::{is_app_launch_live, is_closed, is_launcher};
+use crate::operation::{is_closed, is_launcher, live_app_lease};
 use crate::requests::launches::Ending;
 use crate::requests::{RequestError, WriteTx, begin_recorded, commit_recorded, parse};
 use crate::signed::has_signing_headers;
@@ -38,6 +38,7 @@ pub(super) const PREFIX: &str = "wdl_";
 pub(in crate::api) struct AppLaunch {
     launch: AnyLaunch,
     project: Id,
+    end_before: i64,
 }
 
 /// Extractor: which launch the credential is of, also if that is over or not enrolled any more.
@@ -81,36 +82,54 @@ impl AnyLaunch {
 /// can leave the check out or make its change in another transaction.
 pub(super) struct Confirmed {
     launch: AnyLaunch,
+    end_before: i64,
     tx: WriteTx,
     now: i64,
 }
 
 impl AppLaunch {
+    /// When its lease ended as it was read, for an answer that changes nothing.
+    pub(super) const fn end_before(&self) -> i64 {
+        self.end_before
+    }
+
     /// Check the launch again in a write transaction of its own, by the time after the wait for
     /// the lock. Refused with 410 if it is over, 403 if its project is not enrolled any more, and
     /// 503 if that cannot be told or the audit log cannot be written.
     pub(super) async fn confirm(self, state: &AppState) -> Result<Confirmed, Refused> {
-        let Self { launch, project } = self;
+        let Self {
+            launch, project, ..
+        } = self;
         let mut tx = begin_recorded(&state.audit, &state.pool, &[])
             .await
             .map_err(unavailable)?;
         let now = usable_now(state)?;
-        let is_live = is_app_launch_live(&mut tx, &launch.app, &launch.generation, now).await;
-        if !is_live.map_err(unavailable)? {
+        let lease = live_app_lease(&mut tx, &launch.app, &launch.generation, now).await;
+        let Some(end_before) = lease.map_err(unavailable)? else {
             // It ended while this waited for the write lock, which the next change needs.
             drop(tx);
             launch.lapse(state).await?;
             return Err(launch_over());
-        }
+        };
         let is_allowed = is_enrolled(&mut tx, &launch.app, &project).await;
         if !is_allowed.map_err(unavailable)? {
             return Err(not_enrolled());
         }
-        Ok(Confirmed { launch, tx, now })
+        Ok(Confirmed {
+            launch,
+            end_before,
+            tx,
+            now,
+        })
     }
 }
 
 impl Confirmed {
+    /// When its lease ends.
+    pub(super) const fn end_before(&self) -> i64 {
+        self.end_before
+    }
+
     /// Which launch it is.
     pub(super) const fn launch(&self) -> &AnyLaunch {
         &self.launch
@@ -189,6 +208,7 @@ fn shown(parts: &Parts) -> Option<String> {
 struct Found {
     launch: AnyLaunch,
     project: Id,
+    end_before: i64,
     /// It was closed, or its app is no launcher.
     is_ended: bool,
     is_lapsed: bool,
@@ -200,7 +220,7 @@ struct Found {
 async fn find(parts: &Parts, state: &AppState, now: i64) -> Result<Found, Refused> {
     let hash = shown(parts).ok_or_else(unauthorized)?;
     let row = sqlx::query(concat!(
-        "SELECT t.id, t.name, l.generation, l.project,
+        "SELECT t.id, t.name, l.generation, l.project, l.confirmed_before,
              l.confirmed_before <= $2 AS is_lapsed, l.started <= $2 AS has_begun, ",
         is_closed!("l"),
         " OR NOT ",
@@ -226,6 +246,7 @@ async fn find(parts: &Parts, state: &AppState, now: i64) -> Result<Found, Refuse
                 generation: parse(&row, "generation")?,
             },
             project: parse(&row, "project")?,
+            end_before: row.try_get("confirmed_before")?,
             is_ended: row.try_get("is_ended")?,
             is_lapsed: row.try_get("is_lapsed")?,
             has_begun: row.try_get("has_begun")?,
@@ -271,6 +292,10 @@ impl FromRequestParts<AppState> for AppLaunch {
         if !is_allowed.map_err(unavailable)? {
             return Err(not_enrolled());
         }
-        Ok(Self { launch, project })
+        Ok(Self {
+            launch,
+            project,
+            end_before: found.end_before,
+        })
     }
 }

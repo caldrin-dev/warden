@@ -48,17 +48,67 @@ pub(super) const LAPSED: &str = concat!(
          WHERE phase IN ('approved','consumed') AND NOT stopped AND live_until > $1)"
 );
 
+/// SQL for the launches `l` of apps whose lease is over at `$1` and that were not ended, also those
+/// of which nothing waits. The oldest 64: ending each takes the write lock, and the next sweep goes
+/// on with the others.
+///
+/// Only the launches of apps are ever `is_open`, and those that ended are not: [`retire`] sees to
+/// that. An index has just these, so what looks for them reads none of all that the apps ever had.
+/// Whether a launch may do something is never read from there but from `proxy_closed`.
+pub(super) const IDLE: &str = "SELECT l.agent, l.launcher_app, l.generation FROM proxy_launches l \
+     WHERE l.is_open AND l.confirmed_before <= $1 ORDER BY l.confirmed_before LIMIT 64";
+
 /// SQL for the launches `l` whose lease is not over at `$1`, that were not ended, and whose app is
 /// no launcher any more. Also those of which nothing waits, so that the end of each is on record
 /// before the owner may give the role again.
 pub(super) const WITHOUT_ROLE: &str = concat!(
     "SELECT l.agent, l.launcher_app, l.generation \
      FROM trusted_apps t JOIN proxy_launches l ON l.principal = 'launcher:' || t.id \
-     WHERE l.confirmed_before > $1 AND NOT ",
+     WHERE l.is_open AND l.confirmed_before > $1 AND NOT ",
     is_launcher!("t.id", "$1"),
-    " AND NOT ",
-    is_closed!("l"),
 );
+
+/// SQL for how many launches of the app `$1` were not ended, for how many of those the lease goes on
+/// at `$2`, and how many the app registered after `$3` until then. One that a clock that ran ahead
+/// registered has not begun, and goes on all the same.
+pub(super) const TAKEN: &str = "SELECT count(*) AS open, count(*) FILTER (WHERE l.confirmed_before > $2) AS live, \
+         (SELECT count(*) FROM proxy_launches r \
+          WHERE r.principal = $1 AND r.started > $3 AND r.started <= $2) AS recent \
+     FROM proxy_launches l WHERE l.is_open AND l.principal = $1";
+
+/// What the launches of an app take of its limits.
+pub(crate) struct Taken {
+    /// Those that were not ended. Every one that is live is among them.
+    pub(crate) open: i64,
+    /// Those whose lease goes on, also if they have not begun.
+    pub(crate) live: i64,
+    /// Those registered lately, also if they ended.
+    pub(crate) recent: i64,
+}
+
+/// What the launches of `app` take at `now` in `tx`, whose write lock keeps it so. The recent ones
+/// are those registered after `since`.
+///
+/// # Errors
+/// Storage failures.
+pub(crate) async fn taken(
+    tx: &mut WriteTx,
+    app: &Principal,
+    now: i64,
+    since: i64,
+) -> Result<Taken, sqlx::Error> {
+    let row = sqlx::query(TAKEN)
+        .bind(principal(app))
+        .bind(now)
+        .bind(since)
+        .fetch_one(&mut **tx)
+        .await?;
+    Ok(Taken {
+        open: row.try_get("open")?,
+        live: row.try_get("live")?,
+        recent: row.try_get("recent")?,
+    })
+}
 
 /// Whose launch `row` of `proxy_launches` is, and its generation.
 pub(super) fn launch(row: &PgRow) -> Result<(Principal, Id), RequestError> {
@@ -150,6 +200,9 @@ impl Requests {
     /// could be sent any more: this ends what the owner would review for nothing, and gives up
     /// the bytes. Does nothing while the clock is unusable, as every lease would be over.
     ///
+    /// Then it ends up to 64 launches of trusted apps whose lease is over and by which nothing goes,
+    /// so that few are left to end when an app gets the role again. Those of agents stay as they are.
+    ///
     /// A launch of an app without the role ends for good, also if the owner gives the role again:
     /// if that comes before this, the approval of the role ends the launch.
     ///
@@ -166,10 +219,18 @@ impl Requests {
         };
         let lapsed = self.lapsed_launches(now).await?;
         let closed = self.launches_without_role(now).await?;
-        let lapsed = lapsed.into_iter().map(|launch| (launch, Ending::Lapsed));
-        let closed = closed.into_iter().map(|launch| (launch, Ending::Closed));
+        let mut ended = self.end_each(lapsed, Ending::Lapsed).await;
+        ended += self.end_each(closed, Ending::Closed).await;
+        // Only now, so that it finds none of those.
+        let idle = self.launches(IDLE, now).await?;
+        ended += self.end_each(idle, Ending::Lapsed).await;
+        Ok(ended)
+    }
+
+    /// End each of `launches`. Returns how many are over. One that cannot be ended is logged.
+    async fn end_each(&self, launches: Vec<(Principal, Id)>, how: Ending) -> usize {
         let mut ended = 0;
-        for ((who, generation), how) in lapsed.chain(closed) {
+        for (who, generation) in launches {
             let (this, id) = (self.clone(), generation.clone());
             let ending = detached(&self.background, async move {
                 this.end_launch(&who, &id, how).await
@@ -181,7 +242,7 @@ impl Requests {
                 }
             }
         }
-        Ok(ended)
+        ended
     }
 
     /// The launches whose lease is over at `now` and that something still goes by, without those
@@ -286,10 +347,21 @@ async fn retire(
         return Ok(None);
     }
     let by = ending.ended_by().as_str();
+    // Every row of `requests` is of an agent, which its foreign key ensures.
     let cancelled = match who {
         Principal::Agent(agent) => cancel_requests(tx, agent, generation, by, now).await?,
-        // Every row of `requests` is of an agent, which its foreign key ensures.
-        Principal::Delegate(_) | Principal::Launcher(_) => Vec::new(),
+        Principal::Delegate(_) => Vec::new(),
+        Principal::Launcher(_) => {
+            sqlx::query(
+                "UPDATE proxy_launches SET is_open = false
+                 WHERE principal = $1 AND generation = $2",
+            )
+            .bind(principal(who))
+            .bind(generation.as_str())
+            .execute(&mut **tx)
+            .await?;
+            Vec::new()
+        }
     };
     let mut events: Vec<_> = cancelled
         .iter()
@@ -310,18 +382,13 @@ async fn retire(
     }))
 }
 
-/// How long ago the lease of a launch can have ended for [`close_launches_of`] to close it, in
-/// seconds.
-const LEASES_OF_LATE: i64 = 86_400;
-
-/// Close in `tx`, at `now`, the launches of the trusted app `app` whose lease goes on or ended
-/// within [`LEASES_OF_LATE`]. The app gets the role `launcher` again after a time without it, in
-/// which they were not live, and the new role must not revive them.
+/// Close in `tx`, at `now`, every launch of the trusted app `app` that was not ended. The app gets
+/// the role `launcher` again after a time without it, in which they were not live, and the new role
+/// must not revive them. Also one whose lease is over: it goes on again if `now` is of a clock that
+/// runs ahead and is corrected later.
 ///
-/// A lease that is over goes on again if `now` is of a clock that runs ahead and is corrected
-/// later. So a launch can come back only if the clock was ahead by more than [`LEASES_OF_LATE`],
-/// and is corrected to a time before its lease ends. Earlier ones are left as they are: closing
-/// them would write an entry for every launch that the app ever had.
+/// They are few: the sweep ends those whose lease is over, and with 512 that were not ended an app
+/// can register no other ([`Taken::open`]).
 ///
 /// The caller commits the entries of each, and then calls [`Requests::forget_launch`].
 ///
@@ -332,14 +399,12 @@ pub(super) async fn close_launches_of(
     app: &Principal,
     now: i64,
 ) -> Result<Vec<Retired>, RequestError> {
-    let open = sqlx::query(concat!(
-        "SELECT generation, confirmed_before <= $2 AS is_lapsed FROM proxy_launches l
-         WHERE principal = $1 AND confirmed_before > $3 AND NOT ",
-        is_closed!("l"),
-    ))
+    let open = sqlx::query(
+        "SELECT generation, confirmed_before <= $2 AS is_lapsed FROM proxy_launches
+         WHERE is_open AND principal = $1",
+    )
     .bind(principal(app))
     .bind(now)
-    .bind(now.saturating_sub(LEASES_OF_LATE))
     .fetch_all(&mut **tx)
     .await?;
     let mut retired = Vec::with_capacity(open.len());

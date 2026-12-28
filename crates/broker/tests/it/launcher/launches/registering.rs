@@ -41,7 +41,8 @@ async fn a_launcher_registers_an_enrolled_project() {
         generation: body["generation"].as_str().unwrap().parse().unwrap(),
         end_before: end,
     };
-    renewed_until(&renew(&broker, &launch).await, end);
+    broker.clock.advance(300);
+    renewed_until(&renew(&broker, &launch).await, end + 300);
     assert_eq!(close(&broker, &launch).await.status, StatusCode::NO_CONTENT);
     refused(
         &renew(&broker, &launch).await,
@@ -69,7 +70,7 @@ async fn a_launcher_registers_an_enrolled_project() {
     assert_eq!(*entry, expected);
     let entries = broker.audit_events("launch_renewed").await;
     let expected = json!({"type": "launch_renewed", "principal": {"launcher": id},
-        "generation": launch.generation, "end_before": end});
+        "generation": launch.generation, "end_before": end + 300});
     assert_eq!(entries, [expected]);
 }
 
@@ -272,10 +273,10 @@ async fn an_app_has_256_live_launches() {
     sqlx::query(
         "INSERT INTO proxy_launches (launcher_app, provider, project_label, session_label,
              credential_hash, generation, session_id, project, started, end_before,
-             confirmed_before)
+             confirmed_before, is_open)
          SELECT launcher_app, provider, project_label, session_label,
              encode(sha256(convert_to(n::text, 'UTF8')), 'hex'), md5('generation' || n),
-             md5('session' || n), project, started, end_before, confirmed_before
+             md5('session' || n), project, started, end_before, confirmed_before, is_open
          FROM proxy_launches, generate_series(1, 254) n",
     )
     .execute(&broker.state().pool)

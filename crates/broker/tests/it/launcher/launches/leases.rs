@@ -232,7 +232,8 @@ async fn what_ends_while_a_call_waits_gives_nothing() {
     let broker = TestBroker::new().await;
     let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let launch = launcher.register(&Id::random()).await;
-    let answer = delayed(&broker, LEASE, renew(&broker, &launch)).await;
+    broker.clock.advance(60);
+    let answer = delayed(&broker, LEASE - 60, renew(&broker, &launch)).await;
     refused(&answer, StatusCode::GONE, "launch_over");
     assert_eq!(closed(&broker).await, [launch.generation.to_string()]);
     assert_eq!(broker.audit_events("launch_renewed").await.len(), 0);
@@ -254,8 +255,8 @@ async fn a_restart_of_the_broker_keeps_launches() {
     };
     assert_eq!(close(&broker, &ended).await.status, StatusCode::NO_CONTENT);
     let broker = broker.restart().await;
-    broker.clock.advance(1);
-    renewed_until(&renew(&broker, &launch).await, launch.end_before + 1);
+    broker.clock.advance(60);
+    renewed_until(&renew(&broker, &launch).await, launch.end_before + 60);
     refused(
         &renew(&broker, &ended).await,
         StatusCode::GONE,
@@ -296,6 +297,7 @@ async fn a_launcher_is_told_what_may_have_been_made() {
     let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
     let launch = launcher.register(&Id::random()).await;
     let body = launcher.registration(&Id::random());
+    broker.clock.advance(60);
     crate::unconfirmed::confirm_no_commit(&broker).await;
     let generation = json!({"generation": launch.generation});
     for (answer, next) in [

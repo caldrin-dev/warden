@@ -12,22 +12,39 @@ use warden_broker_proto::operation::Principal;
 use warden_broker_proto::{AppName, AppRole, Id};
 
 use super::auth::{AnyLaunch, AppLaunch, Confirmed, PREFIX, not_enrolled, unavailable, usable_now};
-use super::lease_end;
+use super::{LEASE, lease_end};
 use crate::AppState;
 use crate::agents::{TokenError, key_hash, random_token};
 use crate::api::coded::{CodedJson, Nothing, Refused, invalid};
 use crate::audit::{self, AuditEvent};
 use crate::identity::{AuthRejection, Launcher, TrustedApp, WithRole, is_held};
 use crate::launcher::enrolment::is_enrolled;
-use crate::operation::{is_closed, principal};
-use crate::requests::launches::Ending;
+use crate::operation::principal;
+use crate::requests::launches::{Ending, taken};
 use crate::requests::{RequestError, WriteTx, begin_recorded, commit_recorded};
 
 /// How often a launcher renews a lease, in seconds.
 const RENEW_AFTER: u32 = 300;
 
-/// The most launches of one app whose lease goes on.
+/// How far from a new lease the end of the present one is at most, in seconds, for a renewal to
+/// leave it: whoever renews all the time writes one entry a minute.
+const RENEWED_JUST_NOW: u64 = 60;
+
+/// The most launches of one app whose lease goes on, begun or not.
 const LIVE_LAUNCHES: i64 = 256;
+
+/// The most launches of one app that were not ended. Those above [`LIVE_LAUNCHES`] are over and wait
+/// for the sweep. The approval that gives the app its role again ends all of them at once.
+const OPEN_LAUNCHES: i64 = 2 * LIVE_LAUNCHES;
+
+/// The most launches that one app registers in the time of a lease, also if it closes them: each
+/// leaves its rows and entries for good. An app with all of its live launches can start each of its
+/// sessions again three times in that time.
+const RECENT_LAUNCHES: i64 = 4 * LIVE_LAUNCHES;
+
+fn busy(why: String) -> Refused {
+    Refused::Coded(StatusCode::TOO_MANY_REQUESTS, "busy", why)
+}
 
 fn conflict(why: &str) -> Refused {
     Refused::Coded(StatusCode::CONFLICT, "conflict", why.to_owned())
@@ -71,23 +88,20 @@ async fn check(
     if !is_allowed.map_err(unavailable)? {
         return Err(not_enrolled());
     }
-    let row = sqlx::query(concat!(
+    let who = Principal::Launcher(app.id.clone());
+    // One launch of a session says what all of them are of, as this lets no other in.
+    let row = sqlx::query(
         "SELECT EXISTS (SELECT 1 FROM proxy_launches WHERE principal = $1 AND generation = $2)
              OR EXISTS (SELECT 1 FROM proxy_closed WHERE principal = $1 AND generation = $2)
                  AS is_used,
-             EXISTS (SELECT 1 FROM proxy_launches WHERE principal = $1 AND session_id = $3
-                     AND (project, provider) IS DISTINCT FROM ($4, $5)) AS is_elsewhere,
-             (SELECT count(*) FROM proxy_launches l
-              WHERE principal = $1 AND confirmed_before > $6 AND started <= $6 AND NOT ",
-        is_closed!("l"),
-        ") AS live",
-    ))
-    .bind(principal(&Principal::Launcher(app.id.clone())))
+             coalesce((SELECT (project, provider) IS DISTINCT FROM ($4, $5) FROM proxy_launches
+                       WHERE principal = $1 AND session_id = $3 LIMIT 1), false) AS is_elsewhere",
+    )
+    .bind(principal(&who))
     .bind(asked.generation.as_str())
     .bind(asked.session.as_str())
     .bind(asked.project.as_str())
     .bind(asked.provider.as_str())
-    .bind(now)
     .fetch_one(&mut **tx)
     .await
     .map_err(unavailable)?;
@@ -98,10 +112,22 @@ async fn check(
         let why = "this session has another project or provider: use a new session";
         return Err(conflict(why));
     }
-    let live: i64 = row.try_get("live").map_err(unavailable)?;
-    if live >= LIVE_LAUNCHES {
+    let has = taken(tx, &who, now, now.saturating_sub(LEASE)).await;
+    let has = has.map_err(unavailable)?;
+    if has.live >= LIVE_LAUNCHES {
         let why = format!("the launcher has {LIVE_LAUNCHES} live launches: close one first");
-        return Err(Refused::Coded(StatusCode::TOO_MANY_REQUESTS, "busy", why));
+        return Err(busy(why));
+    }
+    if has.open >= OPEN_LAUNCHES {
+        let why = "too many launches that are over are not cleared yet: try again in a minute";
+        return Err(busy(why.to_owned()));
+    }
+    if has.recent >= RECENT_LAUNCHES {
+        let why = format!(
+            "the launcher registered {RECENT_LAUNCHES} launches in the last {LEASE} seconds: try \
+             again later"
+        );
+        return Err(busy(why));
     }
     Ok(())
 }
@@ -119,8 +145,9 @@ async fn store(
     let inserted = sqlx::query(
         "INSERT INTO proxy_launches
              (launcher_app, generation, session_id, project, provider, project_label,
-              session_label, credential_hash, started, end_before, confirmed_before, protocol)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11)
+              session_label, credential_hash, started, end_before, confirmed_before, protocol,
+              is_open)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $10, $11, true)
          ON CONFLICT DO NOTHING",
     )
     .bind(app.id.as_str())
@@ -188,13 +215,29 @@ pub(super) async fn register(
     }))
 }
 
-/// `POST /v1/launch/renew`, by the credential: the lease goes on from now.
+/// The answer to a renewal at `now` of a lease that ends at `end_before`, if that was renewed or
+/// registered just now. A lease that ends later than a new one would is of a clock that ran ahead.
+fn as_it_is(end_before: i64, now: i64) -> Option<Json<Renewed>> {
+    lease_end(now)
+        .is_some_and(|new| new.abs_diff(end_before) < RENEWED_JUST_NOW)
+        .then_some(Json(Renewed { end_before }))
+}
+
+/// `POST /v1/launch/renew`, by the credential: the lease goes on from now. Within
+/// [`RENEWED_JUST_NOW`] of the last time it stays as it is, without the write lock or an entry.
 pub(in crate::api) async fn renew(
     State(state): State<AppState>,
     launch: AppLaunch,
     CodedJson(Nothing {}): CodedJson<Nothing>,
 ) -> Result<Json<Renewed>, Refused> {
+    if let Some(answer) = as_it_is(launch.end_before(), usable_now(&state)?) {
+        return Ok(answer);
+    }
     let mut confirmed = launch.confirm(&state).await?;
+    // Another call may have renewed it while this waited for the write lock.
+    if let Some(answer) = as_it_is(confirmed.end_before(), confirmed.now()) {
+        return Ok(answer);
+    }
     let end_before = lease_from(confirmed.now())?;
     let change = extend(&mut confirmed, end_before).await?;
     confirmed
