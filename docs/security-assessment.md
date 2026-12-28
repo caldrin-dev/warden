@@ -1,5 +1,14 @@
 # Security assessment
 
+**2026-12-28, a launcher's call among the requests.** The broker can store, list and name one call that a
+trusted app with the role `launcher` asks for. **No route creates one yet, so no access follows from it in this
+version**, and it could not be approved: the broker holds no bytes to send. Its request is the app's and no
+agent's: the database keeps the app's ID where an agent's name stands, in a form that no agent can have, so no
+agent can read, withdraw or use it, also not one with the app's name. It keeps the method, path, permissions
+and repository, and the SHA-256 of the call's bytes, never the query or the body. The request limits are those
+of agents and do not count such a call. No rating changes. The state version rises to 12, by migration 0020,
+and going back means restoring the backup. See [the threat model](threat-model.md#actors-and-trust).
+
 **2026-12-28, launches of trusted apps.** An app with the role `launcher` can now register a launch for a
 project that the operator enrolled, renew its lease and close it. Registering returns a credential of 32 random
 bytes, once, of which only the SHA-256 is stored. Whoever holds it can renew and close that one launch until the

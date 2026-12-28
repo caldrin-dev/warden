@@ -734,6 +734,11 @@ signing key does. An agent is authenticated in one of two ways:
   credential or body is looked at.
 - The agent name is recorded on requests, grants and audit events, and shown
   on the approval page ("requested by `laptop`").
+- One kind of request is not an agent's: a [call of a trusted
+  app](proxy-operation.md#the-call-of-a-trusted-app) with the role `launcher`.
+  The broker stores, lists and names it, but no route creates one yet. No
+  agent sees it, and the field `agent` of its `request_created` audit entry is
+  the app's name.
 - Grants are bound to the requesting agent; another agent cannot use them.
   A relay grant is bound to the agent that requested it, and the relay logs
   the grant id with every session.

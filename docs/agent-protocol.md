@@ -1060,6 +1060,11 @@ permissions](#post-v1permissionsrequest) that names one is refused whole with
 `400 ask for a trusted app on its own`. Approving gives no grant. A `400` before the owner is asked if the
 proof is wrong, or the name or the key is taken: the message says which.
 
+The kind `call` is not an agent's to ask for. It is [one call of a trusted app](launchers.md#calls), and no
+route creates one yet. Here and at `POST /v1/permissions/request` it is refused with `400` and `a call is asked
+for by a trusted app, for its launch`. `POST /v1/permissions/check` answers `200` with `impossible` and that
+reason. No agent sees such a call in any answer.
+
 `access` for an HTTPS API (calls the broker makes with a stored secret):
 
 ```json

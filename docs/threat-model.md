@@ -146,6 +146,15 @@ decision of an approver device that it enrolled. It cannot approve by itself. Th
 an app register, renew and close launches of its own, for the projects that the operator enrolled. A launch gives no
 access.
 
+The broker can store one **call** of such an app among the requests: a method, path and permissions on one
+repository, for one launch. **No route creates one yet.** The owner sees it on Pending, Access and History
+under the app's name, and can deny it. It cannot be approved yet, as nothing holds the bytes that would be sent.
+Access lists an approved one, to revoke it, but nothing can approve one yet. It is no agent's: no agent can list, read or withdraw it, also not one with the
+app's name. Its entry `request_created` in the audit log has the app's **name** in the field `agent`. A name
+is never of both an agent and an app, also after a revocation or a removal, so the entry cannot be taken for
+an agent's. A removed app's name can go to another app, and the entry does not have the app's ID: the request
+has it.
+
 Each [launch](launchers.md#launches) has a credential, which warden gives to the app once and stores only as a
 digest. Whoever holds it is that launch, without the app's key: they can close it, and keep it alive by
 renewing it. Once a launch can ask for something, they will make that launch's calls until the lease ends.

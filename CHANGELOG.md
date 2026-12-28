@@ -7,9 +7,9 @@ All notable changes to this project are recorded here. The format follows
 ## [Unreleased]
 
 **Schedule a stopped upgrade.** Stop the broker, back up the database, apply migrations 0012 to
-0019, with the grant that 0014, 0015 and 0016 need, then start the new version. Follow [the upgrade
+0020, with the grant that 0014, 0015 and 0016 need, then start the new version. Follow [the upgrade
 steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380) in order. The new broker does not
-start without all eight, and 0.38.0 refuses the database once 0012 is applied. **The backup made before is
+start without all nine, and 0.38.0 refuses the database once 0012 is applied. **The backup made before is
 the only way back**, and going back loses what happened since.
 
 ### Added
@@ -97,6 +97,12 @@ the only way back**, and going back loses what happened since.
   Your grants, rules and pending requests stay. The preview shows all that the catalog records of each new entry, and
   the ID of the issuer's key. A refused document gets the reason. An issuer is refused if the catalog has a
   Tailscale target already.
+- The broker stores, lists and names a [call of a trusted
+  app](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#calls) with the role `launcher` as a
+  request: on Pending, Access and History, under the app's name, and no agent sees it. In the audit log, the
+  field `agent` of its `request_created` entry is the app's name. No route creates one yet. The new broker needs
+  [migration 0020](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380),
+  which writes the table of requests again while the broker is stopped.
 
 ### Changed
 

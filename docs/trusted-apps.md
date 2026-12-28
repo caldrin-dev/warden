@@ -9,7 +9,8 @@ It can also [read a waiting request](approver-devices.md#getting-a-statement) wh
 everything that a call of `warden launch` sends, [deny it](approver-devices.md#denying), and carry [the signed
 decision](approver-devices.md#sending-a-decision) of an approver device that it enrolled. It cannot approve anything itself.
 The role `launcher` lets an app register, renew and close launches of the projects that you
-[enrolled for it](#what-a-launcher-may-ask-for). It can ask for no access yet. See [Launchers](launchers.md). You [see and remove the
+[enrolled for it](#what-a-launcher-may-ask-for). It can ask for no access yet: the broker [already knows a call](launchers.md#calls) of such an app among the requests, but no route
+creates one. See [Launchers](launchers.md). You [see and remove the
 apps](#seeing-and-removing-apps) on a page of their own.
 
 ## Roles
