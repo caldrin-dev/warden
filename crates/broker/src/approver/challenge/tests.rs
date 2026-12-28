@@ -144,7 +144,28 @@ fn a_device_without_a_place_waits_until_one_is_used_or_over() {
     assert_eq!(refusal(ask(START + 119)), Some(ApproverError::Busy));
     let last = begun.last().unwrap();
     challenges.take(&last.id, &app, START + 119).unwrap();
-    assert!(ask(START + 119).is_ok());
-    assert_eq!(refusal(ask(START + 119)), Some(ApproverError::Busy));
+    let first = ask(START + 119).unwrap();
+    let later = Id::random();
+    let none = challenges.begin(chosen(&later, &app), START + 119);
+    assert_eq!(refusal(none), Some(ApproverError::Busy));
+    // With every place taken, one that has fewer than four gives up its own oldest.
+    let second = ask(START + 119).unwrap();
+    let dropped = challenges.take(&first.id, &app, START + 119);
+    assert_eq!(refusal(dropped), Some(ApproverError::NotFound));
+    assert!(challenges.take(&second.id, &app, START + 119).is_ok());
     assert!(ask(START + 120).is_ok());
+}
+
+/// Else a clock that is set back would make each last longer.
+#[test]
+fn a_clock_that_goes_back_ends_a_challenge() {
+    let challenges = Challenges::default();
+    let (device, app) = (Id::random(), Id::random());
+    let begun = begin(&challenges, &device, &app, START);
+    for now in [START - 1, START] {
+        let gone = challenges.take(&begun.id, &app, now);
+        assert_eq!(refusal(gone), Some(ApproverError::NotFound));
+    }
+    let begun = begin(&challenges, &device, &app, START);
+    assert!(challenges.take(&begun.id, &app, START).is_ok());
 }

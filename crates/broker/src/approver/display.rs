@@ -2,9 +2,10 @@
 //! `label: value` of plain text, made from what the approval page is made from. It is for the
 //! whole request.
 //!
-//! No value can end its line, as [`Lines`] writes every hidden character as `\u{…}`. What the
-//! agent wrote, and is more than a name that warden checked, stands only under a label that ends
-//! in `(from the agent)`. What the request is for says it all or is refused: nothing is shortened.
+//! No value can end its line, or leave a gap that looks like the end of one, as [`Lines`] writes
+//! every hidden character and every space beyond a single one as `\u{…}`. What the agent wrote,
+//! and is more than a name that warden checked, stands only under a label that ends in
+//! `(from the agent)`. What the request is for says it all or is refused: nothing is shortened.
 
 use std::fmt::Write as _;
 
@@ -56,9 +57,16 @@ pub(crate) enum NeedsPasskey {
     SensitiveGithub,
     #[error("this request is too long to show whole on an approver device")]
     TooLong,
-    /// Its policy does not say what the request would give.
-    #[error("this request cannot be described for an approver device")]
-    Unclear,
+}
+
+/// Why a request has no text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum NoDisplay {
+    #[error(transparent)]
+    NeedsPasskey(#[from] NeedsPasskey),
+    /// `check_policy` refuses such a view, or it is not made at all.
+    #[error("the view of a request does not hold what the request is about")]
+    Inconsistent,
 }
 
 /// The lines of a text: those with warden's words, and after them those with the agent's.
@@ -68,34 +76,68 @@ struct Lines {
     agent: String,
 }
 
-/// `text` on one line, with every character that does not show as itself written out.
-fn push_visible(line: &mut String, text: &str) {
-    for c in text.chars() {
-        if is_hidden_char(c) {
+/// What a value is before its line is written.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Form {
+    Plain,
+    /// Bytes that `escape_ascii` wrote out: a backslash there is already unambiguous.
+    AsciiEscaped,
+}
+
+/// Whether `c` draws nothing or only a gap where it stands, between `before` and `after`. A gap of
+/// one plain space inside a value is what words have between them.
+fn is_blank(c: char, before: Option<char>, after: Option<char>) -> bool {
+    match c {
+        ' ' => matches!(before, None | Some(' ')) || after.is_none(),
+        // They choose how the character before them is drawn, if there is one.
+        '\u{fe0e}' | '\u{fe0f}' => {
+            matches!(before, None | Some(' ' | '\u{fe0e}' | '\u{fe0f}'))
+        }
+        _ => c.is_whitespace() || is_hidden_char(c),
+    }
+}
+
+/// `text` on one line, with every character that does not show as itself written out, and every
+/// gap that is wider than one space.
+fn push_visible(line: &mut String, text: &str, form: Form) {
+    let mut before = None;
+    let mut rest = text.chars().peekable();
+    while let Some(c) = rest.next() {
+        if is_blank(c, before, rest.peek().copied()) || (c == '\\' && form == Form::Plain) {
             line.extend(c.escape_unicode());
         } else {
             line.push(c);
         }
+        before = Some(c);
     }
 }
 
-fn push_line(lines: &mut String, label: &str, value: &str) {
+fn push_line(lines: &mut String, label: &str, value: &str, form: Form) {
     lines.push_str(label);
     lines.push_str(": ");
-    push_visible(lines, value);
+    push_visible(lines, value, form);
     lines.push('\n');
 }
 
 impl Lines {
     /// A line of warden's.
     fn say(&mut self, label: &'static str, value: impl AsRef<str>) {
-        push_line(&mut self.warden, label, value.as_ref());
+        push_line(&mut self.warden, label, value.as_ref(), Form::Plain);
     }
 
     /// A line of what the agent wrote.
     fn quote(&mut self, what: &'static str, value: impl AsRef<str>) {
+        self.quote_as(Form::Plain, what, value.as_ref());
+    }
+
+    /// A line of bytes of the agent, `escaped` by `escape_ascii`, which leaves the plain spaces.
+    fn quote_escaped(&mut self, what: &'static str, escaped: &str) {
+        self.quote_as(Form::AsciiEscaped, what, escaped);
+    }
+
+    fn quote_as(&mut self, form: Form, what: &'static str, value: &str) {
         let label = format!("{what} (from the agent)");
-        push_line(&mut self.agent, &label, value.as_ref());
+        push_line(&mut self.agent, &label, value, form);
     }
 
     /// What the access can do, which `danger` says the worst of, if it does not only read.
@@ -110,12 +152,12 @@ impl Lines {
     }
 }
 
-/// What a device shows, or why only the passkey can decide. The same view gives the same bytes.
+/// What a device shows of a `view` that `check_policy` takes. The same view gives the same bytes.
 ///
 /// # Errors
-/// Why it needs the passkey. A `view` that no approval would take can also give a text: whoever
-/// asks for one checks that apart.
-pub(crate) fn display(view: &PendingView) -> Result<Display, NeedsPasskey> {
+/// Why only the passkey can decide. A `view` that no approval would take can also give a text:
+/// whoever asks for one checks that first.
+pub(crate) fn display(view: &PendingView) -> Result<Display, NoDisplay> {
     let request = &view.request;
     let mut lines = Lines::default();
     let asks = words::asks(&request.access, false);
@@ -136,14 +178,14 @@ pub(crate) fn display(view: &PendingView) -> Result<Display, NeedsPasskey> {
             github::token(&mut lines, view, access, policy)?;
         }
         (Access::Operation(call), Destination::Operation(_)) => {
-            let review = view.operation.as_ref().ok_or(NeedsPasskey::Unclear)?;
+            let review = view.operation.as_ref().ok_or(NoDisplay::Inconsistent)?;
             launch::call(&mut lines, call, review);
         }
         (Access::Permission(wanted), Destination::Permission(terms)) => {
             launch::ahead(&mut lines, &view.agent, wanted, terms);
         }
-        (Access::Release { .. }, _) => return Err(NeedsPasskey::Release),
-        (Access::TrustedApp(_), _) => return Err(NeedsPasskey::TrustedApp),
+        (Access::Release { .. }, _) => return Err(NeedsPasskey::Release.into()),
+        (Access::TrustedApp(_), _) => return Err(NeedsPasskey::TrustedApp.into()),
         // A destination is chosen from the request's own access, so these do not happen.
         (
             Access::Ssh { .. }
@@ -153,7 +195,7 @@ pub(crate) fn display(view: &PendingView) -> Result<Display, NeedsPasskey> {
             | Access::Operation(_)
             | Access::Permission(_),
             _,
-        ) => return Err(NeedsPasskey::Unclear),
+        ) => return Err(NoDisplay::Inconsistent),
     }
     lines.say("for", asked_for(view));
     lines.quote("reason", request.goal.as_str());
@@ -166,9 +208,9 @@ pub(crate) fn display(view: &PendingView) -> Result<Display, NeedsPasskey> {
     let mut text = format!("warden-display-v1\n{}{}", lines.warden, lines.agent);
     let fingerprint = &view.fingerprint;
     let forms = format!("{} ({fingerprint})", fingerprint.words());
-    push_line(&mut text, "fingerprint", &forms);
+    push_line(&mut text, "fingerprint", &forms, Form::Plain);
     if text.len() > TEXT_MAX {
-        return Err(NeedsPasskey::TooLong);
+        return Err(NeedsPasskey::TooLong.into());
     }
     Ok(Display {
         text,
@@ -225,12 +267,8 @@ fn modify(what: &str) -> String {
     format!("Can modify: {what}")
 }
 
-fn api(
-    lines: &mut Lines,
-    view: &PendingView,
-    policy: &ApiSecretPolicy,
-) -> Result<(), NeedsPasskey> {
-    let scope = api_scope(&view.request, policy).map_err(|_| NeedsPasskey::Unclear)?;
+fn api(lines: &mut Lines, view: &PendingView, policy: &ApiSecretPolicy) -> Result<(), NoDisplay> {
+    let scope = api_scope(&view.request, policy).map_err(|_| NoDisplay::Inconsistent)?;
     let grant = policy.grant_for(&scope);
     let access = format!(
         "use secret {} for {} on {}{} (header {})",

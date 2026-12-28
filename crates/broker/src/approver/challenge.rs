@@ -37,13 +37,6 @@ pub(crate) enum ApproverError {
 }
 
 /// What a decision is about: what the approver device showed, and what the owner chose on it.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "read by the route for decisions, which comes next"
-    )
-)]
 pub(crate) struct Chosen {
     /// The approver device, as it was enrolled when the challenge began.
     pub(crate) device: ApproverDevice,
@@ -62,8 +55,22 @@ pub(crate) struct Chosen {
     /// The window chosen, one of those that the statement offered.
     pub(crate) window: DecidedWindow,
     /// The scope chosen, one of those that the statement offered.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "read by the route for decisions, which comes next"
+        )
+    )]
     pub(crate) scope: DecisionScope,
     /// SHA-256 of the text that the approver device showed.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "read by the route for decisions, which comes next"
+        )
+    )]
     pub(crate) display_sha256: [u8; 32],
 }
 
@@ -107,7 +114,15 @@ pub(crate) struct Challenge {
         )
     )]
     pub(crate) value: [u8; 32],
-    expires_at: i64,
+    issued_at: i64,
+}
+
+impl Challenge {
+    /// Whether it can be used at `now`. Not before it was issued: a clock that was set back would
+    /// make it last longer.
+    fn is_live(&self, now: i64) -> bool {
+        (0..CHALLENGE_SECS).contains(&now.saturating_sub(self.issued_at))
+    }
 }
 
 /// What the app is told of a new challenge.
@@ -137,16 +152,18 @@ impl Challenges {
             .0
             .lock()
             .map_err(|_| ApproverError::Internal("challenge table lock poisoned"))?;
-        kept.retain(|(_, challenge)| now < challenge.expires_at);
+        kept.retain(|(_, challenge)| challenge.is_live(now));
         Ok(kept)
     }
 
     /// A new challenge for `chosen`. An approver device that has [`MAX_PER_DEVICE`] loses its
-    /// oldest.
+    /// oldest, and so does one that has any when every place is taken.
     ///
     /// # Errors
     /// [`ApproverError::Busy`] if others have all the places.
     pub(crate) fn begin(&self, chosen: Chosen, now: i64) -> Result<Begun, ApproverError> {
+        // Both before the lock: without randomness an ID panics, which would poison it.
+        let id = Id::random();
         let mut value = [0; 32];
         getrandom::fill(&mut value)
             .map_err(|_| ApproverError::Internal("OS random number generator unavailable"))?;
@@ -157,25 +174,24 @@ impl Challenges {
             .filter(|(_, (_, challenge))| challenge.chosen.device.id == chosen.device.id)
             .map(|(place, _)| place);
         let (oldest, others) = (own.next(), own.count());
+        let is_full = kept.len() >= MAX_CHALLENGES;
         match oldest {
-            Some(oldest) if others + 1 >= MAX_PER_DEVICE => {
+            Some(oldest) if is_full || others + 1 >= MAX_PER_DEVICE => {
                 kept.remove(oldest);
             }
-            _ if kept.len() >= MAX_CHALLENGES => return Err(ApproverError::Busy),
+            None if is_full => return Err(ApproverError::Busy),
             _ => {}
         }
-        let id = Id::random();
-        let expires_at = now.saturating_add(CHALLENGE_SECS);
         let challenge = Challenge {
             chosen,
             value,
-            expires_at,
+            issued_at: now,
         };
         kept.push((id.clone(), challenge));
         Ok(Begun {
             id,
             value,
-            expires_at,
+            expires_at: now.saturating_add(CHALLENGE_SECS),
         })
     }
 

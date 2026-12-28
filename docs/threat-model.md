@@ -491,12 +491,15 @@ could show one thing and have the passkey sign another, and needs no signature t
   put there. Whoever has the app's key, or can read its memory, its logs or its screen, can read the same.
   Trust an app as an approval screen only if it may see all of that, and keep secrets out of requests.
     - The app is not trusted with what it passes on. The receipt key signs the SHA-256 of the text with the
-        request, its destination, what may be chosen and when it expires, so an approver device sees a text
+        request, its destination, what may be chosen and when it expires, so an approver device detects a text
         that the app changed or swapped. The app can still withhold a request, or show the owner something
         else on its own screen: only what the approver device itself shows counts.
-    - The agent's words cannot pass for warden's. Each value is on one line, with every hidden character
-        written out, and what the agent wrote freely has a label that says so. A text that would be too long
-        is refused, never shortened.
+    - What the agent wrote freely stands only on lines whose label says so. No value can end its line: every
+        hidden character is written out, and so is every space beyond a single plain one, which could push
+        what follows to where a line begins. A value can still hold words that look like a line of warden's,
+        and a screen can wrap it just before them. So it also takes an approver device that
+        [shows each line as its own block](approver-devices.md#what-an-approver-device-must-do), with the label
+        set apart. warden cannot check that it does. A text that would be too long is refused, never shortened.
     - A release, trusting an app and a sensitive GitHub permission have no such text: they keep the passkey.
     - The broker does not log the text, and reading it changes nothing and leaves no audit entry.
 - **A [challenge](approver-devices.md#getting-a-challenge) binds a decision to what was shown.** Once the
@@ -507,9 +510,9 @@ could show one thing and have the passkey sign another, and needs no signature t
     - What keeps the passkey gets no challenge.
     - Only the app that enrolled the approver device can ask for one, and only that app can use it.
         Another app that has its ID can neither use it nor spend it, and gets the answer for an unknown one.
-    - An approver device has at most four, and a fifth ends its oldest: its app can end only challenges of
-        its own. There are 64 over all, so 16 approver devices can take every place for two minutes. Each of
-        them needed the owner's passkey.
+    - An approver device has at most four. A fifth, or any new one while every place is taken, ends its
+        oldest: its app can end only challenges of its own. There are 64 over all, so 16 approver devices can
+        take every place for two minutes. Each of them needed the owner's passkey.
 - The approval page and the CLI both show a short fingerprint of the request
   (a hash of the agent name and the whole request: target, user, requested
   window, goal, public key, and any session label and link). It is 48 bits, for people to compare, so an agent

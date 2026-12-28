@@ -93,7 +93,7 @@ pub(super) fn call(lines: &mut Lines, call: &OperationAccess, review: &Review) {
     }
     // A line feed in a header or a body is escaped there, so each of these is one part of it.
     for part in review.details.lines().filter(|part| !part.is_empty()) {
-        lines.quote("sends", part);
+        lines.quote_escaped("sends", part);
     }
 }
 

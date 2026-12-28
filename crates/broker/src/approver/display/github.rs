@@ -4,7 +4,7 @@ use warden_broker_proto::github_permissions::{Permission, PermissionSet};
 use warden_broker_proto::github_token::{GithubTokenAccess, GrantScope};
 use warden_broker_proto::release::RepoName;
 
-use super::{Lines, NeedsPasskey, READ_ONLY, modify};
+use super::{Lines, NeedsPasskey, NoDisplay, READ_ONLY, modify};
 use crate::approval::words::{self, TokenReach};
 use crate::policy::GithubTokenPolicy;
 use crate::requests::{PendingView, ReplacedGrant, Resolution};
@@ -54,17 +54,17 @@ pub(super) fn token(
     view: &PendingView,
     access: &GithubTokenAccess,
     policy: &GithubTokenPolicy,
-) -> Result<(), NeedsPasskey> {
-    let github = view.github.as_ref().ok_or(NeedsPasskey::Unclear)?;
+) -> Result<(), NoDisplay> {
+    let github = view.github.as_ref().ok_or(NoDisplay::Inconsistent)?;
     let given = &github.permissions;
     if is_sensitive(&given.full) {
-        return Err(NeedsPasskey::SensitiveGithub);
+        return Err(NeedsPasskey::SensitiveGithub.into());
     }
     let Resolution::Resolved(repositories) = &github.resolution else {
-        return Err(NeedsPasskey::Unclear);
+        return Err(NoDisplay::Inconsistent);
     };
     let [first, others @ ..] = repositories.as_slice() else {
-        return Err(NeedsPasskey::Unclear);
+        return Err(NoDisplay::Inconsistent);
     };
     let names: Vec<String> = repositories
         .iter()

@@ -143,10 +143,20 @@ change with any version.
 | `reason`, `session`, `link`, `job`, `name`, `log`, `call`, `effects`, `sends`, `working directory`, each followed by ` (from the agent)` | What the agent wrote, or a sentence around it. `sends` has a line for each header and for the body of a call. |
 | `fingerprint` | The request's fingerprint, as words and as in the statement. Always the last line. |
 
-- **No value can end its line or hide anything.** Every control character, line separator, invisible
-  character and character that changes the direction of text is written as `\u{…}`, with its code point
-  in hex. In a `sends` line each byte of a header or a body that is not printable ASCII is escaped
-  already, such as `\n` or `\xe2`. So no text of the agent can look like another line.
+- **No value can end its line, hide a character or leave a wide gap.** These are written as `\u{…}`, with
+  the code point in hex:
+    - every control character, line separator, invisible character and character that changes the
+      direction of text, and a presentation selector with no visible character right before it;
+    - every space other than the plain one, U+0020, and a plain space that follows another or that
+      begins or ends a value, as `\u{20}`;
+    - a backslash, as `\u{5c}`, so a `\u{…}` always stands for one character.
+- **A `sends` line has another form for its bytes.** In a header or a body, a quote, a backslash and each
+  byte that is not printable ASCII have a backslash before them or in their place, such as `\\`, `\n` or
+  `\xe2`. On top of that, spaces are written as in every other value. There `\\u{20}` is what the agent
+  wrote, and `\u{20}` is a space.
+- **A value can still hold words that look like a line**, such as `can: Read-only`, after a single space. A
+  screen that wraps a long value can put them where a line begins. What tells them apart is how the
+  approver device [shows each line](#what-an-approver-device-must-do).
 - **What the agent wrote freely stands only under a label that ends in ` (from the agent)`.** Other lines
   hold only names whose form the broker checked, such as the agent's, a target, a repository, a
   namespace, HTTP methods or a path prefix. Where the broker's own sentence is about something that the
@@ -177,13 +187,14 @@ Reading a statement decides nothing and changes nothing.
 
 | `code` | Status | Meaning |
 |---|---|---|
-| `needs_passkey` | 409 | Only the passkey can approve this request, on the approval page: a release, trusting an app, a sensitive GitHub permission, a text over 16 KiB, or a request that the broker cannot describe in full, such as one for a repository that GitHub did not confirm. |
-| `not_approvable` | 409 | The approval page would not approve it either: the policy no longer allows it, or the launch of the call ended. |
+| `needs_passkey` | 409 | Only the passkey can approve this request, on the approval page: a release, trusting an app, a sensitive GitHub permission, or a text over 16 KiB. |
+| `not_approvable` | 409 | The approval page would not approve it either: the policy no longer allows it, GitHub did not confirm every repository that it names, the GitHub App's installation lacks a permission that it asks for, or the launch of the call ran out or changed. This comes before `needs_passkey`. |
 | `not_found` | 404 | No such request is waiting. It was decided, withdrawn or expired, or never existed. |
 | `unavailable` | 503 | The broker has no [receipt key](#the-receipt-key), so approver devices are off. |
 
 These are `{"error","code"}`. Any other refusal has only `error`, [as for an enrolment](#errors), and
-`503` also while the broker cannot read its policy.
+`503` also while the broker cannot read its policy or GitHub does not answer. A call whose bytes the
+broker no longer holds is a `400`.
 
 ## Getting a challenge
 
@@ -208,7 +219,9 @@ statement's `display`. `201`:
   it. It is not signed: the broker goes by its own clock, whatever the approver device was told. The
   request can expire earlier, at the statement's `expires-at`.
 - An approver device has at most four challenges. A fifth ends its oldest. There are at most 64 over all
-  approver devices, and then one that has none of its own to replace waits.
+  approver devices. When all are taken, a new one ends the oldest of the same approver device, and one
+  that has none of its own to replace waits.
+- A challenge cannot be used while the broker's clock is before the time that it was given at.
 - Only the app that asked for a challenge can use it. To any other it does not exist, and stays usable.
 - Challenges are only in memory, so a restart of the broker ends them.
 
@@ -220,7 +233,7 @@ refuse [a statement](#getting-a-statement) for, with the same codes. It also ans
 | `display_changed` | 409 | The request reads differently now, such as after a change of the policy. Get the statement again, and show it to the owner again. |
 | `unknown_device` | 403 | This app enrolled no such approver device, or it was removed, or it learned another [receipt key](#the-receipt-key). |
 | `unsupported_scope` | 400 | The statement does not offer this scope. |
-| `busy` | 429 | All 64 places are taken. One is free within 120 seconds. |
+| `busy` | 429 | All 64 places are taken, none of them by this approver device. One is free within 120 seconds. |
 
 A window that the statement does not offer is a `400` without a `code`, as a malformed body is.
 
@@ -248,7 +261,8 @@ Before it shows anything of a request:
    and an entry that it does not know.
 3. Check that `audience` is the one that it enrolled with.
 4. Check that the SHA-256 of the text to show is the statement's `display`. Show that text, all
-   of it and unchanged.
+   of it and unchanged. Show each line as its own block, with its label set apart from its value, never
+   as run-on wrapped text: a value of the agent can hold words that look like a line.
 5. Refuse the statement when its clock is at `expires-at` or later.
 
 Before it signs:

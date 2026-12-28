@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use warden_broker::policy::GithubPermissionPolicy;
 use warden_broker::requests::Clock as _;
+use warden_broker::testkit::upstream::Scripted;
 use warden_broker::testkit::{
     FakeBackend, SoftDevice, TestBroker, TestResponse, TrustedAppKey, bytes_in,
 };
@@ -194,6 +195,45 @@ async fn agent_text_cannot_forge_a_line() {
     assert!(display.lines().any(|line| line == sent), "{display}");
     let hidden = |c: char| c != '\n' && warden_broker_proto::is_hidden_char(c);
     assert!(!display.contains(hidden), "{display}");
+
+    // A path takes no such character as it is, only its escape.
+    for hidden in ["\n", "\u{7f}", "\u{202e}", " ", "\u{a0}"] {
+        let raw = request(
+            "POST",
+            &format!("/api/v2/tailnet/-/a{hidden}?q={hidden}"),
+            "",
+        );
+        assert_eq!(calls.create(&raw).await.status, StatusCode::FORBIDDEN);
+    }
+}
+
+/// A gap that fills the rest of a line on a screen would put what follows where a line begins.
+#[tokio::test]
+async fn agent_text_cannot_lay_out_a_line_with_spaces() {
+    let calls = Box::pin(Calls::new(SCOPES)).await;
+    let app = screen(&calls.broker, "launcher").await;
+    let forged = format!("Fix disks{}can: Read-only", " ".repeat(200));
+    let written = format!("Fix disks {}can: Read-only", r"\u{20}".repeat(199));
+
+    let path = "/api/v2/tailnet/-/other";
+    calls.propose(&request("POST", path, &forged)).await;
+    let pool = &calls.broker.state().pool;
+    let id: String = sqlx::query_scalar("SELECT id FROM requests WHERE status = 'pending'")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let answer = shown(&show(&calls.broker, &app, &id.parse().unwrap()).await);
+    let display = text(&answer, "display");
+    let sent = format!("sends (from the agent): Body: {written}");
+    assert!(display.lines().any(|line| line == sent), "{display}");
+    assert!(!display.contains("  "), "{display}");
+
+    let asked = TestBroker::pi_request(&forged, Window::H1);
+    let (created, _) = calls.broker.create_request("launcher", asked).await;
+    let answer = shown(&show(&calls.broker, &app, &created.id).await);
+    let display = text(&answer, "display");
+    assert_eq!(line(display, "reason (from the agent)"), written);
+    assert!(!display.contains("  "), "{display}");
 }
 
 /// The display of a request for GitHub tokens with `extra`, which the App has and the owner allows,
@@ -447,6 +487,45 @@ async fn what_the_page_would_not_approve_has_no_display() {
     assert!(!failed.body.contains("vault down"), "{}", failed.body);
 }
 
+/// The page refuses such a request too, so its passkey would not help.
+#[tokio::test]
+async fn a_repository_that_github_did_not_confirm_is_not_approvable() {
+    let (broker, _key, upstream) = configured_on_fake().await;
+    let app = screen(&broker, "bot").await;
+    let repository = "example-owner/example-repo";
+    let request = TestBroker::github_token_request("push the fix", Window::M30, &[repository]);
+    let (created, _) = broker.create_request("bot", request).await;
+    let unconfirmed = || upstream.script_github_token(Scripted::with_body(422, "{}"));
+    unconfirmed();
+    let refused = show(&broker, &app, &created.id).await;
+    assert_refused(&refused, StatusCode::CONFLICT, "not_approvable");
+    unconfirmed();
+    let refused = challenge_after(&broker, &app, &created.id).await;
+    assert_refused(&refused, StatusCode::CONFLICT, "not_approvable");
+}
+
+#[tokio::test]
+async fn a_call_whose_launch_ran_out_is_not_approvable() {
+    let calls = Box::pin(Calls::new(SCOPES)).await;
+    let broker = &calls.broker;
+    let app = screen(broker, "launcher").await;
+    calls
+        .propose(&request("POST", "/api/v2/tailnet/-/other", "x"))
+        .await;
+    let pool = &broker.state().pool;
+    let id: String = sqlx::query_scalar("SELECT id FROM requests WHERE status = 'pending'")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    let id = id.parse().unwrap();
+    shown(&show(broker, &app, &id).await);
+    broker.clock.advance(15 * 60);
+    let refused = show(broker, &app, &id).await;
+    assert_refused(&refused, StatusCode::CONFLICT, "not_approvable");
+    let refused = challenge_after(broker, &app, &id).await;
+    assert_refused(&refused, StatusCode::CONFLICT, "not_approvable");
+}
+
 #[tokio::test]
 async fn a_display_ends_with_its_request() {
     let (broker, app) = with_screen().await;
@@ -489,4 +568,10 @@ async fn only_an_approval_screen_gets_a_display() {
     let (id, _) = waiting(&broker, Window::H1).await;
     let off = show(&broker, &app, &id).await;
     assert_refused(&off, StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+    let malformed = app.call(&broker, "GET", "/v1/approver/requests/x/display", None);
+    assert_refused(
+        &malformed.await,
+        StatusCode::SERVICE_UNAVAILABLE,
+        "unavailable",
+    );
 }

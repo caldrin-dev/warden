@@ -19,6 +19,51 @@ fn a_value_stays_on_its_line_and_hides_nothing() {
 fn what_shows_as_itself_is_left_as_it_is() {
     let mut lines = Lines::default();
     lines.quote("reason", r"Déployer C:\web ✔️ now");
-    let shown = "reason (from the agent): Déployer C:\\web ✔️ now\n";
+    let shown = "reason (from the agent): Déployer C:\\u{5c}web ✔️ now\n";
     assert_eq!(lines.agent, shown);
+}
+
+fn quoted(value: &str) -> String {
+    let mut lines = Lines::default();
+    lines.quote("reason", value);
+    let line = lines.agent.strip_prefix("reason (from the agent): ");
+    line.unwrap().strip_suffix('\n').unwrap().to_owned()
+}
+
+/// Text after a gap that fills the rest of a line would look like another line.
+#[test]
+fn a_value_has_no_gap_wider_than_one_space() {
+    for (value, shown) in [
+        ("a b c", "a b c"),
+        ("a   can: x", r"a \u{20}\u{20}can: x"),
+        (" a ", r"\u{20}a\u{20}"),
+        (" ", r"\u{20}"),
+        ("  ", r"\u{20}\u{20}"),
+        ("", ""),
+        (
+            "a\u{a0}b\u{1680}c\u{2003}d\u{202f}e\u{205f}f\u{3000}",
+            r"a\u{a0}b\u{1680}c\u{2003}d\u{202f}e\u{205f}f\u{3000}",
+        ),
+        // A presentation selector with nothing to choose for draws nothing.
+        ("a \u{fe0f} \u{fe0e}b", r"a \u{fe0f} \u{fe0e}b"),
+        ("\u{fe0f}✔\u{fe0f}\u{fe0f}", "\\u{fe0f}✔\u{fe0f}\\u{fe0f}"),
+    ] {
+        assert_eq!(quoted(value), shown);
+    }
+}
+
+/// What reads as an escaped character is one.
+#[test]
+fn a_value_cannot_hold_an_escape_of_its_own() {
+    assert_eq!(quoted(r"\u{202e}"), r"\u{5c}u{202e}");
+    assert_eq!(quoted("\u{202e}"), r"\u{202e}");
+}
+
+/// The bytes that a call sends come escaped, except for their spaces.
+#[test]
+fn bytes_of_a_call_have_no_wide_gap_and_keep_their_escapes() {
+    let mut lines = Lines::default();
+    lines.quote_escaped("sends", r"Body: \n\\u{20}  can: x ");
+    let shown = r"Body: \n\\u{20} \u{20}can: x\u{20}";
+    assert_eq!(lines.agent, format!("sends (from the agent): {shown}\n"));
 }

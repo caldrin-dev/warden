@@ -18,7 +18,7 @@ use super::{
     LinkHosts, NOW, agent, any_method_destination, api_destination, api_request, approve, goal,
     pending, ssh_destination, ssh_request,
 };
-use crate::approver::display::{NeedsPasskey, display};
+use crate::approver::display::{NeedsPasskey, NoDisplay, display};
 use crate::policy::SshMode;
 use crate::requests::{Destination, InstallationCheck, PendingView};
 
@@ -203,7 +203,7 @@ detail: Project {project}
 for: One call
 call (from the agent): GET /v1/jobs?namespace=build
 sends (from the agent): accept: application/json
-sends (from the agent): Body:\u{20}
+sends (from the agent): Body:\\u{{20}}
 reason (from the agent): Check the disks
 "
         ),
@@ -303,7 +303,10 @@ fn the_page_says_the_same() {
 }
 
 fn refusal(view: &PendingView) -> Option<NeedsPasskey> {
-    display(view).err()
+    match display(view) {
+        Err(NoDisplay::NeedsPasskey(why)) => Some(why),
+        _ => None,
+    }
 }
 
 #[test]
@@ -321,10 +324,10 @@ fn what_only_the_passkey_approves_has_no_text() {
     }
     let mut unresolved = multi_view();
     unresolved.github = None;
-    assert_eq!(refusal(&unresolved), Some(NeedsPasskey::Unclear));
+    assert_eq!(display(&unresolved).err(), Some(NoDisplay::Inconsistent));
     let mut other = ssh(SshMode::Cert);
     other.destination = api_destination();
-    assert_eq!(refusal(&other), Some(NeedsPasskey::Unclear));
+    assert_eq!(display(&other).err(), Some(NoDisplay::Inconsistent));
 }
 
 /// The limit counts the bytes after escaping, and nothing is cut to fit.
