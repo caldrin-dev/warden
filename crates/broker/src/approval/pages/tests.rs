@@ -30,6 +30,7 @@ mod self_contained;
 mod set_page;
 mod signing_fixtures;
 mod stacked_text;
+mod tailscale_page;
 mod trusted_app_page;
 mod wrong_clock_page;
 

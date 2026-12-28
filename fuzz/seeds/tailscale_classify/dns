@@ -1,0 +1,2 @@
+PATCH /api/v2/tailnet/-/dns/split-dns
+{"example.org":["192.0.2.1"]}

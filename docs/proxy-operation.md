@@ -326,6 +326,120 @@ The only saved cross-project exception described here is the existing
 explicit owner enrollment and a separate client identity, caps grants at
 15 minutes and provides no deployment authority.
 
+## Tailscale calls
+
+Warden can say what a call to [Tailscale's API](https://tailscale.com/api) does. **No release sends
+one yet**: a launcher target is always a Nomad cluster, and a permission for a tailnet that is asked
+for ahead is refused.
+
+The method and the path of a call say what it does, and for a new key its body does too. The page
+says it in words, with the worst that it can do in red, or the Read-only badge. These are the
+actions, by the names that an agent uses for them, as in `{"tailscale":"delete_device"}`:
+
+| Actions | What a rule for one names | Scopes of the token |
+|---|---|---|
+| `list_devices` | | `devices:core:read` |
+| `read_device` | the device | `devices:core:read`, `devices:routes:read` or `devices:posture_attributes:read`, by what is read |
+| `rename_device`, `authorize_device`, `expire_device_key`, `set_device_tags`, `set_device_ip`, `delete_device` | the device | `devices:core` |
+| `set_device_routes` | the device | `devices:routes` |
+| `set_device_posture` | the device | `devices:posture_attributes` |
+| `read_dns` | | `dns:read` |
+| `change_dns` | | `dns` |
+| `read_policy`, `preview_policy`, `validate_policy` | | `policy_file:read` |
+| `replace_policy` | | `policy_file` |
+| `list_keys` | | `api_access_tokens:read`, `auth_keys:read`, `federated_keys:read`, `oauth_keys:read` |
+| `read_key` | the key | the same |
+| `delete_key` | the key | `api_access_tokens`, `auth_keys`, `federated_keys`, `oauth_keys` |
+| `create_auth_key` | [what the key can do](#new-keys) | `auth_keys` |
+| `create_oauth_client` | [what the client can do](#new-keys) | `oauth_keys`, and every scope that the client gets |
+| `create_federated_identity` | [whom the identity is for and what it can do](#new-keys) | `federated_keys`, and every scope that the identity gets |
+| `change_credential` | the client or the identity | `oauth_keys` for a client or `federated_keys` for an identity, and every scope that it gets |
+| `list_device_invites` | | `device_invites:read` |
+| `invite_device` | the device | `device_invites` |
+| `list_users`, `list_user_invites` | | `users:read` |
+| `read_user` | the user | `users:read` |
+| `invite_user` | | `users` |
+| `change_user_role`, `suspend_user`, `restore_user`, `approve_user`, `delete_user` | the user | `users` |
+| `read_webhooks` | | `webhooks:read` |
+| `create_webhook` | | `webhooks` |
+| `change_webhook`, `delete_webhook` | the webhook | `webhooks` |
+| `read_log_streaming` | | `log_streaming:read` |
+| `change_log_streaming` | | `log_streaming`, and to set where logs go also `device_invites` and `policy_file` |
+| `read_logs` | | `logs:configuration:read` |
+| `read_network_logs` | | `logs:network:read` |
+| `read_posture_integrations` | | `feature_settings:read` |
+| `change_posture_integrations` | | `feature_settings` |
+| `read_settings` | | `feature_settings:read`, `logs:network:read`, `networking_settings:read`, `policy_file:read` |
+| `change_settings` | | `feature_settings`, `logs:network`, `networking_settings`, `policy_file` |
+| `read_contacts` | | `account_settings:read` |
+| `change_contacts` | | `account_settings` |
+| `read_services` | | `services:read`, or for the devices of a service `devices:core` and `services` |
+| `change_service` | the service | `services`, and to approve a device also `devices:core` |
+| `delete_service` | the service | `services` |
+| `unclassified` | the exact method and path | all that warden can give in the tailnet, except making identities |
+
+The token of a call on devices has every tag that warden can give in the tailnet, because a device is
+reached only with one of its own tags. So has that of any other call that needs `devices:core` or
+`auth_keys`, which Tailscale gives to no identity without a tag: `delete_key`, and reading or
+approving the devices of a service. The page says so, and so do Pending, Access and the page of a
+rule. A token that creates a key, or changes a client or an identity, has the tags that the body
+names, and any other has none.
+
+The scopes are those that Tailscale publishes for each endpoint, with one exception: Tailscale lets
+an identity give only the scopes and tags that it has itself, so a token that creates or changes a
+client or an identity also has those of the body. The page says that too.
+
+Tailscale names no scope for creating invites or listing those of users. It creates invites for a
+person's own token only, so it may refuse `invite_device` and `invite_user`, and their pages say so.
+To send logs to a private endpoint takes `device_invites` and `policy_file` besides `log_streaming`.
+Warden cannot tell whether an endpoint is private, so the token always has them, and the page says why.
+
+**What warden cannot fully read is `unclassified`**, with a red warning. That is a path or method
+that is not in the table, a query parameter or a body that Tailscale does not document for it, and a
+path with an escape or an empty part. Such a call can also return a secret, or create access that
+warden cannot end. Deleting the tailnet, turning the key expiry of a device on or
+off, changing attributes of many devices at once, a new secret for a webhook and the apps that people
+sign in to with Tailscale are unclassified too. A call to another tailnet than that of its target is
+refused, however its path spells it.
+
+Reading the policy file or a log, or listing invites, is Read-only. A line under the badge says what
+it shows, because it tells more than other reads do. A list of invites has their links, and whoever
+has one can use the device or join the network.
+
+### New keys
+
+The body of `POST /api/v2/tailnet/-/keys` says what the key can do. Warden writes that as one line,
+which the rule for such a call matches whole:
+
+- an auth key: `tags=tag:ci;reusable=no;ephemeral=yes;preauthorized=no;seconds=3600`
+- an OAuth client: `scopes=dns:read;tags=tag:ci`
+- a federated identity:
+  `issuer=https://issuer.example.org;subject=repo:example/service:*;audience=example;claims=environment=production;scopes=dns:read;tags=tag:ci`
+
+A part that the body does not have is left out. Tags, scopes and claims are sorted, and each is there
+once. In the issuer, the subject, the audience and the claims, `%`, `;`, `,` and `=` are written as
+`%25`, `%3B`, `%2C` and `%3D`. A key with one more tag, that ends later or that is for another subject
+has another line, so the rule does not cover it. The description is not in the line.
+
+The page of the call says all of this in words, and what a broad scope such as `all` or `policy_file`
+lets its holder do. It says the same of `change_credential`, whose body has what the credential
+becomes. A rule for that action names the credential alone and covers any change of it.
+
+These leave the call `unclassified`:
+
+- a field that Tailscale does not document, that is there twice, of the wrong type or of another kind
+  of key, and `nodeAttributes`
+- a scope that Tailscale does not publish
+- more than 20 scopes, 20 tags or 10 claims
+- `keyType` `api`: Tailscale documents no way to create such a token here
+- a change without a `keyType`, or of an identity without its `audience`
+
+Warden refuses a call without asking you when it names no tag and Tailscale needs one: for an auth
+key, and for a client or an identity with the scope `auth_keys` or `devices:core`.
+
+The page says when the session receives a new secret: that of an auth key, an OAuth client or a
+webhook. A federated identity has none.
+
 ## Broker obligations
 
 1. Authenticate the agent or delegate. Verify the launch, generation and
@@ -402,6 +516,8 @@ versions. All hashes are SHA-256 in lowercase hex.
   Nomad namespace and region names must contain 1 to 128 bytes of ASCII
   letters, digits, hyphens, underscores or periods. The namespace also
   accepts the literal `*`, which must be displayed as all namespaces.
+  The scope of a tailnet is `{"tailscale":{"tailnet":"example.ts.net"}}`, with 1
+  to 253 bytes of ASCII letters, digits, hyphens or periods.
 - The broker supplies three mandatory policy digests. `destination` binds
   the upstream origin, TLS trust and credential configuration. `authority`
   binds permissions, effects, workflow step and constraints, including job

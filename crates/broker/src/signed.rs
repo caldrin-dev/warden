@@ -648,12 +648,38 @@ pub mod fuzzing {
         crate::operation::nomad::fuzz_frame(kind, bytes)
     }
 
+    /// The digest of what the Tailscale adapter says of the call `bytes`, and how many scopes a
+    /// call that it knows needs. The first line has the method and the path, and the rest is the
+    /// body. `None` if that is no request or the adapter refuses it.
+    #[must_use]
+    pub fn tailscale_classify(bytes: &[u8]) -> Option<(String, Option<usize>)> {
+        let end = bytes.iter().position(|b| *b == b'\n')?;
+        let (line, body) = bytes.split_at_checked(end)?;
+        let (method, target) = std::str::from_utf8(line).ok()?.split_once(' ')?;
+        let request = Request {
+            transport: Transport::Http,
+            method: &method.parse().ok()?,
+            path_and_query: &target.parse().ok()?,
+            headers: &[],
+            body: body.get(1..)?,
+        };
+        request.validate().ok()?;
+        let found = tailscale::classify(request, "example.ts.net").ok()?;
+        let scopes = match found.needs {
+            Needs::Known { scopes, .. } => Some(scopes.len()),
+            Needs::Ceiling => None,
+        };
+        Some((found.authority.to_string(), scopes))
+    }
+
     use axum::http::HeaderMap;
     use ssh_key::PublicKey;
     use warden_broker_proto::AgentName;
+    use warden_broker_proto::operation::{Request, Transport};
     use warden_broker_proto::signing::Nonce;
 
     use super::{NAMESPACE, SignatureHeaders, check_signature, decode_signature};
+    use crate::operation::tailscale::{self, Needs};
     use crate::release_signing::check_manifest;
 
     /// Step 1: the agent, timestamp and nonce of well-formed headers, or

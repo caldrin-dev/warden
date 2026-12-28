@@ -1,0 +1,2 @@
+POST /api/v2/tailnet/-/acl/preview?type=user&previewFor=a
+{}

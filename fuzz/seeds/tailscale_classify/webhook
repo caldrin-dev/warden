@@ -1,0 +1,2 @@
+POST /api/v2/tailnet/-/webhooks
+{}

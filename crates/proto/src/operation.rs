@@ -53,6 +53,7 @@ pub enum Principal {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Provider {
     Nomad { namespace: String, region: String },
+    Tailscale { tailnet: String },
 }
 
 impl Provider {
@@ -61,12 +62,16 @@ impl Provider {
     pub const fn name(&self) -> &'static str {
         match self {
             Self::Nomad { .. } => "Nomad",
+            Self::Tailscale { .. } => "Tailscale",
         }
     }
 
     /// Checks that each part is a name that the provider could have.
     pub(crate) fn check(&self) -> Result<(), ParseError> {
-        let Self::Nomad { namespace, region } = self;
+        let (namespace, region) = match self {
+            Self::Nomad { namespace, region } => (namespace, region),
+            Self::Tailscale { tailnet } => return check_tailnet(tailnet),
+        };
         let name = |s: &str| {
             (1..=128).contains(&s.len())
                 && s.bytes()
@@ -83,6 +88,21 @@ impl Provider {
             ));
         }
         Ok(())
+    }
+}
+
+/// Checks that `tailnet` is a name or an ID that a tailnet could have, which is one part of a path.
+fn check_tailnet(tailnet: &str) -> Result<(), ParseError> {
+    if (1..=253).contains(&tailnet.len())
+        && tailnet
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
+    {
+        Ok(())
+    } else {
+        Err(invalid(
+            "the tailnet must be 1 to 253 letters, digits, dots or dashes",
+        ))
     }
 }
 
