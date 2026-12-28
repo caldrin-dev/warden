@@ -5,7 +5,6 @@ use sha2::{Digest as _, Sha256};
 use ssh_key::Algorithm;
 use warden_broker::launcher::configure;
 use warden_broker::requests::{Clock as _, StoredEntries, remove_app};
-
 use warden_broker::testkit::{TestBroker, TestResponse, TrustedAppKey, audit_events};
 use warden_broker_proto::{AppName, AppRole, Id};
 
