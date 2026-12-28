@@ -18,7 +18,7 @@
 - Fail closed: unreadable or ambiguous state refuses and audits.
 - A pass lives 60 seconds. The child's subject is `warden:tailscale:call:<request id>` and its description `warden-<request id>`. The parent's subject is `warden:tailscale:parent`.
 - An unknown call is sent with every scope and tag of the ceiling except `federated_keys`.
-- Never edit a released migration. The next PostgreSQL migration is `0012`. Every place that lists migrations is updated with it: `crates/broker/src/store.rs` (list and `MissingMigration`), `crates/broker/src/doctor/audit_log.rs`, `scripts/migrate_postgres.py`, `scripts/test_stage_catalog.py`, `crates/broker/tests/it/missing_migrations.rs`, `crates/broker/tests/it/database_unavailable.rs`, `docs/postgres.md`, `docs/upgrading.md`.
+- Never edit a released migration. The next PostgreSQL migration is `0012`. (`main` has since taken `0014`, for approvers: Part 5 uses the next free number where this plan says `0014`.) Every place that lists migrations is updated with it: `crates/broker/src/store.rs` (list and `MissingMigration`), `crates/broker/src/doctor/audit_log.rs`, `scripts/migrate_postgres.py`, `scripts/test_stage_catalog.py`, `crates/broker/tests/it/missing_migrations.rs`, `crates/broker/tests/it/database_unavailable.rs`, `docs/postgres.md`, `docs/upgrading.md`.
 - Tests do not wait on time: use `testkit::clock::ManualClock` and the sweep's step helper.
 - No file passes about 800 lines. New integration tests are modules declared in `crates/broker/tests/it/main.rs` or `crates/cli/tests/it/main.rs`.
 - Examples and tests use generic names only: `tailnet-01`, `example.ts.net`, `https://issuer.example.org`, `tag:ci`.

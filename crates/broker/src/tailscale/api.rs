@@ -121,8 +121,8 @@ struct Exchanged<'a> {
     access_token: &'a str,
 }
 
-/// What an identity holds. Tailscale says no tags in one of three ways: without the member, with
-/// null or with an empty list.
+/// What an identity holds. How Tailscale says that it has no tag was not seen, so a missing
+/// member, null and an empty list all mean that.
 #[derive(Deserialize)]
 struct Entry {
     scopes: BTreeSet<String>,
@@ -136,17 +136,10 @@ impl Entry {
     /// Whether this is what was asked for `child`. The subject counts only if it is said: with
     /// another one, the pass for the child does not work.
     fn is(&self, child: &Child<'_>) -> bool {
-        fn all(texts: &[String]) -> BTreeSet<&str> {
-            texts.iter().map(String::as_str).collect()
-        }
-        let tags = self.tags.iter().flatten().map(String::as_str);
+        let asked = |texts: &[String]| texts.iter().cloned().collect::<BTreeSet<_>>();
         let subject = self.subject.as_ref();
-        self.scopes
-            .iter()
-            .map(String::as_str)
-            .collect::<BTreeSet<_>>()
-            == all(child.scopes)
-            && tags.collect::<BTreeSet<_>>() == all(child.tags)
+        self.scopes == asked(child.scopes)
+            && self.tags.clone().unwrap_or_default() == asked(child.tags)
             && subject.is_none_or(|subject| *subject == child.subject())
     }
 }
