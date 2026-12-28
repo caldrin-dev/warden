@@ -25,6 +25,52 @@ pub(super) fn answer(f: &Fixture) {
     );
 }
 
+/// The owner would approve a URL that warden cannot send.
+#[tokio::test]
+async fn a_url_that_would_be_changed_on_the_way_is_refused_with_the_reason() {
+    const ESCAPED: &str = "/v1/jobs?filter=Name==%27web%27";
+    const ID: &str = "11111111-1111-4111-8111-111111111111";
+    let f = Fixture::new().await;
+    let exec = format!(
+        "/v1/client/allocation/{ID}/exec?task=app&tty=false&command=[%22echo%22,%22it's%22]&stdin=true"
+    );
+    for (transport, path) in [
+        ("http", "/v1/jobs?filter=Name=='web'"),
+        ("http", "/v1/job/a{b}"),
+        ("http", "/v1/job/a^b"),
+        ("http", "/v1/job/a\"b"),
+        ("http", "/v1/x/../jobs"),
+        ("http", "/v1/%2e/jobs"),
+        ("web_socket", &exec),
+    ] {
+        let mut raw = request();
+        raw["transport"] = json!(transport);
+        raw["path_and_query"] = json!(path);
+        let proposal = json!({"generation":f.generation,"request":raw});
+        let refused = f.post("create", &proposal).await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{path}");
+        let said = "cannot send this URL exactly as it is written";
+        assert!(refused.body.contains(said), "{path}: {}", refused.body);
+    }
+    assert_eq!(stored(&f).await, (vec![], vec![]));
+    assert_eq!(f.broker.capture.rung().len(), 0);
+    assert!(f.upstream.received().is_empty());
+
+    let login = Scripted::with_body(200, f.token().to_string());
+    f.upstream.script_route("/v1/acl/login", login);
+    let jobs = Scripted::with_body(200, "[]").header("x-nomad-index", "42");
+    f.upstream.script_route(ESCAPED, jobs);
+    let mut raw = request();
+    raw["path_and_query"] = json!(ESCAPED);
+    let (reference, url, _) = f.propose_request(&raw).await;
+    f.approve(&url).await;
+    let call = json!({"operation_b64":reference["operation_b64"],"request":raw});
+    let sent = f.post("use", &call).await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.body);
+    let received = f.upstream.received();
+    assert!(received.iter().any(|call| call.path_and_query == ESCAPED));
+}
+
 /// The state of each request and of each row in the ledger.
 async fn stored(f: &Fixture) -> (Vec<String>, Vec<String>) {
     let pool = &f.broker.state().pool;

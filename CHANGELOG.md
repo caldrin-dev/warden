@@ -62,6 +62,12 @@ the only way back**, and going back loses what happened since.
   changed, and you can ask again.` in History, to the agent and to the launcher. It used to read as one that may
   have been carried out.
 
+### Fixed
+
+- A call to Nomad whose URL warden cannot send exactly as it is written, such as one with a `'` in
+  its query, is refused before you are asked, and the agent is told how to write it. Until now you were
+  asked, and once you approved it the call failed as if warden could not log in to Nomad.
+
 ## [0.38.0] - 2026-12-27
 
 **Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0011, then

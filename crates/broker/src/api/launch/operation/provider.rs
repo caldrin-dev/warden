@@ -88,7 +88,9 @@ impl Policy {
         request: Request<'_>,
     ) -> Result<(Self, Option<Place>), Failure> {
         if !tailscale::is_call(request) {
-            return Ok((Self::of(request, None)?, None));
+            let policy = Self::of(request, None)?;
+            nomad::address(request, &launch.origin).map_err(|e| refused(e.to_string()))?;
+            return Ok((policy, None));
         }
         if let Some(known) = state.ceilings.target(&launch.target)
             && let Ok(policy) = Self::within(state, &launch.target, request, &known)
