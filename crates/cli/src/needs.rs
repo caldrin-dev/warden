@@ -181,6 +181,7 @@ pub(crate) fn describe(access: &Access) -> String {
         } => format!("release {repository} {tag}"),
         Access::Operation(_) => "one call through warden launch".to_owned(),
         Access::Permission(permission) => nomad::describe(permission),
+        Access::TrustedApp(asked) => asked.summary(),
     }
 }
 

@@ -344,13 +344,29 @@ impl SignatureHeaders {
     }
 }
 
-/// Step 5: `signature` is an SSHSIG over `message` in this protocol's
-/// namespace, with an allowed hash, by exactly `key`.
-fn check_signature(key: &PublicKey, signature: &SshSig, message: &[u8]) -> Result<(), Refusal> {
+/// Whether `proof`, encoded as a `Warden-Signature` is, is an SSHSIG over `message` in
+/// `namespace` by exactly `key`, an OpenSSH public key line, under the rules of step 5.
+pub(crate) fn proves(key: &str, namespace: &str, message: &[u8], proof: &str) -> bool {
+    let Ok(key) = PublicKey::from_openssh(key) else {
+        return false;
+    };
+    decode_signature(proof)
+        .and_then(|signature| check_signature(&key, &signature, namespace, message))
+        .is_ok()
+}
+
+/// Step 5: `signature` is an SSHSIG over `message` in `namespace`, which is
+/// [`NAMESPACE`] for a request, with an allowed hash, by exactly `key`.
+fn check_signature(
+    key: &PublicKey,
+    signature: &SshSig,
+    namespace: &str,
+    message: &[u8],
+) -> Result<(), Refusal> {
     if signature.version() != SSHSIG_VERSION {
         return Err(Refusal::Unauthorized("unsupported SSHSIG version"));
     }
-    if signature.namespace() != NAMESPACE {
+    if signature.namespace() != namespace {
         return Err(Refusal::Unauthorized("signature for another namespace"));
     }
     if !signature.reserved().is_empty() {
@@ -561,7 +577,7 @@ async fn authenticate(
         body_sha256,
     })
     .map_err(|_| Refusal::Unauthorized("request cannot be signed"))?;
-    check_signature(&key, &signature, message.as_bytes())?;
+    check_signature(&key, &signature, NAMESPACE, message.as_bytes())?;
     if agent != signer {
         return Err(Refusal::Unauthorized(
             "Warden-Agent is not the signing key's agent",
@@ -626,7 +642,7 @@ pub mod fuzzing {
     use warden_broker_proto::operation::{Request, Transport};
     use warden_broker_proto::signing::Nonce;
 
-    use super::{SignatureHeaders, check_signature, decode_signature};
+    use super::{NAMESPACE, SignatureHeaders, check_signature, decode_signature};
     use crate::operation::tailscale::{self, Needs};
     use crate::release_signing::check_manifest;
 
@@ -651,7 +667,7 @@ pub mod fuzzing {
     #[must_use]
     pub fn signature_accepted(value: &str, key: &PublicKey, message: &[u8]) -> bool {
         decode_signature(value)
-            .and_then(|signature| check_signature(key, &signature, message))
+            .and_then(|signature| check_signature(key, &signature, NAMESPACE, message))
             .is_ok()
     }
 }

@@ -199,6 +199,7 @@ fn access(access: &Access) -> Html {
                 code { (commit) }
             }
             Access::Permission(permission) => { code { bdi { (summary_ahead(permission)) } } }
+            Access::TrustedApp(asked) => { span { bdi { (asked.summary()) } } }
             Access::Operation(call) => {
                 span {
                     (call.provider.name())

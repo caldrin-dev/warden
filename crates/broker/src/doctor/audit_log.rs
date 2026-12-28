@@ -218,6 +218,12 @@ mod tests {
                 "0012_operation_not_sent.sql",
                 "Upgrading from 0.38.0",
             ),
+            (
+                "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
+                 UPDATE broker_identity SET version = 5",
+                "0014_approvers.sql",
+                "Upgrading from 0.38.0",
+            ),
         ] {
             let files = three_entries().await;
             sqlx::raw_sql(undo).execute(&files.pool).await.unwrap();

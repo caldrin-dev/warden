@@ -203,7 +203,8 @@ async fn info_endpoint_shape() {
         .await;
     assert_eq!(resp.status, StatusCode::OK, "{}", resp.body);
     let info: Value = serde_json::from_str(&resp.body).unwrap();
-    assert_eq!(info.as_object().unwrap().len(), 6, "{info}");
+    assert_eq!(info.as_object().unwrap().len(), 7, "{info}");
+    assert_eq!(info["trusted_apps"], true);
     assert_eq!(info["launch_protocol"], 2);
     assert_eq!(info["protocols"], json!(["warden-request-v1"]));
     assert_eq!(info["github_token_max_window"], "30d");

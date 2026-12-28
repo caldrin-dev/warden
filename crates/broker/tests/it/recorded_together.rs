@@ -13,9 +13,10 @@ use ssh_key::Algorithm;
 use warden_broker::agents::{self, AgentPublicKey, DeviceRead};
 use warden_broker::approval::passkeys::{self, Assertion};
 use warden_broker::requests::Clock as _;
-use warden_broker::testkit::{FakeBackend, TEST_ORIGIN, TestBroker};
+use warden_broker::testkit::{FakeBackend, TEST_ORIGIN, TestBroker, TrustedAppKey};
 use warden_broker_proto::{
-    AgentName, DelegateName, GrantAccess, GrantView, Id, RequestStatus, SshGrant, UnixUser, Window,
+    AgentName, AppRole, DelegateName, GrantAccess, GrantView, Id, RequestStatus, SshGrant,
+    UnixUser, Window,
 };
 use webauthn_authenticator_rs::WebauthnAuthenticator as _;
 use webauthn_authenticator_rs::softpasskey::SoftPasskey;
@@ -310,6 +311,31 @@ async fn a_rule_and_what_it_approves_exist_together_with_their_entries_or_not_at
         Box::pin(async move { told(&broker.post_json("/automatic/finish", &finish).await) })
     });
     wrong.extend(save.await);
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[tokio::test]
+async fn an_app_its_role_and_their_entry_exist_together_or_not_at_all() {
+    let broker = TestBroker::new().await;
+    broker.add_agent("build-agent").await;
+    let app = TrustedAppKey::new(&broker, "desk-app");
+    let request = app.ask(AppRole::Launcher, Window::D1);
+    let (_, token) = broker.create_request("build-agent", request).await;
+    broker.wait_for_audit_kind("notified", 1).await;
+    let mut passkey = broker.enroll_soft_passkey().await;
+    let flow = together::Flow {
+        name: "trusted app",
+        commit: (ANY, "trusted_app_roles"),
+        stored: &["trusted_apps", "trusted_app_roles", "requests"],
+        entries: &[r#""type":"trusted_app_enabled""#],
+    };
+    let wrong = check(&broker, flow, async || {
+        let begin = broker.begin_approval(&token, Window::D1).await;
+        let (ceremony, credential) = TestBroker::sign(&mut passkey, &begin);
+        let (broker, token) = (&broker, &token);
+        Box::pin(async move { told(&broker.finish_approval(token, &ceremony, &credential).await) })
+    })
+    .await;
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 

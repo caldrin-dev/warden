@@ -550,7 +550,7 @@ fn info_response_wire_shape() {
     assert!(!info.scoped_github_tokens);
     assert_eq!(
         serde_json::to_string(&info).unwrap(),
-        r#"{"protocols":["warden-request-v1"],"audience":"40ad20029e94984d193159667b296d8a","scoped_github_tokens":false,"github_token_permissions":false,"launch_protocol":0}"#
+        r#"{"protocols":["warden-request-v1"],"audience":"40ad20029e94984d193159667b296d8a","scoped_github_tokens":false,"github_token_permissions":false,"launch_protocol":0,"trusted_apps":false}"#
     );
     assert!(serde_json::from_str::<InfoResponse>(r#"{"protocols":[],"audience":"nope"}"#).is_err());
 }

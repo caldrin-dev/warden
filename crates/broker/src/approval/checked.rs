@@ -9,11 +9,11 @@ use warden_broker_proto::{Fingerprint, Id, Window};
 use super::decision::{call_ended, check_policy};
 use super::passkeys::Assertion;
 use super::refusal::{Refusal, not_approved, undecidable};
-use super::{DESTINATION_CHANGED, grant, permission, release};
+use super::{DESTINATION_CHANGED, grant, permission, release, trusted_app};
 use crate::AppState;
 use crate::api::launch::Review;
 use crate::requests::automatic::RulePlan;
-use crate::requests::{Choice, Extent, LinkHash, PendingView, RequestError};
+use crate::requests::{Choice, Destination, Extent, LinkHash, PendingView, RequestError};
 
 /// What an approval ceremony is bound to, fixed when it begins.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,10 +49,19 @@ pub(crate) struct Checked {
 /// What a committed approval gave.
 pub(crate) struct Recorded {
     pub(crate) message: String,
-    /// The end of the grant, if it gave one.
-    pub(crate) not_after: Option<i64>,
-    /// The rule that it saved, and the end of that rule.
-    pub(crate) rule: Option<(Id, Option<i64>)>,
+    pub(crate) gave: Gave,
+}
+
+/// The one thing that an approval gave, and when that ends.
+pub(crate) enum Gave {
+    /// The one call that was asked for.
+    Call,
+    /// A grant.
+    Grant { not_after: i64 },
+    /// A rule that it saved, which may have no end.
+    Rule { ends: Option<i64> },
+    /// A role for an app.
+    Role { ends_at: i64 },
 }
 
 /// Every check that refuses an approval whatever its proof: the request of `binding` is still
@@ -139,6 +148,8 @@ pub(crate) async fn record(
         record_call(state, &link, &view.id, review, proof).await
     } else if let Some(rule) = rule {
         permission::approve(state, (&link, &view.id), binding.window, rule, proof).await
+    } else if let Destination::TrustedApp(terms) = &view.destination {
+        trusted_app::approve(state, (&link, &view.id), binding.window, terms, proof).await
     } else {
         let grant = grant::build_grant(state, &view, binding.window, now).await?;
         let (grant_id, not_after) = (grant.grant_id.clone(), grant.not_after);
@@ -159,8 +170,7 @@ pub(crate) async fn record(
                 tracing::info!(request = %view.id, grant = %grant_id, "request approved");
                 Recorded {
                     message: format!("Approved for {window}."),
-                    not_after: Some(not_after),
-                    rule: None,
+                    gave: Gave::Grant { not_after },
                 }
             })
     };
@@ -190,7 +200,6 @@ async fn record_call(
     tracing::info!(request = %id, "call approved");
     Ok(Recorded {
         message: message.to_owned(),
-        not_after: None,
-        rule: None,
+        gave: Gave::Call,
     })
 }
