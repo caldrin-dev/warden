@@ -741,18 +741,26 @@ that the project may reach, with who signs its commits:
 
 `services` has each service that is enrolled for the project, once, and `ssh` each target and user. Either is left
 out when it would be empty. Left out of them is an item that the secret backend does not have or that has a missing or
-wrong field, a service that stands for a provider's own API, a target without host keys, a user that the target does not
-take, and an origin or host longer than 300 bytes. An item that the backend cannot read is not left out: it refuses the
-registration with 503 `unavailable`, until the operator repairs it. Neither ever holds a secret, or anything of another
-project. As an enrolment has at most 1,024 entries, so have both together.
+wrong field (with a local policy, also a secret file that is missing or has the wrong permissions), a service that stands
+for a provider's own API, a target without host keys, a user that the target does not take, and an origin or host longer
+than 300 bytes. Neither ever holds a secret, or anything of another project. As an enrolment has at most 1,024 entries,
+so have both together.
+
+The registration is refused with 503 `unavailable` instead if the secret backend does not answer or answers with an
+error, if what it gives for a service or a target cannot be parsed as an item, if an item no longer matches a pinned
+catalog, or if the local policy file cannot be used or the system fails to read a file. It stays refused until the
+operator repairs the fault.
 
 `commit` is there if the project is enrolled to sign commits: the `name` and `email` that the [commit signing
 item](1password-items.md#commit-signing-key) has, and its public key as
 [`GET /v1/commit-signing/key`](#get-v1commit-signingkey) gives it, an OpenSSH key on one line without a comment. They
 are for git's `user.name`, `user.email` and `user.signingkey`. Set them with `git config` or `GIT_CONFIG_VALUE_<n>`, not
 as text of a configuration file, as a name can hold `"`, `\`, `#` or `;`. `commit` is left out if warden has no commit
-signing key or one that could not sign, or if the item does not have both a valid name and address. If that item, the SSH
-CA item or a release signing item cannot be read, the registration is refused with 503 `unavailable`.
+signing key or one that could not sign, or if the item does not have both a valid name and address. A key could not sign
+also if the commit signing item, the SSH CA item or a release signing item is one that the backend gives but warden
+cannot parse or use: the registration succeeds then without `commit`, and the server's log says why. If the backend fails
+to give one of these items, the registration is refused with 503 `unavailable` as above. An SSH CA item that is gone
+from a pinned catalog only leaves out `commit`.
 
 A registration that is refused before the lookups reads nothing of the backend: one that another check or a limit
 refuses. All of that but the limits on lookups is checked once more after them, so a registration can also be refused then.
@@ -793,7 +801,7 @@ its own launches, also of a project that is not enrolled any more.
 | 409 | `conflict` | The generation was registered before, or the session has another project or provider. |
 | 410 | `launch_over` | Renew: the launch was closed, its lease is over, or the app is no launcher. Register a new one. |
 | 429 | `busy` | Register: a limit is reached, which `error` names. Close a launch first, or try again later. There is no `Retry-After`. |
-| 503 | `unavailable` | Nothing changed: the database or the audit log failed, the enrolment cannot be read, or the clock was set back to before the launch began. For a registration, also a secret backend that does not answer within 20 seconds or cannot read an item, or an enrolment that changed meanwhile: the same generation can be registered again. For a renewal, also an unusable clock. Try again. |
+| 503 | `unavailable` | Nothing changed: the database or the audit log failed, the enrolment cannot be read, or the clock was set back to before the launch began. For a registration, also a secret backend that does not answer within 20 seconds or fails as said under the registration, or an enrolment that changed meanwhile: the same generation can be registered again. For a renewal, also an unusable clock. Try again. |
 | 503 | `unconfirmed` | The change may have been made. After a registration, use a new generation. A renewal or a close can be sent again. |
 
 The checks that every signed call has answer without a code, as `{"error":"…"}`: a refused signature, a removed
