@@ -10,7 +10,8 @@
 //!    the signature at most [`MAX_SIGNATURE_LEN`] characters, no other
 //!    (reserved) `Warden-*` header and no `Authorization` header is present;
 //! 2. the public key the signature carries is registered to an agent that is
-//!    not revoked: the key's agent;
+//!    not revoked, or to a trusted app that is not removed: the
+//!    key's agent, which below also means such an app;
 //! 3. the timestamp is within [`MAX_CLOCK_SKEW_SECS`] of the broker's clock;
 //! 4. the body fits what is left of the [`BodyBudget`] for bodies read before
 //!    their signature is verified and of the key's agent's [`BodyShares`]
@@ -34,8 +35,8 @@
 //! Every failure except the budget and the body's size and time limits is a 401 with the fixed body
 //! `{"error":"unauthorized"}`; the reason is logged with the key's
 //! fingerprint, never private key material or signature bytes. A request that
-//! passes carries a [`SignedAgent`] extension and its body, already read, for
-//! the handler.
+//! passes carries its body, already read, for the handler, and one extension:
+//! a [`SignedAgent`], or a `SignedApp` if a trusted app signed it.
 
 #![deny(clippy::indexing_slicing, clippy::string_slice)]
 
@@ -44,7 +45,7 @@ use std::time::Duration;
 
 use axum::body::{Body, Bytes, HttpBody as _};
 use axum::extract::{FromRequest as _, OriginalUri, Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{Extensions, HeaderMap, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
@@ -59,10 +60,11 @@ use warden_broker_proto::signing::{
     AGENT_HEADER, MAX_CLOCK_SKEW_SECS, NAMESPACE, NONCE_HEADER, Nonce, SIGNATURE_HEADER,
     SignedRequestParts, TIMESTAMP_HEADER, canonical_message, parse_timestamp,
 };
-use warden_broker_proto::{AgentName, ApiError};
+use warden_broker_proto::{AgentName, ApiError, AppName, Id};
 
 use crate::AppState;
-use crate::agents::{self, AgentError};
+use crate::agents::AgentError;
+use crate::apps::{self, Signer};
 use crate::identity::{AuthRejection, clock_wrong};
 use crate::load::{BodyBudget, BodyShares};
 
@@ -174,6 +176,26 @@ impl SignedAgent {
     /// The enrolled key that authenticated this particular request.
     pub(crate) fn key_fingerprint(&self) -> &str {
         &self.1
+    }
+}
+
+/// Request extension: the trusted app whose signature [`verify`] checked, in
+/// place of a [`SignedAgent`], never with one. Only this module can make one.
+#[derive(Debug, Clone)]
+pub(crate) struct SignedApp {
+    id: Id,
+    name: AppName,
+}
+
+impl SignedApp {
+    /// The ID of the app.
+    pub(crate) const fn id(&self) -> &Id {
+        &self.id
+    }
+
+    /// The name of the app.
+    pub(crate) const fn name(&self) -> &AppName {
+        &self.name
     }
 }
 
@@ -474,7 +496,7 @@ pub async fn verify(State(route): State<SignedRoute>, req: Request, next: Next) 
 
 /// Steps 2 to 6 for a request whose headers parsed and whose signature carries
 /// the key of this `fingerprint`; the request to hand on, with its body and a
-/// [`SignedAgent`].
+/// [`SignedAgent`] or a [`SignedApp`].
 async fn authenticate(
     route: &SignedRoute,
     headers: SignatureHeaders,
@@ -489,19 +511,21 @@ async fn authenticate(
         signature,
     } = headers;
 
-    // 2. The agent the signature's key is registered to, not revoked. The
-    // agent the caller names plays no part until the signature is checked: an
+    // 2. The agent or app the signature's key is registered to, not revoked or
+    // removed. The agent the caller names plays no part until the signature is checked: an
     // answer that depended on it would tell which names exist.
-    let (signer, key) = match agents::signer(&state.pool, fingerprint).await {
+    let (signer, key) = match apps::signer(&state.pool, fingerprint).await {
         Ok(found) => found,
         Err(AgentError::Unknown) => {
             return Err(Refusal::Unauthorized("signing key is not enrolled"));
         }
         Err(AgentError::Revoked) => {
-            return Err(Refusal::Unauthorized("the signing key's agent is revoked"));
+            return Err(Refusal::Unauthorized(
+                "the signing key's agent is revoked, or its app removed",
+            ));
         }
         Err(e) => {
-            tracing::error!(agent = %agent, key = fingerprint, error = %e, "agent signing key lookup failed");
+            tracing::error!(agent = %agent, key = fingerprint, error = %e, "signing key lookup failed");
             return Err(Refusal::Internal);
         }
     };
@@ -532,14 +556,14 @@ async fn authenticate(
         .map_or(route.body_limit, |upper| upper.min(route.body_limit));
     let place = (size > 0)
         .then(|| {
-            route.shares.try_place(&signer).ok_or(Refusal::Busy(
+            route.shares.try_place(signer.name()).ok_or(Refusal::Busy(
                 "the signing key's agent has as many bodies being read as it may",
             ))
         })
         .transpose()?;
     let _share = route
         .shares
-        .try_reserve(&signer, size)
+        .try_reserve(signer.name(), size)
         .ok_or(Refusal::Busy(
             "the signing key's agent uses its whole share",
         ))?;
@@ -578,13 +602,14 @@ async fn authenticate(
     })
     .map_err(|_| Refusal::Unauthorized("request cannot be signed"))?;
     check_signature(&key, &signature, NAMESPACE, message.as_bytes())?;
-    if agent != signer {
+    if agent != *signer.name() {
         return Err(Refusal::Unauthorized(
-            "Warden-Agent is not the signing key's agent",
+            "Warden-Agent is not the signing key's agent or app",
         ));
     }
 
-    // 6. The nonce, new for this agent; recorded only now.
+    // 6. The nonce, new for this name, which is of an agent or of an app and
+    // never of both; recorded only now.
     match record_nonce(&state.pool, &agent, &nonce, now).await {
         Ok(true) => {}
         Ok(false) => return Err(Refusal::Unauthorized("nonce already used")),
@@ -594,10 +619,21 @@ async fn authenticate(
         }
     }
 
-    parts
-        .extensions
-        .insert(SignedAgent(signer, fingerprint.to_owned()));
+    leave_signer(&mut parts.extensions, signer, fingerprint);
     Ok(Request::from_parts(parts, Body::from(bytes)))
+}
+
+/// Leave whose signature was checked, by the key of this `fingerprint`: an
+/// agent or an app, never both.
+fn leave_signer(extensions: &mut Extensions, signer: Signer, fingerprint: &str) {
+    match signer {
+        Signer::Agent(name) => {
+            extensions.insert(SignedAgent(name, fingerprint.to_owned()));
+        }
+        Signer::App { id, name, .. } => {
+            extensions.insert(SignedApp { id, name });
+        }
+    }
 }
 
 /// The pure steps of [`verify`], for the fuzz targets in `fuzz/`: they need no

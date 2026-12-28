@@ -693,8 +693,10 @@ minute. A call that did start always writes its result directly.
   Pending page.
 
 Request submission and proxy/relay use are restricted by the tailnet policy to
-the devices the agents run on, and every API call is authenticated as an
-agent, in one of two ways:
+the devices the agents run on. An API call that needs a caller is authenticated
+as an agent, as a delegate on the delegate routes, or, on `/v1/apps/self`, as a
+[trusted app](trusted-apps.md#calling-warden), which signs as an agent with a
+signing key does. An agent is authenticated in one of two ways:
 
 - **Signed requests** (protocol `warden-request-v1`, the full client side in
   [agent-protocol.md](agent-protocol.md)): the agent signs each call with an

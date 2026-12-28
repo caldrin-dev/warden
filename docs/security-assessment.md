@@ -1,8 +1,10 @@
 # Security assessment
 
 **2026-12-27, trusting an app.** An agent can ask the owner to [trust an app](trusted-apps.md), by the
-app's own key, as a launcher or as an approval screen, until a date. Warden keeps the key and the role, and
-nothing uses them yet, so no access follows from an approval in this version. What is new is that an agent
+app's own key, as a launcher or as an approval screen, until a date. Warden keeps the key and the role. The
+app can sign one call, which reads its own roles, under the same checks as an agent's signed call, and it is
+refused wherever an agent is expected. Nothing uses the roles yet, so no access follows from an approval in
+this version. What is new is that an agent
 can propose an app under a harmless name, and an owner who approves without comparing the key would trust
 whoever holds it. The page has a red warning of what the role allows, before anything that the agent
 wrote, and the whole fingerprint of the key. Only the passkey can approve it, one app and one role at a time:
