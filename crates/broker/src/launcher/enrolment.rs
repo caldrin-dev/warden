@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Context as _, Result, anyhow, ensure};
 use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest as _, Sha256};
 use sqlx::{PgConnection, PgPool};
@@ -27,7 +27,8 @@ const MAX_ENTRIES: usize = 1024;
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum MayAsk {
-    /// Calls of GitHub's API that need this one right, such as `issues:write`.
+    /// The GitHub calls that Warden classifies as needing this one right, such as `issues:write`:
+    /// what a delegate's `github` right means, and not every call that GitHub would take with it.
     Github { right: String },
     /// Fetching from the repository.
     Fetch {},
@@ -85,16 +86,16 @@ impl MayAsk {
 /// One permission in one project and repository.
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Entry {
-    project: Id,
-    repository: RepoName,
+pub struct Entry {
+    pub(crate) project: Id,
+    pub(crate) repository: RepoName,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "present"
     )]
-    repository_id: Option<i64>,
-    permission: MayAsk,
+    pub(crate) repository_id: Option<i64>,
+    pub(crate) permission: MayAsk,
 }
 
 /// An ID that is given is a number: null is not the same as none.
@@ -103,7 +104,8 @@ fn present<'de, D: Deserializer<'de>>(input: D) -> Result<Option<i64>, D::Error>
 }
 
 impl Entry {
-    fn check(&self) -> Result<(), &'static str> {
+    /// Whether it can be enrolled, beside the others of its list, or why not.
+    pub(crate) fn check(&self) -> Result<(), &'static str> {
         // GitHub takes a name in any case, so two spellings would be one repository.
         if self
             .repository
@@ -136,6 +138,12 @@ fn parse(input: &[u8]) -> Result<Vec<Entry>> {
             e.column()
         )
     })?;
+    check(&entries)?;
+    Ok(entries)
+}
+
+/// Whether `entries` can be enrolled together.
+fn check(entries: &[Entry]) -> Result<()> {
     ensure!(
         entries.len() <= MAX_ENTRIES,
         "the enrolment has more than {MAX_ENTRIES} entries"
@@ -162,19 +170,71 @@ fn parse(input: &[u8]) -> Result<Vec<Entry>> {
             );
         }
     }
-    Ok(entries)
+    Ok(())
 }
 
-/// The digest of `entries` as a list in compact JSON, in the order of the text of each: the order
-/// in which they were given does not change it.
-fn digest(entries: &[Entry]) -> serde_json::Result<String> {
+/// Each of `entries` in compact JSON, in the order of these texts.
+fn lines(entries: &[Entry]) -> serde_json::Result<Vec<String>> {
     let mut lines = entries
         .iter()
         .map(serde_json::to_string)
         .collect::<Result<Vec<_>, _>>()?;
     lines.sort_unstable();
-    let list = format!("[{}]", lines.join(","));
+    Ok(lines)
+}
+
+/// The digest of `entries` as a list in compact JSON, in the order of the text of each: the order
+/// in which they were given does not change it.
+fn digest(entries: &[Entry]) -> serde_json::Result<String> {
+    let list = format!("[{}]", lines(entries)?.join(","));
     Ok(hex::encode(Sha256::digest(list)))
+}
+
+/// `entries` as the list that [`configure`] reads, one on each line. Without its line feeds it is
+/// the text that [`digest`] takes. The line feeds are left out if with them the list would be
+/// larger than an enrolment can be.
+pub(super) fn listing(entries: &[Entry]) -> serde_json::Result<String> {
+    if entries.is_empty() {
+        return Ok("[]\n".to_owned());
+    }
+    let lines = lines(entries)?;
+    let list = format!("[\n{}\n]\n", lines.join(",\n"));
+    if list.len() <= MAX_INPUT {
+        return Ok(list);
+    }
+    Ok(format!("[{}]", lines.join(",")))
+}
+
+/// All that the launcher `app` may ask for, in the form that [`configure`] reads. Like an empty
+/// list there, it needs no live role: what a role that ended left is stored all the same.
+///
+/// # Errors
+/// No trusted app has the name, a row cannot be read or could not be enrolled now, or the
+/// database failed.
+pub async fn show(pool: &PgPool, app: &AppName) -> Result<Vec<Entry>> {
+    let mut conn = pool.acquire().await?;
+    let id = trusted(&mut conn, app).await?;
+    let rows: Vec<(String, String, Option<i64>, String)> = sqlx::query_as(
+        "SELECT project, repository, repository_id, permission
+         FROM proxy_launcher_policy WHERE launcher_app = $1 ORDER BY revision",
+    )
+    .bind(id.as_str())
+    .fetch_all(&mut *conn)
+    .await?;
+    let entries = rows
+        .into_iter()
+        .map(|(project, repository, repository_id, permission)| {
+            Ok(Entry {
+                project: project.try_into()?,
+                repository: repository.try_into()?,
+                repository_id,
+                permission: serde_json::from_str(&permission)?,
+            })
+        })
+        .collect::<Result<Vec<_>>>()
+        .with_context(|| format!("the stored enrolment of {app} cannot be read"))?;
+    check(&entries).with_context(|| format!("the stored enrolment of {app} is not valid"))?;
+    Ok(entries)
 }
 
 /// Replace all that the launcher `app` may ask for with `input`, a JSON list, in one transaction

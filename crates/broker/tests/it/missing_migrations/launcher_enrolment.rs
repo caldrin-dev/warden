@@ -23,6 +23,12 @@ fn without_0018_a_change_that_gives_access_names_it_and_the_others_work() {
     for args in GIVING {
         server.names(args, "0018_launcher_enrolment.sql");
     }
+    // What it would read is in the columns that 0018 adds.
+    server.names(
+        &["launcher", "show", "desk-app"],
+        "0018_launcher_enrolment.sql",
+    );
+    server.succeeds(&["launcher", "from-delegate", "controller"]);
     server.succeeds(&["audit", "verify"]);
     server.succeeds(&["app", "list"]);
     server.succeeds(&["approver-device", "list"]);

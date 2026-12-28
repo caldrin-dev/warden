@@ -152,11 +152,11 @@ wait for the log. So without 0008 or 0009:
   fails. Both name the file to apply.
 - The commands that give access or change it (`agent add`, `agent add-device`,
   `agent set-key`, `delegate add`, `delegate configure`, `enroll`, and `launcher configure`, also
-  with `[]`) refuse with the same message and change nothing.
+  with `[]`) refuse with the same message and change nothing. So does `launcher show`.
 - `agent revoke` and `delegate revoke` still end access. Their entry waits in the database,
   and the command says that it is not in the audit log and exits with status 1. A broker
-  adds it to the log once both migrations are applied. `agent list`, `delegate list` and
-  `passkey list` work.
+  adds it to the log once both migrations are applied. `agent list`, `delegate list`,
+  `launcher from-delegate` and `passkey list` work.
 - `passkey remove` needs 0008 only, because a removal is committed with its audit entry.
   So do `audit import`, `audit accept`, `audit verify` and `audit export`.
 

@@ -153,6 +153,8 @@ schema owner writes it. It cannot hold a sensitive GitHub permission or SSH as `
 GitHub names the repository by its ID too, so that another repository that takes over the name is not meant.
 The list outlives the end of the role, and counts again when the owner approves the role again: the operator
 can empty it at any time while the app is trusted. Each change is in the audit log, with a digest of the list.
+The operator can [print the ceiling of a native controller](launchers.md#from-a-native-controller) as such a
+list. That enrols nothing, and leaves out whatever the list cannot say exactly, so it never widens the ceiling.
 
 | Role | What the owner trusts it with | What it cannot do |
 |---|---|---|

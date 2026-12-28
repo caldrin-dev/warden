@@ -9,6 +9,7 @@ use warden_broker_proto::{
     release::RepoName,
 };
 
+mod convert;
 mod provider;
 use super::Failure;
 use super::intent::{self, Action, Intent};
@@ -18,6 +19,7 @@ use crate::audit::{AuditEvent, AuditLog};
 use crate::launcher::enrolment;
 use crate::policy::{GithubAppKey, GithubPermissionPolicy};
 use crate::requests::{StoredEntries, begin, commit_recorded, revocation::commit_ending};
+pub use convert::{LeftOut, from_delegate};
 pub(super) use provider::preview;
 
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]

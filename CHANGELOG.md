@@ -71,6 +71,9 @@ the only way back**, and going back loses what happened since.
   for](https://github.com/caldrin-dev/warden/blob/main/docs/trusted-apps.md#what-a-launcher-may-ask-for): projects, and the
   permissions of each. `[]` ends all of it, also after the role ended. No call uses it yet. The new broker needs
   [migration 0018](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380).
+- `warden-server launcher show <app>` prints [that list](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md)
+  as `launcher configure` reads it. `warden-server launcher from-delegate <delegate>` prints the ceiling of a native
+  controller in the same form, and says what it leaves out and why. Neither changes anything.
 - `warden request app` asks for a [trusted app](docs/trusted-apps.md#asking) from the command line, and
   `--print-message` prints what the app has to sign. `warden status` lists such a request while it waits.
 
