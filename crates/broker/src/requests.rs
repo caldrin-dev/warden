@@ -100,7 +100,7 @@ pub use self::active_operations::{
     ActiveOperation, ActiveOperations, OperationState, UnreadableOperation,
 };
 pub use self::approver_device::remove_approver_device;
-pub(crate) use self::approver_device::{NO_ROLE, RemovingApp};
+pub(crate) use self::approver_device::{NO_ROLE, OVER, RemovingApp};
 pub use self::audit_notices::Teller;
 pub(crate) use self::audit_notices::{Trouble, trouble_read_only};
 pub use self::automatic::PermissionTerms;

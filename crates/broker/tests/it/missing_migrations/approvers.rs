@@ -14,10 +14,23 @@ const UNDO_DEVICES: &str = "DROP TABLE approver_devices; \
      ALTER TABLE broker_identity \
          ADD CONSTRAINT broker_identity_version_check CHECK (version = 6)";
 
+/// The commands that read the table of 0015.
+const APPROVER_DEVICES: [&[&str]; 2] = [
+    &["approver-device", "list"],
+    &[
+        "approver-device",
+        "remove",
+        "00112233445566778899aabbccddeeff",
+    ],
+];
+
 #[test]
 fn without_0014_a_change_that_gives_access_names_it_and_the_others_work() {
     let server = Server::new(&[UNDO_APPROVERS]);
     for args in GIVING {
+        server.names(args, "0014_approvers.sql");
+    }
+    for args in APPROVER_DEVICES {
         server.names(args, "0014_approvers.sql");
     }
     server.succeeds(&["audit", "verify"]);
@@ -60,6 +73,10 @@ fn without_0015_a_change_that_gives_access_names_it_and_the_others_work() {
     }
     server.succeeds(&["audit", "verify"]);
     server.succeeds(&["app", "list"]);
+    // There is no approver device to list or remove, and no table that says so.
+    for args in APPROVER_DEVICES {
+        server.names(args, "0015_approver_devices.sql");
+    }
     server.succeeds(REMOVE_PASSKEY);
     server.succeeds(&["agent", "revoke", "bot"]);
     server.change(DEVICES);

@@ -136,6 +136,8 @@ fixture, including live changes, unavailable data and the exact set sent
 for review. It does not send a grant to GitHub.
 `scripts/playwright-run.sh scripts/check-set-page.py <out-dir>/warden-pages` checks the page
 of several permissions asked for at once, and its card on Pending.
+`scripts/playwright-run.sh scripts/check-devices.py <out-dir>/warden-pages` checks enrolling and
+removing a phone on the page of approver devices.
 `scripts/playwright-run.sh scripts/check-warnings.py <out-dir>/warden-pages` checks that no page
 offers to approve while its warning is out of sight, on small screens and in large text.
 

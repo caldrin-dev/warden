@@ -6,7 +6,7 @@ use warden_broker::requests::{Clock as _, FAR_FUTURE};
 use warden_broker::testkit::{SoftDevice, TestBroker, TestResponse, TrustedAppKey};
 use warden_broker_proto::{Id, Window};
 
-use super::{AGENT, assert_refused, count, standing, with_screen};
+use super::{AGENT, Loss, assert_refused, count, standing, with_screen};
 
 const DEVICES: &str = "/v1/approver/devices";
 
@@ -97,6 +97,39 @@ async fn an_app_lists_and_removes_only_what_it_enrolled() {
         listed(&broker, &other).await,
         json!({"devices": [device(&foreign, now, None)]})
     );
+}
+
+/// Only the owner removes one then: the broker cannot tell which roles have ended.
+#[tokio::test]
+async fn an_app_removes_nothing_with_a_wrong_clock() {
+    let (broker, app) = with_screen().await;
+    let (_, id) = SoftDevice::enrol(&broker, &app).await;
+    let right = broker.clock.now();
+    broker.clock.set(FAR_FUTURE);
+    let other = app.call(&broker, "GET", "/v1/apps/self", None).await;
+    let refused = remove_as(&broker, &app, id.as_str()).await;
+    let status = StatusCode::SERVICE_UNAVAILABLE;
+    assert_eq!(refused.status, status, "{}", refused.body);
+    assert_eq!((refused.status, refused.body), (other.status, other.body));
+    broker.clock.set(right);
+    let stays = standing(&broker, &app, id.as_str()).await;
+    assert_eq!(stays.json()["state"], "enrolled", "{}", stays.body);
+}
+
+/// They are the owner's, whichever app carried them.
+#[tokio::test]
+async fn removing_an_app_or_its_role_leaves_its_approver_devices() {
+    for loss in [Loss::RoleRemoved, Loss::AppRemoved] {
+        let (broker, app) = with_screen().await;
+        let (_, id) = SoftDevice::enrol(&broker, &app).await;
+        loss.happen(&broker).await;
+        let removed = "SELECT count(*) FROM approver_devices WHERE removed_at IS NOT NULL";
+        assert_eq!(count(&broker, removed).await, 0, "{loss:?}");
+        let page = broker.get("/devices").await.body;
+        assert!(page.contains(&format!("/devices/{id}/remove")), "{loss:?}");
+        let entries = broker.audit_events("approver_device_removed").await;
+        assert_eq!(entries, [] as [Value; 0], "{loss:?}");
+    }
 }
 
 /// An approver device whose entry could not be stored would be gone without a trace.

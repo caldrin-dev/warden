@@ -58,8 +58,9 @@ pub(crate) enum EnrolmentError {
 pub(crate) enum CodeError {
     /// No enrolment has it.
     #[error(
-        "no phone that is waiting has this code. Check it. If it is right, the app changed what \
-         it passed on: do not enroll this phone with it"
+        "no waiting phone has this code. Check that you typed it right. If you started more than 10 \
+         minutes ago, or warden restarted since, start again on the phone. Otherwise the app may \
+         have changed something: do not enroll this phone"
     )]
     Unknown,
     /// More than one enrolment had it, and none is left.
@@ -343,6 +344,26 @@ impl Enrolments {
         let id = &binding.enrolment;
         let waiting = table.enrolments.get(id)?.waiting(id)?;
         (waiting.binding == *binding).then_some(waiting)
+    }
+
+    /// Take the enrolment of `binding`, which is about to be stored: whether it still waited, with
+    /// the same key. It ends with this, so that nothing else can use it or end it, and gives up
+    /// its place only once it is [`stored`](Self::stored).
+    pub(crate) fn consume(&self, binding: &DeviceBinding, now: i64) -> bool {
+        let Some(mut table) = self.at(now) else {
+            return false;
+        };
+        let id = &binding.enrolment;
+        let Some(enrolment) = table.enrolments.get_mut(id) else {
+            return false;
+        };
+        let waited = enrolment
+            .waiting(id)
+            .is_some_and(|waiting| waiting.binding == *binding);
+        if waited {
+            enrolment.state = State::Ended;
+        }
+        waited
     }
 
     /// The enrolment `id` cannot go on.

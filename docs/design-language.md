@@ -122,8 +122,10 @@ WCAG AA contrast in both modes.
 - **List of approver devices** (`/devices`, from Access): as the list of trusted apps, one `.rule-card` for
   each phone. First comes the card **Enroll a phone**, with one field for the code that the phone shows. Its
   result stays in that card, under **Continue**, as the list below can be long. A code that is known opens
-  the same confirmation as a removal, which names the app and what the app calls the phone, and has the
-  button **Enroll with passkey**. The page never shows a code. Without a receipt key, or with a wrong clock,
+  the same confirmation as a removal, which names the app and what the app calls the phone, says what the
+  code does not prove, and has the button **Enroll with passkey**. An enrolment that is refused after the
+  passkey says why in the confirmation, where only **Cancel** is left. However the confirmation closes,
+  focus goes back to the code. The page never shows a code. Without a receipt key, or with a wrong clock,
   the card is not there and the page says why.
 - **Trusted app**: a request to trust an app asks "Trust desk-app as an approval screen?". The same
   note comes right under the question, before the agent's reason, on Pending too: its heading says

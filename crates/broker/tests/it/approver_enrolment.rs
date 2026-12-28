@@ -7,6 +7,7 @@ use base64::engine::general_purpose::STANDARD;
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
+use sqlx::PgConnection;
 use ssh_key::Algorithm;
 use warden_broker::requests::Clock as _;
 use warden_broker::testkit::wait::within_hang;
@@ -16,6 +17,7 @@ use warden_broker::testkit::{
 use warden_broker_proto::approver::{Enrolled, UnixSeconds};
 use warden_broker_proto::{AppRole, Id, Window};
 
+mod ended;
 mod limits;
 mod removal;
 
@@ -59,6 +61,30 @@ async fn begin(broker: &TestBroker, code: &str) -> TestResponse {
     broker
         .post_json("/devices/enrol/begin", &json!({ "code": code }))
         .await
+}
+
+/// Finish with `signed`, and let `happen` once the passkey was verified and before the enrolment
+/// is stored: it cannot start its transaction while the write lock is held.
+async fn finish_while(
+    broker: &TestBroker,
+    signed: &Value,
+    happen: impl AsyncFnOnce(&mut PgConnection),
+) -> TestResponse {
+    let counter = "SELECT sum(counter)::bigint FROM passkeys";
+    let before = count(broker, counter).await;
+    let mut lock = hold_write_lock(&broker.state().pool).await;
+    let meanwhile = async {
+        within_hang("the assertion being verified", async {
+            while count(broker, counter).await == before {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        happen(&mut lock).await;
+        lock.commit().await.unwrap();
+    };
+    let finish = broker.post_json("/devices/enrol/finish", signed);
+    tokio::join!(finish, meanwhile).0
 }
 
 fn id_of(started: &Value) -> &str {
@@ -140,7 +166,7 @@ async fn the_owner_confirms_the_code_that_the_device_shows() {
     let digest = hex::encode(Sha256::digest(device.public().sec1()));
     assert_eq!(entry["key_sha256"], digest);
     let bell = broker.capture.next().await;
-    assert_eq!(bell.title, "warden: a phone can now approve");
+    assert_eq!(bell.title, "warden: a new approver device");
     assert!(bell.message.contains("desk-app"), "{}", bell.message);
     assert!(bell.message.contains("Test phone"), "{}", bell.message);
     assert_eq!(bell.url.path(), "/devices");
@@ -335,25 +361,13 @@ async fn a_role_that_goes_while_the_passkey_is_checked_enrols_nothing() {
     let device = SoftDevice::new();
     let started = device.wait_for_owner(&broker, &app).await;
     let signed = broker.signed_device(&device.code(&started)).await;
-    let counter = "SELECT sum(counter)::bigint FROM passkeys";
-    let before = count(&broker, counter).await;
-    // The enrolment cannot start its transaction while this is held.
-    let mut lock = hold_write_lock(&broker.state().pool).await;
-    let removal = async {
-        within_hang("the assertion being verified", async {
-            while count(&broker, counter).await == before {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await;
+    let refused = finish_while(&broker, &signed, async |lock| {
         sqlx::query("UPDATE trusted_app_roles SET removed_at = 1")
-            .execute(&mut *lock)
+            .execute(lock)
             .await
             .unwrap();
-        lock.commit().await.unwrap();
-    };
-    let finish = broker.post_json("/devices/enrol/finish", &signed);
-    let (refused, ()) = tokio::join!(finish, removal);
+    })
+    .await;
     assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.body);
     assert_none_enrolled(&broker).await;
 }
@@ -456,8 +470,12 @@ async fn a_ceremony_for_a_device_decides_nothing_else() {
     let body = json!({"ceremony": ceremony, "credential": credential});
     let refused = broker.post_json("/devices/enrol/finish", &body).await;
     assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    let said = "not of the expected kind";
+    assert!(refused.body.contains(said), "{}", refused.body);
     assert_none_enrolled(&broker).await;
     assert_eq!(count(&broker, "SELECT count(*) FROM grants").await, 0);
+    let seen = standing(&broker, &app, id_of(&started)).await;
+    assert_eq!(seen.json(), json!({"state": "waiting"}));
 }
 
 /// This route says of any other ceremony that the review changed.

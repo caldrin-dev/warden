@@ -3,7 +3,7 @@
 use axum::http::StatusCode;
 use serde_json::json;
 use warden_broker::testkit::{SoftDevice, TestBroker, TrustedAppKey};
-use warden_broker_proto::Window;
+use warden_broker_proto::{Id, Window};
 
 use super::{
     AGENT, ENROLMENTS, assert_none_enrolled, assert_refused, begin, id_of, standing, with_screen,
@@ -164,14 +164,33 @@ async fn what_is_malformed_starts_nothing_and_ends_nothing() {
     assert_eq!(revealed.status, StatusCode::OK, "{}", revealed.body);
 }
 
+/// Characters are counted, not bytes, and without the spaces around them.
+#[tokio::test]
+async fn a_label_has_at_most_64_characters() {
+    let (broker, app) = with_screen().await;
+    let device = SoftDevice::new();
+    for (length, status) in [(64, StatusCode::CREATED), (65, StatusCode::BAD_REQUEST)] {
+        let first = device.first(&format!(" {} ", "é".repeat(length)));
+        let answer = app.call(&broker, "POST", ENROLMENTS, Some(&first)).await;
+        assert_eq!(answer.status, status, "{}", answer.body);
+    }
+}
+
 #[tokio::test]
 async fn without_a_receipt_key_nothing_can_be_enrolled() {
     let broker = TestBroker::without_approver_devices().await;
     broker.add_agent(AGENT).await;
     let app = TrustedAppKey::new(&broker, "desk-app");
     let app = app.into_screen(&broker, AGENT, Window::D30).await;
-    let refused = SoftDevice::new().start(&broker, &app).await;
-    assert_refused(&refused, StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+    let device = SoftDevice::new();
+    let id = Id::random();
+    for refused in [
+        device.start(&broker, &app).await,
+        device.reveal(&broker, &app, id.as_str()).await,
+        standing(&broker, &app, id.as_str()).await,
+    ] {
+        assert_refused(&refused, StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+    }
     let page = broker.get("/devices").await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert!(page.body.contains("WARDEN_RECEIPT_KEY_FILE"));

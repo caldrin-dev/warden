@@ -6,8 +6,8 @@ the broker sign, and the rules for accepting them, for whoever writes the approv
 
 **An approver device can be [enrolled](#enrolling), and cannot approve anything yet.** Of the
 messages below, the broker sends only the enrolled one. It sends no statement or outcome, and
-accepts no decision. A rule marked *defined here, enforced when decisions are added* is one that
-the broker does not apply today.
+accepts no decision, so what this document says of statements, decisions and outcomes is defined
+here and enforced when decisions are added.
 
 An approver device is not a [trusted device](trusted-devices.md), which is a machine that
 asks for access under its Tailscale identity.
@@ -161,8 +161,16 @@ was approved.
 
 An approver device never calls the broker itself. A [trusted app](trusted-apps.md) that holds the
 role `approval_screen` carries its messages, in calls [that the app signs](trusted-apps.md#calling-warden).
-The app is not trusted with what it carries: if it changes a value, the approver device shows
-another code than the one the broker works out, and nothing is enrolled.
+The app is not trusted with what it carries:
+
+- The check code covers the approver device's key, the broker's receipt key and the two nonces. If
+  the app changes one of these, the approver device shows another code than the one the broker works
+  out, and nothing is enrolled.
+- The code does not cover the label. It is the app's claim, and the owner sees it as what "the app
+  calls it" before confirming.
+- The code does not cover `audience` or `expires_at` either. The approver device catches a changed
+  `audience` after the enrolment, by the signature that [it verifies](#what-an-approver-device-must-do).
+  The broker ends an enrolment by its own clock, whatever `expires_at` the approver device was told.
 
 Each step gives away only what the other side can no longer use against it:
 
@@ -216,9 +224,10 @@ malformed ends nothing.
 | `{"state":"enrolled","device","audience","at","signature"}` | Enrolled. `signature` is over the [enrolled message](#messages), and `at` is when it was enrolled. |
 | `404`, `not_found` | Never started by this app, over, ended, or removed. |
 
-`enrolled` is answered for as long as the broker trusts the approver device, also after a restart.
-It becomes `404` when the approver device is removed, and while the broker has another receipt key.
-The `device` is the `id` of the enrolment.
+`enrolled` is answered for as long as the broker trusts the approver device, also after a restart,
+and only while the app holds the role `approval_screen`: without it, the answer is `403`. It
+becomes `404` when the approver device is removed, and while the broker has another receipt key. The
+`device` is the `id` of the enrolment.
 
 ### Listing and removing
 
@@ -231,7 +240,7 @@ The `device` is the `id` of the enrolment.
 The owner sees all of them on **Approver devices**, which **Access** links to, and removes any
 without the passkey, also while the server's clock is wrong. On the server,
 `warden-server approver-device list` and `warden-server approver-device remove <id>` do the same. A removed key is
-never enrolled again: to come back, a phone needs a new key. Removing an app, or its role, does
+never enrolled again: to come back, an approver device needs a new key. Removing an app, or its role, does
 not remove the approver devices that it enrolled.
 
 ### Errors
@@ -247,13 +256,15 @@ These answers are `{"error","code"}`. The text of `error` can change.
 | `mismatch` | 400 | The key or the nonce is not what was committed to, or the key is no point on the curve. The enrolment ended. |
 
 Any other refusal has only `error`: `400` for a malformed body, `401` for whoever is not a trusted app,
-`403` for an app without the role, and `503` while the broker's clock is unusable.
+`403` for an app without the role, `413` for a body that is too large, `500` for an error inside the
+broker, and `503` while the broker's clock is unusable or when it cannot tell whether a removal was
+stored.
 
 ### Limits
 
 - A body is at most 16 KiB.
-- An enrolment lasts 600 seconds from its start to the owner's passkey. It is only in memory, so a
-  restart of the broker ends it.
+- An enrolment lasts 600 seconds, from its start until it is stored. One that expires or ends while
+  the passkey is being checked is not stored. It is only in memory, so a restart of the broker ends it.
 - Four can be under way at once, over all apps. One that ended without being enrolled keeps its
   place until its 600 seconds are over, so an app cannot try one code after another. One that
   was enrolled gives it up.
@@ -508,6 +519,6 @@ approver devices are off.
 
 An approver device learns the public key when it is enrolled, and trusts only that one. The broker
 keeps the fingerprint of the key that each one learned. With another receipt key, an approver
-device ends: **Approver devices** says that it cannot approve, and it has to be removed and
-enrolled again with a new key. With the earlier receipt key back in place, it is trusted again,
+device ends: **Approver devices** says that warden accepts nothing that it signs, and it has to be
+removed and enrolled again with a new key. With the earlier receipt key back in place, it is trusted again,
 unless it was removed.

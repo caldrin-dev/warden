@@ -4,7 +4,7 @@ A trusted app is a program that you trust for one or two roles, by a key of its 
 app's machine asks for it, and you approve it with your passkey, for a time that you choose.
 
 **The roles allow little yet.** An app can [read its own roles](#calling-warden). An approval screen can also
-[enroll a phone](approver-devices.md#enrolling), which you confirm, and list and remove those that it enrolled.
+[enroll an approver device](approver-devices.md#enrolling), which you confirm, and list and remove those that it enrolled.
 Nothing else in the table below works in this version. You [see and remove the
 apps](#seeing-and-removing-apps) on a page of their own.
 
@@ -129,7 +129,7 @@ the list, after the others.
   key, and can ask for the role again.
 - **Remove app** ends all of it: warden refuses the app's next call, and never trusts that key again.
 
-Either leaves the phones that the app enrolled: remove those on [**Approver
+Either leaves the approver devices that the app enrolled: remove those on [**Approver
 devices**](approver-devices.md#listing-and-removing).
 
 Removing asks you to confirm and needs no passkey, as it only ends access. On the server, these commands do

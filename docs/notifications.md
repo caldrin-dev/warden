@@ -47,11 +47,11 @@ If warden cannot tell which release it was, because what it stored cannot be rea
 agree with the grant, the notification says so and names only the grant. Look for that grant in
 the audit log to find the release to check.
 
-warden tells you when a phone was enrolled as an [approver device](approver-devices.md): `warden: a
-phone can now approve`, with the app that enrolled it and what that app calls it. It links to
-**Approver devices**, where you can remove the phone. If you did not enroll it, do that at once: someone
-used your passkey. The notification is tried once on each channel and not again later, and it has no entry
-in the audit log, where `approver_device_enrolled` records the enrolment itself.
+warden tells you when an [approver device](approver-devices.md) was enrolled: `warden: a new approver
+device`, with the app that enrolled it and what that app calls it. It links to **Approver devices**, where
+you can remove it. If you did not enroll it, do that at once: someone used your passkey. The notification
+goes to the first channel that takes it. If none does, it is not sent again. It has no entry in the audit
+log, where `approver_device_enrolled` records the enrolment itself.
 
 warden also tells you if its audit log was cut, replaced or changed by something else, which
 may mean that someone tampered with it. Whatever must be recorded first has then stopped. You

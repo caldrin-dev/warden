@@ -615,8 +615,8 @@ async fn app(command: AppCommand) -> Result<()> {
 }
 
 async fn approver_device(command: ApproverDeviceCommand) -> Result<()> {
-    // As for apps, no migration may stop them.
-    let pool = store::open_existing(&deployment()?).await?;
+    // As for apps, no migration may stop them but the one that adds the table.
+    let pool = store::open_approver_devices(&deployment()?).await?;
     match command {
         ApproverDeviceCommand::List => {
             for device in approver::list(&pool, None).await? {

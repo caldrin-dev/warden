@@ -2,6 +2,8 @@
 //! [`Assertion`] leads to the first. Removing ends trust, so it needs no passkey, and works
 //! whatever state the clock and the audit log are in.
 
+use std::sync::Arc;
+
 use sqlx::PgPool;
 use warden_broker_proto::{AppName, AppRole, Id};
 
@@ -10,11 +12,16 @@ use super::{
     AuditOutcome, RequestError, Requests, StoredEntries, begin, commit_recorded, detached,
 };
 use crate::approval::passkeys::Assertion;
-use crate::approver::enrolment::Waiting;
+use crate::approver::ApproverState;
+use crate::approver::enrolment::{Enrolments, Waiting};
 use crate::approver::store::sha256;
 use crate::audit::{AuditEvent, Log};
 use crate::identity::is_held;
 use crate::notify::Doorbell;
+
+/// Why an enrolment is refused when it ended or its time is over.
+pub(crate) const OVER: &str =
+    "this enrollment is over, so nothing was enrolled; start again on the phone";
 
 /// Why an enrolment is refused when its app is no approval screen any more.
 pub(crate) const NO_ROLE: &str = "the app that sent this phone is no approval screen any more, so \
@@ -81,15 +88,17 @@ pub async fn remove_approver_device(
 
 impl Requests {
     /// Trust the approver device of `waiting`, which learned the receipt key with the fingerprint
-    /// `receipt_key`. The row and the audit entry are one commit, made only if the passkey of
-    /// `assertion` is still enrolled and the app holds its role. Then the owner is told, in the
-    /// background: whoever confirmed it, a phone can now approve.
+    /// `receipt_key`. The row and the audit entry are one commit, made only if the enrolment still
+    /// waits in `approver`, the passkey of `assertion` is still enrolled and the app holds its
+    /// role. Then the owner is told, in the background, whoever confirmed it.
     ///
     /// # Errors
-    /// [`RequestError::Rejected`] if the app lost its role or the key was enrolled before,
-    /// [`RequestError::PasskeyRemoved`]; storage and audit failures. Nothing changes then.
+    /// [`RequestError::Rejected`] if the enrolment is over, the app lost its role or the key was
+    /// enrolled before, [`RequestError::PasskeyRemoved`]; storage and audit failures. Nothing is
+    /// stored then, and from the check of the enrolment on it is over.
     pub(crate) async fn enrol_approver_device(
         &self,
+        approver: Arc<ApproverState>,
         waiting: Waiting,
         receipt_key: String,
         assertion: Assertion,
@@ -97,7 +106,10 @@ impl Requests {
         let this = self.clone();
         detached(&self.background, async move {
             let _change = this.recorded_change.lock().await;
-            this.enrol_now(&waiting, &receipt_key, assertion).await?;
+            let enrolments = approver.enrolments();
+            this.enrol_now(enrolments, &waiting, &receipt_key, assertion)
+                .await?;
+            enrolments.stored(&waiting.binding.enrolment, this.clock.now());
             this.tell_owner_enrolled(&waiting);
             Ok(())
         })
@@ -107,6 +119,7 @@ impl Requests {
     /// The caller holds the lock on recorded changes.
     async fn enrol_now(
         &self,
+        enrolments: &Enrolments,
         waiting: &Waiting,
         receipt_key: &str,
         assertion: Assertion,
@@ -127,8 +140,12 @@ impl Requests {
         let (mut tx, passkey, events) = assertion
             .begin_recorded(&self.audit, &self.pool, |passkey| vec![entry(passkey)])
             .await?;
-        // Read only now: waiting for the write lock may have taken long.
+        // Read only now: waiting for the write lock may have taken long, and the enrolment may
+        // have ended since. Once it is taken, nothing else can end it or use it.
         let now = self.clock.now();
+        if !enrolments.consume(binding, now) {
+            return Err(RequestError::Rejected(OVER.to_owned()));
+        }
         if !is_held(&mut *tx, app_id, AppRole::ApprovalScreen, now).await? {
             return Err(RequestError::Rejected(NO_ROLE.to_owned()));
         }
@@ -162,7 +179,7 @@ impl Requests {
                 path.pop_if_empty().push("devices");
             }
             let bell = Doorbell {
-                title: "warden: a phone can now approve".to_owned(),
+                title: "warden: a new approver device".to_owned(),
                 message: format!(
                     "The app {app} calls it \"{label}\". If this was not you, remove it now."
                 ),

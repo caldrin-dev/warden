@@ -18,10 +18,7 @@ use crate::AppState;
 use crate::approver;
 use crate::approver::enrolment::{CodeError, Waiting};
 use crate::identity::is_held;
-use crate::requests::{AuditOutcome, NO_ROLE, RequestError};
-
-/// What a finished ceremony says when its enrolment is over.
-const OVER: &str = "this enrollment is over, so nothing was enrolled; start again on the phone";
+use crate::requests::{AuditOutcome, NO_ROLE, OVER, RequestError};
 
 /// `GET /devices`.
 pub(super) async fn page(State(state): State<AppState>) -> Response {
@@ -109,6 +106,7 @@ pub(super) async fn begin(State(state): State<AppState>, Json(body): Json<Begin>
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Finish {
     ceremony: Id,
     credential: PublicKeyCredential,
@@ -123,10 +121,10 @@ pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finis
     let Some(now) = state.clock.usable_now() else {
         return clock_wrong();
     };
-    let enrolments = state.approver.enrolments();
+    let approver = &state.approver;
     let (Some(waiting), Some(receipt)) = (
-        enrolments.still_waiting(&ceremony.binding, now),
-        state.approver.receipt(),
+        approver.enrolments().still_waiting(&ceremony.binding, now),
+        approver.receipt(),
     ) else {
         return json_error(StatusCode::CONFLICT, OVER);
     };
@@ -145,18 +143,14 @@ pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finis
     let receipt_key = receipt.fingerprint().to_owned();
     let stored = state
         .requests
-        .enrol_approver_device(waiting, receipt_key, assertion)
+        .enrol_approver_device(approver.clone(), waiting, receipt_key, assertion)
         .await;
     match stored {
         Ok(()) => {
-            enrolments.stored(&id, now);
             tracing::info!(device = %id, "approver device enrolled");
-            done("Enrolled. This phone can now approve.")
+            done("Enrolled. This phone is now an approver device.")
         }
-        Err(RequestError::Rejected(why)) => {
-            enrolments.end(&id, now);
-            json_error(StatusCode::CONFLICT, why)
-        }
+        Err(RequestError::Rejected(why)) => json_error(StatusCode::CONFLICT, why),
         Err(RequestError::Audit(cause)) if cause.is_unconfirmed() => {
             Refusal::unconfirmed(&cause, LOOK).into_response()
         }

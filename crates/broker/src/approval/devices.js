@@ -11,6 +11,7 @@
     const code = document.getElementById('device-code');
     const dialog = document.getElementById('confirm-device');
     const confirm = document.getElementById('enroll-with-passkey');
+    const cancel = dialog.querySelector('form[method="dialog"] button');
     const said = dialog.querySelector('.result');
     const result = document.getElementById('enroll-result');
     let begun = null;
@@ -18,26 +19,34 @@
     /** Next to the code: the page's own result is below every phone in the list. */
     const refuse = (message) => {
       result.textContent = message;
-      result.classList.toggle('err', message !== '');
+      result.classList.add('err');
+      code.focus();
+      result.scrollIntoView({ block: 'nearest' });
     };
 
-    /** A ceremony serves once, so after a failure the owner goes on from the code. */
-    const again = (message) => {
-      begun = null;
-      dialog.close();
-      refuse(message);
+    /** In the dialog, whose last lines a small screen shows only once they are scrolled to. */
+    const answer = (message, refused) => {
+      said.textContent = message;
+      said.classList.toggle('err', refused);
+      if (refused) {
+        // A ceremony serves once, so all that is left here is to close.
+        busy([cancel], false);
+        cancel.focus();
+      }
+      said.scrollIntoView({ block: 'nearest' });
     };
 
     find.addEventListener('click', async () => {
       busy([find], true);
-      refuse('');
+      result.textContent = '';
       try {
         begun = await post('/devices/enrol/begin', { code: code.value });
         document.getElementById('device-app').textContent = begun.app;
         document.getElementById('device-label').textContent = begun.label;
         said.textContent = '';
+        busy([confirm, cancel], false);
         dialog.showModal();
-        dialog.querySelector('form[method="dialog"] button').focus();
+        cancel.focus();
       } catch (error) {
         refuse(error.message);
       }
@@ -46,19 +55,27 @@
     code.addEventListener('keydown', (event) => {
       if (event.key === 'Enter' && !find.disabled) find.click();
     });
+    // However it closes, the owner goes on from the code.
+    dialog.addEventListener('close', () => code.focus());
 
     confirm.addEventListener('click', async () => {
-      if (!begun) return;
-      const buttons = [...dialog.querySelectorAll('button')];
-      busy(buttons, true);
+      const { ceremony, options } = begun;
+      busy([confirm, cancel], true);
+      let credential;
       try {
-        const credential = await getAssertion(begun.options);
-        const done = await post('/devices/enrol/finish', { ceremony: begun.ceremony, credential });
-        said.textContent = done.message;
+        credential = await getAssertion(options);
+      } catch (error) {
+        dialog.close();
+        refuse(error.message);
+        return;
+      }
+      try {
+        const done = await post('/devices/enrol/finish', { ceremony, credential });
+        answer(done.message, false);
         window.location.reload();
       } catch (error) {
-        again(error.message);
-        busy(buttons, false);
+        if (dialog.open) answer(error.message, true);
+        else refuse(error.message);
       }
     });
   };

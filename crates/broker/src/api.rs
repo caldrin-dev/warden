@@ -94,7 +94,7 @@ pub fn router(state: AppState, load: ApiLoad) -> Router {
         .route("/healthz", get(healthz))
         .route("/v1/info", get(info))
         .merge(launch_routes(agent, ending, waits.clone()))
-        .merge(approver_routes(agent, ending))
+        .merge(approver_routes(agent))
         .route(
             "/v1/requests",
             agent(post(create_request).get(list_requests), BODY_LIMIT),
@@ -201,9 +201,9 @@ fn launch_routes(
         )
 }
 
+/// All of them need the clock, also the removal: without it, nothing says which roles have ended.
 fn approver_routes(
     agent: impl Fn(MethodRouter<AppState>, usize) -> MethodRouter<AppState>,
-    ending: impl Fn(MethodRouter<AppState>, usize) -> MethodRouter<AppState>,
 ) -> Router<AppState> {
     Router::new()
         .route(
@@ -224,7 +224,7 @@ fn approver_routes(
         )
         .route(
             "/v1/approver/devices/{id}/remove",
-            ending(post(approver::remove), BODY_LIMIT),
+            agent(post(approver::remove), BODY_LIMIT),
         )
 }
 

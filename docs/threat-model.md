@@ -456,22 +456,28 @@ could show one thing and have the passkey sign another, and needs no signature t
   removal: every change that adds either checks the other while it holds the write lock. A removed key is
   never trusted again.
 - **Enrolling an [approver device](approver-devices.md#enrolling) takes a code and the passkey.** The app
-  that carries the enrolment is not trusted with it. The phone commits to its key and a nonce before the
-  broker gives its receipt key and its own nonce, so nobody can look for values that give a wanted code.
-  Both sides then work out the same 40-bit code from both keys and both nonces. The owner types the code
-  that the phone shows: an app that swapped a key or a nonce made the two differ, and then the broker
-  finds no enrolment. The page never shows a code, so none is confirmed without being read.
+  that carries the enrolment is not trusted with it. The approver device commits to its key and a nonce
+  before the broker gives its receipt key and its own nonce, so nobody can look for values that give a
+  wanted code. Both sides then work out the same 40-bit code from both keys and both nonces, and from
+  nothing else. The owner types the code that the approver device shows: an app that swapped a key or a
+  nonce made the two differ, and then the broker finds no enrolment. The page never shows a code, so none
+  is confirmed without being read.
     - What is left to an app is luck, one in 2^40 for each enrolment. Four can be under way for 10
         minutes over all apps, and one that failed keeps its place until then. After five wrong codes, no
         code is taken for up to 10 minutes.
     - The passkey ceremony is bound to that enrolment and that key, serves once, and decides nothing else.
-        No ceremony for anything else enrols a phone.
+        No ceremony for anything else enrols an approver device. The enrolment is taken in the
+        transaction that stores the key: one that expired or ended while the passkey was checked is not
+        stored.
     - The app has to hold its role when the code is typed, when the passkey confirms, and in the transaction
         that stores the key. That transaction also checks the passkey and writes the audit entry. A key is
         enrolled once, ever. The owner is then told by a notification, whoever confirmed it.
-    - The app chose the phone's label, so the page gives it as what the app calls the phone.
-    - An approver device trusts one receipt key. With another in its place, the broker takes none of the
-        phones that learned the earlier one.
+    - The code does not cover what else the app carries. The label is the app's claim, so the page gives
+        it as what "the app calls it" before the owner confirms. The approver device catches a changed
+        audience after the enrolment, by the signature that it verifies. The broker ends an enrolment by
+        its own clock, whatever end the app passed on.
+    - An approver device trusts one receipt key. With another in its place, the broker takes none of those
+        that learned the earlier one.
     - Removing one needs the owner login or the app that enrolled it, and no passkey, as it only ends
         trust.
     - No approver device can approve yet: the broker accepts no decision from one.
@@ -932,16 +938,16 @@ the changes it records, so a change and its entries are committed together.
 
 These were recorded during implementation and are accepted for this release.
 
-- **A phone that is compromised when it is enrolled enrols a key that outlives cleaning it.** The code
-  proves that the key reached warden unchanged, and nothing of the phone. Warden cannot tell a key that a
-  secure chip holds from one that was copied. The page says not to enroll such a phone. After cleaning
-  one, remove it on **Approver devices**: a removed key is never trusted again.
-- **Confirming on the phone that is being enrolled catches a wrong or malicious app, not a compromised
-  system.** The system shows both the code and the page, and can change either. The passkey on another
-  device does not help against a phone that lies about its own code: it helps against one that alters
-  the page.
+- **An approver device that is compromised when it is enrolled enrols a key that outlives cleaning it.**
+  The code proves that the key reached warden unchanged, and nothing of the approver device. Warden cannot
+  tell a key that a secure chip holds from one that was copied. The page says not to enroll such a device.
+  After cleaning one, remove it on **Approver devices**: a removed key is never trusted again.
+- **Confirming on the approver device that is being enrolled catches a wrong or malicious app, not a
+  compromised system.** The system shows both the code and the page, and can change either. The passkey on
+  another device does not help against an approver device that lies about its own code: it helps against one
+  that alters the page.
 - **An app with the role `approval_screen` can fill the four places for enrolments**, for as long as it
-  has the role, and nobody else can then enroll a phone. It gains nothing else. The log names the app
+  has the role, and nobody else can then enroll an approver device. It gains nothing else. The log names the app
   that starts each. Remove its role or the app: its enrolments end within 10 minutes, and the places are
   free. In the same way, whoever has the owner login can type wrong codes and lock the page for 10 minutes
   at a time.

@@ -457,6 +457,25 @@ async fn migrated(pool: PgPool) -> Result<PgPool> {
     }
 }
 
+/// [`open_existing`], for the commands that only list or remove approver devices. They need their
+/// table and nothing else of a later migration.
+///
+/// # Errors
+/// Also the first [`MissingMigration`], if there is no such table.
+pub async fn open_approver_devices(deployment: &Deployment) -> Result<PgPool> {
+    let pool = open_existing(deployment).await?;
+    let has_table: bool = sqlx::query_scalar(
+        "SELECT to_regclass(quote_ident(current_schema()) || '.approver_devices') IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await?;
+    if has_table {
+        Ok(pool)
+    } else {
+        migrated(pool).await
+    }
+}
+
 /// [`open_existing`], for a command that needs the audit log but no later migration: those on
 /// the log itself, which come before it, and the removal of a passkey.
 ///

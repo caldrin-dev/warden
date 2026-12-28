@@ -47,11 +47,12 @@ fn enrollment() -> Html {
             div.btns { button.btn.approve #find-device type="button" { "Continue" } }
             p.result #enroll-result role="status" {}
             dialog.rule-confirm #confirm-device aria-labelledby="confirm-device-title" {
-                h2 #confirm-device-title { "Let this phone approve?" }
+                h2 #confirm-device-title { "Enroll this phone as an approver device?" }
                 p { "The app " strong { bdi #device-app {} } " calls it " strong { bdi #device-label {} } "." }
+                p { "The code matched, so no app changed the phone's key on the way." }
                 p {
-                    "The code matched, so no app changed the phone's key on the way. That says \
-                     nothing of the phone itself: if its system is compromised, do not enroll it."
+                    "Confirming on the same phone catches a wrong or malicious app, not a phone \
+                     whose system is compromised. If it may be, do not enroll it."
                 }
                 button.btn.approve #enroll-with-passkey type="button" {
                     (icon(20, "2.2", &key_icon())) " Enroll with passkey"
@@ -80,7 +81,8 @@ fn card(device: &DeviceInfo, receipt: Option<&str>) -> Html {
                 @if receipt.is_some_and(|receipt| receipt != device.receipt_key) {
                     p {
                         strong { "It cannot approve." }
-                        " warden's receipt key changed since. Remove it, then enroll the phone again."
+                        " warden's receipt key changed since, so warden accepts nothing that this \
+                         phone signs. Remove it, then enroll the phone again."
                     }
                 }
                 div.btns {
@@ -89,8 +91,8 @@ fn card(device: &DeviceInfo, receipt: Option<&str>) -> Html {
                 dialog.rule-confirm data-rule=(device.id) aria-labelledby=(title) {
                     h2 id=(title) { "Remove " bdi { (device.label) } "?" }
                     p {
-                        "It can approve nothing from now on. warden never trusts this key again: to \
-                         come back, the phone needs a new key and your passkey."
+                        "warden will no longer accept anything this phone signs, and never trusts \
+                         this key again. To come back, the phone needs a new key and your passkey."
                     }
                     button.btn.deny type="button"
                         data-stop-rule=(format!("/devices/{}/remove", device.id)) { "Remove phone" }
