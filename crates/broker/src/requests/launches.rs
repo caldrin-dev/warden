@@ -55,10 +55,8 @@ pub(super) const LAPSED: &str = concat!(
 pub(super) const WITHOUT_ROLE: &str = concat!(
     "SELECT l.agent, l.launcher_app, l.generation \
      FROM trusted_apps t JOIN proxy_launches l ON l.principal = 'launcher:' || t.id \
-     WHERE l.confirmed_before > $1 AND NOT ",
+     WHERE l.is_open AND l.confirmed_before > $1 AND NOT ",
     is_launcher!("t.id", "$1"),
-    " AND NOT EXISTS (SELECT 1 FROM proxy_closed c \
-                      WHERE (c.principal, c.generation) = (l.principal, l.generation))"
 );
 
 /// Whose launch `row` of `proxy_launches` is, and its generation.
@@ -287,10 +285,21 @@ async fn retire(
         return Ok(None);
     }
     let by = ending.ended_by().as_str();
+    // Every row of `requests` is of an agent, which its foreign key ensures.
     let cancelled = match who {
         Principal::Agent(agent) => cancel_requests(tx, agent, generation, by, now).await?,
-        // Every row of `requests` is of an agent, which its foreign key ensures.
-        Principal::Delegate(_) | Principal::Launcher(_) => Vec::new(),
+        Principal::Delegate(_) => Vec::new(),
+        Principal::Launcher(_) => {
+            sqlx::query(
+                "UPDATE proxy_launches SET is_open = false
+                 WHERE principal = $1 AND generation = $2",
+            )
+            .bind(principal(who))
+            .bind(generation.as_str())
+            .execute(&mut **tx)
+            .await?;
+            Vec::new()
+        }
     };
     let mut events: Vec<_> = cancelled
         .iter()
@@ -325,9 +334,8 @@ pub(super) async fn close_launches_of(
     now: i64,
 ) -> Result<Vec<Retired>, RequestError> {
     let open = sqlx::query(
-        "SELECT generation FROM proxy_launches l WHERE principal = $1 AND confirmed_before > $2
-         AND NOT EXISTS (SELECT 1 FROM proxy_closed c
-                         WHERE (c.principal, c.generation) = (l.principal, l.generation))",
+        "SELECT generation FROM proxy_launches
+         WHERE is_open AND principal = $1 AND confirmed_before > $2",
     )
     .bind(principal(app))
     .bind(now)

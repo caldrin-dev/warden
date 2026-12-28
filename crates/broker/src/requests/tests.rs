@@ -246,7 +246,8 @@ async fn the_plan_of_the_lapsed_lookup_uses_the_index() {
     seed_calls_of_a_rule(&pool).await;
     // 10000 launches each of an agent, of an app that keeps its role and of one that was removed.
     // All are over but the last ones, and two more of the removed app, of which one was closed.
-    // One each of the agent and of the first app has a call that can be sent.
+    // Those of the apps that are over were closed too, but for two of the first app, and one more of
+    // its last ones is open. One each of the agent and of the first app has a call that can be sent.
     sqlx::raw_sql(
         "INSERT INTO trusted_apps(id,name,public_key,key_fingerprint,created_at,removed_at)
             VALUES(repeat('b',32),'desk-app','one','SHA256:one',0,NULL),
@@ -260,13 +261,13 @@ async fn the_plan_of_the_lapsed_lookup_uses_the_index() {
                 i+900,i+900 FROM generate_series(1,10000) i;
         INSERT INTO proxy_launches(launcher_app,generation,session_id,project,provider,
                                    project_label,session_label,credential_hash,started,end_before,
-                                   confirmed_before)
+                                   confirmed_before,is_open)
             SELECT CASE WHEN i<=20000 THEN repeat('b',32) ELSE repeat('c',32) END,
                 lpad(i::text,32,'0'),'s','p','claude','service','goal',lpad(i::text,64,'0'),
-                at,at+900,at+900
+                at,at+900,at+900,i IN (12000,15000,19500,30002)
             FROM generate_series(10001,30002) i, LATERAL (SELECT CASE WHEN i<=20000 THEN i
                 WHEN i<=30000 THEN i-20000 ELSE 20000 END AS at) started;
-        INSERT INTO proxy_closed VALUES('launcher:'||repeat('c',32),lpad('30001',32,'0'));
+        INSERT INTO proxy_closed SELECT principal,generation FROM proxy_launches WHERE NOT is_open;
         UPDATE proxy_operations SET phase='approved',http_status=NULL,live_until=30000,
             generation=lpad('5000',32,'0') WHERE operation='op-5000';
         UPDATE proxy_operations SET phase='approved',http_status=NULL,live_until=30000,
@@ -299,7 +300,7 @@ async fn the_plan_of_the_lapsed_lookup_uses_the_index() {
         found.sort();
         assert_eq!(found, expected);
         let steps = plan(&pool, sql).await;
-        // The first looks for launches that it knows, the second for those of an app that go on.
+        // The first looks for launches that it knows, the second for those of apps that are open.
         let index = if sql == LAPSED {
             "proxy_launches_pkey"
         } else {

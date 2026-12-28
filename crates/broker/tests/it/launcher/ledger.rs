@@ -80,8 +80,8 @@ async fn launch_as(broker: &TestBroker, who: &Principal, generation: &Id) {
         Principal::Launcher(app) => (
             "INSERT INTO proxy_launches (launcher_app, provider, project_label, session_label,
                  credential_hash, generation, session_id, project, started, end_before,
-                 confirmed_before)
-             VALUES ($1, 'claude', 'service', 'fix the build', $2, $3, $4, $5, $6, $7, $7)",
+                 confirmed_before, is_open)
+             VALUES ($1, 'claude', 'service', 'fix the build', $2, $3, $4, $5, $6, $7, $7, true)",
             app.as_str(),
             Some(hex::encode(Sha256::digest(format!("{app}{generation}")))),
         ),

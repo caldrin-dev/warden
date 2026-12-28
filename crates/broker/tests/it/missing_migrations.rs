@@ -41,7 +41,7 @@ macro_rules! undo_app_launches {
         "ALTER TABLE proxy_launches DROP CONSTRAINT proxy_launches_of_agent, \
              DROP COLUMN principal, DROP COLUMN launcher_app, DROP COLUMN provider, \
              DROP COLUMN project_label, DROP COLUMN session_label, DROP COLUMN credential_hash, \
-             ALTER COLUMN agent SET NOT NULL, \
+             DROP COLUMN is_open, ALTER COLUMN agent SET NOT NULL, \
              ALTER COLUMN target SET NOT NULL, ALTER COLUMN goal SET NOT NULL, \
              ALTER COLUMN origin SET NOT NULL, ALTER COLUMN repository SET NOT NULL, \
              ALTER COLUMN revision SET NOT NULL, \

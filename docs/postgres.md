@@ -427,14 +427,17 @@ columns:
   apps, or an app and an agent, can have the same generation. `agent` and `generation` stay unique together.
 - `provider`, `project_label` and `session_label`: what the app says of its session.
 - `credential_hash`: the SHA-256 of the credential of the launch. The credential itself is not stored.
+- `is_open`: whether an app's launch is not in `proxy_closed` yet, for an index with just those. Whether a launch
+  was closed is what `proxy_closed` says.
 
 A row is of an agent or of an app, which the database checks. That of an agent has `agent`, which must exist,
 `repository`, `target`, `goal`, `origin` and `revision`, as before, and none of the new columns but `principal`.
 That of an app has none of those six, which can now be null for it, and has all of the others.
 
 It deletes nothing, and every launch that is there stays as it is. PostgreSQL writes the table again for the new
-columns. Two more indexes, by `principal` with the end of the lease and with the session, keep the broker from
-reading every launch that an app ever had. The service role needs no new privilege.
+columns. Three more indexes keep the broker from reading every launch that an app ever had: by `principal` with the
+end of the lease, only of launches that are open, by `principal` with the start, and by `principal` with the
+session. The service role needs no new privilege.
 
 Last, it changes `broker_identity.version` from 10, which 0018 sets, to 11, the only value that the table
 then takes. Fresh installations and offline SQLite imports apply it themselves. For an existing

@@ -120,6 +120,7 @@ fn applying_0019_leaves_what_a_new_database_has() {
         "proxy_launches_pkey PRIMARY KEY (principal, generation)",
         "proxy_launches_of_agent UNIQUE (agent, generation)",
         "CREATE INDEX proxy_launches_lease ",
+        "CREATE INDEX proxy_launches_started ",
         "CREATE INDEX proxy_launches_session ",
         "proxy_launches agent text YES",
         "proxy_launches principal text NO",
@@ -133,7 +134,7 @@ fn applying_0019_leaves_what_a_new_database_has() {
 async fn launches(pool: &PgPool) -> Vec<String> {
     sqlx::query_scalar(
         "SELECT (to_jsonb(l) - ARRAY['launcher_app', 'principal', 'provider', 'project_label',
-                     'session_label', 'credential_hash'])::text
+                     'session_label', 'credential_hash', 'is_open'])::text
          FROM proxy_launches l ORDER BY 1",
     )
     .fetch_all(pool)
@@ -192,15 +193,15 @@ fn a_launch_is_of_an_agent_or_of_an_app() {
                        ('new', 'desk-app', 'key', 'SHA256:two', 1, NULL)";
     let server = Server::new(&[UNDO_APP_LAUNCHES, apps, APP_LAUNCHES]);
     with_database(&server.db(), async |pool| {
-        // `has` says which of an agent's six columns and of the app's four are set.
-        let stored = async |app: Option<&str>, generation: &str, has: [bool; 10]| {
+        // `has` says which of an agent's six columns and of the app's five are set.
+        let stored = async |app: Option<&str>, generation: &str, has: [bool; 11]| {
             let text = |at: usize, value: &'static str| has[at].then_some(value);
             let digest = has[9].then(|| hex::encode(Sha256::digest(Id::random().as_str())));
             let row = sqlx::query(
                 "INSERT INTO proxy_launches (agent, launcher_app, generation, session_id, project,
                      started, end_before, repository, target, goal, origin, revision, provider,
-                     project_label, session_label, credential_hash)
-                 VALUES ($1, $2, $3, 's', 'p', 1, 2, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
+                     project_label, session_label, credential_hash, is_open)
+                 VALUES ($1, $2, $3, 's', 'p', 1, 2, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
             )
             .bind(text(0, "bot"))
             .bind(app)
@@ -213,7 +214,8 @@ fn a_launch_is_of_an_agent_or_of_an_app() {
             .bind(text(6, "claude"))
             .bind(text(7, "service"))
             .bind(text(8, "fix the build"))
-            .bind(digest);
+            .bind(digest)
+            .bind(has[10].then_some(true));
             refused_by(row.execute(pool).await)
         };
         let of_agent = std::array::from_fn(|at| at < 6);
@@ -225,7 +227,7 @@ fn a_launch_is_of_an_agent_or_of_an_app() {
             let again = stored(who, "1", has).await;
             assert_eq!(again.as_deref(), Some("proxy_launches_pkey"), "{who:?}");
         }
-        for at in 0..10 {
+        for at in 0..11 {
             for (who, mut has) in [(Some("new"), of_app), (None, of_agent)] {
                 has[at] = !has[at];
                 let refused = stored(who, "2", has).await;
