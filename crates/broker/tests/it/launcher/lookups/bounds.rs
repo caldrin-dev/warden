@@ -195,10 +195,15 @@ async fn lookups_that_take_20_seconds_are_given_up() {
     let entries = json!([service(PROJECT, "monitor", "GET")]);
     let launcher = TestLauncher::new(&broker, "desk-app", &entries).await;
     let held = broker.backend.hold_policy_reads();
+    let limit = std::time::Duration::from_secs(20);
+    let asked = tokio::time::Instant::now();
     let (answer, ()) = tokio::join!(register(&launcher), async {
         until_read(&broker, 1).await;
-        pass(std::time::Duration::from_secs(20)).await;
+        pass(limit).await;
     });
+    // Those 20 seconds passed at once. A longer limit would take what is left of it.
+    let waited = asked.elapsed();
+    assert!(waited >= limit && waited < 2 * limit, "{waited:?}");
     refused(&answer, StatusCode::SERVICE_UNAVAILABLE, "unavailable");
     nothing_is_registered(&broker).await;
     drop(held);
