@@ -37,8 +37,8 @@ the only way back**, and going back loses what happened since.
   0015](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380).
 - `warden launch` works for a tailnet: a single program such as `curl` calls Tailscale's API without a key, and each
   call that it makes asks you first. Shell scripts, Terraform and other tools that start programs do not work in its
-  sandbox. If the tool logs in to Tailscale with a credential of its own, you are told that it can get a real token
-  that warden does not limit, and nothing of warden's is sent with it. One checkout can be enrolled for several targets, with `targets` in
+  sandbox, and most programs written in Go refuse its certificate. If the tool logs in to Tailscale with
+  a credential of its own, you are told that it can get a real token that warden does not limit, and nothing of warden's is sent with it. One checkout can be enrolled for several targets, with `targets` in
   `launch.toml` and `warden launch --target`. See [Tailscale's
   API](https://github.com/caldrin-dev/warden/blob/main/docs/agent-usage.md#tailscales-api).
 - `warden check tailscale` and `warden request tailscale` ask ahead for a type of call to Tailscale, as
