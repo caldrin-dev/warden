@@ -10,6 +10,8 @@ use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest as _, Sha256};
 use sqlx::{PgConnection, PgPool};
 use warden_broker_proto::github_permissions::{Level, Permission};
+pub(crate) use warden_broker_proto::launch::call::is_method as method;
+use warden_broker_proto::launch::call::is_path;
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{AppName, AppRole, Id, SecretName, TargetName, UnixUser};
 
@@ -465,13 +467,10 @@ async fn replace(
     }
 }
 
-/// Whether `p` is a path of an API that has one spelling.
+/// Whether `p` is a path of an API that has one spelling: one that a trusted app can write in a
+/// call, without an empty or a dot segment.
 pub(crate) fn path(p: &str) -> bool {
-    p.len() <= 512 && !p.contains('%') && check_path_prefix(p).is_ok()
-}
-
-pub(crate) fn method(m: &str) -> bool {
-    matches!(m, "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE")
+    is_path(p) && check_path_prefix(p).is_ok()
 }
 
 /// Parse rights independently of the operation classifier. Only the operator can offer a right.

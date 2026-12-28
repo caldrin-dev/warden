@@ -30,7 +30,7 @@ fn eight_hours() -> Window {
 /// The page's view of a request for `action` on `resource`.
 fn asked(action: Action, resource: Option<&str>) -> PendingView {
     let call = view(&READ, goal(WHY), false, None);
-    let mut scope = call.operation.as_ref().unwrap().rule_scope();
+    let mut scope = call.operation.as_ref().unwrap().rule_scope().unwrap();
     let provider = Provider::Nomad {
         namespace: "default".to_owned(),
         region: "global".to_owned(),

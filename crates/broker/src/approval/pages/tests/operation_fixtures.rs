@@ -263,17 +263,17 @@ fn operation(call: &Call) -> Operation {
     let read = Operation::parse(seed.as_bytes(), 1_700_000_001).unwrap();
     let mut scope = read.scope().clone();
     if call.tailscale.is_some() {
-        scope.target = "tailnet-01".parse().unwrap();
-        scope.provider = Provider::Tailscale {
+        scope.target = Some("tailnet-01".parse().unwrap());
+        scope.provider = Some(Provider::Tailscale {
             tailnet: TAILNET.to_owned(),
-        };
+        });
     }
     if call.deployment {
         scope.deployment = Some("f".repeat(64).parse().unwrap());
-        scope.provider = Provider::Nomad {
+        scope.provider = Some(Provider::Nomad {
             namespace: "default".into(),
             region: "global".into(),
-        };
+        });
     }
     let request = Request {
         transport: call.transport,
@@ -316,7 +316,7 @@ fn permission(call: &Call) -> Permission {
 /// the rule that it saves.
 pub(super) fn rule_pages(call: &Call, log: Option<Log>) -> [Html; 3] {
     let asked = view(call, goal("Keep the staging service working"), false, log);
-    let scope = asked.operation.as_ref().unwrap().rule_scope();
+    let scope = asked.operation.as_ref().unwrap().rule_scope().unwrap();
     pages_of_rule(&asked, scope)
 }
 
@@ -341,7 +341,7 @@ pub(super) fn pages_of_rule(asked: &PendingView, scope: OperationScope) -> [Html
 fn changed_rule() -> Html {
     let asked = view(&DEPLOY, goal(DEPLOY_WHY), false, None);
     let (mut rule, mut plan) = page_fixture();
-    let mut scope = asked.operation.as_ref().unwrap().rule_scope();
+    let mut scope = asked.operation.as_ref().unwrap().rule_scope().unwrap();
     rule.scope.target = RuleTarget::Operation(Box::new(scope.clone()));
     rule.state = "needs_review".to_owned();
     scope.origin = "https://cluster-02.example:4646".to_owned();
@@ -391,8 +391,8 @@ pub(super) fn stored(call: &Call) -> OperationAccess {
     let op = operation(call);
     let scope = op.scope();
     OperationAccess {
-        provider: scope.provider.clone(),
-        target: scope.target.clone(),
+        provider: scope.provider.clone().unwrap(),
+        target: scope.target.clone().unwrap(),
         repository: scope.repository.clone(),
         project: scope.project.clone(),
         transport: call.transport,

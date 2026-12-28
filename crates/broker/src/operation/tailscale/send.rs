@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use http::header::{AUTHORIZATION, CONTENT_TYPE, ETAG, RETRY_AFTER};
-use warden_broker_proto::Id;
 use warden_broker_proto::operation::{Operation, Request};
+use warden_broker_proto::{Id, TargetName};
 
 use super::{Needs, address, classify_for};
 use crate::AppState;
@@ -42,14 +42,15 @@ pub async fn execute(guard: Guard<'_>, request: Request<'_>) -> Sent<Reply> {
 
 async fn prepare(guard: &Guard<'_>, request: Request<'_>) -> Result<Prepared, Unready> {
     let (state, scope) = (guard.state(), guard.scope());
+    let (name, provider) = scope.on_target().ok_or(SETUP)?;
     let read = async || {
-        let read = state.backend.tailscale(&scope.target).await;
+        let read = state.backend.tailscale(name).await;
         read.map_err(|_| SETUP)
     };
     let target = read().await?;
     let policy = classify_for(request, &target).map_err(|_| SETUP)?;
     if scope.destination.as_str() != target.destination
-        || scope.provider != policy.provider
+        || *provider != policy.provider
         || scope.authority != policy.authority
         || scope.output != policy.output
         || Operation::bind(scope, request, state.clock.now())
@@ -82,20 +83,21 @@ async fn prepare(guard: &Guard<'_>, request: Request<'_>) -> Result<Prepared, Un
 /// The token of an identity made for this call, which holds what the call `needs`.
 async fn hold(guard: &Guard<'_>, target: TailscaleTarget, needs: &Needs) -> Result<Held, Unready> {
     let (state, scope) = (guard.state(), guard.scope());
+    let (name, _) = scope.on_target().ok_or(SETUP)?;
     let id = request_of(state, &scope.operation).await.ok_or(SETUP)?;
     let children = state.requests.children();
-    let (scopes, tags) = match given(state, guard, &target, needs).await {
+    let (scopes, tags) = match given(state, name, &target, needs).await {
         Ok(given) => given,
         Err(missing) => {
             if let Some(missing) = missing {
-                children.refused(&id, &scope.target, &missing).await;
+                children.refused(&id, name, &missing).await;
             }
             return Err(SETUP);
         }
     };
     let asked = Asked {
         request: id,
-        name: scope.target.clone(),
+        name: name.clone(),
         target,
         issuer: state.backend.issuer().await.map_err(|_| SETUP)?,
         scopes,
@@ -134,12 +136,12 @@ async fn request_of(state: &AppState, operation: &Id) -> Option<Id> {
 /// holds and that cannot be read.
 async fn given(
     state: &AppState,
-    guard: &Guard<'_>,
+    name: &TargetName,
     target: &TailscaleTarget,
     needs: &Needs,
 ) -> Result<(Vec<String>, Vec<String>), Option<String>> {
     let ceilings = &state.ceilings;
-    let known = || ceilings.get(&guard.scope().target, &target.destination);
+    let known = || ceilings.get(name, &target.destination);
     let mut ceiling = known();
     if ceiling.is_none() {
         let (backend, clock) = (state.backend.as_ref(), state.clock.as_ref());

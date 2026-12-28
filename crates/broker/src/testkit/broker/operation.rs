@@ -38,8 +38,8 @@ impl TestBroker {
         let request = warden_broker_proto::CreateRequest {
             goal: "check status".parse().expect("goal"),
             access: Access::Operation(Box::new(OperationAccess {
-                provider: scope.provider.clone(),
-                target: scope.target.clone(),
+                provider: scope.provider.clone().expect("a provider"),
+                target: scope.target.clone().expect("a target"),
                 repository: scope.repository.clone(),
                 project: scope.project.clone(),
                 transport: Transport::Http,

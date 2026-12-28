@@ -201,13 +201,14 @@ async fn setup(
         generation: Id::random(),
         project: Id::random(),
         repository: "example/service".parse().unwrap(),
-        target,
-        provider: Provider::Nomad {
+        target: Some(target),
+        provider: Some(Provider::Nomad {
             namespace: "build".into(),
             region: "west".into(),
-        },
+        }),
         destination: identity.destination().parse().unwrap(),
         authority: policy.authority,
+        call: None,
         deployment: None,
         output: policy.output,
         operation: Id::random(),

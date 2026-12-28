@@ -1,7 +1,7 @@
 //! Free text the owner reads as one line: what an agent may send, what stored
 //! text may hold, and how text from elsewhere is made to fit.
 
-use unicode_properties::{GeneralCategory, UnicodeGeneralCategory as _};
+use unicode_properties::{GeneralCategory, GeneralCategoryGroup, UnicodeGeneralCategory as _};
 
 use crate::ParseError;
 
@@ -45,6 +45,13 @@ pub fn is_hidden_char(c: char) -> bool {
                 | '\u{1d159}'
                 | '\u{e0000}'..='\u{e0fff}'
         )
+}
+
+/// Whether `c` is the text or the emoji presentation selector: it draws nothing itself, and only
+/// chooses how the character before it is drawn.
+#[must_use]
+pub const fn is_presentation_selector(c: char) -> bool {
+    matches!(c, '\u{fe0e}' | '\u{fe0f}')
 }
 
 /// A check of free text: which field it is for, and the text.
@@ -151,8 +158,8 @@ impl Line {
         );
         self.marks = match (c, self.marks) {
             (' ', _) => None,
-            ('\u{fe0e}' | '\u{fe0f}', Some(0)) => Some(1),
-            ('\u{fe0e}' | '\u{fe0f}', _) => {
+            (_, Some(0)) if is_presentation_selector(c) => Some(1),
+            _ if is_presentation_selector(c) => {
                 return Err(
                     "must hold a presentation selector only right after a visible character",
                 );
@@ -178,6 +185,19 @@ impl Line {
 pub(crate) fn check_new_free_text(what: &'static str, text: &str) -> Result<(), ParseError> {
     let mut line = Line::default();
     check_chars(what, text, |c| line.push(c).err())
+}
+
+/// Whether each character of `text`, which can have several lines and tabs, shows as itself.
+/// Apart from those two, each follows the rules of [`check_new_free_text`] and is no combining
+/// mark (general categories Mn, Mc and Me): a font can draw one as nothing, and one that is dropped
+/// or added would then not be seen. The presentation selectors are marks.
+pub(crate) fn shows_exactly(text: &str) -> bool {
+    text.chars().all(|c| {
+        // Without marks and selectors, what a line takes does not depend on what it has taken.
+        matches!(c, '\n' | '\t')
+            || (c.general_category_group() != GeneralCategoryGroup::Mark
+                && Line::default().push(c).is_ok())
+    })
 }
 
 /// `text`, which is not an agent's to correct, made to follow the rules for new
