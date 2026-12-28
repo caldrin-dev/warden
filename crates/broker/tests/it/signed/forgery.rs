@@ -8,7 +8,7 @@ use ssh_encoding::{Decode as _, Decoder};
 use ssh_key::{Algorithm, HashAlg, PrivateKey, SshSig};
 use warden_broker::agents;
 use warden_broker::test_keys::P256;
-use warden_broker::testkit::{TestBroker, request_signature};
+use warden_broker::testkit::{TestBroker, TrustedAppKey, request_signature};
 use warden_broker_proto::signing::{
     Audience, NAMESPACE, NONCE_HEADER, Nonce, SIGNATURE_HEADER, canonical_message,
 };
@@ -258,4 +258,29 @@ async fn wrong_agent_or_key_refused() {
         .await;
     assert_eq!(resp.status, StatusCode::UNAUTHORIZED);
     assert_eq!(resp.body, UNAUTHORIZED);
+}
+
+/// The broker never stores a key for both, so a database that has one cannot say who signs.
+#[tokio::test]
+async fn a_key_of_an_agent_and_of_an_app_is_refused() {
+    let broker = TestBroker::new().await;
+    let key = broker.add_signing_agent("bot", Algorithm::Ed25519).await;
+    let app = TrustedAppKey::with(&broker, "desk-app", key);
+    sqlx::query(
+        "INSERT INTO trusted_apps (id, name, public_key, key_fingerprint, created_at)
+         VALUES ('0123456789abcdef0123456789abcdef', 'desk-app', $1, $2, 1)",
+    )
+    .bind(app.public_key())
+    .bind(app.fingerprint())
+    .execute(&broker.state().pool)
+    .await
+    .unwrap();
+    for named in ["bot", "desk-app"] {
+        for path in ["/v1/grants", "/v1/requests"] {
+            let resp = broker.api_signed(&app.key, named, "GET", path, b"").await;
+            assert_eq!(resp.status, StatusCode::INTERNAL_SERVER_ERROR, "{named}");
+            assert_eq!(resp.body, r#"{"error":"internal error"}"#, "{named}");
+        }
+    }
+    assert_eq!(nonce_rows(&broker).await, 0);
 }

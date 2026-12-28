@@ -135,8 +135,8 @@ out. The demo is available only from source.
 ## Actors and trust
 
 A [trusted app](trusted-apps.md) is a program that the owner trusts, by its own key, for one role with an
-end. For now warden only keeps the key and the role: no route takes a call signed by an app, so neither
-role can do anything yet.
+end. For now neither role can do anything: the only call that warden takes from an app reads the app's own
+roles.
 
 | Role | What the owner trusts it with | What it cannot do |
 |---|---|---|
@@ -789,7 +789,8 @@ the changes it records, so a change and its entries are committed together.
         once each and well formed, `Warden-Signature` is at most 4096
         characters (refused before decoding), and no `Authorization` header
         comes with them; the public key embedded in the signature is registered to
-        an agent that is not revoked; the timestamp is within 60 s of the broker's
+        an agent that is not revoked, or to a trusted app that is not removed
+        (below); the timestamp is within 60 s of the broker's
         clock; there is room to read the body now (503 otherwise) and it fits
         the route's limit (413 otherwise, before the signature is verified); the
         SSHSIG verifies in namespace `warden-request-v1`, with hash `sha512` or
@@ -885,6 +886,20 @@ the changes it records, so a change and its entries are committed together.
   and only possession of an enrolled signing key separates it from an
   agent. Keep the API port's grant as narrow as the agents that need it.
   Bearer-key agents keep requiring the owner's login.
+- **A [trusted app](trusted-apps.md) is a fourth kind of caller.** It signs its
+  calls as a key-signed agent does, with its own key and name, and the same
+  checks run in the same order. It needs no owner login either.
+    - An app is never taken for an agent, nor an agent for an app: a name and a
+        key are each of one of them. One query looks in both tables, so what a
+        peer learns from a public key stays the same: whether the key is
+        enrolled, not whose it is. If a key were in both, the broker would refuse it.
+    - The routes for agents refuse an app, and `GET /v1/apps/self` refuses
+        everyone else, with the fixed 401.
+    - Roles are read from the database for each request, so a role stops at its
+        end, and a removed app gets the answer of an unknown key at once.
+    - An app whose roles have all ended can still sign calls and read itself until
+        it is removed, and holds no role. Until then its key also has its share of
+        the bodies being read, as an agent without a grant does.
 - Grants are bound to the agent that requested them. Revoking an agent
   disables its key at once, ends its pending requests and grants, and wakes
   its waiting CLI calls.

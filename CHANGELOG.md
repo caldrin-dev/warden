@@ -27,6 +27,12 @@ the only way back**, and going back loses what happened since.
 - warden can sign in to a tailnet with that issuer, by a [Tailscale
   target](https://github.com/caldrin-dev/warden/blob/main/docs/1password-items.md#tailscale-target) that holds no secret. Doctor and
   `warden list` show the most that a call to it can be given. No agent can ask for a call yet.
+- An agent can ask you to [trust an app](docs/trusted-apps.md) by the app's own key, as a launcher or as
+  an approval screen, for a time that you choose. Only your passkey can approve it, on a page that says in
+  red what the role allows and shows the whole fingerprint of the key. Nothing uses the roles yet. The new
+  broker needs [migration 0012](docs/upgrading.md#upgrading-from-0380).
+- A trusted app can [sign calls](docs/trusted-apps.md#calling-warden) with its key, as agents do.
+  `GET /v1/apps/self` tells it which roles it holds, and until when. It is refused everywhere else.
 
 ### Changed
 
