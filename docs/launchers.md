@@ -146,20 +146,34 @@ it wrong: a name can hold `"`, `\`, `#` or `;`, which mean something there.
 
 - It says nothing of what only another project is enrolled for, and never has a secret. It gives no access.
 - **Left out** is a service or target that warden does not find, or whose item it can read but not use, such as one
-  with a missing or wrong field. So is a target without host keys, a user that the target does not take, a service
-  that stands for a provider's own API, such as Nomad's, and an origin or host longer than 300 bytes. The server's log
-  has one line for the registration, which says how many were left out and why. It does not mention what warden did
-  not find.
+  with a missing or wrong field. With the local policy file, a secret file that is missing or has the wrong
+  permissions is such a fault. Left out too is a target without host keys, a user that the target does not take, a
+  service that stands for a provider's own API, such as Nomad's, and an origin or host longer than 300 bytes. The
+  server's log has one line for the registration, which says how many were left out and why. It does not mention
+  what warden did not find. With the local policy file, an entry that cannot be used also gets a line of its own in
+  the log and an entry in the audit log: at most 10 of each in a minute for all faults of that backend, and the rest
+  are only counted.
 - The commit signer is left out if the [commit signing item](1password-items.md#commit-signing-key) does not have a
-  valid `tagger_name` and `tagger_email`, or its key could not sign. The same line of the log says why. If there is
-  no such item, it is left out without one. The private key never leaves warden.
+  valid `tagger_name` and `tagger_email`, or its key could not sign. A key could not sign if it is also the SSH CA
+  key or a release signing key. Nor could it if 1Password gives a commit signing item, SSH CA item or release
+  signing item that warden cannot parse, or several commit signing or SSH CA items, as warden then cannot tell that
+  the key is one of its own. With the local policy file, the same holds for a key file that is missing, has the
+  wrong permissions or holds no usable key. The same line of the log says why. If there is no commit signing item,
+  the signer is left out without a line. The private key never leaves warden.
 - An item with `list` set to `name` or `hidden` is in the answer like any other: you enrolled it for the project.
-- **Refused** with `503` is the whole registration if warden cannot read an item that it needs, as it cannot tell
-  then what the item says. That is so if 1Password does not answer, or all of it takes longer than 20 seconds. It
-  is also so for a fault of one item: 1Password gives something for it that warden cannot parse, a [pinned
-  catalog](postgres.md#replacing-policy) has no entry for it or another one, or a file of the local policy cannot be
-  read. For a project that may sign commits, the SSH CA item and every release signing item count too, as the key is
-  compared with theirs. **Repair the item:** until then no launch of such a project can be registered.
+- **Refused** with `503` is the whole registration if warden cannot get what it needs from the backend. That is
+  so if:
+  - 1Password does not answer or answers with an error, or all of the reads take longer than 20 seconds;
+  - 1Password reports for an item a state that warden does not know, or gives for a service or a target something
+    that warden cannot parse as an item;
+  - an item no longer matches the [pinned catalog](postgres.md#replacing-policy): it is gone, or a field that the
+    catalog names is missing or changed. One case differs: if the SSH CA item is gone, only the commit signer is
+    left out;
+  - the local policy file cannot be used, or the system fails to read it or a file that it names.
+
+  For a project that may sign commits, this counts for the commit signing item, the SSH CA item and every release
+  signing item too, as the key is compared with theirs. **Repair the fault:** until then no launch of such a
+  project can be registered.
 - Nothing is registered then, and the app can send the same registration again. The same holds if you change the
   project's enrolment at that moment.
 - What you change later does not reach a launch that is registered already. The next registration has it.

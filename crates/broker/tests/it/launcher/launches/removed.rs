@@ -33,7 +33,8 @@ async fn page(broker: &TestBroker, name: &str, only_role: bool) -> String {
 async fn is_over(broker: &TestBroker, launch: &TestLaunch) {
     let answer = renew(broker, launch).await;
     refused(&answer, StatusCode::GONE, "launch_over");
-    // It was closed already, so this changes nothing.
+    // The removal ended it: asked before `close`, which would end an open one itself.
+    assert_eq!(closed(broker).await, [launch.generation.to_string()]);
     let again = close(broker, launch).await;
     assert_eq!(again.status, StatusCode::NO_CONTENT, "{}", again.body);
     assert_eq!(closed(broker).await, [launch.generation.to_string()]);

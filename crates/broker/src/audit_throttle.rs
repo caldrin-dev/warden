@@ -249,14 +249,23 @@ where
 
     /// Write `event` for a call of `key` at `now` if the minute's allowance has
     /// room, and hold `tally` otherwise. Cannot change the outcome of the call,
-    /// which is decided already: see [`AuditLog::append_late`].
-    pub async fn record(&self, audit: &AuditLog, key: &K, now: i64, tally: V, event: AuditEvent) {
+    /// which is decided already: see [`AuditLog::append_late`]. Says whether there
+    /// was room, for a caller whose own log is to be bounded as the entries are.
+    pub async fn record(
+        &self,
+        audit: &AuditLog,
+        key: &K,
+        now: i64,
+        tally: V,
+        event: AuditEvent,
+    ) -> bool {
         if !self.note(key, now, tally) {
-            return;
+            return false;
         }
         if !audit.append_late(event).await {
             tracing::error!(key = ?key, "{} is not on record yet", self.what);
         }
+        true
     }
 
     /// Take what is due: per key, what earlier minutes held, and what the current

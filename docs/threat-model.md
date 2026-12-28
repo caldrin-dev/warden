@@ -174,16 +174,20 @@ have it read is bounded:
   Nomad cluster costs every Nomad item. The local backend reads its policy file again for each name. If the project
   may sign commits, the commit signing key is read too, with the SSH CA key and every release signing key to compare
   it with.
-- **At once**, one app has at most 2 registrations looked up, and all apps together 4. So at most 32 names are
-  looked up at a time, whatever the number of apps and connections.
+- **At once**, one app has at most 2 registrations looked up, and all apps together 4. So 1Password is asked
+  for at most 32 names at a time, whatever the number of apps and connections. Two launchers can hold all 4
+  places, and warden then refuses the registrations of every other launcher. Only registrations are refused
+  for that, and you enrolled both apps and can remove them.
 - **Over time**, one app begins at most 1,024 lookups in 15 minutes. Each counts from before its first read, also
   if the backend then fails or the app hangs up, neither of which leaves a launch that would count.
 
 A registration beyond these is refused with `429` before anything is read. The counts are in memory: a restart of
-warden forgets them, and the limits begin anew. An app that hangs up gives its place back at once, though a read of
-the local policy file that has begun still ends by itself. At
-worst approvals and signing get a slower answer from the backend. The limits do not stop a stolen key: remove the app
-for that.
+warden forgets them, and the limits begin anew. An app that hangs up gives its place back at once. With the local
+backend, the reads of files that it had begun still end by themselves, so the limit of 32 does not hold there for an
+app that hangs up again and again. Only the limit over time bounds it: about 1,024 × 8 = 8,192 reads for each app in
+15 minutes. Approvals and signing need the backend too. They get a slower answer from it, or are refused if it
+becomes slower than their own limits: 5 seconds for one request to 1Password, and 20 seconds for the reads of one
+commit signature. The limits do not stop a stolen key: remove the app for that.
 
 What a launcher may ask for is a [list that the operator
 enrols](trusted-apps.md#what-a-launcher-may-ask-for) on the server, by project and permission. It is there so

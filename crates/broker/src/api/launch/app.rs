@@ -46,6 +46,10 @@ const OPEN_LAUNCHES: i64 = 2 * LIVE_LAUNCHES;
 /// sessions again three times in that time.
 const RECENT_LAUNCHES: i64 = 4 * LIVE_LAUNCHES;
 
+// An app whose registrations work never meets the limit of its lookups before that of its launches.
+const _: () =
+    assert!(LOOKUP_WINDOW == LEASE && RECENT_LOOKUPS as u64 == RECENT_LAUNCHES.unsigned_abs());
+
 fn busy(why: String) -> Refused {
     Refused::Coded(StatusCode::TOO_MANY_REQUESTS, "busy", why)
 }

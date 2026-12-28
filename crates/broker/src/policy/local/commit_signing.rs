@@ -12,6 +12,9 @@ use crate::policy::{CommitSigningKey, CommitSigningPolicy, PolicyError, Tagger};
 /// What the section is called in a reason, as a title is for an item.
 const SECTION: &str = "commit_signing";
 
+/// The key's public half, and whose commits it signs or why the policy does not say.
+type Signer = (CommitSigningPolicy, Result<Tagger, String>);
+
 /// The section. Who signs is only told to a launcher, so signing goes on without it.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -59,17 +62,16 @@ impl Files {
 
     /// The public half of the commit signing key, if it is a key of its own, and whose it is.
     /// This backend has no release keys to compare it with. The key is dropped here.
-    pub(super) fn commit_signer(
-        &self,
-    ) -> Result<(CommitSigningPolicy, Result<Tagger, String>), PolicyError> {
+    /// `None` if the policy has no section.
+    pub(super) fn commit_signer(&self) -> Result<Option<Signer>, PolicyError> {
         let policy = self.policy()?;
-        let entry = policy
-            .commit_signing
-            .ok_or(PolicyError::NoCommitSigningKey)?;
+        let Some(entry) = policy.commit_signing else {
+            return Ok(None);
+        };
         let key = self.commit_signing(&entry)?;
         if let Some(ca) = &policy.ca {
             compare_with_ca(&key, self.ca(ca))?;
         }
-        Ok((key.policy()?, entry.tagger()))
+        Ok(Some((key.policy()?, entry.tagger())))
     }
 }
