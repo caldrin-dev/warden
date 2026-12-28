@@ -32,6 +32,7 @@ specified. Interfaces with a reference of their own are linked, not repeated.
 | `POST /v1/launch/deploy` | Enrolled launcher for this generation | [Approved deployments](proxy-operation.md#approved-deployments) |
 | Agent API (HTTPS, through Serve), including `GET /v1/offers` (what an agent may request, with the default and extra GitHub permissions), `GET /v1/offers/repository/{owner}/{name}` (account-specific GitHub permissions and whether GitHub tokens, commit signing and releases work for one repository), the release steps `POST /v1/release/{tag,manifest,publish}`, `POST /v1/permissions/check` (what the agent is allowed now) and `POST /v1/permissions/request` (ask for several permissions at once). `POST /v1/requests` also takes a request to [trust an app](trusted-apps.md) | Agents | [Agent protocol](agent-protocol.md), a complete specification with test vectors |
 | `GET /v1/apps/self` on the agent API | Trusted apps | [Calling warden](trusted-apps.md#calling-warden) |
+| `POST /v1/approver/enrolments`, `POST /v1/approver/enrolments/{id}/reveal`, `GET /v1/approver/enrolments/{id}`, `GET /v1/approver/devices`, `POST /v1/approver/devices/{id}/remove` on the agent API | Trusted apps with the role `approval_screen`: they carry the enrolment of an approver device, and list and remove those that they enrolled | [Enrolling](approver-devices.md#enrolling) |
 | SSH relay (SSH, through a Serve TCP forward) | Agents | [Below](#ssh-relay), and [using a relay grant](agent-protocol.md#relay-grants-kindrelay) |
 | Approval UI (HTTPS, through Serve) | The owner's browser | [Below](#approval-ui) |
 | `warden-server` commands | The operator | [Server commands](configuration.md#server-commands) |
@@ -116,6 +117,10 @@ stable API for other clients. The code is in
 | `POST /automatic/{id}/pause`, `POST /automatic/{id}/delete` | `{}` | Disable the rule and revoke its live grants. Owner identity and same-origin JSON are required. |
 | `GET /apps` | | The [trusted apps](trusted-apps.md#seeing-and-removing-apps), with their keys and roles, removed ones too. |
 | `POST /apps/{id}/remove`, `POST /apps/{id}/roles/{role}/remove` | `{}` | Removes a trusted app, or one of its roles. Takes no passkey. `404` if it is removed already. |
+| `GET /devices` | | The [approver devices](approver-devices.md), removed ones too, and the field for the code of a new one. |
+| `POST /devices/enrol/begin` | `{"code"}`: the check code, as the owner typed it | Finds the enrolment that has the code and starts a passkey ceremony bound to it and its key. Returns the app's name as `app` and its `label` for the approver device. 400 for what cannot be a code, 404 if no enrolment has it, 409 if two have it or the app lost its role, 429 after too many wrong codes. |
+| `POST /devices/enrol/finish` | `{"ceremony","credential"}` | Verifies the assertion and trusts the key. 409 if the enrolment is over, the app lost its role or the key was enrolled before. |
+| `POST /devices/{id}/remove` | `{}` | Removes an approver device. Takes no passkey. `404` if it is removed already. |
 | `GET /automatic/{id}/versions/{revision}` | | The historical scope and duration of that rule version. |
 | `GET /enroll` | | The page for enrolling a passkey. |
 | `POST /enroll/begin` | `{"code","label"}` | Spends an enrollment code and starts registration. |

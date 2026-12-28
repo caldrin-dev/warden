@@ -16,6 +16,7 @@ use super::{
     SoftAuthenticator, TEST_ORIGIN, TEST_OWNER, TEST_START, new_database,
 };
 use crate::approval::passkeys::Passkeys;
+use crate::approver::ApproverState;
 use crate::audit::AuditLog;
 use crate::config::Config;
 use crate::github_app::GithubApi;
@@ -101,11 +102,14 @@ struct Limits {
     relay_sessions_per_day: u32,
     github_token_per_hour: u32,
     github_api: GithubApi,
+    /// Whether it has a receipt key.
+    approver_devices: bool,
 }
 
 impl Default for Limits {
     fn default() -> Self {
         Self {
+            approver_devices: true,
             proxy: ProxyLimits::default(),
             requests: RequestLimits::default(),
             body_read_timeout: BodyReadTimeout::default(),
@@ -273,6 +277,32 @@ impl TestBroker {
     /// If any part of the setup fails.
     pub async fn without_relay() -> Self {
         Self::fresh(Limits::default(), None).await
+    }
+
+    /// Like [`TestBroker::without_relay`], also without `WARDEN_RECEIPT_KEY_FILE`: approver
+    /// devices are off.
+    ///
+    /// # Panics
+    /// If any part of the setup fails.
+    pub async fn without_approver_devices() -> Self {
+        let limits = Limits {
+            approver_devices: false,
+            ..Limits::default()
+        };
+        Self::fresh(limits, None).await
+    }
+
+    /// Like [`TestBroker::restart`], but the broker comes back with another receipt key.
+    ///
+    /// # Panics
+    /// If any part of the setup fails.
+    pub fn restart_with_another_receipt(self) -> impl Future<Output = Self> {
+        let directory = self
+            .db_path
+            .parent()
+            .expect("the database is in a directory");
+        std::fs::remove_file(super::receipt_file(directory)).expect("remove the receipt key");
+        self.restart()
     }
 
     /// Like [`TestBroker::new`], with the relay already running on an
@@ -587,7 +617,7 @@ impl TestBroker {
             audience,
             github: limits.github_api.clone(),
             repository_offers: Arc::new(RepositoryOfferCache::new()),
-            approver: Arc::default(),
+            approver: approver_state(directory, limits.approver_devices),
         };
         Box::pin(Ledger::new(&state).end_lost_calls())
             .await
@@ -615,6 +645,12 @@ impl TestBroker {
             relay,
         }
     }
+}
+
+/// The receipt key of the broker whose data is in `directory`, if approver devices are on.
+fn approver_state(directory: &std::path::Path, is_on: bool) -> Arc<ApproverState> {
+    let receipt = is_on.then(|| super::receipt_file(directory));
+    Arc::new(ApproverState::load(receipt.as_deref()).expect("receipt key"))
 }
 
 fn test_env(var: &str) -> Option<String> {

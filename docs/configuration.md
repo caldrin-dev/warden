@@ -277,6 +277,8 @@ need an initialized PostgreSQL deployment.
 | `agent revoke <name>` | Disables the agent, ends its pending requests and grants, and ends its relay sessions. A running server notices within about 30 seconds for waiting clients and within seconds for relay sessions. It revokes even if the audit log cannot be used, then prints the entries that could not be written and exits with an error; a running server writes them once the log works. | `WARDEN_DEPLOYMENT` |
 | `app list` | Lists the [trusted apps](trusted-apps.md): name, creation time, `trusted` or `removed@<time>`, the fingerprint of the key, and each role with `ends@`, `ended@` or `removed@<time>`. | `WARDEN_DEPLOYMENT` |
 | `app remove <name> [--role <role>]` | Removes a trusted app, or only its role `launcher` or `approval_screen`. A running server refuses its next call. It removes even if the audit log cannot be used, then prints the entry that could not be written and exits 1. | `WARDEN_DEPLOYMENT` |
+| `approver-device list` | Lists the [approver devices](approver-devices.md): id, `created@<time>`, `trusted` or `removed@<time>`, the SHA-256 of the key, the fingerprint of the receipt key that it learned, the app that enrolled it, and what that app calls it. | `WARDEN_DEPLOYMENT` |
+| `approver-device remove <id>` | Removes an approver device. Its key is never enrolled again. It removes even if the audit log cannot be used, then prints the entry that could not be written and exits 1. | `WARDEN_DEPLOYMENT` |
 | `audit verify [--from <file>]` | Checks the audit log's hash chain, and that it ends with the last entry warden recorded. Prints how many entries it has and the hash of the last. With `--from`, checks a file instead: an export, or the log of an earlier version. | `WARDEN_DEPLOYMENT`, except with `--from` |
 | `audit export` | Writes the log to standard output as JSON lines, verifying it on the way. | `WARDEN_DEPLOYMENT` |
 | `audit import <file>` | Moves the log that an earlier version kept in a file into the database, which must have none. Stop warden first. It waits 5 seconds, as `serve` does. Run it as the schema owner. The file is not changed. | `WARDEN_DEPLOYMENT` |
@@ -461,9 +463,8 @@ The server reads the file once, when it starts, and refuses to start if a named 
 read or is not such a key. The rules for the file are those of
 [the relay's host key](#the-relays-host-key).
 
-Not yet in use: no approver device can be enrolled, and nothing is signed with the key. Once
-they can, an approver device will trust only the key that it learned when it was enrolled, so
-another key will end every approver device until it is enrolled again.
+An approver device trusts only the key that it learned when it was enrolled. So another key ends
+every approver device: remove each on **Approver devices**, and enroll it again with a new key.
 
 ### Settings that are gone
 
@@ -483,7 +484,7 @@ the relay's host key in `/data/relay_host_ed25519`. Reuse that key: a new one en
 that are pinned to the old one.
 
 A deployment that an earlier version initialized and never started has no audience in its
-database, and does not start. If it has an audience file, apply migrations 0009 to 0015, then, as the
+database, and does not start. If it has an audience file, apply migrations 0009 to 0016, then, as the
 owner of the schema, set `audience` to the file's content where it is null:
 `UPDATE broker_identity SET audience = '<content>' WHERE audience IS NULL`. Otherwise run
 `init-database` again and use the new deployment.

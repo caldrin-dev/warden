@@ -429,7 +429,7 @@ a fixed template](docs/native-controller.md#nomad) without receiving an ACL toke
 | [Agent instructions](docs/agent-instructions.md) | The rules an agent follows to ask for access, which `warden prime` prints with what the broker offers it; a session-start hook, a one-line rule or a block to paste. |
 | [Examples](docs/agent-examples.md) | An SSH deployment and an API call, end to end. |
 | [Agent protocol](docs/agent-protocol.md) | The agent API, for writing another client. |
-| [Approver devices](docs/approver-devices.md) | What a phone and the broker will sign for an approval, byte for byte, with test vectors. The exchange is not built yet. |
+| [Approver devices](docs/approver-devices.md) | Enrolling a phone that will sign your approvals, and what it and the broker sign, byte for byte, with test vectors. A phone cannot approve yet. |
 | [Verifying a release](docs/verifying-releases.md) | Checking signatures and attestations on the CLI, the image and the tags. |
 | [Reproducing a build](docs/reproducing-builds.md) | Rebuilding a release and comparing it with what was published. |
 | [External interfaces](docs/interfaces.md) | Everything warden accepts and calls, with the approval UI's routes and the SSH relay. |

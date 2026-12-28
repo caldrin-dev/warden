@@ -31,6 +31,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use url::Url;
 use warden_broker::approval::passkeys::Passkeys;
+use warden_broker::approver::{self, ApproverState};
 use warden_broker::audit::{self, AuditLog};
 use warden_broker::config::Config;
 use warden_broker::github_app::GithubApi;
@@ -119,6 +120,14 @@ async fn private_dir(path: &Path) -> Result<()> {
         .create(path)
         .await
         .with_context(|| format!("creating {}", path.display()))
+}
+
+/// The state of approver devices, with a new receipt key in `dir`.
+async fn approver_state(dir: &Path) -> Result<Arc<ApproverState>> {
+    let path = dir.join("receipt_ed25519");
+    private_file(&path, &approver::new_receipt_file()?).await?;
+    let state = tokio::task::spawn_blocking(move || ApproverState::load(Some(&path))).await?;
+    Ok(Arc::new(state.context("loading the receipt key")?))
 }
 
 /// Create `path`, readable only by this user.
@@ -393,7 +402,7 @@ impl Prepared {
             github: GithubApi::public(),
             repository_offers: Arc::new(RepositoryOfferCache::new()),
             ceilings: requests.ceilings(),
-            approver: Arc::default(),
+            approver: approver_state(dir.path()).await?,
         };
         let (api, approval) = build_routers(state);
 

@@ -12,16 +12,17 @@
 //! passkey is enrolled.
 
 mod assertion;
+mod device;
 mod set;
+mod table;
 
 pub use self::assertion::Assertion;
 pub(crate) use self::assertion::Enrolled;
 pub(super) use self::set::SetBinding;
+use self::table::{Ceremonies, Ceremony};
 pub use super::checked::ApprovalBinding;
 
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 use std::time::Duration;
 
 use sha2::{Digest as _, Sha256};
@@ -29,9 +30,9 @@ use sqlx::{PgPool, Row as _};
 use url::Url;
 use warden_broker_proto::Id;
 use webauthn_rs::prelude::{
-    CreationChallengeResponse, CredentialID, Passkey, PasskeyAuthentication, PasskeyRegistration,
-    PublicKeyCredential, RegisterPublicKeyCredential, RequestChallengeResponse, Uuid, Webauthn,
-    WebauthnBuilder, WebauthnError,
+    CreationChallengeResponse, CredentialID, Passkey, PasskeyAuthentication, PublicKeyCredential,
+    RegisterPublicKeyCredential, RequestChallengeResponse, Uuid, Webauthn, WebauthnBuilder,
+    WebauthnError,
 };
 
 use crate::audit::{AuditError, AuditEvent, AuditLog};
@@ -52,21 +53,6 @@ const BASE32: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
 /// Longest passkey label, in characters.
 const LABEL_MAX: usize = 64;
-
-/// Approval ceremonies one request can have at once; beginning another drops its
-/// oldest. The owner needs one at a time, so a request cannot crowd out the others,
-/// however often it is begun, and the newest prompt on it always works.
-const MAX_CEREMONIES_PER_REQUEST: usize = 4;
-
-/// Approval ceremonies kept at once, only to bound memory. A request that has ended
-/// keeps its ceremonies until they expire, so what counts is the requests begun in the
-/// last 120 s, 4 ceremonies each: with an agent's default 10 new requests per 10
-/// minutes, that takes about 26 agents all spending their allowance at once.
-const MAX_APPROVAL_CEREMONIES: usize = 1024;
-
-/// Enrollment ceremonies kept at once, apart from approvals: each one spends a code
-/// that only the server's command line makes.
-const MAX_REGISTRATION_CEREMONIES: usize = 8;
 
 /// `WebAuthn` user handle of the owner. There is exactly one user, so it is a
 /// constant; it identifies nothing beyond "the warden owner".
@@ -183,55 +169,13 @@ pub struct PasskeyInfo {
     pub created_at: i64,
 }
 
-enum Ceremony {
-    Registration {
-        label: String,
-        state: PasskeyRegistration,
-    },
-    Approval {
-        binding: ApprovalBinding,
-        state: PasskeyAuthentication,
-    },
-    AutomaticRule {
-        digest: String,
-        state: PasskeyAuthentication,
-    },
-    Set {
-        binding: SetBinding,
-        state: PasskeyAuthentication,
-    },
-}
-
-struct Pending {
-    ceremony: Ceremony,
-    expires_at: i64,
-    /// Order of beginning: the clock has only whole seconds.
-    begun: u64,
-}
-
-impl Pending {
-    fn is_registration(&self) -> bool {
-        matches!(self.ceremony, Ceremony::Registration { .. })
-    }
-
-    /// Whether it decides the request, or the set, with the id `decided`.
-    fn is_approval_of(&self, decided: &Id) -> bool {
-        match &self.ceremony {
-            Ceremony::Approval { binding, .. } => binding.request_id == *decided,
-            Ceremony::Set { binding, .. } => binding.set == *decided,
-            Ceremony::Registration { .. } | Ceremony::AutomaticRule { .. } => false,
-        }
-    }
-}
-
 /// Passkey enrollment and approval ceremonies.
 pub struct Passkeys {
     webauthn: Webauthn,
     pool: PgPool,
     audit: Arc<AuditLog>,
     clock: Arc<dyn Clock>,
-    ceremonies: Mutex<HashMap<Id, Pending>>,
-    begun: AtomicU64,
+    ceremonies: Ceremonies,
 }
 
 impl Passkeys {
@@ -261,8 +205,7 @@ impl Passkeys {
             pool,
             audit,
             clock,
-            ceremonies: Mutex::new(HashMap::new()),
-            begun: AtomicU64::new(0),
+            ceremonies: Ceremonies::default(),
         })
     }
 
@@ -344,9 +287,11 @@ impl Passkeys {
         if spent.rows_affected() != 1 {
             return Err(PasskeyError::BadCode);
         }
-        let id = self.insert(Ceremony::Registration { label, state }, now)?;
+        let id = self
+            .ceremonies
+            .insert(Ceremony::Registration { label, state }, now)?;
         if let Err(e) = tx.commit().await {
-            self.lock()?.remove(&id);
+            self.ceremonies.forget(&id)?;
             return Err(AuditError::from(e).into());
         }
         Ok((id, options))
@@ -448,7 +393,7 @@ impl Passkeys {
             .webauthn
             .start_passkey_authentication(&passkeys)
             .map_err(PasskeyError::Verification)?;
-        let id = self.insert(ceremony(state), now)?;
+        let id = self.ceremonies.insert(ceremony(state), now)?;
         Ok((id, options))
     }
 
@@ -458,8 +403,7 @@ impl Passkeys {
     /// # Errors
     /// [`PasskeyError::Internal`] if the ceremony table is unusable.
     pub fn forget_request(&self, request: &Id) -> Result<(), PasskeyError> {
-        self.lock()?.retain(|_, p| !p.is_approval_of(request));
-        Ok(())
+        self.ceremonies.forget_all_of(request)
     }
 
     /// Take approval `ceremony` out for finishing, so that its binding can be
@@ -618,72 +562,9 @@ impl Passkeys {
             .collect()
     }
 
-    fn lock(&self) -> Result<MutexGuard<'_, HashMap<Id, Pending>>, PasskeyError> {
-        self.ceremonies
-            .lock()
-            .map_err(|_| PasskeyError::Internal("ceremony table lock poisoned"))
-    }
-
-    /// Drop expired ceremonies and keep `ceremony`, if there is room for one of its kind.
-    fn insert(&self, ceremony: Ceremony, now: i64) -> Result<Id, PasskeyError> {
-        let mut map = self.lock()?;
-        map.retain(|_, p| p.expires_at > now);
-        let decided = match &ceremony {
-            Ceremony::Approval { binding, .. } => Some(&binding.request_id),
-            Ceremony::Set { binding, .. } => Some(&binding.set),
-            Ceremony::Registration { .. } | Ceremony::AutomaticRule { .. } => None,
-        };
-        if let Some(decided) = decided {
-            make_room_for_approval(&mut map, decided);
-        }
-        let full = if matches!(ceremony, Ceremony::Registration { .. }) {
-            registrations(&map) >= MAX_REGISTRATION_CEREMONIES
-        } else {
-            map.len() - registrations(&map) >= MAX_APPROVAL_CEREMONIES
-        };
-        if full {
-            return Err(PasskeyError::Busy);
-        }
-        let id = Id::random();
-        map.insert(
-            id.clone(),
-            Pending {
-                ceremony,
-                expires_at: now + CEREMONY_TTL_SECS,
-                begun: self.begun.fetch_add(1, Ordering::Relaxed),
-            },
-        );
-        Ok(id)
-    }
-
-    /// Remove ceremony `id` (it is single use) and return it if still live.
+    /// Take ceremony `id` out for finishing: it is single use.
     fn take(&self, id: &Id) -> Result<Ceremony, PasskeyError> {
-        let pending = self
-            .lock()?
-            .remove(id)
-            .ok_or(PasskeyError::CeremonyExpired)?;
-        if pending.expires_at <= self.clock.now() {
-            return Err(PasskeyError::CeremonyExpired);
-        }
-        Ok(pending.ceremony)
-    }
-}
-
-fn registrations(map: &HashMap<Id, Pending>) -> usize {
-    map.values().filter(|p| p.is_registration()).count()
-}
-
-/// Drop the oldest ceremonies of `request` until another one fits its limit.
-fn make_room_for_approval(map: &mut HashMap<Id, Pending>, request: &Id) {
-    let mut own: Vec<(u64, Id)> = map
-        .iter()
-        .filter(|(_, p)| p.is_approval_of(request))
-        .map(|(id, p)| (p.begun, id.clone()))
-        .collect();
-    own.sort_unstable_by_key(|(begun, _)| *begun);
-    let excess = (own.len() + 1).saturating_sub(MAX_CEREMONIES_PER_REQUEST);
-    for (_, id) in own.into_iter().take(excess) {
-        map.remove(&id);
+        self.ceremonies.take(id, self.clock.now())
     }
 }
 

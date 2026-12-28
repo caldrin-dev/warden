@@ -1,20 +1,27 @@
 //! What the broker holds for approver devices (`docs/approver-devices.md`): its receipt key,
-//! for signing what it tells an approver device. An unencrypted OpenSSH Ed25519 key in the
+//! which signs what it tells an approver device, the enrolments under way, and the approver
+//! devices that the owner enrolled. The receipt key is an unencrypted OpenSSH Ed25519 key in the
 //! secret file that `WARDEN_RECEIPT_KEY_FILE` names, which warden only reads, under the rules of
 //! the [relay's host key](crate::relay::host_key). Without the setting, approver devices are
-//! off. Nothing is signed with it yet.
+//! off.
 
 use std::fmt;
 use std::path::Path;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use ed25519_dalek::{Signer as _, SigningKey};
 use ssh_key::{HashAlg, PrivateKey};
 use zeroize::Zeroizing;
 
+use self::enrolment::Enrolments;
 use crate::relay::host_key::{self, HostKeyError};
 
-// Nothing takes the key of an approver device yet, so only tests build this.
-#[cfg(test)]
-mod device_key;
+pub(crate) mod device_key;
+pub(crate) mod enrolment;
+pub(crate) mod store;
+
+pub use self::store::{DeviceInfo, list};
 
 /// The setting that names the receipt key file.
 pub(crate) const SETTING: &str = "WARDEN_RECEIPT_KEY_FILE";
@@ -61,12 +68,35 @@ impl ReceiptKey {
     pub(crate) fn fingerprint(&self) -> &str {
         &self.fingerprint
     }
+
+    /// The 32 bytes of the public key: the `R` of a check code. `None` for a key that is not
+    /// Ed25519, which neither [`ReceiptKey::generate`] nor [`ReceiptKey::load`] gives.
+    pub(crate) fn public(&self) -> Option<[u8; 32]> {
+        Some(self.key.public_key().key_data().ed25519()?.0)
+    }
+
+    /// The Ed25519 signature of `message`, base64. `None` as for [`ReceiptKey::public`].
+    pub(crate) fn sign(&self, message: &str) -> Option<String> {
+        let pair = self.key.key_data().ed25519()?;
+        let seed = Zeroizing::new(pair.private.to_bytes());
+        let signature = SigningKey::from_bytes(&seed).sign(message.as_bytes());
+        Some(STANDARD.encode(signature.to_bytes()))
+    }
+}
+
+/// The content of a file with a new receipt key, as [`ApproverState::load`] reads it.
+///
+/// # Errors
+/// The key cannot be made.
+pub fn new_receipt_file() -> Result<Zeroizing<String>, HostKeyError> {
+    ReceiptKey::generate()?.file_content()
 }
 
 /// What the broker holds for approver devices.
 #[derive(Debug, Default)]
 pub struct ApproverState {
     receipt: Option<ReceiptKey>,
+    enrolments: Enrolments,
 }
 
 impl ApproverState {
@@ -76,7 +106,10 @@ impl ApproverState {
     /// The file that `path` names cannot be read, or is not a key that warden takes.
     pub fn load(path: Option<&Path>) -> Result<Self, HostKeyError> {
         let receipt = path.map(ReceiptKey::load).transpose()?;
-        Ok(Self { receipt })
+        Ok(Self {
+            receipt,
+            enrolments: Enrolments::default(),
+        })
     }
 
     /// The fingerprint of the receipt key, if approver devices are on.
@@ -84,18 +117,26 @@ impl ApproverState {
     pub fn receipt_fingerprint(&self) -> Option<&str> {
         self.receipt.as_ref().map(ReceiptKey::fingerprint)
     }
+
+    /// The receipt key, if approver devices are on.
+    pub(crate) const fn receipt(&self) -> Option<&ReceiptKey> {
+        self.receipt.as_ref()
+    }
+
+    /// The enrolments under way.
+    pub(crate) const fn enrolments(&self) -> &Enrolments {
+        &self.enrolments
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
-    use ed25519_dalek::{Signer as _, SigningKey};
     use p256::ecdsa::signature::Verifier as _;
     use p256::ecdsa::{Signature, VerifyingKey};
     use ssh_key::PrivateKey;
     use ssh_key::private::Ed25519Keypair;
-    use zeroize::Zeroizing;
 
     use super::ReceiptKey;
 
@@ -121,23 +162,10 @@ mod tests {
         ReceiptKey::new(PrivateKey::new(pair.into(), "").unwrap())
     }
 
-    /// The public half of `receipt`: the `R` of a check code.
-    fn public_half(receipt: &ReceiptKey) -> Option<[u8; 32]> {
-        Some(receipt.key.public_key().key_data().ed25519()?.0)
-    }
-
-    /// The Ed25519 signature of `message` by `receipt`, base64.
-    fn signed(receipt: &ReceiptKey, message: &str) -> Option<String> {
-        let pair = receipt.key.key_data().ed25519()?;
-        let seed = Zeroizing::new(pair.private.to_bytes());
-        let signature = SigningKey::from_bytes(&seed).sign(message.as_bytes());
-        Some(STANDARD.encode(signature.to_bytes()))
-    }
-
     #[test]
     fn receipt_signature_vectors() {
         let receipt = test_receipt();
-        let half = public_half(&receipt).unwrap();
+        let half = receipt.public().unwrap();
         let public = STANDARD.encode(half);
         assert_eq!(public, "11l5O7wTooGagnx2rbb7qKSa7gB/SfLQmS2ZuCWtLEg=");
         assert!(DOC.contains(&public));
@@ -156,7 +184,7 @@ mod tests {
                 "FFto2rffqLZ1Ox4fyvWExUtNCFx4eNzlO+ilod8Z72DIB3WkCcda7BKdKL87ZajdHuMPzyrM3WLyLuX7gBd6Aw==",
             ),
         ] {
-            let signature = signed(&receipt, documented(first));
+            let signature = receipt.sign(documented(first));
             assert_eq!(signature.as_deref(), Some(expected), "{first}");
             assert!(DOC.contains(expected), "{first}");
         }

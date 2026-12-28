@@ -40,6 +40,7 @@ mod automatic;
 mod checked;
 mod choose;
 mod decision;
+mod devices;
 mod github_token;
 pub(crate) mod grant;
 mod operation;
@@ -59,7 +60,9 @@ const SCRIPT: &str = concat!(
     "\n",
     include_str!("sets.js"),
     "\n",
-    include_str!("github-picker.js")
+    include_str!("github-picker.js"),
+    "\n",
+    include_str!("devices.js")
 );
 
 /// The stylesheet, served as `/static/warden.css`.
@@ -123,6 +126,7 @@ pub fn router(state: AppState) -> Router {
         .route("/automatic/{id}/delete", post(automatic::delete))
         .route("/apps/{id}/remove", post(apps::remove))
         .route("/apps/{id}/roles/{role}/remove", post(apps::remove_role))
+        .route("/devices/{id}/remove", post(devices::remove))
         .route("/sets/{token}/deny", post(sets::deny));
     Router::new()
         .route("/sets/{token}", get(sets::page))
@@ -150,6 +154,9 @@ pub fn router(state: AppState) -> Router {
             get(automatic::version),
         )
         .route("/apps", get(apps::page))
+        .route("/devices", get(devices::page))
+        .route("/devices/enrol/begin", post(devices::begin))
+        .route("/devices/enrol/finish", post(devices::finish))
         .route("/enroll", get(enroll_page))
         .route("/enroll/begin", post(enroll_begin))
         .route("/enroll/finish", post(enroll_finish))
