@@ -1,0 +1,155 @@
+//! The pages that list a call of a trusted app: a short one, and one whose values are as long as
+//! they get.
+
+use maud::Html;
+use warden_broker_proto::launch::call::{CallAccess, CallAction};
+use warden_broker_proto::{Access, CreateRequest, Goal, Window};
+
+use super::super::{history, pending, unavailable};
+use super::{
+    Destination, HistoryEntry, LinkHosts, NOW, PendingEntry, agent, fingerprint, goal, id,
+    long_goal, operation_fixtures,
+};
+use crate::operation::EndedBy;
+use crate::requests::history::Details;
+use crate::requests::{ActiveOperation, ActiveOperations, ApprovedCall, Ended, OperationState};
+
+const APP: &str = "desk-app";
+const WHY: &str = "File the bug that the nightly build found";
+
+fn call(repository: &str, path: &str, right: &str, label: &str) -> CallAccess {
+    CallAccess {
+        app: id(30),
+        project: id(31),
+        project_label: label.parse().unwrap(),
+        repository: repository.parse().unwrap(),
+        repository_id: Some(1001),
+        session: id(32),
+        generation: id(33),
+        action: CallAction::Github {
+            method: "POST".to_owned(),
+            path: path.to_owned(),
+            right: right.to_owned(),
+        },
+        digest: "a".repeat(64).parse().unwrap(),
+    }
+}
+
+fn short() -> CallAccess {
+    let path = "/repos/example/service/issues";
+    call("example/service", path, "issues:write", "service")
+}
+
+/// The longest names of a repository, and a path of 512 bytes.
+fn long() -> CallAccess {
+    let owner = "example-".repeat(5);
+    let name = "long-service-name-".repeat(6);
+    let repository = format!("{}/{}", &owner[..39], &name[..100]);
+    let mut path = format!("/repos/{repository}/contents/");
+    path.push_str(&"generated-directory/".repeat(30));
+    path.truncate(512);
+    let right = "actions:write,contents:write,issues:write,metadata:read,pull_requests:write";
+    call(&repository, &path, right, &"long-project-".repeat(4))
+}
+
+fn request(access: CallAccess, goal: Goal) -> CreateRequest {
+    CreateRequest {
+        goal,
+        access: Access::Call(Box::new(access)),
+        window: Window::M15,
+        session: None,
+        link: None,
+    }
+}
+
+fn waiting(access: CallAccess, goal: Goal) -> PendingEntry {
+    PendingEntry {
+        id: id(1),
+        agent: agent(APP),
+        fingerprint: fingerprint(1),
+        destination: Some(Destination::Operation(access.digest.clone())),
+        request: request(access, goal),
+        expires_at: NOW + 240,
+    }
+}
+
+fn approved(access: CallAccess, goal: Goal) -> ActiveOperation {
+    ActiveOperation {
+        request: id(2),
+        agent: agent(APP),
+        fingerprint: fingerprint(2),
+        goal,
+        access: ApprovedCall::App(Box::new(access)),
+        state: OperationState::Ready,
+        live_until: NOW + 240,
+        auto_approved: false,
+        automatic_rule: None,
+    }
+}
+
+fn past(access: CallAccess, goal: Goal, status: &str, ended: Option<EndedBy>) -> HistoryEntry {
+    HistoryEntry {
+        id: id(3),
+        agent: agent(APP),
+        fingerprint: fingerprint(3),
+        request: request(access, goal),
+        status: status.to_owned(),
+        created_at: NOW - 600,
+        granted_secs: None,
+        details: Details {
+            ended: ended.map(|by| Ended {
+                by,
+                answer_secs: 1800,
+            }),
+            ..Details::default()
+        },
+    }
+}
+
+fn access(access: CallAccess, goal: Goal) -> Html {
+    let calls = ActiveOperations {
+        readable: vec![approved(access, goal)],
+        unreadable: Vec::new(),
+    };
+    operation_fixtures::access(&calls, 3, NOW)
+}
+
+pub(super) fn pages() -> Vec<(&'static str, Html)> {
+    let hosts = LinkHosts::default();
+    let entries = [
+        past(short(), goal(WHY), "pending", None),
+        past(short(), goal(WHY), "approved", None),
+        past(short(), goal(WHY), "denied", None),
+        past(short(), goal(WHY), "cancelled", Some(EndedBy::LaunchClosed)),
+        past(short(), goal(WHY), "expired", Some(EndedBy::NoAnswer)),
+    ];
+    let of = |status: usize| history(&entries[status..], &hosts);
+    vec![
+        (
+            "pending-app-call",
+            pending(&[waiting(short(), goal(WHY))], &hosts, NOW),
+        ),
+        (
+            "pending-app-call-long",
+            pending(&[waiting(long(), long_goal())], &hosts, NOW),
+        ),
+        ("grants-app-call", access(short(), goal(WHY))),
+        ("grants-app-call-long", access(long(), long_goal())),
+        ("history-app-call-waiting", of(0)),
+        ("history-app-call-approved", of(1)),
+        ("history-app-call-denied", of(2)),
+        ("history-app-call-cancelled", of(3)),
+        ("history-app-call-expired", of(4)),
+        (
+            "history-app-call-long",
+            history(&[past(long(), long_goal(), "approved", None)], &hosts),
+        ),
+        (
+            "approve-app-call-not-held",
+            unavailable(
+                "the broker does not hold this call, so it cannot be approved. The app can ask \
+                 again",
+            ),
+        ),
+    ]
+}
