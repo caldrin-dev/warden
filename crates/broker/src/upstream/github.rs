@@ -66,6 +66,20 @@ impl Call {
     pub(crate) fn action(&self) -> &Action {
         &self.action
     }
+
+    /// Without the question mark. Empty if there is none.
+    pub(crate) fn query(&self) -> &str {
+        self.resource.split_once('?').map_or("", |(_, query)| query)
+    }
+
+    /// The body as it is sent.
+    pub(crate) fn body(&self) -> &[u8] {
+        match &self.payload {
+            Payload::Empty => &[],
+            Payload::Json(text) => text.as_bytes(),
+            Payload::Octets(bytes) => bytes,
+        }
+    }
 }
 
 /// The call in `data`, with the rights it needs. Whether it is approved is for [`execute`].
