@@ -77,8 +77,10 @@ warden protects against an agent that holds standing credentials, against
 an agent that approves its own access, and against secrets leaking to the
 agent or to notification services. Grants are bounded in time and scope and
 are audited. The owner's passkey authorizes individual approvals and
-every version of an automatic approval rule. An [approver device](#approval-binding), which only the
-passkey enrols, can approve ordinary requests too, and one of them can save a rule. Separately, the broker operator
+automatic approval rules. An [approver device](#approval-binding), which only the
+passkey enrols, can approve ordinary requests too. Every version of a rule is authorized by the passkey,
+or by an approver device that approves a permission asked ahead, which never replaces a rule that is
+paused or needs review. Separately, the broker operator
 can allow an exact device GET at enrolment. This is standing access.
 
 warden does **not** protect against:
@@ -487,8 +489,9 @@ could show one thing and have the passkey sign another, and needs no signature t
         that learned the earlier one.
     - Removing one needs the owner login or the app that enrolled it, and no passkey, as it only ends
         trust.
-    - Removing one does not stop the rules that it saved. **Approver devices** lists those that still
-        approve requests, also after the removal, and so does `warden-server approver-device remove`.
+    - Removing a phone ends neither the rules it saved nor the access it approved. End those on Access.
+        **Approver devices** lists the rules that still approve requests, also after the removal, and so
+        does `warden-server approver-device remove`.
 - **An approval screen reads what the owner's page alone got until now.** An app with the role
   `approval_screen` can read [the text of any waiting request](approver-devices.md#getting-a-statement) whose
   ID it knows, whichever agent made it: the goal, the session, the link, and all that a call through
@@ -999,6 +1002,7 @@ These were recorded during implementation and are accepted for this release.
 - **A rule outlives the approver device that saved it.** Whoever has an unlocked approver device can save a rule
   that approves again and again, until its end. The notification and the list on **Approver devices** are what tells
   the owner. Stop the rule under Saved rules on **Access**.
+  Removing a phone ends neither the rules it saved nor the access it approved. End those on Access.
 - **Confirming on the approver device that is being enrolled catches a wrong or malicious app, not a
   compromised system.** The system shows both the code and the page, and can change either. The passkey on
   another device does not help against an approver device that lies about its own code: it helps against one

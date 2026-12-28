@@ -293,6 +293,9 @@ as when the database did not confirm the commit. There is no receipt then. The a
 decision is not confirmed, and the owner sees on **Pending**, **Access** and **History** whether it was
 approved. The broker gives an outcome once: one that was lost on the way cannot be asked for again.
 
+One `503` without a `code` means that nothing happened: the broker's clock is wrong, and `error` says so.
+While the clock is wrong, the broker refuses a decision before it reads it, and the challenge is not used up.
+
 An approval has the same audit entries as one with the passkey, but names the approver device and the
 app in its place. When it saves a rule, [a notification](notifications.md) tells the owner, as a rule
 lasts. The rule stays if the notification fails. **History** names
@@ -311,6 +314,11 @@ A denial gives no access, so no approver device signs it, there is no receipt, a
 broker has no receipt key. The audit entry `denied` and **History** name the app. If the audit log cannot be written, the
 request is denied all the same and `message` says so. The answer is `404` with the code `not_pending` when
 no such request waits. The identifier of several requests that were made together denies none of them.
+
+While the broker's clock is wrong, the answer is `503` without a `code`, `error` says so, and nothing was
+denied. **Any other `503` or `500` without a `code` can mean that the broker does not know** whether the
+request was denied, such as when the database did not confirm the commit. The owner sees on **Pending** and
+**History** what became of it.
 
 ## How an approver device gets the messages
 
@@ -464,9 +472,10 @@ without the passkey, also while the server's clock is wrong. On the server,
 never enrolled again: to come back, an approver device needs a new key. Removing an app, or its role, does
 not remove the approver devices that it enrolled.
 
-**Removing an approver device does not stop the rules that it saved.** **Approver devices** lists those that
-still approve requests, also for one that was removed, and the command prints them. Stop each under Saved rules on
-**Access**.
+**Removing a phone ends neither the rules it saved nor the access it approved. End those on Access.**
+**Approver devices** lists the rules that still approve requests, also for a phone that was removed, and
+the command prints them. Stop each under Saved rules on **Access**, and revoke there the access that is
+still live.
 
 ### Errors
 

@@ -399,7 +399,8 @@ An operator can authorize a [native controller](docs/native-controller.md)
 to approve individual operations for verified local sessions. This is a
 separate trust decision. No controller or permissions exist on upgrade.
 Agents can request [Nomad job names and status](docs/agent-usage.md#nomad-workload-counts)
-with a 15-minute API grant. Only your passkey, or a [phone that you enrolled](docs/approver-devices.md), can save a recurring rule.
+with a 15-minute API grant. Only a passkey decision can save a recurring rule from such a request.
+A [phone that you enrolled](docs/approver-devices.md) saves one only by approving a permission asked ahead.
 
 On macOS, the [standalone launcher](docs/agent-usage.md#standalone-launcher)
 can run the stock Nomad CLI, or a single program such as `curl` for [Tailscale's
@@ -407,7 +408,7 @@ API](docs/agent-usage.md#tailscales-api), without a controller. It runs no shell
 tool that starts other programs, such as Terraform. Request an exact operation
 up front or review it when the tool sends the request. Each operation is a
 [request](docs/proxy-operation.md#a-call-is-a-request) like any other: the owner finds it
-in Pending and History, and decides on it with a passkey. [Upgrade the broker and CLI](docs/upgrading.md#upgrading-to-0350)
+in Pending and History, and decides on it with a passkey, or on an [approver device](docs/approver-devices.md). [Upgrade the broker and CLI](docs/upgrading.md#upgrading-to-0350)
 before using device login. Operators can bind launcher policy to a
 [trusted device](docs/trusted-devices.md). Every process on that device
 shares the identity and can ask for operations with it.
@@ -447,8 +448,9 @@ a fixed template](docs/native-controller.md#nomad) without receiving an ACL toke
 
 ## Security
 
-- **An agent can only ask.** Your passkey, or for ordinary requests a phone that you enrolled with it, authorizes individual
-  approvals and automatic approval rules. A [broker file](docs/github-app.md#file-managed-approvals)
+- **An agent can only ask.** Your passkey authorizes individual approvals and automatic approval
+  rules. A phone that you enrolled with it can approve ordinary requests too, and saves a rule only by
+  approving a permission asked ahead. A [broker file](docs/github-app.md#file-managed-approvals)
   can reduce GitHub installation access. Increases require a passkey.
   [Installation rules](docs/github-app.md#installation-rules)
   can cover every GitHub repository and future permission of one installation. The approval pages
