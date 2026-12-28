@@ -1,10 +1,13 @@
 //! What registrations can have the secret backend read, at once and over time.
 
+use std::pin::pin;
+use std::time::Duration;
+
 use futures_util::StreamExt as _;
 use futures_util::stream::FuturesUnordered;
 use warden_broker::load::{LOOKUPS, LOOKUPS_PER_APP, RECENT_LOOKUPS};
 use warden_broker::requests::Clock as _;
-use warden_broker::testkit::wait::{pass, within_hang};
+use warden_broker::testkit::wait::{HANG, pass, within_hang};
 
 use super::*;
 
@@ -180,7 +183,7 @@ async fn the_kinds_are_looked_up_side_by_side() {
     let (answer, ()) = tokio::join!(register(&launcher), async {
         until_read(&broker, reads + 8).await;
         // Whatever else could begin does so before the time is over.
-        pass(std::time::Duration::from_secs(20)).await;
+        pass(Duration::from_secs(20)).await;
     });
     refused(&answer, StatusCode::SERVICE_UNAVAILABLE, "unavailable");
     assert_eq!(broker.backend.policy_reads(), reads + 8);
@@ -195,15 +198,37 @@ async fn lookups_that_take_20_seconds_are_given_up() {
     let entries = json!([service(PROJECT, "monitor", "GET")]);
     let launcher = TestLauncher::new(&broker, "desk-app", &entries).await;
     let held = broker.backend.hold_policy_reads();
-    let limit = std::time::Duration::from_secs(20);
+    let (second, rounding) = (Duration::from_secs(1), Duration::from_millis(2));
+    let limit = 20 * second;
+    // From here on time passes only as this test says: tokio does not move a paused clock by
+    // itself while blocking work runs. If the answer never comes, the work gives up after `HANG`,
+    // and `within_hang` fails the test.
+    tokio::time::pause();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let frozen = tokio::task::spawn_blocking(move || released.recv_timeout(HANG));
     let asked = tokio::time::Instant::now();
-    let (answer, ()) = tokio::join!(register(&launcher), async {
-        until_read(&broker, 1).await;
-        pass(limit).await;
-    });
-    // Those 20 seconds passed at once. A longer limit would take what is left of it.
+    let mut answer = pin!(register(&launcher));
+    tokio::select! {
+        biased;
+        _ = &mut answer => panic!("answered while the backend hangs"),
+        () = until_read(&broker, 1) => {}
+    }
+    // Timers have a resolution of a millisecond.
+    tokio::time::advance(19 * second + rounding).await;
+    // The answer goes on being asked for while the database is.
+    tokio::select! {
+        biased;
+        _ = &mut answer => panic!("given up before 20 seconds"),
+        () = nothing_is_registered(&broker) => {}
+    }
+    tokio::time::advance(second).await;
+    let answer = within_hang("the answer after 20 seconds", answer).await;
+    // A longer limit is only reached once the clock moves by itself again.
     let waited = asked.elapsed();
-    assert!(waited >= limit && waited < 2 * limit, "{waited:?}");
+    assert!(waited <= limit + rounding, "{waited:?}");
+    drop(release);
+    assert!(frozen.await.unwrap().is_err());
+    tokio::time::resume();
     refused(&answer, StatusCode::SERVICE_UNAVAILABLE, "unavailable");
     nothing_is_registered(&broker).await;
     drop(held);

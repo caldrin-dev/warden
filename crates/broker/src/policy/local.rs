@@ -485,10 +485,11 @@ impl LocalBackend {
     }
 
     /// Write a refusal to the audit log. The caller refuses whether or not
-    /// this works.
-    async fn record(&self, message: &str) {
+    /// this works. Says whether the server's log is to have it too: as often as
+    /// the audit log, and always where there is none.
+    async fn record(&self, message: &str) -> bool {
         let Some(audit) = &self.audit else {
-            return;
+            return true;
         };
         let event = AuditEvent::Error {
             context: AUDIT_CONTEXT.to_owned(),
@@ -496,12 +497,11 @@ impl LocalBackend {
         };
         self.throttle
             .record(audit, &(), SystemClock.now(), 1, event)
-            .await;
+            .await
     }
 
-    /// Run `work` off the async workers, and audit what it refuses. A name or a
-    /// commit signing section that does not exist is an answer to the caller, not
-    /// a broken state.
+    /// Run `work` off the async workers, and audit what it refuses. A name that
+    /// does not exist is an answer to the caller, not a broken state.
     async fn read<T: Send + 'static>(
         &self,
         work: impl FnOnce(&Files) -> Result<T, PolicyError> + Send + 'static,
@@ -511,15 +511,10 @@ impl LocalBackend {
             .await
             .unwrap_or_else(|_| Err(PolicyError::Unavailable("the read task failed".to_owned())));
         if let Err(e) = &result
-            && !matches!(
-                e,
-                PolicyError::NotFound(_)
-                    | PolicyError::UnknownSecret(_)
-                    | PolicyError::NoCommitSigningKey
-            )
+            && !matches!(e, PolicyError::NotFound(_) | PolicyError::UnknownSecret(_))
+            && self.record(&e.to_string()).await
         {
             tracing::warn!(error = %e, "local secret backend refused");
-            self.record(&e.to_string()).await;
         }
         result
     }
@@ -606,8 +601,10 @@ impl SecretBackend for LocalBackend {
     }
 
     async fn commit_signer(&self) -> Result<CommitSigner, PolicyError> {
-        // A policy that does not say who signs is in order, so it is no refusal to record.
-        let (policy, tagger) = self.read(Files::commit_signer).await?;
+        // A launcher asks this: a policy with no section is in order, so it is no
+        // refusal to record, unlike one of a key that signing asks for.
+        let signer = self.read(Files::commit_signer).await?;
+        let (policy, tagger) = signer.ok_or(PolicyError::NoCommitSigningKey)?;
         CommitSigner::new(policy, tagger)
     }
 
