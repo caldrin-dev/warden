@@ -1,5 +1,14 @@
 # Security assessment
 
+**2026-12-28, adding the issuer and tailnets to a pinned catalog.** The offline catalog operator can add
+warden's issuer and Tailscale targets, as well as Nomad management targets, while existing approvals remain valid.
+Existing entries must be unchanged, names and credential fields must be new, and an issuer is refused where a
+Tailscale target already waits for one, because approvals for that target would start to work. As for every kind, the
+revision covers which item and field hold a key and not the key, so the preview and the commit show the ID of
+the issuer's key for the operator to compare. The operator could
+already make these changes by replacing the policy, so no rating changes. See [the threat
+model](threat-model.md#adding-to-the-catalog).
+
 **2026-12-27, enrolling an approver device.** An app with the role `approval_screen` can now carry the
 enrolment of an [approver device](approver-devices.md), and list and remove those that it enrolled. This is
 the first thing that the role allows. The owner types the code that the approver device shows and confirms

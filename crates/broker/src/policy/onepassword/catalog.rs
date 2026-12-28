@@ -8,6 +8,7 @@ use sqlx::postgres::PgPoolOptions;
 use zeroize::Zeroizing;
 
 mod edit;
+mod extend;
 
 use super::{
     API_TAG, CA_TAG, COMMIT_SIGNING_TAG, GITHUB_APP_TAG, ItemSummary, ItemUrl, OnePasswordConnect,
@@ -122,6 +123,17 @@ fn is_slot(tag: &str, label: &str) -> bool {
     }
 }
 
+/// How many credentials an entry of `kind` with `policy` binds.
+fn credential_count(kind: &str, policy: &BTreeMap<String, String>) -> usize {
+    match kind {
+        TARGET_TAG if policy.get("mode").is_some_and(|v| v.trim() == "cert") => 0,
+        nomad::TAG => nomad::CREDENTIALS.len(),
+        super::aws::KEY => 2,
+        super::aws::TARGET | tailscale::TAG => 0,
+        _ => 1,
+    }
+}
+
 fn refused() -> PolicyError {
     PolicyError::Unavailable("invalid or missing catalog binding".into())
 }
@@ -203,14 +215,10 @@ impl Entry {
                 );
             }
         }
-        let expected = match kind {
-            TARGET_TAG if policy.get("mode").is_some_and(|v| v.trim() == "cert") => 0,
-            nomad::TAG => nomad::CREDENTIALS.len(),
-            super::aws::KEY => 2,
-            super::aws::TARGET | tailscale::TAG => 0,
-            _ => 1,
-        };
-        ensure!(slots.len() == expected, "wrong credential count");
+        ensure!(
+            slots.len() == credential_count(kind, &policy),
+            "wrong credential count"
+        );
         Ok(Self {
             vault: item.vault.id,
             name: legacy.title,
@@ -474,10 +482,9 @@ impl OnePasswordConnect {
     async fn validate_catalog(&self) -> Result<()> {
         use crate::policy::CommitSigningProbe;
         let probe = self.probe_items().await;
-        ensure!(
-            probe.problems.is_empty() && probe.unread.is_empty(),
-            "invalid targets"
-        );
+        // Neither holds a field's value.
+        let wrong = [probe.problems, probe.unread].concat();
+        ensure!(wrong.is_empty(), "{}", wrong.join("; "));
         let summaries: Vec<ItemSummary> = self.summaries().await?;
         ensure!(
             matches!(

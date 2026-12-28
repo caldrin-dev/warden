@@ -312,9 +312,10 @@ refused, for its key, a field or because there are two, stops SSH, Nomad, GitHub
 next start, and `stage-catalog` refuses it too. A broker that runs goes on. So run doctor after you
 change the item, and before you restart.
 
-To add the item to a catalog that is pinned already, export the catalog, add the item's entry and
-[replace the policy](postgres.md#replacing-policy) with
-`warden-server stage-catalog --from FILE --replace OLD_DIGEST`: `--extend` does not take it.
+To add the item to a catalog that is pinned already, export the catalog, add the item's entry and run
+`warden-server stage-catalog --from FILE --extend OLD_DIGEST` while the broker is stopped: see [Adding to a
+pinned catalog](postgres.md#adding-to-a-pinned-catalog). Your grants, rules and pending requests stay. Add
+the issuer before any Tailscale target, or with the first one: `--extend` refuses it after that.
 
 Services verify a pass with two public files under the issuer's URL. `warden-server
 issuer files` writes them from this item, and you publish them: see [Publish the issuer's
@@ -365,7 +366,8 @@ To set it up:
      *owns* in the tailnet's policy, but warden counts only the tags listed here.
 3. Put its client ID in the item's `parent` field. warden expects the audience that Tailscale sets by
    itself, `api.tailscale.com/<client ID>`, so do not set another.
-4. Approve the item: see [Replacing policy](postgres.md#replacing-policy).
+4. Add the item to the approved catalog, with its item ID and these fields: see [Adding to a pinned
+   catalog](postgres.md#adding-to-a-pinned-catalog). Your grants and rules stay.
 5. Run `warden-server doctor`. Its check `tailscale.parent` signs in and says what the ceiling is.
 
 warden reads the ceiling when it starts and every ten minutes. When a read fails, it keeps the last one, with

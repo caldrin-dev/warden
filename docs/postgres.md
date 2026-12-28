@@ -492,27 +492,75 @@ destinations and bindings. The broker requires that digest in
 `WARDEN_CATALOG_REVISION`. Rotation in place preserves the binding.
 A replacement field or item requires explicit rebinding.
 
-### Adding a Nomad management target
+### Adding to a pinned catalog
+
+`--extend` adds entries and leaves everything that you approved in force: grants, saved rules and
+pending requests keep their scopes and expiration times. It takes these kinds, one or several at once:
+
+- Nomad management targets: `warden:nomad` entries with `mode` set to `management`, each with dedicated
+  keys, authentication method and audience. This creates no cluster binding.
+- [warden's own issuer](1password-items.md#issuer), if the catalog has none.
+- [Tailscale targets](1password-items.md#tailscale-target), if the catalog has an issuer or the same
+  document adds it.
+
+Everything else needs [`--replace`](#replacing-policy), and so does an issuer for a catalog that has a
+Tailscale target already: what was approved for that target and needs a token from warden could not be
+carried out, and would start to work. [The threat model](threat-model.md#adding-to-the-catalog) says why the
+kinds above are safe to add.
 
 Stop the broker and freeze Connect edits. Keep the original
-`WARDEN_DEPLOYMENT` and `WARDEN_CATALOG_REVISION`. Add exactly one
-`warden:nomad` entry with `mode` set to `management` to a complete export.
-Use the same vault, a fresh item, name and field IDs, dedicated keys,
-authentication method and audience. Leave all existing entries unchanged.
+`WARDEN_DEPLOYMENT` and `WARDEN_CATALOG_REVISION`. Add the new entries to a complete export, and leave
+all existing entries unchanged. Use the same vault, and for each entry a fresh item, a name that no other
+entry has in any case, and field IDs that no other entry uses. For example, inside `entries`:
 
-Preview with `warden-server stage-catalog --from FILE --extend OLD_DIGEST`.
+```json
+{
+  "issueritem1": {
+    "vault": "vault1",
+    "name": "issuer",
+    "kind": "warden:issuer",
+    "policy": {"issuer": "https://issuer.example.org"},
+    "slots": {"jwt_key": ["keyfield1", "CONCEALED"]}
+  },
+  "tailnetitem1": {
+    "vault": "vault1",
+    "name": "tailnet-01",
+    "kind": "warden:tailscale",
+    "policy": {"tailnet": "example.ts.net", "parent": "TexampleCNTRL-k1CNTRL"},
+    "slots": {}
+  }
+}
+```
+
+Preview with `warden-server stage-catalog --from FILE --extend OLD_DIGEST`. For each new entry it shows the
+ID of the 1Password item and everything that the catalog records, with the fingerprints of a `ca_pem` in place of its
+text. Check each line, and that the ID is that of the item you mean: warden does not compare the item's title and
+its fields that are not secret with the document. **Whoever can change the issuer's key or its
+published files can pose as warden to every service that trusts it.**
 Review the new digest independently, then repeat with `--commit`.
+
+For the issuer, both runs also show the ID of its key, the `kid` in the [published
+files](deployment.md#publish-the-issuers-files). The digest does not cover the key itself, so compare the two IDs as
+well as the two digests. If they differ, someone replaced the key in between: find out who, and put the
+right key into the item before you start the broker or publish the files. The digest stays the same.
+
 The command locks the deployment, waits 5 seconds so that a broker that just lost
 its connection has ended, checks the old pin, checks
-Connect credentials and Nomad item versions and records the operator,
-item ID and both digests atomically. Existing grants and saved rules keep
-their original scopes and expiration times. This creates no cluster binding.
+Connect credentials and the versions of the items whose keys must differ, and records the operator,
+item IDs and both digests atomically. If it refuses the document, it changes nothing and says
+why, with the entry and the field if it is about one.
 
 Check the returned digest against the preview, verify with
 `warden-server stage-catalog --verify NEW_DIGEST`, update the external pin
 and restart. If the result is uncertain, reconcile the ledger and pin before
-restarting. To withdraw access, remove the management binding and retain the
-new catalog and pin. Never restore an old pin over the extended database.
+restarting. Never restore an old pin over the extended database. To withdraw access, retain the new catalog
+and pin, and:
+
+- For a Nomad management target, remove the management binding in Nomad.
+- For a tailnet, remove the parent identity at Tailscale.
+- For the issuer, remove the trust in it at each service, which for Tailscale is the parent identity of each
+  tailnet. Then take the published files down. That alone is not enough at once: a service can keep the old files for
+  a while, often a day.
 
 ### Replacing policy
 

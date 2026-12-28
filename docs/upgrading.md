@@ -87,6 +87,11 @@ the error says and run it again, or start 0.38.0 again:
 link](deployment-systemd.md#9-upgrades-and-rollback), **and start it**, then check it as in step 5 of
 [Upgrading from 0.36.0](#upgrading-from-0360). Change no other setting. Upgrade the CLIs after the broker.
 
+**To use the issuer or Tailscale**, add their entries to the catalog afterwards with `stage-catalog
+--extend`, while the broker is stopped: see [Adding to a pinned
+catalog](postgres.md#adding-to-a-pinned-catalog). Your grants, rules and pending requests stay. It takes the new
+release and migration 0013, and gives a new `WARDEN_CATALOG_REVISION`. Add the issuer first, or both at once.
+
 ### Going back to 0.38.0
 
 While step 2 of the upgrade has not succeeded, start 0.38.0 again: nothing has changed. After that,
@@ -1037,7 +1042,7 @@ by the upgrade.
 To use the [standalone launcher](agent-usage.md#standalone-launcher),
 upgrade the macOS CLI, check the gateway's [deployment requirements](deployment.md),
 and separately enroll a launcher identity and a
-[Nomad management target](postgres.md#adding-a-nomad-management-target).
+[Nomad management target](postgres.md#adding-to-a-pinned-catalog).
 Use `stage-catalog --extend` during stopped maintenance to retain existing
 grants and rules. Keep an independent recovery path available.
 
