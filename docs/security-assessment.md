@@ -6,7 +6,8 @@ bytes, once, of which only the SHA-256 is stored. Whoever holds it can renew and
 lease ends, at most 15 minutes after the last renewal. **No access follows from it in this version**, as no call
 that gives any takes the credential. An app has at most 256 live launches, and registers at most 1,024 in 15
 minutes, closed ones included. A renewal within 60 seconds of the last changes nothing and writes no entry, so
-whoever has a credential cannot fill the audit log with it. The audit log has two new events,
+whoever has a credential cannot fill the audit log with it. Closing a launch that is closed already answers at
+once, without the broker's write lock, so it cannot delay approvals or revocations. The audit log has two new events,
 `launch_registered` and `launch_renewed`. An app's launch is named by the app's ID, so an app that later gets
 the name of a removed one shares no launch with it. It counts only while its lease goes on, the app is trusted
 and the app holds the role, which is checked in the transaction that approves or sends a call. A call of an app
@@ -21,8 +22,8 @@ means restoring the backup.
 
 **2026-12-28, enrolling what a launcher may ask for.** The operator can store, for a trusted app with the role
 `launcher`, the projects and permissions that it may ask for. Only a command on the server does, as the schema
-owner: the service role can read the list and not change it. **No access follows from it in this version**: only
-the registration of a launch reads it yet, which gives none. A list with entries is refused for an app that does
+owner: the service role can read the list and not change it. **No access follows from it in this version**: it is
+read when a launch is registered and at each renewal, and neither gives any. A list with entries is refused for an app that does
 not have the role now. An empty one is accepted for any app that is still trusted, because it only takes away: a
 list that was left when a role ended would count again when the owner approves the role again. The table is the
 one with the policies of `warden launch`. A row is of an agent or of an app, which the database checks, and that

@@ -136,7 +136,8 @@ registration, and each renewal. Warden believes the app about the session, the t
 
 Three limits hold for each app, and a registration beyond one is refused with `429` and the code `busy`:
 
-- **256 live launches.** A launch that was closed, or whose lease is over, does not count.
+- **256 live launches.** A launch that was closed, or whose lease is over, does not count. One that was
+  registered while warden's clock ran ahead counts until its lease ends, and the app can close it.
 - **1,024 registrations in 15 minutes**, also of launches that were closed since: each leaves its records and
   audit entries for good. An app with 256 sessions can start all of them again three times in that time.
 - **512 launches that are not closed**, with those whose lease is over. Warden closes these by itself soon after,
@@ -179,7 +180,8 @@ launches.
 
 `POST /v1/launch/close` ends a launch when the session is done. The launch's credential closes that launch
 only, also when its lease is over, the role is gone, or the project is no longer enrolled. The app, signing as
-itself and still holding the role, can close any launch of its own.
+itself and still holding the role, can close any launch of its own. Closing a launch that is closed already
+answers `204` at once and writes nothing.
 
 ### Resumes and forks
 
