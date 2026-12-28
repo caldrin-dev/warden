@@ -16,7 +16,7 @@ use crate::audit::{AuditEvent, AuditLog, LauncherEnrolment, Log};
 use crate::identity::is_held;
 use crate::policy::check_path_prefix;
 use crate::requests::revocation::{commit_ending, end_access};
-use crate::requests::{RequestError, StoredEntries, begin, begin_recorded, commit_recorded};
+use crate::requests::{Clock, RequestError, StoredEntries, begin, begin_recorded, commit_recorded};
 
 /// The most bytes of an enrolment.
 pub(super) const MAX_INPUT: usize = 256 * 1024;
@@ -138,6 +138,7 @@ fn parse(input: &[u8]) -> Result<Vec<Entry>> {
     );
     let mut seen = HashSet::new();
     let mut ids = HashMap::new();
+    let mut names = HashMap::new();
     for (i, entry) in entries.iter().enumerate() {
         let number = i.saturating_add(1);
         entry
@@ -148,7 +149,12 @@ fn parse(input: &[u8]) -> Result<Vec<Entry>> {
             let first = ids.insert(&entry.repository, id);
             ensure!(
                 first.is_none_or(|first| first == id),
-                "entry {number}: this repository has another repository_id before"
+                "entry {number}: an earlier entry gives this repository another repository_id"
+            );
+            let first = names.insert(id, &entry.repository);
+            ensure!(
+                first.is_none_or(|first| *first == entry.repository),
+                "entry {number}: an earlier entry gives this repository_id to another repository"
             );
         }
     }
@@ -168,29 +174,31 @@ fn digest(entries: &[Entry]) -> serde_json::Result<String> {
 }
 
 /// Replace all that the launcher `app` may ask for with `input`, a JSON list, in one transaction
-/// with its audit entry. An entry that was there already keeps its row and its revision.
+/// with its audit entry. An entry that was there already keeps its row and its revision. Returns
+/// the audit entries that wait in the database, which only an empty list can leave there.
 ///
 /// # Errors
 /// Nothing changed: `input` is not a valid enrolment, no trusted app has the name, it does not
-/// hold the role `launcher` at `now` and `input` is not empty, or the audit log or the database
-/// failed.
+/// hold the role `launcher` by `clock` and `input` is not empty, or the audit log or the database
+/// failed. Only after [`AuditError::CommitUnknown`](crate::audit::AuditError::CommitUnknown) can
+/// the change and its entry both have been made.
 pub async fn configure(
     pool: &PgPool,
     audit: &AuditLog,
     app: &AppName,
     input: &[u8],
-    now: i64,
-) -> Result<()> {
+    clock: &dyn Clock,
+) -> Result<StoredEntries> {
     let entries = parse(input)?;
-    if entries.is_empty() {
+    let waiting = if entries.is_empty() {
         end_access(audit, |log| {
-            replace(pool, To::Ending(log), app, &entries, now)
+            replace(pool, To::Ending(log), app, &entries, clock)
         })
-        .await?;
+        .await?
     } else {
-        replace(pool, To::Giving(audit), app, &entries, now).await?;
-    }
-    Ok(())
+        replace(pool, To::Giving(audit), app, &entries, clock).await?
+    };
+    Ok(waiting)
 }
 
 /// [`configure`] for the operator's command, which returns how many entries there are now. An
@@ -203,16 +211,16 @@ pub(super) async fn configure_local(
     pool: &PgPool,
     app: &AppName,
     input: &[u8],
-    now: i64,
+    clock: &dyn Clock,
 ) -> Result<usize> {
     let entries = parse(input)?;
     if entries.is_empty() {
-        let waiting = replace(pool, To::Ending(Log::Waiting), app, &entries, now).await?;
+        let waiting = replace(pool, To::Ending(Log::Waiting), app, &entries, clock).await?;
         let subject = format!("all that the launcher {app} may ask for");
         crate::server_cli::record_revocation(pool, &waiting, &subject).await;
     } else {
         let audit = crate::server_cli::open_audit(pool).await?;
-        replace(pool, To::Giving(&audit), app, &entries, now).await?;
+        replace(pool, To::Giving(&audit), app, &entries, clock).await?;
     }
     Ok(entries.len())
 }
@@ -242,7 +250,7 @@ async fn replace(
     to: To<'_>,
     app: &AppName,
     entries: &[Entry],
-    now: i64,
+    clock: &dyn Clock,
 ) -> Result<StoredEntries, RequestError> {
     let digest = digest(entries)?;
     let mut tx = match &to {
@@ -250,6 +258,8 @@ async fn replace(
         To::Giving(audit) => begin_recorded(audit, pool, &[]).await?,
         To::Ending(_) => begin(pool).await?,
     };
+    // Only with the write lock held: the role may have ended while this waited for it.
+    let now = clock.now();
     let id = trusted(&mut tx, app).await?;
     // An empty list only takes away. Without it, what a role that ended left here would count
     // again as soon as the role is given again.

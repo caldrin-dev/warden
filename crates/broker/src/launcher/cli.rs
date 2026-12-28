@@ -9,7 +9,7 @@ use warden_broker_proto::AppName;
 use warden_broker_proto::output::eprintln;
 
 use super::enrolment::{MAX_INPUT, configure_local};
-use crate::requests::{Clock as _, SystemClock};
+use crate::requests::SystemClock;
 
 /// The `launcher` subcommands.
 #[derive(Debug, Subcommand)]
@@ -27,7 +27,8 @@ pub enum LauncherCommand {
 /// Run `command` against the database `pool`.
 ///
 /// # Errors
-/// The command failed; nothing changed.
+/// The command failed and nothing changed, unless the database did not confirm the commit: the
+/// error then says so, and the change may have been made.
 pub async fn run(command: LauncherCommand, pool: &PgPool) -> Result<()> {
     match command {
         LauncherCommand::Configure { app } => {
@@ -39,7 +40,7 @@ pub async fn run(command: LauncherCommand, pool: &PgPool) -> Result<()> {
                 .take(most)
                 .read_to_end(&mut input)
                 .context("reading the enrolment from standard input")?;
-            let entries = configure_local(pool, &app, &input, SystemClock.now())
+            let entries = configure_local(pool, &app, &input, &SystemClock)
                 .await
                 .with_context(|| format!("configuring the launcher {app}"))?;
             eprintln!("launcher {app} configured: {entries} permission(s)");

@@ -4,8 +4,11 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use ssh_key::Algorithm;
 use warden_broker::launcher::configure;
-use warden_broker::requests::{Clock as _, remove_app};
-use warden_broker::testkit::{TestBroker, TestResponse, TrustedAppKey, audit_events};
+use warden_broker::requests::{Clock as _, StoredEntries, remove_app};
+use warden_broker::testkit::wait::within_hang;
+use warden_broker::testkit::{
+    TestBroker, TestResponse, TrustedAppKey, audit_events, hold_write_lock,
+};
 use warden_broker_proto::{AppName, AppRole, Id};
 
 use super::{AGENT, StatusCode, trust, with_launcher};
@@ -33,10 +36,25 @@ fn with(mut entry: Value, field: &str, value: Value) -> Value {
     entry
 }
 
-async fn enrol(broker: &TestBroker, app: &str, input: &[u8]) -> anyhow::Result<()> {
+/// Returns the audit entries left waiting in the database.
+async fn enrol(broker: &TestBroker, app: &str, input: &[u8]) -> anyhow::Result<StoredEntries> {
     let state = broker.state();
     let app: AppName = app.parse().unwrap();
-    configure(&state.pool, &state.audit, &app, input, state.clock.now()).await
+    configure(&state.pool, &state.audit, &app, input, &*broker.clock).await
+}
+
+/// Let the agent `launcher` launch in [`PROJECT`], by a row of its own.
+async fn let_agent_launch(broker: &TestBroker) {
+    sqlx::query(
+        "INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
+         SELECT name,key_fingerprint,$1,$2,'cluster','https://cluster.example:4646'
+         FROM agents WHERE name='launcher'",
+    )
+    .bind(PROJECT)
+    .bind(REPOSITORY)
+    .execute(&broker.state().pool)
+    .await
+    .unwrap();
 }
 
 /// Every row of an app: its revision, and what it says.
@@ -157,6 +175,13 @@ fn unacceptable() -> Vec<(&'static str, Value)> {
         (
             "two IDs for one repository",
             json!([fetch(), with(push("topic/"), "repository_id", json!(2))]),
+        ),
+        (
+            "one ID for two repositories",
+            json!([
+                fetch(),
+                with(push("topic/"), "repository", json!("example/other"))
+            ]),
         ),
         (
             "an ID with SSH",
@@ -361,16 +386,128 @@ async fn an_apps_rows_open_nothing_for_an_agent() {
     assert_eq!(register().await.status, StatusCode::FORBIDDEN);
 
     // Only a row of its own lets it, beside those of the app.
-    sqlx::query(
-        "INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
-         SELECT name,key_fingerprint,$1,$2,'cluster','https://cluster.example:4646'
-         FROM agents WHERE name='launcher'",
+    let_agent_launch(&broker).await;
+    let registered = register().await;
+    assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
+}
+
+/// The role ends while the command waits for the write lock, which another writer holds.
+#[tokio::test]
+async fn a_role_that_ends_before_the_change_starts_gives_nothing() {
+    let (broker, _) = with_launcher().await;
+    let input = json!([fetch()]).to_string();
+    let mut lock = hold_write_lock(&broker.state().pool).await;
+    let ending = async {
+        within_hang("the enrolment waiting for the write lock", async {
+            let waiting = "SELECT EXISTS (SELECT 1 FROM pg_locks held JOIN pg_locks waits
+                               USING (locktype, database, classid, objid, objsubid)
+                           WHERE held.pid = pg_backend_pid() AND held.granted
+                               AND NOT waits.granted)";
+            while !sqlx::query_scalar::<_, bool>(waiting)
+                .fetch_one(&mut *lock)
+                .await
+                .unwrap()
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        broker.clock.advance(3600);
+        lock.commit().await.unwrap();
+    };
+    let (done, ()) = tokio::join!(enrol(&broker, "desk-app", input.as_bytes()), ending);
+    let why = format!("{:#}", done.expect_err("the role has ended"));
+    assert!(why.contains("does not have the role launcher now"), "{why}");
+    assert_eq!(stored(&broker).await, []);
+    assert_eq!(recorded(&broker).await, [] as [Value; 0]);
+}
+
+/// What was enrolled is the app's, not its role's: it counts again with the same rows.
+#[tokio::test]
+async fn an_enrolment_that_was_not_cleared_is_there_when_the_role_is_given_again() {
+    let input = json!([fetch()]).to_string();
+    for how in ["expired", "removed"] {
+        let (broker, app) = with_launcher().await;
+        enrol(&broker, "desk-app", input.as_bytes()).await.unwrap();
+        let before = stored(&broker).await;
+        assert_eq!(before.len(), 1, "{how}");
+        if how == "expired" {
+            broker.clock.advance(3600);
+        } else {
+            let (pool, now) = (&broker.state().pool, broker.clock.now());
+            let name = "desk-app".parse().unwrap();
+            remove_app(pool, &name, Some(AppRole::Launcher), now)
+                .await
+                .unwrap();
+        }
+        assert_eq!(stored(&broker).await, before, "{how}");
+
+        trust(&broker, &app, AppRole::Launcher).await;
+        assert_eq!(stored(&broker).await, before, "{how}");
+        assert_eq!(recorded(&broker).await.len(), 1, "{how}");
+    }
+}
+
+#[tokio::test]
+async fn an_enrolment_changes_nothing_of_another_launcher() {
+    let (broker, _) = with_launcher().await;
+    let other = TrustedAppKey::new(&broker, "other-app");
+    trust(&broker, &other, AppRole::Launcher).await;
+    broker
+        .add_signing_agent("launcher", Algorithm::Ed25519)
+        .await;
+    let_agent_launch(&broker).await;
+    let input = json!([fetch(), elsewhere(&json!({"kind":"commit"}))]).to_string();
+    enrol(&broker, "desk-app", input.as_bytes()).await.unwrap();
+    enrol(&broker, "other-app", input.as_bytes()).await.unwrap();
+
+    // Every row that is not of `desk-app`, whole.
+    let others = async || -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT row_to_json(p)::text FROM proxy_launcher_policy p
+             LEFT JOIN trusted_apps a ON a.id = p.launcher_app
+             WHERE a.name IS DISTINCT FROM 'desk-app' ORDER BY p.revision",
+        )
+        .fetch_all(&broker.state().pool)
+        .await
+        .unwrap()
+    };
+    let before = others().await;
+    assert_eq!(before.len(), 3, "one of the agent and two of the app");
+
+    let replaced = json!([of_github(&json!({"kind":"push","prefix":"topic/"}))]).to_string();
+    for (list, left) in [(replaced.as_str(), 1), ("[]", 0)] {
+        enrol(&broker, "desk-app", list.as_bytes()).await.unwrap();
+        assert_eq!(others().await, before, "{list}");
+        let all = stored(&broker).await;
+        assert_eq!(all.len(), 2 + left, "{list}: {all:?}");
+    }
+}
+
+/// The log refuses the entry once the rows are changed. A list with entries then changes nothing.
+/// An empty one ends access all the same, and the caller is told that its entry waits.
+#[tokio::test]
+async fn an_entry_that_the_log_refuses_undoes_a_new_enrolment_and_not_an_ending() {
+    let (broker, _) = with_launcher().await;
+    let kept = json!([fetch()]).to_string();
+    let written = enrol(&broker, "desk-app", kept.as_bytes()).await.unwrap();
+    assert_eq!(written, StoredEntries::default());
+    let before = stored(&broker).await;
+    sqlx::raw_sql(
+        "CREATE TRIGGER refuse BEFORE INSERT ON audit_entries FOR EACH ROW
+             WHEN (strpos(NEW.line, 'launcher_enrolment') > 0) EXECUTE FUNCTION test_refuse()",
     )
-    .bind(PROJECT)
-    .bind(REPOSITORY)
     .execute(&broker.state().pool)
     .await
     .unwrap();
-    let registered = register().await;
-    assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
+
+    let replaced = json!([elsewhere(&json!({"kind":"commit"}))]).to_string();
+    let refused = enrol(&broker, "desk-app", replaced.as_bytes()).await;
+    assert!(refused.is_err());
+    assert_eq!(stored(&broker).await, before);
+
+    let waiting = enrol(&broker, "desk-app", b"[]").await.unwrap();
+    assert_ne!(waiting, StoredEntries::default());
+    assert_eq!(stored(&broker).await, []);
+    assert_eq!(recorded(&broker).await.len(), 1);
 }
