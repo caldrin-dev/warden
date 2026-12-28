@@ -112,6 +112,15 @@ pub enum AuditEvent {
         /// Passkey that signed the approval.
         passkey_id: String,
     },
+    /// The owner removed a trusted app, or one of its roles.
+    TrustedAppRemoved {
+        /// App id.
+        app_id: Id,
+        /// App name.
+        app: AppName,
+        /// The role that it lost, or null for the app with all of them.
+        role: Option<AppRole>,
+    },
     /// The owner authorized a version of an automatic approval rule.
     AutomaticRuleEnabled {
         /// Rule id.

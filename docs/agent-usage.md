@@ -966,6 +966,12 @@ that it can read the fingerprint and tell the owner before they decide, and so t
 tool with a time limit on commands does not end it. If you have lost the output,
 `warden status` lists what is pending.
 
+### Trusting an app
+
+`warden request app` asks the owner to [trust an app](trusted-apps.md#asking) by the app's own key. The app
+signs what `--print-message` prints, and you send that as `--proof`. Never ask for the app's private key.
+Only the owner's passkey approves it. It gives you no access, and only the owner can remove the app.
+
 ### If the `warden request` is gone
 
 If the command that made a request is killed, the request stays pending on the broker for

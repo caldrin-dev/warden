@@ -7,6 +7,7 @@
 //! lost with the run.
 
 use anyhow::Result;
+use ssh_key::{HashAlg, PublicKey};
 use warden_broker_proto::doctor::sanitize;
 use warden_broker_proto::github_permissions::GrantedPermissions;
 use warden_broker_proto::output::println;
@@ -174,7 +175,15 @@ fn access_summary(access: &Access) -> String {
         } => format!("release {tag} of {repository} --commit {commit}"),
         Access::Operation(call) => sanitize(&call.summary()),
         Access::Permission(permission) => nomad_command(permission),
-        Access::TrustedApp(asked) => asked.summary(),
+        Access::TrustedApp(asked) => {
+            // The fingerprint names the key as the owner sees it.
+            let key = PublicKey::from_openssh(&asked.public_key).map_or_else(
+                |_| "that cannot be read".to_owned(),
+                |key| key.fingerprint(HashAlg::Sha256).to_string(),
+            );
+            let role = asked.role.as_str();
+            format!("app {} --role {role} with key {key}", asked.app)
+        }
     }
 }
 

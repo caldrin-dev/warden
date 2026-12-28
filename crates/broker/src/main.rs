@@ -10,17 +10,18 @@ use sqlx::PgPool;
 use tokio::runtime::Runtime;
 use url::Url;
 use warden_broker::approval::passkeys::{self, Passkeys};
+use warden_broker::apps::{self, RoleState};
 use warden_broker::audit::AuditLog;
 use warden_broker::config::parse_public_url;
 use warden_broker::delegate::{self, cli::DelegateCommand};
 use warden_broker::policy::local::{ACCESS_NOTE, Unverified, seal_policy_file};
-use warden_broker::requests::{self, Clock, SystemClock};
+use warden_broker::requests::{self, Clock, RequestError, SystemClock};
 use warden_broker::shutdown::run_server;
 use warden_broker::store::Deployment;
 use warden_broker::{agents, audit, enrollment, store};
 use warden_broker::{doctor, health, server_cli};
-use warden_broker_proto::AgentName;
 use warden_broker_proto::output::{self, eprintln, print, println};
+use warden_broker_proto::{AgentName, AppName, AppRole};
 
 // Under `main/`, so that the binary's module is not mistaken for one of the library's.
 #[path = "main/startup.rs"]
@@ -77,6 +78,9 @@ enum Command {
     /// Manage delegate approvers, apps that may decide some requests.
     #[command(subcommand)]
     Delegate(DelegateCommand),
+    /// List or remove trusted apps. An agent asks for one, and a passkey approves it.
+    #[command(subcommand)]
+    App(AppCommand),
     /// Verify, import or export the audit log, or start another one.
     #[command(subcommand)]
     Audit(AuditCommand),
@@ -130,6 +134,20 @@ enum IssuerCommand {
         /// before it signs.
         #[arg(long, value_name = "PUBLIC_KEY_PEM")]
         also: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum AppCommand {
+    /// List the apps that the owner trusts or trusted, with their keys and roles.
+    List,
+    /// Remove a trusted app, which can then sign no more calls, or one of its roles.
+    /// Warden never trusts the key of a removed app again.
+    Remove {
+        name: AppName,
+        /// Remove only this role: `launcher` or `approval_screen`.
+        #[arg(long)]
+        role: Option<AppRole>,
     },
 }
 
@@ -347,6 +365,7 @@ async fn run(command: Command) -> Result<u8> {
             };
             delegate::cli::run(command, &pool).await?;
         }
+        Command::App(command) => app(command).await?,
         Command::Audit(command) => audit_command(command).await?,
         Command::Doctor {
             send_test_notification,
@@ -510,6 +529,61 @@ async fn agent(command: AgentCommand) -> Result<()> {
                 revoked.affected.len()
             );
             server_cli::record_revocation(&pool, &revoked.entries, &format!("agent {name}")).await;
+        }
+    }
+    Ok(())
+}
+
+async fn app(command: AppCommand) -> Result<()> {
+    // Both only read or end access, so no migration may stop them.
+    let pool = store::open_existing(&deployment()?).await?;
+    let now = SystemClock.now();
+    match command {
+        AppCommand::List => {
+            for app in apps::list(&pool).await? {
+                let state = app
+                    .removed_at
+                    .map_or_else(|| "trusted".to_owned(), |t| format!("removed@{t}"));
+                let roles: Vec<String> = app
+                    .roles
+                    .iter()
+                    .map(|role| {
+                        let (how, at) = match app.state_of(role, now) {
+                            RoleState::Held(at) => ("ends", at),
+                            RoleState::Ended(at) => ("ended", at),
+                            RoleState::Removed(at) => ("removed", at),
+                        };
+                        format!("{}:{how}@{at}", role.role.as_str())
+                    })
+                    .collect();
+                println!(
+                    "{}\tcreated@{}\t{state}\t{}\t{}",
+                    app.name,
+                    app.created_at,
+                    app.key_fingerprint,
+                    roles.join(",")
+                );
+            }
+        }
+        AppCommand::Remove { name, role } => {
+            let subject = match role {
+                Some(role) => format!("{} of {name}", role.noun()),
+                None => format!("app {name}"),
+            };
+            // Stop access first: nothing about the audit log can prevent this.
+            let entries = requests::remove_app(&pool, &name, role, now)
+                .await
+                .map_err(|e| match (e, role) {
+                    (RequestError::NotFound, None) => {
+                        anyhow::anyhow!("no trusted app is named {name}")
+                    }
+                    (RequestError::NotFound, Some(role)) => {
+                        anyhow::anyhow!("no trusted app {name} has {}", role.noun())
+                    }
+                    (e, _) => anyhow::Error::new(e).context(format!("removing {subject}")),
+                })?;
+            eprintln!("{subject} removed");
+            server_cli::record_revocation(&pool, &entries, &subject).await;
         }
     }
     Ok(())

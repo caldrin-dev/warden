@@ -30,6 +30,12 @@ the only way back**, and going back loses what happened since.
   broker needs [migration 0012](docs/upgrading.md#upgrading-from-0380).
 - A trusted app can [sign calls](docs/trusted-apps.md#calling-warden) with its key, as agents do.
   `GET /v1/apps/self` tells it which roles it holds, and until when. It is refused everywhere else.
+- You can [see and remove trusted apps](docs/trusted-apps.md#seeing-and-removing-apps): the page behind
+  **Manage apps** on Access shows each with its key and when its roles end, and removes a role or
+  the app without a passkey. `warden-server app list` and `warden-server app remove <name> [--role <role>]`
+  do the same on the server.
+- `warden request app` asks for a [trusted app](docs/trusted-apps.md#asking) from the command line, and
+  `--print-message` prints what the app has to sign. `warden status` lists such a request while it waits.
 
 ### Changed
 

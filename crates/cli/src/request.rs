@@ -177,8 +177,9 @@ enum Approval {
     /// for one reused from an earlier request or made elsewhere, and when the broker does
     /// not say.
     Grant(GrantView, bool),
-    /// Calls of `warden launch`, by a rule that ends at this time, if it has an end.
-    Calls { until: Option<i64> },
+    /// What was asked for, without a grant, until this time if it has an end: calls of `warden
+    /// launch`, by a rule, or the role of a trusted app.
+    Allowed { until: Option<i64> },
 }
 
 /// [`decision`] for an access that comes with a grant.
@@ -194,7 +195,7 @@ async fn request_grant(
 ) -> Result<(GrantView, bool)> {
     match decision(config, client, req, subject, pending).await? {
         Approval::Grant(grant, created_here) => Ok((grant, created_here)),
-        Approval::Calls { .. } => bail!("the broker approved this request without a grant"),
+        Approval::Allowed { .. } => bail!("the broker approved this request without a grant"),
     }
 }
 
@@ -309,7 +310,7 @@ async fn decision(
             );
             Ok(Approval::Grant(grant, created.created == Some(true)))
         }
-        RequestStatus::Allowed { until } => Ok(Approval::Calls { until }),
+        RequestStatus::Allowed { until } => Ok(Approval::Allowed { until }),
         RequestStatus::Error { message } => {
             Err(Exit::new(EXIT_ERROR, format!("request failed: {message}")).into())
         }
@@ -472,6 +473,7 @@ pub(crate) const fn status_word(status: &RequestStatus) -> &'static str {
     }
 }
 
+mod app;
 mod github;
 mod leftover;
 mod permission;
@@ -479,6 +481,7 @@ mod set;
 mod setup;
 mod wait;
 
+pub(crate) use app::{AppNeed, request_app};
 pub(crate) use github::{default_window, request_github_for_tool};
 pub(crate) use permission::request_permission;
 pub(crate) use set::{SetArgs, request_set};

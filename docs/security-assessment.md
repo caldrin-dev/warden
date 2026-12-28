@@ -9,7 +9,10 @@ can propose an app under a harmless name, and an owner who approves without comp
 whoever holds it. The page has a red warning of what the role allows, before anything that the agent
 wrote, and the whole fingerprint of the key. Only the passkey can approve it, one app and one role at a time:
 no rule and no request for several permissions can. The agent proves that it can sign with the key, for this broker,
-app and role. The audit log has a new event, `trusted_app_enabled`. This is part of risk 1, whose rating does
+app and role. The owner sees every app with its whole key, and removes an app or a role, with the owner login
+and no passkey, or on the server. That only ends access. It works while the clock or the audit log does not,
+and the key of a removed app is never trusted again. The audit log has two new events, `trusted_app_enabled`
+and `trusted_app_removed`. This is part of risk 1, whose rating does
 not change. The state version rises to 6, so 0.38.0 refuses the database, and going back means restoring
 the backup. See [the threat model](threat-model.md#approval-binding).
 

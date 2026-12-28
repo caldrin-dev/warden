@@ -20,6 +20,8 @@ use warden_broker_proto::{
     Access, AgentName, AppRole, CreateRequest, ENROLMENT_NAMESPACE, Id, RequestStatus, Window,
 };
 
+mod removal;
+
 const AGENT: &str = "build-agent";
 
 async fn status(broker: &TestBroker, id: &Id) -> RequestStatus {

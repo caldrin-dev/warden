@@ -114,6 +114,11 @@ WCAG AA contrast in both modes.
 - **Sensitive note** (`.sensitive-note`): under the permission list, with a 1.5 px `--deny`
   frame, a warning icon and the heading "Sensitive permissions", then one fixed
   line for each: the permission and what it can do. It uses no new colour.
+- **List of trusted apps** (`/apps`, from Access): one `.rule-card` for each app, those that are trusted first. It has
+  the name, the whole fingerprint of the key, and each role with one line: **Ends**, **Ended** or **Removed** and
+  when. Only what still holds has a button, "Remove the launcher role" or "Remove app", which names what goes.
+  Each opens the confirmation of a saved rule, which names the app and says what ends. A removed app has the
+  chip "Removed" and no button.
 - **Trusted app**: a request to trust an app asks "Trust desk-app as an approval screen?". The same
   note comes right under the question, before the agent's reason, on Pending too: its heading says
   what is asked ("Makes this app an approval screen"), which stays true once the request is denied or over,

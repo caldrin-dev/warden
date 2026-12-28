@@ -398,7 +398,9 @@
   };
 
   const setupAutomaticRules = () => {
-    if (window.location.pathname === '/grants') {
+    // These pages load again after a removal, and then say what was done.
+    const reloads = ['/grants', '/apps'].includes(window.location.pathname);
+    if (reloads) {
       const notice = sessionStorage.getItem('warden-rule-stop');
       if (notice) {
         sessionStorage.removeItem('warden-rule-stop');
@@ -448,7 +450,8 @@
     });
     for (const button of document.querySelectorAll('button[data-remove-rule]')) {
       button.addEventListener('click', () => {
-        const dialog = button.closest('.rule-card').querySelector('dialog');
+        const dialogs = button.closest('.rule-card').querySelectorAll('dialog');
+        const dialog = [...dialogs].find((each) => each.dataset.rule === button.dataset.removeRule);
         dialog.showModal();
         dialog.querySelector('form[method="dialog"] button').focus();
       });
@@ -460,7 +463,7 @@
           const result = await post(button.dataset.stopRule, {});
           show(result.message, true);
           const card = button.closest('.rule-card');
-          if (window.location.pathname === '/grants') {
+          if (reloads) {
             sessionStorage.setItem('warden-rule-stop', result.message);
             window.location.reload();
           } else if (card && button.dataset.stopRule.endsWith('/delete')) card.remove();

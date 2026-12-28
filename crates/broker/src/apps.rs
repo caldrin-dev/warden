@@ -1,13 +1,124 @@
-//! Who signs with a key: an agent, or an app that the owner trusts.
+//! The apps that the owner trusts, and who signs with a key: an agent, or one of those apps.
 
 use std::error::Error;
 
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row as _};
 use ssh_key::PublicKey;
-use warden_broker_proto::{AgentName, AppName, Id};
+use warden_broker_proto::{AgentName, AppName, AppRole, Id};
 
 use crate::agents::AgentError;
+use crate::requests::{given_roles, over_by};
+
+/// A role as the last approval gave it to an app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GivenRole {
+    /// The role.
+    pub role: AppRole,
+    /// When it ends by itself, or did, unix seconds.
+    pub ends_at: i64,
+    /// When it or its app was removed, unix seconds, if that ended it.
+    pub revoked_at: Option<i64>,
+}
+
+/// How a [`GivenRole`] stands at some time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoleState {
+    /// The app holds it until then.
+    Held(i64),
+    /// It ended by itself then.
+    Ended(i64),
+    /// The owner removed it then.
+    Removed(i64),
+}
+
+/// Listing entry for a trusted app, also for one that was removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppInfo {
+    /// Its ID.
+    pub id: Id,
+    /// Its name, which a removed app can share with a later one.
+    pub name: AppName,
+    /// The `SHA256:…` fingerprint of its key.
+    pub key_fingerprint: String,
+    /// When the owner first trusted it, unix seconds.
+    pub created_at: i64,
+    /// Removal time, unix seconds, if removed.
+    pub removed_at: Option<i64>,
+    /// Every role that it was ever given, by name.
+    pub roles: Vec<GivenRole>,
+}
+
+impl AppInfo {
+    /// How `role`, one of this app's, stands at `now`. By an unusable clock none has ended by
+    /// itself, unless the app was removed: the owner must be able to end what may still hold.
+    #[must_use]
+    pub const fn state_of(&self, role: &GivenRole, now: i64) -> RoleState {
+        match role.revoked_at {
+            Some(at) => RoleState::Removed(at),
+            None if self.removed_at.is_some() || role.ends_at <= over_by(now) => {
+                RoleState::Ended(role.ends_at)
+            }
+            None => RoleState::Held(role.ends_at),
+        }
+    }
+}
+
+/// Every app that is trusted, by name, then those that were removed, the last one first.
+///
+/// # Errors
+/// Storage failures, and a stored value that does not parse: a list without that app would say
+/// that it is not trusted.
+pub async fn list(pool: &PgPool) -> Result<Vec<AppInfo>, sqlx::Error> {
+    // The approval of a role that counts is the one that nothing took the place of, or else the
+    // last one.
+    let rows = sqlx::query(concat!(
+        "SELECT app.id, app.name, app.key_fingerprint, app.created_at, app.removed_at,
+                last.role, last.ends_at, last.revoked_at
+         FROM trusted_apps app LEFT JOIN (
+             SELECT DISTINCT ON (app_id, role) app_id, role, ends_at, revoked_at
+             FROM ",
+        given_roles!(),
+        " given
+             ORDER BY app_id, role, is_current DESC, approved_at DESC,
+                 revoked_at DESC NULLS FIRST
+         ) last ON last.app_id = app.id
+         ORDER BY app.removed_at DESC NULLS FIRST, app.name, app.id, last.role"
+    ))
+    .fetch_all(pool)
+    .await?;
+    let mut apps: Vec<AppInfo> = Vec::new();
+    for row in &rows {
+        let id: String = row.try_get("id")?;
+        let role = given_role(row)?;
+        if let Some(app) = apps.last_mut().filter(|app| app.id.as_str() == id) {
+            app.roles.extend(role);
+            continue;
+        }
+        let name: String = row.try_get("name")?;
+        apps.push(AppInfo {
+            id: Id::try_from(id).map_err(damaged)?,
+            name: AppName::try_from(name).map_err(damaged)?,
+            key_fingerprint: row.try_get("key_fingerprint")?,
+            created_at: row.try_get("created_at")?,
+            removed_at: row.try_get("removed_at")?,
+            roles: role.into_iter().collect(),
+        });
+    }
+    Ok(apps)
+}
+
+/// The role in `row` of [`list`], if the app has any.
+fn given_role(row: &PgRow) -> Result<Option<GivenRole>, sqlx::Error> {
+    let Some(role) = row.try_get::<Option<String>, _>("role")? else {
+        return Ok(None);
+    };
+    Ok(Some(GivenRole {
+        role: role.parse().map_err(damaged)?,
+        ends_at: row.try_get("ends_at")?,
+        revoked_at: row.try_get("revoked_at")?,
+    }))
+}
 
 /// Whom a signing key belongs to.
 pub(crate) enum Signer {
@@ -34,8 +145,12 @@ impl Signer {
     }
 }
 
+fn damaged(cause: impl Into<Box<dyn Error + Send + Sync>>) -> sqlx::Error {
+    sqlx::Error::Decode(cause.into())
+}
+
 fn unreadable(cause: impl Into<Box<dyn Error + Send + Sync>>) -> AgentError {
-    AgentError::Db(sqlx::Error::Decode(cause.into()))
+    AgentError::Db(damaged(cause))
 }
 
 /// The agent or the app of `row`, which has not ended.

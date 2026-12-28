@@ -35,6 +35,7 @@ use self::decision::{
 use self::passkeys::PasskeyError;
 use self::refusal::Refusal;
 
+mod apps;
 mod automatic;
 mod checked;
 mod choose;
@@ -120,6 +121,8 @@ pub fn router(state: AppState) -> Router {
         .route("/requests/{id}/revoke", post(operation::revoke))
         .route("/automatic/{id}/pause", post(automatic::pause))
         .route("/automatic/{id}/delete", post(automatic::delete))
+        .route("/apps/{id}/remove", post(apps::remove))
+        .route("/apps/{id}/roles/{role}/remove", post(apps::remove_role))
         .route("/sets/{token}/deny", post(sets::deny));
     Router::new()
         .route("/sets/{token}", get(sets::page))
@@ -146,6 +149,7 @@ pub fn router(state: AppState) -> Router {
             "/automatic/{id}/versions/{revision}",
             get(automatic::version),
         )
+        .route("/apps", get(apps::page))
         .route("/enroll", get(enroll_page))
         .route("/enroll/begin", post(enroll_begin))
         .route("/enroll/finish", post(enroll_finish))
