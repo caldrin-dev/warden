@@ -82,7 +82,7 @@ async fn login(
     }
 }
 
-pub(super) async fn execute(
+pub(crate) async fn execute(
     grant: &Use<'_>,
     name: &TargetName,
     user: &UnixUser,

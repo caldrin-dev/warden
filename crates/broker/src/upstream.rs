@@ -1,40 +1,38 @@
-//! A controller may spend an approval on the immutable operation once.
+//! The calls made upstream with an approved operation.
 //! Each adapter constructs its own upstream call. No endpoint returns a key.
-use super::{
-    Failure,
-    intent::Action,
-    requests::{self, Entry},
-};
 use crate::audit::{AuditEvent, NativeCommitSigned};
+use crate::delegate::requests::{self, Entry};
 use crate::{AppState, commit_signing, proxy};
 use axum::body::Bytes;
-pub(super) mod aws;
-mod git;
-mod github;
-mod nomad;
+pub(crate) mod aws;
+pub(crate) mod failure;
+pub(crate) mod git;
+pub(crate) mod github;
+pub(crate) mod nomad;
+use failure::Failure;
 pub(crate) use nomad::{agent_login, management_login, read_health};
-mod ssh;
-pub(super) use github::classify;
+pub(crate) mod ssh;
+pub(crate) use github::classify;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
 use warden_broker_proto::{DelegateName, ProxyRequest};
 #[cfg(feature = "fuzzing")]
-pub(super) use {git::packet_directions, github::graph_right};
+pub(crate) use {git::packet_directions, github::graph_right};
 
-pub(super) struct Use<'a> {
-    state: &'a AppState,
-    delegate: &'a DelegateName,
-    entry: &'a Entry,
+pub(crate) struct Use<'a> {
+    pub(crate) state: &'a AppState,
+    pub(crate) delegate: &'a DelegateName,
+    pub(crate) entry: &'a Entry,
 }
 
 impl Use<'_> {
-    async fn before_send(&self) -> Result<(), Failure> {
+    pub(crate) async fn before_send(&self) -> Result<(), Failure> {
         self.entry.verify(self.state, self.delegate).await?;
         self.live().await
     }
 
-    async fn live(&self) -> Result<(), Failure> {
+    pub(crate) async fn live(&self) -> Result<(), Failure> {
         if tokio::time::Instant::now() >= self.entry.deadline {
             return Err(Failure::Expired);
         }
@@ -46,7 +44,7 @@ impl Use<'_> {
         .map_err(|_| Failure::Expired)?
     }
 
-    async fn ended(&self) -> Failure {
+    pub(crate) async fn ended(&self) -> Failure {
         tokio::select! {
             ()=tokio::time::sleep_until(self.entry.deadline)=>Failure::Expired,
             end=self.watch()=>end,
@@ -65,93 +63,7 @@ impl Use<'_> {
     }
 }
 
-pub(super) enum Reply {
-    Data(Value),
-    Git(Box<git::Stream>),
-}
-
-pub(super) async fn run(
-    state: &AppState,
-    delegate: &DelegateName,
-    entry: &Entry,
-    bytes: Bytes,
-) -> Result<Reply, Failure> {
-    if entry.state != "approved" {
-        return Err(Failure::Conflict);
-    }
-    if requests::digest(&bytes) != entry.intent.digest {
-        return Err(Failure::Denied);
-    }
-    let (_api, _ssh) = match entry.intent.action.profile().admission {
-        super::profile::Admission::Proxy => (
-            Some(
-                state
-                    .requests
-                    .proxy_calls()
-                    .try_controller(delegate)
-                    .map_err(|_| Failure::Busy)?,
-            ),
-            None,
-        ),
-        super::profile::Admission::Relay => {
-            let config = crate::relay::RelayLimits::default();
-            let slots = state.requests.relay_slots(
-                state.config.relay.max_sessions,
-                config.max_sessions_per_grant,
-            );
-            let launch =
-                warden_broker_proto::Id::try_from(entry.intent.generation.replace('-', ""))
-                    .map_err(|_| Failure::Invalid)?;
-            (
-                None,
-                Some(slots.try_acquire(&launch).map_err(|_| Failure::Busy)?),
-            )
-        }
-        super::profile::Admission::NoExtraSlot => (None, None),
-    };
-    requests::consume(state, delegate, entry).await?;
-    let grant = Use {
-        state,
-        delegate,
-        entry,
-    };
-    let operation = async {
-        let data = match &entry.intent.action {
-            Action::Aws { request } => aws::execute(&grant, request, &bytes).await,
-            Action::Nomad { request, rights } => {
-                nomad::execute(&grant, request, rights, &bytes).await
-            }
-            Action::NomadApi {
-                target,
-                rights,
-                method,
-                path,
-            } => nomad::api(&grant, target, rights, method, path, &bytes).await,
-            Action::Commit {} => sign(&grant, bytes).await,
-            Action::Ssh { target, user } => ssh::execute(&grant, target, user, &bytes).await,
-            Action::Api {
-                secret,
-                method,
-                path,
-            } => api(&grant, secret, method, path, &bytes).await,
-            Action::GithubRest { .. } | Action::Github { .. } => {
-                github::execute(&grant, &bytes).await
-            }
-            Action::Fetch {} => return git::execute(&grant, bytes, git::Direction::Fetch).await,
-            Action::Push {} => return git::execute(&grant, bytes, git::Direction::Push).await,
-        }?;
-        Ok::<_, Failure>(Reply::Data(data))
-    };
-    let response = tokio::select! {
-        biased;
-        end=grant.ended()=>return Err(end),
-        result=operation=>result?,
-    };
-    grant.before_send().await?;
-    Ok(response)
-}
-
-async fn sign(grant: &Use<'_>, bytes: Bytes) -> Result<Value, Failure> {
+pub(crate) async fn sign(grant: &Use<'_>, bytes: Bytes) -> Result<Value, Failure> {
     let parsed = commit_signing::payload::parse(&bytes).map_err(|_| Failure::Invalid)?;
     let key = grant.state.backend.commit_signing_key_of_its_own().await?;
     let policy = key.policy()?;
@@ -184,7 +96,7 @@ struct Call {
     body_b64: Option<String>,
 }
 
-async fn api(
+pub(crate) async fn api(
     grant: &Use<'_>,
     name: &warden_broker_proto::SecretName,
     method: &str,

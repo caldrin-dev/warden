@@ -22,7 +22,7 @@ use warden_broker_proto::DelegateName;
 type Tx = crate::requests::WriteTx;
 
 #[derive(Serialize)]
-pub(super) struct Entry {
+pub(crate) struct Entry {
     pub intent: Intent,
     pub fingerprint: String,
     pub state: String,
@@ -50,7 +50,7 @@ pub(super) struct Decision {
     pub choice: Choice,
 }
 
-pub(super) fn digest(bytes: &[u8]) -> String {
+pub(crate) fn digest(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
 }
 
@@ -59,7 +59,7 @@ impl Intent {
         serde_json::to_string(self).map_err(|_| Failure::Unavailable)
     }
 
-    pub(super) fn event(&self, delegate: &DelegateName, outcome: &str) -> AuditEvent {
+    pub(crate) fn event(&self, delegate: &DelegateName, outcome: &str) -> AuditEvent {
         AuditEvent::NativeOperation(NativeOperation {
             delegate: delegate.clone(),
             session: self.session.clone(),
@@ -100,7 +100,7 @@ impl Entry {
         })
     }
 
-    pub(super) async fn verify(
+    pub(crate) async fn verify(
         &self,
         state: &AppState,
         delegate: &DelegateName,
@@ -442,7 +442,7 @@ pub(super) async fn consume(
     Ok(())
 }
 
-pub(super) async fn live(state: &AppState, name: &DelegateName, e: &Entry) -> Result<(), Failure> {
+pub(crate) async fn live(state: &AppState, name: &DelegateName, e: &Entry) -> Result<(), Failure> {
     let valid:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM native_requests r JOIN delegates d ON d.name=r.delegate
             JOIN delegate_limits l ON l.delegate=d.name WHERE d.name=$1 AND d.revoked IS NULL AND r.state='consumed'
             AND r.nonce=$2 AND r.fingerprint=$3 AND r.revision=$4 AND l.revision=r.revision AND r.destination=$5)")

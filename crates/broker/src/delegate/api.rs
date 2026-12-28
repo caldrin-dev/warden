@@ -11,11 +11,12 @@ use axum::{
 use serde_json::{Value, json};
 use std::time::Duration;
 
-use super::{Failure, auth::AuthedDelegate, dispatch, intent::Intent, requests};
+use super::{Failure, auth::AuthedDelegate, intent::Intent, requests, run};
 use crate::{
     AppState,
     identity::require_usable_clock,
     load::{BodyBudget, BodyReservation},
+    upstream,
 };
 
 /// The delegate routes use separate body budgets. [`crate::api::router`]
@@ -99,7 +100,7 @@ async fn classify(
     request: Request,
 ) -> Result<Json<Value>, Failure> {
     let (data, _permit) = body(&b, request, 2 * 1024 * 1024).await?;
-    Ok(Json(dispatch::classify(&data)?))
+    Ok(Json(upstream::classify(&data)?))
 }
 
 async fn create(
@@ -179,7 +180,7 @@ async fn execute(
     }
     let (data, permit) = body(&b, request, e.intent.action.profile().body_limit).await?;
     let (response, outcome) =
-        match tokio::time::timeout_at(e.deadline, dispatch::run(&s, &name, &e, data))
+        match tokio::time::timeout_at(e.deadline, run::run(&s, &name, &e, data))
             .await
             .unwrap_or(Err(Failure::Expired))
             .and_then(|response| {
@@ -206,7 +207,7 @@ async fn execute(
         return Err(Failure::Expired);
     }
     Ok(match response {
-        dispatch::Reply::Data(v) => Json(v).into_response(),
-        dispatch::Reply::Git(stream) => stream.relay(s, name, e, permit),
+        run::Reply::Data(v) => Json(v).into_response(),
+        run::Reply::Git(stream) => stream.relay(s, name, e, permit),
     })
 }

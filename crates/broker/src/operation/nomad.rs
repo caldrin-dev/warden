@@ -196,7 +196,7 @@ async fn prepare(guard: &Guard<'_>, request: Request<'_>) -> Result<Prepared, Un
     let call = call.body(request.body.to_vec()).build();
     let mut call = call.map_err(|_| SETUP)?;
     guard.check_live().await.map_err(|_| Unready::Over)?;
-    let (token, expiry) = crate::delegate::management_login(guard, &target, state)
+    let (token, expiry) = crate::upstream::management_login(guard, &target, state)
         .await
         .map_err(Unready::Refused)?;
     // Rotation can race a successful login. Re-read the destination and
