@@ -1,0 +1,158 @@
+//! Whether a call may be sent, and for whom. The adapters shared between authorities read
+//! every fact about the approval here, so none of them depends on how it was asked for. The
+//! AWS and Nomad adapters are not shared: they take a [`DelegateUse`].
+use std::marker::PhantomData;
+
+use super::Failure;
+use crate::{
+    AppState,
+    delegate::{intent::Action, run::DelegateUse},
+    github_app::MintError,
+    policy::GithubAppKey,
+};
+use warden_broker_proto::{AgentName, Id, github_permissions::PermissionSet, release::RepoName};
+
+/// Who one upstream call is sent for. An adapter shared between authorities never asks
+/// which: it reads the facts and calls [`Use::before_send`] or [`Use::before_checked_send`]
+/// immediately before each request that carries a credential.
+pub(crate) enum Use<'a> {
+    Delegate(DelegateUse<'a>),
+}
+
+/// What is about to be sent.
+#[derive(Clone, Copy)]
+pub(crate) enum Step {
+    /// Warden's own login, mint, lookup or signature. If it fails, the call was never sent.
+    Before,
+    /// The call itself. From here on its outcome can be unknown.
+    Call,
+}
+
+/// Shows that a destination was compared with the approved one. Only
+/// [`Use::same_destination`] makes it.
+pub(crate) struct Compared<'a>(PhantomData<&'a ()>);
+
+/// What a GitHub call needs.
+pub(crate) struct GithubNeed {
+    pub repository_id: u64,
+    pub app: GithubAppKey,
+    pub rights: PermissionSet,
+}
+
+impl Use<'_> {
+    pub(crate) fn state(&self) -> &AppState {
+        match self {
+            Self::Delegate(own) => own.state,
+        }
+    }
+
+    pub(crate) fn repository(&self) -> &RepoName {
+        match self {
+            Self::Delegate(own) => &own.entry.intent.repository,
+        }
+    }
+
+    /// Refuse unless `digest` is that of the App, item or target that was approved.
+    pub(crate) fn same_destination(&self, digest: &str) -> Result<Compared<'_>, Failure> {
+        let approved = match self {
+            Self::Delegate(own) => &own.entry.destination,
+        };
+        if digest != approved {
+            return Err(Failure::Denied);
+        }
+        Ok(Compared(PhantomData))
+    }
+
+    /// Refuse unless `digest` is that of the payload that was approved.
+    pub(crate) fn same_payload(&self, digest: &str) -> Result<(), Failure> {
+        let approved = match self {
+            Self::Delegate(own) => &own.entry.intent.digest,
+        };
+        if digest != approved {
+            return Err(Failure::Denied);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn deadline(&self) -> tokio::time::Instant {
+        match self {
+            Self::Delegate(own) => own.entry.deadline,
+        }
+    }
+
+    /// Unix seconds. A certificate made for the call ends then.
+    pub(crate) fn expires(&self) -> i64 {
+        match self {
+            Self::Delegate(own) => own.entry.intent.expires,
+        }
+    }
+
+    /// Whether exactly this GitHub call was approved. Every arm compares both arguments with
+    /// what was approved. None may answer from a check its caller made earlier, so an arm
+    /// that is always `true` is never right.
+    pub(crate) fn approves(&self, repository: &RepoName, action: &Action) -> bool {
+        match self {
+            Self::Delegate(own) => {
+                own.entry.intent.action == *action && own.entry.intent.repository == *repository
+            }
+        }
+    }
+
+    /// Names the caller in an SSH certificate, and in no other place.
+    pub(crate) fn certificate_id(&self) -> Result<(AgentName, Id), Failure> {
+        match self {
+            Self::Delegate(own) => own.certificate_id(),
+        }
+    }
+
+    /// The repository ID and the exact rights of a GitHub call, read from the ceiling now.
+    pub(crate) async fn github(&self) -> Result<GithubNeed, Failure> {
+        match self {
+            Self::Delegate(own) => own.github().await,
+        }
+    }
+
+    /// Say in the server's log whose mint failed.
+    pub(crate) fn mint_failed(&self, error: &MintError) {
+        match self {
+            Self::Delegate(own) => own.mint_failed(error),
+        }
+    }
+
+    /// Whether a push may change `branch`.
+    pub(crate) async fn writable(&self, branch: &str) -> Result<(), Failure> {
+        match self {
+            Self::Delegate(own) => own.writable(branch).await,
+        }
+    }
+
+    /// Whether the approval still stands.
+    pub(crate) async fn live(&self) -> Result<(), Failure> {
+        match self {
+            Self::Delegate(own) => own.live().await,
+        }
+    }
+
+    /// Whether `step` may be sent now: the approval still stands, for this destination.
+    pub(crate) async fn before_send(&self, step: Step) -> Result<(), Failure> {
+        match (self, step) {
+            (Self::Delegate(own), Step::Before | Step::Call) => own.before_send().await,
+        }
+    }
+
+    /// [`Use::before_send`] for an adapter that has itself just compared the destination it
+    /// sends to, as [`Compared`] shows. A delegate's destination is not read again.
+    pub(crate) async fn before_checked_send(
+        &self,
+        step: Step,
+        _compared: &Compared<'_>,
+    ) -> Result<(), Failure> {
+        match (self, step) {
+            (Self::Delegate(own), Step::Before | Step::Call) => own.live().await,
+        }
+    }
+}
+
+#[cfg(test)]
+#[cfg(feature = "testkit")]
+mod tests;

@@ -11,13 +11,13 @@ pub mod auth;
 mod catalogue;
 pub mod cli;
 pub(crate) mod intent;
-pub(crate) mod limit;
+mod limit;
 mod profile;
 pub(crate) mod requests;
 pub(crate) mod run;
 use crate::upstream::failure::Failure;
 pub use intent::valid_envelope;
-pub use limit::configure;
+pub use limit::{LeftOut, configure, from_delegate};
 pub(crate) use requests::expire;
 
 /// Exercise wire parsers without connecting to any upstream service.

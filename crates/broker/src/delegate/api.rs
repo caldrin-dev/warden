@@ -100,7 +100,10 @@ async fn classify(
     request: Request,
 ) -> Result<Json<Value>, Failure> {
     let (data, _permit) = body(&b, request, 2 * 1024 * 1024).await?;
-    Ok(Json(upstream::classify(&data)?))
+    let call = upstream::github::parse(&data)?;
+    Ok(Json(
+        json!({"repository":call.repository(),"action":call.action(),"digest":requests::digest(&data)}),
+    ))
 }
 
 async fn create(

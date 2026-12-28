@@ -293,7 +293,7 @@ pub(super) fn valid_aws(r: &intent::AwsRequest) -> bool {
         && crate::upstream::aws::policy(r).is_ok()
 }
 
-pub(crate) async fn authorized(
+pub(super) async fn authorized(
     state: &AppState,
     name: &DelegateName,
     request: &Intent,
@@ -427,7 +427,7 @@ pub(super) fn github_right(action: &Action) -> Option<&str> {
     }
 }
 
-pub(crate) async fn writable(
+pub(super) async fn writable(
     state: &AppState,
     delegate: &DelegateName,
     i: &Intent,
@@ -523,7 +523,7 @@ pub(super) async fn destination(state: &AppState, intent: &Intent) -> Result<Str
 /// The App of the intent's repository, whose item permits the rights the action needs,
 /// and those rights, none of them sensitive. Whether the installation holds them is for
 /// GitHub to say when the token is minted.
-pub(crate) async fn app_for(
+pub(super) async fn app_for(
     state: &AppState,
     intent: &Intent,
 ) -> Result<(GithubAppKey, PermissionSet), Failure> {
