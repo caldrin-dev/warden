@@ -21,6 +21,19 @@ exercise passkey approval, mismatched plans, index enforcement, one-use
 registration, result-linked reads, exact revision filtering for cleanup,
 separate deletion approval and revocation.
 
+For a [call to Tailscale](threat-model.md#calls-to-tailscale), the claim is that it is sent with no more than
+the owner was shown, and that no identity made for it is left unnoticed. The tests run against a fake of
+Tailscale's API, not the service.
+[Call tests](../crates/broker/tests/it/tailscale/launch.rs) check that the call has a token of its own with
+exactly its scopes and tags, that the parent's token is never used for it, that a call beyond the ceiling
+is refused before a request exists, and that an answer that repeats the token is withheld.
+[Failure tests](../crates/broker/tests/it/tailscale/endings.rs) check that a refusal before the call is recorded
+as never sent, that a revocation and a caller timeout still delete the identity, and that History says when a
+token may still work. [Sweep tests](../crates/broker/tests/it/tailscale/sweep.rs) check that an identity left
+by a stopped broker is deleted, and one that is not warden's never is.
+[Rule tests](../crates/broker/tests/it/tailscale/rules.rs) check that a rule covers one device or one lifetime
+of a key and no other, and stops when the parent identity changes.
+
 [Launcher integration tests](../crates/broker/tests/it/launch.rs) cover
 signed registration, rejected identity substitutions, expiry, closure
 and an outstanding audit claim. They do not establish host isolation.

@@ -327,8 +327,9 @@ its [issuer](#issuer), which Tailscale exchanges for a token of a standing *pare
 Tailscale enforces that nothing warden makes from the parent holds more than the parent does, so the
 parent's scopes and tags are the *ceiling*: the most that any call can be given.
 
-No agent can ask for a call yet: today warden signs in as the parent and reads its ceiling, for doctor
-and `warden list`.
+Each call that you approve is sent with an identity of its own, which holds only what that call needs and is
+deleted after it: see [How a call to Tailscale is
+sent](proxy-operation.md#how-a-call-to-tailscale-is-sent). `warden launch` cannot be set up for a tailnet yet.
 
 Tag one item per tailnet `warden:tailscale`. Its title is the target's name. The item holds no
 secret, and a field that is not in this table refuses it. As with the issuer, an item that is refused stops

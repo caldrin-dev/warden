@@ -328,9 +328,11 @@ explicit owner enrollment and a separate client identity, caps grants at
 
 ## Tailscale calls
 
-Warden can say what a call to [Tailscale's API](https://tailscale.com/api) does. **No release sends
-one yet**: a launcher target is always a Nomad cluster, and a permission for a tailnet that is asked
-for ahead is refused.
+An operation can also be a call to [Tailscale's API](https://tailscale.com/api), if the launch is for a
+[Tailscale target](1password-items.md#tailscale-target). It is asked for, approved, sent once and recorded
+as a call to Nomad is, and a rule or a permission that is asked for ahead can cover it. The broker does all of this,
+but **`warden launch` cannot be set up for a tailnet yet**. Only plain HTTP calls are sent: a
+WebSocket, a stream and a deployment are Nomad's.
 
 The method and the path of a call say what it does, and for a new key its body does too. The page
 says it in words, with the worst that it can do in red, or the Read-only badge. These are the
@@ -376,7 +378,8 @@ actions, by the names that an agent uses for them, as in `{"tailscale":"delete_d
 | `read_services` | | `services:read`, or for the devices of a service `devices:core` and `services` |
 | `change_service` | the service | `services`, and to approve a device also `devices:core` |
 | `delete_service` | the service | `services` |
-| `unclassified` | the exact method and path | all that warden can give in the tailnet, except making identities |
+| `change_own_login`, `delete_own_login` | warden's own identity in the tailnet | those of `change_credential` and `delete_key` |
+| `unclassified` | the exact method and path | all that warden can give in the tailnet, except `federated_keys`, `federated_keys:read`, `all` and `all:read` |
 
 The token of a call on devices has every tag that warden can give in the tailnet, because a device is
 reached only with one of its own tags. So has that of any other call that needs `devices:core` or
@@ -394,9 +397,14 @@ person's own token only, so it may refuse `invite_device` and `invite_user`, and
 To send logs to a private endpoint takes `device_invites` and `policy_file` besides `log_streaming`.
 Warden cannot tell whether an endpoint is private, so the token always has them, and the page says why.
 
+A change or a deletion of the target's own *parent* identity is an action of its own, with a red warning
+that it changes or ends warden's login to the tailnet. A rule for `change_credential` or `delete_key`
+never covers it, and an agent cannot ask for it ahead.
+
 **What warden cannot fully read is `unclassified`**, with a red warning. That is a path or method
 that is not in the table, a query parameter or a body that Tailscale does not document for it, and a
-path with an escape or an empty part. Such a call can also return a secret, or create access that
+path with an escape or an empty part. For a key it is also a body that is not JSON, a client or an identity
+without a scope, and an auth key that ends after 0 seconds, which could mean at once or the usual time. Such a call can also return a secret, or create access that
 warden cannot end. Deleting the tailnet, turning the key expiry of a device on or
 off, changing attributes of many devices at once, a new secret for a webhook and the apps that people
 sign in to with Tailscale are unclassified too. A call to another tailnet than that of its target is
@@ -405,6 +413,39 @@ refused, however its path spells it.
 Reading the policy file or a log, or listing invites, is Read-only. A line under the badge says what
 it shows, because it tells more than other reads do. A list of invites has their links, and whoever
 has one can use the device or join the network.
+
+### How a call to Tailscale is sent
+
+Warden stores no Tailscale secret. Before the owner is asked, it compares what the call needs with the
+[ceiling](1password-items.md#tailscale-target) that it last read. A call that needs more is refused with the scope or
+the tag that is missing, and no request exists. If warden has not read the ceiling, the page says that the
+call may be refused.
+
+For each approved call, also one that a rule approved, the broker then:
+
+1. notes the call in [`tailscale_children`](postgres.md#migration-0015), and gets a token of the parent
+   identity with a pass that it signs;
+2. makes a *child* identity with the scopes and tags of this call and nothing else, and records its ID before
+   it asks for a token;
+3. gets the token of the child, and checks once more that the approval, the launch and the target still hold;
+4. sends the call with that token, once;
+5. deletes the child, which ends its token, also when the call failed, was revoked or lost its launcher.
+
+A failure before step 4 is recorded as [never sent](#recovery-contract), with Tailscale's status or the scope that it
+would not give, after which warden reads the ceiling again. Warden does not try again by itself, also not
+after a 429. A failure from step 4 on leaves the outcome unknown.
+
+The session gets the status, the whole body and the headers `content-type`, `etag` and `retry-after`. A body
+over 1 MiB, or over `WARDEN_PROXY_MAX_RESPONSE_BYTES` if that is less, an encoded one, and an answer that has
+the token of the call in it are withheld. A new key or an invite link in the answer goes to the session, and the
+page says so.
+
+**A child that is left has a token that works for up to an hour.** Warden tries twice to delete it, and
+History says `Its token may still work until` and the time, until the deletion is confirmed. At its start and every ten minutes the
+broker looks in each tailnet for the children that it made, and deletes those older than ten minutes. It
+knows them by its issuer and their subject, `warden:tailscale:call:<request ID>`, and deletes no other
+identity. The audit log has an entry `tailscale_child` for each that is `created`, `deleted` or `swept`,
+and [doctor](configuration.md#checking-a-setup) lists those that are left.
 
 ### New keys
 
