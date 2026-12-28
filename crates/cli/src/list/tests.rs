@@ -165,9 +165,8 @@ fn render_a_tailnet_with_and_without_its_ceiling() {
     );
     tailnet.tags.clear();
     tailnet.scopes = vec!["dns\u{202e}".to_owned()];
-    let text = line(&tailnet);
-    assert!(text.starts_with(&format!("{start}, may be given: dns")));
-    assert!(!text.contains(['\u{202e}', '(']), "{text}");
+    let hidden = format!("{start}, may be given: dns?\n");
+    assert_eq!(line(&tailnet), hidden);
     tailnet.scopes.clear();
     let nothing = format!("{start}, may be given: nothing\n");
     assert_eq!(line(&tailnet), nothing);
