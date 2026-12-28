@@ -36,6 +36,35 @@ async fn the_receipt_key_is_named_by_its_fingerprint() {
     assert!(passed.detail.contains("SHA256:receipt"), "{passed:?}");
 }
 
+/// The server refuses it too, unless it runs as another user: doctor says which one it was.
+#[tokio::test]
+async fn a_receipt_key_that_depends_on_the_user_fails_and_names_the_one_doctor_runs_as() {
+    let unreadable = with_the_setting(|| {
+        Err(HostKeyError::Io {
+            setting: "WARDEN_RECEIPT_KEY_FILE",
+            path: PathBuf::from("/run/secrets/receipt-key"),
+            source: io::ErrorKind::PermissionDenied.into(),
+        })
+    })
+    .await;
+    let of_another = with_the_setting(|| {
+        Err(HostKeyError::Owner {
+            setting: "WARDEN_RECEIPT_KEY_FILE",
+            path: PathBuf::from("/run/secrets/receipt-key"),
+            owner: 65532,
+        })
+    })
+    .await;
+    assert!(of_another.detail.contains("65532"), "{of_another:?}");
+    let this_user = format!("user {}", rustix::process::geteuid().as_raw());
+    for failed in [unreadable, of_another] {
+        assert_eq!(failed.status, Status::Fail, "{failed:?}");
+        assert!(failed.detail.contains("the same user"), "{failed:?}");
+        let action = failed.action.as_deref().unwrap();
+        assert!(action.contains(&this_user), "{failed:?}");
+    }
+}
+
 #[tokio::test]
 async fn an_unreadable_receipt_key_fails() {
     let failed = with_the_setting(|| {

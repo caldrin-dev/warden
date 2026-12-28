@@ -1,15 +1,20 @@
 //! What the broker holds for approver devices (`docs/approver-devices.md`): its receipt key,
-//! which signs what it tells a device. An unencrypted OpenSSH Ed25519 key in the secret file
-//! that `WARDEN_RECEIPT_KEY_FILE` names, which warden only reads, under the rules of the
-//! [relay's host key](crate::relay::host_key). Without the setting, approver devices are off.
+//! for signing what it tells an approver device. An unencrypted OpenSSH Ed25519 key in the
+//! secret file that `WARDEN_RECEIPT_KEY_FILE` names, which warden only reads, under the rules of
+//! the [relay's host key](crate::relay::host_key). Without the setting, approver devices are
+//! off. Nothing is signed with it yet.
 
 use std::fmt;
 use std::path::Path;
 
-use ssh_key::{HashAlg, LineEnding, PrivateKey};
+use ssh_key::{HashAlg, PrivateKey};
 use zeroize::Zeroizing;
 
 use crate::relay::host_key::{self, HostKeyError};
+
+// Nothing takes the key of an approver device yet, so only tests build this.
+#[cfg(test)]
+mod device_key;
 
 /// The setting that names the receipt key file.
 pub(crate) const SETTING: &str = "WARDEN_RECEIPT_KEY_FILE";
@@ -38,7 +43,7 @@ impl ReceiptKey {
 
     /// Make a new one.
     pub(crate) fn generate() -> Result<Self, HostKeyError> {
-        host_key::new_ed25519().map(Self::new)
+        host_key::new_ed25519(SETTING).map(Self::new)
     }
 
     /// Load the one at `path`. This blocks.
@@ -49,31 +54,12 @@ impl ReceiptKey {
 
     /// The private key as the content of a file that [`ReceiptKey::load`] reads.
     pub(crate) fn file_content(&self) -> Result<Zeroizing<String>, HostKeyError> {
-        Ok(self.key.to_openssh(LineEnding::LF)?)
+        host_key::openssh_file(&self.key, SETTING)
     }
 
     /// The public key's SHA-256 fingerprint (`SHA256:…`), for people.
     pub(crate) fn fingerprint(&self) -> &str {
         &self.fingerprint
-    }
-
-    /// The public key: the `R` of a check code. Nothing sends it to a device yet.
-    #[cfg(test)]
-    pub(crate) fn public(&self) -> &[u8; 32] {
-        let public = self.key.public_key().key_data().ed25519();
-        &public.expect("a receipt key is Ed25519").0
-    }
-
-    /// The Ed25519 signature of `message`, base64. Nothing is signed for a device yet.
-    #[cfg(test)]
-    pub(crate) fn sign(&self, message: &str) -> String {
-        use base64::Engine as _;
-        use ed25519_dalek::Signer as _;
-
-        let pair = self.key.key_data().ed25519().expect("Ed25519");
-        let signing = ed25519_dalek::SigningKey::from_bytes(&pair.private.to_bytes());
-        let signature = signing.sign(message.as_bytes()).to_bytes();
-        base64::engine::general_purpose::STANDARD.encode(signature)
     }
 }
 
@@ -104,18 +90,26 @@ impl ApproverState {
 mod tests {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
+    use ed25519_dalek::{Signer as _, SigningKey};
     use p256::ecdsa::signature::Verifier as _;
     use p256::ecdsa::{Signature, VerifyingKey};
     use ssh_key::PrivateKey;
     use ssh_key::private::Ed25519Keypair;
+    use zeroize::Zeroizing;
 
     use super::ReceiptKey;
 
     /// `docs/approver-devices.md` shows every value that is checked here.
     const DOC: &str = include_str!("../../../docs/approver-devices.md");
 
-    /// The message that the document shows with the first line `first`.
-    fn documented(first: &str) -> &'static str {
+    /// The public key of the approver device that signed the documented decision.
+    pub(super) const SIGNER: &str =
+        "BFfpd/bbfjPD/nrPKELtmHAJyvVtRYaC/KRHt9PXYqs0xas3cLpXO9/1QUBlZA/7WzRt+oTexNtNaOX1nMRxwuw=";
+    pub(super) const DECISION_SIGNATURE: &str =
+        "gcX+5xHWnhWHqduUsGH03pi4pyt80kBWGsMoxs74BQ9lJzXX8Zkpc9BAqzwpDEDMkHFhRCFUlpVdvsQr9hWaYw==";
+
+    /// The first message that the document shows with the first line `first`.
+    pub(super) fn documented(first: &str) -> &'static str {
         let start = DOC.find(&format!("```text\n{first}\n")).unwrap() + "```text\n".len();
         let block = &DOC[start..];
         &block[..block.find("```").unwrap()]
@@ -127,13 +121,27 @@ mod tests {
         ReceiptKey::new(PrivateKey::new(pair.into(), "").unwrap())
     }
 
+    /// The public half of `receipt`: the `R` of a check code.
+    fn public_half(receipt: &ReceiptKey) -> Option<[u8; 32]> {
+        Some(receipt.key.public_key().key_data().ed25519()?.0)
+    }
+
+    /// The Ed25519 signature of `message` by `receipt`, base64.
+    fn signed(receipt: &ReceiptKey, message: &str) -> Option<String> {
+        let pair = receipt.key.key_data().ed25519()?;
+        let seed = Zeroizing::new(pair.private.to_bytes());
+        let signature = SigningKey::from_bytes(&seed).sign(message.as_bytes());
+        Some(STANDARD.encode(signature.to_bytes()))
+    }
+
     #[test]
     fn receipt_signature_vectors() {
         let receipt = test_receipt();
-        let public = STANDARD.encode(receipt.public());
+        let half = public_half(&receipt).unwrap();
+        let public = STANDARD.encode(half);
         assert_eq!(public, "11l5O7wTooGagnx2rbb7qKSa7gB/SfLQmS2ZuCWtLEg=");
         assert!(DOC.contains(&public));
-        assert!(DOC.contains(&hex::encode(receipt.public())));
+        assert!(DOC.contains(&hex::encode(half)));
         for (first, expected) in [
             (
                 "warden-device-display-v1",
@@ -148,7 +156,8 @@ mod tests {
                 "FFto2rffqLZ1Ox4fyvWExUtNCFx4eNzlO+ilod8Z72DIB3WkCcda7BKdKL87ZajdHuMPzyrM3WLyLuX7gBd6Aw==",
             ),
         ] {
-            assert_eq!(receipt.sign(documented(first)), expected, "{first}");
+            let signature = signed(&receipt, documented(first));
+            assert_eq!(signature.as_deref(), Some(expected), "{first}");
             assert!(DOC.contains(expected), "{first}");
         }
         let shown = format!("{receipt:?}");
@@ -159,8 +168,8 @@ mod tests {
     /// ECDSA signatures differ from one library to the next, so one is pinned and verified.
     #[test]
     fn decision_signature_vector() {
-        let public = "BFfpd/bbfjPD/nrPKELtmHAJyvVtRYaC/KRHt9PXYqs0xas3cLpXO9/1QUBlZA/7WzRt+oTexNtNaOX1nMRxwuw=";
-        let signature = "gcX+5xHWnhWHqduUsGH03pi4pyt80kBWGsMoxs74BQ9lJzXX8Zkpc9BAqzwpDEDMkHFhRCFUlpVdvsQr9hWaYw==";
+        let public = SIGNER;
+        let signature = DECISION_SIGNATURE;
         assert!(DOC.contains(public));
         assert!(DOC.contains(signature));
         let point = STANDARD.decode(public).unwrap();

@@ -13,6 +13,8 @@ use super::{BackendSettings, Config, ConfigError, ConnectSettings, SettingWarnin
 use crate::notify::ChannelSettings;
 use crate::requests::{LinkHosts, RequestLimits};
 
+mod receipt_key;
+
 const TOKEN_FILE: &str = "WARDEN_OP_CONNECT_TOKEN_FILE";
 const SECRET: &str = "ops_not-a-real-token";
 
@@ -47,16 +49,6 @@ fn link_hosts(extra: &[(&str, &str)]) -> Result<LinkHosts, ConfigError> {
     let mut vars = vec![("WARDEN_OP_CONNECT_TOKEN", SECRET)];
     vars.extend_from_slice(extra);
     Config::from_lookup(lookup(&vars)).map(|config| config.link_hosts)
-}
-
-#[test]
-fn approver_devices_have_no_receipt_key_unless_a_file_is_named() {
-    let unset = with_token(&[]).unwrap();
-    assert_eq!(unset.receipt_key_file, None);
-    let set = [("WARDEN_RECEIPT_KEY_FILE", "/run/secrets/receipt-key")];
-    let set = with_token(&set).unwrap();
-    let named = std::path::Path::new("/run/secrets/receipt-key");
-    assert_eq!(set.receipt_key_file.as_deref(), Some(named));
 }
 
 /// Compose passes a variable that is unset on the host as a blank one.

@@ -46,6 +46,7 @@ the only way back**, and going back loses what happened since.
 ### Changed
 
 - An agent or a device cannot be added under the name of a trusted app, nor get the key of one.
+- Errors about the relay's host key file now name its setting, `WARDEN_RELAY_HOST_KEY_FILE`.
 - An approved call that was never sent, because Nomad refused or did not answer warden's own
   login, or warden could not log in or set the call up, now says `Not sent: … Nothing was
   changed, and you can ask again.` in History, to the agent and to the launcher. It used to read as one that may

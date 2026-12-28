@@ -271,6 +271,10 @@ Passkey ceremonies get a new kind, so an enrollment assertion cannot complete an
 
 ### What is signed
 
+**The format that is implemented is in [Approver devices](../approver-devices.md).** The messages
+in this plan have the same first lines, with other fields and a URL as the audience. Do not build
+from them.
+
 A P-256 ECDSA signature over SHA-256, from the Secure Enclave:
 
 ```text

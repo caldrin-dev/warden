@@ -74,6 +74,7 @@ proxy is not supported for these connections.
 | `WARDEN_RELAY_LISTEN` | `127.0.0.1:2222` | The SSH relay listener. Used only when `WARDEN_RELAY_PUBLIC_ADDR` is set. |
 | `WARDEN_RELAY_HOST_KEY_FILE` | | Required with `WARDEN_RELAY_PUBLIC_ADDR`: the file with the relay's SSH host key, which warden only reads. See [The relay's host key](#the-relays-host-key). |
 | `WARDEN_RELAY_MAX_SESSIONS` | `16` | Relayed sessions open at once, 1 to 1024. Each grant may hold 4. |
+| `WARDEN_RECEIPT_KEY_FILE` | unset | The file with the broker's receipt key, which warden only reads. Unset, approver devices are off. See [The receipt key](#the-receipt-key). |
 | `RUST_LOG` | `info` | Log filter, in [`tracing` `EnvFilter`](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html) syntax. Above `info`, dependencies log too, and warden does not control what they say: keep the default in production. |
 
 Pass the secrets from a secret manager, an environment file readable only by
@@ -449,7 +450,7 @@ are then for the file that the link leads to.
 
 ### The receipt key
 
-The key that signs what the broker tells an [approver device](approver-devices.md): an
+The key for signing what the broker tells an [approver device](approver-devices.md): an
 unencrypted OpenSSH Ed25519 key, in the file that `WARDEN_RECEIPT_KEY_FILE` names. Without the
 setting, approver devices are off. warden never makes, changes or replaces the file.
 `warden-server receipt-key` prints a new key, to pipe into a secret store. Give warden a key of
@@ -457,8 +458,11 @@ its own, not the relay's host key.
 
 The server reads the file once, when it starts, and refuses to start if a named file cannot be
 read or is not such a key. The rules for the file are those of
-[the relay's host key](#the-relays-host-key). A device trusts only the key that it learned
-when it was enrolled, so another key ends every approver device until it is enrolled again.
+[the relay's host key](#the-relays-host-key).
+
+Not yet in use: no approver device can be enrolled, and nothing is signed with the key. Once
+they can, an approver device will trust only the key that it learned when it was enrolled, so
+another key will end every approver device until it is enrolled again.
 
 ### Settings that are gone
 

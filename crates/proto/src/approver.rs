@@ -1,9 +1,14 @@
 //! What an approver device and the broker sign, byte for byte: `docs/approver-devices.md`,
-//! which holds the test vectors. An approver device is a device with a P-256 key that does not
-//! leave it. The broker signs with its receipt key, which is Ed25519.
+//! which holds the test vectors. An approver device is a phone or the like with a P-256 key
+//! that does not leave it. The broker signs with its receipt key, which is Ed25519.
 //!
 //! Every message is UTF-8 lines `name: value`, one line feed after every line, also the last,
 //! under a first line of its own, so that no signature serves for another message.
+//!
+//! No value can end its line or start another, by its type: [`Audience`], [`Id`] and
+//! [`Fingerprint`] are made only from hex, digests and challenges are bytes that a message
+//! writes as hex, a time is a number, and windows, scopes and outcomes are words of this
+//! crate.
 
 use std::fmt::{self, Display, Formatter};
 use std::str::FromStr;
@@ -16,14 +21,23 @@ use crate::signing::Audience;
 use crate::{Fingerprint, Id, ParseError, Window};
 
 /// The public key of an approver device: a P-256 point, SEC1 uncompressed, base64 on the wire.
-/// Only its length and first byte are checked here: whoever takes one checks that the point is
-/// on the curve.
+/// Only its length and first byte are checked here, so it may be no point of the curve. The
+/// broker's `CheckedDeviceKey` is made from one by checking that: store only that type, and
+/// verify signatures only with it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeviceKey([u8; 65]);
 
+impl DeviceKey {
+    /// The 65 bytes: `0x04`, X and Y.
+    #[must_use]
+    pub const fn sec1(&self) -> &[u8; 65] {
+        &self.0
+    }
+}
+
 fn not_a_point() -> ParseError {
     ParseError::new(
-        "device key",
+        "approver device key",
         "must be 65 bytes: 0x04, then X and Y of a P-256 point",
     )
 }
@@ -54,8 +68,8 @@ impl Display for DeviceKey {
     }
 }
 
-/// What a device sends before it has seen the broker's nonce, so that neither side can choose
-/// its nonce to make a check code come out as it wants.
+/// What an approver device sends before it has seen the broker's nonce, so that neither side can
+/// choose its nonce to make a check code come out as it wants.
 #[must_use]
 pub fn commitment(key: &DeviceKey, device_nonce: &[u8; 32]) -> [u8; 32] {
     Sha256::new()
@@ -71,13 +85,13 @@ const BASE32: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 /// Characters of a check code: 40 bits.
 const CODE_CHARS: usize = 8;
 
-/// The code that the owner compares between the device and the broker when it is enrolled:
-/// eight base32 characters, shown as `ABCD-EFGH`.
+/// The code that the owner compares between the approver device and the broker when it is
+/// enrolled: eight base32 characters, shown as `ABCD-EFGH`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckCode(String);
 
 impl CheckCode {
-    /// The code for this device key, this receipt key and the two nonces.
+    /// The code for this approver device's key, this receipt key and the two nonces.
     #[must_use]
     pub fn compute(
         key: &DeviceKey,
@@ -133,8 +147,8 @@ impl Display for CheckCode {
     }
 }
 
-/// How often a decision can be used.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How often a decision can be used, in the order in which a statement lists them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DecisionScope {
     /// This request only.
     Once,
@@ -148,12 +162,13 @@ impl Display for DecisionScope {
     }
 }
 
-/// The window of a decision.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The window of a decision, in the order in which a statement lists them: the shortest first,
+/// and `none` last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DecidedWindow {
-    /// The grant lasts this long.
+    /// The access lasts this long.
     For(Window),
-    /// The request has no window to choose.
+    /// The request is for one call, which has no window.
     None,
 }
 
@@ -184,10 +199,63 @@ impl Display for OutcomeKind {
     }
 }
 
-/// `items` with a comma between them, and no space.
-fn comma_separated(items: &[impl Display]) -> String {
-    let items: Vec<String> = items.iter().map(ToString::to_string).collect();
-    items.join(",")
+/// What a statement offers to choose from: at least one entry, none of them twice, in the order
+/// of their type, however they were given. Displayed with a comma between them, and no space.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Choices<T>(Vec<T>);
+
+impl<T: Ord> TryFrom<Vec<T>> for Choices<T> {
+    type Error = ParseError;
+
+    fn try_from(mut entries: Vec<T>) -> Result<Self, Self::Error> {
+        let given = entries.len();
+        entries.sort_unstable();
+        entries.dedup();
+        if entries.is_empty() || entries.len() != given {
+            return Err(ParseError::new(
+                "choices",
+                "must have at least one entry, and none twice",
+            ));
+        }
+        Ok(Self(entries))
+    }
+}
+
+impl<T: Display> Display for Choices<T> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        for (place, entry) in self.0.iter().enumerate() {
+            if place > 0 {
+                f.write_str(",")?;
+            }
+            entry.fmt(f)?;
+        }
+        Ok(())
+    }
+}
+
+/// A time in a message: Unix seconds, not negative, so that it is written in plain decimal
+/// without a sign, as `Warden-Timestamp` is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnixSeconds(i64);
+
+impl TryFrom<i64> for UnixSeconds {
+    type Error = ParseError;
+
+    fn try_from(seconds: i64) -> Result<Self, Self::Error> {
+        if seconds < 0 {
+            return Err(ParseError::new(
+                "time",
+                "must be Unix seconds, and not negative",
+            ));
+        }
+        Ok(Self(seconds))
+    }
+}
+
+impl Display for UnixSeconds {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
 }
 
 /// A line's value, or `none`.
@@ -196,7 +264,7 @@ fn or_none(value: Option<impl Display>) -> String {
 }
 
 /// What the broker says of a waiting request: what may be chosen, and the digest of the text
-/// that a device shows. Signed by the broker.
+/// that an approver device shows. Signed by the broker.
 #[derive(Debug, Clone, Copy)]
 pub struct Statement<'a> {
     /// The broker's audience, not its URL.
@@ -205,16 +273,16 @@ pub struct Statement<'a> {
     pub request: &'a Id,
     /// Its fingerprint.
     pub fingerprint: &'a Fingerprint,
-    /// The digest of the destination: 64 lowercase hex characters.
-    pub destination: &'a str,
+    /// The destination digest that an approval of the request is bound to, SHA-256.
+    pub destination: [u8; 32],
     /// The windows that may be chosen.
-    pub windows: &'a [DecidedWindow],
+    pub windows: &'a Choices<DecidedWindow>,
     /// The scopes that may be chosen.
-    pub scopes: &'a [DecisionScope],
-    /// SHA-256 of the text that the device shows.
+    pub scopes: &'a Choices<DecisionScope>,
+    /// SHA-256 of the text that the approver device shows.
     pub display_sha256: [u8; 32],
-    /// When the request expires, Unix seconds.
-    pub expires_at: i64,
+    /// When the request expires.
+    pub expires_at: UnixSeconds,
 }
 
 impl Statement<'_> {
@@ -231,8 +299,7 @@ impl Statement<'_> {
             display_sha256,
             expires_at,
         } = self;
-        let windows = comma_separated(windows);
-        let scopes = comma_separated(scopes);
+        let destination = hex::encode(destination);
         let display = hex::encode(display_sha256);
         format!(
             "warden-device-display-v1\naudience: {audience}\nrequest: {request}\n\
@@ -242,29 +309,29 @@ impl Statement<'_> {
     }
 }
 
-/// An approval by a device. Signed by the device.
+/// An approval by an approver device, which signs it.
 #[derive(Debug, Clone, Copy)]
 pub struct Decision<'a> {
     /// The broker's audience, not its URL.
     pub audience: &'a Audience,
-    /// The device that decides.
+    /// The approver device that decides.
     pub device: &'a Id,
     /// The request.
     pub request: &'a Id,
     /// Its fingerprint.
     pub fingerprint: &'a Fingerprint,
-    /// The digest of the destination: 64 lowercase hex characters.
-    pub destination: &'a str,
-    /// The window chosen.
+    /// The destination digest of the statement.
+    pub destination: [u8; 32],
+    /// The window chosen, one of the statement's.
     pub window: DecidedWindow,
-    /// The scope chosen.
+    /// The scope chosen, one of the statement's.
     pub scope: DecisionScope,
-    /// SHA-256 of the text that the device showed.
+    /// SHA-256 of the text that the approver device showed.
     pub display_sha256: [u8; 32],
     /// The broker's challenge, which serves once.
     pub challenge: [u8; 32],
-    /// When the device signed, Unix seconds.
-    pub signed_at: i64,
+    /// When the approver device signed.
+    pub signed_at: UnixSeconds,
 }
 
 impl Decision<'_> {
@@ -283,6 +350,7 @@ impl Decision<'_> {
             challenge,
             signed_at,
         } = self;
+        let destination = hex::encode(destination);
         let display = hex::encode(display_sha256);
         let challenge = hex::encode(challenge);
         format!(
@@ -299,7 +367,7 @@ impl Decision<'_> {
 pub struct Outcome<'a> {
     /// The broker's audience, not its URL.
     pub audience: &'a Audience,
-    /// The device that decided.
+    /// The approver device that decided.
     pub device: &'a Id,
     /// The request.
     pub request: &'a Id,
@@ -311,10 +379,10 @@ pub struct Outcome<'a> {
     pub scope: DecisionScope,
     /// The rule that the decision made, if any.
     pub rule: Option<&'a Id>,
-    /// When the grant ends, Unix seconds, if it has an end.
-    pub until: Option<i64>,
-    /// When the broker decided, Unix seconds.
-    pub at: i64,
+    /// When the access ends, if it has an end.
+    pub until: Option<UnixSeconds>,
+    /// When the broker decided.
+    pub at: UnixSeconds,
 }
 
 impl Outcome<'_> {
@@ -343,17 +411,17 @@ impl Outcome<'_> {
     }
 }
 
-/// That the broker enrolled a device. Signed by the broker.
+/// That the broker enrolled an approver device. Signed by the broker.
 #[derive(Debug, Clone, Copy)]
 pub struct Enrolled<'a> {
     /// The broker's audience, not its URL.
     pub audience: &'a Audience,
-    /// The new device.
+    /// The new approver device.
     pub device: &'a Id,
-    /// SHA-256 of the device's public key, the 65 bytes.
+    /// SHA-256 of its public key, the 65 bytes.
     pub key_sha256: [u8; 32],
-    /// When it was enrolled, Unix seconds.
-    pub at: i64,
+    /// When it was enrolled.
+    pub at: UnixSeconds,
 }
 
 impl Enrolled<'_> {
@@ -377,6 +445,8 @@ impl Enrolled<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod forms;
 
     /// `docs/approver-devices.md` shows every vector that is checked here.
     const DOC: &str = include_str!("../../../docs/approver-devices.md");
@@ -431,49 +501,106 @@ mod tests {
         }
     }
 
+    const AUDIENCE: &str = "0123456789abcdef0123456789abcdef";
+    const DEVICE: &str = "00112233445566778899aabbccddeeff";
+    const REQUEST: &str = "ffeeddccbbaa99887766554433221100";
+    const RULE: &str = "8899aabbccddeeff0011223344556677";
+    const FINGERPRINT: &str = "0123-4567-89ab";
+
+    fn audience() -> Audience {
+        Audience::try_from(AUDIENCE.to_owned()).unwrap()
+    }
+
+    fn id(hex: &str) -> Id {
+        Id::try_from(hex.to_owned()).unwrap()
+    }
+
+    fn fingerprint() -> Fingerprint {
+        Fingerprint::try_from(FINGERPRINT.to_owned()).unwrap()
+    }
+
+    fn at(seconds: i64) -> UnixSeconds {
+        UnixSeconds::try_from(seconds).unwrap()
+    }
+
+    fn windows(entries: &[DecidedWindow]) -> Choices<DecidedWindow> {
+        Choices::try_from(entries.to_vec()).unwrap()
+    }
+
+    fn once() -> Choices<DecisionScope> {
+        Choices::try_from(vec![DecisionScope::Once]).unwrap()
+    }
+
+    const M15: DecidedWindow = DecidedWindow::For(Window::M15);
+    const H1: DecidedWindow = DecidedWindow::For(Window::H1);
+
     #[test]
-    fn message_vectors() {
-        let audience = Audience::try_from("0123456789abcdef0123456789abcdef".to_owned()).unwrap();
-        let device = Id::try_from("00112233445566778899aabbccddeeff".to_owned()).unwrap();
-        let request = Id::try_from("ffeeddccbbaa99887766554433221100".to_owned()).unwrap();
-        let fingerprint = Fingerprint::try_from("0123-4567-89ab".to_owned()).unwrap();
-        let destination = "ab".repeat(32);
-        let display_sha256: [u8; 32] = Sha256::digest(DISPLAY).into();
+    fn display_text_vector() {
         assert!(DOC.contains(&format!("```text\n{DISPLAY}```")));
         assert!(DOC.contains(&sha256(DISPLAY)));
         assert_eq!(
             sha256(DISPLAY),
             "58be73fe2631927f3885756fc29b156d9625d68a7f8b27b281b9e9c73280feda"
         );
+    }
+
+    #[test]
+    fn enrolled_vector() {
+        let enrolled = Enrolled {
+            audience: &audience(),
+            device: &id(DEVICE),
+            key_sha256: Sha256::digest(hex::decode(POINT).unwrap()).into(),
+            at: at(1_800_000_000),
+        };
+        shown(
+            &enrolled.message(),
+            "5ff2e893993205d3483ac23e65c2e84bc1a44232bd2c11f51b44d00cc4872545",
+        );
+    }
+
+    #[test]
+    fn message_vectors() {
+        let audience = audience();
+        let device = id(DEVICE);
+        let request = id(REQUEST);
+        let rule = id(RULE);
+        let fingerprint = fingerprint();
+        let destination = [0xab; 32];
+        let display_sha256: [u8; 32] = Sha256::digest(DISPLAY).into();
 
         let statement = Statement {
             audience: &audience,
             request: &request,
             fingerprint: &fingerprint,
-            destination: &destination,
-            windows: &[
-                DecidedWindow::For(Window::M15),
-                DecidedWindow::For(Window::H1),
-            ],
-            scopes: &[DecisionScope::Once],
+            destination,
+            windows: &windows(&[M15, H1]),
+            scopes: &once(),
             display_sha256,
-            expires_at: 1_800_000_600,
+            expires_at: at(1_800_000_600),
         };
         shown(
             &statement.message(),
             "7e47281e4fc786cf4117b8f80ea886da4b56531632fafb6273017b7373d8e00e",
+        );
+        let of_a_call = Statement {
+            windows: &windows(&[DecidedWindow::None]),
+            ..statement
+        };
+        shown(
+            &of_a_call.message(),
+            "00fed66655a24ee35be37af5d9647831912cd0b60260ab28d819f99a36b1540d",
         );
         let decision = Decision {
             audience: &audience,
             device: &device,
             request: &request,
             fingerprint: &fingerprint,
-            destination: &destination,
-            window: DecidedWindow::For(Window::M15),
+            destination,
+            window: M15,
             scope: DecisionScope::Once,
             display_sha256,
             challenge: [0xef; 32],
-            signed_at: 1_800_000_000,
+            signed_at: at(1_800_000_000),
         };
         shown(
             &decision.message(),
@@ -487,22 +614,12 @@ mod tests {
             outcome: OutcomeKind::Approved,
             scope: DecisionScope::Once,
             rule: None,
-            until: Some(1_800_000_900),
-            at: 1_800_000_001,
+            until: Some(at(1_800_000_900)),
+            at: at(1_800_000_001),
         };
         shown(
             &outcome.message(),
             "0c594f49068807ebd38a178325c8c39efa14d59e2fc2dd7d86913dc7689a2e32",
-        );
-        let enrolled = Enrolled {
-            audience: &audience,
-            device: &device,
-            key_sha256: Sha256::digest(hex::decode(POINT).unwrap()).into(),
-            at: 1_800_000_000,
-        };
-        shown(
-            &enrolled.message(),
-            "5ff2e893993205d3483ac23e65c2e84bc1a44232bd2c11f51b44d00cc4872545",
         );
 
         // The other words that a line can hold.
@@ -511,6 +628,27 @@ mod tests {
             ..decision
         };
         assert!(none.message().contains("\nwindow: none\n"));
+        shown(
+            &none.message(),
+            "dcb1296e101413cc2ab4729ffac939c04092d1f3bfa01d4c698b575696c3f8e3",
+        );
+        let saved = Outcome {
+            rule: Some(&rule),
+            ..outcome
+        };
+        shown(
+            &saved.message(),
+            "7c63e6368a5512fc6bf201b94a26c2bbb7676277a84cc7d840cc9b33b3a3bf73",
+        );
+        let nothing = Outcome {
+            outcome: OutcomeKind::Refused,
+            until: None,
+            ..outcome
+        };
+        shown(
+            &nothing.message(),
+            "f8cc919a1d10e5c8179ef7c998fbe6ea5d89bb27bcff1549d55be3c93490e86d",
+        );
         let refused = Outcome {
             outcome: OutcomeKind::Refused,
             rule: Some(&request),
@@ -523,8 +661,8 @@ mod tests {
     }
 
     #[test]
-    fn a_key_off_the_curve_or_compressed_is_refused() {
-        // This crate checks the length and the first byte. Whoever takes a key checks the curve.
+    fn a_key_of_another_length_or_form_is_refused() {
+        // This crate checks the length and the first byte. The broker checks the curve.
         let point = hex::decode(POINT).unwrap();
         let tail: Vec<u8> = point.iter().skip(1).copied().collect();
         let x: Vec<u8> = tail.iter().take(32).copied().collect();
