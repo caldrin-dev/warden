@@ -21,6 +21,20 @@ async fn with_launcher() -> (TestBroker, TrustedAppKey) {
     (broker, app)
 }
 
+/// Fail if a launch of an app is open and ended for good, or neither: what finds launches goes by
+/// `is_open`, and what judges them by `proxy_closed`.
+async fn open_means_not_closed(broker: &TestBroker) {
+    let agreeing: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM proxy_launches l WHERE l.launcher_app IS NOT NULL
+             AND l.is_open = EXISTS (SELECT 1 FROM proxy_closed c
+                 WHERE (c.principal, c.generation) = (l.principal, l.generation))",
+    )
+    .fetch_one(&broker.state().pool)
+    .await
+    .unwrap();
+    assert_eq!(agreeing, 0);
+}
+
 /// What `call` gives if it waits for the write lock while `secs` pass on the broker's clock.
 async fn delayed<T>(broker: &TestBroker, secs: i64, call: impl Future<Output = T>) -> T {
     let mut lock = hold_write_lock(&broker.state().pool).await;

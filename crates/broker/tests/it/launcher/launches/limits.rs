@@ -2,10 +2,14 @@
 
 use serde_json::json;
 use warden_broker::requests::Clock as _;
-use warden_broker::testkit::{TestBroker, TestLauncher};
+use warden_broker::testkit::wait::within_hang;
+use warden_broker::testkit::{TestBroker, TestLauncher, hold_write_lock};
 use warden_broker_proto::Id;
 
-use super::{LEASE, PROJECT, REGISTER, close, commits_in, refused, renew, renewed_until, stored};
+use super::{
+    LEASE, PROJECT, REGISTER, close, commits_in, refused, renew, renewed_until, stored,
+    until_waiting,
+};
 use crate::launcher::StatusCode;
 
 /// Store `count` more launches as the one that is there, of its app and with its times.
@@ -111,7 +115,16 @@ async fn the_last_place_is_given_once() {
     launcher.register(&Id::random()).await;
     copy(&broker, 254, true).await;
     let [one, two] = [(); 2].map(|()| launcher.registration(&Id::random()));
-    let (one, two) = tokio::join!(launcher.post(REGISTER, &one), launcher.post(REGISTER, &two));
+    // Both have to wait for the write lock, so that neither is done before the other starts.
+    let mut lock = hold_write_lock(&broker.state().pool).await;
+    let (one, two, ()) = tokio::join!(
+        launcher.post(REGISTER, &one),
+        launcher.post(REGISTER, &two),
+        async {
+            until_waiting(&mut lock, 2).await;
+            lock.commit().await.unwrap();
+        }
+    );
     let mut answers = [one.status, two.status];
     answers.sort();
     assert_eq!(answers, [StatusCode::OK, StatusCode::TOO_MANY_REQUESTS]);
@@ -152,4 +165,26 @@ async fn launches_that_were_not_swept_yet_take_places_too() {
     let body = json!({"generation": next["generation"]});
     let answer = launcher.post(super::CLOSE, &body).await;
     assert_eq!(answer.status, StatusCode::NO_CONTENT, "{}", answer.body);
+}
+
+/// Whoever holds a credential cannot make approvals and revocations wait with a launch that was
+/// closed: that end is for good, so nothing is written for it.
+#[tokio::test]
+async fn closing_a_closed_launch_waits_for_nothing() {
+    let broker = TestBroker::new().await;
+    let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[PROJECT])).await;
+    let launch = launcher.register(&Id::random()).await;
+    assert_eq!(close(&broker, &launch).await.status, StatusCode::NO_CONTENT);
+
+    let lock = hold_write_lock(&broker.state().pool).await;
+    let again = close(&broker, &launch);
+    let answer = within_hang("closing it again by its credential", again).await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT, "{}", answer.body);
+    let body = json!({"generation": launch.generation});
+    let again = launcher.post(super::CLOSE, &body);
+    let answer = within_hang("closing it again by the app", again).await;
+    assert_eq!(answer.status, StatusCode::NO_CONTENT, "{}", answer.body);
+    drop(lock);
+    let entries = broker.audit_events("proxy_launch_closed").await;
+    assert_eq!(entries.len(), 1);
 }

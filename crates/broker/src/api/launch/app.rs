@@ -19,7 +19,7 @@ use crate::api::coded::{CodedJson, Nothing, Refused, invalid};
 use crate::audit::{self, AuditEvent};
 use crate::identity::{AuthRejection, Launcher, TrustedApp, WithRole, is_held};
 use crate::launcher::enrolment::is_enrolled;
-use crate::operation::principal;
+use crate::operation::{is_closed, principal};
 use crate::requests::launches::{Ending, taken};
 use crate::requests::{RequestError, WriteTx, begin_recorded, commit_recorded};
 
@@ -289,25 +289,29 @@ fn no_launch() -> Refused {
 }
 
 /// `POST /v1/launch/close`, signed by an app with the role: any launch of its own, also of a
-/// project that is not enrolled any more.
+/// project that is not enrolled any more. One that was closed is answered at once.
 pub(super) async fn close(
     State(state): State<AppState>,
     WithRole { app, .. }: WithRole<Launcher>,
     CodedJson(Close { generation }): CodedJson<Close>,
 ) -> Result<StatusCode, Refused> {
     let who = Principal::Launcher(app.id);
-    let is_known: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM proxy_launches WHERE principal = $1 AND generation = $2)",
-    )
+    let was_closed: Option<bool> = sqlx::query_scalar(concat!(
+        "SELECT ",
+        is_closed!("l"),
+        " FROM proxy_launches l WHERE l.principal = $1 AND l.generation = $2"
+    ))
     .bind(principal(&who))
     .bind(generation.as_str())
-    .fetch_one(&state.pool)
+    .fetch_optional(&state.pool)
     .await
     .map_err(unavailable)?;
-    if !is_known {
-        return Err(no_launch());
+    match was_closed {
+        None => Err(no_launch()),
+        // For good, so there is nothing to write.
+        Some(true) => Ok(StatusCode::NO_CONTENT),
+        Some(false) => end(&state, (&who, &app.name), &generation).await,
     }
-    end(&state, (&who, &app.name), &generation).await
 }
 
 /// `POST /v1/launch/close`, by the credential: that launch and no other.
@@ -318,6 +322,10 @@ pub(super) async fn close_own(
 ) -> Result<StatusCode, Refused> {
     if generation != *launch.generation() {
         return Err(no_launch());
+    }
+    // Whoever holds the credential cannot make others wait for the write lock again and again.
+    if launch.was_closed() {
+        return Ok(StatusCode::NO_CONTENT);
     }
     let who = launch.principal();
     end(&state, (&who, launch.name()), &generation).await

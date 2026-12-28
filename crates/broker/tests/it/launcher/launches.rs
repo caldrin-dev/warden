@@ -2,10 +2,11 @@
 //! the credential of one opens.
 
 use serde_json::{Value, json};
-use sqlx::AssertSqlSafe;
+use sqlx::{AssertSqlSafe, Postgres, Transaction};
+use warden_broker::testkit::wait::within_hang;
 use warden_broker::testkit::{TestBroker, TestLaunch, TestResponse};
 
-use super::StatusCode;
+use super::{StatusCode, open_means_not_closed};
 
 mod leases;
 mod limits;
@@ -80,7 +81,26 @@ async fn stored(broker: &TestBroker) -> Vec<String> {
         .unwrap()
 }
 
+/// Wait until `count` calls wait for the write lock that `lock` holds.
+async fn until_waiting(lock: &mut Transaction<'static, Postgres>, count: i64) {
+    within_hang("calls waiting for the write lock", async {
+        let waiting = "SELECT count(*) FROM pg_locks held JOIN pg_locks waits
+                           USING (locktype, database, classid, objid, objsubid)
+                       WHERE held.pid = pg_backend_pid() AND held.granted AND NOT waits.granted";
+        while sqlx::query_scalar::<_, i64>(waiting)
+            .fetch_one(&mut **lock)
+            .await
+            .unwrap()
+            < count
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
 async fn closed(broker: &TestBroker) -> Vec<String> {
+    open_means_not_closed(broker).await;
     sqlx::query_scalar("SELECT generation FROM proxy_closed ORDER BY 1")
         .fetch_all(&broker.state().pool)
         .await

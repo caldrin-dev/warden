@@ -12,7 +12,7 @@ use warden_broker::testkit::{TestBroker, TrustedAppKey};
 use warden_broker_proto::operation::{Operation, Principal, Provider, Request, Scope, Transport};
 use warden_broker_proto::{AppRole, Id};
 
-use super::{AGENT, trust};
+use super::{AGENT, open_means_not_closed, trust};
 
 /// How long a launch lives without a renewal.
 const LEASE: i64 = 900;
@@ -192,6 +192,7 @@ async fn told(broker: &TestBroker, key: &PrivateKey, op: &Operation) -> String {
 
 /// The generations that ended for good, of whom, by the database.
 async fn closed(broker: &TestBroker) -> Vec<(String, String)> {
+    open_means_not_closed(broker).await;
     sqlx::query_as("SELECT principal, generation FROM proxy_closed ORDER BY 1, 2")
         .fetch_all(&broker.state().pool)
         .await

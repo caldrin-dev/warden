@@ -47,9 +47,16 @@ pub(super) struct AnyLaunch {
     app: Id,
     name: AppName,
     generation: Id,
+    was_closed: bool,
 }
 
 impl AnyLaunch {
+    /// Whether it was ended for good when it was read. That stays so, so whoever only wants it
+    /// ended has nothing to write, and need not wait for the write lock.
+    pub(super) const fn was_closed(&self) -> bool {
+        self.was_closed
+    }
+
     /// How the ledger names its app.
     pub(super) fn principal(&self) -> Principal {
         Principal::Launcher(self.app.clone())
@@ -106,10 +113,17 @@ impl AppLaunch {
         let now = usable_now(state)?;
         let lease = live_app_lease(&mut tx, &launch.app, &launch.generation, now).await;
         let Some(end_before) = lease.map_err(unavailable)? else {
-            // It ended while this waited for the write lock, which the next change needs.
+            // It is not live any more after the wait for the write lock. As for the extractor,
+            // it is over if it was ended or its lease is: a clock set back says neither.
+            let is_ended = is_ended(&mut tx, &launch, now).await?;
+            // The lapse needs the lock.
             drop(tx);
-            launch.lapse(state).await?;
-            return Err(launch_over());
+            let has_lapsed = launch.lapse(state).await?;
+            return Err(if is_ended || has_lapsed {
+                launch_over()
+            } else {
+                not_now()
+            });
         };
         let is_allowed = is_enrolled(&mut tx, &launch.app, &project).await;
         if !is_allowed.map_err(unavailable)? {
@@ -153,6 +167,24 @@ impl Confirmed {
     ) -> Result<(), AuditError> {
         commit_recorded(&state.audit, self.tx, changes).await
     }
+}
+
+/// Whether `launch` was closed, or its app is no launcher at `now`.
+async fn is_ended(tx: &mut WriteTx, launch: &AnyLaunch, now: i64) -> Result<bool, Refused> {
+    sqlx::query_scalar(concat!(
+        "SELECT ",
+        is_closed!("l"),
+        " OR NOT ",
+        is_launcher!("l.launcher_app", "$3"),
+        " FROM proxy_launches l
+         WHERE l.principal = 'launcher:' || $1 AND l.generation = $2"
+    ))
+    .bind(launch.app.as_str())
+    .bind(launch.generation.as_str())
+    .bind(now)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(unavailable)
 }
 
 fn unauthorized() -> Refused {
@@ -209,8 +241,8 @@ struct Found {
     launch: AnyLaunch,
     project: Id,
     end_before: i64,
-    /// It was closed, or its app is no launcher.
-    is_ended: bool,
+    /// Its app is no launcher.
+    has_no_role: bool,
     is_lapsed: bool,
     has_begun: bool,
 }
@@ -223,9 +255,9 @@ async fn find(parts: &Parts, state: &AppState, now: i64) -> Result<Found, Refuse
         "SELECT t.id, t.name, l.generation, l.project, l.confirmed_before,
              l.confirmed_before <= $2 AS is_lapsed, l.started <= $2 AS has_begun, ",
         is_closed!("l"),
-        " OR NOT ",
+        " AS was_closed, NOT ",
         is_launcher!("l.launcher_app", "$2"),
-        " AS is_ended
+        " AS has_no_role
          FROM proxy_launches l JOIN trusted_apps t ON t.id = l.launcher_app
          WHERE l.credential_hash = $1"
     ))
@@ -244,10 +276,11 @@ async fn find(parts: &Parts, state: &AppState, now: i64) -> Result<Found, Refuse
                 app: parse(&row, "id")?,
                 name: parse(&row, "name")?,
                 generation: parse(&row, "generation")?,
+                was_closed: row.try_get("was_closed")?,
             },
             project: parse(&row, "project")?,
             end_before: row.try_get("confirmed_before")?,
-            is_ended: row.try_get("is_ended")?,
+            has_no_role: row.try_get("has_no_role")?,
             is_lapsed: row.try_get("is_lapsed")?,
             has_begun: row.try_get("has_begun")?,
         })
@@ -272,7 +305,7 @@ impl FromRequestParts<AppState> for AppLaunch {
         let now = usable_now(state)?;
         let found = find(parts, state, now).await?;
         let (launch, project) = (found.launch, found.project);
-        if found.is_ended {
+        if launch.was_closed || found.has_no_role {
             return Err(launch_over());
         }
         if found.is_lapsed {

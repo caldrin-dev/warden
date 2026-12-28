@@ -3,7 +3,6 @@
 use axum::body::Body;
 use axum::http::{HeaderValue, header};
 use serde_json::json;
-use sqlx::{Postgres, Transaction};
 use warden_broker::requests::{Clock as _, remove_app};
 use warden_broker::testkit::wait::within_hang;
 use warden_broker::testkit::{TestBroker, TestLaunch, TestLauncher, hold_write_lock};
@@ -11,28 +10,10 @@ use warden_broker_proto::Id;
 
 use super::{
     CLOSE, OTHER_PROJECT, PROJECT, REGISTER, RENEW, close, closed, commits_in, plainly_refused,
-    refused, renew, stored,
+    refused, renew, stored, until_waiting,
 };
 use crate::common::logs::Logs;
 use crate::launcher::StatusCode;
-
-/// Wait until `count` calls wait for the write lock that `lock` holds.
-async fn until_waiting(lock: &mut Transaction<'static, Postgres>, count: i64) {
-    within_hang("calls waiting for the write lock", async {
-        let waiting = "SELECT count(*) FROM pg_locks held JOIN pg_locks waits
-                           USING (locktype, database, classid, objid, objsubid)
-                       WHERE held.pid = pg_backend_pid() AND held.granted AND NOT waits.granted";
-        while sqlx::query_scalar::<_, i64>(waiting)
-            .fetch_one(&mut **lock)
-            .await
-            .unwrap()
-            < count
-        {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
-}
 
 /// It was enrolled when the call came, and is not when the call has the write lock.
 #[tokio::test]
