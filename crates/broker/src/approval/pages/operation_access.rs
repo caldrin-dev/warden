@@ -3,8 +3,9 @@
 use maud::{Html, html};
 use warden_broker_proto::Id;
 
-use super::{automatic, clock, fingerprint_forms, operation_details, server_clock};
-use crate::requests::{ActiveOperation, OperationState, is_unusable};
+use super::{app_call, automatic, clock, fingerprint_forms, operation_details, server_clock};
+use crate::launcher::words;
+use crate::requests::{ActiveOperation, ApprovedCall, OperationState, is_unusable};
 
 /// How far a call is, in the words that the page and its refresh share.
 pub(in crate::approval) const fn state_words(state: OperationState) -> &'static str {
@@ -44,26 +45,42 @@ pub(super) fn end(live_until: i64, now: i64) -> Html {
 pub(super) fn card(call: &ActiveOperation, now: i64) -> Html {
     let id = &call.request;
     let (who, named) = (format!("agent-{id}"), format!("request-{id}"));
+    let (deployment, target, access, details) = match &call.access {
+        ApprovedCall::Launch(stored) => (
+            stored.deployment,
+            stored.target.as_str(),
+            html! {
+                (operation_details::stored_warning(stored))
+                (operation_details::access(stored))
+            },
+            operation_details::whole_path(stored),
+        ),
+        ApprovedCall::App(stored) => (
+            false,
+            stored.repository.as_str(),
+            html! { (app_call::warning(stored)) (app_call::access(stored)) },
+            words::kept(stored),
+        ),
+    };
     html! {
         section.card.grant {
             div.meta {
-                span.chip { @if call.access.deployment { "One deployment" } @else { "One call" } }
+                span.chip { @if deployment { "One deployment" } @else { "One call" } }
                 @if let Some(linked) = &call.automatic_rule {
                     (automatic::mark(linked, call.auto_approved))
                 }
                 (end(call.live_until, now))
             }
             div.field.tight {
-                span.who #(who) { bdi { (call.agent) } " → " bdi { (call.access.target) } }
-                (operation_details::stored_warning(&call.access))
-                (operation_details::access(&call.access))
+                span.who #(who) { bdi { (call.agent) } " → " bdi { (target) } }
+                (access)
                 span.detail { bdi.said { (call.goal) } }
             }
             (live_area(id, call.state))
             div.grant-actions {
                 details.disclosure {
                     summary { "Details" }
-                    (operation_details::whole_path(&call.access))
+                    (details)
                     div { "Fingerprint " (fingerprint_forms(&call.fingerprint)) }
                     span #(named) { "Request " code { (id) } }
                 }

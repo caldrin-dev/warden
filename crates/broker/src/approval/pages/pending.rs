@@ -8,11 +8,13 @@ use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::{Access, Id};
 
 use super::{
-    Chip, Nav, can_modify_badge, clock, commit_signing, destination_access, empty_icon,
-    end_state_parts, fingerprint_forms, github_token, icon, key_icon, layout, modify_line,
-    operation_details, release, server_clock, stated_fields, trusted_app, unreadable, window_words,
+    Chip, Nav, REASON_OF_APP, can_modify_badge, clock, commit_signing, destination_access,
+    empty_icon, end_state_parts, fingerprint_forms, github_token, icon, is_of_app, key_icon,
+    layout, modify_line, operation_details, release, server_clock, stated_fields, trusted_app,
+    unreadable, window_words,
 };
 use crate::approval::api_scope;
+use crate::approval::words::ONE_CALL;
 use crate::operation::permission::{Permission, summary, summary_ahead};
 use crate::requests::{Destination, LinkHosts, PendingEntry, PendingList, PendingSet, is_unusable};
 
@@ -27,6 +29,7 @@ fn subject(access: &Access) -> String {
             repository, tag, ..
         } => format!("release {tag} of {repository}"),
         Access::Operation(call) => summary(call),
+        Access::Call(call) => crate::launcher::words::summary(call),
         Access::Permission(permission) => summary_ahead(permission),
         Access::TrustedApp(asked) => asked.summary(),
     }
@@ -108,6 +111,8 @@ fn card(entry: &PendingEntry, hosts: &LinkHosts, now: i64) -> Html {
                     " → " bdi { (target) }
                 } @else if let Access::Operation(call) = &entry.request.access {
                     " → " bdi { (call.target) }
+                } @else if let Access::Call(call) = &entry.request.access {
+                    " → " bdi { (call.repository) }
                 }
             }
             (access(entry, now))
@@ -116,6 +121,8 @@ fn card(entry: &PendingEntry, hosts: &LinkHosts, now: i64) -> Html {
                 summary { "Request details" }
                 @if let Access::Operation(call) = &entry.request.access {
                     (operation_details::whole_path(call))
+                } @else if let Access::Call(call) = &entry.request.access {
+                    (crate::launcher::words::kept(call))
                 }
                 (stated_fields(&entry.request, hosts))
                 @if let Some(destination) = &entry.destination {
@@ -126,6 +133,8 @@ fn card(entry: &PendingEntry, hosts: &LinkHosts, now: i64) -> Html {
             div.meta {
                 @if let Access::Operation(call) = &entry.request.access {
                     span { (operation_details::extent(call)) }
+                } @else if is_of_app(&entry.request.access) {
+                    span { (ONE_CALL) }
                 } @else {
                     span { "Asks for " (window_words(entry.request.window)) }
                 }
@@ -136,11 +145,17 @@ fn card(entry: &PendingEntry, hosts: &LinkHosts, now: i64) -> Html {
     }
 }
 
-/// The agent's reason for `entry`.
+/// The reason for `entry`, in the words of whoever asks.
 fn reason(entry: &PendingEntry) -> Html {
     html! {
         div.field.reason {
-            span { "Agent’s reason" }
+            span {
+                @if is_of_app(&entry.request.access) {
+                    (REASON_OF_APP)
+                } @else {
+                    "Agent’s reason"
+                }
+            }
             bdi.said { (entry.request.goal) }
         }
     }

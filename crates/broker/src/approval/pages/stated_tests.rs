@@ -5,6 +5,7 @@ use warden_broker_proto::{
     SessionLink, SshGrant, TargetName, UnixUser, Window,
 };
 
+use super::stated::{stated_fields, stated_lines};
 use super::{approve, grants, history, pending};
 use crate::policy::{Listing, SshMode, SshTarget};
 use crate::requests::{
@@ -170,6 +171,31 @@ fn every_page_says_the_agent_stated_it_and_never_that_it_is_verified() {
         for claim in ["verified session", "verified link", "confirmed", "trusted"] {
             assert!(!text.contains(claim), "{name} says {claim}");
         }
+    }
+}
+
+/// An app is no agent, on whichever page its words are.
+#[test]
+fn what_a_trusted_app_states_is_not_called_the_agents() {
+    let access = serde_json::json!({
+        "kind": "call", "app": id(), "project": id(), "project_label": "service",
+        "repository": "example/service", "session": id(), "generation": id(),
+        "digest": "a".repeat(64),
+        "action": {"kind": "github", "method": "GET", "path": "/user", "right": "metadata:read"},
+    });
+    let request = CreateRequest {
+        access: serde_json::from_value(access).unwrap(),
+        ..request("https://git.example.com/a")
+    };
+    for (lines, place) in [
+        (stated_fields(&request, &listed()), "Session · stated by "),
+        (stated_lines(&request, &listed()), "Session stated by "),
+    ] {
+        let html = lines.into_string();
+        assert!(html.contains(&format!("{place}the launcher")), "{html}");
+        let link = place.replace("Session", "Link");
+        assert!(html.contains(&format!("{link}the launcher")), "{html}");
+        assert!(!html.contains("agent"), "{html}");
     }
 }
 

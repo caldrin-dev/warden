@@ -44,6 +44,7 @@ pub(super) async fn prepare(config: &Config, access: &Access) -> Result<()> {
         Access::CommitSigning {}
         | Access::Release { .. }
         | Access::Operation(_)
+        | Access::Call(_)
         | Access::Permission(_)
         | Access::TrustedApp(_) => Ok(()),
     }
@@ -57,7 +58,7 @@ pub(super) fn subject(access: &Access) -> String {
         Access::CommitSigning {} => "for commit signing".to_owned(),
         Access::GithubToken(_) => github::SUBJECT.to_owned(),
         Access::Release { .. } => "for a release".to_owned(),
-        Access::Operation(_) => "for a call".to_owned(),
+        Access::Operation(_) | Access::Call(_) => "for a call".to_owned(),
         Access::Permission(permission) => format!("for a {}", permission.kind()),
         Access::TrustedApp(asked) => format!("to {}", asked.summary()),
     }
@@ -121,7 +122,7 @@ pub(super) async fn set_up(
             let steps = used_or_revoked(client, session, grant, created_here, checked).await?;
             Ok(Some(release::steps_line(steps)))
         }
-        Access::Operation(_) | Access::Permission(_) => {
+        Access::Operation(_) | Access::Call(_) | Access::Permission(_) => {
             bail!("this command cannot use a grant for `warden launch`")
         }
         Access::TrustedApp(_) => bail!("trusting an app gives no grant for a command to use"),

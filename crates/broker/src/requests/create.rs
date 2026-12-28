@@ -65,13 +65,18 @@ fn made_by_launch() -> RequestError {
     RequestError::Rejected("an operation is created by `warden launch`".to_owned())
 }
 
+/// The refusal of a request for one call of a trusted app, also to the app itself.
+fn made_by_app() -> RequestError {
+    RequestError::Rejected("a call is asked for by a trusted app, for its launch".to_owned())
+}
+
 /// The slot that a pending request of `agent` for `access` holds, or `None` for an API
 /// secret, whose slot depends on the methods and the path its policy allows, for a call, which
 /// is not requested here, and for a permission that no call can need.
 fn known_slot(agent: &AgentName, access: &Access) -> Option<String> {
     match access {
         Access::Ssh { target, .. } => Some(format!("{agent}|ssh|{target}")),
-        Access::Api { .. } | Access::Operation(_) => None,
+        Access::Api { .. } | Access::Operation(_) | Access::Call(_) => None,
         Access::Permission(wanted) => permission_slot(agent, wanted),
         Access::CommitSigning {} => Some(format!("{agent}|commit_signing")),
         // One pending request per repositories and extra permissions, as approving
@@ -98,6 +103,7 @@ pub(super) fn check_form(access: &Access) -> Result<(), RequestError> {
             .map(drop)
             .map_err(|reason| RequestError::Rejected(reason.to_owned())),
         Access::Operation(_) => Err(made_by_launch()),
+        Access::Call(_) => Err(made_by_app()),
     }
 }
 
@@ -242,6 +248,7 @@ impl Requests {
                                 permissions: permissions.as_ref(),
                                 place: Some(place),
                                 by_owner: false,
+                                app: None,
                                 accepts_partial,
                                 call: None,
                             },
@@ -559,6 +566,7 @@ impl Requests {
             // `repeated` checked it, and the transaction that approves it does so again.
             Access::TrustedApp(asked) => asked.summary(),
             Access::Operation(_) => return Err(made_by_launch()),
+            Access::Call(_) => return Err(made_by_app()),
         };
         let dedupe_key = known_slot(agent, &req.access)
             .or(api_slot)

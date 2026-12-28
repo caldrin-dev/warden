@@ -22,8 +22,10 @@ const fn kind(access: &Access) -> &'static str {
         Access::GithubToken(_) => "github_token",
         Access::Release { .. } => "release",
         Access::Operation(_) => "operation",
-        // Refused by every route that makes a request, so it is not in `KINDS`.
+        // Refused by every route that makes a request, so these are not in `KINDS`. The tests in
+        // `launcher/kinds.rs` are about a call of a trusted app.
         Access::Permission(_) => "permission",
+        Access::Call(_) => "call",
         Access::TrustedApp(_) => "trusted_app",
     }
 }

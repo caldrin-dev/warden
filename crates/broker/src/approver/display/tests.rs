@@ -1,7 +1,42 @@
 //! The form of the lines. What they say of each kind of request is tested beside the fixtures of
 //! the pages, in `approval::pages::tests::approver_display`.
 
-use super::Lines;
+use serde_json::json;
+use warden_broker_proto::approver::DecidedWindow;
+use warden_broker_proto::{AgentName, fingerprint};
+
+use super::{Lines, asked_for, windows};
+use crate::requests::{Destination, PendingView};
+
+/// The window of its request has no meaning, so there is none to choose.
+#[test]
+fn a_call_of_a_trusted_app_is_approved_once() {
+    let digest = "a".repeat(64);
+    let id = |n: u8| format!("{n:032x}");
+    let request = json!({"goal": "file the bug", "window": "1d", "access": {
+        "kind": "call", "app": id(1), "project": id(2), "project_label": "service",
+        "repository": "example/service", "session": id(3), "generation": id(4),
+        "digest": digest,
+        "action": {"kind": "github", "method": "POST",
+                   "path": "/repos/example/service/issues", "right": "issues:write"},
+    }});
+    let request = serde_json::from_value(request).unwrap();
+    let agent: AgentName = "desk-app".parse().unwrap();
+    let view = PendingView {
+        id: id(5).parse().unwrap(),
+        fingerprint: fingerprint(&agent, &request),
+        agent,
+        request,
+        destination: Destination::Operation(digest.parse().unwrap()),
+        expires_at: 0,
+        release: None,
+        github: None,
+        api: None,
+        operation: None,
+    };
+    assert_eq!(windows(&view), [DecidedWindow::None]);
+    assert_eq!(asked_for(&view), "One call");
+}
 
 /// Whoever reads the text line by line finds each value whole behind its own label.
 #[test]

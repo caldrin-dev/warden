@@ -261,8 +261,9 @@ macro_rules! select_ended {
     ($which:literal) => {
         concat!(
             "SELECT id, set_id, status, ended_by, created_at, expires_at, \
-                    EXISTS (SELECT 1 FROM agents WHERE name = requests.agent \
-                            AND revoked_at IS NULL) AS agent_active \
+                    launcher_app IS NOT NULL \
+                        OR EXISTS (SELECT 1 FROM agents WHERE name = requests.agent \
+                                   AND revoked_at IS NULL) AS agent_active \
              FROM requests WHERE ",
             $which
         )

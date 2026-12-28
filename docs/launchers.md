@@ -11,6 +11,30 @@ register a launch only for a project on that list. This page is about the list, 
 It is not about [`warden launch`](agent-usage.md#standalone-launcher), which an agent uses with [policies of its
 own](postgres.md#trusted-launchers).
 
+## Calls
+
+A **call** is one action that a launcher will ask warden to make for a launch, the first kind a call of
+GitHub's API. **No route creates one yet.** The broker already stores it as a request, and shows it wherever
+it shows requests:
+
+- **Pending**, while it waits: the app and the repository, the method and path, whether it can modify
+  anything, and the app's reason. You can deny it. You cannot approve it yet: its approval page is titled
+  "Cannot approve this call" and says that the broker does not hold it.
+- **Access**, for an approved one that can still do something: you can revoke it there. Nothing can approve one
+  yet.
+- **History**, afterwards, and filtered by the app's name. "Trusted app" stands with that name. It shows the
+  repository, method, path, permissions and project label. The query and the body are not kept.
+
+Removing the app cancels its calls that wait. One whose stored request is too damaged to say its launch stays on
+Pending until you deny it or it expires.
+
+It is the app's request and no agent's: no agent sees it, also not one with the app's name. `POST /v1/requests`
+and `POST /v1/permissions/request` refuse an access of the kind `call` with `400`, `POST
+/v1/permissions/check` answers `impossible` for it, and an app that calls these routes gets `401`, as on every
+route of the agents. `warden request --file` refuses it too, with exit status 64. In the [audit
+log](threat-model.md#actors-and-trust), the field `agent` of its `request_created` entry is the app's
+name, and `app_id` is its ID.
+
 ## Setting one up
 
 1. An agent [asks you to trust the app](trusted-apps.md#asking) with `--role launcher`, and you approve it with

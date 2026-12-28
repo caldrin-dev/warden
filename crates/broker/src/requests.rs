@@ -56,6 +56,7 @@ pub(crate) use self::transition::{LOCK_TIMEOUT_MS, lock_writes};
 
 pub(crate) mod active_operations;
 mod ahead;
+mod app_call;
 mod approver_device;
 mod audit_notices;
 pub(crate) mod automatic;
@@ -99,7 +100,7 @@ mod watchdog;
 use self::watchdog::{WatchedLock, Work};
 
 pub use self::active_operations::{
-    ActiveOperation, ActiveOperations, OperationState, UnreadableOperation,
+    ActiveOperation, ActiveOperations, ApprovedCall, OperationState, UnreadableOperation,
 };
 pub use self::approver_device::remove_approver_device;
 pub(crate) use self::approver_device::{ActingApp, NO_ROLE, OVER};
@@ -128,7 +129,7 @@ pub use self::link_hosts::LinkHosts;
 pub(crate) use self::linked_rule::LinkedRule;
 pub use self::listening::{DEFAULT_PENDING_SECS, ListenGuard, MAX_PENDING_SECS, UNHEARD_AFTER};
 pub use self::methods::ApiPart;
-pub(crate) use self::operation::Admission;
+pub(crate) use self::operation::{Admission, is_not_held};
 pub use self::pending::{
     KnownKinds, PendingEntry, PendingExpiry, PendingList, PendingSet, UnreadableRequest,
 };

@@ -5,8 +5,8 @@ use sqlx::{PgPool, postgres::PgDatabaseError};
 use warden_broker_proto::Id;
 
 use super::{
-    APP_LAUNCHES, BrokerLease, GIVING, NOT_FIRST, REMOVE_PASSKEY, Server, UNDO_CHILDREN,
-    UNDO_DEVICES, undo_app_launches, with_database,
+    APP_LAUNCHES, BrokerLease, GIVING, LAUNCH_CALLS, NOT_FIRST, REMOVE_PASSKEY, Server,
+    UNDO_CHILDREN, UNDO_DEVICES, undo_app_launches, undo_launch_calls, with_database,
 };
 use crate::native::nomad::exchange::launch::Fixture;
 
@@ -30,6 +30,7 @@ fn without_0019_a_change_that_gives_access_names_it_and_the_others_work() {
     server.succeeds(REMOVE_PASSKEY);
     server.succeeds(&["agent", "revoke", "bot"]);
     server.change(APP_LAUNCHES);
+    server.change(LAUNCH_CALLS);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -134,6 +135,7 @@ fn applying_0019_leaves_what_a_new_database_has() {
     let earlier = Server::new(&[UNDO_APP_LAUNCHES]);
     assert_ne!(earlier.schema(), new);
     earlier.change(APP_LAUNCHES);
+    earlier.change(LAUNCH_CALLS);
     assert_eq!(earlier.schema(), new);
     for line in [
         "proxy_launches_launcher_app_fkey FOREIGN KEY",
@@ -186,6 +188,7 @@ async fn migration_0019_keeps_launches_and_their_agents() {
     assert_eq!(before.len(), 1);
 
     sqlx::raw_sql(APP_LAUNCHES).execute(&pool).await.unwrap();
+    sqlx::raw_sql(LAUNCH_CALLS).execute(&pool).await.unwrap();
     assert_eq!(launches(&pool).await, before);
     let names: (String, String, Option<String>) =
         sqlx::query_as("SELECT principal, agent, launcher_app FROM proxy_launches")

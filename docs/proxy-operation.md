@@ -642,7 +642,8 @@ Its operation digest is
 
 ### The call of a trusted app
 
-No route takes such a call yet. This is its [wire form](../crates/proto/src/launch/call.rs).
+No route takes such a call yet. This is its [wire form](../crates/proto/src/launch/call.rs). The broker
+already [stores and lists it](launchers.md#calls) as a request.
 
 The app first describes the call and names the SHA-256 of the bytes that make it. It hands
 over the bytes once the call is approved. Three hashes hold them together:

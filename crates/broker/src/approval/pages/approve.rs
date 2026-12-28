@@ -26,7 +26,7 @@ fn is_unmerged(view: &PendingView) -> bool {
 pub(super) fn asks(request: &CreateRequest, view: Option<&PendingView>) -> Html {
     let asks = words::asks(&request.access, view.is_some_and(is_unmerged));
     html! {
-        (asks.before)
+        @for words in asks.before { (words) }
         @if let Some(name) = asks.name { em { bdi { (name) } } }
         @for words in asks.after { (words) }
     }

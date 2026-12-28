@@ -2,9 +2,11 @@
 //! under the id of the request, until the request ends or the call is over: the database
 //! keeps what [`OperationAccess`] holds and the digest that commits to the rest.
 
+use std::fmt::Display;
 use std::sync::Arc;
 
 use sqlx::Row as _;
+use warden_broker_proto::launch::call::CallAccess;
 use warden_broker_proto::operation::{Operation, OperationAccess, Principal};
 use warden_broker_proto::{
     Access, AgentName, AutomaticApproval, CreateRequest, CreatedResponse, Goal, Id, RequestStatus,
@@ -28,22 +30,41 @@ use crate::audit::{AuditEvent, Log};
 use crate::notify::doorbell;
 use crate::operation::permission::summary;
 use crate::operation::{
-    EndedBy, Ledger, Status, approved_by_rule, approved_event, status_of_request,
+    EndedBy, Ledger, Status, approved_by_rule, approved_event, principal, status_of_request,
 };
 
 /// What the owner is told of a call whose bytes are gone.
-const NOT_HELD: &str = "the broker does not hold this call any more, so it cannot be approved. \
-                        The agent can ask again";
+const NOT_HELD: &str = "The broker does not hold this call any more, so it cannot be approved. \
+                        The agent can ask again.";
 
-/// What an agent is told of an approved call that can still be sent. It gets no grant, so the
-/// status `approved`, which has one, cannot say it.
-const APPROVED: &str = "this call was approved, which gives no grant: only the \
-                        `warden launch` that asked for it can use the approval";
+/// Whether a request was refused for `why` because the broker does not hold its call.
+pub(crate) fn is_not_held(why: &str) -> bool {
+    [NOT_HELD, super::app_call::NOT_HELD].contains(&why)
+}
 
-/// What an agent is told of a call whose approval was used, which comes just before it is
-/// sent. What became of it follows, in the words of History.
-const USED: &str = "this call was approved, which gives no grant, and `warden launch` used \
-                    the approval.";
+/// What whoever asked for a call is told once it was approved. It gets no grant, so the status
+/// `approved`, which has one, cannot say it.
+pub(super) struct Told {
+    /// While the call can still be sent.
+    waits: &'static str,
+    /// Once the approval was used, which comes just before the call is sent. What became of it
+    /// follows, in the words of History.
+    used: &'static str,
+}
+
+/// For the agent whose `warden launch` asked.
+pub(super) const TOLD_AGENT: Told = Told {
+    waits: "this call was approved, which gives no grant: only the `warden launch` that asked for \
+            it can use the approval",
+    used: "this call was approved, which gives no grant, and `warden launch` used the approval.",
+};
+
+/// For the trusted app that asked.
+pub(super) const TOLD_APP: Told = Told {
+    waits: "this call was approved, which gives no grant: only the trusted app that asked for it \
+            can use the approval",
+    used: "this call was approved, which gives no grant, and the trusted app used the approval.",
+};
 
 /// SQL for whether a row of `requests` is for a call: whether [`slot`] made its slot.
 macro_rules! is_operation {
@@ -87,10 +108,24 @@ pub(crate) enum Admission {
     Place(Place),
 }
 
-/// The slot of `agent`'s request for operation `id`. Each operation has its own, and
+/// The slot of the request for operation `id` of `asker`, as the column `agent` has it: the name of
+/// an agent, or how the ledger names a trusted app. Each operation has its own, and
 /// [`is_operation`] tells it from the slots of other requests.
-fn slot(agent: &AgentName, id: &Id) -> String {
-    format!("{agent}|operation|{id}")
+pub(super) fn slot(asker: &impl Display, id: &Id) -> String {
+    format!("{asker}|operation|{id}")
+}
+
+/// Whether `call`, which a request of a trusted app stores, is the one that `op` is for: the same
+/// bytes, for the same launch. Its digest is of those bytes and not of the operation, unlike that
+/// of an [`OperationAccess`].
+fn is_call_of(call: &CallAccess, op: &Operation) -> bool {
+    let scope = op.scope();
+    call.digest == *op.request()
+        && scope.principal == Principal::Launcher(call.app.clone())
+        && scope.generation == call.generation
+        && scope.session == call.session
+        && scope.project == call.project
+        && scope.repository == call.repository
 }
 
 impl Requests {
@@ -188,6 +223,7 @@ impl Requests {
             AuditEvent::RequestCreated {
                 id: id.clone(),
                 agent: agent.clone(),
+                app_id: None,
                 fingerprint: fp.clone(),
                 summary: format!("{subject} once: {}", request.goal),
                 session: None,
@@ -319,34 +355,34 @@ impl Requests {
         op: &Operation,
     ) -> Result<Option<(Id, String, i64)>, RequestError> {
         let scope = op.scope();
-        let agent = match &scope.principal {
-            Principal::Agent(agent) => agent,
+        let asker = match &scope.principal {
+            Principal::Agent(agent) => agent.to_string(),
             Principal::Delegate(_) => return Ok(None),
-            // An app's call comes from a request, which this would have to find.
-            Principal::Launcher(_) => {
-                return Err(RequestError::Internal(
-                    "the request of an app's call cannot be looked up",
-                ));
-            }
+            Principal::Launcher(_) => principal(&scope.principal),
         };
         // The bound on the time keeps the lookup short. It allows for a clock set back.
         let row = sqlx::query(REQUEST_OF_OPERATION)
-            .bind(agent.as_str())
+            .bind(&asker)
             .bind(scope.issued.saturating_sub(i64::from(MAX_PENDING_SECS)))
-            .bind(slot(agent, &scope.operation))
+            .bind(slot(&asker, &scope.operation))
             .bind(scope.operation.as_str())
             .fetch_optional(&self.pool)
             .await?;
         let Some(row) = row else { return Ok(None) };
         let request: CreateRequest = serde_json::from_str(row.try_get("body")?)?;
-        match request.access {
-            Access::Operation(access) if access.digest == op.digest() => Ok(Some((
-                parse(&row, "id")?,
-                row.try_get("status")?,
-                row.try_get("expires_at")?,
-            ))),
-            _ => Ok(None),
+        let is_its_own = match &request.access {
+            Access::Operation(access) => access.digest == op.digest(),
+            Access::Call(call) => is_call_of(call, op),
+            _ => false,
+        };
+        if !is_its_own {
+            return Ok(None);
         }
+        Ok(Some((
+            parse(&row, "id")?,
+            row.try_get("status")?,
+            row.try_get("expires_at")?,
+        )))
     }
 
     /// Approve the pending request `id` behind `link` for the one call in `review`: the
@@ -404,7 +440,7 @@ impl Requests {
         .await
     }
 
-    /// The state of request `id` for a call, which the owner approved, as its agent is told
+    /// The state of request `id` for a call, which the owner approved, as whoever asked is `told`
     /// it. A call that was not sent and can no longer be is `expired` or `revoked`. A deployment
     /// that the owner or a restart ended after its plan was answered is `revoked` too. The rest
     /// is an `error` whose message says it: `approved` has a grant, and an earlier client knows
@@ -412,17 +448,21 @@ impl Requests {
     ///
     /// # Errors
     /// Storage failures, and [`RequestError::Corrupt`] if the approval has no record.
-    pub(super) async fn approved_call(&self, id: &Id) -> Result<RequestStatus, RequestError> {
+    pub(super) async fn approved_call(
+        &self,
+        id: &Id,
+        told: &Told,
+    ) -> Result<RequestStatus, RequestError> {
         let no_record = || RequestError::Corrupt("an approved call has no record".to_owned());
         let status = status_of_request(&self.pool, &*self.clock, id).await?;
         Ok(match status.ok_or_else(no_record)? {
             Status::Approved => RequestStatus::Error {
-                message: APPROVED.to_owned(),
+                message: told.waits.to_owned(),
             },
             Status::Uncertain | Status::Completed | Status::NeverSent(_) => {
                 let became = self.call_words(id).await?.ok_or_else(no_record)?;
                 RequestStatus::Error {
-                    message: format!("{USED} {became}"),
+                    message: format!("{} {became}", told.used),
                 }
             }
             Status::Expired => RequestStatus::Expired,

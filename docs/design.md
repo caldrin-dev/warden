@@ -734,6 +734,11 @@ signing key does. An agent is authenticated in one of two ways:
   credential or body is looked at.
 - The agent name is recorded on requests, grants and audit events, and shown
   on the approval page ("requested by `laptop`").
+- One kind of request is not an agent's: a [call of a trusted
+  app](proxy-operation.md#the-call-of-a-trusted-app) with the role `launcher`.
+  The broker stores, lists and names it, but no route creates one yet. No
+  agent sees it, and the field `agent` of its `request_created` audit entry is
+  the app's name, beside the app's ID in `app_id`.
 - Grants are bound to the requesting agent; another agent cannot use them.
   A relay grant is bound to the agent that requested it, and the relay logs
   the grant id with every session.
@@ -802,7 +807,8 @@ A record that cannot be read, such as a damaged one or an old grant of a kind no
 not hide the others on these pages. It is listed as unreadable, with only the id, agent and end
 that are still valid, and logged without what is stored. A grant has Revoke alone, a request Deny
 and a rule Remove. A grant or request without a valid id has no button: the card names
-`warden-server agent revoke`, or a backup if the agent is damaged too. A rule without one can only
+`warden-server agent revoke`, or a backup if the agent is damaged too. For a call of a trusted app it names
+`warden-server app remove` if the call was approved, and says that a waiting one ends when it expires. A rule without one can only
 be restored from a backup, or ended by revoking its agent. While a rule or the list of agents
 cannot be read, Automatic approvals says so and only pauses and removes rules; **Always approve**
 on the approval page of a request can still add one.

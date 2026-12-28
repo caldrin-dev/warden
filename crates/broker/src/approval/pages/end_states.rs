@@ -135,6 +135,20 @@ pub fn unavailable(message: &str) -> Html {
     layout("Policy unavailable", None, false, &content)
 }
 
+/// The broker does not hold the call that the request is for, which `why` says. It still waits.
+pub(in crate::approval) fn not_held(why: &str) -> Html {
+    let content = end_state(
+        &Chip {
+            icon: warning_icon(),
+            text: "Unavailable",
+        },
+        "Cannot approve this call",
+        &html! { (why) " You can deny it under Pending." },
+        None,
+    );
+    layout("Cannot approve this call", None, false, &content)
+}
+
 /// A grant of the request's agent cannot be read, so nothing can be approved for it yet.
 /// `message` names the grant and says what to do on Access, which the page links to. Only
 /// for a request that is still pending: Deny, which needs nothing of the grant, ends it.

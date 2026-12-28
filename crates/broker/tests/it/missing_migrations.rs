@@ -20,6 +20,7 @@ mod app_launches;
 mod approvals_by_device;
 mod approver_devices;
 mod catalog;
+mod launch_calls;
 mod launcher_enrolment;
 mod one_approval_path;
 mod request_sets;
@@ -34,23 +35,43 @@ const DEVICES: &str = include_str!("../../postgres/0016_approver_devices.sql");
 const BY_DEVICE: &str = include_str!("../../postgres/0017_approvals_by_device.sql");
 const ENROLMENT: &str = include_str!("../../postgres/0018_launcher_enrolment.sql");
 const APP_LAUNCHES: &str = include_str!("../../postgres/0019_app_launches.sql");
-/// What 0019 changed but for the version. Its other constraints and its indexes go with their
-/// columns.
+const LAUNCH_CALLS: &str = include_str!("../../postgres/0020_launch_calls.sql");
+/// What 0020 changed but for the version. Its constraints and its indexes go with their columns.
+macro_rules! undo_launch_calls {
+    () => {
+        "ALTER TABLE requests DROP COLUMN agent_ref, DROP COLUMN launcher_app, \
+             DROP COLUMN call_nonce, DROP COLUMN call_description, \
+             ADD CONSTRAINT requests_agent_fkey FOREIGN KEY (agent) REFERENCES agents(name); \
+         CREATE OR REPLACE VIEW request_repository_names AS \
+             SELECT id AS request_id, \
+                 jsonb_array_elements_text(body::jsonb #> '{access,repositories}') AS repository \
+             FROM requests WHERE body::jsonb #>> '{access,kind}' = 'github_token' \
+             UNION ALL \
+             SELECT id, body::jsonb #>> '{access,repository}' FROM requests \
+             WHERE body::jsonb #>> '{access,kind}' IN ('release', 'operation', 'permission'); "
+    };
+}
+use undo_launch_calls;
+/// What 0019 changed but for the version, and 0020. Its other constraints and its indexes go with
+/// their columns.
 macro_rules! undo_app_launches {
     () => {
-        "ALTER TABLE proxy_launches DROP CONSTRAINT proxy_launches_of_agent, \
-             DROP COLUMN principal, DROP COLUMN launcher_app, DROP COLUMN provider, \
-             DROP COLUMN project_label, DROP COLUMN session_label, DROP COLUMN credential_hash, \
-             DROP COLUMN is_open, ALTER COLUMN agent SET NOT NULL, \
-             ALTER COLUMN target SET NOT NULL, ALTER COLUMN goal SET NOT NULL, \
-             ALTER COLUMN origin SET NOT NULL, ALTER COLUMN repository SET NOT NULL, \
-             ALTER COLUMN revision SET NOT NULL, \
-             ADD CONSTRAINT proxy_launches_pkey PRIMARY KEY (agent, generation); "
+        concat!(
+            undo_launch_calls!(),
+            "ALTER TABLE proxy_launches DROP CONSTRAINT proxy_launches_of_agent, \
+                 DROP COLUMN principal, DROP COLUMN launcher_app, DROP COLUMN provider, \
+                 DROP COLUMN project_label, DROP COLUMN session_label, \
+                 DROP COLUMN credential_hash, DROP COLUMN is_open, \
+                 ALTER COLUMN agent SET NOT NULL, ALTER COLUMN target SET NOT NULL, \
+                 ALTER COLUMN goal SET NOT NULL, ALTER COLUMN origin SET NOT NULL, \
+                 ALTER COLUMN repository SET NOT NULL, ALTER COLUMN revision SET NOT NULL, \
+                 ADD CONSTRAINT proxy_launches_pkey PRIMARY KEY (agent, generation); "
+        )
     };
 }
 use undo_app_launches;
-/// What 0018 changed but for the version, and 0019. Its constraints and its index go with their
-/// columns.
+/// What 0018 changed but for the version, and what came after. Its constraints and its index go
+/// with their columns.
 macro_rules! undo_enrolment {
     () => {
         concat!(
@@ -78,7 +99,7 @@ macro_rules! undo_by_device {
     };
 }
 use undo_by_device;
-/// What 0017 to 0019 changed, which came after, goes too.
+/// What 0017 to 0020 changed, which came after, goes too.
 const UNDO_DEVICES: &str = concat!(
     undo_by_device!(),
     "DROP TABLE approver_devices; \
@@ -87,7 +108,7 @@ const UNDO_DEVICES: &str = concat!(
      ALTER TABLE broker_identity \
          ADD CONSTRAINT broker_identity_version_check CHECK (version = 7)"
 );
-/// What 0016 to 0019 changed, which came after, goes too.
+/// What 0016 to 0020 changed, which came after, goes too.
 const UNDO_CHILDREN: &str = concat!(
     undo_by_device!(),
     "DROP TABLE approver_devices, tailscale_children; \
@@ -260,7 +281,11 @@ impl Server {
             "\"Upgrading from 0.36.0\" in docs/upgrading.md"
         } else if file.starts_with("0011") {
             "\"Upgrading from 0.37.0\" in docs/upgrading.md"
-        } else if ["0012", "0014", "0015", "0016", "0017", "0018", "0019"].contains(&&file[..4]) {
+        } else if [
+            "0012", "0014", "0015", "0016", "0017", "0018", "0019", "0020",
+        ]
+        .contains(&&file[..4])
+        {
             "\"Upgrading from 0.38.0\" in docs/upgrading.md"
         } else {
             "docs/postgres.md"
@@ -293,6 +318,7 @@ impl Server {
         });
         let said = refused.to_string();
         let number = match migration {
+            LAUNCH_CALLS => "0020",
             APP_LAUNCHES => "0019",
             ENROLMENT => "0018",
             BY_DEVICE => "0017",
@@ -434,6 +460,7 @@ fn without_0009_a_change_that_gives_access_names_it_and_works_once_it_is_applied
     server.change(BY_DEVICE);
     server.change(ENROLMENT);
     server.change(APP_LAUNCHES);
+    server.change(LAUNCH_CALLS);
     server.succeeds(&["agent", "add", "other"]);
 }
 

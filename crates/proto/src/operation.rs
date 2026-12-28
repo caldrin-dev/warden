@@ -272,14 +272,26 @@ pub struct OperationAccess {
 /// Longest path that is shown whole in one line or in a list, in bytes. It is ASCII.
 const SHOWN_PATH: usize = 120;
 
+/// The start of `path`, if it is too long to be shown whole in one line or in a list. Whoever
+/// shows it says that it is shortened.
+#[must_use]
+pub fn shortened_path(path: &str) -> Option<&str> {
+    path.get(..SHOWN_PATH)
+        .filter(|start| start.len() < path.len())
+}
+
+/// `method` and `path`, or the start of a long path.
+#[must_use]
+pub fn method_line(method: &str, path: &str) -> String {
+    let (path, more) = shortened_path(path).map_or((path, ""), |start| (start, "... (shortened)"));
+    format!("{method} {path}{more}")
+}
+
 impl OperationAccess {
-    /// The start of the path, if the path is too long to be shown whole in one line or in a
-    /// list. Whoever shows it says that it is shortened.
+    /// The start of the path, if [`shortened_path`] shortens it.
     #[must_use]
     pub fn shortened_path(&self) -> Option<&str> {
-        self.path
-            .get(..SHOWN_PATH)
-            .filter(|start| start.len() < self.path.len())
+        shortened_path(&self.path)
     }
 
     /// The kind of call and its target, such as `Nomad call on cluster`.
@@ -296,10 +308,7 @@ impl OperationAccess {
     /// The method and the path, or the start of a long path.
     #[must_use]
     pub fn line(&self) -> String {
-        let (path, more) = self
-            .shortened_path()
-            .map_or((self.path.as_str(), ""), |start| (start, "... (shortened)"));
-        format!("{} {path}{more}", self.method)
+        method_line(&self.method, &self.path)
     }
 
     /// The call in one line.
@@ -504,6 +513,13 @@ impl Operation {
         hash.update(b"warden-proxy-operation-v1\0");
         hash.update(self.encode());
         Digest(hex::encode(hash.finalize()))
+    }
+
+    /// The digest of what it sends: that of the [`Request`], or for a launcher's call that of the
+    /// exact bytes that make it, which its request stores too.
+    #[must_use]
+    pub const fn request(&self) -> &Digest {
+        &self.0.request
     }
 
     /// Scope recorded at approval, for comparison with trusted live state.

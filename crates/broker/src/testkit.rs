@@ -37,7 +37,7 @@ pub use database::{
     create_database, grant_documented, hold_all, new_database, service_role, with_database,
 };
 pub use hung::HungCommits;
-pub use launcher::{TestLaunch, TestLauncher};
+pub use launcher::{TestCall, TestLaunch, TestLauncher};
 
 /// What tells a server built with this feature to call [`settle_sooner`].
 const SETTLE_SOONER: &str = "TESTKIT_SETTLE_SOONER";

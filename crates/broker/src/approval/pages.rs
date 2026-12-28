@@ -15,6 +15,7 @@ use crate::operation::permission::summary;
 use crate::policy::{ApiScope, ApiSecretPolicy, SshMode, methods_label};
 use crate::requests::{ActiveGrant, Destination, GithubPending};
 
+mod app_call;
 mod approve;
 pub(super) mod apps;
 pub(super) mod choose;
@@ -47,8 +48,8 @@ mod unreadable;
 #[cfg(test)]
 use self::approve::approve;
 pub(super) use self::approve::for_identity;
-pub(super) use self::end_states::ended;
 use self::end_states::{Chip, empty_icon, end_state_parts};
+pub(super) use self::end_states::{ended, not_held};
 pub use self::end_states::{internal_error, not_found, not_pending, unavailable, unreadable_grant};
 pub use self::enroll::enroll;
 use self::format::{clock, ends};
@@ -63,6 +64,14 @@ use self::pending::pending;
 pub use self::pending::pending_page;
 pub use self::server_clock::clock_wrong;
 use self::stated::stated_fields;
+
+/// Whether a trusted app asks for `access`, and no agent.
+const fn is_of_app(access: &Access) -> bool {
+    matches!(access, Access::Call(_))
+}
+
+/// What names the reason of a trusted app.
+const REASON_OF_APP: &str = "Reason (from the launcher)";
 
 /// The page of the header navigation a page is, marked `aria-current`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -183,6 +192,7 @@ fn access_line(request: &CreateRequest, host: &str, port: u16) -> String {
             repository, tag, ..
         } => format!("release {tag} of {repository}"),
         Access::Operation(call) => summary(call),
+        Access::Call(call) => crate::launcher::words::summary(call),
         Access::Permission(permission) => permission.kind(),
         Access::TrustedApp(asked) => asked.summary(),
     }
@@ -322,6 +332,9 @@ fn destination_access(
             @if let Access::Operation(call) = &request.access {
                 (operation_details::stored_warning(call))
                 (operation_details::access(call))
+            } @else if let Access::Call(call) = &request.access {
+                (app_call::warning(call))
+                (app_call::access(call))
             }
         },
     }
