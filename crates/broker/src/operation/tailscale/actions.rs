@@ -144,7 +144,9 @@ pub(super) struct Found {
 /// Refuse a call that Tailscale surely refuses, as it names no tag.
 pub(super) fn find(request: Request<'_>) -> Result<Found, Refusal> {
     let path = request.path_and_query.path();
-    // Before all else: no spelling of such a path may get a token of warden's.
+    // Before all else: a path that reads as a login, decoded once and with its dot segments
+    // resolved, gets no token of warden's. Other spellings, such as `x%2f..%2f..` after `oauth`,
+    // `%256fauth` or `oauth;a`, are unknown calls: the owner is warned, and they get one.
     if is_login(path) {
         return Ok(Found {
             disclosure: Action::LogIn.disclosure(),

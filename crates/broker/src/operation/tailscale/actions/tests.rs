@@ -478,6 +478,20 @@ fn a_login_of_the_tool_needs_no_token_of_wardens() {
         assert!(found.effects.contains("no token of its own"), "{line}");
         assert!(found.disclosure.contains("a real token"), "{line}");
     }
+    // Not read as logins: unknown calls, which get a token of warden's.
+    for path in [
+        "/api/v2/oauth/x%2f..%2f..%2fdevice/n1",
+        "/api/v2/%256fauth/token-exchange",
+        "/api/v2/oauth;a/token-exchange",
+    ] {
+        let found = call(&format!("POST {path}"), "").unwrap();
+        let action = permission::Action::Tailscale(Action::Unclassified {
+            method: "POST".to_owned(),
+            path: path.to_owned(),
+        });
+        assert_eq!(found.permission.action, action, "{path}");
+        assert_eq!(found.needs, Needs::Ceiling, "{path}");
+    }
     assert!(Action::LogIn.danger().unwrap().contains("cannot end it"));
     let refused = Action::LogIn.check(None, &on_tailnet());
     assert!(refused.unwrap_err().contains("ahead"));
