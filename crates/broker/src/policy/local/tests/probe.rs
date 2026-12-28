@@ -110,6 +110,11 @@ async fn a_refused_request_is_audited_but_an_unknown_name_is_not() {
         matches!(unknown, PolicyError::UnknownSecret(_)),
         "{unknown}"
     );
+    // Nor is a section that the policy does not have, which a launcher's registration asks for.
+    let Err(none) = backend.commit_signer().await else {
+        panic!("a signer that the policy does not have was served");
+    };
+    assert!(matches!(none, PolicyError::NoCommitSigningKey), "{none}");
     assert_eq!(crate::testkit::audit_text(&pool).await, "");
 
     chmod(&setup.secret_path("home-api"), 0o644);

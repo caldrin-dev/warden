@@ -635,8 +635,9 @@ impl LocalBackend {
             .await;
     }
 
-    /// Run `work` off the async workers, and audit what it refuses. A name that
-    /// does not exist is an answer to the caller, not a broken state.
+    /// Run `work` off the async workers, and audit what it refuses. A name or a
+    /// commit signing section that does not exist is an answer to the caller, not
+    /// a broken state.
     async fn read<T: Send + 'static>(
         &self,
         work: impl FnOnce(&Files) -> Result<T, PolicyError> + Send + 'static,
@@ -646,7 +647,12 @@ impl LocalBackend {
             .await
             .unwrap_or_else(|_| Err(PolicyError::Unavailable("the read task failed".to_owned())));
         if let Err(e) = &result
-            && !matches!(e, PolicyError::NotFound(_) | PolicyError::UnknownSecret(_))
+            && !matches!(
+                e,
+                PolicyError::NotFound(_)
+                    | PolicyError::UnknownSecret(_)
+                    | PolicyError::NoCommitSigningKey
+            )
         {
             tracing::warn!(error = %e, "local secret backend refused");
             self.record(&e.to_string()).await;
