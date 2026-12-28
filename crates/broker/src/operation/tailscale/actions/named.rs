@@ -12,7 +12,15 @@ use crate::operation::tailscale::{ROOT, Refusal, UNTAGGED, classify};
 impl Action {
     /// Each action that an agent can ask for by its name alone, with what its resource is.
     pub(in crate::operation) fn names() -> String {
-        names::list(|action: &Self| action.resource().unwrap_or_default())
+        names::list(|action: &Self| {
+            (!action.is_own_login()).then(|| action.resource().unwrap_or_default())
+        })
+    }
+
+    /// Whether only a call itself shows that it does this, as the agent does not know the
+    /// identity.
+    const fn is_own_login(&self) -> bool {
+        matches!(self, Self::ChangeOwnLogin | Self::DeleteOwnLogin)
     }
 
     /// How an agent is told to name what this action is done to, if it names something.
@@ -37,6 +45,11 @@ impl Action {
         let Provider::Tailscale { tailnet } = provider else {
             return Err("this action is one of Tailscale, and the provider is another");
         };
+        if self.is_own_login() {
+            return Err(
+                "this action cannot be asked for ahead: make the call, and the owner decides",
+            );
+        }
         let missing = match self.resource() {
             None if resource.is_some() => return Err("this action takes no resource"),
             None => {

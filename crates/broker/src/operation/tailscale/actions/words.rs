@@ -114,6 +114,17 @@ impl Action {
                 "change an OAuth client or a federated identity",
                 ("change credential", "in any way"),
             ),
+            Self::ChangeOwnLogin => words(
+                "change warden’s own login to this tailnet",
+                (
+                    "change credential",
+                    "in any way, which is warden’s own login to this tailnet",
+                ),
+            ),
+            Self::DeleteOwnLogin => words(
+                "delete warden’s own login to this tailnet",
+                ("delete key", "which is warden’s own login to this tailnet"),
+            ),
             _ => self.other_words(),
         }
     }
@@ -236,6 +247,14 @@ impl Action {
             Self::ChangeCredential => {
                 "Can widen access that lives outside warden and that warden cannot end."
             }
+            Self::ChangeOwnLogin => {
+                "Changes what warden itself may do in this tailnet, and who else can do it. It \
+                 can also shut warden out, which then can delete no identity that it made."
+            }
+            Self::DeleteOwnLogin => {
+                "Shuts warden out of this tailnet until you set it up again. Warden can then \
+                 send no call there, and delete no identity that it made."
+            }
             _ => self.other_danger(),
         })
     }
@@ -264,8 +283,8 @@ impl Action {
             Self::DeleteService => "Whatever uses this service stops working.",
             _ => {
                 "Unknown to warden: sent with all that warden can give in this tailnet, except \
-                 making identities. Can change anything there and return secrets. Can create \
-                 access that warden cannot end."
+                 the scope for federated identities. Can change anything there and return \
+                 secrets. Can create access that warden cannot end, such as an OAuth client."
             }
         }
     }
@@ -294,7 +313,8 @@ impl Action {
             | Self::SetDeviceIp
             | Self::SetDevicePosture
             | Self::DeleteDevice
-            | Self::DeleteKey => ALL_TAGS,
+            | Self::DeleteKey
+            | Self::DeleteOwnLogin => ALL_TAGS,
             // Only a call on the devices of a service has them.
             Self::ReadServices | Self::ChangeService => CAN_HAVE_ALL_TAGS,
             Self::ChangeLogStreaming => MORE_FOR_LOGS,
@@ -302,6 +322,26 @@ impl Action {
             _ => return resource.filter(|_| self.creates_key()).and_then(powers_in),
         };
         Some(said.to_owned())
+    }
+
+    /// What the session gets back, with each new secret that the answer can carry. A federated
+    /// identity has none, and warden cannot tell for a call that it does not know.
+    pub(super) const fn disclosure(&self) -> &'static str {
+        match self {
+            Self::CreateAuthKey | Self::CreateOauthClient => {
+                "HTTP status and the whole answer of Tailscale, with the new key."
+            }
+            Self::CreateWebhook => {
+                "HTTP status and the whole answer of Tailscale, with the webhook’s secret."
+            }
+            Self::InviteDevice | Self::InviteUser => {
+                "HTTP status and the whole answer of Tailscale, with the invite links."
+            }
+            Self::Unclassified { .. } => {
+                "HTTP status and the whole answer of Tailscale, which can hold a new secret."
+            }
+            _ => "HTTP status and the whole answer of Tailscale.",
+        }
     }
 
     /// See [`crate::operation::permission::Action::note`].

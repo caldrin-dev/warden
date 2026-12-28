@@ -78,6 +78,19 @@ pub trait Answer {
     fn http_status(&self) -> u16;
 }
 
+/// Only what an adapter discloses of an answer ever leaves the broker.
+pub struct Reply {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Answer for Reply {
+    fn http_status(&self) -> u16 {
+        self.status
+    }
+}
+
 /// The answer of a stream, whose content was passed on already.
 impl Answer for u16 {
     fn http_status(&self) -> u16 {

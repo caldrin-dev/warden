@@ -108,6 +108,8 @@ struct Round {
 #[derive(Default)]
 pub struct Ceilings {
     kept: Mutex<BTreeMap<String, Kept>>,
+    /// The targets that agents asked for calls to, as last read.
+    targets: Mutex<BTreeMap<String, TailscaleTarget>>,
     round: Mutex<Round>,
     /// Held while reading, so that an older answer never replaces a newer one.
     reading: tokio::sync::Mutex<()>,
@@ -131,6 +133,21 @@ impl Ceilings {
             ceiling,
         };
         self.kept().insert(name.as_str().to_owned(), kept);
+    }
+
+    /// The target `name` as [`Self::keep_target`] last kept it. It can have changed since, so it
+    /// tells what a call would be, and never where one goes.
+    pub(crate) fn target(&self, name: &TargetName) -> Option<TailscaleTarget> {
+        self.targets().get(name.as_str()).cloned()
+    }
+
+    /// Keep `target`, which was just read as `name`.
+    pub(crate) fn keep_target(&self, name: &TargetName, target: TailscaleTarget) {
+        self.targets().insert(name.as_str().to_owned(), target);
+    }
+
+    fn targets(&self) -> MutexGuard<'_, BTreeMap<String, TailscaleTarget>> {
+        self.targets.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Read the ceiling of every target of `backend`. One that cannot be read stays as it was,

@@ -531,6 +531,8 @@ pub(super) const ANSWERED: CallOutcome = CallOutcome {
     restarted: false,
     registration: Sent::No,
     reads: 0,
+    missing: None,
+    token_until: None,
 };
 
 const DEPLOY_WHY: &str = "Deploy the staging service";
@@ -563,7 +565,7 @@ fn history_page() -> Html {
         stored(&STOP),
         "Stop the old worker",
         "revoked",
-        Some(unsent),
+        Some(unsent.clone()),
     );
     revoked.details.revoked_at = Some(NOW - 500);
     revoked.details.revoked_by = Some("owner".to_owned());

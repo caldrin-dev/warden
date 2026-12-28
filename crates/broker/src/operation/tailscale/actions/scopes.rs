@@ -2,6 +2,7 @@
 //! them, and the tags of its action.
 
 use super::Action;
+use crate::tailscale::Ceiling;
 
 /// What a token has to hold to make one call.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -50,6 +51,21 @@ impl Action {
 }
 
 impl Needs {
+    /// The scopes and the tags of the token, for a target that can give `ceiling`. `None` if they
+    /// depend on that and nothing is known of it.
+    pub(crate) fn given(&self, ceiling: Option<&Ceiling>) -> Option<(Vec<String>, Vec<String>)> {
+        let Self::Known { scopes, tags } = self else {
+            return ceiling.map(Ceiling::for_unknown);
+        };
+        let tags = match tags {
+            Tags::None => Vec::new(),
+            Tags::Ceiling => ceiling?.tags.iter().cloned().collect(),
+            Tags::Named(tags) => tags.clone(),
+        };
+        let scopes = scopes.iter().map(|scope| (*scope).to_owned());
+        Some((scopes.collect(), tags))
+    }
+
     /// What the body of a call names.
     pub(super) fn named(scopes: Vec<&'static str>, tags: Vec<String>) -> Self {
         let tags = if tags.is_empty() {
@@ -126,8 +142,14 @@ fn lets(scope: &str) -> Option<&'static str> {
     Some(match scope {
         "all" => "change anything in the tailnet and make more credentials",
         "all:read" => "read everything in the tailnet, also the policy file and the logs",
+        "api_access_tokens" => "end the access tokens of people",
         "auth_keys" => "make keys that add devices",
+        "devices:core" => {
+            "let devices with its tags into the network or remove them, and change their tags"
+        }
+        "oauth_apps" => "decide which apps people can sign in to with Tailscale",
         "oauth_keys" => "make, change and delete OAuth clients",
+        "tailnets" => "create more tailnets, each with an OAuth client that controls it",
         "federated_keys" => "make, change and delete federated identities",
         "policy_file" => "decide who can reach what",
         "users" => "change the role of a person, also to admin, and suspend or delete them",

@@ -147,6 +147,7 @@ const UNKNOWN: Call = Call {
     texts: Texts {
         line: "DELETE /api/v2/tailnet/-",
         effects: "",
+        disclosure: "HTTP status and the whole answer of Tailscale, which can hold a new secret.",
         ..READ.texts
     },
     ..READ
@@ -500,8 +501,8 @@ fn a_read_of_the_policy_a_log_or_invites_says_what_it_shows() {
 #[test]
 fn an_unknown_call_says_it_gets_the_whole_ceiling() {
     let said = "Unknown to warden: sent with all that warden can give in this tailnet, except \
-                making identities. Can change anything there and return secrets. Can create access \
-                that warden cannot end.";
+                the scope for federated identities. Can change anything there and return secrets. \
+                Can create access that warden cannot end, such as an OAuth client.";
     let (_, _, pages, rule) = shown(UNKNOWN.texts.line, "");
     for page in pages.iter().map(|(_, page)| page).chain(&rule) {
         assert!(page.contains(said), "{page}");
@@ -609,7 +610,7 @@ fn every_page_says_what_else_there_is_to_know() {
 #[test]
 fn a_key_page_lists_what_the_key_can_do_and_that_the_session_receives_it() {
     let policy = call(AUTH_KEY.texts.line, AUTH_KEY.tailscale.unwrap()).unwrap();
-    assert!(policy.returns_secret);
+    assert_eq!(policy.disclosure, AUTH_KEY.texts.disclosure);
     assert_eq!(policy.effects, AUTH_KEY.texts.effects);
     let page = page(&AUTH_KEY).into_string();
     assert!(page.contains(&policy.effects), "{page}");

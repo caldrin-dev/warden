@@ -305,13 +305,22 @@ fn an_answer_with_a_new_secret_is_told() {
     for (line, body, action, _) in KNOWN {
         // Whoever the issuer vouches for signs in without a secret.
         let of_key = *line == KEYS && *action != Action::CreateFederatedIdentity;
-        let secret = of_key || *action == Action::CreateWebhook;
-        assert_eq!(call(line, body).unwrap().returns_secret, secret, "{line}");
+        let said = match action {
+            Action::CreateWebhook => ", with the webhook’s secret.",
+            Action::InviteDevice | Action::InviteUser => ", with the invite links.",
+            _ if of_key => ", with the new key.",
+            _ => ".",
+        };
+        let said = format!("HTTP status and the whole answer of Tailscale{said}");
+        assert_eq!(call(line, body).unwrap().disclosure, said, "{line}");
     }
     // Warden cannot tell, and this one does return a new secret.
     let unknown = call("POST /api/v2/webhooks/w1CNTRL/rotate", "").unwrap();
     assert_eq!(unknown.needs, Needs::Ceiling);
-    assert!(unknown.returns_secret);
+    assert_eq!(
+        unknown.disclosure,
+        "HTTP status and the whole answer of Tailscale, which can hold a new secret."
+    );
 }
 
 /// What a rule or a list says of an action holds for each of its calls, though the path decides

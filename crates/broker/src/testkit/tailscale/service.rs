@@ -270,6 +270,12 @@ impl Inner {
         }))
     }
 
+    /// The ID of the identity that `token` was given to.
+    pub(super) fn holder(&self, token: &str) -> Option<&str> {
+        let issued = self.tokens.iter().find(|issued| issued.token == token);
+        issued.map(|issued| issued.identity.as_str())
+    }
+
     /// The identity whose live token `token` is.
     fn caller(&self, token: &str) -> Result<Identity, Refused> {
         let now = self.clock.now();
@@ -296,7 +302,7 @@ impl Inner {
         };
         permit(maker, kind.scope())?;
         let description = asked["description"].as_str().unwrap_or_default();
-        let plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
+        let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == ' ';
         if !description.chars().all(plain) || description.len() > MAX_DESCRIPTION {
             return refused(400, "invalid description");
         }
@@ -403,7 +409,6 @@ impl Inner {
         }
         self.identities.retain(|identity| identity.id != id);
         self.others.retain(|entry| entry.json["id"] != id);
-        self.tokens.retain(|issued| issued.identity != id);
         json["invalid"] = json!(true);
         json["revoked"] = json!(self.time(0));
         self.deleted.push(Entry { kind, json });

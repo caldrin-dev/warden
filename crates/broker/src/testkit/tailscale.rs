@@ -218,6 +218,26 @@ impl FakeTailscale {
         self.inner().calls.clone()
     }
 
+    /// The ID of the identity that `token` was given to, also once that is gone.
+    ///
+    /// # Panics
+    /// If the fake gave no such token.
+    #[must_use]
+    pub fn holder(&self, token: &str) -> String {
+        self.inner()
+            .holder(token)
+            .expect("a token of the fake")
+            .to_owned()
+    }
+
+    /// Add an identity as [`Self::add_parent`] does, which trusts `issuer` for `subject`.
+    #[must_use]
+    pub fn add_identity(&self, issuer: &str, subject: &str) -> String {
+        let scopes = known(&["dns:read"]);
+        self.inner()
+            .add(issuer, subject, "somebody's", scopes, Vec::new())
+    }
+
     /// Answer `status` to the next call whose path ends with `path`, or contains it if it ends
     /// with a slash, and do nothing else. The answer repeats the call's token and body.
     pub fn fail_next(&self, path: &str, status: u16) {

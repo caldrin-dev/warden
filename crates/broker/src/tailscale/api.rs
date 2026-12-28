@@ -40,11 +40,19 @@ pub struct Token(Zeroizing<String>);
 
 impl Token {
     /// The header that carries it.
-    fn header(&self) -> Option<HeaderValue> {
+    pub(crate) fn header(&self) -> Option<HeaderValue> {
         let text = Zeroizing::new(format!("Bearer {}", *self.0));
         let mut value = HeaderValue::from_str(&text).ok()?;
         value.set_sensitive(true);
         Some(value)
+    }
+
+    /// Whether `text` holds it, as it is, in another case or in another encoding.
+    pub(crate) fn is_in(&self, text: &[u8]) -> bool {
+        redact(text, &Needles::new(&self.0, "")).1 != 0
+            || text
+                .windows(self.0.len())
+                .any(|part| part.eq_ignore_ascii_case(self.0.as_bytes()))
     }
 }
 
@@ -319,6 +327,14 @@ impl<'a> Api<'a> {
         self.token(&self.target.parent, PARENT_SUBJECT).await
     }
 
+    /// A token of `child`, whose ID is `id`.
+    ///
+    /// # Errors
+    /// The [`Refusal`].
+    pub async fn child(&self, id: &str, child: &Child<'_>) -> Result<Token, Refusal> {
+        self.token(id, &child.subject()).await
+    }
+
     /// Make the identity `child`. Its ID, which is also its client ID. Its subject is
     /// `warden:tailscale:call:<request ID>`. One that Tailscale made otherwise than asked is
     /// deleted again, and refused.
@@ -350,9 +366,15 @@ impl<'a> Api<'a> {
             request = %child.request,
             "Tailscale made an identity that is not the one asked for; warden deletes it"
         );
-        // If this fails too, the log says so, and the identity is left to be found by its
-        // subject.
-        let _ = self.delete(parent, id).await;
+        if self.delete(parent, id).await.is_err() {
+            // The caller and the sweep look for it by its subject, which it may not have.
+            tracing::error!(
+                request = %child.request,
+                child = id,
+                "the identity that is not the one asked for could not be deleted: delete it at \
+                 Tailscale if it stays"
+            );
+        }
         Err(NO_ANSWER)
     }
 

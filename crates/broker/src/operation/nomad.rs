@@ -1,6 +1,6 @@
 //! A broker-derived Nomad policy bound to one owner decision.
 use super::permission::Permission;
-use super::{Answer, Error, Guard, Sent, digest};
+use super::{Error, Guard, Reply, Sent, digest};
 use http::{HeaderValue, Method};
 use std::time::Duration;
 use warden_broker_proto::operation::{Digest, Operation, Provider, Request, Transport};
@@ -33,19 +33,6 @@ pub struct Classification {
     /// the call can do comes from it.
     pub permission: Permission,
     projection: Projection,
-}
-
-/// Only the permitted projection ever leaves the broker.
-pub struct Reply {
-    pub status: u16,
-    pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
-}
-
-impl Answer for Reply {
-    fn http_status(&self) -> u16 {
-        self.status
-    }
 }
 
 /// More than the parameters that a request target has room for. Go reads no parameter at all of

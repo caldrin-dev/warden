@@ -1,19 +1,27 @@
 //! What a call to Tailscale's API is, as the owner decides on it: what it does, what its token
-//! needs and what the session gets back. Nothing here sends one.
+//! needs and what the session gets back. [`execute`] sends an approved one.
 
 use http::Method;
 use warden_broker_proto::operation::{Digest, Provider, Request, Transport};
 
 use super::digest;
-use super::permission::Permission;
+use super::permission::{self, Permission};
+use crate::policy::TailscaleTarget;
 
 mod actions;
+mod send;
 #[cfg(test)]
 pub(crate) use actions::tests::{KNOWN, TAILNET, call};
 pub use actions::{Action, Needs, Tags};
+pub use send::execute;
 
 /// Where every path of the API starts.
 const ROOT: &str = "/api/v2/";
+
+/// Whether `request` can only be one to Tailscale: no path of Nomad's starts like this.
+pub(crate) fn is_call(request: Request<'_>) -> bool {
+    request.path_and_query.path().starts_with(ROOT)
+}
 
 /// Longest body that a call can have, in bytes.
 const MAX_BODY: usize = 1024 * 1024;
@@ -43,9 +51,34 @@ pub struct Classification {
     /// call can do comes from it.
     pub permission: Permission,
     pub needs: Needs,
-    /// Whether the answer can carry a new secret, which the session then has. Warden cannot rule
-    /// that out for a call that it does not know.
-    pub returns_secret: bool,
+    /// What the session gets back, and whether that can carry a new secret.
+    pub disclosure: &'static str,
+}
+
+/// [`classify`] for a call to `target`, whose parent identity is warden's own login: a change of
+/// that is an action of its own.
+///
+/// # Errors
+/// As for [`classify`].
+pub fn classify_for(
+    request: Request<'_>,
+    target: &TailscaleTarget,
+) -> Result<Classification, Refusal> {
+    let mut found = classify(request, &target.tailnet)?;
+    if let permission::Action::Tailscale(action) = &found.permission.action
+        && found.permission.resource.as_deref() == Some(&target.parent)
+        && let Some(own) = action.on_own_login()
+    {
+        found.permission.action = permission::Action::Tailscale(own);
+        found.authority = authority(&found.permission, &found.needs, &found.effects)?;
+    }
+    Ok(found)
+}
+
+/// What the owner's decision commits to of a call, besides its bytes.
+fn authority(permission: &Permission, needs: &Needs, effects: &str) -> Result<Digest, Refusal> {
+    let does = serde_json::to_string(&(permission, needs, effects)).map_err(|_| Refusal::Call)?;
+    digest(&format!("tailscale-federation-v1/{does}")).map_err(|_| Refusal::Call)
 }
 
 /// Determine what `request` does in `tailnet`, the one of its target.
@@ -76,22 +109,17 @@ pub fn classify(request: Request<'_>, tailnet: &str) -> Result<Classification, R
         return Err(Refusal::Call);
     }
     let found = actions::find(request)?;
-    let does = serde_json::to_string(&(&found.permission, &found.needs, &found.effects))
-        .map_err(|_| Refusal::Call)?;
-    let digest = |policy: &str| digest(policy).map_err(|_| Refusal::Call);
     Ok(Classification {
         provider: Provider::Tailscale {
             tailnet: tailnet.to_owned(),
         },
-        authority: digest(&format!("tailscale-federation-v1/{does}"))?,
-        output: digest(&format!(
-            "tailscale-response-v1/{}",
-            if found.returns_secret { "secret" } else { "" }
-        ))?,
+        authority: authority(&found.permission, &found.needs, &found.effects)?,
+        output: digest(&format!("tailscale-response-v1/{}", found.disclosure))
+            .map_err(|_| Refusal::Call)?,
         effects: found.effects,
         permission: found.permission,
         needs: found.needs,
-        returns_secret: found.returns_secret,
+        disclosure: found.disclosure,
     })
 }
 
