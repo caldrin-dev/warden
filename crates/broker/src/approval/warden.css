@@ -264,6 +264,7 @@ background:var(--ground);color:var(--ink);font:inherit;font-size:17px}
 .rule-confirm[open] form .btn{margin-top:0}
 .rule-review p,.rule-card p{text-wrap:pretty}
 .rule-confirm .btn{width:100%;margin-top:12px}
+.rule-confirm .result{scroll-margin-bottom:12px}
 .rule-confirm .deny{background:var(--deny);color:var(--surface)}
 .review>p,.access>p.detail{margin:0;overflow-wrap:anywhere}
 .review .rule-config{padding:2px 14px}

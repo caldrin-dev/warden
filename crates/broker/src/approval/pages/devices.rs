@@ -58,8 +58,7 @@ fn enrollment() -> Html {
                 p { "The code matched, so no app changed the phone's key on the way." }
                 p {
                     "It can then approve ordinary requests without your passkey, also ones that \
-                     save a rule. Releases, apps, other phones and sensitive GitHub permissions \
-                     keep the passkey."
+                     save a rule."
                 }
                 p {
                     "Confirming on the same phone catches a wrong or malicious app, not a phone \
