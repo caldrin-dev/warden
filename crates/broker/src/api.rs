@@ -234,6 +234,14 @@ fn approver_routes(
             "/v1/approver/challenges",
             agent(post(approver::challenge), BODY_LIMIT),
         )
+        .route(
+            "/v1/approver/decisions",
+            agent(post(approver::decide), BODY_LIMIT),
+        )
+        .route(
+            "/v1/approver/requests/{id}/deny",
+            agent(post(approver::deny), BODY_LIMIT),
+        )
 }
 
 async fn no_store(mut resp: Response) -> Response {
@@ -291,7 +299,8 @@ const fn status_of(e: &RequestError) -> Option<StatusCode> {
         RequestError::AlreadyDecided
         | RequestError::KeyInUse
         | RequestError::ReplacedChanged
-        | RequestError::PasskeyOnly => Some(StatusCode::CONFLICT),
+        | RequestError::PasskeyOnly
+        | RequestError::PasskeyEachTime => Some(StatusCode::CONFLICT),
         RequestError::AgentRevoked => Some(StatusCode::UNAUTHORIZED),
         RequestError::Limited(_) => Some(StatusCode::TOO_MANY_REQUESTS),
         RequestError::Unavailable(_)
@@ -306,6 +315,8 @@ const fn status_of(e: &RequestError) -> Option<StatusCode> {
         | RequestError::Corrupt(_)
         | RequestError::UnreadableGrant(_)
         | RequestError::PasskeyRemoved
+        | RequestError::ApproverDeviceRemoved
+        | RequestError::NoApprovalScreen
         | RequestError::Internal(_) => None,
     }
 }

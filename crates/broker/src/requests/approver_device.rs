@@ -42,8 +42,9 @@ const fn may_try_again(e: &RequestError) -> bool {
     }
 }
 
-/// The app that removes an approver device: one whose enrolment it carried, and no other.
-pub(crate) struct RemovingApp {
+/// The app that does something itself: it denies a request, or removes an approver device whose
+/// enrolment it carried.
+pub(crate) struct ActingApp {
     pub(crate) id: Id,
     pub(crate) name: AppName,
 }
@@ -57,7 +58,7 @@ async fn remove_to(
     log: Log,
     pool: &PgPool,
     id: &Id,
-    by: Option<&RemovingApp>,
+    by: Option<&ActingApp>,
     now: i64,
 ) -> Result<StoredEntries, RequestError> {
     let mut tx = begin(pool).await?;
@@ -159,7 +160,7 @@ impl Requests {
             return Err(RequestError::Rejected(OVER.to_owned()));
         };
         let stored = self
-            .store_device(tx, events, waiting, receipt_key, passkey.id(), now)
+            .store_device(tx, events, waiting, receipt_key, &passkey, now)
             .await;
         match &stored {
             Ok(()) => storing.stored(),
@@ -238,7 +239,7 @@ impl Requests {
     pub(crate) async fn remove_approver_device(
         &self,
         id: &Id,
-        by: Option<RemovingApp>,
+        by: Option<ActingApp>,
     ) -> Result<AuditOutcome, RequestError> {
         let this = self.clone();
         let id = id.clone();

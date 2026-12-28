@@ -39,7 +39,10 @@ async fn broker() -> TestBroker {
 }
 
 fn denied() -> AuditEvent {
-    AuditEvent::Denied { id: Id::random() }
+    AuditEvent::Denied {
+        id: Id::random(),
+        app: None,
+    }
 }
 
 async fn change(pool: &PgPool, sql: &'static str) {

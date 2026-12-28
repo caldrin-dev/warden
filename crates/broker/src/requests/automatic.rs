@@ -18,7 +18,8 @@ use super::{
     AuditOutcome, RequestError, Requests, begin, commit_recorded, over_by, parse, sha256_hex,
 };
 use crate::agents::BEARER_IDENTITY_PREFIX;
-use crate::approval::passkeys::{Assertion, Enrolled};
+use crate::approval::passkeys::Assertion;
+use crate::approver::Proof;
 use crate::audit::AuditEvent;
 use crate::audit::Log;
 use crate::operation::stop_of_rule;
@@ -56,10 +57,13 @@ macro_rules! rules_where {
     };
 }
 
+mod by_device;
 mod current;
 mod eligible;
 mod file;
 mod issue;
+pub(crate) use by_device::REMOVING_LEAVES;
+pub use by_device::{DeviceRule, rules_saved_by_device};
 pub(crate) use current::CurrentSettings;
 pub(super) use eligible::PASSKEY_ONLY;
 pub(crate) use eligible::{ENROLL_COMMAND, Eligibility};
@@ -68,6 +72,7 @@ mod listed;
 mod operation;
 mod permission;
 mod prepare;
+mod prepared;
 mod scheduled;
 mod scope;
 mod standing;
@@ -76,6 +81,7 @@ pub(super) use operation::store_decision;
 pub(crate) use operation::{CallType, OperationScope, launcher_policy};
 pub use permission::PermissionTerms;
 pub(super) use permission::{NO_RULE, PreparedPermission, check_neither, permission_slot};
+pub(super) use prepared::PreparedRules;
 
 pub(crate) use listed::{RuleList, UnreadableRule};
 pub(crate) use scope::{
@@ -460,11 +466,13 @@ impl Requests {
 
         // Reads the secret backend, so before the transaction, which checks the plan again.
         self.check_file_plan(plan).await?;
-        let (mut tx, passkey, mut events) = assertion
-            .begin_recorded(&self.audit, &self.pool, |id| prepared.events(id).collect())
+        let (mut tx, enrolled, mut events) = Proof::from(assertion)
+            .begin_recorded((&self.audit, &self.pool), &*self.clock, |id| {
+                prepared.events(id).collect()
+            })
             .await?;
         let affected = prepared
-            .replace(&mut tx, &passkey, self.clock.now(), &mut events)
+            .replace(&mut tx, &enrolled, self.clock.now(), &mut events)
             .await?;
         commit_recorded(&self.audit, tx, events).await?;
         self.end_rule_activity(affected);
@@ -594,201 +602,6 @@ async fn require_installation(
             "the GitHub App installation does not hold the permissions reviewed",
         ))
     }
-}
-
-async fn check_plan(
-    conn: &mut PgConnection,
-    plan: &RulePlan,
-    now: i64,
-) -> Result<(), RequestError> {
-    if let Some(prior) = &plan.replacement {
-        let exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM automatic_rules
-                         WHERE id = $1 AND generation = $2 AND state != 'deleted')",
-        )
-        .bind(prior.id.as_str())
-        .bind(prior.generation)
-        .fetch_one(&mut *conn)
-        .await?;
-        if !exists {
-            return Err(refused(REVIEWED_RULE_CHANGED));
-        }
-    }
-    for scope in &plan.scopes {
-        scope.validate(now)?;
-        if enrolled_key(conn, &scope.agent).await?.as_ref() != Some(&scope.key_fingerprint) {
-            return Err(RequestError::AgentRevoked);
-        }
-        let (slot, extras) = scope.target.slot()?;
-        let other: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM automatic_rules
-                         WHERE agent = $1 AND repository = $2 AND extras = $3 AND state != 'deleted'
-                         AND id != $4)",
-        )
-        .bind(scope.agent.as_str())
-        .bind(slot)
-        .bind(extras)
-        .bind(
-            plan.replacement
-                .as_ref()
-                .map_or("", |prior| prior.id.as_str()),
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-        if other {
-            return Err(refused("a rule already covers that agent and access"));
-        }
-    }
-    Ok(())
-}
-
-struct RuleWrite {
-    id: Id,
-    revision: i64,
-    scope: String,
-}
-
-pub(super) struct PreparedRules<'a> {
-    plan: &'a RulePlan,
-    writes: Vec<RuleWrite>,
-}
-
-impl<'a> PreparedRules<'a> {
-    pub(super) fn new(plan: &'a RulePlan) -> Result<Self, RequestError> {
-        Ok(Self {
-            plan,
-            writes: prepare_writes(plan)?,
-        })
-    }
-
-    pub(super) async fn link_grant(
-        &self,
-        conn: &mut PgConnection,
-        request_id: &Id,
-        grant_id: &Id,
-    ) -> Result<(), RequestError> {
-        let [write] = self.writes.as_slice() else {
-            return Err(RequestError::Internal(
-                "approval requires one matching rule",
-            ));
-        };
-        sqlx::query(
-            "INSERT INTO automatic_decisions (request_id,rule_id,revision,grant_id,reused)
-                         VALUES ($1, $2, $3, $4, 0)",
-        )
-        .bind(request_id.as_str())
-        .bind(write.id.as_str())
-        .bind(write.revision)
-        .bind(grant_id.as_str())
-        .execute(conn)
-        .await?;
-        Ok(())
-    }
-
-    /// The entries for enabling the rules with passkey `passkey_id`.
-    pub(super) fn events(&self, passkey_id: &str) -> impl Iterator<Item = AuditEvent> {
-        self.writes
-            .iter()
-            .map(move |write| AuditEvent::AutomaticRuleEnabled {
-                rule_id: write.id.clone(),
-                revision: write.revision,
-                passkey_id: passkey_id.to_owned(),
-                scope: write.scope.clone(),
-            })
-    }
-
-    pub(super) async fn store(
-        &self,
-        conn: &mut PgConnection,
-        passkey: &Enrolled,
-        now: i64,
-    ) -> Result<(), RequestError> {
-        check_plan(conn, self.plan, now).await?;
-        store_versions(conn, self.plan, &self.writes, passkey, now).await
-    }
-
-    /// As [`Self::store`], and end what the version that this replaces approved, with an entry
-    /// in `events` for each. The caller passes what this returns to
-    /// [`Requests::end_rule_activity`] once it committed.
-    async fn replace(
-        &self,
-        conn: &mut PgConnection,
-        passkey: &Enrolled,
-        now: i64,
-        events: &mut Vec<AuditEvent>,
-    ) -> Result<Vec<Revoked>, RequestError> {
-        check_plan(conn, self.plan, now).await?;
-        let affected = match &self.plan.replacement {
-            Some(previous) => end_rule_grants(conn, &previous.id, now, events).await?,
-            None => Vec::new(),
-        };
-        store_versions(conn, self.plan, &self.writes, passkey, now).await?;
-        Ok(affected)
-    }
-}
-
-fn prepare_writes(plan: &RulePlan) -> Result<Vec<RuleWrite>, RequestError> {
-    plan.scopes
-        .iter()
-        .map(|scope| {
-            let (id, revision) = match &plan.replacement {
-                Some(previous) => (
-                    previous.id.clone(),
-                    previous
-                        .revision
-                        .checked_add(1)
-                        .ok_or(RequestError::Internal("automatic rule revision exhausted"))?,
-                ),
-                None => (Id::random(), 1),
-            };
-            let scope = serde_json::to_string(scope)?;
-            Ok(RuleWrite {
-                id,
-                revision,
-                scope,
-            })
-        })
-        .collect()
-}
-
-async fn store_versions(
-    conn: &mut PgConnection,
-    plan: &RulePlan,
-    prepared: &[RuleWrite],
-    passkey: &Enrolled,
-    now: i64,
-) -> Result<(), RequestError> {
-    for (scope, write) in plan.scopes.iter().zip(prepared) {
-        let (slot, extras) = scope.target.slot()?;
-        sqlx::query(
-            "INSERT INTO automatic_rules (id, agent, repository, extras, revision, generation, state, file_limit)
-                         VALUES ($1, $2, $3, $4, $5, 1, 'enabled', $6)
-                         ON CONFLICT(id) DO UPDATE SET agent = excluded.agent, repository = excluded.repository,
-                            extras = excluded.extras, revision = excluded.revision,
-                            file_limit = excluded.file_limit,
-                            generation = automatic_rules.generation + 1, state = 'enabled'",
-        )
-        .bind(write.id.as_str())
-        .bind(scope.agent.as_str())
-        .bind(slot)
-        .bind(extras)
-        .bind(write.revision)
-        .bind(file::initial_limit(scope)?)
-        .execute(&mut *conn)
-        .await?;
-        sqlx::query(
-            "INSERT INTO automatic_rule_versions (rule_id, revision, scope, passkey_id, created_at)
-                         VALUES ($1, $2, $3, $4, $5)",
-        )
-        .bind(write.id.as_str())
-        .bind(write.revision)
-        .bind(&write.scope)
-        .bind(passkey.id())
-        .bind(now)
-        .execute(&mut *conn)
-        .await?;
-    }
-    Ok(())
 }
 
 /// A grant that ended with its rule.

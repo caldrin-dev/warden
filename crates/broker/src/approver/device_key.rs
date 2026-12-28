@@ -1,20 +1,13 @@
 //! The public key of an approver device as the broker may store and use it: checked to be a
 //! point on P-256.
 
-#[cfg(any(test, feature = "fuzzing"))]
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use p256::ecdsa::VerifyingKey;
-#[cfg(any(test, feature = "fuzzing"))]
-use p256::ecdsa::{Signature, signature::Verifier as _};
+use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier as _};
 use warden_broker_proto::approver::DeviceKey;
 
 /// The public key of an approver device, which is a point on P-256 and not the identity. Only
 /// this type may be stored, or used to verify a decision: a [`DeviceKey`] from the wire may be
 /// no point at all.
-///
-/// The broker verifies no decision yet, so `verifies` and `signature_in` are built only for the
-/// tests below, which pin what they take, and for the fuzz target `approver_signature`. The change
-/// that verifies a decision builds them always.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CheckedDeviceKey {
     wire: DeviceKey,
@@ -46,7 +39,6 @@ impl CheckedDeviceKey {
     /// Whether `signature`, `r || s`, is this key's ECDSA signature of the SHA-256 of `message`.
     /// A high `s` is accepted, as a secure chip does not normalize it: a challenge serves once,
     /// and that is what prevents a replay.
-    #[cfg(any(test, feature = "fuzzing"))]
     pub(crate) fn verifies(&self, message: &str, signature: &[u8; 64]) -> bool {
         Signature::from_slice(signature)
             .is_ok_and(|signature| self.point.verify(message.as_bytes(), &signature).is_ok())
@@ -55,7 +47,6 @@ impl CheckedDeviceKey {
 
 /// The 64 bytes that `text`, a signature as an approver device sends it, is in base64. There is
 /// one text for them.
-#[cfg(any(test, feature = "fuzzing"))]
 pub(crate) fn signature_in(text: &str) -> Option<[u8; 64]> {
     STANDARD.decode(text).ok()?.try_into().ok()
 }

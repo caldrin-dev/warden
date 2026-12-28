@@ -4,11 +4,10 @@ An approver device is a phone, or another device, that holds a P-256 key in its 
 can sign an approval with it. This document gives the exact bytes of what an approver device and
 the broker sign, and the rules for accepting them, for whoever writes the approver device's side.
 
-**An approver device can be [enrolled](#enrolling), can show a waiting request and can get a
-challenge for it, and cannot approve anything yet.** Of the messages below, the broker sends the
-enrolled one and [the statement](#getting-a-statement), and it gives [challenges](#getting-a-challenge).
-It sends no outcome, and accepts no decision, so what this document says of decisions and outcomes is
-defined here and enforced when decisions are added.
+An approver device is [enrolled](#enrolling) once. Then, for each request, it shows [the
+statement](#getting-a-statement), signs over [a challenge](#getting-a-challenge) for what the owner chose,
+and verifies [the outcome](#sending-a-decision). A trusted app carries all of it and can approve nothing
+itself. It can only [deny](#denying).
 
 An approver device is not a [trusted device](trusted-devices.md), which is a machine that
 asks for access under its Tailscale identity.
@@ -91,7 +90,7 @@ statement that the approver device verified.
 The broker makes a new [challenge](#getting-a-challenge) when the owner has chosen a window and a
 scope, and keeps it with that choice, the request and the approver device.
 
-Defined here, enforced when decisions are added:
+For [each decision](#sending-a-decision):
 
 - A challenge serves once. The broker uses it up before it verifies the signature, so a challenge
   is spent also when the signature is wrong.
@@ -145,10 +144,10 @@ change with any version.
 
 - **No value can end its line, hide a character or leave a wide gap.** These are written as `\u{…}`, with
   the code point in hex:
-    - every control character, line separator, invisible character and character that changes the
+    - every control character, line separator, invisible character and control that changes the
       direction of text, and a presentation selector with no visible character right before it;
     - every space other than the plain one, U+0020, and a plain space that follows another or that
-      begins or ends a value, as `\u{20}`;
+      begins or ends a value, as `\u{20}`. A header or a body without a value ends at its colon;
     - a backslash, as `\u{5c}`, so a `\u{…}` always stands for one character.
 - **A `sends` line has another form for its bytes.** In a header or a body, a quote, a backslash and each
   byte that is not printable ASCII have a backslash before them or in their place, such as `\\`, `\n` or
@@ -187,13 +186,14 @@ Reading a statement decides nothing and changes nothing.
 
 | `code` | Status | Meaning |
 |---|---|---|
-| `needs_passkey` | 409 | Only the passkey can approve this request, on the approval page: a release, trusting an app, a sensitive GitHub permission, or a text over 16 KiB. |
-| `not_approvable` | 409 | The approval page would not approve it either: the policy no longer allows it, GitHub did not confirm every repository that it names, the GitHub App's installation lacks a permission that it asks for, or the launch of the call ran out or changed. This comes before `needs_passkey`. |
+| `needs_passkey` | 409 | Only the passkey can approve this request, on the approval page: a release, trusting an app, a sensitive GitHub permission, a permission that would enable again a rule that was paused or needs review, or a text over 16 KiB. |
+| `not_approvable` | 409 | The approval page would not approve it whole either (of a GitHub request it can approve a part): the policy no longer allows it, GitHub did not confirm every repository that it names, the GitHub App's installation lacks a permission that it asks for, or the launch of the call ran out or changed. This comes before `needs_passkey`. |
 | `not_found` | 404 | No such request is waiting. It was decided, withdrawn or expired, or never existed. |
 | `unavailable` | 503 | The broker has no [receipt key](#the-receipt-key), so approver devices are off. |
 
 These are `{"error","code"}`. Any other refusal has only `error`, [as for an enrolment](#errors), and
-`503` also while the broker cannot read its policy or GitHub does not answer. A call whose bytes the
+`503` without a `code` while the broker cannot read its policy, which includes a target that was removed from it, or
+while GitHub does not answer. A call whose bytes the
 broker no longer holds is a `400`.
 
 ## Getting a challenge
@@ -237,6 +237,89 @@ refuse [a statement](#getting-a-statement) for, with the same codes. It also ans
 
 A window that the statement does not offer is a `400` without a `code`, as a malformed body is.
 
+## Sending a decision
+
+When the approver device has signed, the app that asked for the challenge sends the signature.
+`POST /v1/approver/decisions`, a call that [the app signs](trusted-apps.md#calling-warden):
+
+```json
+{"challenge":"8899aabbccddeeff0011223344556677","signed_at":1800000000,"signature":"<base64>"}
+```
+
+`challenge` is the `id` that came with the challenge, not its value. `signed_at` is the number in the line
+`signed-at`, and `signature` the approver device's, of the 64 bytes `r || s`. Nothing else is sent: the
+broker makes the message itself. `200`, for an approval and for a refusal:
+
+```json
+{"receipt":"warden-device-outcome-v1\n…","signature":"<base64>","message":"Approved for 15m."}
+```
+
+`receipt` is the exact bytes of the outcome, and `signature` the receipt key's signature over them. The app
+passes both on unchanged. **Only the receipt says whether the request was approved.** `message` says it in
+words, with the reason of a refusal. It is not signed and its text can change.
+
+The broker checks in this order, and stops at the first that fails:
+
+1. It uses up the challenge. Whatever follows, it is gone, also when the signature is malformed.
+2. The approver device is still enrolled by this app, and learned the receipt key in use.
+3. `signed_at` is at most 30 seconds from the broker's clock.
+4. The signature is the approver device's, over the message that the broker makes.
+5. The request still waits, and all that the approval page checks still holds. A new link for the owner
+   does not matter.
+6. The text to show is still the one that was signed.
+7. It approves, in one commit with the audit entries. The commit fails if the approver device was removed
+   until then, or its app is no approval screen any more.
+
+A failure in steps 1 to 4 is an error without a receipt:
+
+| `code` | Status | Meaning |
+|---|---|---|
+| `not_found` | 404 | No such challenge: used, over, of another app, or never given. |
+| `unknown_device` | 403 | The approver device was removed since, or learned another [receipt key](#the-receipt-key). |
+| `stale` | 403 | `signed_at` is more than 30 seconds from the broker's clock, earlier or later. |
+| `bad_signature` | 403 | Not the approver device's signature of this decision, or not base64 of 64 bytes. |
+| `unavailable` | 503 | The broker has no [receipt key](#the-receipt-key). The challenge is not used up. |
+
+A malformed body is a `400` without a `code`, and uses up nothing.
+
+A failure in steps 5 to 7 is a `200` with a signed `outcome: refused`, and nothing was approved. The
+request was decided, withdrawn or expired, the policy or the destination changed, or only the passkey can
+approve it. A destination can change while the text stays the same, as with a new host key of a server: the
+decision holds the earlier `destination`, so it is refused too. If the request still waits, get the
+statement again.
+
+**`503` or `500` without a `code` can mean that the broker does not know** what became of the approval, such
+as when the database did not confirm the commit. There is no receipt then. The approver device says that the
+decision is not confirmed, and the owner sees on **Pending**, **Access** and **History** whether it was
+approved. The broker gives an outcome once: one that was lost on the way cannot be asked for again.
+
+One `503` without a `code` means that nothing happened: the broker's clock is wrong, and `error` says so.
+While the clock is wrong, the broker refuses a decision before it reads it, and the challenge is not used up.
+
+An approval has the same audit entries as one with the passkey, but names the approver device and the
+app in its place. When it saves a rule, [a notification](notifications.md) tells the owner, as a rule
+lasts. The rule stays if the notification fails. **History** names
+the approver device and the app.
+
+## Denying
+
+`POST /v1/approver/requests/{id}/deny` with the body `{}`, a call that [the app
+signs](trusted-apps.md#calling-warden), denies one waiting request:
+
+```json
+{"message":"Denied."}
+```
+
+A denial gives no access, so no approver device signs it, there is no receipt, and it works while the
+broker has no receipt key. The audit entry `denied` and **History** name the app. If the audit log cannot be written, the
+request is denied all the same and `message` says so. The answer is `404` with the code `not_pending` when
+no such request waits. The identifier of several requests that were made together denies none of them.
+
+While the broker's clock is wrong, the answer is `503` without a `code`, `error` says so, and nothing was
+denied. **Any other `503` or `500` without a `code` can mean that the broker does not know** whether the
+request was denied, such as when the database did not confirm the commit. The owner sees on **Pending** and
+**History** what became of it.
+
 ## How an approver device gets the messages
 
 - **Statement:** as the exact bytes of the message, with the signature and the text to show. The
@@ -261,8 +344,8 @@ Before it shows anything of a request:
    and an entry that it does not know.
 3. Check that `audience` is the one that it enrolled with.
 4. Check that the SHA-256 of the text to show is the statement's `display`. Show that text, all
-   of it and unchanged. Show each line as its own block, with its label set apart from its value, never
-   as run-on wrapped text: a value of the agent can hold words that look like a line.
+   of it and unchanged. Show each line as its own block, with its label set apart from its value and with left to right as its base
+   direction, as letters of a right-to-left script are not escaped. Never show them as run-on wrapped text: a value of the agent can hold words that look like a line.
 5. Refuse the statement when its clock is at `expires-at` or later.
 
 Before it signs:
@@ -388,6 +471,11 @@ without the passkey, also while the server's clock is wrong. On the server,
 `warden-server approver-device list` and `warden-server approver-device remove <id>` do the same. A removed key is
 never enrolled again: to come back, an approver device needs a new key. Removing an app, or its role, does
 not remove the approver devices that it enrolled.
+
+**Removing a phone ends neither the rules it saved nor the access it approved. End those on Access.**
+**Approver devices** lists the rules that still approve requests, also for a phone that was removed, and
+the command prints them. Stop each under Saved rules on **Access**, and revoke there the access that is
+still live.
 
 ### Errors
 

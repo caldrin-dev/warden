@@ -32,7 +32,7 @@ async fn ask(f: &Fixture, access: &Value) -> TestResponse {
 }
 
 /// Ask for `access`, which rings the owner. Returns the ID of the request and its token.
-async fn waiting(f: &Fixture, access: &Value) -> (String, String) {
+pub(super) async fn waiting(f: &Fixture, access: &Value) -> (String, String) {
     let created = ask(f, access).await;
     assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
     let id = created.json()["id"].as_str().unwrap().to_owned();

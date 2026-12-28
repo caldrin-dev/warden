@@ -5,7 +5,7 @@ use tempfile::TempDir;
 use warden_broker_proto::AgentName;
 
 use super::{Allowance, AuditThrottles, FlushHeld, Summary, Throttle};
-use crate::audit::{AuditEvent, AuditLog};
+use crate::audit::{AuditEvent, AuditLog, CommitSigningRefusalsHeld, CommitSigningRefused};
 use crate::store;
 
 fn agent(name: &str) -> AgentName {
@@ -13,16 +13,16 @@ fn agent(name: &str) -> AgentName {
 }
 
 fn refusal(agent: &AgentName) -> AuditEvent {
-    AuditEvent::CommitSigningRefused {
+    AuditEvent::CommitSigningRefused(CommitSigningRefused {
         agent: agent.clone(),
         grant_id: None,
         reason: "test".to_owned(),
         payload_sha256: None,
-    }
+    })
 }
 
 fn held(agent: AgentName, count: u64) -> AuditEvent {
-    AuditEvent::CommitSigningRefusalsHeld { agent, count }
+    AuditEvent::CommitSigningRefusalsHeld(CommitSigningRefusalsHeld { agent, count })
 }
 
 fn aggregate(keys: u64, count: u64) -> AuditEvent {

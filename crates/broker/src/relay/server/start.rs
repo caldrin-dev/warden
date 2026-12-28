@@ -6,7 +6,9 @@ use std::sync::atomic::Ordering;
 use tokio::sync::watch;
 use warden_broker_proto::Id;
 
-use crate::audit::{AuditEvent, AuditLog};
+use crate::audit::{
+    AuditEvent, AuditLog, RelaySessionEnded, RelaySessionRefused, RelaySessionStarted,
+};
 use crate::policy::{PolicyError, RelayCredential, SshMode, SshTarget};
 use crate::requests::{DailyUse, GrantEnd, RelayGrantRecord};
 
@@ -24,13 +26,13 @@ use super::{
 /// Record that a session ended.
 pub(super) async fn record_end(audit: &AuditLog, grant_id: &Id, outcome: &Outcome) {
     tracing::info!(grant = %grant_id, reason = outcome.reason, "relay: session ended");
-    let event = AuditEvent::RelaySessionEnded {
+    let event = AuditEvent::RelaySessionEnded(RelaySessionEnded {
         grant_id: grant_id.clone(),
         reason: outcome.reason.to_owned(),
         bytes_to_target: outcome.bytes_to_target,
         bytes_from_target: outcome.bytes_from_target,
         exit_status: outcome.exit_status,
-    };
+    });
     audit.append_late(event).await;
 }
 
@@ -43,10 +45,10 @@ pub(super) async fn refuse_session(
     message: &'static str,
 ) -> &'static str {
     tracing::warn!(grant = %grant_id, reason, "relay: session refused");
-    let event = AuditEvent::RelaySessionRefused {
+    let event = AuditEvent::RelaySessionRefused(RelaySessionRefused {
         grant_id: grant_id.clone(),
         reason: reason.to_owned(),
-    };
+    });
     shared
         .session_refusals
         .record(&shared.audit, grant_id, shared.requests.now(), 1, event)
@@ -219,12 +221,12 @@ pub(super) async fn open_target(
         return Err(refuse(refusal).await);
     }
     // Pre-flight: on record before any byte reaches the target.
-    let started = AuditEvent::RelaySessionStarted {
+    let started = AuditEvent::RelaySessionStarted(RelaySessionStarted {
         grant_id: grant.grant_id.clone(),
         target: grant.target.clone(),
         user: grant.user.clone(),
         command: program.audited(),
-    };
+    });
     if let Err(e) = shared.audit.append(started).await {
         tracing::error!(grant = %grant.grant_id, error = %e, "relay: could not record a session start; not starting it");
         return Err(UNRECORDED);

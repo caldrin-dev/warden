@@ -51,7 +51,7 @@ mod bounded;
 mod event;
 
 pub(crate) use self::bounded::bounded_text;
-pub use self::event::AuditEvent;
+pub use self::event::*;
 
 /// `prev` of the first line in a log.
 const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";

@@ -26,7 +26,7 @@ pub(crate) struct UnreadableRule {
 }
 
 impl UnreadableRule {
-    fn of(row: &PgRow) -> Self {
+    pub(super) fn of(row: &PgRow) -> Self {
         Self {
             id: parse(row, "id").ok(),
             agent: parse(row, "agent").ok(),

@@ -266,9 +266,10 @@ async fn a_held_refusal_count_is_written_once_a_minute() {
 #[tokio::test]
 async fn an_entry_that_cannot_be_written_keeps_the_signature_back() {
     let (broker, key, _) = granted().await;
-    let stall = broker.state().audit.stall_appends(|event| {
-        matches!(event, warden_broker::audit::AuditEvent::CommitSigned { .. })
-    });
+    let stall = broker
+        .state()
+        .audit
+        .stall_appends(|event| matches!(event, warden_broker::audit::AuditEvent::CommitSigned(_)));
     let asked = body("git", commit().as_bytes());
     let pending = broker.api_post_json(&key, "/v1/commit-signing/sign", &asked);
     tokio::pin!(pending);

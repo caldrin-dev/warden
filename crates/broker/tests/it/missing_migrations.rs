@@ -16,7 +16,9 @@ use crate::audit_cutover::UNDO_CUTOVER;
 use crate::common::own_database::OwnDatabase;
 
 mod added_tables;
+mod approvals_by_device;
 mod approver_devices;
+mod catalog;
 
 const CUTOVER: &str = include_str!("../../postgres/0009_audit_cutover.sql");
 const ONE_PATH: &str = include_str!("../../postgres/0010_one_approval_path.sql");
@@ -25,12 +27,36 @@ const UNSENT: &str = include_str!("../../postgres/0012_operation_not_sent.sql");
 const APPROVERS: &str = include_str!("../../postgres/0014_approvers.sql");
 const CHILDREN: &str = include_str!("../../postgres/0015_tailscale_children.sql");
 const DEVICES: &str = include_str!("../../postgres/0016_approver_devices.sql");
-/// The table of 0016, which came after, goes too.
-const UNDO_CHILDREN: &str = "DROP TABLE approver_devices, tailscale_children; \
+const BY_DEVICE: &str = include_str!("../../postgres/0017_approvals_by_device.sql");
+/// What 0017 changed but for the version. Its constraints go with their columns.
+macro_rules! undo_by_device {
+    () => {
+        "ALTER TABLE automatic_rule_versions DROP COLUMN approver_device_id, \
+             ALTER COLUMN passkey_id SET NOT NULL; \
+         ALTER TABLE proxy_operations DROP COLUMN approver_device_id, \
+             ALTER COLUMN passkey_id SET NOT NULL; \
+         ALTER TABLE requests DROP COLUMN approver_device_id, DROP COLUMN denied_app_id; "
+    };
+}
+use undo_by_device;
+/// What 0017 changed, which came after, goes too.
+const UNDO_DEVICES: &str = concat!(
+    undo_by_device!(),
+    "DROP TABLE approver_devices; \
+     ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
+     UPDATE broker_identity SET version = 7; \
+     ALTER TABLE broker_identity \
+         ADD CONSTRAINT broker_identity_version_check CHECK (version = 7)"
+);
+/// What 0016 and 0017 changed, which came after, goes too.
+const UNDO_CHILDREN: &str = concat!(
+    undo_by_device!(),
+    "DROP TABLE approver_devices, tailscale_children; \
      ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
      UPDATE broker_identity SET version = 6; \
      ALTER TABLE broker_identity \
-         ADD CONSTRAINT broker_identity_version_check CHECK (version = 6)";
+         ADD CONSTRAINT broker_identity_version_check CHECK (version = 6)"
+);
 /// The indexes of 0014 go with its tables.
 const UNDO_APPROVERS: &str = "DROP TABLE trusted_app_roles, trusted_apps; \
      ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
@@ -194,7 +220,7 @@ impl Server {
             "\"Upgrading from 0.36.0\" in docs/upgrading.md"
         } else if file.starts_with("0011") {
             "\"Upgrading from 0.37.0\" in docs/upgrading.md"
-        } else if ["0012", "0014", "0015", "0016"].contains(&&file[..4]) {
+        } else if ["0012", "0014", "0015", "0016", "0017"].contains(&&file[..4]) {
             "\"Upgrading from 0.38.0\" in docs/upgrading.md"
         } else {
             "docs/postgres.md"
@@ -227,6 +253,7 @@ impl Server {
         });
         let said = refused.to_string();
         let number = match migration {
+            BY_DEVICE => "0017",
             DEVICES => "0016",
             CHILDREN => "0015",
             APPROVERS => "0014",
@@ -362,6 +389,7 @@ fn without_0009_a_change_that_gives_access_names_it_and_works_once_it_is_applied
     server.change(APPROVERS);
     server.change(CHILDREN);
     server.change(DEVICES);
+    server.change(BY_DEVICE);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -414,6 +442,7 @@ fn without_0010_a_change_that_gives_access_names_it_and_the_others_work() {
     server.change(APPROVERS);
     server.change(CHILDREN);
     server.change(DEVICES);
+    server.change(BY_DEVICE);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -437,7 +466,7 @@ fn the_database_refuses_0010_where_it_does_not_belong() {
 
     let server = Server::new(&[request]);
     server.refuses(ONE_PATH, "already applied");
-    assert_eq!((server.count(version), server.count(kept)), (8, 1));
+    assert_eq!((server.count(version), server.count(kept)), (9, 1));
 
     let server = Server::new(&[
         UNDO_CHILDREN,
@@ -487,6 +516,7 @@ fn without_0011_a_change_that_gives_access_names_it_and_the_others_work() {
     server.change(APPROVERS);
     server.change(CHILDREN);
     server.change(DEVICES);
+    server.change(BY_DEVICE);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -534,6 +564,7 @@ fn without_0012_a_change_that_gives_access_names_it_and_the_others_work() {
     server.change(APPROVERS);
     server.change(CHILDREN);
     server.change(DEVICES);
+    server.change(BY_DEVICE);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -566,6 +597,7 @@ fn after_0011_a_new_key_ends_a_grant_that_its_decision_lost() {
     upgraded.change(APPROVERS);
     upgraded.change(CHILDREN);
     upgraded.change(DEVICES);
+    upgraded.change(BY_DEVICE);
     for server in [Server::new(&[]), upgraded] {
         server.change(
             "INSERT INTO automatic_rules (id, agent, repository, extras, revision, state, generation)
@@ -630,6 +662,7 @@ fn applying_0011_leaves_what_a_new_database_has() {
     earlier.change(APPROVERS);
     earlier.change(CHILDREN);
     earlier.change(DEVICES);
+    earlier.change(BY_DEVICE);
     assert_eq!(earlier.schema(), new);
     let counted = "requests counted_by_set boolean NO false";
     assert!(new.iter().any(|line| line == counted), "{new:#?}");
@@ -716,6 +749,7 @@ fn applying_0010_says_what_ended_the_earlier_requests() {
     server.change(APPROVERS);
     server.change(CHILDREN);
     server.change(DEVICES);
+    server.change(BY_DEVICE);
     let wrong = "SELECT count(*) FROM requests
                  WHERE COALESCE(ended_by, '') <> split_part(id, ':', 2)";
     assert_eq!(server.count(wrong), 0);
@@ -735,57 +769,4 @@ fn without_0008_every_command_that_needs_the_log_names_it() {
         server.names(args, "0008_audit_entries.sql");
     }
     assert_eq!(server.count("SELECT count(*) FROM passkeys"), 1);
-}
-
-/// 0013 changes the policy catalog, which every deployment of a database shares, so this has
-/// a database of its own.
-#[tokio::test(flavor = "multi_thread")]
-async fn without_0013_a_catalog_of_0_38_0_is_named_until_it_is_applied() {
-    const KINDS: &str = include_str!("../../postgres/0013_federation_kinds.sql");
-    let database = OwnDatabase::new().await;
-    let made = database.run(&[], &["init-database"]);
-    assert!(made.status.success(), "{made:?}");
-    let setting = String::from_utf8(made.stdout).unwrap();
-    let settings = [
-        setting.trim_end().split_once('=').unwrap(),
-        ("WARDEN_PUBLIC_URL", "https://warden.example.ts.net"),
-    ];
-    let run = |args: &[&str]| {
-        let output = database.run(&settings, args);
-        let said = String::from_utf8([output.stdout, output.stderr].concat()).unwrap();
-        (output.status.success(), said)
-    };
-    // Without a catalog, as with the local backend, nothing is missing.
-    let (done, said) = run(&["agent", "add", "first"]);
-    assert!(done, "{said}");
-
-    database
-        .change(include_str!("../../postgres/0002_catalog.sql"))
-        .await;
-    for args in [&["agent", "add", "second"][..], &["enroll"]] {
-        let (done, said) = run(args);
-        assert!(!done, "{said}");
-        assert!(said.contains("0013_federation_kinds.sql"), "{said}");
-        assert!(said.contains("Upgrading from 0.38.0"), "{said}");
-    }
-    let (done, said) = run(&["agent", "list"]);
-    assert!(done && said.contains("first"), "{said}");
-    assert!(!said.contains("second"), "{said}");
-
-    // Again changes nothing.
-    database.change(KINDS).await;
-    database.change(KINDS).await;
-    let (done, said) = run(&["agent", "add", "second"]);
-    assert!(done, "{said}");
-    let insert = async |kind: &str| {
-        sqlx::query("INSERT INTO warden_catalog.entries VALUES (md5($1), 'vault', $1, $1, '{}')")
-            .bind(kind)
-            .execute(&database.pool)
-            .await
-    };
-    for kind in ["warden:ssh-target", "warden:issuer", "warden:tailscale"] {
-        insert(kind).await.unwrap();
-    }
-    let refused = insert("warden:other").await.unwrap_err().to_string();
-    assert!(refused.contains("entries_kind_check"), "{refused}");
 }

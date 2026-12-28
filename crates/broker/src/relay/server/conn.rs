@@ -12,7 +12,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::audit::{AuditEvent, AuditLog};
+use crate::audit::{AuditEvent, AuditLog, RelayLoginRefused, RelayLoginsRefusedHeld};
 use crate::audit_throttle::{Allowance, AuditThrottles, Summary, Tally, Throttle};
 
 use crate::relay::read_ahead::{AgentGone, read_ahead};
@@ -281,10 +281,12 @@ pub(super) fn login_refusal_throttle(
         },
         Summary::Aggregate {
             max_keys: LOGIN_REFUSAL_ADDRESSES,
-            event: |peers, held| AuditEvent::RelayLoginsRefusedHeld {
-                peers,
-                connections: held.connections,
-                attempts: held.attempts,
+            event: |peers, held| {
+                AuditEvent::RelayLoginsRefusedHeld(RelayLoginsRefusedHeld {
+                    peers,
+                    connections: held.connections,
+                    attempts: held.attempts,
+                })
             },
         },
     )
@@ -333,11 +335,11 @@ async fn write_refused_login(
     user: String,
     attempts: u32,
 ) {
-    let event = AuditEvent::RelayLoginRefused {
+    let event = AuditEvent::RelayLoginRefused(RelayLoginRefused {
         user,
         peer: peer.to_string(),
         attempts,
-    };
+    });
     let tally = LoginTally {
         connections: 1,
         attempts: u64::from(attempts),

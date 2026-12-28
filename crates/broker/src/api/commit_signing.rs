@@ -23,7 +23,7 @@ use warden_broker_proto::{AgentName, Id};
 
 use super::{ApiJson, Failure, off_runtime};
 use crate::AppState;
-use crate::audit::AuditEvent;
+use crate::audit::{AuditEvent, CommitSigned};
 use crate::commit_signing::{self as signer, payload};
 use crate::identity::AuthedAgent;
 use crate::policy::{PolicyError, compare_with_release_keys};
@@ -186,7 +186,7 @@ async fn attempt(
     drop(bytes);
     let signed = signed.map_err(|_| RequestError::Internal("signing failed"))?;
 
-    let event = AuditEvent::CommitSigned {
+    let event = AuditEvent::CommitSigned(CommitSigned {
         grant_id: grant_id.clone(),
         agent: agent.clone(),
         commit: signed.commit.clone(),
@@ -196,7 +196,7 @@ async fn attempt(
         author: parsed.author,
         committer: Some(parsed.committer),
         key_fingerprint: policy.key_fingerprint,
-    };
+    });
     state
         .audit
         .append(event)

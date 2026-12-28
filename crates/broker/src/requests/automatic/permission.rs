@@ -12,8 +12,10 @@ use super::{
     ENABLED, OperationScope, PreparedRules, Revoked, Rule, RulePlan, RuleTarget, enrolled_key,
     refused,
 };
-use crate::approval::passkeys::{Assertion, Enrolled};
+use crate::approver::display::rule_in_words;
+use crate::approver::proof::{Approver, Enrolled, Proof};
 use crate::audit::AuditEvent;
+use crate::notify::Doorbell;
 use crate::operation::permission::Permission;
 use crate::requests::ahead::must_last_until;
 use crate::requests::approve::approve_row;
@@ -27,6 +29,24 @@ const ALREADY_ALLOWED: &str = "a rule of the owner allows this already for all o
 
 /// What is wrong with an approved permission without the rule that its approval saved.
 pub(in crate::requests) const NO_RULE: &str = "an approved permission has no rule";
+
+/// What the owner is told of a rule that an approver device saved, before the words of the rule.
+struct Notice {
+    title: &'static str,
+    advice: &'static str,
+}
+
+const SAVED: Notice = Notice {
+    title: "warden: a phone saved a rule",
+    advice: "If this was not you, stop the rule and remove the phone.",
+};
+
+/// After a commit that the database did not confirm.
+const MAY_BE_SAVED: Notice = Notice {
+    title: "warden: a phone may have saved a rule",
+    advice: "warden cannot tell whether the rule was saved: look under Saved rules on Access. If \
+             this was not you, stop the rule if it is there, and remove the phone.",
+};
 
 /// Refuse the request for `access` in `row` if its decision gives neither a grant nor an
 /// operation, which `gives_neither` says, and it does not ask for a permission.
@@ -138,16 +158,17 @@ impl<'a> PreparedPermission<'a> {
 
     /// The entries of this approval by passkey `passkey_id`: which request was approved, and the
     /// rule that this saved.
-    pub(in crate::requests) fn entries(&self, passkey_id: &str) -> Vec<AuditEvent> {
+    pub(in crate::requests) fn entries(&self, approver: &Approver) -> Vec<AuditEvent> {
         let writes = self.rules.writes.iter();
-        let approved = writes.map(|write| AuditEvent::PermissionApproved {
+        let permissions = writes.map(|write| AuditEvent::PermissionApproved {
             id: self.id.clone(),
             rule_id: write.id.clone(),
             revision: write.revision,
             until: self.until,
-            passkey_id: passkey_id.to_owned(),
+            passkey_id: approver.passkey_id().map(str::to_owned),
+            approver_device_id: approver.device_id().cloned(),
         });
-        approved.chain(self.rules.events(passkey_id)).collect()
+        permissions.chain(self.rules.events(approver)).collect()
     }
 
     /// Mark the request approved and save its rule in `tx`, authorised by `passkey`. As an edit
@@ -161,12 +182,19 @@ impl<'a> PreparedPermission<'a> {
     pub(in crate::requests) async fn apply(
         &self,
         tx: &mut WriteTx,
-        passkey: &Enrolled,
+        enrolled: &Enrolled,
         now: i64,
         events: &mut Vec<AuditEvent>,
     ) -> Result<Vec<Revoked>, RequestError> {
-        approve_row(tx, &self.id, self.hash, now).await?;
-        let affected = self.rules.replace(tx, passkey, now, events).await?;
+        approve_row(
+            tx,
+            &self.id,
+            self.hash,
+            enrolled.approver().device_id(),
+            now,
+        )
+        .await?;
+        let affected = self.rules.replace(tx, enrolled, now, events).await?;
         self.rules.link_request(tx, &self.id).await?;
         Ok(affected)
     }
@@ -270,9 +298,9 @@ impl Requests {
         link: &LinkHash,
         id: &Id,
         plan: RulePlan,
-        assertion: Assertion,
+        proof: impl Into<Proof>,
     ) -> Result<Id, RequestError> {
-        let this = self.clone();
+        let (this, proof) = (self.clone(), proof.into());
         let (link, id) = (link.clone(), id.clone());
         detached(&self.background, async move {
             let hash = link.as_str();
@@ -282,20 +310,58 @@ impl Requests {
             if found != id {
                 return Err(RequestError::Internal("a token changed its request"));
             }
+            proof.check_device(&id, || false)?;
             let prepared = PreparedPermission::new(id, hash, &plan)?;
             let rule = prepared.rule()?;
-            let (mut tx, passkey, mut events) = assertion
-                .begin_recorded(&this.audit, &this.pool, |passkey| prepared.entries(passkey))
+            let (mut tx, enrolled, mut events) = proof
+                .begin_recorded((&this.audit, &this.pool), &*this.clock, |approver| {
+                    prepared.entries(approver)
+                })
                 .await?;
             let affected = prepared
-                .apply(&mut tx, &passkey, this.clock.now(), &mut events)
+                .apply(&mut tx, &enrolled, this.clock.now(), &mut events)
                 .await?;
-            commit_recorded(&this.audit, tx, events).await?;
+            let is_by_device = enrolled.approver().device_id().is_some();
+            let committed = commit_recorded(&this.audit, tx, events).await;
+            // Here and not where the decision is answered: an app that hangs up does not stop it.
+            if is_by_device {
+                match &committed {
+                    Ok(()) => this.tell_owner_of_rule(&plan, &SAVED),
+                    Err(e) if e.is_unconfirmed() => this.tell_owner_of_rule(&plan, &MAY_BE_SAVED),
+                    Err(_) => {}
+                }
+            }
+            committed?;
             this.end_rule_activity(affected);
             this.bus.publish(prepared.id());
             Ok(rule)
         })
         .await
+    }
+
+    /// Tell the owner, in the background and as `notice` says, that an approver device saved the
+    /// rule of `plan`, or may have: it lasts, and whoever has the approver device could have saved
+    /// it.
+    fn tell_owner_of_rule(&self, plan: &RulePlan, notice: &'static Notice) {
+        let this = self.clone();
+        let rules: Vec<String> = plan.scopes.iter().map(rule_in_words).collect();
+        // What to do comes first: the words of a rule end in a name that its agent chose.
+        let message = format!("{} {}", notice.advice, rules.join(". "));
+        self.background.spawn(async move {
+            let mut url = this.public_url.clone();
+            if let Ok(mut path) = url.path_segments_mut() {
+                path.pop_if_empty().push("grants");
+            }
+            let bell = Doorbell {
+                title: notice.title.to_owned(),
+                message,
+                url,
+            };
+            if let Err(e) = this.notifier.ring(&bell).await {
+                tracing::error!(error = %e, notice = notice.title,
+                    "could not tell the owner of the rule of a phone");
+            }
+        });
     }
 
     /// The state of the approved request `id` for a permission, as its agent is told it: that

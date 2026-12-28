@@ -4,10 +4,11 @@
 use warden_broker_proto::{Id, Window};
 
 use super::automatic::rule_from_request;
-use super::checked::{Gave, Recorded};
+use super::checked::{Gave, Recorded, end};
 use super::grant::validity;
-use super::passkeys::Assertion;
+
 use crate::AppState;
+use crate::approver::Proof;
 use crate::requests::automatic::RulePlan;
 use crate::requests::{Destination, LinkHash, PendingView, RequestError, Requests};
 
@@ -16,7 +17,7 @@ use crate::requests::{Destination, LinkHash, PendingView, RequestError, Requests
 ///
 /// # Errors
 /// [`RequestError::Rejected`] if the rule cannot be saved; storage failures.
-pub(super) async fn plan(
+pub(crate) async fn plan(
     requests: &Requests,
     now: i64,
     view: &PendingView,
@@ -25,8 +26,8 @@ pub(super) async fn plan(
     if !matches!(view.destination, Destination::Permission(_)) {
         return Ok(None);
     }
-    let (_, end) = validity(window, now).map_err(|(what, _)| RequestError::Internal(what))?;
-    let input = rule_from_request(view, Window::M15, Some(end));
+    let (_, until) = validity(window, now).map_err(|(what, _)| RequestError::Internal(what))?;
+    let input = rule_from_request(view, Window::M15, Some(until));
     let plan = requests.prepare_rule(&input, Some(view)).await?;
     Ok(Some(plan))
 }
@@ -35,21 +36,20 @@ pub(super) async fn plan(
 ///
 /// # Errors
 /// What the request or the rule is refused for, or a failure of the storage.
-pub(super) async fn approve(
+pub(crate) async fn approve(
     state: &AppState,
     (link, id): (&LinkHash, &Id),
     window: Window,
     rule: RulePlan,
-    assertion: Assertion,
+    proof: Proof,
 ) -> Result<Recorded, RequestError> {
     let ends = rule.scopes.iter().find_map(|scope| scope.expires_at);
-    state
-        .requests
-        .approve_permission(link, id, rule, assertion)
-        .await?;
-    tracing::info!(request = %id, "permission approved");
+    let ends = ends.map(end).transpose()?;
+    let requests = &state.requests;
+    let saved = requests.approve_permission(link, id, rule, proof).await?;
+    tracing::info!(request = %id, rule = %saved, "permission approved");
     Ok(Recorded {
         message: format!("Approved for {window}."),
-        gave: Gave::Rule { ends },
+        gave: Gave::Rule { id: saved, ends },
     })
 }

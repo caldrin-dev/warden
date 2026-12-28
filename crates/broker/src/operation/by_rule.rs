@@ -14,12 +14,9 @@ pub(crate) fn approved_by_rule(op: &Operation, request: &Id, rule: (&Id, i64)) -
 
 /// `event` for something that version `rule` of a rule allowed, and no passkey by itself.
 pub(super) fn with_rule(mut event: AuditEvent, rule: (&Id, i64)) -> AuditEvent {
-    if let AuditEvent::ProxyOperation {
-        rule_id, revision, ..
-    } = &mut event
-    {
-        *rule_id = Some(rule.0.clone());
-        *revision = Some(rule.1);
+    if let AuditEvent::ProxyOperation(approved) = &mut event {
+        approved.rule_id = Some(rule.0.clone());
+        approved.revision = Some(rule.1);
     }
     event
 }

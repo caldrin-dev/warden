@@ -16,7 +16,7 @@ use warden_broker_proto::{AgentName, GithubTokenGrant, GrantAccess, Id};
 use super::github_pick::{Candidate, Pick, pick};
 use super::trimmed::never_granted;
 use super::{LimitRefusal, RequestError, Requests, parse};
-use crate::audit::{AuditEvent, bounded_text};
+use crate::audit::{AuditEvent, GithubTokenRefused, bounded_text};
 use crate::per_agent::AgentPeriods;
 use crate::policy::GithubTokenPolicy;
 
@@ -329,12 +329,12 @@ impl Requests {
         grant_id: Option<Id>,
         reason: String,
     ) {
-        let event = AuditEvent::GithubTokenRefused {
+        let event = AuditEvent::GithubTokenRefused(GithubTokenRefused {
             request_id: None,
             agent: agent.clone(),
             grant_id,
             reason: bounded_text(reason),
-        };
+        });
         self.github_refusals
             .record(&self.audit, agent, self.clock.now(), 1, event)
             .await;

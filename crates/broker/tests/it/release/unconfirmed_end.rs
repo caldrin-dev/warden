@@ -43,7 +43,10 @@ async fn an_end_that_was_committed_after_all_is_in_the_log_once() {
     assert_eq!(response.status, StatusCode::OK, "{}", response.body);
 
     // This has the write lock after whatever was waiting for it.
-    let marker = AuditEvent::Denied { id: Id::random() };
+    let marker = AuditEvent::Denied {
+        id: Id::random(),
+        app: None,
+    };
     state.audit.append(marker).await.unwrap();
     state.requests.flush_refusals(false).await;
     assert_eq!(state.audit.queued_entries(), 0);

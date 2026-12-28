@@ -15,6 +15,8 @@ use crate::requests::{BACKEND_UNAVAILABLE, Ended, LinkHash, NotPending, RequestE
 pub(crate) struct Refusal {
     pub(crate) status: StatusCode,
     pub(crate) message: String,
+    /// Whether it is certain that nothing was changed. The broker signs a refusal only then.
+    pub(crate) is_certain: bool,
 }
 
 impl Refusal {
@@ -22,13 +24,18 @@ impl Refusal {
         Self {
             status,
             message: message.into(),
+            is_certain: true,
         }
     }
 
-    /// The fixed answer to a failure of the server; `error` is logged only.
+    /// The fixed answer to a failure of the server; `error` is logged only. Where it failed is
+    /// not known here, so neither is what was done before.
     pub(super) fn internal(context: &str, error: &dyn std::fmt::Display) -> Self {
         tracing::error!(context, error = %error, "approval endpoint failed");
-        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+        Self {
+            is_certain: false,
+            ..Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+        }
     }
 
     /// The fixed answer when the secret backend cannot answer; `detail` is
@@ -42,7 +49,10 @@ impl Refusal {
     /// the owner sees whether it was.
     pub(super) fn unconfirmed(cause: &dyn std::fmt::Display, look: &str) -> Self {
         tracing::error!(error = %cause, "a change was not confirmed");
-        Self::new(StatusCode::SERVICE_UNAVAILABLE, format!("{cause}. {look}"))
+        Self {
+            is_certain: false,
+            ..Self::new(StatusCode::SERVICE_UNAVAILABLE, format!("{cause}. {look}"))
+        }
     }
 }
 
@@ -64,9 +74,13 @@ impl From<&RequestError> for Refusal {
                 Self::new(StatusCode::CONFLICT, "this request was already decided")
             }
             RequestError::ReplacedChanged => Self::new(StatusCode::CONFLICT, DESTINATION_CHANGED),
-            RequestError::PasskeyRemoved => Self::new(StatusCode::FORBIDDEN, e.to_string()),
+            RequestError::PasskeyRemoved
+            | RequestError::ApproverDeviceRemoved
+            | RequestError::NoApprovalScreen => Self::new(StatusCode::FORBIDDEN, e.to_string()),
             RequestError::AgentRevoked => Self::new(StatusCode::CONFLICT, RULE_AGENT_CHANGED),
-            RequestError::PasskeyOnly => Self::new(StatusCode::CONFLICT, e.to_string()),
+            RequestError::PasskeyOnly | RequestError::PasskeyEachTime => {
+                Self::new(StatusCode::CONFLICT, e.to_string())
+            }
             RequestError::Rejected(_) => Self::new(StatusCode::BAD_REQUEST, e.to_string()),
             RequestError::UnreadableGrant(what) => {
                 tracing::error!(error = %what, "refused beside an unreadable grant");
@@ -156,4 +170,33 @@ pub(super) fn ended(how: Ended) -> Refusal {
         StatusCode::CONFLICT,
         format!("{}. {}", how.title(), how.told_owner()),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The broker signs that nothing was approved only where that is certain, so a failure inside
+    /// it, which may have come after a change, must not count as such.
+    #[test]
+    fn a_failure_inside_the_broker_is_not_certain_to_have_changed_nothing() {
+        for error in [
+            RequestError::Internal("a token changed its request"),
+            RequestError::Db(sqlx::Error::PoolClosed),
+            RequestError::Corrupt("a grant".to_owned()),
+        ] {
+            let refusal = Refusal::from(&error);
+            assert!(!refusal.is_certain, "{error:?}");
+            assert_eq!(refusal.status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(refusal.message, "internal error");
+        }
+        for error in [
+            RequestError::AlreadyDecided,
+            RequestError::PasskeyOnly,
+            RequestError::ApproverDeviceRemoved,
+            RequestError::NoApprovalScreen,
+        ] {
+            assert!(Refusal::from(&error).is_certain, "{error:?}");
+        }
+    }
 }

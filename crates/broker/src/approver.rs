@@ -22,8 +22,10 @@ pub(crate) mod challenge;
 pub(crate) mod device_key;
 pub(crate) mod display;
 pub(crate) mod enrolment;
+pub(crate) mod proof;
 pub(crate) mod store;
 
+pub use self::proof::{DeviceProof, Proof};
 pub use self::store::{DeviceInfo, list};
 
 /// The setting that names the receipt key file.
@@ -80,10 +82,26 @@ impl ReceiptKey {
 
     /// The Ed25519 signature of `message`, base64. `None` as for [`ReceiptKey::public`].
     pub(crate) fn sign(&self, message: &str) -> Option<String> {
+        Some(self.signer()?.sign(message))
+    }
+
+    /// What signs without failing, for an answer to what can no longer be undone. `None` as for
+    /// [`ReceiptKey::public`].
+    pub(crate) fn signer(&self) -> Option<ReceiptSigner> {
         let pair = self.key.key_data().ed25519()?;
         let seed = Zeroizing::new(pair.private.to_bytes());
-        let signature = SigningKey::from_bytes(&seed).sign(message.as_bytes());
-        Some(STANDARD.encode(signature.to_bytes()))
+        Some(ReceiptSigner(SigningKey::from_bytes(&seed)))
+    }
+}
+
+/// The receipt key in the form that signs. The private half is wiped from memory when this is
+/// dropped, by ed25519-dalek.
+pub(crate) struct ReceiptSigner(SigningKey);
+
+impl ReceiptSigner {
+    /// The Ed25519 signature of `message`, base64.
+    pub(crate) fn sign(&self, message: &str) -> String {
+        STANDARD.encode(self.0.sign(message.as_bytes()).to_bytes())
     }
 }
 

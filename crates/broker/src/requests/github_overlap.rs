@@ -17,7 +17,7 @@ use super::{
     ReplacedGrant, RequestError, Requests, github_extras_of, github_permissions_of, parse,
     stored_view,
 };
-use crate::audit::AuditEvent;
+use crate::audit::{AuditEvent, GithubTokenGrantReplaced};
 
 /// Recorded as `by` for a GitHub token grant ended by approving one that overlaps it.
 const REPLACED: &str = "replaced";
@@ -149,11 +149,13 @@ impl Requests {
                 grant_id: replaced.grant_id.clone(),
                 by: REPLACED.to_owned(),
             });
-            events.push(AuditEvent::GithubTokenGrantReplaced {
-                grant_id: replaced.grant_id,
-                by_grant: kept.clone(),
-                repository_ids: replaced.scope.overlapping_ids(&new.repositories),
-            });
+            events.push(AuditEvent::GithubTokenGrantReplaced(
+                GithubTokenGrantReplaced {
+                    grant_id: replaced.grant_id,
+                    by_grant: kept.clone(),
+                    repository_ids: replaced.scope.overlapping_ids(&new.repositories),
+                },
+            ));
         }
         Ok(events)
     }

@@ -153,7 +153,8 @@ enum ApproverDeviceCommand {
     /// receipt key that it learned.
     List,
     /// Remove an approver device, which can then answer nothing. Warden never trusts its key
-    /// again.
+    /// again. This does not stop the rules that it saved, and lists those that still approve
+    /// requests.
     Remove {
         /// The ID of the approver device, as `approver-device list` shows it.
         id: Id,
@@ -644,13 +645,16 @@ async fn approver_device(command: ApproverDeviceCommand) -> Result<()> {
         ApproverDeviceCommand::Remove { id } => {
             let subject = format!("approver device {id}");
             // Stop access first: nothing about the audit log can prevent this.
-            let entries = requests::remove_approver_device(&pool, &id, SystemClock.now())
+            let now = SystemClock.now();
+            let entries = requests::remove_approver_device(&pool, &id, now)
                 .await
                 .map_err(|e| match e {
                     RequestError::NotFound => anyhow::anyhow!("no {subject} is enrolled"),
                     e => anyhow::Error::new(e).context(format!("removing {subject}")),
                 })?;
             eprintln!("{subject} removed");
+            // Before the entry, as an entry that cannot be written ends the command.
+            server_cli::tell_rules_left(&pool, &id, now).await;
             server_cli::record_revocation(&pool, &entries, &subject).await;
         }
     }

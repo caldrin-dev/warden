@@ -16,7 +16,10 @@ const OLD_LOG: &str = include_str!("../fixtures/audit-0.34.0.jsonl");
 const OLD_LOG_HASH: &str = "0be4a14fa23205c1d2618ef62b1c4d433d8061167da98577fb777909d4944093";
 
 fn denied() -> AuditEvent {
-    AuditEvent::Denied { id: Id::random() }
+    AuditEvent::Denied {
+        id: Id::random(),
+        app: None,
+    }
 }
 
 async fn change(pool: &PgPool, sql: &'static str) {

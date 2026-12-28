@@ -5,6 +5,7 @@ use super::{
     intent::Action,
     requests::{self, Entry},
 };
+use crate::audit::{AuditEvent, NativeCommitSigned};
 use crate::{AppState, commit_signing, proxy};
 use axum::body::Bytes;
 pub(super) mod aws;
@@ -165,12 +166,12 @@ async fn sign(grant: &Use<'_>, bytes: Bytes) -> Result<Value, Failure> {
     grant
         .state
         .audit
-        .append(crate::audit::AuditEvent::NativeCommitSigned {
+        .append(AuditEvent::NativeCommitSigned(NativeCommitSigned {
             delegate: grant.delegate.clone(),
             nonce: grant.entry.intent.nonce.clone(),
             payload_sha256: grant.entry.intent.digest.clone(),
             key_fingerprint: policy.key_fingerprint,
-        })
+        }))
         .await?;
     Ok(json!({"signature":signed.signature,"commit":signed.commit,"public_key":policy.public_key}))
 }

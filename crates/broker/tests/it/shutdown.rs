@@ -457,7 +457,10 @@ async fn a_stop_waits_for_an_audit_entry_nobody_waits_for() {
 
     let id = Id::random();
     {
-        let mut appending = pin!(state.audit.append(AuditEvent::Denied { id }));
+        let mut appending = pin!(state.audit.append(AuditEvent::Denied {
+            id: id.clone(),
+            app: None
+        }));
         let first = poll_fn(|cx| Poll::Ready(appending.as_mut().poll(cx))).await;
         assert!(first.is_pending(), "the write lock is held");
     }

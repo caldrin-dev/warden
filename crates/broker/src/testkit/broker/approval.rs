@@ -11,9 +11,73 @@ use webauthn_rs::prelude::{
 };
 
 use super::{TestBroker, TestResponse};
+use crate::approval::passkeys::ApprovalBinding;
+use crate::approval::{checked, permission};
+use crate::approver::DeviceProof;
+use crate::requests::{LinkHash, RequestError};
 use crate::testkit::{SoftAuthenticator, TEST_ORIGIN};
 
 impl TestBroker {
+    /// Approve the request behind `token` for `window` with `proof`, as a decision of an approver
+    /// device that verified. Returns what the owner is told.
+    ///
+    /// # Errors
+    /// The status and the message of a refusal.
+    ///
+    /// # Panics
+    /// If no request waits behind `token`.
+    pub async fn approve_by_device(
+        &self,
+        token: &str,
+        window: Window,
+        proof: DeviceProof,
+    ) -> Result<String, (StatusCode, String)> {
+        let link = LinkHash::of_token(token);
+        let view = self.state.requests.pending_with_choice(&link, None).await;
+        let view = view.expect("a waiting request");
+        let binding = ApprovalBinding {
+            destination_digest: view.destination_digest(),
+            request_id: view.id,
+            link,
+            window,
+            fingerprint: view.fingerprint,
+            choice: None,
+            request_expires_at: view.expires_at,
+        };
+        let recorded = async {
+            let checked = checked::check(&self.state, binding).await?;
+            checked::record(&self.state, checked, proof).await
+        };
+        recorded
+            .await
+            .map(|recorded| recorded.message)
+            .map_err(|refusal| (refusal.status, refusal.message))
+    }
+
+    /// Save the rule of the permission behind `token` for `window` with `proof`, without asking
+    /// whether an approver device can show the request: what refuses then is the storing alone.
+    ///
+    /// # Errors
+    /// Why the rule was not saved.
+    ///
+    /// # Panics
+    /// If no permission waits behind `token`, or its rule cannot be prepared.
+    pub async fn save_rule_by_device(
+        &self,
+        token: &str,
+        window: Window,
+        proof: DeviceProof,
+    ) -> Result<(), RequestError> {
+        let (state, link) = (&self.state, LinkHash::of_token(token));
+        let view = state.requests.pending_with_choice(&link, None).await;
+        let view = view.expect("a waiting request");
+        let plan = permission::plan(&state.requests, state.clock.now(), &view, window).await;
+        let plan = plan.expect("a rule").expect("a permission");
+        permission::approve(state, (&link, &view.id), window, plan, proof.into())
+            .await
+            .map(drop)
+    }
+
     /// A fresh enrollment code.
     ///
     /// # Panics

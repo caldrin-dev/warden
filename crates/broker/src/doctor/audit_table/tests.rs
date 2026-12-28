@@ -117,7 +117,10 @@ impl Installation {
             return Some(format!("{failed:?}, repaired: {access:?}"));
         }
         let pool = self.connect().await;
-        let entry = AuditEvent::Denied { id: Id::random() };
+        let entry = AuditEvent::Denied {
+            id: Id::random(),
+            app: None,
+        };
         let added = match AuditLog::open(&pool).await {
             Ok(audit) => audit.append(entry).await.map_err(|e| format!("{e:?}")),
             Err(e) => Err(format!("{e:?}")),
@@ -165,7 +168,10 @@ async fn the_documented_role_passes_and_the_log_is_measured() {
     let installation = Installation::new().await;
     let audit = AuditLog::open(&installation.admin).await.unwrap();
     for _ in 0..3 {
-        let entry = AuditEvent::Denied { id: Id::random() };
+        let entry = AuditEvent::Denied {
+            id: Id::random(),
+            app: None,
+        };
         audit.append(entry).await.unwrap();
     }
     let [access, size] = installation.judge().await;
@@ -394,7 +400,10 @@ async fn a_trigger_of_the_server_cannot_empty_the_log_as_the_owner() {
         FOR EACH ROW EXECUTE FUNCTION pg_temp.take_over()";
     let installation = Installation::new().await;
     let audit = AuditLog::open(&installation.admin).await.unwrap();
-    let entry = AuditEvent::Denied { id: Id::random() };
+    let entry = AuditEvent::Denied {
+        id: Id::random(),
+        app: None,
+    };
     audit.append(entry).await.unwrap();
     installation
         .run(0, "GRANT TRIGGER ON {s}.broker_identity TO {r}")

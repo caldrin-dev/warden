@@ -10,8 +10,8 @@ use std::time::Duration;
 use anyhow::{Context as _, Result, bail};
 use sqlx::PgPool;
 use tracing_subscriber::EnvFilter;
-use warden_broker_proto::AgentName;
 use warden_broker_proto::output::{self, Log, Stream, eprintln, println};
+use warden_broker_proto::{AgentName, Id};
 
 use crate::approver::ReceiptKey;
 use crate::audit::{self, AuditLog};
@@ -485,6 +485,45 @@ pub async fn export_audit(db: &Deployment) -> Result<()> {
         .context("exporting the audit log: the output is not whole")?;
     eprintln!("exported {} entries, last hash {}", end.seq, end.hash);
     Ok(())
+}
+
+/// Print what removing the approver device `id` left, which was just done: that it ends nothing
+/// that was approved, and the rules that it saved and that still approve requests at `now`. That
+/// they cannot be read is said, and undoes nothing. A database without migration 0017 holds no
+/// approval of a device, so nothing is said of one.
+pub async fn tell_rules_left(pool: &PgPool, id: &Id, now: i64) {
+    let left = match store::rules_name_devices(pool).await {
+        Ok(true) => requests::rules_saved_by_device(pool, Some(id), now).await,
+        Ok(false) => return,
+        Err(e) => Err(e.into()),
+    };
+    eprintln!("{}", requests::REMOVING_LEAVES);
+    let rules = match left {
+        Ok(rules) => rules,
+        Err(e) => {
+            eprintln!(
+                "warning: the rules that it saved are not stopped, and cannot be listed: {e}. \
+                 Look for them under Saved rules on the Access page (/grants)"
+            );
+            return;
+        }
+    };
+    let (what, them) = match rules.len() {
+        0 => return,
+        1 => (
+            "1 rule that it saved still approves requests".to_owned(),
+            "it",
+        ),
+        n => (
+            format!("{n} rules that it saved still approve requests"),
+            "them",
+        ),
+    };
+    eprintln!("{what}:");
+    for rule in rules {
+        eprintln!("- {}", rule.words);
+    }
+    eprintln!("to stop {them}, open the Access page (/grants) and look under Saved rules");
 }
 
 /// Write `entries`, those of a revocation of `subject` (such as `agent build-agent`)

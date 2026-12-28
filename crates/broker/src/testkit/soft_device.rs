@@ -4,12 +4,17 @@
 use axum::http::StatusCode;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use p256::ecdsa::SigningKey;
+use p256::ecdsa::signature::Signer as _;
+use p256::ecdsa::{Signature, SigningKey};
 use serde_json::{Value, json};
-use warden_broker_proto::approver::{CheckCode, DeviceKey, commitment};
+use warden_broker_proto::approver::{
+    CheckCode, DecidedWindow, DecisionScope, DeviceKey, commitment,
+};
 use warden_broker_proto::{AppRole, Id};
 
 use super::{TestBroker, TestResponse, TrustedAppKey};
+use crate::approver::challenge::Chosen;
+use crate::approver::store;
 
 /// Where an app starts an enrolment.
 const ENROLMENTS: &str = "/v1/approver/enrolments";
@@ -72,6 +77,13 @@ impl SoftDevice {
     pub fn public(&self) -> DeviceKey {
         let point = self.signing.verifying_key().to_sec1_point(false);
         DeviceKey::try_from(point.as_bytes()).expect("an uncompressed point")
+    }
+
+    /// Its signature of `message`, as it is sent.
+    #[must_use]
+    pub fn sign(&self, message: &str) -> String {
+        let signature: Signature = self.signing.sign(message.as_bytes());
+        STANDARD.encode(signature.to_bytes())
     }
 
     /// What starts its enrolment under `label`.
@@ -195,6 +207,48 @@ impl TestBroker {
             .await;
         let (ceremony, credential) = self.sign_with_default(&begin).await;
         json!({"ceremony": ceremony, "credential": credential})
+    }
+
+    /// A challenge for the approver device `device` and all of the waiting `request` for `window`,
+    /// also where the broker would give none, and what the decision then holds of the request. The
+    /// approver device showed a text with the hash `display_sha256`.
+    ///
+    /// # Panics
+    /// If the approver device is not enrolled, or no such request waits.
+    pub async fn force_challenge(
+        &self,
+        device: &Id,
+        request: &Id,
+        window: DecidedWindow,
+        display_sha256: [u8; 32],
+    ) -> Value {
+        let state = self.state();
+        let receipt = state.approver.receipt().expect("a receipt key");
+        let live = store::live(&state.pool, device, receipt).await;
+        let device = live.expect("read a device").expect("an enrolled device");
+        let view = state.requests.pending_by_id(request).await;
+        let view = view.expect("a waiting request");
+        let destination = view.destination_digest();
+        let bytes = hex::decode(&destination).expect("hex");
+        let chosen = Chosen {
+            app: device.app_id.clone(),
+            device,
+            destination: bytes.try_into().expect("32 bytes"),
+            asked: view.request.window,
+            request: view.id,
+            request_expires_at: view.expires_at,
+            window,
+            scope: DecisionScope::Once,
+            display_sha256,
+            fingerprint: view.fingerprint.clone(),
+        };
+        let challenges = state.approver.challenges();
+        let begun = challenges.begin(chosen, state.clock.now());
+        let begun = begun.expect("a place for a challenge");
+        json!({
+            "id": begun.id, "challenge": hex::encode(begun.value),
+            "destination": destination, "fingerprint": view.fingerprint,
+        })
     }
 
     /// Give `nonce` to every enrolment from now on, in place of a random one.

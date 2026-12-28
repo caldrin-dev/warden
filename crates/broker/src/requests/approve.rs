@@ -12,7 +12,8 @@ use super::{
     LinkHash, RequestError, Requests, WriteTx, commit_recorded, github_extras_of, github_overlap,
     parse, release_approval, renewal,
 };
-use crate::approval::passkeys::{Assertion, Enrolled};
+use crate::approver::display::keeps_passkey;
+use crate::approver::proof::{Approver, Enrolled, Proof};
 use crate::audit::AuditEvent;
 use crate::ssh_ca;
 
@@ -83,9 +84,9 @@ impl Prepared<'_> {
     }
 
     /// The entries of this approval by passkey `passkey_id`.
-    pub(super) fn entries(&self, passkey_id: &str) -> Vec<AuditEvent> {
-        let rules = self.rules.iter().flat_map(|rules| rules.events(passkey_id));
-        std::iter::once(self.approved_event(passkey_id))
+    pub(super) fn entries(&self, approver: &Approver) -> Vec<AuditEvent> {
+        let rules = self.rules.iter().flat_map(|rules| rules.events(approver));
+        std::iter::once(self.approved_event(approver))
             .chain(self.effects.iter().cloned())
             .chain(rules)
             .collect()
@@ -93,7 +94,7 @@ impl Prepared<'_> {
 
     /// The `approved` entry. For a GitHub token and an API grant it holds what was asked too,
     /// whether or not all of it is granted.
-    fn approved_event(&self, passkey_id: &str) -> AuditEvent {
+    fn approved_event(&self, approver: &Approver) -> AuditEvent {
         let (github, api) = match &self.checked {
             Some(Checked::Github(github)) => (Some(github), None),
             Some(Checked::Api(api)) => (None, Some(api)),
@@ -105,7 +106,8 @@ impl Prepared<'_> {
             id: self.id.clone(),
             grant_id: self.grant.grant_id.clone(),
             window_secs: self.window_secs,
-            passkey_id: passkey_id.to_owned(),
+            passkey_id: approver.passkey_id().map(str::to_owned),
+            approver_device_id: approver.device_id().cloned(),
             permissions: match &self.grant.access {
                 GrantAccess::GithubToken(token) => Some(token.permissions.to_string()),
                 _ => None,
@@ -140,11 +142,11 @@ impl Requests {
         token: &str,
         window: Window,
         grant: GrantView,
-        assertion: Assertion,
+        proof: impl Into<Proof>,
         replaces: &[Id],
     ) -> Result<(), RequestError> {
         let link = LinkHash::of_token(token);
-        self.mark_approved_to(&link, window, grant, assertion, replaces, Extent::Whole)
+        self.mark_approved_to(&link, window, grant, proof, replaces, Extent::Whole)
             .await
     }
 
@@ -156,15 +158,15 @@ impl Requests {
         link: &LinkHash,
         window: Window,
         grant: GrantView,
-        assertion: Assertion,
+        proof: impl Into<Proof>,
         replaces: &[Id],
         extent: Extent,
     ) -> Result<(), RequestError> {
-        let this = self.clone();
+        let (this, proof) = (self.clone(), proof.into());
         let link = link.clone();
         let replaces = replaces.to_vec();
         detached(&self.background, async move {
-            this.mark_approved_now(&link, window, grant, assertion, &replaces, &extent)
+            this.mark_approved_now(&link, window, grant, proof, &replaces, &extent)
                 .await
         })
         .await
@@ -175,22 +177,25 @@ impl Requests {
         link: &LinkHash,
         window: Window,
         grant: GrantView,
-        assertion: Assertion,
+        proof: impl Into<Proof>,
         replaces: &[Id],
         extent: &Extent,
     ) -> Result<(), RequestError> {
-        let hash = link.as_str();
+        let (hash, proof) = (link.as_str(), proof.into());
         let approval = Approval::new(window, &grant, replaces, extent)?;
         let _change = self.recorded_change.lock().await;
         // The time is read only now: another change may have held the lock for long.
         // Checked here so an approval that cannot apply writes nothing; the
         // update in the transaction checks again.
         let (id, agent) = self.approvable(hash, self.clock.now()).await?;
+        proof.check_device(&id, || keeps_passkey(&grant.access))?;
         let prepared = self.prepare_approval(id, agent, hash, approval).await?;
-        let (mut tx, passkey, events) = assertion
-            .begin_recorded(&self.audit, &self.pool, |id| prepared.entries(id))
+        let (mut tx, enrolled, events) = proof
+            .begin_recorded((&self.audit, &self.pool), &*self.clock, |id| {
+                prepared.entries(id)
+            })
             .await?;
-        let ended = self.apply_approval(&mut tx, &passkey, &prepared).await?;
+        let ended = self.apply_approval(&mut tx, &enrolled, &prepared).await?;
         commit_recorded(&self.audit, tx, events).await?;
         self.publish_approved(ended, &prepared);
         Ok(())
@@ -248,13 +253,14 @@ impl Requests {
     pub(super) async fn apply_approval(
         &self,
         tx: &mut WriteTx,
-        passkey: &Enrolled,
+        enrolled: &Enrolled,
         prepared: &Prepared<'_>,
     ) -> Result<Vec<Id>, RequestError> {
         let Prepared {
             id, agent, grant, ..
         } = prepared;
-        approve_row(tx, id, prepared.hash, self.clock.now()).await?;
+        let device = enrolled.approver().device_id();
+        approve_row(tx, id, prepared.hash, device, self.clock.now()).await?;
         sqlx::query(
             "INSERT INTO grants \
                              (id, request_id, agent, window_secs, not_before, not_after, view) \
@@ -274,7 +280,7 @@ impl Requests {
             .end_replaced(tx, agent, grant, prepared.renews, &prepared.ending)
             .await?;
         if let Some(rules) = &prepared.rules {
-            rules.store(tx, passkey, self.clock.now()).await?;
+            rules.store(tx, enrolled, self.clock.now()).await?;
             // Removing this rule should also end the grant the owner
             // approved alongside it. The original approval token hash
             // distinguishes this passkey decision from later matches.
@@ -383,7 +389,8 @@ impl Requests {
 
 /// Mark request `id` approved in `tx` at `now`, which is read after waiting for the write
 /// lock. The token, hashed as `hash`, is checked again too: a link that was replaced
-/// approves nothing. It is that of the request's own link, or of its set's.
+/// approves nothing. It is that of the request's own link, or of its set's. History names the
+/// approver device `device`, if one approved the request.
 ///
 /// # Errors
 /// [`RequestError::AlreadyDecided`] if it is no longer pending.
@@ -391,10 +398,11 @@ pub(super) async fn approve_row(
     tx: &mut WriteTx,
     id: &Id,
     hash: &str,
+    device: Option<&Id>,
     now: i64,
 ) -> Result<(), RequestError> {
     let approved = sqlx::query(
-        "UPDATE requests SET status = 'approved', decided_at = $1 \
+        "UPDATE requests SET status = 'approved', decided_at = $1, approver_device_id = $4 \
                          WHERE id = $2 AND (approval_token_hash = $3 OR set_token_hash = $3) \
                          AND status = 'pending' AND expires_at > $1 \
                          AND EXISTS (SELECT 1 FROM agents \
@@ -403,6 +411,7 @@ pub(super) async fn approve_row(
     .bind(now)
     .bind(id.as_str())
     .bind(hash)
+    .bind(device.map(Id::as_str))
     .execute(&mut **tx)
     .await?;
     if approved.rows_affected() == 0 {

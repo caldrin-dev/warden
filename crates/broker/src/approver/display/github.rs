@@ -18,7 +18,8 @@ fn listed(permissions: impl IntoIterator<Item = Permission>) -> String {
     written.join(", ")
 }
 
-fn is_sensitive(set: &PermissionSet) -> bool {
+/// Whether only the passkey gives `set`.
+pub(super) fn is_sensitive(set: &PermissionSet) -> bool {
     set.iter().any(|permission| permission.is_sensitive())
 }
 

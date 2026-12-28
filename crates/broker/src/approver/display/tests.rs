@@ -59,6 +59,19 @@ fn a_value_cannot_hold_an_escape_of_its_own() {
     assert_eq!(quoted("\u{202e}"), r"\u{202e}");
 }
 
+/// What is empty leaves no space behind that the text would have to show.
+#[test]
+fn an_empty_body_or_header_is_only_named() {
+    for (part, shown) in [
+        ("Body: ", "Body:"),
+        ("x-note: ", "x-note:"),
+        ("x-note: a: ", "x-note: a: "),
+        ("Body: {}", "Body: {}"),
+    ] {
+        assert_eq!(super::launch::sent(part), shown);
+    }
+}
+
 /// The bytes that a call sends come escaped, except for their spaces.
 #[test]
 fn bytes_of_a_call_have_no_wide_gap_and_keep_their_escapes() {

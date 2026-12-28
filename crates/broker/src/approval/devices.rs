@@ -18,17 +18,22 @@ use crate::AppState;
 use crate::approver;
 use crate::approver::enrolment::{CodeError, Waiting};
 use crate::identity::is_held;
-use crate::requests::{AuditOutcome, NO_ROLE, OVER, RequestError};
+use crate::requests::{AuditOutcome, NO_ROLE, OVER, RequestError, rules_saved_by_device};
 
 /// `GET /devices`.
 pub(super) async fn page(State(state): State<AppState>) -> Response {
-    match approver::list(&state.pool, None).await {
-        Ok(devices) => {
-            let receipt = state.approver.receipt_fingerprint();
-            pages::devices::page(&devices, receipt, state.clock.now()).into_response()
-        }
-        Err(e) => internal_page("approver devices", &e),
-    }
+    let now = state.clock.now();
+    let devices = match approver::list(&state.pool, None).await {
+        Ok(devices) => devices,
+        Err(e) => return internal_page("approver devices", &e),
+    };
+    // Without them the page is still where a phone is removed.
+    let rules = rules_saved_by_device(&state.pool, None, now)
+        .await
+        .inspect_err(|e| tracing::error!(error = %e, "the rules of phones cannot be listed"))
+        .ok();
+    let receipt = state.approver.receipt_fingerprint();
+    pages::devices::page(&devices, rules.as_deref(), receipt, now).into_response()
 }
 
 #[derive(Deserialize)]
@@ -148,7 +153,7 @@ pub(super) async fn finish(State(state): State<AppState>, Json(body): Json<Finis
     match stored {
         Ok(()) => {
             tracing::info!(device = %id, "approver device enrolled");
-            done("Enrolled. This phone is now an approver device.")
+            done("Enrolled. This phone can now approve ordinary requests.")
         }
         Err(RequestError::Rejected(why)) => json_error(StatusCode::CONFLICT, why),
         Err(RequestError::Audit(cause)) if cause.is_unconfirmed() => {

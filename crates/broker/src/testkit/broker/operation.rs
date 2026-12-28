@@ -4,6 +4,7 @@ use warden_broker_proto::operation::{Operation, OperationAccess, Principal, Tran
 use warden_broker_proto::{Access, Id, Window};
 
 use super::TestBroker;
+use crate::approver::proof::Approver;
 use crate::operation::permission::Action;
 use crate::operation::{Error, Ledger, Origin, approved_event, nomad};
 use crate::requests::{Clock as _, begin, commit_recorded};
@@ -60,11 +61,11 @@ impl TestBroker {
         .execute(&mut *tx)
         .await
         .expect("store the request of a call");
-        let key = "test-passkey";
+        let key = Approver::Passkey("test-passkey".to_owned());
         Ledger::new(state)
-            .insert_approved(&mut tx, op, Origin::Request(&id), key, scope.end_before)
+            .insert_approved(&mut tx, op, Origin::Request(&id), &key, scope.end_before)
             .await?;
-        commit_recorded(&state.audit, tx, vec![approved_event(op, &id, key)]).await?;
+        commit_recorded(&state.audit, tx, vec![approved_event(op, &id, &key)]).await?;
         Ok(())
     }
 }

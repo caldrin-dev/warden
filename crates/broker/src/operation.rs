@@ -7,7 +7,8 @@
 use crate::{
     AppState,
     api::launch::{Review, Step},
-    audit::{AuditError, AuditEvent, Log},
+    approver::proof::Approver,
+    audit::{AuditError, AuditEvent, Log, ProxyOperation},
     requests::{
         Clock, FAR_FUTURE, RequestError, begin, commit_recorded, is_unusable, over_by,
         revocation::{commit_ending, end_access},
@@ -220,46 +221,46 @@ async fn revision(db: &mut PgConnection, who: &Principal) -> Result<i64, Error> 
     value.ok_or(Error::Refused)
 }
 
-fn event(op: &Operation, outcome: &str, passkey_id: Option<String>) -> AuditEvent {
-    entry(op, outcome, passkey_id, None, None)
+fn event(op: &Operation, outcome: &str, approver: Option<&Approver>) -> AuditEvent {
+    entry(op, outcome, approver, None, None)
 }
 
 /// The entry for the provider's answer to `op`, with the HTTP status `answered`.
 fn answered_event(op: &Operation, answered: u16) -> AuditEvent {
     let mut event = event(op, "completed", None);
-    if let AuditEvent::ProxyOperation { http_status, .. } = &mut event {
-        *http_status = Some(answered);
+    if let AuditEvent::ProxyOperation(changed) = &mut event {
+        changed.http_status = Some(answered);
     }
     event
 }
 
 /// The entry for the owner's approval of `request`, which asks for `op`.
-pub(crate) fn approved_event(op: &Operation, request: &Id, passkey_id: &str) -> AuditEvent {
-    let passkey = Some(passkey_id.to_owned());
-    entry(op, "approved", passkey, Some(request.clone()), None)
+pub(crate) fn approved_event(op: &Operation, request: &Id, approver: &Approver) -> AuditEvent {
+    entry(op, "approved", Some(approver), Some(request.clone()), None)
 }
 
 fn entry(
     op: &Operation,
     outcome: &str,
-    passkey_id: Option<String>,
+    approver: Option<&Approver>,
     request_id: Option<Id>,
     by: Option<EndedBy>,
 ) -> AuditEvent {
     let scope = op.scope();
-    AuditEvent::ProxyOperation {
+    AuditEvent::ProxyOperation(ProxyOperation {
         principal: scope.principal.clone(),
         generation: scope.generation.clone(),
         operation: scope.operation.clone(),
         digest: op.digest(),
         outcome: outcome.to_owned(),
-        passkey_id,
+        passkey_id: approver.and_then(Approver::passkey_id).map(str::to_owned),
+        approver_device_id: approver.and_then(Approver::device_id).cloned(),
         request_id,
         by: by.map(|by| by.as_str().to_owned()),
         rule_id: None,
         revision: None,
         http_status: None,
-    }
+    })
 }
 
 fn usable_now(clock: &dyn Clock) -> Result<i64, Error> {
@@ -355,7 +356,7 @@ impl<'a> Ledger<'a> {
     }
 
     /// Record in `tx` that `op` may be sent once, before `live_until`, by the authority of
-    /// `origin` and of the passkey `passkey_id`.
+    /// `origin` and of `approver`.
     ///
     /// # Errors
     /// Refuses a used or expired identity, and one whose launch was closed or not renewed.
@@ -365,7 +366,7 @@ impl<'a> Ledger<'a> {
         tx: &mut Tx,
         op: &Operation,
         origin: Origin<'_>,
-        passkey_id: &str,
+        approver: &Approver,
         live_until: i64,
     ) -> Result<(), Error> {
         let scope = op.scope();
@@ -386,9 +387,9 @@ impl<'a> Ledger<'a> {
         };
         let inserted = sqlx::query(concat!(
             "INSERT INTO proxy_operations (operation,nonce,principal,generation,revision,envelope,
-                                           digest,phase,changed,passkey_id,request_id,parent,
-                                           live_until,deployment)
-            SELECT $1,$2,$3,$4,$5,$6,$7,'approved',$8,$9,$10,$11,$12,$13
+                                           digest,phase,changed,passkey_id,approver_device_id,
+                                           request_id,parent,live_until,deployment)
+            SELECT $1,$2,$3,$4,$5,$6,$7,'approved',$8,$9,$10,$11,$12,$13,$14
             WHERE NOT EXISTS (SELECT 1 FROM proxy_closed WHERE principal=$3 AND generation=$4)
             AND NOT ",
             lease_over!("$3", "$4", "$8"),
@@ -402,7 +403,8 @@ impl<'a> Ledger<'a> {
         .bind(op.encode())
         .bind(op.digest().as_str())
         .bind(now)
-        .bind(passkey_id)
+        .bind(approver.passkey_id())
+        .bind(approver.device_id().map(Id::as_str))
         .bind(request)
         .bind(parent)
         .bind(live_until)
@@ -417,9 +419,8 @@ impl<'a> Ledger<'a> {
     }
 
     /// Record in `tx`, which approves `request`, that the call in `review` may be sent within
-    /// [`LIVE_SECS`]. `passkey_id` is of a passkey that `tx` found enrolled, or the one that
-    /// saved the rule which approves the call and ends at `rule_ends`, if it ends. Returns when
-    /// the call is over.
+    /// [`LIVE_SECS`]. `approver` is one that `tx` found enrolled, or the one that saved the rule
+    /// which approves the call and ends at `rule_ends`, if it ends. Returns when the call is over.
     ///
     /// # Errors
     /// Those of [`Ledger::insert_approved`].
@@ -428,7 +429,7 @@ impl<'a> Ledger<'a> {
         tx: &mut Tx,
         request: &Id,
         review: &Review,
-        passkey_id: &str,
+        approver: &Approver,
         rule_ends: Option<i64>,
     ) -> Result<i64, Error> {
         let live_until = self
@@ -437,7 +438,7 @@ impl<'a> Ledger<'a> {
             .min(review.op.scope().end_before)
             .min(rule_ends.unwrap_or(i64::MAX));
         let origin = Origin::Request(request);
-        self.insert_approved(tx, &review.op, origin, passkey_id, live_until)
+        self.insert_approved(tx, &review.op, origin, approver, live_until)
             .await?;
         Ok(live_until)
     }
@@ -517,21 +518,23 @@ impl<'a> Ledger<'a> {
         }
         let mut tx = begin(&self.0.pool).await?;
         let live_until = self.check(&mut tx, step.root(), "completed").await?;
-        let key: String =
-            sqlx::query_scalar("SELECT passkey_id FROM proxy_operations WHERE operation=$1")
-                .bind(root.operation.as_str())
-                .fetch_one(&mut *tx)
-                .await?;
+        let signer = sqlx::query(
+            "SELECT passkey_id, approver_device_id FROM proxy_operations WHERE operation=$1",
+        )
+        .bind(root.operation.as_str())
+        .fetch_one(&mut *tx)
+        .await?;
+        let signer = Approver::stored(&signer)?;
         let origin = Origin::Deployment(&root.operation);
         let live_until = live_until.min(scope.end_before);
-        self.insert_approved(&mut tx, op, origin, &key, live_until)
+        self.insert_approved(&mut tx, op, origin, &signer, live_until)
             .await?;
         let outcome = format!("deployment-approved/{}", step.root().digest());
         let approved = match by_rule::approver(&mut tx, &root.operation).await? {
             Some((rule, revision)) => {
                 by_rule::with_rule(event(op, &outcome, None), (&rule, revision))
             }
-            None => event(op, &outcome, Some(key)),
+            None => event(op, &outcome, Some(&signer)),
         };
         self.record(tx, approved).await
     }
@@ -634,8 +637,8 @@ impl<'a> Ledger<'a> {
             return Ok(Err(Error::Refused));
         }
         let mut event = entry(op, "never-sent", None, None, Some(by));
-        if let AuditEvent::ProxyOperation { http_status, .. } = &mut event {
-            *http_status = status;
+        if let AuditEvent::ProxyOperation(changed) = &mut event {
+            changed.http_status = status;
         }
         commit_ending(&log, tx, vec![event], now).await?;
         Ok(Ok(()))

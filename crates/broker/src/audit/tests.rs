@@ -19,6 +19,7 @@ fn read(text: &str) -> Result<KnownEntry, AuditError> {
 fn canonical_line_golden() {
     let event = AuditEvent::Denied {
         id: Id::try_from("00112233445566778899aabbccddeeff".to_owned()).unwrap(),
+        app: None,
     };
     let (json, entry) = encode_line(
         &KnownEntry::genesis(),
@@ -91,7 +92,10 @@ async fn log() -> (tempfile::TempDir, PgPool, AuditLog) {
 }
 
 fn denied() -> AuditEvent {
-    AuditEvent::Denied { id: Id::random() }
+    AuditEvent::Denied {
+        id: Id::random(),
+        app: None,
+    }
 }
 
 /// The log works again with the clock.

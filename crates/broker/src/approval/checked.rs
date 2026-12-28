@@ -4,14 +4,17 @@
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use warden_broker_proto::approver::UnixSeconds;
 use warden_broker_proto::{Fingerprint, Id, Window};
 
 use super::decision::{call_ended, check_policy};
-use super::passkeys::Assertion;
+
 use super::refusal::{Refusal, not_approved, undecidable};
 use super::{DESTINATION_CHANGED, grant, permission, release, trusted_app};
 use crate::AppState;
 use crate::api::launch::Review;
+use crate::approver::Proof;
+use crate::approver::display::display;
 use crate::requests::automatic::RulePlan;
 use crate::requests::{Choice, Destination, Extent, LinkHash, PendingView, RequestError};
 
@@ -46,22 +49,46 @@ pub(crate) struct Checked {
     now: i64,
 }
 
+impl Checked {
+    /// Refuse it unless `shown`, the SHA-256 of the text that an approver device showed, is that
+    /// of the text it would show now: what the owner read is then what this approves.
+    ///
+    /// # Errors
+    /// The refusal, which for a request without such a text is that only the passkey approves it.
+    pub(crate) fn shows(&self, shown: &[u8; 32]) -> Result<(), Refusal> {
+        let now = display(&self.view).map_err(|_| Refusal::from(&RequestError::PasskeyOnly))?;
+        if now.sha256() == *shown {
+            return Ok(());
+        }
+        Err(Refusal::new(
+            StatusCode::CONFLICT,
+            "the request reads differently now, so nothing was approved: show it again",
+        ))
+    }
+}
+
 /// What a committed approval gave.
 pub(crate) struct Recorded {
     pub(crate) message: String,
     pub(crate) gave: Gave,
 }
 
-/// The one thing that an approval gave, and when that ends.
+/// The one thing that an approval gave, and when that ends, as a signed outcome says it.
 pub(crate) enum Gave {
     /// The one call that was asked for.
     Call,
     /// A grant.
-    Grant { not_after: i64 },
-    /// A rule that it saved, which may have no end.
-    Rule { ends: Option<i64> },
+    Grant { not_after: UnixSeconds },
+    /// The rule `id` that it saved, which may have no end.
+    Rule { id: Id, ends: Option<UnixSeconds> },
     /// A role for an app.
-    Role { ends_at: i64 },
+    Role { ends_at: UnixSeconds },
+}
+
+/// The end `at` of what an approval gives, for [`Gave`]. It is made before the commit, as nothing
+/// may fail after that.
+pub(super) fn end(at: i64) -> Result<UnixSeconds, RequestError> {
+    UnixSeconds::try_from(at).map_err(|_| RequestError::Internal("access that ends before 1970"))
 }
 
 /// Every check that refuses an approval whatever its proof: the request of `binding` is still
@@ -131,12 +158,14 @@ fn policy_changed(message: &str) -> Refusal {
 /// nothing.
 ///
 /// # Errors
-/// The refusal, if it cannot be built or something changed since [`check`].
+/// The refusal, if it cannot be built or something changed since [`check`], and that of
+/// [`RequestError::PasskeyOnly`] for an approver device that could not show the request.
 pub(crate) async fn record(
     state: &AppState,
     checked: Checked,
-    proof: Assertion,
+    proof: impl Into<Proof>,
 ) -> Result<Recorded, Refusal> {
+    let proof = proof.into();
     let Checked {
         view,
         binding,
@@ -144,15 +173,26 @@ pub(crate) async fn record(
         now,
     } = checked;
     let (link, expires_at) = (binding.link.clone(), binding.request_expires_at);
+    // Asked again here, whatever the approver device was given to show before.
+    if let Err(e) = proof.check_device(&view.id, || display(&view).is_err()) {
+        return Err(not_approved(state, &link, expires_at, e).await);
+    }
     let recorded = if let Some(review) = view.operation {
         record_call(state, &link, &view.id, review, proof).await
     } else if let Some(rule) = rule {
         permission::approve(state, (&link, &view.id), binding.window, rule, proof).await
     } else if let Destination::TrustedApp(terms) = &view.destination {
-        trusted_app::approve(state, (&link, &view.id), binding.window, terms, proof).await
+        match proof {
+            Proof::Passkey(assertion) => {
+                let window = binding.window;
+                trusted_app::approve(state, (&link, &view.id), window, terms, assertion).await
+            }
+            Proof::Device(_) => Err(RequestError::PasskeyOnly),
+        }
     } else {
         let grant = grant::build_grant(state, &view, binding.window, now).await?;
-        let (grant_id, not_after) = (grant.grant_id.clone(), grant.not_after);
+        let grant_id = grant.grant_id.clone();
+        let not_after = end(grant.not_after).map_err(|e| Refusal::from(&e))?;
         // The grants the owner's digest bound; approving must end exactly these.
         let replaces: Vec<Id> = view.github.as_ref().map_or_default(|github| {
             let ends = github.replaces.iter();
@@ -186,7 +226,7 @@ async fn record_call(
     link: &LinkHash,
     id: &Id,
     review: Arc<Review>,
-    proof: Assertion,
+    proof: Proof,
 ) -> Result<Recorded, RequestError> {
     let message = if review.deployment() {
         "Approved for one deployment."

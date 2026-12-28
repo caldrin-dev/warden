@@ -649,7 +649,7 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
 | `GET /v1/requests/{id}[?wait=N]` | A request's state; long poll. |
 | `POST /v1/requests/{id}/cancel` | Withdraw a pending request. |
 | `GET /v1/apps/self` | Only for a [trusted app](trusted-apps.md#calling-warden): its name and the roles it holds now. |
-| `/v1/approver/*` | Only for a trusted app that is an approval screen: [enrolling approver devices](approver-devices.md#enrolling), and [what they show of a request](approver-devices.md#getting-a-statement). |
+| `/v1/approver/*` | Only for a trusted app that is an approval screen: [enrolling approver devices](approver-devices.md#enrolling), [what they show of a request](approver-devices.md#getting-a-statement), [the decisions that they sign](approver-devices.md#sending-a-decision) and [denying](approver-devices.md#denying). |
 | `GET /v1/grants` | The agent's live grants. |
 | `POST /v1/permissions/check` | What the agent is allowed now, without asking. |
 | `POST /v1/permissions/request[?partial=1]` | Ask for several permissions at once. |
@@ -1182,7 +1182,7 @@ brokers of 0.36.0 and earlier.
 
 | `by` | What ended it |
 |---|---|
-| `owner` | The owner denied it, or revoked the approved operation. |
+| `owner` | The owner denied it, or revoked the approved operation. The denial may come from an [approval screen](approver-devices.md#denying). |
 | `no answer` | The owner did not answer [in time](configuration.md#how-long-a-request-waits). |
 | `caller timeout` | The command that made it stopped waiting, or lost contact with warden: the broker heard nothing wait for it for [two minutes](#what-happens-when-a-client-dies), or its launcher [said](#launcher-operations) that it stopped. The owner may never have seen it. |
 | `agent` | The agent withdrew it. |

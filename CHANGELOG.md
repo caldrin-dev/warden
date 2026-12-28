@@ -7,9 +7,9 @@ All notable changes to this project are recorded here. The format follows
 ## [Unreleased]
 
 **Schedule a stopped upgrade.** Stop the broker, back up the database, apply migrations 0012 to
-0016, the last three with their grant, then start the new version. Follow [the upgrade
+0017, with the grant that 0014, 0015 and 0016 need, then start the new version. Follow [the upgrade
 steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380) in order. The new broker does not
-start without all five, and 0.38.0 refuses the database once 0012 is applied. **The backup made before is
+start without all six, and 0.38.0 refuses the database once 0012 is applied. **The backup made before is
 the only way back**, and going back loses what happened since.
 
 ### Added
@@ -26,12 +26,17 @@ the only way back**, and going back loses what happened since.
 - A phone can be [enrolled as an approver device](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#enrolling),
   through an app that you trust as an approval screen. You type the code that the phone shows on the new page
   behind **Manage approver devices** on Access, and confirm with your passkey. warden then notifies you. The
-  page, and `warden-server approver-device list` and `remove <id>`, show and remove the phones. **A phone cannot
-  approve anything yet**: this version enrolls it, gives it the
+  page, and `warden-server approver-device list` and `remove <id>`, show and remove the phones. The phone gets the
   [signed text](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#getting-a-statement) of a waiting request
-  to show, and a [challenge](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#getting-a-challenge) to sign, and
-  takes no decision from it. The new broker needs
-  [migration 0016](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380).
+  to show, and [approves it](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#sending-a-decision) with a
+  signature of its own key, which the app only carries. The app itself can only deny. **Releases, trusting an app,
+  enrolling a phone, sensitive GitHub permissions and enabling a stopped rule again keep your passkey**, and so
+  does a request that is too long to show. A phone
+  can save a rule, by approving a permission that was asked for ahead: warden notifies you, and the page and
+  `remove` list the rules that a phone saved, as removing it does not stop them. History says what each
+  request was approved with, and which app denied one. The new broker needs
+  [migration 0016](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380), and 0017,
+  which lets a rule, a call and a request name the phone that approved it.
 - warden can have a signing identity of its own, an [issuer](https://github.com/caldrin-dev/warden/blob/main/docs/1password-items.md#issuer)
   that other services can trust without a stored secret. It is one 1Password item. `warden-server issuer
   files <dir>` writes its two public files, for you to publish, and `warden-server doctor` checks what is

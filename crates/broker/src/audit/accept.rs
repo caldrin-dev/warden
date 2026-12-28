@@ -110,7 +110,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pool = store::open(&dir.path().join("warden.db")).await.unwrap();
         let log = AuditLog::open(&pool).await.unwrap();
-        let entry = AuditEvent::Denied { id: Id::random() };
+        let entry = AuditEvent::Denied {
+            id: Id::random(),
+            app: None,
+        };
         log.append(entry).await.unwrap();
         sqlx::query("DELETE FROM audit_entries")
             .execute(&pool)

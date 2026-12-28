@@ -25,8 +25,8 @@ use super::revocation::{StoredEntries, commit_ending, end_access};
 use super::{
     ActiveGithubToken, RequestError, Requests, begin, github_permissions_of, parse, stored_view,
 };
-use crate::audit::AuditEvent;
 use crate::audit::Log;
+use crate::audit::{AuditEvent, GithubGrantUnusedEnded};
 
 /// Days a GitHub token grant may stay unused, unless the owner set another number.
 pub const UNUSED_DAYS: u32 = 14;
@@ -276,12 +276,14 @@ async fn end_due(
         .execute(&mut **tx)
         .await?;
         ended.requests.extend(revoke_request_of(tx, row).await?);
-        ended.events.push(AuditEvent::GithubGrantUnusedEnded {
-            grant_id: due.grant_id,
-            agent: due.agent,
-            unused_secs: due.unused.unsigned_abs(),
-            limit_secs: due.limit.unsigned_abs(),
-        });
+        ended
+            .events
+            .push(AuditEvent::GithubGrantUnusedEnded(GithubGrantUnusedEnded {
+                grant_id: due.grant_id,
+                agent: due.agent,
+                unused_secs: due.unused.unsigned_abs(),
+                limit_secs: due.limit.unsigned_abs(),
+            }));
     }
     Ok(ended)
 }
