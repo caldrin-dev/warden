@@ -694,7 +694,7 @@ minute. A call that did start always writes its result directly.
 
 Request submission and proxy/relay use are restricted by the tailnet policy to
 the devices the agents run on. An API call that needs a caller is authenticated
-as an agent, as a delegate on the delegate routes, or, on `/v1/apps/self`, as a
+as an agent, as a delegate on the delegate routes, or, on `/v1/apps/self` and `/v1/approver/*`, as a
 [trusted app](trusted-apps.md#calling-warden), which signs as an agent with a
 signing key does. An agent is authenticated in one of two ways:
 
@@ -880,6 +880,8 @@ the page exactly once, that a new request appears without a reload, also from
 the empty state, that no live update moves a card, that the list says when it
 stops updating, that the time left follows the answer, that polling posts
 nothing, and that what a denial said stays on screen when the last card goes.
+`scripts/playwright-run.sh scripts/check-devices.py <out-dir>/warden-pages` does so for enrolling and
+removing an approver device, on the pages that the first script rendered.
 
 ## 10. Credential policy
 

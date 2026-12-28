@@ -76,7 +76,7 @@ to the service. Example grants follow.
 GRANT USAGE ON SCHEMA warden TO run_warden;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA warden TO run_warden;
 REVOKE UPDATE, DELETE, TRUNCATE, TRIGGER ON warden.audit_entries FROM run_warden;
-REVOKE DELETE ON warden.trusted_apps, warden.trusted_app_roles FROM run_warden;
+REVOKE DELETE ON warden.trusted_apps, warden.trusted_app_roles, warden.approver_devices FROM run_warden;
 REVOKE DELETE ON warden.proxy_operations FROM run_warden;
 REVOKE UPDATE, DELETE ON warden.proxy_closed FROM run_warden;
 REVOKE INSERT, UPDATE, DELETE ON warden.proxy_launcher_policy FROM run_warden;
@@ -312,7 +312,7 @@ GRANT SELECT, INSERT, UPDATE ON warden.trusted_apps, warden.trusted_app_roles TO
 ```
 
 Last, it changes `broker_identity.version` from 5, which 0012 sets, to 6, the only value that the table
-then takes: that says that all of it is applied. Fresh installations and offline SQLite imports apply it
+then takes until 0015: that says that all of it is applied. Fresh installations and offline SQLite imports apply it
 themselves.
 
 For an existing installation, apply it once, as the schema owner, with the state schema first on the
@@ -345,10 +345,33 @@ GRANT SELECT, INSERT, UPDATE ON warden.tailscale_children TO run_warden;
 ```
 
 Last, it changes `broker_identity.version` from 6, which 0014 sets, to 7, the only value that the table
-then takes. Fresh installations and offline SQLite imports apply it themselves. For an existing
+then takes until 0016. Fresh installations and offline SQLite imports apply it themselves. For an existing
 installation, apply it as 0014 is, after it and before you start the new broker, as [Upgrading from
 0.38.0](upgrading.md#upgrading-from-0380) says. Without it, the new release refuses what it refuses [without
 0010](#migration-0010), and names this file.
+
+### Migration 0016
+
+[0016_approver_devices.sql](../crates/broker/postgres/0016_approver_devices.sql) adds the table
+`approver_devices`, with a row for each [approver device](approver-devices.md) that the owner enrolled: what
+its app calls it, its public key, the fingerprint of the receipt key that it learned, the app that carried
+its enrolment, the passkey that confirmed it, and when. Nothing in it is secret. A row stays when the
+approver device is removed, with `removed_at`, so that its key is never enrolled again.
+
+It deletes nothing. The service role needs `SELECT`, `INSERT` and `UPDATE` on it, and no `DELETE`:
+
+```sql
+GRANT SELECT, INSERT, UPDATE ON warden.approver_devices TO run_warden;
+```
+
+Last, it changes `broker_identity.version` from 7, which 0015 sets, to 8, the only value that the table
+then takes. Fresh installations and offline SQLite imports apply it themselves. For an existing
+installation, apply it as 0014 is, after 0015 and before you start the new broker, as [Upgrading from
+0.38.0](upgrading.md#upgrading-from-0380) says. Without it, the new release refuses what it refuses [without
+0010](#migration-0010), and names this file.
+
+0.38.0, which refuses the database from 0012 on, cannot read the entries in the audit log for an
+approver device either. To go back, see [Going back to 0.38.0](upgrading.md#going-back-to-0380).
 
 ## Proxy operation records
 

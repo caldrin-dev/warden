@@ -649,6 +649,7 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
 | `GET /v1/requests/{id}[?wait=N]` | A request's state; long poll. |
 | `POST /v1/requests/{id}/cancel` | Withdraw a pending request. |
 | `GET /v1/apps/self` | Only for a [trusted app](trusted-apps.md#calling-warden): its name and the roles it holds now. |
+| `/v1/approver/*` | Only for a trusted app that is an approval screen: [enrolling approver devices](approver-devices.md#enrolling). |
 | `GET /v1/grants` | The agent's live grants. |
 | `POST /v1/permissions/check` | What the agent is allowed now, without asking. |
 | `POST /v1/permissions/request[?partial=1]` | Ask for several permissions at once. |

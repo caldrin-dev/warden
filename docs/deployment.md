@@ -981,7 +981,7 @@ those items make it exit 7. On an agent machine,
 | `WARDEN_DEPLOYMENT` | Which deployment the database holds. Not secret. | Its two halves are the state schema's name and `deployment` in that schema's `broker_identity`. |
 | `WARDEN_CATALOG_REVISION` | The digest that you approved. Keep it away from the database: it shows a changed catalog. | Verify and approve the catalog again. |
 | The relay's host key, in your secret store | The relay's identity | Make a new one. Agents must ask for relay access again. |
-| The [receipt key](configuration.md#the-receipt-key), in your secret store, if you set one | What approver devices will trust warden by. None can be enrolled yet. | Make a new one. Once approver devices can be enrolled, every one must then be enrolled again. |
+| The [receipt key](configuration.md#the-receipt-key), in your secret store, if you set one | What [approver devices](approver-devices.md) trust warden by | Make a new one. Then remove every approver device and enroll it again. |
 
 One `pg_dump` holds state and history as they were at one moment, so warden can keep running.
 Before an upgrade, stop the broker and administrative writers first, so that nothing is newer
@@ -1220,7 +1220,7 @@ passkeys that you ended since the backup are live again, and spent uses can be s
 
 ### Upgrades
 
-The release after 0.38.0 needs migrations 0012 to 0015, applied while the broker is stopped: follow
+The release after 0.38.0 needs migrations 0012 to 0016, applied while the broker is stopped: follow
 [Upgrading from 0.38.0](upgrading.md#upgrading-from-0380), which also has the way back.
 
 0.38.0 needs migration 0011, applied while the broker is stopped: follow

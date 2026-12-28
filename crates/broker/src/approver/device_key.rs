@@ -1,13 +1,15 @@
 //! The public key of an approver device as the broker may store and use it: checked to be a
 //! point on P-256.
 
-use p256::ecdsa::signature::Verifier as _;
-use p256::ecdsa::{Signature, VerifyingKey};
+use p256::ecdsa::VerifyingKey;
 use warden_broker_proto::approver::DeviceKey;
 
 /// The public key of an approver device, which is a point on P-256 and not the identity. Only
 /// this type may be stored, or used to verify a decision: a [`DeviceKey`] from the wire may be
 /// no point at all.
+///
+/// The broker verifies no decision yet, so `verifies` is in the tests below, which pin what it
+/// takes. The change that verifies a decision moves it out of them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct CheckedDeviceKey {
     wire: DeviceKey,
@@ -35,14 +37,6 @@ impl CheckedDeviceKey {
     pub(crate) const fn wire(&self) -> &DeviceKey {
         &self.wire
     }
-
-    /// Whether `signature`, `r || s`, is this key's ECDSA signature of the SHA-256 of `message`.
-    /// A high `s` is accepted, as a secure chip does not normalize it: a challenge serves once,
-    /// and that is what prevents a replay.
-    pub(crate) fn verifies(&self, message: &str, signature: &[u8; 64]) -> bool {
-        Signature::from_slice(signature)
-            .is_ok_and(|signature| self.point.verify(message.as_bytes(), &signature).is_ok())
-    }
 }
 
 #[cfg(test)]
@@ -50,10 +44,21 @@ mod tests {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
     use p256::ecdsa::Signature;
+    use p256::ecdsa::signature::Verifier as _;
     use warden_broker_proto::approver::DeviceKey;
 
     use super::super::tests::{DECISION_SIGNATURE, SIGNER, documented};
     use super::{CheckedDeviceKey, NotOnTheCurve};
+
+    impl CheckedDeviceKey {
+        /// Whether `signature`, `r || s`, is this key's ECDSA signature of the SHA-256 of
+        /// `message`. A high `s` is accepted, as a secure chip does not normalize it: a
+        /// challenge serves once, and that is what prevents a replay.
+        fn verifies(&self, message: &str, signature: &[u8; 64]) -> bool {
+            Signature::from_slice(signature)
+                .is_ok_and(|signature| self.point.verify(message.as_bytes(), &signature).is_ok())
+        }
+    }
 
     fn signer() -> CheckedDeviceKey {
         let wire: DeviceKey = SIGNER.parse().unwrap();

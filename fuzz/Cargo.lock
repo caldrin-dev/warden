@@ -4363,6 +4363,7 @@ dependencies = [
  "sqlx",
  "ssh-encoding",
  "ssh-key",
+ "subtle",
  "thiserror 2.0.21",
  "tokio",
  "tokio-stream",

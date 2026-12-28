@@ -246,8 +246,9 @@ pub(in crate::approval) fn access_page(
             @for grant in &grants.unreadable { (unreadable::grant(grant)) }
             h2 #saved { "Saved rules" }
             (rules)
-            h2 { "Apps" }
+            h2 { "Apps and approver devices" }
             a.btn.ghost href="/apps" { "Manage apps" }
+            a.btn.ghost href="/devices" { "Manage approver devices" }
             p.result #result role="status" {}
         }
     };

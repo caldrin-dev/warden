@@ -128,6 +128,9 @@ aws-lc-rs = { version = "1.18.2", default-features = false, features = ["aws-lc-
 # Verifies agents' ECDSA P-256 request signatures. russh uses the same version.
 p256 = { version = "0.14.0", default-features = false, features = ["ecdsa"] }
 sha2 = "0.11.1"
+# Compares the check code of an approver device with what the owner typed, in constant time.
+# Already in the tree through the signature crates.
+subtle = { version = "2.6.1", default-features = false }
 # Only to compute the id git gives a signed commit in a SHA-1 repository, for
 # the audit log: never to check or protect anything.
 sha1 = "0.11.0"

@@ -223,7 +223,9 @@ of untrusted input, or when a fuzz run fails. Also from outside `fuzz/`:
   screenshot them with `scripts/screenshot-pages.sh <out-dir>` at the sizes
   the PR template lists, light and dark, and attach the screenshots.
   `scripts/playwright-run.sh scripts/check-grants-live.py <out-dir>` checks the live refresh of the
-  grants and pending pages.
+  grants and pending pages, and
+  `scripts/playwright-run.sh scripts/check-devices.py <out-dir>/warden-pages` the script of the page of
+  approver devices.
 
 ## Sign-off (DCO)
 

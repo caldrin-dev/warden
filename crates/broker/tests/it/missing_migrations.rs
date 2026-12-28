@@ -16,6 +16,7 @@ use crate::audit_cutover::UNDO_CUTOVER;
 use crate::common::own_database::OwnDatabase;
 
 mod added_tables;
+mod approver_devices;
 
 const CUTOVER: &str = include_str!("../../postgres/0009_audit_cutover.sql");
 const ONE_PATH: &str = include_str!("../../postgres/0010_one_approval_path.sql");
@@ -23,7 +24,9 @@ const SETS: &str = include_str!("../../postgres/0011_request_sets.sql");
 const UNSENT: &str = include_str!("../../postgres/0012_operation_not_sent.sql");
 const APPROVERS: &str = include_str!("../../postgres/0014_approvers.sql");
 const CHILDREN: &str = include_str!("../../postgres/0015_tailscale_children.sql");
-const UNDO_CHILDREN: &str = "DROP TABLE tailscale_children; \
+const DEVICES: &str = include_str!("../../postgres/0016_approver_devices.sql");
+/// The table of 0016, which came after, goes too.
+const UNDO_CHILDREN: &str = "DROP TABLE approver_devices, tailscale_children; \
      ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
      UPDATE broker_identity SET version = 6; \
      ALTER TABLE broker_identity \
@@ -191,7 +194,7 @@ impl Server {
             "\"Upgrading from 0.36.0\" in docs/upgrading.md"
         } else if file.starts_with("0011") {
             "\"Upgrading from 0.37.0\" in docs/upgrading.md"
-        } else if ["0012", "0014", "0015"].contains(&&file[..4]) {
+        } else if ["0012", "0014", "0015", "0016"].contains(&&file[..4]) {
             "\"Upgrading from 0.38.0\" in docs/upgrading.md"
         } else {
             "docs/postgres.md"
@@ -224,6 +227,7 @@ impl Server {
         });
         let said = refused.to_string();
         let number = match migration {
+            DEVICES => "0016",
             CHILDREN => "0015",
             APPROVERS => "0014",
             UNSENT => "0012",
@@ -357,6 +361,7 @@ fn without_0009_a_change_that_gives_access_names_it_and_works_once_it_is_applied
     server.change(UNSENT);
     server.change(APPROVERS);
     server.change(CHILDREN);
+    server.change(DEVICES);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -408,6 +413,7 @@ fn without_0010_a_change_that_gives_access_names_it_and_the_others_work() {
     server.change(UNSENT);
     server.change(APPROVERS);
     server.change(CHILDREN);
+    server.change(DEVICES);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -431,7 +437,7 @@ fn the_database_refuses_0010_where_it_does_not_belong() {
 
     let server = Server::new(&[request]);
     server.refuses(ONE_PATH, "already applied");
-    assert_eq!((server.count(version), server.count(kept)), (7, 1));
+    assert_eq!((server.count(version), server.count(kept)), (8, 1));
 
     let server = Server::new(&[
         UNDO_CHILDREN,
@@ -480,6 +486,7 @@ fn without_0011_a_change_that_gives_access_names_it_and_the_others_work() {
     server.change(UNSENT);
     server.change(APPROVERS);
     server.change(CHILDREN);
+    server.change(DEVICES);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -526,6 +533,7 @@ fn without_0012_a_change_that_gives_access_names_it_and_the_others_work() {
     server.change(UNSENT);
     server.change(APPROVERS);
     server.change(CHILDREN);
+    server.change(DEVICES);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -557,6 +565,7 @@ fn after_0011_a_new_key_ends_a_grant_that_its_decision_lost() {
     upgraded.change(UNSENT);
     upgraded.change(APPROVERS);
     upgraded.change(CHILDREN);
+    upgraded.change(DEVICES);
     for server in [Server::new(&[]), upgraded] {
         server.change(
             "INSERT INTO automatic_rules (id, agent, repository, extras, revision, state, generation)
@@ -620,6 +629,7 @@ fn applying_0011_leaves_what_a_new_database_has() {
     earlier.change(UNSENT);
     earlier.change(APPROVERS);
     earlier.change(CHILDREN);
+    earlier.change(DEVICES);
     assert_eq!(earlier.schema(), new);
     let counted = "requests counted_by_set boolean NO false";
     assert!(new.iter().any(|line| line == counted), "{new:#?}");
@@ -705,6 +715,7 @@ fn applying_0010_says_what_ended_the_earlier_requests() {
     server.change(UNSENT);
     server.change(APPROVERS);
     server.change(CHILDREN);
+    server.change(DEVICES);
     let wrong = "SELECT count(*) FROM requests
                  WHERE COALESCE(ended_by, '') <> split_part(id, ':', 2)";
     assert_eq!(server.count(wrong), 0);

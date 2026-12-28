@@ -146,6 +146,15 @@ impl TestBroker {
         self.approve_with(auth, token, window).await
     }
 
+    /// [`TestBroker::sign`] with this broker's own passkey.
+    ///
+    /// # Panics
+    /// If it is not enrolled, and as that.
+    pub async fn sign_with_default(&self, begin: &TestResponse) -> (Value, PublicKeyCredential) {
+        let mut slot = self.default_passkey.lock().await;
+        Self::sign(slot.as_mut().expect("default passkey enrolled"), begin)
+    }
+
     /// What the script of the page of the set behind `token` sends for `choices`, one for each
     /// card, in order. The rule of an `always` is filled in from the page.
     ///

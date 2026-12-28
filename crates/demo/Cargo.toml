@@ -43,3 +43,9 @@ url.workspace = true
 warden-broker.workspace = true
 warden-broker-proto.workspace = true
 zeroize.workspace = true
+
+# A test signs a call as a trusted app.
+[dev-dependencies]
+base64.workspace = true
+sha2.workspace = true
+ssh-encoding.workspace = true

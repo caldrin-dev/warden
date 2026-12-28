@@ -15,6 +15,7 @@ pub mod github_release;
 mod hung;
 mod notify;
 mod relay_key;
+mod soft_device;
 pub mod sshd;
 pub mod tailscale;
 mod tls;
@@ -56,7 +57,8 @@ pub fn settle_sooner() -> Option<Lowered> {
 }
 pub use github_app::github_app_key;
 pub use notify::{CapturingNotifier, FailingNotifier, LongErrorNotifier};
-pub use relay_key::relay_key_file;
+pub use relay_key::{receipt_file, relay_key_file};
+pub use soft_device::{SoftDevice, bytes_in};
 pub use upstream::{HttpsUpstream, Received};
 
 use webauthn_authenticator_rs::softpasskey::SoftPasskey;

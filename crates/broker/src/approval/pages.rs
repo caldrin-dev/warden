@@ -18,6 +18,7 @@ mod approve;
 pub(super) mod apps;
 pub(super) mod choose;
 mod commit_signing;
+pub(super) mod devices;
 mod end_states;
 mod enroll;
 mod format;

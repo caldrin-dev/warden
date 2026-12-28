@@ -10,6 +10,7 @@ use sqlx::PgPool;
 use tokio::runtime::Runtime;
 use url::Url;
 use warden_broker::approval::passkeys::{self, Passkeys};
+use warden_broker::approver;
 use warden_broker::apps::{self, RoleState};
 use warden_broker::audit::AuditLog;
 use warden_broker::config::parse_public_url;
@@ -21,7 +22,7 @@ use warden_broker::store::Deployment;
 use warden_broker::{agents, audit, enrollment, store};
 use warden_broker::{doctor, health, server_cli};
 use warden_broker_proto::output::{self, eprintln, print, println};
-use warden_broker_proto::{AgentName, AppName, AppRole};
+use warden_broker_proto::{AgentName, AppName, AppRole, Id};
 
 // Under `main/`, so that the binary's module is not mistaken for one of the library's.
 #[path = "main/startup.rs"]
@@ -86,6 +87,10 @@ enum Command {
     /// List or remove trusted apps. An agent asks for one, and a passkey approves it.
     #[command(subcommand)]
     App(AppCommand),
+    /// List or remove approver devices, phones that may answer requests. A trusted app enrolls
+    /// one, and a passkey confirms it.
+    #[command(subcommand)]
+    ApproverDevice(ApproverDeviceCommand),
     /// Verify, import or export the audit log, or start another one.
     #[command(subcommand)]
     Audit(AuditCommand),
@@ -139,6 +144,19 @@ enum IssuerCommand {
         /// before it signs.
         #[arg(long, value_name = "PUBLIC_KEY_PEM")]
         also: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ApproverDeviceCommand {
+    /// List the approver devices that the owner enrolled, with what each is called and the
+    /// receipt key that it learned.
+    List,
+    /// Remove an approver device, which can then answer nothing. Warden never trusts its key
+    /// again.
+    Remove {
+        /// The ID of the approver device, as `approver-device list` shows it.
+        id: Id,
     },
 }
 
@@ -378,6 +396,7 @@ async fn run(command: Command) -> Result<u8> {
             delegate::cli::run(command, &pool).await?;
         }
         Command::App(command) => app(command).await?,
+        Command::ApproverDevice(command) => approver_device(command).await?,
         Command::Audit(command) => audit_command(command).await?,
         Command::Doctor {
             send_test_notification,
@@ -594,6 +613,42 @@ async fn app(command: AppCommand) -> Result<()> {
                         anyhow::anyhow!("no trusted app {name} has {}", role.noun())
                     }
                     (e, _) => anyhow::Error::new(e).context(format!("removing {subject}")),
+                })?;
+            eprintln!("{subject} removed");
+            server_cli::record_revocation(&pool, &entries, &subject).await;
+        }
+    }
+    Ok(())
+}
+
+async fn approver_device(command: ApproverDeviceCommand) -> Result<()> {
+    // As for apps, no migration may stop them but the one that adds the table.
+    let pool = store::open_approver_devices(&deployment()?).await?;
+    match command {
+        ApproverDeviceCommand::List => {
+            for device in approver::list(&pool, None).await? {
+                let state = device
+                    .removed_at
+                    .map_or_else(|| "trusted".to_owned(), |t| format!("removed@{t}"));
+                println!(
+                    "{}\tcreated@{}\t{state}\t{}\t{}\t{}\t{}",
+                    device.id,
+                    device.created_at,
+                    device.key_sha256,
+                    device.receipt_key,
+                    device.app,
+                    device.label
+                );
+            }
+        }
+        ApproverDeviceCommand::Remove { id } => {
+            let subject = format!("approver device {id}");
+            // Stop access first: nothing about the audit log can prevent this.
+            let entries = requests::remove_approver_device(&pool, &id, SystemClock.now())
+                .await
+                .map_err(|e| match e {
+                    RequestError::NotFound => anyhow::anyhow!("no {subject} is enrolled"),
+                    e => anyhow::Error::new(e).context(format!("removing {subject}")),
                 })?;
             eprintln!("{subject} removed");
             server_cli::record_revocation(&pool, &entries, &subject).await;

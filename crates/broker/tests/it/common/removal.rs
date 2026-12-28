@@ -14,7 +14,8 @@ const DECIDED: &str = "SELECT concat_ws(' ',
     (SELECT json_agg(t ORDER BY t.rule_id, t.revision) FROM automatic_rule_versions t),
     (SELECT json_agg(t ORDER BY t.operation) FROM proxy_operations t),
     (SELECT json_agg(t ORDER BY t.id) FROM trusted_apps t),
-    (SELECT json_agg(t ORDER BY t.request_id) FROM trusted_app_roles t))";
+    (SELECT json_agg(t ORDER BY t.request_id) FROM trusted_app_roles t),
+    (SELECT json_agg(t ORDER BY t.id) FROM approver_devices t))";
 
 /// The one passkey that is enrolled.
 async fn only_passkey(broker: &TestBroker) -> String {
