@@ -73,8 +73,8 @@ impl Action {
 }
 
 impl Outcome {
-    pub(super) fn label(self, reply: &super::dispatch::Reply) -> Result<String, super::Failure> {
-        use super::dispatch::Reply;
+    pub(super) fn label(self, reply: &super::run::Reply) -> Result<String, super::Failure> {
+        use super::run::Reply;
         match (self, reply) {
             (Self::GitStream, Reply::Git(_)) => Ok("stream_started".into()),
             (Self::Http, Reply::Data(data)) => Ok(data["status"]

@@ -1,9 +1,9 @@
 //! Authenticate each classified call at a fixed upstream. A matching
 //! installation, numerical repository ID, repository name and exact set of
 //! rights are all required. The token never travels to a controller.
-use super::super::{intent, limit};
-use super::{Action, Failure, Use, requests};
+use super::{Failure, Use, requests};
 use crate::{
+    delegate::{intent, intent::Action, limit},
     github_app::{self, InstallationToken, MintError},
     github_http::{self, Payload},
     proxy,
@@ -20,7 +20,7 @@ mod graph;
 pub(super) mod rest;
 
 #[cfg(feature = "fuzzing")]
-pub(in crate::delegate) fn graph_right(data: &[u8]) -> Option<String> {
+pub(crate) fn graph_right(data: &[u8]) -> Option<String> {
     let repo = RepoName::try_from("example/service".to_owned()).ok()?;
     graph::classify(&repo, data).ok().map(|(right, _, _)| right)
 }
@@ -134,7 +134,7 @@ fn parse(data: &[u8]) -> Result<Call, Failure> {
     })
 }
 
-pub(in crate::delegate) fn classify(data: &[u8]) -> Result<Value, Failure> {
+pub(crate) fn classify(data: &[u8]) -> Result<Value, Failure> {
     let call = parse(data)?;
     Ok(json!({"repository":call.repo,"action":call.action,"digest":requests::digest(data)}))
 }
@@ -322,7 +322,7 @@ fn repository_call(
     })
 }
 
-pub(super) async fn execute(grant: &Use<'_>, data: &[u8]) -> Result<Value, Failure> {
+pub(crate) async fn execute(grant: &Use<'_>, data: &[u8]) -> Result<Value, Failure> {
     let call = match &grant.entry.intent.action {
         Action::GithubRest { method, path, .. } => repository_call(grant, data, method, path)?,
         _ => parse(data)?,

@@ -10,14 +10,12 @@ pub mod api;
 pub mod auth;
 mod catalogue;
 pub mod cli;
-mod dispatch;
-pub(crate) use dispatch::{agent_login, management_login, read_health};
-mod failure;
-mod intent;
-mod limit;
+pub(crate) mod intent;
+pub(crate) mod limit;
 mod profile;
-mod requests;
-use failure::Failure;
+pub(crate) mod requests;
+pub(crate) mod run;
+use crate::upstream::failure::Failure;
 pub use intent::valid_envelope;
 pub use limit::configure;
 pub(crate) use requests::expire;
@@ -26,8 +24,8 @@ pub(crate) use requests::expire;
 #[cfg(feature = "fuzzing")]
 #[must_use]
 pub fn transport_for_fuzzing(data: &[u8]) -> (bool, Option<&str>, Option<String>) {
-    let (fetch, branch) = dispatch::packet_directions(data);
-    (fetch, branch, dispatch::graph_right(data))
+    let (fetch, branch) = crate::upstream::packet_directions(data);
+    (fetch, branch, crate::upstream::graph_right(data))
 }
 
 use base64::Engine as _;

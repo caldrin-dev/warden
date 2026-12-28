@@ -309,7 +309,7 @@ async fn call(
                 }
                 Ready::NomadApi(target, rights) => {
                     let call = async {
-                        let secret = crate::delegate::agent_login(state, agent, &target, &rights)
+                        let secret = crate::upstream::agent_login(state, agent, &target, &rights)
                             .await
                             .map_err(failure)?;
                         if usable_api_grant(state, agent, grant_id).await.is_err() {
@@ -340,7 +340,7 @@ async fn call(
                 Ready::NomadHealth(target) => {
                     let live = async { usable_api_grant(state, agent, grant_id).await.is_ok() };
                     let call =
-                        crate::delegate::read_health(state, agent, &target, slot.progress(), live);
+                        crate::upstream::read_health(state, agent, &target, slot.progress(), live);
                     tokio::time::timeout(limits.timeout, call)
                         .await
                         .map_err(|_| failure(proxy::ProxyError::Timeout))?

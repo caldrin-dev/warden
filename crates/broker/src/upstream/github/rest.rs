@@ -6,12 +6,12 @@ use warden_broker_proto::release::RepoName;
 fn positive(s: &str) -> bool {
     s.parse::<u64>().is_ok_and(|i| i > 0 && i.to_string() == s)
 }
-pub(in crate::delegate::dispatch) fn oid(s: &str) -> bool {
+pub(in crate::upstream) fn oid(s: &str) -> bool {
     s.len() == 40
         && s.bytes()
             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
 }
-pub(in crate::delegate::dispatch) fn branch(s: &str) -> bool {
+pub(in crate::upstream) fn branch(s: &str) -> bool {
     s.len() <= 240
         && !s.ends_with('.')
         && !s.contains("..")
