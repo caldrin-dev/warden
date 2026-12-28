@@ -45,11 +45,11 @@ fn agent() -> Principal {
 async fn launcher(broker: &TestBroker, name: &str) -> Principal {
     let app = TrustedAppKey::new(broker, name);
     trust(broker, &app, AppRole::Launcher).await;
-    trusted(broker, &app).await
+    principal_of(broker, &app).await
 }
 
 /// How the ledger names `app`, which is trusted.
-async fn trusted(broker: &TestBroker, app: &TrustedAppKey) -> Principal {
+async fn principal_of(broker: &TestBroker, app: &TrustedAppKey) -> Principal {
     let id: String = sqlx::query_scalar("SELECT id FROM trusted_apps WHERE key_fingerprint = $1")
         .bind(app.fingerprint())
         .fetch_one(&broker.state().pool)
@@ -340,7 +340,7 @@ async fn a_launch_that_was_swept_does_not_come_back_with_the_role() {
     let (broker, _) = with_agent().await;
     let app = TrustedAppKey::new(&broker, "desk-app");
     trust(&broker, &app, AppRole::Launcher).await;
-    let who = trusted(&broker, &app).await;
+    let who = principal_of(&broker, &app).await;
     let generation = launch(&broker, &who).await;
     remove(&broker, "desk-app", Some(AppRole::Launcher)).await;
     assert_eq!(sweep(&broker).await, 1);
@@ -414,7 +414,7 @@ async fn a_role_given_again_after_a_gap_revives_no_launch() {
         let (broker, key) = with_agent().await;
         let app = TrustedAppKey::new(&broker, "desk-app");
         trust(&broker, &app, AppRole::Launcher).await;
-        let who = trusted(&broker, &app).await;
+        let who = principal_of(&broker, &app).await;
         // Its lease is not over when the role, which has an hour, is.
         broker.clock.advance(3600 - 10);
         let other = launcher(&broker, "other-app").await;
@@ -436,7 +436,7 @@ async fn a_role_given_again_after_a_gap_revives_no_launch() {
         }
 
         trust(&broker, &app, AppRole::Launcher).await;
-        assert_eq!(trusted(&broker, &app).await, who);
+        assert_eq!(principal_of(&broker, &app).await, who);
         for op in &ended {
             is_dead(&broker, op).await;
             let by = stored_ending(&broker, op).await;
@@ -473,7 +473,7 @@ async fn a_role_that_ends_while_it_is_given_again_revives_no_launch() {
     let (broker, _) = with_agent().await;
     let app = TrustedAppKey::new(&broker, "desk-app");
     trust(&broker, &app, AppRole::Launcher).await;
-    let who = trusted(&broker, &app).await;
+    let who = principal_of(&broker, &app).await;
     broker.clock.advance(3600 - 1);
     let generation = launch(&broker, &who).await;
     let op = approved(&broker, &who, &generation).await;
@@ -499,7 +499,7 @@ async fn a_role_that_goes_on_or_another_one_ends_no_launch() {
     let (broker, _) = with_agent().await;
     let app = TrustedAppKey::new(&broker, "desk-app");
     trust(&broker, &app, AppRole::Launcher).await;
-    let who = trusted(&broker, &app).await;
+    let who = principal_of(&broker, &app).await;
     broker.clock.advance(3600 - 1);
     let generation = launch(&broker, &who).await;
     let op = approved(&broker, &who, &generation).await;
