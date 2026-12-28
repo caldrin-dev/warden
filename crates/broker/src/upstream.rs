@@ -30,9 +30,11 @@ pub(crate) struct Signed {
     pub payload_sha256: String,
 }
 
-/// Sign a commit. The caller puts the signature on record before it gives it out.
+/// Sign the approved commit, and no other. The caller puts the signature on record before it
+/// gives it out.
 pub(crate) async fn sign(grant: &Use<'_>, bytes: Bytes) -> Result<Signed, Failure> {
     let payload_sha256 = hex::encode(Sha256::digest(&bytes));
+    grant.same_payload(&payload_sha256)?;
     let parsed = commit_signing::payload::parse(&bytes).map_err(|_| Failure::Invalid)?;
     let key = grant
         .state()
@@ -40,10 +42,8 @@ pub(crate) async fn sign(grant: &Use<'_>, bytes: Bytes) -> Result<Signed, Failur
         .commit_signing_key_of_its_own()
         .await?;
     let policy = key.policy()?;
-    if policy.destination_digest() != grant.destination() {
-        return Err(Failure::Denied);
-    }
-    grant.live().await?;
+    let compared = grant.same_destination(&policy.destination_digest())?;
+    grant.before_checked_send(Step::Before, &compared).await?;
     let signed = tokio::task::spawn_blocking(move || commit_signing::sign(&key, &bytes, &parsed))
         .await
         .map_err(|_| Failure::Unavailable)?
@@ -65,6 +65,9 @@ struct Call {
     body_b64: Option<String>,
 }
 
+/// Call the API of the secret `name`. The caller passes the `name`, `method` and `path` that
+/// were approved, and has compared `bytes` with the approved digest: only the destination is
+/// compared here.
 pub(crate) async fn api(
     grant: &Use<'_>,
     name: &warden_broker_proto::SecretName,
@@ -74,9 +77,10 @@ pub(crate) async fn api(
 ) -> Result<Value, Failure> {
     let call: Call = serde_json::from_slice(bytes).map_err(|_| Failure::Invalid)?;
     let (policy, secret) = grant.state().backend.api_secret_with_value(name).await?;
-    if &policy.name != name || policy.destination_digest() != grant.destination() {
+    if &policy.name != name {
         return Err(Failure::Denied);
     }
+    let compared = grant.same_destination(&policy.destination_digest())?;
     let mut url = format!("{}{path}", policy.origin.ascii_serialization());
     if let Some(query) = call.query {
         if query.len() > 4096
@@ -105,7 +109,7 @@ pub(crate) async fn api(
         return Err(Failure::Denied);
     }
     let needles = proxy::Needles::new(secret.expose(), &policy.format.render(secret.expose()));
-    grant.before_checked_send(Step::Call).await?;
+    grant.before_checked_send(Step::Call, &compared).await?;
     let response = proxy::forward(
         &policy,
         &secret,

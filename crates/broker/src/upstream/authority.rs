@@ -1,5 +1,8 @@
-//! Whether a call may be sent, and for whom. The adapters read every fact about
-//! the approval here, so none of them depends on how it was asked for.
+//! Whether a call may be sent, and for whom. The adapters shared between authorities read
+//! every fact about the approval here, so none of them depends on how it was asked for. The
+//! AWS and Nomad adapters are not shared: they take a [`DelegateUse`].
+use std::marker::PhantomData;
+
 use super::Failure;
 use crate::{
     AppState,
@@ -9,9 +12,9 @@ use crate::{
 };
 use warden_broker_proto::{AgentName, Id, github_permissions::PermissionSet, release::RepoName};
 
-/// Who one upstream call is sent for. An adapter never asks which: it reads the facts and
-/// calls [`Use::before_send`] or [`Use::before_checked_send`] immediately before each
-/// request that carries a credential.
+/// Who one upstream call is sent for. An adapter shared between authorities never asks
+/// which: it reads the facts and calls [`Use::before_send`] or [`Use::before_checked_send`]
+/// immediately before each request that carries a credential.
 pub(crate) enum Use<'a> {
     Delegate(DelegateUse<'a>),
 }
@@ -19,11 +22,15 @@ pub(crate) enum Use<'a> {
 /// What is about to be sent.
 #[derive(Clone, Copy)]
 pub(crate) enum Step {
-    /// Warden's own login, mint or lookup. If it fails, the call was never sent.
+    /// Warden's own login, mint, lookup or signature. If it fails, the call was never sent.
     Before,
     /// The call itself. From here on its outcome can be unknown.
     Call,
 }
+
+/// Shows that a destination was compared with the approved one. Only
+/// [`Use::same_destination`] makes it.
+pub(crate) struct Compared<'a>(PhantomData<&'a ()>);
 
 /// What a GitHub call needs.
 pub(crate) struct GithubNeed {
@@ -45,11 +52,26 @@ impl Use<'_> {
         }
     }
 
-    /// Digest of the App, item or target that was approved.
-    pub(crate) fn destination(&self) -> &str {
-        match self {
+    /// Refuse unless `digest` is that of the App, item or target that was approved.
+    pub(crate) fn same_destination(&self, digest: &str) -> Result<Compared<'_>, Failure> {
+        let approved = match self {
             Self::Delegate(own) => &own.entry.destination,
+        };
+        if digest != approved {
+            return Err(Failure::Denied);
         }
+        Ok(Compared(PhantomData))
+    }
+
+    /// Refuse unless `digest` is that of the payload that was approved.
+    pub(crate) fn same_payload(&self, digest: &str) -> Result<(), Failure> {
+        let approved = match self {
+            Self::Delegate(own) => &own.entry.intent.digest,
+        };
+        if digest != approved {
+            return Err(Failure::Denied);
+        }
+        Ok(())
     }
 
     pub(crate) fn deadline(&self) -> tokio::time::Instant {
@@ -65,7 +87,9 @@ impl Use<'_> {
         }
     }
 
-    /// Whether exactly this GitHub call was approved.
+    /// Whether exactly this GitHub call was approved. Every arm compares both arguments with
+    /// what was approved. None may answer from a check its caller made earlier, so an arm
+    /// that is always `true` is never right.
     pub(crate) fn approves(&self, repository: &RepoName, action: &Action) -> bool {
         match self {
             Self::Delegate(own) => {
@@ -117,8 +141,12 @@ impl Use<'_> {
     }
 
     /// [`Use::before_send`] for an adapter that has itself just compared the destination it
-    /// sends to with [`Use::destination`]. A delegate's destination is not read again.
-    pub(crate) async fn before_checked_send(&self, step: Step) -> Result<(), Failure> {
+    /// sends to, as [`Compared`] shows. A delegate's destination is not read again.
+    pub(crate) async fn before_checked_send(
+        &self,
+        step: Step,
+        _compared: &Compared<'_>,
+    ) -> Result<(), Failure> {
         match (self, step) {
             (Self::Delegate(own), Step::Before | Step::Call) => own.live().await,
         }

@@ -254,7 +254,9 @@ pub(crate) enum Direction {
     Push,
 }
 
-/// Send the request. Its answer is in the stream, for [`Stream::pump`].
+/// Send the request. Its answer is in the stream, for [`Stream::pump`]. The caller passes
+/// the `direction` that was approved, and has compared `data` with the approved digest:
+/// neither is compared here.
 pub(crate) async fn open(
     grant: &Use<'_>,
     data: Bytes,

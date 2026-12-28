@@ -47,13 +47,24 @@ enum Binding {
 }
 
 pub(crate) struct Call {
-    pub(crate) repo: RepoName,
-    pub(crate) action: Action,
+    repo: RepoName,
+    action: Action,
     method: Method,
     resource: String,
     accept: &'static str,
     payload: Payload,
     binding: Binding,
+}
+
+/// What [`execute`] compares with the approval can be read outside this module, not changed.
+impl Call {
+    pub(crate) fn repository(&self) -> &RepoName {
+        &self.repo
+    }
+
+    pub(crate) fn action(&self) -> &Action {
+        &self.action
+    }
 }
 
 /// The call in `data`, with the rights it needs. Whether it is approved is for [`execute`].
@@ -138,10 +149,8 @@ pub(crate) fn parse(data: &[u8]) -> Result<Call, Failure> {
 pub(super) async fn mint(grant: &Use<'_>) -> Result<InstallationToken, Failure> {
     let state = grant.state();
     let need = grant.github().await?;
-    if need.app.policy().destination_digest() != grant.destination() {
-        return Err(Failure::Denied);
-    }
-    grant.before_checked_send(Step::Before).await?;
+    let compared = grant.same_destination(&need.app.policy().destination_digest())?;
+    grant.before_checked_send(Step::Before, &compared).await?;
     let minted = github_app::mint_native(
         &state.github,
         &need.app,
@@ -271,6 +280,7 @@ pub(crate) fn repository_call(
         query: Vec<(String, String)>,
         body_b64: String,
     }
+    // No caller passes another action. One that did would be refused.
     let Action::GithubRest { method, path, .. } = action else {
         return Err(Failure::Denied);
     };

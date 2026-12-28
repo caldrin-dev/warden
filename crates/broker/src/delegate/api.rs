@@ -102,7 +102,7 @@ async fn classify(
     let (data, _permit) = body(&b, request, 2 * 1024 * 1024).await?;
     let call = upstream::github::parse(&data)?;
     Ok(Json(
-        json!({"repository":call.repo,"action":call.action,"digest":requests::digest(&data)}),
+        json!({"repository":call.repository(),"action":call.action(),"digest":requests::digest(&data)}),
     ))
 }
 
