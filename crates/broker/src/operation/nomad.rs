@@ -1,4 +1,5 @@
 //! A broker-derived Nomad policy bound to one owner decision.
+use super::dispatch::Unready;
 use super::permission::Permission;
 use super::{Error, Guard, Reply, Sent, digest};
 use http::{HeaderValue, Method};
@@ -157,23 +158,6 @@ struct Prepared {
     token: zeroize::Zeroizing<String>,
     expiry: i64,
     policy: Classification,
-}
-
-/// Why a call is not ready to be sent. Nothing was sent either way.
-enum Unready {
-    /// Warden's own login or setup failed, with the provider's status if it refused.
-    Refused(Option<u16>),
-    /// The call or its launch is over, which whatever ended it has recorded.
-    Over,
-}
-
-impl<T> From<Unready> for Sent<T> {
-    fn from(why: Unready) -> Self {
-        match why {
-            Unready::Refused(status) => Self::Never(status),
-            Unready::Over => Self::Unknown,
-        }
-    }
 }
 
 async fn prepare(guard: &Guard<'_>, request: Request<'_>) -> Result<Prepared, Unready> {

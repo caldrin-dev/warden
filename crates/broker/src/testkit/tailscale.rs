@@ -174,9 +174,18 @@ impl FakeTailscale {
     /// If `parent` is no client ID.
     #[must_use]
     pub fn target(&self, parent: &str) -> TailscaleTarget {
+        self.target_in(TAILNET, parent)
+    }
+
+    /// [`Self::target`], whose item names `tailnet`, which the fake need not have.
+    ///
+    /// # Panics
+    /// If `parent` is no client ID, or `tailnet` no name of a tailnet.
+    #[must_use]
+    pub fn target_in(&self, tailnet: &str, parent: &str) -> TailscaleTarget {
         let origin = self.origin.parse().expect("the origin of the fake");
         let client = github_http::client(Some(self.ca_pem.as_bytes())).expect("a client");
-        TailscaleTarget::new("tailnet-01", "item", TAILNET, parent, origin, client)
+        TailscaleTarget::new("tailnet-01", "item", tailnet, parent, origin, client)
             .expect("a target of the fake")
     }
 
@@ -241,12 +250,17 @@ impl FakeTailscale {
     /// Answer `status` to the next call whose path ends with `path`, or contains it if it ends
     /// with a slash, and do nothing else. The answer repeats the call's token and body.
     pub fn fail_next(&self, path: &str, status: u16) {
-        self.inner().fail_next(path, status);
+        self.fail_next_with_headers(path, status, &[]);
+    }
+
+    /// [`Self::fail_next`], with `headers` too.
+    pub fn fail_next_with_headers(&self, path: &str, status: u16, headers: &[(&str, &str)]) {
+        self.inner().fail_next(path, status, headers);
     }
 
     /// Answer `body` to the next call that [`Self::fail_next`] would choose, once the call is
-    /// done. A call that is refused is answered so instead. `<token>` in the body becomes the
-    /// call's token, and `<id>` the ID in the answer that `body` replaces.
+    /// done. A call that is refused is answered so instead. `<token>` in the body or a header
+    /// becomes the call's token, and `<id>` the ID in the answer that `body` replaces.
     pub fn answer_next(&self, path: &str, body: &Value) {
         self.answer_next_with_headers(path, &[], body);
     }
@@ -298,7 +312,7 @@ async fn handle(State(shared): State<Shared>, request: Request) -> Response {
     for (name, value) in headers {
         let name = HeaderName::try_from(name).expect("a header name");
         let value = HeaderValue::try_from(value).expect("a header value");
-        answer.headers_mut().insert(name, value);
+        answer.headers_mut().append(name, value);
     }
     answer
 }

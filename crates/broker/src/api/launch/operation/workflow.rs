@@ -386,7 +386,7 @@ impl Step {
             Action::List | Action::Detail => {
                 let list = matches!(self.action, Action::List);
                 let revision = state.registration.ok_or_else(denied)?;
-                reply.body = cleanup_reply(&v, &wf.job, revision, list)?;
+                reply.body = cleanup_reply(&v, &wf.job, revision, list)?.into();
                 reply.headers.clear();
                 state.cleanup = Some(if list {
                     Cleanup::Detail

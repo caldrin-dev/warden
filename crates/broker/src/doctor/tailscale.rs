@@ -66,7 +66,10 @@ async fn tailnet(
     let api = Api::new(target, issuer, clock);
     let token = match api.parent().await {
         Ok(token) => token,
-        Err(Refusal(Some(status), _)) => {
+        Err(Refusal {
+            status: Some(status),
+            ..
+        }) => {
             return vec![Check::fail(
                 NAME,
                 format!(
@@ -79,7 +82,7 @@ async fn tailnet(
                 ),
             )];
         }
-        Err(Refusal(None, _)) => return vec![no_answer(NAME, what)],
+        Err(Refusal { status: None, .. }) => return vec![no_answer(NAME, what)],
     };
     let held = api.read(&token, &target.parent).await;
     // Without that scope there is no list either, and no call was ever sent.
@@ -95,7 +98,10 @@ async fn tailnet(
 fn left(what: &str, listing: Result<Listing, Refusal>, now: i64) -> Check {
     let listing = match listing {
         Ok(listing) => listing,
-        Err(Refusal(Some(status), _)) => {
+        Err(Refusal {
+            status: Some(status),
+            ..
+        }) => {
             return Check::could_not_check(
                 LEFT,
                 format!("{what}: Tailscale refused to list the identities, with status {status}."),
@@ -103,34 +109,36 @@ fn left(what: &str, listing: Result<Listing, Refusal>, now: i64) -> Check {
                  left.",
             );
         }
-        Err(Refusal(None, _)) => return no_answer(LEFT, what),
+        Err(Refusal { status: None, .. }) => return no_answer(LEFT, what),
     };
     let (old, new): (Vec<_>, Vec<_>) = listing
         .children
         .iter()
         .partition(|child| now.saturating_sub(child.created) >= LEFT_SECS);
+    let ids: Vec<&str> = old.iter().map(|child| child.id.as_str()).collect();
+    let (count, ids) = (ids.len(), ids.join(", "));
+    let left = match count {
+        0 => String::new(),
+        1 => format!("Calls left 1 identity, whose token may still work: {ids}."),
+        _ => format!("Calls left {count} identities, whose tokens may still work: {ids}."),
+    };
     if listing.skipped > 0 {
+        let unread = format!(
+            "{what}: warden cannot read {} of the identities, which can be ones that it made for \
+             calls. It deletes none of those. {left}",
+            listing.skipped
+        );
         return Check::could_not_check(
             LEFT,
-            format!(
-                "{what}: warden cannot read {} of the identities, which can be ones that it made \
-                 for calls. It deletes none of those. It can read {} that a call left.",
-                listing.skipped,
-                old.len()
-            ),
+            unread.trim_end(),
             "At Tailscale, look for federated identities whose description starts with `warden-`, \
              and delete those older than an hour.",
         );
     }
-    if !old.is_empty() {
-        let ids: Vec<&str> = old.iter().map(|child| child.id.as_str()).collect();
+    if count > 0 {
         return Check::could_not_check(
             LEFT,
-            format!(
-                "{what}: calls left {} identities, whose tokens may still work: {}.",
-                old.len(),
-                ids.join(", ")
-            ),
+            format!("{what}: {left}"),
             "The broker deletes them every ten minutes while it runs. If they stay, its log says \
              why. You can delete them at Tailscale.",
         );
@@ -164,7 +172,10 @@ fn parent(what: &str, held: Result<Ceiling, Refusal>) -> Check {
             ),
         },
         // It cannot read itself without that scope either.
-        Ok(_) | Err(Refusal(Some(403), _)) => Check::could_not_check(
+        Ok(_)
+        | Err(Refusal {
+            status: Some(403), ..
+        }) => Check::could_not_check(
             NAME,
             format!(
                 "{what}: the parent identity does not hold the scope `federated_keys`, so warden \
@@ -172,7 +183,10 @@ fn parent(what: &str, held: Result<Ceiling, Refusal>) -> Check {
             ),
             format!("Give the parent identity that scope at Tailscale. {SETUP}"),
         ),
-        Err(Refusal(Some(status), _)) => Check::fail(
+        Err(Refusal {
+            status: Some(status),
+            ..
+        }) => Check::fail(
             NAME,
             format!(
                 "{what}: Tailscale refused to say what the parent identity holds, with status \
@@ -180,7 +194,7 @@ fn parent(what: &str, held: Result<Ceiling, Refusal>) -> Check {
             ),
             format!("See that the parent identity still exists at Tailscale. {SETUP}"),
         ),
-        Err(Refusal(None, _)) => no_answer(NAME, what),
+        Err(Refusal { status: None, .. }) => no_answer(NAME, what),
     }
 }
 

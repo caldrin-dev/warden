@@ -142,8 +142,7 @@ macro_rules! select_history {
            o.ended_by IS NOT DISTINCT FROM 'broker restarted' AS restarted,
            s.steps, s.steps_answered, s.last_step, s.step_status,
            o.ended_by AS call_ended_by, o.login_status, s.step_ended_by, s.step_login_status,
-           n.missing, CASE WHEN n.child_id IS NOT NULL AND n.deleted_at IS NULL
-               THEN n.noted_at END AS child_noted_at
+           n.missing, CASE WHEN n.deleted_at IS NULL THEN n.token_until END AS token_until
     FROM ",
             $requests,
             " r

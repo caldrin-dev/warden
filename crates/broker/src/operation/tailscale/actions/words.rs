@@ -283,7 +283,7 @@ impl Action {
             Self::DeleteService => "Whatever uses this service stops working.",
             _ => {
                 "Unknown to warden: sent with all that warden can give in this tailnet, except \
-                 the scope for federated identities. Can change anything there and return \
+                 the scopes that reach federated identities. Can change anything there and return \
                  secrets. Can create access that warden cannot end, such as an OAuth client."
             }
         }

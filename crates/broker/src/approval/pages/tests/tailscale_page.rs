@@ -532,8 +532,8 @@ fn a_read_of_the_policy_a_log_or_invites_says_what_it_shows() {
 
 #[test]
 fn history_says_what_can_still_work_and_what_was_not_given() {
-    let secs = (NOW + 3000).rem_euclid(86_400);
-    let until = format!("{:02}:{:02} UTC", secs / 3600, secs % 3600 / 60);
+    let until = jiff::Timestamp::from_second(NOW + 3000).unwrap();
+    let until = until.strftime("%Y-%m-%d %H:%M UTC");
     for (call, said) in [
         (
             still_works(),
@@ -541,8 +541,8 @@ fn history_says_what_can_still_work_and_what_was_not_given() {
         ),
         (
             not_given(),
-            "Not sent: warden may not give devices:core in Tailscale. Nothing was changed, and \
-             you can ask again."
+            "Not sent: warden may not give devices:core in Tailscale. Nothing was changed. You can \
+             ask again once warden's parent identity there has it."
                 .to_owned(),
         ),
     ] {
@@ -555,8 +555,8 @@ fn history_says_what_can_still_work_and_what_was_not_given() {
 #[test]
 fn an_unknown_call_says_it_gets_the_whole_ceiling() {
     let said = "Unknown to warden: sent with all that warden can give in this tailnet, except \
-                the scope for federated identities. Can change anything there and return secrets. \
-                Can create access that warden cannot end, such as an OAuth client.";
+                the scopes that reach federated identities. Can change anything there and return \
+                secrets. Can create access that warden cannot end, such as an OAuth client.";
     let (_, _, pages, rule) = shown(UNKNOWN.texts.line, "");
     for page in pages.iter().map(|(_, page)| page).chain(&rule) {
         assert!(page.contains(said), "{page}");

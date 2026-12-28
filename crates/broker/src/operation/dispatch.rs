@@ -5,6 +5,7 @@ use futures_util::future::BoxFuture;
 use std::time::Duration;
 use tokio::time::{Instant, sleep, timeout};
 use warden_broker_proto::operation::{Digest, Operation, Request, Scope};
+use zeroize::Zeroizing;
 
 /// Available only within a supervised dispatch. An adapter uses this to
 /// check the target and credential policy before exchanging credentials.
@@ -82,7 +83,8 @@ pub trait Answer {
 pub struct Reply {
     pub status: u16,
     pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
+    /// It can hold a new secret, such as an auth key.
+    pub body: Zeroizing<Vec<u8>>,
 }
 
 impl Answer for Reply {
@@ -107,6 +109,24 @@ pub enum Sent<T> {
     Never(Option<u16>),
     /// The call may have been sent.
     Unknown,
+}
+
+/// Why an adapter has no call ready to be sent. Nothing was sent either way.
+pub(super) enum Unready {
+    /// Warden's own login or setup failed, with the provider's status if it refused.
+    Refused(Option<u16>),
+    /// The call or its launch is over, or warden could not tell whether it is. The call is then
+    /// recorded as one that may have been sent, as any other that ends under way.
+    Over,
+}
+
+impl<T> From<Unready> for Sent<T> {
+    fn from(why: Unready) -> Self {
+        match why {
+            Unready::Refused(status) => Self::Never(status),
+            Unready::Over => Self::Unknown,
+        }
+    }
 }
 
 /// A single use. Dropping it cannot make another dispatch possible.

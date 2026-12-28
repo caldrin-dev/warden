@@ -4,12 +4,14 @@
 //! its launcher went away, never leaves one behind. What is left all the same, by a broker that
 //! died or as Tailscale refused the deletion, is deleted by [`Children::sweep`].
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use sqlx::PgPool;
 use tokio::sync::oneshot;
 use warden_broker_proto::{Id, TargetName};
 
+use super::api::NO_ANSWER;
 use super::{Api, Ceilings, Child, Refusal, Token};
 use crate::audit::{AuditEvent, AuditLog, Log};
 use crate::background::Background;
@@ -18,15 +20,17 @@ use crate::policy::{SecretBackend, TailscaleTarget};
 use crate::requests::revocation::{commit_ending, end_access};
 use crate::requests::{Clock, RequestError, begin, commit_recorded};
 
-/// How long after it is noted the token of a child can still work, in seconds: its own hour, and
-/// at most a minute for the steps before warden has it.
-pub(crate) const STAYS_SECS: i64 = 3600 + 60;
+/// How long after its child is recorded a token can still work, in seconds: its own hour, and at
+/// most a minute until Tailscale gives it.
+const STAYS_SECS: i64 = 3600 + 60;
 
-/// The age from which the sweep deletes a child, in seconds. No call lasts this long.
+/// The age from which the sweep deletes a child, in seconds. No call lasts this long. Also the
+/// longest that a deletion waits, whatever Tailscale asks for.
 pub(crate) const LEFT_SECS: i64 = 600;
 
-/// How often in a row warden tries to delete a child before it leaves it to the sweep.
-const TRIES: usize = 2;
+/// How long after a deletion that failed the sweep tries again, in seconds, if Tailscale does
+/// not say.
+const AGAIN_SECS: i64 = 60;
 
 /// The child to make for an approved call.
 pub(crate) struct Asked {
@@ -87,14 +91,13 @@ impl Children {
     /// # Errors
     /// The [`Refusal`] of the step that failed. There is then no token.
     pub(crate) async fn make(&self, asked: Asked) -> Result<Held, Refusal> {
-        const LOST: Refusal = Refusal(None, None);
         let (give, given) = oneshot::channel();
         let (over, ended) = oneshot::channel();
         let this = self.clone();
         self.background.spawn(async move {
             this.live(&asked, give, ended).await;
         });
-        let token = given.await.map_err(|_| LOST)??;
+        let token = given.await.map_err(|_| NO_ANSWER)??;
         Ok(Held { token, _over: over })
     }
 
@@ -114,7 +117,7 @@ impl Children {
         }
         self.end(&api, asked, left).await;
         // The parent can give less than warden knew. What it says now is for the next call.
-        if let Some(Refusal(_, Some(_))) = refusal {
+        if refusal.is_some_and(|refusal| refusal.missing.is_some()) {
             let (backend, clock) = (self.backend.as_ref(), self.clock.as_ref());
             self.ceilings.refresh(backend, clock).await;
         }
@@ -128,103 +131,139 @@ impl Children {
         asked: &Asked,
         give: &oneshot::Sender<Result<Token, Refusal>>,
     ) -> (Result<Token, Refusal>, Left) {
-        const FAILED: Refusal = Refusal(None, None);
         if let Err(e) = self.note(asked).await {
             tracing::error!(error = %e, "the identity of a call could not be noted, so none is made");
-            return (Err(FAILED), Left::Nothing);
+            return (Err(NO_ANSWER), Left::Nothing);
         }
         let parent = match api.parent().await {
             Ok(parent) if !give.is_closed() => parent,
-            Ok(_) => return (Err(FAILED), Left::Nothing),
+            Ok(_) => return (Err(NO_ANSWER), Left::Nothing),
             Err(refusal) => return (Err(refusal), Left::Nothing),
         };
         let child = asked.child();
         let id = match api.create(&parent, &child).await {
             Ok(id) => id,
             Err(refusal) => {
-                // An error of Tailscale's own does not say how far it got.
-                let left = match refusal.0 {
-                    Some(400..=499) => Left::Nothing,
-                    _ => Left::Unsure,
+                let left = if refusal.is_clear() {
+                    Left::Nothing
+                } else {
+                    Left::Unsure
                 };
-                if let Some(missing) = &refusal.1 {
+                if let Some(missing) = &refusal.missing {
                     self.record_missing(asked, missing).await;
                 }
                 return (Err(refusal), left);
             }
         };
         // From the next step on there may be a token, so this has to be on record.
-        if let Err(e) = self.made(asked, &id).await {
-            tracing::error!(error = %e, "the identity of a call could not be recorded, so it is not used");
-            return (Err(FAILED), Left::Made(id));
+        let is_wanted = match self.made(asked, &id).await {
+            Ok(()) => !give.is_closed(),
+            Err(e) => {
+                tracing::error!(error = %e, "the identity of a call could not be recorded, so it is not used");
+                false
+            }
+        };
+        let token = if is_wanted {
+            api.child(&id, &child).await
+        } else {
+            Err(NO_ANSWER)
+        };
+        // Before anyone is told of the refusal: what they are told says if a token may work.
+        if !is_wanted || token.as_ref().is_err_and(Refusal::is_clear) {
+            self.no_token(asked).await;
         }
-        if give.is_closed() {
-            return (Err(FAILED), Left::Made(id));
-        }
-        (api.child(&id, &child).await, Left::Made(id))
+        (token, Left::Made(id))
     }
 
     /// Delete what is `left` of the child `asked`, with a new token of the parent.
     async fn end(&self, api: &Api<'_>, asked: &Asked, left: Left) {
         let request = &asked.request;
-        let ids = match left {
-            Left::Nothing => Vec::new(),
-            Left::Made(id) if self.delete(api, &id).await => vec![id],
-            Left::Made(id) => {
-                tracing::error!(
-                    %request,
-                    child = id,
-                    "the identity of a call could not be deleted: its token can work until its \
-                     hour is over, or the sweep deletes it"
-                );
-                return;
-            }
+        match left {
+            Left::Nothing => self.deleted(request, "deleted", Vec::new()).await,
+            Left::Made(id) => match delete(api, &id).await {
+                Ok(()) => self.deleted(request, "deleted", vec![id]).await,
+                Err(refusal) => {
+                    tracing::error!(
+                        %request,
+                        child = id,
+                        "the identity of a call could not be deleted: a token of it can work until \
+                         its hour is over, or the sweep deletes it"
+                    );
+                    self.try_later(request, &refusal).await;
+                }
+            },
             Left::Unsure => {
-                let Some(ids) = self.find_and_delete(api, asked).await else {
+                if self.find_and_delete(api, request).await.is_none() {
                     tracing::warn!(
                         %request,
-                        "Tailscale may have made an identity for a call without saying so: the \
-                         sweep deletes it. Warden got no token of it"
+                        "Tailscale may have an identity for a call that it did not say it made: the \
+                         sweep deletes one that it finds. Warden got no token of it"
                     );
-                    return;
-                };
-                ids
-            }
-        };
-        self.deleted(request, "deleted", ids).await;
-    }
-
-    /// Whether `id` is deleted.
-    async fn delete(&self, api: &Api<'_>, id: &str) -> bool {
-        for _ in 0..TRIES {
-            if let Ok(parent) = api.parent().await
-                && api.delete(&parent, id).await.is_ok()
-            {
-                return true;
+                }
             }
         }
-        false
     }
 
-    /// Delete the children of the request of `asked`, which Tailscale may have made. `None` if
-    /// there may still be one.
-    async fn find_and_delete(&self, api: &Api<'_>, asked: &Asked) -> Option<Vec<String>> {
+    /// Delete the children of `request`, which Tailscale may have made. `None` if there may
+    /// still be one.
+    async fn find_and_delete(&self, api: &Api<'_>, request: &Id) -> Option<()> {
         let parent = api.parent().await.ok()?;
-        let found = api.children(&parent).await.ok()?;
-        let mut ids = Vec::new();
-        for child in found.children {
-            if child.request == asked.request {
-                api.delete(&parent, &child.id).await.ok()?;
-                ids.push(child.id);
-            }
-        }
+        let mut found = api.children(&parent).await.ok()?.children;
+        found.retain(|child| child.request == *request);
         // Tailscale can still be about to make it, which the next sweep sees.
-        (!ids.is_empty()).then_some(ids)
+        let last = found.pop()?;
+        for child in found {
+            api.delete(&parent, &child.id).await.ok()?;
+            self.record(request, "deleted", vec![child.id], false).await;
+        }
+        api.delete(&parent, &last.id).await.ok()?;
+        self.deleted(request, "deleted", vec![last.id]).await;
+        Some(())
     }
 
-    /// Delete every child of warden's that no call can still use. A child whose deletion fails
-    /// is left to the next sweep. Returns how many were deleted.
+    /// Leave the child of `request`, whose call is over, to the sweep, as its deletion was
+    /// refused. A try at once would be refused too, so that comes once Tailscale takes calls
+    /// again, or in a minute if it does not say when.
+    async fn try_later(&self, request: &Id, refusal: &Refusal) {
+        let at = self.next_try(refusal);
+        let stored = sqlx::query(
+            "UPDATE tailscale_children SET delete_after=$1
+             WHERE request_id=$2 AND deleted_at IS NULL",
+        )
+        .bind(at)
+        .bind(request.as_str())
+        .execute(&self.pool)
+        .await;
+        if let Err(e) = stored {
+            tracing::error!(error = %e, %request, "that the identity of a call can be deleted could not be recorded: the sweep deletes it once it is ten minutes old");
+        }
+        self.ceilings.sweep_at(at);
+    }
+
+    /// When to try again what got `refusal`.
+    fn next_try(&self, refusal: &Refusal) -> i64 {
+        let wait = refusal.retry_after.unwrap_or(AGAIN_SECS);
+        self.clock.now().saturating_add(wait.clamp(1, LEFT_SECS))
+    }
+
+    /// From when on the child of each call that is known to be over can be deleted.
+    async fn over(&self) -> BTreeMap<String, i64> {
+        let rows = sqlx::query_as(
+            "SELECT request_id,delete_after FROM tailscale_children
+             WHERE deleted_at IS NULL AND delete_after IS NOT NULL",
+        );
+        let rows: Vec<(String, i64)> = rows.fetch_all(&self.pool).await.unwrap_or_else(|e| {
+            tracing::error!(error = %e, "which calls to Tailscale are over could not be read: only identities older than ten minutes are deleted");
+            Vec::new()
+        });
+        rows.into_iter().collect()
+    }
+
+    /// Delete every child of warden's that no call can still use: that of a call that is known
+    /// to be over, and any that is ten minutes old. What fails is left to the next sweep, which
+    /// then comes sooner. Returns how many were deleted.
     pub(crate) async fn sweep(&self) -> usize {
+        let _alone = self.ceilings.sweeping.lock().await;
         // As for the ceilings: no pass would be valid.
         let Some(now) = self.clock.usable_now() else {
             return 0;
@@ -244,18 +283,32 @@ impl Children {
         let mut swept = 0;
         for (name, target) in &targets {
             let api = Api::new(target, &issuer, self.clock.as_ref());
-            let Ok(parent) = api.parent().await else {
-                continue;
+            let listed = async {
+                let parent = api.parent().await?;
+                let found = api.children(&parent).await?;
+                Ok::<_, Refusal>((parent, found))
             };
-            let Ok(found) = api.children(&parent).await else {
-                continue;
-            };
-            for child in found.children {
-                if now.saturating_sub(child.created) < LEFT_SECS {
+            let (parent, found) = match listed.await {
+                Ok(listed) => listed,
+                Err(refusal) => {
+                    self.ceilings.sweep_at(self.next_try(&refusal));
                     continue;
                 }
-                if api.delete(&parent, &child.id).await.is_err() {
-                    tracing::warn!(target_name = %name, child = %child.id, "the identity of a call that was left at Tailscale could not be deleted: the next sweep tries again");
+            };
+            let over = self.over().await;
+            for child in found.children {
+                let after = over.get(child.request.as_str()).copied();
+                // The clock may have been set back since.
+                if let Some(at) = after.filter(|at| (now + 1..=now + LEFT_SECS).contains(at)) {
+                    self.ceilings.sweep_at(at);
+                    continue;
+                }
+                if after.is_none() && now.saturating_sub(child.created) < LEFT_SECS {
+                    continue;
+                }
+                if let Err(refusal) = api.delete(&parent, &child.id).await {
+                    tracing::warn!(target_name = %name, child = %child.id, "the identity of a call that was left at Tailscale could not be deleted: a later sweep tries again");
+                    self.try_later(&child.request, &refusal).await;
                     continue;
                 }
                 tracing::warn!(target_name = %name, child = %child.id, "deleted the identity of a call that was left at Tailscale");
@@ -304,14 +357,29 @@ impl Children {
         unnamed(stored);
     }
 
+    /// Record that Tailscale gave no token of the child `asked`.
+    async fn no_token(&self, asked: &Asked) {
+        let stored =
+            sqlx::query("UPDATE tailscale_children SET token_until=NULL WHERE request_id=$1")
+                .bind(asked.request.as_str())
+                .execute(&self.pool)
+                .await;
+        if let Err(e) = stored {
+            tracing::error!(error = %e, "that a call to Tailscale got no token could not be recorded: History can say that one may still work");
+        }
+    }
+
     /// Record the child `id`, before there is a token of it.
     async fn made(&self, asked: &Asked, id: &str) -> Result<(), RequestError> {
         let mut tx = begin(&self.pool).await?;
-        let stored = sqlx::query("UPDATE tailscale_children SET child_id=$1 WHERE request_id=$2")
-            .bind(id)
-            .bind(asked.request.as_str())
-            .execute(&mut *tx)
-            .await?;
+        let stored = sqlx::query(
+            "UPDATE tailscale_children SET child_id=$1,token_until=$2 WHERE request_id=$3",
+        )
+        .bind(id)
+        .bind(self.clock.now().saturating_add(STAYS_SECS))
+        .bind(asked.request.as_str())
+        .execute(&mut *tx)
+        .await?;
         if stored.rows_affected() != 1 {
             return Err(RequestError::Internal(
                 "the identity of a call was not noted",
@@ -324,11 +392,16 @@ impl Children {
 
     /// Record that no child of `request` is left, as `outcome` says of the `ids` that there were.
     async fn deleted(&self, request: &Id, outcome: &str, ids: Vec<String>) {
+        self.record(request, outcome, ids, true).await;
+    }
+
+    /// Record the `outcome` of the children `ids` of `request`, and whether they were all.
+    async fn record(&self, request: &Id, outcome: &str, ids: Vec<String>, are_all: bool) {
         let now = self.clock.now();
         let events = ids.into_iter().map(|id| entry(outcome, request, id));
         let events: Vec<AuditEvent> = events.collect();
         let stored = end_access(&self.audit, |log| {
-            self.store_deleted(log, request, events.clone(), now)
+            self.store_deleted(log, request, events.clone(), are_all, now)
         });
         if let Err(e) = stored.await {
             tracing::error!(error = %e, request = %request, outcome, "the end of the identity of a call could not be recorded");
@@ -340,21 +413,29 @@ impl Children {
         log: Log,
         request: &Id,
         events: Vec<AuditEvent>,
+        are_all: bool,
         now: i64,
     ) -> Result<(), RequestError> {
         let mut tx = begin(&self.pool).await?;
         // One that is not of this database has no row here.
         sqlx::query(
             "UPDATE tailscale_children SET deleted_at=$1
-             WHERE request_id=$2 AND deleted_at IS NULL",
+             WHERE request_id=$2 AND deleted_at IS NULL AND $3",
         )
         .bind(now)
         .bind(request.as_str())
+        .bind(are_all)
         .execute(&mut *tx)
         .await?;
         commit_ending(&log, tx, events, now).await?;
         Ok(())
     }
+}
+
+/// Delete the child `id`, with a new token of the parent.
+async fn delete(api: &Api<'_>, id: &str) -> Result<(), Refusal> {
+    let parent = api.parent().await?;
+    api.delete(&parent, id).await
 }
 
 /// Without this, History says that the call was not sent, and not which scope it lacked.

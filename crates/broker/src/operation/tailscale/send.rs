@@ -5,25 +5,17 @@ use std::time::Duration;
 use http::header::{AUTHORIZATION, CONTENT_TYPE, ETAG, RETRY_AFTER};
 use warden_broker_proto::Id;
 use warden_broker_proto::operation::{Operation, Request};
-use zeroize::Zeroizing;
 
-use super::{Needs, classify_for};
+use super::{Needs, address, classify_for};
 use crate::AppState;
 use crate::github_http;
+use crate::operation::dispatch::Unready;
 use crate::operation::{Guard, Reply, Sent};
 use crate::policy::TailscaleTarget;
-use crate::tailscale::{Asked, Held, Refusal, Token};
+use crate::tailscale::{Asked, Held, Token};
 
 /// The longest answer that is passed on, in bytes.
 const MAX_ANSWER: usize = 1024 * 1024;
-
-/// Why a call is not ready to be sent. Nothing was sent either way.
-enum Unready {
-    /// Warden could not get a token for it, or set it up, with Tailscale's status if it refused.
-    Refused(Option<u16>),
-    /// The call or its launch is over, which whatever ended it has recorded.
-    Over,
-}
 
 const SETUP: Unready = Unready::Refused(None);
 
@@ -41,8 +33,7 @@ struct Prepared {
 pub async fn execute(guard: Guard<'_>, request: Request<'_>) -> Sent<Reply> {
     let prepared = match prepare(&guard, request).await {
         Ok(prepared) => prepared,
-        Err(Unready::Refused(status)) => return Sent::Never(status),
-        Err(Unready::Over) => return Sent::Unknown,
+        Err(why) => return why.into(),
     };
     send(guard, prepared)
         .await
@@ -92,7 +83,7 @@ async fn prepare(guard: &Guard<'_>, request: Request<'_>) -> Result<Prepared, Un
         tags,
     };
     let held = children.make(asked).await;
-    let held = held.map_err(|Refusal(status, _)| Unready::Refused(status))?;
+    let held = held.map_err(|refusal| Unready::Refused(refusal.status))?;
     // The owner of the item can have changed it since.
     if read().await?.destination != destination {
         return Err(SETUP);
@@ -105,12 +96,7 @@ async fn prepare(guard: &Guard<'_>, request: Request<'_>) -> Result<Prepared, Un
 /// `request` as it goes to `target`, without a token. `None` if its URL would not be exactly the
 /// one that the owner approved.
 fn call(target: &TailscaleTarget, request: Request<'_>) -> Option<reqwest::Request> {
-    let origin = target.origin.origin();
-    let address = format!("{}{}", origin.ascii_serialization(), request.path_and_query);
-    let url = url::Url::parse(&address).ok()?;
-    if url.as_str() != address || url.origin() != origin || url.fragment().is_some() {
-        return None;
-    }
+    let url = address(request, target).ok()?;
     let mut call = target.client.request(request.method.clone(), url);
     for &(name, value) in request.headers {
         call = call.header(name, value);
@@ -187,13 +173,13 @@ async fn read(response: reqwest::Response, limit: usize, token: &Token) -> Optio
         }
         headers.push((name.to_string(), value.to_str().ok()?.to_owned()));
     }
-    let body: Zeroizing<Vec<u8>> = github_http::read_answer(response, limit).await.ok()?;
+    let body = github_http::read_answer(response, limit).await.ok()?;
     if token.is_in(&body) {
         return None;
     }
     Some(Reply {
         status,
         headers,
-        body: body.to_vec(),
+        body,
     })
 }

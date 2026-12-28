@@ -9,7 +9,7 @@ use ssh_key::{Algorithm, PrivateKey};
 use warden_broker::operation::Ledger;
 use warden_broker::testkit::tailscale::{FakeTailscale, Identity, issuer};
 use warden_broker::testkit::upstream::Received;
-use warden_broker::testkit::wait::{HANG, within_hang};
+use warden_broker::testkit::wait::{HANG, until, within_hang};
 use warden_broker::testkit::{CapturingNotifier, TestBroker, TestResponse};
 use warden_broker_proto::operation::Operation;
 use warden_broker_proto::{Id, TargetName, Window};
@@ -23,6 +23,12 @@ pub(super) const SCOPES: &[&str] = &[
     "oauth_keys",
     "users:read",
 ];
+
+/// The path of [`devices`].
+pub(super) const DEVICES: &str = "/api/v2/tailnet/-/devices";
+/// Where a child is made. The fake takes the end of a path.
+pub(super) const CREATE: &str = "/keys";
+pub(super) const EXCHANGE: &str = "/token-exchange";
 
 /// The only body that creates an auth key of these tests, with its tag and its lifetime.
 pub(super) fn auth_key(tag: &str, seconds: i64) -> String {
@@ -43,7 +49,7 @@ pub(super) fn request(method: &str, path: &str, body: &str) -> Value {
 
 /// The read of most tests.
 pub(super) fn devices() -> Value {
-    request("GET", "/api/v2/tailnet/-/devices", "")
+    request("GET", DEVICES, "")
 }
 
 pub(super) struct Calls {
@@ -193,11 +199,45 @@ impl Calls {
         identities
     }
 
-    /// Have Tailscale refuse both tries of the broker to delete the next child.
-    pub(super) fn fail_deletions(&self) {
-        for _ in 0..2 {
-            self.fake.fail_next("/keys/", 500);
-        }
+    /// Have Tailscale refuse to delete the next child, with `status` and `headers`.
+    pub(super) fn fail_deletion(&self, status: u16, headers: &[(&str, &str)]) {
+        self.fake.fail_next_with_headers("/keys/", status, headers);
+    }
+
+    /// The clients that the broker asked Tailscale for a token of, oldest first.
+    pub(super) fn exchanged(&self) -> Vec<String> {
+        let mut calls = self.fake.calls();
+        calls.retain(|call| call.path_and_query.ends_with(EXCHANGE));
+        let client = |call: Received| {
+            let mut fields = url::form_urlencoded::parse(&call.body);
+            let id = fields.find(|(name, _)| name == "client_id");
+            id.unwrap().1.into_owned()
+        };
+        calls.into_iter().map(client).collect()
+    }
+
+    /// How often the broker listed the identities.
+    pub(super) fn listings(&self) -> usize {
+        let mut calls = self.fake.calls();
+        calls.retain(|call| call.method == "GET" && call.path_and_query.ends_with(CREATE));
+        calls.len()
+    }
+
+    /// Send the approved `raw`, and do `meanwhile` once Tailscale has made its child and before
+    /// the broker knows that.
+    pub(super) async fn send_with(
+        &self,
+        operation: &Value,
+        raw: &Value,
+        meanwhile: impl AsyncFnOnce(),
+    ) -> TestResponse {
+        let gate = self.fake.hold_next(CREATE);
+        let made = async {
+            until("the child", || self.children().len() == 1).await;
+            meanwhile().await;
+            gate.open();
+        };
+        tokio::join!(self.send(operation, raw), made).0
     }
 
     /// How often the broker tried to delete a child.

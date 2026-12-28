@@ -75,8 +75,9 @@ impl Policy {
     }
 
     /// What `request` of `launch` is, before the owner is asked. Reads the backend only if
-    /// warden knows nothing of the tailnet yet, and then takes a place among the requests of the
-    /// agent first: one past its limits makes the broker read nothing.
+    /// warden knows nothing of the tailnet yet or would refuse the call for what it knows, which
+    /// the owner can have corrected since. It then takes a place among the requests of the agent
+    /// first: one past its limits makes the broker read nothing.
     ///
     /// # Errors
     /// A call that warden does not send, or that needs more than it can give; the limits of the
@@ -89,15 +90,15 @@ impl Policy {
         if !tailscale::is_call(request) {
             return Ok((Self::of(request, None)?, None));
         }
-        let mut place = None;
-        let target = if let Some(known) = state.ceilings.target(&launch.target) {
-            known
-        } else {
-            place = Some(state.requests.take_place(&launch.agent).await?);
-            tailnet(state, launch).await?
-        };
+        if let Some(known) = state.ceilings.target(&launch.target)
+            && let Ok(policy) = Self::within(state, &launch.target, request, &known)
+        {
+            return Ok((policy, None));
+        }
+        let place = state.requests.take_place(&launch.agent).await?;
+        let target = tailnet(state, launch).await?;
         let policy = Self::within(state, &launch.target, request, &target)?;
-        Ok((policy, place))
+        Ok((policy, Some(place)))
     }
 
     /// The same for the target as it is `now`, which was just read. The rule or the place that

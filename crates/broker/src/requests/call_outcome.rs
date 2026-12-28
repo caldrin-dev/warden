@@ -8,7 +8,6 @@ use warden_broker_proto::operation::OperationAccess;
 
 use super::RequestError;
 use crate::operation::EndedBy;
-use crate::tailscale::STAYS_SECS;
 
 /// What became of an approved call.
 #[derive(Debug, Clone)]
@@ -111,12 +110,10 @@ impl CallOutcome {
             Some(_) => Sent::Answered(200),
         };
         let answered: i64 = row.try_get("steps_answered")?;
-        let noted: Option<i64> = row.try_get("child_noted_at")?;
+        let token_until: Option<i64> = row.try_get("token_until")?;
         Ok(Some(Self {
             missing: row.try_get("missing")?,
-            token_until: noted
-                .map(|noted| noted.saturating_add(STAYS_SECS))
-                .filter(|until| *until > now),
+            token_until: token_until.filter(|until| *until > now),
             sent: Sent::of(
                 phase,
                 row.try_get("http_status")?,
@@ -135,13 +132,13 @@ impl CallOutcome {
     /// the call that can still work is told too.
     pub(crate) fn words(&self, call: &OperationAccess) -> String {
         let became = self.became(call);
-        let Some(until) = self.token_until else {
+        let until = self.token_until.map(jiff::Timestamp::from_second);
+        let Some(Ok(until)) = until else {
             return became;
         };
-        let secs = until.rem_euclid(86_400);
-        let (hour, minute) = (secs / 3600, secs % 3600 / 60);
         let became = became.trim_end_matches('.');
-        format!("{became}. Its token may still work until {hour:02}:{minute:02} UTC.")
+        let until = until.strftime("%Y-%m-%d %H:%M");
+        format!("{became}. Its token may still work until {until} UTC.")
     }
 
     fn became(&self, call: &OperationAccess) -> String {
@@ -156,8 +153,8 @@ impl CallOutcome {
         match (self.sent, self.registration) {
             (Sent::Refused(status), _) => match &self.missing {
                 Some(missing) => format!(
-                    "Not sent: warden may not give {missing} in {provider}. Nothing was changed, \
-                     and you can ask again."
+                    "Not sent: warden may not give {missing} in {provider}. Nothing was changed. You \
+                     can ask again once warden's parent identity there has it."
                 ),
                 None => not_sent(provider, status),
             },

@@ -333,7 +333,7 @@ async fn new_operation_is_status_only_and_cannot_be_substituted_at_send() {
         } else {
             let reply = result.unwrap();
             assert_eq!(reply.status, 201);
-            assert_eq!(reply.body, [] as [u8; 0]);
+            assert!(reply.body.is_empty());
             assert_eq!(reply.headers, [] as [(String, String); 0]);
         }
     }
@@ -386,7 +386,7 @@ async fn owner_bound_login_limits_management_lifetime_and_disclosure() {
         if field.is_empty() {
             let reply = result.unwrap();
             assert_eq!(reply.status, 409);
-            assert_eq!(reply.body, [] as [u8; 0]);
+            assert!(reply.body.is_empty());
             assert_eq!(
                 reply.headers,
                 vec![("x-nomad-index".to_owned(), "42".to_owned())]

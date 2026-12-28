@@ -90,7 +90,7 @@ impl Projection {
         let mut reply = Reply {
             status: response.status().as_u16(),
             headers: Vec::new(),
-            body: Vec::new(),
+            body: Zeroizing::default(),
         };
         if matches!(self, Self::Status | Self::NodeStatus) {
             return Some(reply);
@@ -142,7 +142,7 @@ impl Projection {
         {
             return None;
         }
-        reply.body = body.to_vec();
+        reply.body = body;
         Some(reply)
     }
 

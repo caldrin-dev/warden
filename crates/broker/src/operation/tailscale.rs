@@ -33,7 +33,12 @@ pub enum Refusal {
     Call,
     #[error("{UNTAGGED}")]
     Untagged,
+    #[error("{REWRITTEN}")]
+    Rewritten,
 }
+
+const REWRITTEN: &str = "warden cannot send this URL exactly as it is written: percent-encode \
+     characters such as ' (%27), and leave out the path segments . and ..";
 
 /// Why, for an agent.
 const UNTAGGED: &str = "this names no tag: Tailscale makes no auth key without one for warden, and \
@@ -59,12 +64,28 @@ pub struct Classification {
 /// that is an action of its own.
 ///
 /// # Errors
-/// As for [`classify`].
+/// As for [`classify`], and a URL that could not be sent exactly as the owner would approve it.
 pub fn classify_for(
     request: Request<'_>,
     target: &TailscaleTarget,
 ) -> Result<Classification, Refusal> {
-    with_own_login(classify(request, &target.tailnet)?, &target.parent)
+    let found = classify(request, &target.tailnet)?;
+    address(request, target)?;
+    with_own_login(found, &target.parent)
+}
+
+/// Where `request` goes at `target`.
+///
+/// # Errors
+/// [`Refusal::Rewritten`] if the URL would not be exactly the one of the request: the HTTP client
+/// takes only URLs in their normal form, in which some characters are escaped.
+fn address(request: Request<'_>, target: &TailscaleTarget) -> Result<url::Url, Refusal> {
+    let origin = target.origin.origin();
+    let address = format!("{}{}", origin.ascii_serialization(), request.path_and_query);
+    url::Url::parse(&address)
+        .ok()
+        .filter(|url| url.as_str() == address && url.origin() == origin && url.fragment().is_none())
+        .ok_or(Refusal::Rewritten)
 }
 
 /// `found`, with an action of its own if it is on the identity `parent`. The end of a client ID

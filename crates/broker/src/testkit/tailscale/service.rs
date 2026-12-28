@@ -74,8 +74,8 @@ struct Issued {
 
 /// What a test chose for the next call to a path.
 enum Script {
-    /// This status, before anything is done.
-    Fail(u16),
+    /// This status and these headers, before anything is done.
+    Fail(u16, Vec<(String, String)>),
     /// These headers and this body, in place of those of a success.
     Say(Vec<(String, String)>, String),
 }
@@ -109,6 +109,13 @@ fn take<T>(chosen: &mut Vec<(String, T)>, path: &str) -> Option<T> {
         path.ends_with(wanted) || (wanted.ends_with('/') && path.contains(wanted))
     })?;
     Some(chosen.remove(at).1)
+}
+
+fn pairs(headers: &[(&str, &str)]) -> Vec<(String, String)> {
+    let headers = headers.iter();
+    headers
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect()
 }
 
 fn path_of(call: &Received) -> &str {
@@ -159,14 +166,13 @@ impl Inner {
         }
     }
 
-    pub(super) fn fail_next(&mut self, path: &str, status: u16) {
-        self.scripted.push((path.to_owned(), Script::Fail(status)));
+    pub(super) fn fail_next(&mut self, path: &str, status: u16, headers: &[(&str, &str)]) {
+        let failure = Script::Fail(status, pairs(headers));
+        self.scripted.push((path.to_owned(), failure));
     }
 
     pub(super) fn answer_next(&mut self, path: &str, headers: &[(&str, &str)], body: &Value) {
-        let headers = headers.iter();
-        let headers = headers.map(|(name, value)| ((*name).to_owned(), (*value).to_owned()));
-        let answer = Script::Say(headers.collect(), body.to_string());
+        let answer = Script::Say(pairs(headers), body.to_string());
         self.scripted.push((path.to_owned(), answer));
     }
 
@@ -468,15 +474,19 @@ impl Inner {
         let say =
             |status: u16, message: String| Answer(status, Vec::new(), json!({"message": message}));
         let script = take(&mut self.scripted, path);
-        if let Some(Script::Fail(status)) = script {
+        if let Some(Script::Fail(status, headers)) = script {
             let body = String::from_utf8_lossy(&call.body);
-            return say(status, format!("refused [{bearer}] {body}"));
+            let message = format!("refused [{bearer}] {body}");
+            return Answer(status, headers, json!({"message": message}));
         }
         match (self.done(call, path, token), script) {
             (Err((status, message)), _) => say(status, message),
-            (Ok(body), Some(Script::Say(headers, chosen))) => {
+            (Ok(body), Some(Script::Say(mut headers, chosen))) => {
                 let id = body["id"].as_str().unwrap_or_default();
                 let chosen = chosen.replace("<token>", token).replace("<id>", id);
+                for (_, value) in &mut headers {
+                    *value = value.replace("<token>", token);
+                }
                 Answer(200, headers, serde_json::from_str(&chosen).expect("JSON"))
             }
             (Ok(body), _) => Answer(200, Vec::new(), body),

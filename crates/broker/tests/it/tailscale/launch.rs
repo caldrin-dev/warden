@@ -3,11 +3,10 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http::StatusCode;
 use serde_json::{Value, json};
-use warden_broker::testkit::tailscale::TOKEN_PREFIX;
+use warden_broker::testkit::tailscale::{TAILNET, TOKEN_PREFIX};
 
-use super::calls::{Calls, SCOPES, auth_key, bearer, devices, request};
+use super::calls::{Calls, DEVICES, SCOPES, auth_key, bearer, devices, request};
 
-const DEVICES: &str = "/api/v2/tailnet/-/devices";
 const KEYS: &str = "/api/v2/tailnet/-/keys";
 
 #[tokio::test]
@@ -95,6 +94,73 @@ async fn an_answer_that_repeats_the_token_is_withheld() {
     let history = calls.history().await;
     assert!(history.contains("Call started, no answer yet"), "{history}");
     assert!(!history.contains(TOKEN_PREFIX));
+}
+
+/// Each of these could not be passed on whole, or would give the token away.
+#[tokio::test]
+async fn an_answer_that_cannot_be_passed_on_whole_is_withheld() {
+    let short = json!({"devices":[]});
+    let long = json!({"devices":"a".repeat(1024 * 1024)});
+    let twice = [("etag", "\"a\""), ("etag", "\"b\"")];
+    for (what, headers, body) in [
+        ("too long", &[][..], &long),
+        ("encoded", &[("content-encoding", "gzip")], &short),
+        ("a header twice", &twice, &short),
+        ("the token in a header", &[("etag", "\"<token>\"")], &short),
+    ] {
+        let calls = Calls::new(SCOPES).await;
+        calls
+            .fake
+            .answer_next_with_headers("/devices", headers, body);
+        let sent = calls.run(&devices()).await;
+        assert_eq!(sent.status, StatusCode::SERVICE_UNAVAILABLE, "{what}");
+        assert!(!sent.body.contains(TOKEN_PREFIX), "{what}");
+        assert_eq!(calls.sent(DEVICES).len(), 1, "{what}");
+        calls.childless().await;
+        let history = calls.history().await;
+        assert!(history.contains("Call started, no answer yet"), "{what}");
+    }
+}
+
+/// The owner would approve a URL that warden cannot send.
+#[tokio::test]
+async fn a_url_that_would_be_changed_on_the_way_is_refused_with_the_reason() {
+    let calls = Calls::new(SCOPES).await;
+    for path in [
+        "/api/v2/tailnet/-/devices?fields='all'",
+        "/api/v2/tailnet/-/./devices",
+        "/api/v2/device/n{1}CNTRL",
+    ] {
+        let refused = calls.create(&request("GET", path, "")).await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN, "{path}");
+        let said = "cannot send this URL exactly as it is written";
+        assert!(refused.body.contains(said), "{path}: {}", refused.body);
+    }
+    assert_eq!(calls.requests().await, 0);
+    let escaped = "/api/v2/tailnet/-/devices?fields=%27all%27";
+    let sent = calls.run(&request("GET", escaped, "")).await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.body);
+    assert_eq!(calls.sent(escaped).len(), 1);
+}
+
+/// The broker remembers the target, and the owner can correct its item at any time.
+#[tokio::test]
+async fn a_changed_tailnet_is_known_to_the_next_call_that_names_it() {
+    const OLD: &str = "old.example.ts.net";
+    let calls = Calls::new(SCOPES).await;
+    let right = calls.fake.target(&calls.parent);
+    let wrong = calls.fake.target_in(OLD, &calls.parent);
+    let backend = &calls.broker.backend;
+    backend.set_tailscale("tailnet-01", Some(wrong));
+    let named = |tailnet: &str| request("GET", &format!("/api/v2/tailnet/{tailnet}/devices"), "");
+    let (old, new) = (named(OLD), named(TAILNET));
+    let _ = calls.propose(&old).await;
+    assert_eq!(calls.create(&new).await.status, StatusCode::FORBIDDEN);
+
+    backend.set_tailscale("tailnet-01", Some(right));
+    let sent = calls.run(&new).await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.body);
+    assert_eq!(calls.create(&old).await.status, StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]

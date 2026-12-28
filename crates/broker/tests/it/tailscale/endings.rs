@@ -4,14 +4,10 @@
 use http::StatusCode;
 use serde_json::json;
 use warden_broker::testkit::wait::until;
+use warden_broker::testkit::{break_audit_log, repair_audit_log};
 
-use super::calls::{Calls, SCOPES, devices};
+use super::calls::{CREATE, Calls, DEVICES, EXCHANGE, SCOPES, devices};
 use super::ceiling::{Sweep, kept_of};
-
-const DEVICES: &str = "/api/v2/tailnet/-/devices";
-/// Where a child is made. The fake takes the end of a path.
-const CREATE: &str = "/keys";
-const EXCHANGE: &str = "/token-exchange";
 
 /// The call `devices()` that a refusal of Tailscale's stopped with `status`, which the agent and
 /// the owner are told.
@@ -86,9 +82,9 @@ async fn a_scope_the_ceiling_lost_is_not_sent_and_names_the_scope() {
     let sent = calls.send(&operation, &devices()).await;
     assert_eq!(sent.status, StatusCode::SERVICE_UNAVAILABLE);
     let said = "Not sent: warden may not give devices:core:read in Tailscale. Nothing was \
-                changed, and you can ask again.";
+                changed. You can ask again once warden's parent identity there has it.";
     assert!(sent.body.contains(said), "{}", sent.body);
-    let history = calls.history().await;
+    let history = calls.history().await.replace("&#39;", "'");
     assert!(history.contains(said), "{history}");
     assert_eq!(calls.sent(DEVICES).len(), 0);
     calls.childless().await;
@@ -161,26 +157,154 @@ async fn a_caller_timeout_before_the_call_deletes_the_child() {
     assert_eq!(calls.sent(DEVICES).len(), 0);
 }
 
+/// Tailscale made the child and gives no token of it, so none can still work, also while the
+/// child is there.
 #[tokio::test]
-async fn a_failed_delete_is_retried_and_history_says_the_token_may_work() {
+async fn a_refused_child_exchange_is_not_sent_and_no_token_may_work() {
     let calls = Calls::new(SCOPES).await;
-    calls.fail_deletions();
+    let operation = calls.approved(&devices()).await;
+    let refuse = async || {
+        calls.fake.fail_next(EXCHANGE, 429);
+        calls.fail_deletion(500, &[]);
+    };
+    let sent = calls.send_with(&operation, &devices(), refuse).await;
+    let said = "Not sent: Tailscale refused warden's own login (429). Nothing was changed, and \
+                you can ask again.";
+    assert!(sent.body.contains(said), "{}", sent.body);
+    assert!(!sent.body.contains("may still work"), "{}", sent.body);
+    assert_eq!(calls.sent(DEVICES).len(), 0);
+    calls.settled().await;
+    assert_eq!(calls.children().len(), 1);
+    let history = calls.history().await.replace("&#39;", "'");
+    assert!(history.contains(said), "{history}");
+    assert!(!history.contains("may still work"), "{history}");
+
+    calls.broker.clock.advance(60);
+    let sweep = Sweep::start(&calls.broker);
+    calls.childless().await;
+    sweep.stop().await;
+}
+
+/// An error of Tailscale's own does not say that there is no token.
+#[tokio::test]
+async fn an_error_on_the_child_exchange_says_that_a_token_may_work() {
+    let calls = Calls::new(SCOPES).await;
+    let operation = calls.approved(&devices()).await;
+    let fail = async || {
+        calls.fake.fail_next(EXCHANGE, 503);
+        calls.fail_deletion(500, &[]);
+    };
+    let sent = calls.send_with(&operation, &devices(), fail).await;
+    assert!(sent.body.contains("Not sent: "), "{}", sent.body);
+    calls.settled().await;
+    let history = calls.history().await;
+    assert!(history.contains("Its token may still work"), "{history}");
+    assert_eq!(calls.sent(DEVICES).len(), 0);
+}
+
+/// Without a record of the child, nobody could tell what its token is of.
+#[tokio::test]
+async fn a_child_that_cannot_be_recorded_gets_no_token_and_is_deleted() {
+    let calls = Calls::new(SCOPES).await;
+    let operation = calls.approved(&devices()).await;
+    let pool = &calls.broker.state().pool;
+    let fail = async || break_audit_log(pool).await;
+    let sent = calls.send_with(&operation, &devices(), fail).await;
+    assert_ne!(sent.status, StatusCode::OK, "{}", sent.body);
+    calls.settled().await;
+    assert_eq!(calls.children().len(), 0);
+    assert_eq!(calls.sent(DEVICES).len(), 0);
+    let mut exchanged = calls.exchanged();
+    exchanged.retain(|client| *client != calls.parent);
+    assert_eq!(exchanged, Vec::<String>::new());
+    repair_audit_log(pool).await;
+}
+
+/// The owner of the item changes it while the broker makes the child.
+#[tokio::test]
+async fn a_target_that_changes_before_the_call_sends_nothing() {
+    let calls = Calls::new(SCOPES).await;
+    let operation = calls.approved(&devices()).await;
+    let other = calls.fake.add_parent(SCOPES, &["tag:ci", "tag:web"]);
+    let gate = calls.fake.hold_next(CREATE);
+    let change = async {
+        until("the child", || calls.children().len() == 2).await;
+        let target = calls.fake.target(&other);
+        calls
+            .broker
+            .backend
+            .set_tailscale("tailnet-01", Some(target));
+        gate.open();
+    };
+    let list = devices();
+    let (sent, ()) = tokio::join!(calls.send(&operation, &list), change);
+    assert_ne!(sent.status, StatusCode::OK, "{}", sent.body);
+    calls.rows("deleted_at IS NOT NULL", 1).await;
+    let left: Vec<String> = calls.children().into_iter().map(|c| c.id).collect();
+    assert_eq!(left, [other]);
+    assert_eq!(calls.sent(DEVICES).len(), 0);
+}
+
+/// What Tailscale refused a moment ago it refuses again, so the next try is the sweep's.
+#[tokio::test]
+async fn a_failed_delete_is_tried_again_after_a_minute() {
+    let calls = Calls::new(SCOPES).await;
+    calls.fail_deletion(500, &[]);
     let sent = calls.run(&devices()).await;
     assert_eq!(sent.status, StatusCode::OK, "{}", sent.body);
     calls.settled().await;
-    assert_eq!(calls.deletions(), 2);
+    assert_eq!(calls.deletions(), 1);
     let history = calls.history().await;
     assert!(
         history.contains("Completed. Its token may still work until "),
         "{history}"
     );
 
-    // The sweep has the last word, once no call can still use it.
-    calls.broker.clock.advance(600);
     let sweep = Sweep::start(&calls.broker);
+    until("the first sweep", || calls.listings() == 1).await;
+    calls.settled().await;
+    assert_eq!(calls.deletions(), 1);
+    calls.broker.clock.advance(60);
     calls.childless().await;
+    assert_eq!(calls.deletions(), 2);
     sweep.stop().await;
     let history = calls.history().await;
     assert!(history.contains("Completed"), "{history}");
     assert!(!history.contains("may still work"), "{history}");
+}
+
+/// Whichever step of the deletion Tailscale limits, and if the sweep's try is refused too.
+#[tokio::test]
+async fn a_delete_waits_as_long_as_tailscale_asks() {
+    let calls = Calls::new(SCOPES).await;
+    let operation = calls.approved(&devices()).await;
+    let gate = calls.fake.hold_next("/devices");
+    let limit = async {
+        until("the call", || calls.sent(DEVICES).len() == 1).await;
+        let headers = [("retry-after", "120")];
+        calls.fake.fail_next_with_headers(EXCHANGE, 429, &headers);
+        gate.open();
+    };
+    let list = devices();
+    let (sent, ()) = tokio::join!(calls.send(&operation, &list), limit);
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.body);
+    calls.settled().await;
+    assert_eq!(calls.deletions(), 0);
+
+    calls.broker.clock.advance(119);
+    let sweep = Sweep::start(&calls.broker);
+    until("the first sweep", || calls.listings() == 1).await;
+    calls.settled().await;
+    assert_eq!(calls.deletions(), 0);
+    let child = calls.children()[0].id.clone();
+    let headers = [("retry-after", "Thu, 01 Jan 2099 00:00:00 GMT")];
+    calls.fake.fail_next_with_headers(&child, 429, &headers);
+    calls.broker.clock.advance(1);
+    until("the refused deletion", || calls.deletions() == 1).await;
+    calls.settled().await;
+    assert_eq!(calls.children().len(), 1);
+    // Never longer than until the next sweep.
+    calls.broker.clock.advance(600);
+    calls.childless().await;
+    sweep.stop().await;
 }

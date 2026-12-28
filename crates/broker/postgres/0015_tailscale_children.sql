@@ -37,6 +37,10 @@ BEGIN
         -- The scope or the tag that the call needed and warden may not give, if that ended it.
         missing TEXT,
         noted_at BIGINT NOT NULL,
+        -- Until when a token of it can work. Without it, there is no such token.
+        token_until BIGINT,
+        -- When to try again to delete it, as its call is over and Tailscale refused.
+        delete_after BIGINT,
         -- When warden knew that there is none, or none any more.
         deleted_at BIGINT
     );

@@ -8,7 +8,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::time::Duration;
 
-use http::header::{ACCEPT_ENCODING, AUTHORIZATION, CONTENT_TYPE};
+use http::header::{ACCEPT_ENCODING, AUTHORIZATION, CONTENT_TYPE, RETRY_AFTER};
 use http::{HeaderValue, Method};
 use reqwest::{RequestBuilder, Url};
 use serde::Deserialize;
@@ -62,13 +62,40 @@ impl fmt::Debug for Token {
     }
 }
 
-/// A step that Tailscale refused, with its status, or that failed before a usable answer. The
-/// text is the scope or tag that Tailscale would not give, if it named one that was asked.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Refusal(pub Option<u16>, pub Option<String>);
+/// A step that Tailscale refused, or that failed before a usable answer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Refusal {
+    /// Tailscale's status, if it refused.
+    pub status: Option<u16>,
+    /// The scope or tag that Tailscale would not give, if it named one that was asked.
+    pub missing: Option<String>,
+    /// For how many seconds Tailscale asks to be left alone, if it does.
+    pub retry_after: Option<i64>,
+}
+
+impl Refusal {
+    /// The refusal with `status` that says nothing else.
+    #[must_use]
+    pub const fn of(status: u16) -> Self {
+        Self {
+            status: Some(status),
+            ..NO_ANSWER
+        }
+    }
+
+    /// Whether it says that nothing was done. An error of Tailscale's own does not say how far
+    /// it got, nor does 408, for a call that took too long.
+    pub(crate) const fn is_clear(&self) -> bool {
+        matches!(self.status, Some(400..=407 | 409..=499))
+    }
+}
 
 /// There was no answer, or none that warden can use.
-const NO_ANSWER: Refusal = Refusal(None, None);
+pub(super) const NO_ANSWER: Refusal = Refusal {
+    status: None,
+    missing: None,
+    retry_after: None,
+};
 
 /// The identity to make for one approved call.
 #[derive(Debug, Clone, Copy)]
@@ -230,22 +257,42 @@ struct Said {
     message: String,
 }
 
-/// An answer: its status and its body, without the secret that the call carried.
-struct Answer(u16, Zeroizing<Vec<u8>>);
+struct Answer {
+    status: u16,
+    /// Without the secret that the call carried.
+    body: Zeroizing<Vec<u8>>,
+    /// The header `retry-after`.
+    retry_after: Option<HeaderValue>,
+}
 
-impl Answer {
-    /// The body of a success.
-    fn accepted(self, step: &'static str) -> Result<Zeroizing<Vec<u8>>, Refusal> {
-        match self.0 {
-            200..=299 => Ok(self.1),
-            status => Err(refused(step, status, None)),
+impl Api<'_> {
+    /// The body of `answer`, if that is a success.
+    fn accepted(&self, step: &'static str, answer: Answer) -> Result<Zeroizing<Vec<u8>>, Refusal> {
+        match answer.status {
+            200..=299 => Ok(answer.body),
+            _ => Err(self.refused(step, &answer, None)),
+        }
+    }
+
+    fn refused(&self, step: &'static str, answer: &Answer, missing: Option<String>) -> Refusal {
+        let status = answer.status;
+        tracing::warn!(step, status, "Tailscale refused a call of warden's own");
+        let retry_after = answer.retry_after.as_ref();
+        Refusal {
+            status: Some(status),
+            missing,
+            retry_after: retry_after.and_then(|value| seconds(value, self.clock.now())),
         }
     }
 }
 
-fn refused(step: &'static str, status: u16, named: Option<String>) -> Refusal {
-    tracing::warn!(step, status, "Tailscale refused a call of warden's own");
-    Refusal(Some(status), named)
+/// How many seconds after `now` the header `retry-after` names, as a number or as a date.
+fn seconds(value: &HeaderValue, now: i64) -> Option<i64> {
+    let text = value.to_str().ok()?.trim();
+    text.parse().ok().or_else(|| {
+        let date = jiff::fmt::rfc2822::parse(text).ok()?;
+        Some(date.timestamp().as_second().saturating_sub(now))
+    })
 }
 
 /// The answer cannot be used. The cause goes to the log without any of its text.
@@ -309,7 +356,7 @@ impl<'a> Api<'a> {
             .request(Method::POST, &["oauth", "token-exchange"])?
             .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(form.as_bytes().to_vec());
-        let body = send(STEP, request, &pass).await?.accepted(STEP)?;
+        let body = self.accepted(STEP, send(STEP, request, &pass).await?)?;
         let token = read_as::<Exchanged<'_>>(STEP, &body)?.access_token;
         let usable = (1..=MAX_TOKEN).contains(&token.len())
             && token.bytes().all(|byte| byte.is_ascii_graphic());
@@ -353,10 +400,10 @@ impl<'a> Api<'a> {
         });
         let request = self.keys(Method::POST, parent, None)?.json(&identity);
         let answer = send(STEP, request, &parent.0).await?;
-        if matches!(answer.0, 400 | 403) {
-            return Err(refused(STEP, answer.0, named(&answer.1, child)));
+        if matches!(answer.status, 400 | 403) {
+            return Err(self.refused(STEP, &answer, named(&answer.body, child)));
         }
-        let made: Value = read_as(STEP, &answer.accepted(STEP)?)?;
+        let made: Value = read_as(STEP, &self.accepted(STEP, answer)?)?;
         let id = made["id"].as_str().filter(|id| is_identity_id(id));
         let id = id.ok_or_else(|| unusable(STEP))?;
         if Entry::deserialize(&made).is_ok_and(|entry| entry.is(child)) {
@@ -386,10 +433,10 @@ impl<'a> Api<'a> {
         const STEP: &str = "deleting an identity";
         let request = self.keys(Method::DELETE, parent, Some(id))?;
         let answer = send(STEP, request, &parent.0).await?;
-        if answer.0 == 404 {
+        if answer.status == 404 {
             return Ok(());
         }
-        answer.accepted(STEP).map(drop)
+        self.accepted(STEP, answer).map(drop)
     }
 
     /// The scopes and tags of the identity `id`.
@@ -400,7 +447,7 @@ impl<'a> Api<'a> {
     pub async fn read(&self, parent: &Token, id: &str) -> Result<Ceiling, Refusal> {
         const STEP: &str = "reading an identity";
         let request = self.keys(Method::GET, parent, Some(id))?;
-        let body = send(STEP, request, &parent.0).await?.accepted(STEP)?;
+        let body = self.accepted(STEP, send(STEP, request, &parent.0).await?)?;
         let entry: Entry = read_as(STEP, &body)?;
         if entry.end.is_over() {
             tracing::warn!("the identity that warden reads was deleted or has expired");
@@ -426,7 +473,7 @@ impl<'a> Api<'a> {
     pub async fn children(&self, parent: &Token) -> Result<Listing, Refusal> {
         const STEP: &str = "listing the identities";
         let request = self.keys(Method::GET, parent, None)?;
-        let body = send(STEP, request, &parent.0).await?.accepted(STEP)?;
+        let body = self.accepted(STEP, send(STEP, request, &parent.0).await?)?;
         let mut listing = Listing {
             children: Vec::new(),
             skipped: 0,
@@ -498,11 +545,16 @@ async fn send(
         })
     })?;
     let status = response.status();
+    let retry_after = response.headers().get(RETRY_AFTER).cloned();
     let body = match github_http::read_answer(response, MAX_BYTES).await {
         Ok(body) => body,
         Err(_) if !status.is_success() => Zeroizing::default(),
         Err(_) => return Err(failed("the answer is cut, encoded or over 256 KiB")),
     };
     let (body, _) = redact(&body, &Needles::new(secret, ""));
-    Ok(Answer(status.as_u16(), Zeroizing::new(body)))
+    Ok(Answer {
+        status: status.as_u16(),
+        body: Zeroizing::new(body),
+        retry_after,
+    })
 }
