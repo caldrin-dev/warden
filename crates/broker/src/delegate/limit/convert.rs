@@ -42,18 +42,15 @@ pub async fn from_delegate(
     let scopes = parse(policy.as_bytes())
         .with_context(|| format!("the stored ceiling of {delegate} cannot be read"))?;
 
-    let converted: Vec<_> = scopes.iter().map(|scope| (scope, entry(scope))).collect();
     // A ceiling may give two repositories one ID, and an enrolment may not: only one of the names
-    // can be right, and the ceiling does not say which.
+    // can be right, and the ceiling does not say which. Every entry counts here, also one that is
+    // left out for another reason.
     let mut names = HashMap::new();
     let mut ambiguous = HashSet::new();
-    for entry in converted
-        .iter()
-        .filter_map(|(_, entry)| entry.as_ref().ok())
-    {
-        if let Some(id) = entry.repository_id {
-            let first = names.entry(id).or_insert(&entry.repository);
-            if *first != &entry.repository {
+    for scope in &scopes {
+        if let Some(id) = scope.repository_id {
+            let first = names.entry(id).or_insert(&scope.repository);
+            if *first != &scope.repository {
                 ambiguous.insert(id);
             }
         }
@@ -61,8 +58,8 @@ pub async fn from_delegate(
 
     let mut entries = Vec::new();
     let mut left_out = Vec::new();
-    for (scope, entry) in converted {
-        let entry = entry.and_then(|entry| match entry.repository_id {
+    for scope in &scopes {
+        let entry = entry(scope).and_then(|entry| match scope.repository_id {
             Some(id) if ambiguous.contains(&id) => {
                 Err("the ceiling gives its repository_id to another repository too")
             }
@@ -88,7 +85,7 @@ fn entry(scope: &Scope) -> Result<Entry, &'static str> {
         }
         Permission::GithubRest { .. } => {
             return Err(
-                "it is for one path of GitHub's API, and a launcher is enrolled for a right on all",
+                "it is for every call of one method and path, which a launcher cannot be enrolled for",
             );
         }
         Permission::Github { right } => MayAsk::Github {

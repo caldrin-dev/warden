@@ -160,7 +160,7 @@ project, never for one session. It has one permission:
 
 | `kind` | Other fields | What it is |
 |---|---|---|
-| `github` | `right` | Calls of GitHub's API that need this one right, such as `issues:write`. A sensitive one is refused. |
+| `github` | `right` | The [GitHub calls that Warden classifies](native-controller.md#operator-setup) as needing this right, such as `issues:write`, the same as a delegate's `github`. A sensitive one is refused. |
 | `fetch` | | Fetching from the repository. |
 | `push` | `prefix` | Pushing to the branches that start with `prefix`, such as `topic/`. |
 | `api` | `service`, `method`, `prefix` | Calls of an API secret with one method, at the path `prefix` and below. |
@@ -169,12 +169,15 @@ project, never for one session. It has one permission:
 
 - **The `prefix` of `push`** ends in `/` and does not start with it. Each segment has only ASCII letters,
   digits, `-` and `_`, and none is empty. It has at most 160 bytes.
+- **The fixed limits of a delegate's `push` will hold for a launcher too:** one branch update that deletes
+  nothing, no tags, not the default branch, not protected branches, no branch rules and no push options.
 - **The `method` of `api`** is `GET`, `HEAD`, `POST`, `PUT`, `PATCH` or `DELETE`.
 - **The `prefix` of `api`** starts with `/`. It is printable ASCII without spaces, `%`, `?`, `#`, `;` or `\`,
   and has no `//` and no segment `.` or `..`. It has at most 512 bytes.
 
-**`push` does not limit what `github` allows.** `contents:write` is an ordinary permission, with which GitHub's
-API writes to any branch: enrolled beside `push`, it is not held to the branches of its `prefix`.
+**The `prefix` of `push` does not limit `github`.** Through `github`, `contents:write` will reach a branch only
+by merging a pull request at an exact head SHA. The pull request's base can be any branch that GitHub lets the
+App merge into, also one outside the `prefix`.
 
 `github`, `fetch` and `push` need `repository_id`, the ID that GitHub gives the repository, so that another
 repository that later gets the name is not meant. The others refuse it. In the whole list, one repository has
