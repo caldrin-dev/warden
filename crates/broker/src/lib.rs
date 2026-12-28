@@ -18,7 +18,7 @@ use crate::requests::{Clock, Requests};
 pub mod agents;
 pub mod api;
 pub mod approval;
-mod apps;
+pub mod apps;
 pub mod audit;
 pub mod audit_throttle;
 mod background;

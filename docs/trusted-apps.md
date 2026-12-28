@@ -4,7 +4,8 @@ A trusted app is a program that you trust for one or two roles, by a key of its 
 app's machine asks for it, and you approve it with your passkey, for a time that you choose.
 
 **Nothing uses the roles yet.** This version keeps the app, its key and its roles. An app can sign one
-call, which [reads its own roles](#calling-warden). There is no page that lists the apps.
+call, which [reads its own roles](#calling-warden). You [see and remove the apps](#seeing-and-removing-apps)
+on a page of their own.
 
 ## Roles
 
@@ -29,7 +30,23 @@ Whoever has that key is the app.
 
 ## Asking
 
-An agent sends an ordinary [request](agent-protocol.md#post-v1requests), signed with its own key:
+An agent asks with the `warden` command, in three steps:
+
+```sh
+warden request app desk-app --role approval_screen --public-key app_key.pub --print-message > message
+ssh-keygen -Y sign -n warden-app-enrolment-v1 -f app_key < message > proof
+warden request app desk-app --role approval_screen --public-key app_key.pub --proof proof \
+  --for 30d --goal "Show waiting requests at my desk"
+```
+
+The first prints what the app has to sign and asks nobody. The app does the second with its private key,
+which the agent never needs. The third asks you and waits. `--proof` takes that file, or the base64 in it on
+one line; anything else is refused before it leaves the machine. A broker that does not know trusted apps
+gets no request: the command says that `this broker is too old`.
+
+### The request
+
+The command sends an ordinary [request](agent-protocol.md#post-v1requests), signed with the agent's own key:
 
 ```json
 {"goal":"Show waiting requests at my desk","window":"30d",
@@ -99,6 +116,35 @@ the same:
 - `401`: no app has this key, or the app was removed. The answer does not say which.
 - `503`: the broker's clock is unusable, so it cannot tell which roles have ended.
 
+## Seeing and removing apps
+
+On **Access**, **Manage apps** opens the list. Each app shows its name, the whole fingerprint of its
+key, and every role that it was given, with when the role ends, ended or was removed. Removed apps stay in
+the list, after the others.
+
+- **Remove the launcher role** or **Remove the approval screen role** ends that role. The app stays trusted with its
+  key, and can ask for the role again.
+- **Remove app** ends all of it: warden refuses the app's next call, and never trusts that key again.
+
+Removing asks you to confirm and needs no passkey, as it only ends access. On the server, these commands do
+the same, also while the web page cannot be reached:
+
+```sh
+warden-server app list
+warden-server app remove desk-app --role launcher
+warden-server app remove desk-app
+```
+
+Each removal has an entry `trusted_app_removed` in the audit log. If the log cannot be written, the removal
+still counts and its entry waits in the database. If the entry cannot be stored there either, nothing is
+removed and you get an error.
+
+You can remove apps while the server's clock is wrong. The removal then has no time, and warden cannot
+tell whether a role had ended before it. So the role that you remove, or every role of the app that you
+remove, then reads as revoked in its status and in History, also one that expired long before: to call it
+expired could say that the app had it for longer than it did. An approval that a later one had already
+replaced, and a role that you had already removed, read as before.
+
 ## When it ends
 
 A role stops at its end. **An app whose roles have all ended can still sign calls and read itself until it is
@@ -106,8 +152,10 @@ removed, and holds no role.** A removed app can do neither.
 
 The agent that asked reads the state of the role [by the ID of its
 request](agent-protocol.md#get-v1requestsid-long-poll): `allowed` with its end, `expired` after that, and
-`revoked` if a later approval of the same role replaced it before its end. A role that expired stays
-`expired`, also when you approve it again. Revoking that agent does not end the role: it is the app's, not
-the agent's.
+`revoked` if you removed the role or the app before its end, or a later approval of the same role replaced
+it. A role that expired stays `expired` when you approve it again. It also stays so when you remove it or
+its app, unless the server's clock is wrong then: warden cannot tell that the role had expired, and [says
+`revoked`](#seeing-and-removing-apps). Revoking that agent does not end the role: it is the app's, not the
+agent's.
 
 History shows you the same: when the role expires or expired, or when it was revoked.

@@ -11,7 +11,7 @@ use warden_broker_proto::signing::Audience;
 use warden_broker_proto::{AgentName, Goal, Id, SecretName, SessionLabel, TargetName};
 
 use crate::needs::{ApiNeed, GithubNeed, NomadNeed, ReleaseNeed, SigningNeed, SshNeed};
-use crate::request::SetArgs;
+use crate::request::{AppNeed, SetArgs};
 use crate::request_context::RequestContext;
 use crate::{http, ssh_config};
 
@@ -411,6 +411,15 @@ pub(crate) enum RequestKind {
         /// What the access is for, shown to the owner.
         #[arg(long)]
         goal: Goal,
+        #[command(flatten)]
+        context: RequestContext,
+    },
+    /// Trust in an app, by the app's own key and for one role: a launcher, or a screen that
+    /// shows the waiting requests. The app signs a message first, which --print-message prints.
+    /// Only the owner's passkey approves it, and it gives this agent nothing.
+    App {
+        #[command(flatten)]
+        need: AppNeed,
         #[command(flatten)]
         context: RequestContext,
     },

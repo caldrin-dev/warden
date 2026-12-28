@@ -429,6 +429,92 @@ async fn a_passkey_stays_when_the_audit_log_cannot_be_opened() {
     assert!(listed.contains("passkey-1"), "{listed}");
 }
 
+/// The app `desk-app`, trusted as a launcher until long from now and as an approval screen until
+/// 1970, and `old-app`, which was removed before its role ended.
+fn with_apps() -> Server {
+    let server = Server::new();
+    server.succeeds(&["agent", "add", "build-agent"]);
+    server.change(
+        "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, approval_token_hash, \
+             status, created_at, expires_at) \
+         SELECT id, 'build-agent', 'fp', id, '{}', id, 'approved', 1, 2 \
+         FROM unnest(ARRAY['ask-1', 'ask-2', 'ask-3']) AS id; \
+         INSERT INTO trusted_apps (id, name, public_key, key_fingerprint, created_at, removed_at) \
+         VALUES ('0123456789abcdef0123456789abcdef', 'desk-app', 'key', 'SHA256:one', 1, NULL), \
+                ('fedcba9876543210fedcba9876543210', 'old-app', 'key', 'SHA256:two', 1, 5); \
+         INSERT INTO trusted_app_roles (request_id, app_id, role, passkey_id, approved_at, ends_at) \
+         VALUES ('ask-1', '0123456789abcdef0123456789abcdef', 'launcher', 'p', 1, 99999999999), \
+                ('ask-2', '0123456789abcdef0123456789abcdef', 'approval_screen', 'p', 1, 9), \
+                ('ask-3', 'fedcba9876543210fedcba9876543210', 'launcher', 'p', 1, 9)",
+    );
+    server
+}
+
+#[test]
+fn removing_a_role_or_an_app_ends_it_and_is_on_record() {
+    let server = with_apps();
+    let listed = stdout(&server.succeeds(&["app", "list"]));
+    let expected = "desk-app\tcreated@1\ttrusted\tSHA256:one\t\
+                    approval_screen:ended@9,launcher:ends@99999999999\n\
+                    old-app\tcreated@1\tremoved@5\tSHA256:two\tlauncher:removed@5\n";
+    assert_eq!(listed, expected);
+
+    let remove = ["app", "remove", "desk-app", "--role", "launcher"];
+    let removed = server.succeeds(&remove);
+    let said = stderr(&removed);
+    assert!(said.contains("the launcher role of desk-app"), "{said}");
+    let listed = stdout(&server.succeeds(&["app", "list"]));
+    assert!(listed.contains("launcher:removed@"), "{listed}");
+    assert!(listed.contains("\ttrusted\t"), "{listed}");
+    let again = server.run(&remove);
+    assert!(!again.status.success());
+    assert!(stderr(&again).contains("desk-app"), "{}", stderr(&again));
+    assert_eq!(server.audited("trusted_app_removed"), 1);
+
+    server.succeeds(&["app", "remove", "desk-app"]);
+    let listed = stdout(&server.succeeds(&["app", "list"]));
+    assert!(!listed.contains("\ttrusted\t"), "{listed}");
+    for name in ["desk-app", "old-app", "no-such-app"] {
+        let gone = server.run(&["app", "remove", name]);
+        assert!(!gone.status.success());
+        let said = stderr(&gone);
+        assert!(said.contains("no trusted app is named"), "{said}");
+    }
+    assert_eq!(server.audited("trusted_app_removed"), 2);
+    assert_eq!(waiting(&server), [] as [String; 0]);
+}
+
+/// A removed app leaves its name free, and the command means the app that has it now.
+#[test]
+fn removing_by_name_ends_the_app_that_is_trusted_not_a_removed_one() {
+    let server = with_apps();
+    server.change(
+        "INSERT INTO trusted_apps (id, name, public_key, key_fingerprint, created_at) \
+         VALUES ('00000000000000000000000000000001', 'old-app', 'key', 'SHA256:three', 2)",
+    );
+    server.succeeds(&["app", "remove", "old-app"]);
+    let listed = stdout(&server.succeeds(&["app", "list"]));
+    let line = |key: &str| listed.lines().find(|line| line.contains(key)).unwrap();
+    assert!(line("SHA256:two").contains("\tremoved@5\t"), "{listed}");
+    assert!(line("SHA256:three").contains("\tremoved@"), "{listed}");
+    assert!(line("SHA256:one").contains("\ttrusted\t"), "{listed}");
+}
+
+/// As for an agent: nothing about the log can keep the app.
+#[tokio::test]
+async fn an_app_is_removed_even_if_the_audit_log_cannot_be_opened() {
+    let server = with_apps();
+    break_audit_log(&store::open(&server.path("db.sqlite")).await.unwrap()).await;
+    let output = server.run(&["app", "remove", "desk-app"]);
+    assert_eq!(output.status.code(), Some(1));
+    let said = stderr(&output);
+    assert!(said.contains("NOT in the audit log"), "{said}");
+    assert!(said.contains("trusted_app_removed"), "{said}");
+    assert_eq!(waiting(&server).len(), 1);
+    let listed = stdout(&server.succeeds(&["app", "list"]));
+    assert!(!listed.contains("\ttrusted\t"), "{listed}");
+}
+
 /// The write end of a pipe nothing reads any more, as after `| head` left.
 fn closed() -> std::io::PipeWriter {
     let (reader, writer) = std::io::pipe().unwrap();

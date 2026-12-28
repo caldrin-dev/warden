@@ -349,18 +349,20 @@ impl Client {
         json(resp, StatusCode::OK).await
     }
 
-    /// The agent's pending requests, operations of `warden launch` and permissions for them
-    /// included, or `None` from a broker too old to list them, which answers 405 on that route.
+    /// The agent's pending requests, operations of `warden launch`, permissions for them and
+    /// requests to trust an app included, or `None` from a broker too old to list them, which
+    /// answers 405 on that route.
     ///
     /// # Errors
     /// If the server is unreachable or refuses.
     pub(crate) async fn pending(&self) -> Result<Option<Vec<PendingRequest>>, CallError> {
         let mut url = self.url("v1/requests")?;
-        // The broker leaves both out unless the client says that it knows them. An older
+        // The broker leaves these out unless the client says that it knows them. An older
         // broker, which has none in this list, ignores it.
         url.query_pairs_mut()
             .append_pair("operations", "true")
-            .append_pair("permissions", "true");
+            .append_pair("permissions", "true")
+            .append_pair("trusted_apps", "true");
         let resp = self.call(Method::GET, url, None).await?;
         if resp.status() == StatusCode::METHOD_NOT_ALLOWED {
             return Ok(None);

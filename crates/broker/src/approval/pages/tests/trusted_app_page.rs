@@ -46,8 +46,8 @@ fn view(role: AppRole, existing: Option<(Id, Option<i64>)>) -> PendingView {
 }
 
 /// The longest name of an app, with places to break its line and without one.
-const LONGEST: &str = "desk-app-with-the-longest-name-1";
-const UNBREAKABLE: &str = "deskappwithaveryverylongnameabcd";
+pub(super) const LONGEST: &str = "desk-app-with-the-longest-name-1";
+pub(super) const UNBREAKABLE: &str = "deskappwithaveryverylongnameabcd";
 
 /// A request for `app`, which has one of the longest names and the role already, with everything
 /// that its agent writes as long as it can be.

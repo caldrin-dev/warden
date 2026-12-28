@@ -15,6 +15,7 @@ use crate::policy::{ApiScope, ApiSecretPolicy, SshMode, methods_label};
 use crate::requests::{ActiveGrant, Destination, GithubPending};
 
 mod approve;
+pub(super) mod apps;
 pub(super) mod choose;
 mod commit_signing;
 mod end_states;
