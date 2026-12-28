@@ -1,8 +1,8 @@
 //! What a call of a launch is, whichever provider it goes to.
 
 use http::StatusCode;
-use warden_broker_proto::TargetName;
 use warden_broker_proto::operation::{Digest, Provider, Request};
+use warden_broker_proto::{AgentName, TargetName};
 
 use super::{AppState, Failure, Launch, denied, unavailable};
 use crate::operation::permission::Permission;
@@ -195,12 +195,15 @@ async fn tailnet(
 
 /// The name of the tailnet that a launch to the target `name` at `origin` goes to, or `None` if
 /// it goes to a Nomad cluster. Only the first launch to a tailnet reads the backend: its name
-/// sets the tool up, and what a call is does not depend on it.
+/// sets the tool up, and what a call is does not depend on it. That takes a place among the
+/// requests of `agent` first, as one that registers again and again would have a tailnet that
+/// cannot be read tried each time.
 ///
 /// # Errors
-/// The tailnet cannot be read.
+/// The limits of the agent, or a tailnet that cannot be read.
 pub(in crate::api::launch) async fn tailnet_name(
     state: &AppState,
+    agent: &AgentName,
     name: &TargetName,
     origin: &str,
 ) -> Result<Option<String>, Failure> {
@@ -210,6 +213,7 @@ pub(in crate::api::launch) async fn tailnet_name(
     if let Some(known) = state.ceilings.target(name) {
         return Ok(Some(known.tailnet));
     }
+    let place = state.requests.take_place(agent).await?;
     let read = tailnet(state, name, origin).await.map_err(|_| {
         let why = format!(
             "the Tailscale target {name} cannot be used now. `warden-server doctor` tells the \
@@ -217,6 +221,8 @@ pub(in crate::api::launch) async fn tailnet_name(
         );
         Failure::Client(StatusCode::SERVICE_UNAVAILABLE, why)
     })?;
+    // It is known from now on, so only a failed read counts.
+    state.requests.give_place_up(agent, place).await?;
     Ok(Some(read.tailnet))
 }
 

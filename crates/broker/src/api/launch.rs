@@ -164,7 +164,7 @@ pub(super) async fn register(
         })?;
     // Registered all the same if this fails: a launcher then closes the launch, or renews it
     // again if it runs already.
-    let tailnet = operation::tailnet_name(&state, &request.target, &origin).await?;
+    let tailnet = operation::tailnet_name(&state, signer.agent(), &request.target, &origin).await?;
     Ok(Json(Registered {
         origin,
         end_before,
