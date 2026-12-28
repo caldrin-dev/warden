@@ -55,6 +55,7 @@ pub(crate) use self::transition::{LOCK_TIMEOUT_MS, lock_writes};
 
 pub(crate) mod active_operations;
 mod ahead;
+mod approver_device;
 mod audit_notices;
 pub(crate) mod automatic;
 mod bus;
@@ -98,6 +99,8 @@ use self::watchdog::{WatchedLock, Work};
 pub use self::active_operations::{
     ActiveOperation, ActiveOperations, OperationState, UnreadableOperation,
 };
+pub use self::approver_device::remove_approver_device;
+pub(crate) use self::approver_device::{NO_ROLE, RemovingApp};
 pub use self::audit_notices::Teller;
 pub(crate) use self::audit_notices::{Trouble, trouble_read_only};
 pub use self::automatic::PermissionTerms;

@@ -17,7 +17,7 @@ use super::TestBroker;
 pub struct TrustedAppKey {
     /// The key.
     pub key: PrivateKey,
-    app: AppName,
+    pub(super) app: AppName,
     audience: Audience,
 }
 

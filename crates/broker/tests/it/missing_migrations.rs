@@ -15,13 +15,16 @@ use warden_broker::testkit::{audit_text, break_audit_log, create_database, with_
 use crate::audit_cutover::UNDO_CUTOVER;
 use crate::common::own_database::OwnDatabase;
 
+mod approvers;
+
 const CUTOVER: &str = include_str!("../../postgres/0009_audit_cutover.sql");
 const ONE_PATH: &str = include_str!("../../postgres/0010_one_approval_path.sql");
 const SETS: &str = include_str!("../../postgres/0011_request_sets.sql");
 const UNSENT: &str = include_str!("../../postgres/0012_operation_not_sent.sql");
 const APPROVERS: &str = include_str!("../../postgres/0014_approvers.sql");
-/// The indexes of 0014 go with its tables.
-const UNDO_APPROVERS: &str = "DROP TABLE trusted_app_roles, trusted_apps; \
+const DEVICES: &str = include_str!("../../postgres/0015_approver_devices.sql");
+/// The indexes of 0014 go with its tables. The table of 0015, which refers to one of them, goes too.
+const UNDO_APPROVERS: &str = "DROP TABLE approver_devices, trusted_app_roles, trusted_apps; \
      ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
      UPDATE broker_identity SET version = 5; \
      ALTER TABLE broker_identity \
@@ -183,7 +186,7 @@ impl Server {
             "\"Upgrading from 0.36.0\" in docs/upgrading.md"
         } else if file.starts_with("0011") {
             "\"Upgrading from 0.37.0\" in docs/upgrading.md"
-        } else if file.starts_with("0012") || file.starts_with("0014") {
+        } else if ["0012", "0014", "0015"].iter().any(|n| file.starts_with(n)) {
             "\"Upgrading from 0.38.0\" in docs/upgrading.md"
         } else {
             "docs/postgres.md"
@@ -216,6 +219,7 @@ impl Server {
         });
         let said = refused.to_string();
         let number = match migration {
+            DEVICES => "0015",
             APPROVERS => "0014",
             UNSENT => "0012",
             SETS => "0011",
@@ -346,6 +350,7 @@ fn without_0009_a_change_that_gives_access_names_it_and_works_once_it_is_applied
     server.change(SETS);
     server.change(UNSENT);
     server.change(APPROVERS);
+    server.change(DEVICES);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -395,6 +400,7 @@ fn without_0010_a_change_that_gives_access_names_it_and_the_others_work() {
     server.change(SETS);
     server.change(UNSENT);
     server.change(APPROVERS);
+    server.change(DEVICES);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -418,7 +424,7 @@ fn the_database_refuses_0010_where_it_does_not_belong() {
 
     let server = Server::new(&[request]);
     server.refuses(ONE_PATH, "already applied");
-    assert_eq!((server.count(version), server.count(kept)), (6, 1));
+    assert_eq!((server.count(version), server.count(kept)), (7, 1));
 
     let server = Server::new(&[
         UNDO_APPROVERS,
@@ -464,6 +470,7 @@ fn without_0011_a_change_that_gives_access_names_it_and_the_others_work() {
     server.change(SETS);
     server.change(UNSENT);
     server.change(APPROVERS);
+    server.change(DEVICES);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -508,6 +515,7 @@ fn without_0012_a_change_that_gives_access_names_it_and_the_others_work() {
     server.succeeds(&["agent", "revoke", "bot"]);
     server.change(UNSENT);
     server.change(APPROVERS);
+    server.change(DEVICES);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -531,43 +539,6 @@ fn the_database_refuses_0012_where_it_does_not_belong() {
     assert_eq!(server.count(version), 4);
 }
 
-#[test]
-fn without_0014_a_change_that_gives_access_names_it_and_the_others_work() {
-    let server = Server::new(&[UNDO_APPROVERS]);
-    for args in GIVING {
-        server.names(args, "0014_approvers.sql");
-    }
-    server.succeeds(&["audit", "verify"]);
-    server.succeeds(REMOVE_PASSKEY);
-    server.succeeds(&["agent", "revoke", "bot"]);
-    server.change(APPROVERS);
-    server.succeeds(&["agent", "add", "other"]);
-}
-
-#[test]
-fn the_database_refuses_0014_where_it_does_not_belong() {
-    let version = "SELECT version FROM broker_identity";
-    Server::new(&[]).refuses(APPROVERS, "already applied");
-    let earlier = Server::new(&[UNDO_APPROVERS, UNDO_UNSENT]);
-    earlier.refuses(APPROVERS, "lacks migration 0012");
-    assert_eq!(earlier.count(version), 4);
-
-    let server = Server::new(&[UNDO_APPROVERS]);
-    // An earlier broker would serve on beside it until it loses its connections.
-    with_database(&server.db(), async |pool| {
-        let running = BrokerLease::claim(pool, || ()).await.unwrap();
-        server.refuses(APPROVERS, "a broker");
-        drop(running);
-    });
-    for path in NOT_FIRST {
-        server.refuses_after(path, APPROVERS, "put the state schema");
-    }
-    assert_eq!(server.count(version), 5);
-    let added = "SELECT count(*) FROM pg_tables WHERE schemaname = current_schema()
-                 AND tablename LIKE 'trusted_app%'";
-    assert_eq!(server.count(added), 0);
-}
-
 /// A new key ends the grant of a rule whose decision lost it, which only the request still names.
 #[test]
 fn after_0011_a_new_key_ends_a_grant_that_its_decision_lost() {
@@ -575,6 +546,7 @@ fn after_0011_a_new_key_ends_a_grant_that_its_decision_lost() {
     upgraded.change(SETS);
     upgraded.change(UNSENT);
     upgraded.change(APPROVERS);
+    upgraded.change(DEVICES);
     for server in [Server::new(&[]), upgraded] {
         server.change(
             "INSERT INTO automatic_rules (id, agent, repository, extras, revision, state, generation)
@@ -635,6 +607,7 @@ fn applying_0014_leaves_what_a_new_database_has() {
     let earlier = Server::new(&[UNDO_APPROVERS]);
     assert_ne!(earlier.schema(), new);
     earlier.change(APPROVERS);
+    earlier.change(DEVICES);
     assert_eq!(earlier.schema(), new);
     for start in [
         "trusted_apps_key_fingerprint_key UNIQUE",
@@ -654,6 +627,7 @@ fn applying_0011_leaves_what_a_new_database_has() {
     earlier.change(SETS);
     earlier.change(UNSENT);
     earlier.change(APPROVERS);
+    earlier.change(DEVICES);
     assert_eq!(earlier.schema(), new);
     let counted = "requests counted_by_set boolean NO false";
     assert!(new.iter().any(|line| line == counted), "{new:#?}");
@@ -736,6 +710,7 @@ fn applying_0010_says_what_ended_the_earlier_requests() {
     server.change(SETS);
     server.change(UNSENT);
     server.change(APPROVERS);
+    server.change(DEVICES);
     let wrong = "SELECT count(*) FROM requests
                  WHERE COALESCE(ended_by, '') <> split_part(id, ':', 2)";
     assert_eq!(server.count(wrong), 0);

@@ -2,8 +2,9 @@
 //! grants, and make HTTP calls with an api grant. Every route except
 //! `/healthz` and `/v1/info` requires an authenticated agent: a signed
 //! request ([`signed::verify`]) or the owner's Tailscale identity with a
-//! bearer key (see [`AuthedAgent`]). `/v1/apps/self` takes a trusted app
-//! instead, and only that (`identity::TrustedApp`). Every route
+//! bearer key (see [`AuthedAgent`]). `/v1/apps/self` and `/v1/approver/*`
+//! take a trusted app instead, and only that (`identity::TrustedApp`), the
+//! second with a role (`identity::WithRole`). Every route
 //! refuses requests that came through Tailscale Funnel ([`refuse_funnel`]).
 
 use std::time::Duration;
@@ -30,6 +31,7 @@ use crate::proxy::CallEnd;
 use crate::requests::{BACKEND_UNAVAILABLE, CLOCK_WRONG, KnownKinds, RequestError};
 use crate::signed;
 
+mod approver;
 mod apps;
 mod commit_signing;
 mod github_token;
@@ -92,6 +94,7 @@ pub fn router(state: AppState, load: ApiLoad) -> Router {
         .route("/healthz", get(healthz))
         .route("/v1/info", get(info))
         .merge(launch_routes(agent, ending, waits.clone()))
+        .merge(approver_routes(agent, ending))
         .route(
             "/v1/requests",
             agent(post(create_request).get(list_requests), BODY_LIMIT),
@@ -195,6 +198,33 @@ fn launch_routes(
         .route(
             "/v1/launch/use",
             agent(post(launch::execute), PROXY_BODY_LIMIT),
+        )
+}
+
+fn approver_routes(
+    agent: impl Fn(MethodRouter<AppState>, usize) -> MethodRouter<AppState>,
+    ending: impl Fn(MethodRouter<AppState>, usize) -> MethodRouter<AppState>,
+) -> Router<AppState> {
+    Router::new()
+        .route(
+            "/v1/approver/enrolments",
+            agent(post(approver::start), BODY_LIMIT),
+        )
+        .route(
+            "/v1/approver/enrolments/{id}",
+            agent(get(approver::standing), BODY_LIMIT),
+        )
+        .route(
+            "/v1/approver/enrolments/{id}/reveal",
+            agent(post(approver::reveal), BODY_LIMIT),
+        )
+        .route(
+            "/v1/approver/devices",
+            agent(get(approver::list), BODY_LIMIT),
+        )
+        .route(
+            "/v1/approver/devices/{id}/remove",
+            ending(post(approver::remove), BODY_LIMIT),
         )
 }
 

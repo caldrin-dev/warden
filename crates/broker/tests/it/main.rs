@@ -17,6 +17,8 @@ mod approval;
 #[cfg(test)]
 mod approval_refusals;
 #[cfg(test)]
+mod approver_enrolment;
+#[cfg(test)]
 mod audit;
 #[cfg(test)]
 mod audit_cutover;

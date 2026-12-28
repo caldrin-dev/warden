@@ -121,6 +121,27 @@ pub enum AuditEvent {
         /// The role that it lost, or null for the app with all of them.
         role: Option<AppRole>,
     },
+    /// The owner confirmed the key of an approver device.
+    ApproverDeviceEnrolled {
+        /// Approver device id.
+        device_id: Id,
+        /// What the app calls it.
+        label: String,
+        /// Lowercase hex SHA-256 of its public key.
+        key_sha256: String,
+        /// The app that carried the enrolment.
+        app: AppName,
+        /// Passkey that signed the confirmation.
+        passkey_id: String,
+    },
+    /// An approver device was removed.
+    ApproverDeviceRemoved {
+        /// Approver device id.
+        device_id: Id,
+        /// The app that removed it. Absent for the owner.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app: Option<AppName>,
+    },
     /// The owner authorized a version of an automatic approval rule.
     AutomaticRuleEnabled {
         /// Rule id.

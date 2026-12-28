@@ -12,6 +12,7 @@
 //! passkey is enrolled.
 
 mod assertion;
+mod device;
 mod set;
 mod table;
 

@@ -8,6 +8,7 @@ use warden_broker_proto::Id;
 use webauthn_rs::prelude::{PasskeyAuthentication, PasskeyRegistration};
 
 use super::{ApprovalBinding, CEREMONY_TTL_SECS, PasskeyError, SetBinding};
+use crate::approver::enrolment::DeviceBinding;
 
 /// Approval ceremonies one request can have at once; beginning another drops its
 /// oldest. The owner needs one at a time, so a request cannot crowd out the others,
@@ -42,12 +43,18 @@ pub(super) enum Ceremony {
         binding: SetBinding,
         state: PasskeyAuthentication,
     },
+    Device {
+        binding: DeviceBinding,
+        state: PasskeyAuthentication,
+    },
 }
 
 impl Ceremony {
-    /// The request or the set that it decides, of which there can be several ceremonies.
+    /// The request, the set or the enrolment of an approver device that it decides, of which
+    /// there can be several ceremonies.
     fn decided(&self) -> Option<&Id> {
         match self {
+            Self::Device { binding, .. } => Some(&binding.enrolment),
             Self::Approval { binding, .. } => Some(&binding.request_id),
             Self::Set { binding, .. } => Some(&binding.set),
             Self::Registration { .. } | Self::AutomaticRule { .. } => None,

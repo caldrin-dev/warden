@@ -1,12 +1,14 @@
 //! Trusted apps, authenticated by a signed request.
 
+use std::marker::PhantomData;
+
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use serde::de::IntoDeserializer as _;
 use serde::de::value::{Error as ValueError, StringDeserializer};
 use serde::{Deserialize as _, Serialize};
-use sqlx::{PgPool, Row as _};
+use sqlx::{PgExecutor, Row as _};
 use warden_broker_proto::{AppName, AppRole, Id};
 
 use super::{AuthRejection, clock_wrong};
@@ -37,7 +39,7 @@ pub(crate) struct TrustedApp {
 
 /// The roles that the app `id` holds at `now`, or `None` if it was removed.
 async fn held_roles(
-    pool: &PgPool,
+    db: impl PgExecutor<'_>,
     id: &Id,
     now: i64,
 ) -> Result<Option<Vec<HeldRole>>, sqlx::Error> {
@@ -51,7 +53,7 @@ async fn held_roles(
     )
     .bind(id.as_str())
     .bind(now)
-    .fetch_all(pool)
+    .fetch_all(db)
     .await?;
     if rows.is_empty() {
         return Ok(None);
@@ -68,6 +70,17 @@ async fn held_roles(
         });
     }
     Ok(Some(roles))
+}
+
+/// Whether the app `id` holds `role` at `now`.
+pub(crate) async fn is_held(
+    db: impl PgExecutor<'_>,
+    id: &Id,
+    role: AppRole,
+    now: i64,
+) -> Result<bool, sqlx::Error> {
+    let roles = held_roles(db, id, now).await?;
+    Ok(roles.is_some_and(|roles| roles.iter().any(|held| held.role == role)))
 }
 
 impl FromRequestParts<AppState> for TrustedApp {
@@ -100,6 +113,51 @@ impl FromRequestParts<AppState> for TrustedApp {
                 tracing::error!(app = %signed.name(), error = %e, "reading an app's roles failed");
                 Err(AuthRejection::Internal.into_response())
             }
+        }
+    }
+}
+
+/// A role that a route needs, as a type.
+pub(crate) trait RequiredRole: Send + Sync + 'static {
+    /// The role.
+    const ROLE: AppRole;
+}
+
+/// [`AppRole::ApprovalScreen`].
+pub(crate) enum ApprovalScreen {}
+
+impl RequiredRole for ApprovalScreen {
+    const ROLE: AppRole = AppRole::ApprovalScreen;
+}
+
+/// Extractor: a [`TrustedApp`] that holds the role `R` now. Anyone else gets 401 as there, and an
+/// app 403 if it never had the role, or the role ended or was removed.
+pub(crate) struct WithRole<R: RequiredRole> {
+    /// The app.
+    pub(crate) app: TrustedApp,
+    role: PhantomData<R>,
+}
+
+impl<R: RequiredRole> FromRequestParts<AppState> for WithRole<R> {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let app = TrustedApp::from_request_parts(parts, state).await?;
+        if app.roles.iter().any(|held| held.role == R::ROLE) {
+            Ok(Self {
+                app,
+                role: PhantomData,
+            })
+        } else {
+            tracing::warn!(
+                app = %app.name,
+                role = R::ROLE.as_str(),
+                "signed request refused: the app does not hold the role"
+            );
+            Err(AuthRejection::Forbidden.into_response())
         }
     }
 }
