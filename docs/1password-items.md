@@ -389,7 +389,8 @@ than one is an error. An SSH Key item holding an unencrypted `ssh-ed25519` key i
 field with id `private_key`, used for nothing else: warden refuses the SSH CA key and any
 [release signing key](#release-signing-key) here, and refuses to sign while a release signing
 key cannot be read to compare.
-warden reads it for each signature and approval page, and never gives it out. Replacing it ends every grant made
+warden reads it for each signature and approval page, and each time a [launcher](launchers.md#registering) registers a
+launch of a project that may sign commits. It never gives it out. Replacing it ends every grant made
 for the old key: see [rotating the key](threat-model.md#rotating-the-commit-signing-key).
 
 Two optional text fields say whose commits the key signs. Warden tells them, with the public key, to a

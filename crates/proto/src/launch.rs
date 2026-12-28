@@ -164,6 +164,10 @@ pub struct SshLookup {
 
 /// Whose commits warden signs, for git's configuration: `user.name`, `user.email` and
 /// `user.signingkey`. It gives no access.
+///
+/// Give the name and the address to git as values, with `git config` or `GIT_CONFIG_KEY_<n>` and
+/// `GIT_CONFIG_VALUE_<n>`. Never put them into the text of a configuration file: they can hold `"`,
+/// `\`, `#` and `;`, which mean something there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CommitLookup {

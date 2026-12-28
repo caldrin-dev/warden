@@ -137,21 +137,34 @@ registration, and each renewal. Warden believes the app about the session, the t
 The answer also says **what the project may reach**, for the launcher's own tools: the origin of each service
 that is enrolled for it, and the host and port of each SSH target, with the user. If the project is enrolled to
 sign commits, it has the name, the email address and the public key of the commit signer too. The launcher
-writes these into git's configuration for the session, so that the commits that warden signs verify. Warden reads
+gives these to git's configuration for the session, so that the commits that warden signs verify. Warden reads
 all of it from 1Password, or from the local policy file, at each registration.
 
+**Give the name and the address to git as values**, with `git config` or with `GIT_CONFIG_COUNT`,
+`GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>`. A launcher that writes the text of a configuration file itself gets
+it wrong: a name can hold `"`, `\`, `#` or `;`, which mean something there.
+
 - It says nothing of what only another project is enrolled for, and never has a secret. It gives no access.
-- A service or target that warden does not find, or whose item cannot be used, is left out. So is a user that the
-  target does not take, and a service that stands for a provider's own API, such as Nomad's.
+- **Left out** is a service or target that warden does not find, or whose item it can read but not use, such as one
+  with a missing or wrong field. So is a target without host keys, a user that the target does not take, a service
+  that stands for a provider's own API, such as Nomad's, and an origin or host longer than 300 bytes. The server's log
+  has one line for the registration, which says how many were left out and why. It does not mention what warden did
+  not find.
 - The commit signer is left out if the [commit signing item](1password-items.md#commit-signing-key) does not have a
-  valid `tagger_name` and `tagger_email`, or its key could not sign. The server's log says why. The private key
-  never leaves warden.
+  valid `tagger_name` and `tagger_email`, or its key could not sign. The same line of the log says why. If there is
+  no such item, it is left out without one. The private key never leaves warden.
 - An item with `list` set to `name` or `hidden` is in the answer like any other: you enrolled it for the project.
-- If 1Password does not answer within 20 seconds, nothing is registered. The app can send the same registration
-  again. The same holds if you change the project's enrolment at that moment.
+- **Refused** with `503` is the whole registration if warden cannot read an item that it needs, as it cannot tell
+  then what the item says. That is so if 1Password does not answer, or all of it takes longer than 20 seconds. It
+  is also so for a fault of one item: 1Password gives something for it that warden cannot parse, a [pinned
+  catalog](postgres.md#replacing-policy) has no entry for it or another one, or a file of the local policy cannot be
+  read. For a project that may sign commits, the SSH CA item and every release signing item count too, as the key is
+  compared with theirs. **Repair the item:** until then no launch of such a project can be registered.
+- Nothing is registered then, and the app can send the same registration again. The same holds if you change the
+  project's enrolment at that moment.
 - What you change later does not reach a launch that is registered already. The next registration has it.
 
-Three limits hold for each app, and a registration beyond one is refused with `429` and the code `busy`:
+Three limits hold for the launches of each app, and a registration beyond one is refused with `429` and the code `busy`:
 
 - **256 live launches.** A launch that was closed, or whose lease is over, does not count. One that was
   registered while warden's clock ran ahead counts until its lease ends, and the app can close it.
@@ -159,6 +172,16 @@ Three limits hold for each app, and a registration beyond one is refused with `4
   audit entries for good. An app with 256 sessions can start all of them again three times in that time.
 - **512 launches that are not closed**, with those whose lease is over. Warden closes these by itself soon after,
   so an app meets this limit only if that is held up.
+
+Looking up what a project may reach costs 1Password a read for each item, and approvals and signing need 1Password
+too. So three more limits hold, with the same answer, before anything is read:
+
+- **2 registrations of one app at once** while warden looks up what their projects may reach. An app that starts many
+  sessions registers them two at a time, or tries again after a `429`.
+- **4 registrations of all apps at once**, in the same way.
+- **1,024 lookups of one app in 15 minutes**, also for registrations that failed, or that the app gave up. An app whose
+  registrations work never meets this limit before that of 1,024 registrations. It is kept in memory, so a restart
+  of warden begins it anew.
 
 ### The credential
 

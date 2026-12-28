@@ -79,7 +79,8 @@ the only way back**, and going back loses what happened since.
   credential for each launch, which warden keeps only as a hash. An app has at most 256 live launches and registers
   at most 1,024 in 15 minutes. A renewal within a minute of the last changes nothing. The answer to a registration has
   the origin of each service and the host and port of each SSH target that the project is enrolled for, and the name,
-  email address and public key of the commit signer if the project may sign commits. Removing the app
+  email address and public key of the commit signer if the project may sign commits. Warden looks these up for at most 2
+  registrations of an app at once and 4 of all apps, and at most 1,024 times in 15 minutes for one app. Removing the app
   or its launcher role ends its launches at once. A launch gives no access, and no call can ask for
   any by it yet. The envelope of an operation can name such an app as its principal, as
   [`{"launcher":"<app id>"}`](https://github.com/caldrin-dev/warden/blob/main/docs/proxy-operation.md#canonical-encoding).

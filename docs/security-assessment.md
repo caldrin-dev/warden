@@ -7,7 +7,8 @@ lease ends, at most 15 minutes after the last renewal. The answer also names the
 each SSH target that the project is enrolled for, and for a project that may sign commits the name, email address and public key of
 the commit signer, and no secret. The private key is read for that, and wiped inside the secret backend. **No access follows from it in this version**, as no call
 that gives any takes the credential. An app has at most 256 live launches, and registers at most 1,024 in 15
-minutes, closed ones included. A renewal within 60 seconds of the last changes nothing and writes no entry, so
+minutes, closed ones included. What registrations have the secret backend read is [bounded
+too](threat-model.md#actors-and-trust), also for those that fail or are given up. A renewal within 60 seconds of the last changes nothing and writes no entry, so
 whoever has a credential cannot fill the audit log with it. Closing a launch that is closed already answers at
 once, without the broker's write lock, so it cannot delay approvals or revocations. The audit log has two new events,
 `launch_registered` and `launch_renewed`. An app's launch is named by the app's ID, so an app that later gets

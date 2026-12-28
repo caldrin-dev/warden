@@ -181,8 +181,9 @@ have it read is bounded:
 
 A registration beyond these is refused with `429` before anything is read. The counts are in memory: a restart of
 warden forgets them, and the limits begin anew. An app that hangs up gives its place back at once, though a read of
-the local policy file that has begun still ends by itself. These limits slow the backend down for others at worst.
-They do not stop a stolen key: remove the app for that.
+the local policy file that has begun still ends by itself. At
+worst approvals and signing get a slower answer from the backend. The limits do not stop a stolen key: remove the app
+for that.
 
 What a launcher may ask for is a [list that the operator
 enrols](trusted-apps.md#what-a-launcher-may-ask-for) on the server, by project and permission. It is there so
