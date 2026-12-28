@@ -187,7 +187,7 @@ async fn hold_an_entry(pool: &PgPool, audit: &crate::audit::AuditLog) {
             .unwrap();
     }
     let id = warden_broker_proto::Id::random();
-    let event = crate::audit::AuditEvent::Denied { id };
+    let event = crate::audit::AuditEvent::Denied { id, app: None };
     within_hang("the entry", audit.append_late(event)).await;
     assert_eq!(audit.queued_entries(), 1);
 }

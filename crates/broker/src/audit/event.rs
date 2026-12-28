@@ -71,7 +71,11 @@ pub enum AuditEvent {
         /// Approved window in seconds.
         window_secs: u32,
         /// Passkey that signed the approval.
-        passkey_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        passkey_id: Option<String>,
+        /// Approver device that signed it, in place of a passkey.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approver_device_id: Option<Id>,
         /// The permissions a GitHub token grant holds, in their written form; absent
         /// for every other grant.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -109,7 +113,11 @@ pub enum AuditEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         until: Option<i64>,
         /// Passkey that signed the approval.
-        passkey_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        passkey_id: Option<String>,
+        /// Approver device that signed it, in place of a passkey.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approver_device_id: Option<Id>,
     },
     /// The owner approved a request to trust an app for a role. That gives no grant.
     TrustedAppEnabled {
@@ -165,7 +173,11 @@ pub enum AuditEvent {
         /// Immutable version of the reviewed scope.
         revision: i64,
         /// Passkey that authorized this scope.
-        passkey_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        passkey_id: Option<String>,
+        /// Approver device that signed it, in place of a passkey.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        approver_device_id: Option<Id>,
         /// Reviewed agent key, destination, access scope and time limits.
         scope: String,
     },
@@ -212,6 +224,23 @@ pub enum AuditEvent {
     Denied {
         /// Request id.
         id: Id,
+        /// The app that carried the denial. Absent for the pages of the owner.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app: Option<AppName>,
+    },
+    /// An approver device signed that the owner approves a request. It comes right before the
+    /// entries of what that approved, in the same commit.
+    DeviceDecision {
+        /// Request id.
+        id: Id,
+        /// Approver device id.
+        device_id: Id,
+        /// The app that carried the decision.
+        app: AppName,
+        /// The text that was signed.
+        message: String,
+        /// Its P-256 signature with SHA-256: r and s, 64 bytes in base64.
+        signature: String,
     },
     /// Requests of an agent were refused for being over its limits, since the
     /// previous such entry for it. Written for the first refusal, then at most

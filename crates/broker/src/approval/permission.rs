@@ -6,8 +6,9 @@ use warden_broker_proto::{Id, Window};
 use super::automatic::rule_from_request;
 use super::checked::{Gave, Recorded};
 use super::grant::validity;
-use super::passkeys::Assertion;
+
 use crate::AppState;
+use crate::approver::Proof;
 use crate::requests::automatic::RulePlan;
 use crate::requests::{Destination, LinkHash, PendingView, RequestError, Requests};
 
@@ -40,12 +41,12 @@ pub(super) async fn approve(
     (link, id): (&LinkHash, &Id),
     window: Window,
     rule: RulePlan,
-    assertion: Assertion,
+    proof: Proof,
 ) -> Result<Recorded, RequestError> {
     let ends = rule.scopes.iter().find_map(|scope| scope.expires_at);
     state
         .requests
-        .approve_permission(link, id, rule, assertion)
+        .approve_permission(link, id, rule, proof)
         .await?;
     tracing::info!(request = %id, "permission approved");
     Ok(Recorded {

@@ -30,7 +30,10 @@ fn clock_at(now: i64) -> (Arc<TestClock>, Arc<dyn Clock>) {
 }
 
 fn event() -> AuditEvent {
-    AuditEvent::Denied { id: Id::random() }
+    AuditEvent::Denied {
+        id: Id::random(),
+        app: None,
+    }
 }
 
 /// A database, and its audit log.
@@ -159,7 +162,7 @@ async fn an_entry_that_can_never_be_written_does_not_hold_back_those_after_it() 
         let (pool, audit) = setup(&dir).await;
         audit.set_max_line(4096);
         store_raw(&pool, stored).await;
-        let AuditEvent::Denied { id } = commit_one(&pool, 1000).await else {
+        let AuditEvent::Denied { id, .. } = commit_one(&pool, 1000).await else {
             panic!("a denial was stored");
         };
 

@@ -9,6 +9,7 @@ use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{AgentName, Id, TargetName};
 
 use super::{PreparedRules, Rule, RuleScope, RuleTarget, enrolled_key, extras_slot, refused};
+use crate::approver::proof::Approver;
 use crate::operation::permission::{Permission, Place};
 use crate::policy::PolicyError;
 use crate::requests::{DailyUse, LimitRefusal, RequestError, Requests, sha256_hex};
@@ -126,15 +127,15 @@ impl OperationScope {
 }
 
 impl Rule {
-    /// The passkey that this version was saved with, if `conn` finds that the rule can
-    /// approve a call at `now`: nothing changed it, and its agent has the same key.
+    /// Who saved this version, if `conn` finds that the rule can approve a call at `now`:
+    /// nothing changed it, and its agent has the same key.
     pub(in crate::requests) async fn standing(
         &self,
         conn: &mut PgConnection,
         now: i64,
-    ) -> Result<Option<String>, RequestError> {
-        let passkey = sqlx::query_scalar(
-            "SELECT v.passkey_id FROM automatic_rules r
+    ) -> Result<Option<Approver>, RequestError> {
+        let saved = sqlx::query(
+            "SELECT v.passkey_id, v.approver_device_id FROM automatic_rules r
              JOIN automatic_rule_versions v ON (v.rule_id, v.revision) = (r.id, r.revision)
              WHERE r.id = $1 AND r.generation = $2 AND r.revision = $3 AND r.state = 'enabled'",
         )
@@ -145,7 +146,8 @@ impl Rule {
         .await?;
         let same_key = enrolled_key(conn, &self.scope.agent).await?.as_ref()
             == Some(&self.scope.key_fingerprint);
-        Ok(passkey.filter(|_| same_key && !self.ended(now)))
+        let approver = saved.as_ref().map(Approver::stored).transpose()?;
+        Ok(approver.filter(|_| same_key && !self.ended(now)))
     }
 
     pub(super) fn ended(&self, now: i64) -> bool {

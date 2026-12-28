@@ -11,9 +11,49 @@ use webauthn_rs::prelude::{
 };
 
 use super::{TestBroker, TestResponse};
+use crate::approval::checked;
+use crate::approval::passkeys::ApprovalBinding;
+use crate::approver::DeviceProof;
+use crate::requests::LinkHash;
 use crate::testkit::{SoftAuthenticator, TEST_ORIGIN};
 
 impl TestBroker {
+    /// Approve the request behind `token` for `window` with `proof`, as a decision of an approver
+    /// device that verified. Returns what the owner is told.
+    ///
+    /// # Errors
+    /// The status and the message of a refusal.
+    ///
+    /// # Panics
+    /// If no request waits behind `token`.
+    pub async fn approve_by_device(
+        &self,
+        token: &str,
+        window: Window,
+        proof: DeviceProof,
+    ) -> Result<String, (StatusCode, String)> {
+        let link = LinkHash::of_token(token);
+        let view = self.state.requests.pending_with_choice(&link, None).await;
+        let view = view.expect("a waiting request");
+        let binding = ApprovalBinding {
+            destination_digest: view.destination_digest(),
+            request_id: view.id,
+            link,
+            window,
+            fingerprint: view.fingerprint,
+            choice: None,
+            request_expires_at: view.expires_at,
+        };
+        let recorded = async {
+            let checked = checked::check(&self.state, binding).await?;
+            checked::record(&self.state, checked, proof).await
+        };
+        recorded
+            .await
+            .map(|recorded| recorded.message)
+            .map_err(|refusal| (refusal.status, refusal.message))
+    }
+
     /// A fresh enrollment code.
     ///
     /// # Panics

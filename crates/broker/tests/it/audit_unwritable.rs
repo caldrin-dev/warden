@@ -23,7 +23,10 @@ const DAY: i64 = 24 * HOUR;
 const PATIENCE: i64 = 300;
 
 fn denied() -> AuditEvent {
-    AuditEvent::Denied { id: Id::random() }
+    AuditEvent::Denied {
+        id: Id::random(),
+        app: None,
+    }
 }
 
 async fn change(pool: &PgPool, sql: &'static str) {
@@ -276,7 +279,10 @@ async fn a_throttled_entry_that_cannot_be_written_is_in_the_server_s_log() {
     change(&pool, "ALTER TABLE unwritten_audit RENAME TO away").await;
     let id = Id::random();
     let bot = AgentName::try_from("bot".to_owned()).unwrap();
-    let event = AuditEvent::Denied { id: id.clone() };
+    let event = AuditEvent::Denied {
+        id: id.clone(),
+        app: None,
+    };
     throttle
         .record(&audit, &bot, broker.clock.now(), 1, event)
         .await;

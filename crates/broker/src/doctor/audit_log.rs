@@ -131,7 +131,10 @@ mod tests {
         let pool = store::open(&db).await.unwrap();
         let audit = AuditLog::open(&pool).await.unwrap();
         for _ in 0..3 {
-            let entry = AuditEvent::Denied { id: Id::random() };
+            let entry = AuditEvent::Denied {
+                id: Id::random(),
+                app: None,
+            };
             audit.append(entry).await.unwrap();
         }
         Files {
@@ -234,6 +237,12 @@ mod tests {
                 "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
                  UPDATE broker_identity SET version = 7",
                 "0016_approver_devices.sql",
+                "Upgrading from 0.38.0",
+            ),
+            (
+                "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
+                 UPDATE broker_identity SET version = 8",
+                "0017_approvals_by_device.sql",
                 "Upgrading from 0.38.0",
             ),
         ] {

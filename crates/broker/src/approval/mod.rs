@@ -35,7 +35,7 @@ pub(crate) use self::refusal::Refusal;
 
 mod apps;
 mod automatic;
-mod checked;
+pub(crate) mod checked;
 mod choose;
 mod decision;
 mod devices;

@@ -291,7 +291,8 @@ const fn status_of(e: &RequestError) -> Option<StatusCode> {
         RequestError::AlreadyDecided
         | RequestError::KeyInUse
         | RequestError::ReplacedChanged
-        | RequestError::PasskeyOnly => Some(StatusCode::CONFLICT),
+        | RequestError::PasskeyOnly
+        | RequestError::PasskeyEachTime => Some(StatusCode::CONFLICT),
         RequestError::AgentRevoked => Some(StatusCode::UNAUTHORIZED),
         RequestError::Limited(_) => Some(StatusCode::TOO_MANY_REQUESTS),
         RequestError::Unavailable(_)
@@ -306,6 +307,7 @@ const fn status_of(e: &RequestError) -> Option<StatusCode> {
         | RequestError::Corrupt(_)
         | RequestError::UnreadableGrant(_)
         | RequestError::PasskeyRemoved
+        | RequestError::ApproverDeviceRemoved
         | RequestError::Internal(_) => None,
     }
 }

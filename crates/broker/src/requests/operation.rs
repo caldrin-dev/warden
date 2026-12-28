@@ -23,7 +23,7 @@ use super::{
 };
 use crate::AppState;
 use crate::api::launch::Review;
-use crate::approval::passkeys::Assertion;
+use crate::approver::Proof;
 use crate::audit::{AuditEvent, Log};
 use crate::notify::doorbell;
 use crate::operation::permission::summary;
@@ -198,7 +198,7 @@ impl Requests {
         let _change = self.recorded_change.lock().await;
         let mut tx = begin_recorded(&self.audit, &self.pool, &events).await?;
         let now = self.clock.now();
-        let Some(passkey) = rule.standing(&mut tx, now).await? else {
+        let Some(approver) = rule.standing(&mut tx, now).await? else {
             return Ok(None);
         };
         // History and the request limits tell by this that a rule decided. No link has it as
@@ -221,7 +221,7 @@ impl Requests {
         .await?;
         approve_row(&mut tx, id, &hash, now).await?;
         let live_until = Ledger::new(state)
-            .approve_in(&mut tx, id, &review, &passkey, rule.scope.expires_at)
+            .approve_in(&mut tx, id, &review, &approver, rule.scope.expires_at)
             .await?;
         store_decision(&mut tx, id, version, &scope.operation).await?;
         commit_recorded(&self.audit, tx, events).await?;
@@ -356,10 +356,10 @@ impl Requests {
         link: &LinkHash,
         id: &Id,
         review: Arc<Review>,
-        assertion: Assertion,
+        proof: impl Into<Proof>,
         rules: Option<RulePlan>,
     ) -> Result<(), RequestError> {
-        let (this, state) = (self.clone(), state.clone());
+        let (this, state, proof) = (self.clone(), state.clone(), proof.into());
         let (link, id) = (link.clone(), id.clone());
         detached(&self.background, async move {
             let hash = link.as_str();
@@ -369,11 +369,12 @@ impl Requests {
             if found != id {
                 return Err(RequestError::Internal("a token changed its request"));
             }
+            proof.check_device(&id, || false)?;
             let prepared = rules.as_ref().map(PreparedRules::new).transpose()?;
-            let (mut tx, passkey, events) = assertion
-                .begin_recorded(&this.audit, &this.pool, |passkey| {
-                    let rules = prepared.iter().flat_map(|rules| rules.events(passkey));
-                    std::iter::once(approved_event(&review.op, &id, passkey))
+            let (mut tx, enrolled, events) = proof
+                .begin_recorded(&this.audit, &this.pool, |approver| {
+                    let rules = prepared.iter().flat_map(|rules| rules.events(approver));
+                    std::iter::once(approved_event(&review.op, &id, approver))
                         .chain(rules)
                         .collect()
                 })
@@ -381,10 +382,10 @@ impl Requests {
             let now = this.clock.now();
             approve_row(&mut tx, &id, hash, now).await?;
             let live_until = Ledger::new(&state)
-                .approve_in(&mut tx, &id, &review, passkey.id(), None)
+                .approve_in(&mut tx, &id, &review, enrolled.approver(), None)
                 .await?;
             if let Some(prepared) = &prepared {
-                prepared.store(&mut tx, &passkey, now).await?;
+                prepared.store(&mut tx, &enrolled, now).await?;
                 let operation = &review.op.scope().operation;
                 prepared.link_operation(&mut tx, &id, operation).await?;
             }

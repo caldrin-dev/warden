@@ -17,7 +17,7 @@ mod set;
 mod table;
 
 pub use self::assertion::Assertion;
-pub(crate) use self::assertion::Enrolled;
+pub(crate) use self::assertion::check_enrolled;
 pub(super) use self::set::SetBinding;
 use self::table::{Ceremonies, Ceremony};
 pub use super::checked::ApprovalBinding;

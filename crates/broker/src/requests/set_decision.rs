@@ -17,6 +17,7 @@ use super::{
     parse, sha256_hex,
 };
 use crate::approval::passkeys::Assertion;
+use crate::approver::proof::{Approver, Proof};
 use crate::audit::{AuditEvent, Log};
 
 /// The requests of a set that still wait for the owner. There is at least one.
@@ -71,10 +72,10 @@ enum Next<'a> {
 }
 
 impl Next<'_> {
-    fn entries(&self, passkey_id: &str) -> Vec<AuditEvent> {
+    fn entries(&self, approver: &Approver) -> Vec<AuditEvent> {
         match self {
-            Self::Grant(one) => one.entries(passkey_id),
-            Self::Rule(one) => one.entries(passkey_id),
+            Self::Grant(one) => one.entries(approver),
+            Self::Rule(one) => one.entries(approver),
         }
     }
 }
@@ -230,12 +231,13 @@ impl Requests {
             });
         }
 
-        let (mut tx, passkey, mut events) = assertion
-            .begin_recorded(&self.audit, &self.pool, |passkey| {
-                let approved = prepared.iter().flat_map(|one| one.entries(passkey));
-                let denied = left_out
-                    .iter()
-                    .map(|id| AuditEvent::Denied { id: id.clone() });
+        let (mut tx, enrolled, mut events) = Proof::from(assertion)
+            .begin_recorded(&self.audit, &self.pool, |approver| {
+                let approved = prepared.iter().flat_map(|one| one.entries(approver));
+                let denied = left_out.iter().map(|id| AuditEvent::Denied {
+                    id: id.clone(),
+                    app: None,
+                });
                 approved.chain(denied).collect()
             })
             .await?;
@@ -243,10 +245,10 @@ impl Requests {
         let mut affected = Vec::new();
         for one in &prepared {
             ended.push(match one {
-                Next::Grant(one) => self.apply_approval(&mut tx, &passkey, one).await?,
+                Next::Grant(one) => self.apply_approval(&mut tx, &enrolled, one).await?,
                 Next::Rule(one) => {
                     let now = self.clock.now();
-                    affected.extend(one.apply(&mut tx, &passkey, now, &mut events).await?);
+                    affected.extend(one.apply(&mut tx, &enrolled, now, &mut events).await?);
                     Vec::new()
                 }
             });

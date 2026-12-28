@@ -159,7 +159,7 @@ impl Requests {
             return Err(RequestError::Rejected(OVER.to_owned()));
         };
         let stored = self
-            .store_device(tx, events, waiting, receipt_key, passkey.id(), now)
+            .store_device(tx, events, waiting, receipt_key, &passkey, now)
             .await;
         match &stored {
             Ok(()) => storing.stored(),

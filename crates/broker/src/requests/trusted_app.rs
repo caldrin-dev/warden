@@ -374,7 +374,7 @@ impl Requests {
             now,
             ends_at,
         };
-        enabling.store(&mut tx, &app_id, &key, passkey.id()).await?;
+        enabling.store(&mut tx, &app_id, &key, &passkey).await?;
         commit_recorded(&self.audit, tx, events).await?;
         self.bus.publish(id);
         Ok(ends_at)

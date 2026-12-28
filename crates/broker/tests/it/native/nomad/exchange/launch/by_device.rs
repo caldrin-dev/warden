@@ -1,0 +1,99 @@
+//! Calls and rules that an approver device approved name it, and no passkey, wherever a passkey
+//! would be named.
+
+use sqlx::Row as _;
+use warden_broker::approver::DeviceProof;
+
+use super::ahead::listing;
+use super::asked_ahead::waiting;
+use super::deploy::{execute, propose};
+use super::rules::{asked, deployment, proposal};
+use super::{CapturingNotifier, Fixture, Id, StatusCode, Value, Window, json, request};
+
+/// Approve the request behind `token` with a new approver device. Returns the device.
+async fn approve(f: &Fixture, token: &str, window: Window) -> Id {
+    let state = f.broker.state();
+    let request = state.requests.pending_for_token(token).await.unwrap().id;
+    let device = Id::random();
+    let proof = DeviceProof::by_test_device(&state.pool, &device, &request).await;
+    f.broker
+        .approve_by_device(token, window, proof)
+        .await
+        .unwrap();
+    device
+}
+
+/// Every row of `table`, which `count` says how many there are, names `device` alone.
+async fn assert_all_name(f: &Fixture, sql: &'static str, count: usize, device: &Id) {
+    let rows = sqlx::query(sql)
+        .fetch_all(&f.broker.state().pool)
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), count, "{sql}");
+    for row in rows {
+        assert_eq!(row.get::<Option<String>, _>("passkey_id"), None, "{sql}");
+        let named: Option<String> = row.get("approver_device_id");
+        assert_eq!(named.as_deref(), Some(device.as_str()), "{sql}");
+    }
+}
+
+const CALLS: &str = "SELECT passkey_id, approver_device_id FROM proxy_operations";
+const VERSIONS: &str = "SELECT passkey_id, approver_device_id FROM automatic_rule_versions";
+
+#[tokio::test]
+async fn a_permission_by_a_device_and_the_calls_of_its_rule_name_the_device() {
+    let f = Fixture::new().await;
+    let (_, token) = waiting(&f, &listing(&f).await).await;
+    let before = f.broker.audit_types().await.len();
+    let device = approve(&f, &token, Window::H1).await;
+    let types = f.broker.audit_types().await;
+    assert_eq!(
+        types[before..],
+        [
+            "device_decision",
+            "permission_approved",
+            "automatic_rule_enabled"
+        ]
+    );
+    for kind in ["permission_approved", "automatic_rule_enabled"] {
+        let entry = &f.broker.audit_events(kind).await[0];
+        assert_eq!(entry["approver_device_id"], json!(device), "{entry}");
+        assert_eq!(entry.get("passkey_id"), None, "{entry}");
+    }
+    assert_all_name(&f, VERSIONS, 1, &device).await;
+
+    let call = proposal(&f, &request());
+    assert_eq!(asked(&f, "create", &call).await, "approved");
+    assert_all_name(&f, CALLS, 1, &device).await;
+}
+
+/// The entry of a call keeps `passkey_id`, as null: see `ProxyOperation::passkey_id`.
+#[tokio::test]
+async fn a_deployment_by_a_device_and_its_steps_name_the_device() {
+    let f = Fixture::new().await;
+    let body = deployment(&f, "one", false);
+    let created = f.post("deploy", &body).await;
+    assert_eq!(created.json()["status"], "pending", "{}", created.body);
+    let root = created.json()["operation_b64"].clone();
+    let token = CapturingNotifier::token(&f.broker.capture.next().await);
+    let before = f.broker.audit_types().await.len();
+    let device = approve(&f, &token, Window::M15).await;
+    let types = f.broker.audit_types().await;
+    assert_eq!(types[before..], ["device_decision", "proxy_operation"]);
+
+    let plan =
+        json!({"JobModifyIndex":8,"Diff":{"ID":"demo","Type":"Edited"},"FailedTGAllocs":null});
+    let planned = execute(&f, &root, &body["plan"], plan).await;
+    assert_eq!(planned, StatusCode::OK);
+    let registration = propose(&f, &body["run"]).await;
+    assert_eq!(registration.json()["status"], "approved");
+
+    let entries = f.broker.audit_events("proxy_operation").await;
+    let step = entries.last().unwrap()["outcome"].as_str().unwrap();
+    assert!(step.starts_with("deployment-approved/"), "{step}");
+    for entry in [&entries[0], entries.last().unwrap()] {
+        assert_eq!(entry["approver_device_id"], json!(device), "{entry}");
+        assert_eq!(entry.get("passkey_id"), Some(&Value::Null), "{entry}");
+    }
+    assert_all_name(&f, CALLS, 2, &device).await;
+}

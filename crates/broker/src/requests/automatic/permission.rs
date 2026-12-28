@@ -12,7 +12,7 @@ use super::{
     ENABLED, OperationScope, PreparedRules, Revoked, Rule, RulePlan, RuleTarget, enrolled_key,
     refused,
 };
-use crate::approval::passkeys::{Assertion, Enrolled};
+use crate::approver::proof::{Approver, Enrolled, Proof};
 use crate::audit::AuditEvent;
 use crate::operation::permission::Permission;
 use crate::requests::ahead::must_last_until;
@@ -138,16 +138,17 @@ impl<'a> PreparedPermission<'a> {
 
     /// The entries of this approval by passkey `passkey_id`: which request was approved, and the
     /// rule that this saved.
-    pub(in crate::requests) fn entries(&self, passkey_id: &str) -> Vec<AuditEvent> {
+    pub(in crate::requests) fn entries(&self, approver: &Approver) -> Vec<AuditEvent> {
         let writes = self.rules.writes.iter();
-        let approved = writes.map(|write| AuditEvent::PermissionApproved {
+        let permissions = writes.map(|write| AuditEvent::PermissionApproved {
             id: self.id.clone(),
             rule_id: write.id.clone(),
             revision: write.revision,
             until: self.until,
-            passkey_id: passkey_id.to_owned(),
+            passkey_id: approver.passkey_id().map(str::to_owned),
+            approver_device_id: approver.device_id().cloned(),
         });
-        approved.chain(self.rules.events(passkey_id)).collect()
+        permissions.chain(self.rules.events(approver)).collect()
     }
 
     /// Mark the request approved and save its rule in `tx`, authorised by `passkey`. As an edit
@@ -161,12 +162,12 @@ impl<'a> PreparedPermission<'a> {
     pub(in crate::requests) async fn apply(
         &self,
         tx: &mut WriteTx,
-        passkey: &Enrolled,
+        enrolled: &Enrolled,
         now: i64,
         events: &mut Vec<AuditEvent>,
     ) -> Result<Vec<Revoked>, RequestError> {
         approve_row(tx, &self.id, self.hash, now).await?;
-        let affected = self.rules.replace(tx, passkey, now, events).await?;
+        let affected = self.rules.replace(tx, enrolled, now, events).await?;
         self.rules.link_request(tx, &self.id).await?;
         Ok(affected)
     }
@@ -270,9 +271,9 @@ impl Requests {
         link: &LinkHash,
         id: &Id,
         plan: RulePlan,
-        assertion: Assertion,
+        proof: impl Into<Proof>,
     ) -> Result<Id, RequestError> {
-        let this = self.clone();
+        let (this, proof) = (self.clone(), proof.into());
         let (link, id) = (link.clone(), id.clone());
         detached(&self.background, async move {
             let hash = link.as_str();
@@ -282,13 +283,16 @@ impl Requests {
             if found != id {
                 return Err(RequestError::Internal("a token changed its request"));
             }
+            proof.check_device(&id, || false)?;
             let prepared = PreparedPermission::new(id, hash, &plan)?;
             let rule = prepared.rule()?;
-            let (mut tx, passkey, mut events) = assertion
-                .begin_recorded(&this.audit, &this.pool, |passkey| prepared.entries(passkey))
+            let (mut tx, enrolled, mut events) = proof
+                .begin_recorded(&this.audit, &this.pool, |approver| {
+                    prepared.entries(approver)
+                })
                 .await?;
             let affected = prepared
-                .apply(&mut tx, &passkey, this.clock.now(), &mut events)
+                .apply(&mut tx, &enrolled, this.clock.now(), &mut events)
                 .await?;
             commit_recorded(&this.audit, tx, events).await?;
             this.end_rule_activity(affected);

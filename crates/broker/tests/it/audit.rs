@@ -18,7 +18,10 @@ use warden_broker_proto::{AgentName, Id};
 type Expected = fn(&AuditError) -> bool;
 
 fn denied() -> AuditEvent {
-    AuditEvent::Denied { id: Id::random() }
+    AuditEvent::Denied {
+        id: Id::random(),
+        app: None,
+    }
 }
 
 /// A database whose log has three entries.
@@ -264,7 +267,10 @@ async fn an_append_nobody_waits_for_any_more_is_still_made() {
     let (_dir, pool, log) = three_entries().await;
     let id = Id::random();
     {
-        let mut appending = pin!(log.append(AuditEvent::Denied { id: id.clone() }));
+        let mut appending = pin!(log.append(AuditEvent::Denied {
+            id: id.clone(),
+            app: None
+        }));
         let first = poll_fn(|cx| Poll::Ready(appending.as_mut().poll(cx))).await;
         assert!(first.is_pending(), "it cannot be done at once");
     }
@@ -315,6 +321,36 @@ async fn a_commit_waits_for_the_disk_whatever_the_role_s_default() {
     .await;
     change(&admin, "ALTER ROLE CURRENT_USER RESET synchronous_commit").await;
     checked.unwrap();
+}
+
+/// Lines in the format of 0.38.0, before an approver device could approve. Their hashes were
+/// computed apart from the broker.
+const LOG_OF_0_38: &str = include_str!("../fixtures/audit-0.38.0.jsonl");
+
+/// The entries that now can name an approver device keep the bytes they had without one.
+#[tokio::test]
+async fn entries_of_earlier_brokers_still_verify() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("audit.jsonl");
+    std::fs::write(&file, LOG_OF_0_38).unwrap();
+    let end = verify_file(&file).unwrap();
+    assert_eq!(end.seq, 8);
+
+    let (_dir, pool) = recorded_only(None).await;
+    assert_eq!(import(&pool, &file).await.unwrap(), end);
+    assert_eq!(verify(&pool).await.unwrap(), end);
+    assert_eq!(audit_text(&pool).await, LOG_OF_0_38);
+    let calls = audit_events(&pool, "proxy_operation").await;
+    let passkeys: Vec<_> = calls.iter().map(|call| &call["passkey_id"]).collect();
+    let null = serde_json::Value::Null;
+    assert_eq!(
+        passkeys,
+        [&serde_json::json!("example-passkey"), &null, &null]
+    );
+
+    let log = AuditLog::open(&pool).await.unwrap();
+    log.append(denied()).await.unwrap();
+    assert_eq!(verify(&pool).await.unwrap().seq, 9);
 }
 
 #[tokio::test]

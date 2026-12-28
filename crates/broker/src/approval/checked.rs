@@ -7,11 +7,13 @@ use axum::http::StatusCode;
 use warden_broker_proto::{Fingerprint, Id, Window};
 
 use super::decision::{call_ended, check_policy};
-use super::passkeys::Assertion;
+
 use super::refusal::{Refusal, not_approved, undecidable};
 use super::{DESTINATION_CHANGED, grant, permission, release, trusted_app};
 use crate::AppState;
 use crate::api::launch::Review;
+use crate::approver::Proof;
+use crate::approver::display::display;
 use crate::requests::automatic::RulePlan;
 use crate::requests::{Choice, Destination, Extent, LinkHash, PendingView, RequestError};
 
@@ -131,12 +133,14 @@ fn policy_changed(message: &str) -> Refusal {
 /// nothing.
 ///
 /// # Errors
-/// The refusal, if it cannot be built or something changed since [`check`].
+/// The refusal, if it cannot be built or something changed since [`check`], and that of
+/// [`RequestError::PasskeyOnly`] for an approver device that could not show the request.
 pub(crate) async fn record(
     state: &AppState,
     checked: Checked,
-    proof: Assertion,
+    proof: impl Into<Proof>,
 ) -> Result<Recorded, Refusal> {
+    let proof = proof.into();
     let Checked {
         view,
         binding,
@@ -144,12 +148,22 @@ pub(crate) async fn record(
         now,
     } = checked;
     let (link, expires_at) = (binding.link.clone(), binding.request_expires_at);
+    // Asked again here, whatever the approver device was given to show before.
+    if let Err(e) = proof.check_device(&view.id, || display(&view).is_err()) {
+        return Err(not_approved(state, &link, expires_at, e).await);
+    }
     let recorded = if let Some(review) = view.operation {
         record_call(state, &link, &view.id, review, proof).await
     } else if let Some(rule) = rule {
         permission::approve(state, (&link, &view.id), binding.window, rule, proof).await
     } else if let Destination::TrustedApp(terms) = &view.destination {
-        trusted_app::approve(state, (&link, &view.id), binding.window, terms, proof).await
+        match proof {
+            Proof::Passkey(assertion) => {
+                let window = binding.window;
+                trusted_app::approve(state, (&link, &view.id), window, terms, assertion).await
+            }
+            Proof::Device(_) => Err(RequestError::PasskeyOnly),
+        }
     } else {
         let grant = grant::build_grant(state, &view, binding.window, now).await?;
         let (grant_id, not_after) = (grant.grant_id.clone(), grant.not_after);
@@ -186,7 +200,7 @@ async fn record_call(
     link: &LinkHash,
     id: &Id,
     review: Arc<Review>,
-    proof: Assertion,
+    proof: Proof,
 ) -> Result<Recorded, RequestError> {
     let message = if review.deployment() {
         "Approved for one deployment."

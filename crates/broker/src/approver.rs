@@ -22,8 +22,10 @@ pub(crate) mod challenge;
 pub(crate) mod device_key;
 pub(crate) mod display;
 pub(crate) mod enrolment;
+pub(crate) mod proof;
 pub(crate) mod store;
 
+pub use self::proof::{DeviceProof, Proof};
 pub use self::store::{DeviceInfo, list};
 
 /// The setting that names the receipt key file.

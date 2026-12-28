@@ -68,8 +68,17 @@ pub enum RequestError {
          changed; use a passkey that is still enrolled"
     )]
     PasskeyRemoved,
+    /// The same for the approver device that authorised it.
+    #[error(
+        "this approver device was removed before what it approved was recorded, so nothing \
+         was changed"
+    )]
+    ApproverDeviceRemoved,
     /// A rule was asked for what only the passkey gives, each time.
     #[error("{}", automatic::PASSKEY_ONLY)]
+    PasskeyEachTime,
+    /// An approver device decided about what only the passkey approves.
+    #[error("this request can be approved only with your passkey, on its approval page")]
     PasskeyOnly,
     /// The requesting agent is revoked (or does not exist).
     #[error("agent revoked")]

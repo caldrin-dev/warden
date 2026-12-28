@@ -17,8 +17,13 @@ pub struct ProxyOperation {
     pub digest: warden_broker_proto::operation::Digest,
     /// Its new state.
     pub outcome: String,
-    /// Passkey that signed the approval, for one that the owner approved.
+    /// Passkey that signed the approval, for one that the owner approved. Written as null without
+    /// one, as in every earlier entry: leaving it out would change the bytes that their hashes
+    /// cover.
     pub passkey_id: Option<String>,
+    /// Approver device that signed it, in place of a passkey.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approver_device_id: Option<Id>,
     /// The request that asked for it, for the owner's approval. Left out otherwise, and
     /// by brokers from before operations were requests.
     #[serde(default, skip_serializing_if = "Option::is_none")]

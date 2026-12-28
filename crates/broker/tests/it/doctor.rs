@@ -304,7 +304,10 @@ async fn a_cut_audit_log_fails_and_the_output_says_the_way_out() {
         .await
         .unwrap();
     let audit = AuditLog::open(&pool).await.unwrap();
-    let entry = AuditEvent::Denied { id: Id::random() };
+    let entry = AuditEvent::Denied {
+        id: Id::random(),
+        app: None,
+    };
     audit.append(entry).await.unwrap();
     let output = deployment.command().arg("doctor").output().unwrap();
     let text = stdout(&output);
@@ -401,7 +404,10 @@ async fn doctor_changes_no_data_and_sends_nothing_without_the_flag() {
 
     let pool = store::open(&dir.join("warden.db")).await.unwrap();
     let audit = AuditLog::open(&pool).await.unwrap();
-    let entry = AuditEvent::Denied { id: Id::random() };
+    let entry = AuditEvent::Denied {
+        id: Id::random(),
+        app: None,
+    };
     audit.append(entry).await.unwrap();
     // Also what a doctor that repairs would change: the last entry is not the one recorded.
     warden_broker::testkit::break_audit_log(&pool).await;

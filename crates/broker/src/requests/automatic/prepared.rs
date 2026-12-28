@@ -6,7 +6,7 @@ use warden_broker_proto::Id;
 use super::{
     REVIEWED_RULE_CHANGED, Revoked, RulePlan, end_rule_grants, enrolled_key, file, refused,
 };
-use crate::approval::passkeys::Enrolled;
+use crate::approver::proof::{Approver, Enrolled};
 use crate::audit::AuditEvent;
 use crate::requests::RequestError;
 
@@ -100,13 +100,17 @@ impl<'a> PreparedRules<'a> {
     }
 
     /// The entries for enabling the rules with passkey `passkey_id`.
-    pub(in crate::requests) fn events(&self, passkey_id: &str) -> impl Iterator<Item = AuditEvent> {
+    pub(in crate::requests) fn events(
+        &self,
+        approver: &Approver,
+    ) -> impl Iterator<Item = AuditEvent> {
         self.writes
             .iter()
             .map(move |write| AuditEvent::AutomaticRuleEnabled {
                 rule_id: write.id.clone(),
                 revision: write.revision,
-                passkey_id: passkey_id.to_owned(),
+                passkey_id: approver.passkey_id().map(str::to_owned),
+                approver_device_id: approver.device_id().cloned(),
                 scope: write.scope.clone(),
             })
     }
@@ -114,11 +118,11 @@ impl<'a> PreparedRules<'a> {
     pub(in crate::requests) async fn store(
         &self,
         conn: &mut PgConnection,
-        passkey: &Enrolled,
+        enrolled: &Enrolled,
         now: i64,
     ) -> Result<(), RequestError> {
         check_plan(conn, self.plan, now).await?;
-        store_versions(conn, self.plan, &self.writes, passkey, now).await
+        store_versions(conn, self.plan, &self.writes, enrolled, now).await
     }
 
     /// As [`Self::store`], and end what the version that this replaces approved, with an entry
@@ -129,7 +133,7 @@ impl<'a> PreparedRules<'a> {
     pub(super) async fn replace(
         &self,
         conn: &mut PgConnection,
-        passkey: &Enrolled,
+        enrolled: &Enrolled,
         now: i64,
         events: &mut Vec<AuditEvent>,
     ) -> Result<Vec<Revoked>, RequestError> {
@@ -138,7 +142,7 @@ impl<'a> PreparedRules<'a> {
             Some(previous) => end_rule_grants(conn, &previous.id, now, events).await?,
             None => Vec::new(),
         };
-        store_versions(conn, self.plan, &self.writes, passkey, now).await?;
+        store_versions(conn, self.plan, &self.writes, enrolled, now).await?;
         Ok(affected)
     }
 }
@@ -171,7 +175,7 @@ async fn store_versions(
     conn: &mut PgConnection,
     plan: &RulePlan,
     prepared: &[RuleWrite],
-    passkey: &Enrolled,
+    enrolled: &Enrolled,
     now: i64,
 ) -> Result<(), RequestError> {
     for (scope, write) in plan.scopes.iter().zip(prepared) {
@@ -193,13 +197,15 @@ async fn store_versions(
         .execute(&mut *conn)
         .await?;
         sqlx::query(
-            "INSERT INTO automatic_rule_versions (rule_id, revision, scope, passkey_id, created_at)
-                         VALUES ($1, $2, $3, $4, $5)",
+            "INSERT INTO automatic_rule_versions
+                 (rule_id, revision, scope, passkey_id, approver_device_id, created_at)
+             VALUES ($1, $2, $3, $4, $5, $6)",
         )
         .bind(write.id.as_str())
         .bind(write.revision)
         .bind(&write.scope)
-        .bind(passkey.id())
+        .bind(enrolled.approver().passkey_id())
+        .bind(enrolled.approver().device_id().map(Id::as_str))
         .bind(now)
         .execute(&mut *conn)
         .await?;

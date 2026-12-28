@@ -401,7 +401,7 @@ async fn prepare(state: &AppState, input: &ReviewInput) -> Result<Review, Reques
     let pending = if let Some(approval) = &input.approval {
         let view = state.requests.pending_for_token(&approval.token).await?;
         match state.requests.rule_eligibility(&view).await? {
-            Eligibility::PasskeyOnly => return Err(RequestError::PasskeyOnly),
+            Eligibility::PasskeyOnly => return Err(RequestError::PasskeyEachTime),
             other => {
                 if let Some(reason) = other.reason() {
                     return Err(RequestError::Rejected(reason));

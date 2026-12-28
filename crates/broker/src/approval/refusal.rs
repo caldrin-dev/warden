@@ -64,9 +64,13 @@ impl From<&RequestError> for Refusal {
                 Self::new(StatusCode::CONFLICT, "this request was already decided")
             }
             RequestError::ReplacedChanged => Self::new(StatusCode::CONFLICT, DESTINATION_CHANGED),
-            RequestError::PasskeyRemoved => Self::new(StatusCode::FORBIDDEN, e.to_string()),
+            RequestError::PasskeyRemoved | RequestError::ApproverDeviceRemoved => {
+                Self::new(StatusCode::FORBIDDEN, e.to_string())
+            }
             RequestError::AgentRevoked => Self::new(StatusCode::CONFLICT, RULE_AGENT_CHANGED),
-            RequestError::PasskeyOnly => Self::new(StatusCode::CONFLICT, e.to_string()),
+            RequestError::PasskeyOnly | RequestError::PasskeyEachTime => {
+                Self::new(StatusCode::CONFLICT, e.to_string())
+            }
             RequestError::Rejected(_) => Self::new(StatusCode::BAD_REQUEST, e.to_string()),
             RequestError::UnreadableGrant(what) => {
                 tracing::error!(error = %what, "refused beside an unreadable grant");

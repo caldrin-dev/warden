@@ -19,6 +19,7 @@ use super::{
 };
 use crate::agents::BEARER_IDENTITY_PREFIX;
 use crate::approval::passkeys::Assertion;
+use crate::approver::Proof;
 use crate::audit::AuditEvent;
 use crate::audit::Log;
 use crate::operation::stop_of_rule;
@@ -462,11 +463,11 @@ impl Requests {
 
         // Reads the secret backend, so before the transaction, which checks the plan again.
         self.check_file_plan(plan).await?;
-        let (mut tx, passkey, mut events) = assertion
+        let (mut tx, enrolled, mut events) = Proof::from(assertion)
             .begin_recorded(&self.audit, &self.pool, |id| prepared.events(id).collect())
             .await?;
         let affected = prepared
-            .replace(&mut tx, &passkey, self.clock.now(), &mut events)
+            .replace(&mut tx, &enrolled, self.clock.now(), &mut events)
             .await?;
         commit_recorded(&self.audit, tx, events).await?;
         self.end_rule_activity(affected);

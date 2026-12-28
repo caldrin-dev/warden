@@ -268,7 +268,10 @@ impl Requests {
         ids: &[Id],
         now: i64,
     ) -> Result<AuditOutcome, RequestError> {
-        let denied = ids.iter().cloned().map(|id| AuditEvent::Denied { id });
+        let denied = ids
+            .iter()
+            .cloned()
+            .map(|id| AuditEvent::Denied { id, app: None });
         let entries = commit_ending(log, tx, denied.collect(), now).await?;
         let outcome = self.settle_entries(&entries).await;
         for id in ids {
