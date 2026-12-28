@@ -117,6 +117,12 @@ each renewal lasts 15. When the lease is over nothing of the launch is sent any 
 broker soon cancels its waiting requests, with the cause `launch not renewed`, revokes its
 approved calls and cuts those in progress. A lease that is over cannot be renewed.
 
+The records can also hold launches of a [trusted app](trusted-apps.md) with the role `launcher`, though no
+route makes one yet. Such a launch has the same lease, and it is live only while the app is trusted and holds
+the role. When the app or its role is removed, or the role's time is over, nothing of the launch is sent any
+more. The broker soon closes it for good, with the cause `launch closed`: it does not come back if you give
+the role again later.
+
 The tool can have a time limit of its own, shorter than the owner's time to answer. When it
 closes its connection before the call is sent, the launcher tells the broker at once. The call
 then ends as a **caller timeout**: a waiting request can no longer be approved, and an approval
@@ -573,9 +579,10 @@ newline. The envelope is compact UTF-8 JSON up to 4096 bytes. Reject extra,
 duplicate, missing or reordered fields, alternate encodings and unknown
 versions. All hashes are SHA-256 in lowercase hex.
 
-- `audience` identifies the broker. The principal is either
-  `{"agent":"build-agent"}` or `{"delegate":"launcher"}`. Equal names across
-  those types describe different identities.
+- `audience` identifies the broker. The principal is
+  `{"agent":"build-agent"}`, `{"delegate":"launcher"}` or, for a trusted app,
+  `{"launcher":"<app id>"}` with its 32-digit ID. Equal names across those types
+  describe different identities.
 - Session, generation, project, operation and nonce are five distinct
   32-digit lowercase hex identifiers. A UUID can be represented without
   hyphens. The operation identifies one dispatch, even for identical

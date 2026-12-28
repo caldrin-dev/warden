@@ -380,6 +380,11 @@ class Catalog(unittest.TestCase):
                 pg.execute("SELECT version FROM broker_identity").fetchall(), [(10,)]
             )
             self.assertEqual(invoke("--verify", revision).returncode, 0)
+            pg.execute((steps / "0019_app_launches.sql").read_text())
+            self.assertEqual(
+                pg.execute("SELECT version FROM broker_identity").fetchall(), [(11,)]
+            )
+            self.assertEqual(invoke("--verify", revision).returncode, 0)
             revision = self.extend(server, pg, env, invoke, revision, file, proposal)
             pg.execute(
                 """UPDATE warden_catalog.entries SET policy = policy || '{"methods":"POST"}'::jsonb"""

@@ -1,5 +1,14 @@
 # Security assessment
 
+**2026-12-28, launches of trusted apps in the records.** The table of launches can now hold those of an app with
+the role `launcher`. **No access follows from it in this version**, as no route makes one. An app's launch is
+named by the app's ID, so an app that later gets the name of a removed one shares no launch with it. It counts
+only while its lease goes on, the app is trusted and the app holds the role, which is checked in the transaction
+that approves or sends a call. The broker's sweep closes the launches of an app without the role, also those that
+asked for nothing. If the owner gives a role again before the next sweep, a launch whose lease still goes on
+counts again. No rating changes. The state version rises to 11, by migration 0019, and going back means
+restoring the backup.
+
 **2026-12-28, enrolling what a launcher may ask for.** The operator can store, for a trusted app with the role
 `launcher`, the projects and permissions that it may ask for. Only a command on the server does, as the schema
 owner: the service role can read the list and not change it. **No access follows from it in this version**, as no
