@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use warden_broker_proto::operation::{OperationAccess, Provider};
 use warden_broker_proto::permissions::OperationPermission;
 
-use super::nomad;
+use super::{nomad, tailscale};
 
 /// An action and the one thing that the call names for it, such as a job. `None` for an
 /// action on whatever there is, whose [`Reach`] says where.
@@ -29,6 +29,7 @@ pub struct Permission {
 #[serde(rename_all = "snake_case")]
 pub enum Action {
     Nomad(nomad::Action),
+    Tailscale(tailscale::Action),
 }
 
 /// What an action does, as a verb without a subject.
@@ -44,7 +45,7 @@ pub struct Words {
     pub rule: (&'static str, &'static str),
 }
 
-/// Where an action that names a namespace takes effect.
+/// Where an action takes effect.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reach {
     /// In the namespace and the region that the call names, and in no other.
@@ -58,6 +59,8 @@ pub enum Reach {
     ByIdInAnyRegion,
     /// What it acts on belongs to no namespace.
     Cluster,
+    /// In the tailnet of the target. The token of a call works in no other.
+    Tailnet,
     /// Warden cannot tell.
     Unknown,
 }
@@ -71,6 +74,9 @@ pub struct Place {
     pub namespace: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<String>,
+    /// That of the target, which the token of a call is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tailnet: Option<String>,
 }
 
 impl Action {
@@ -79,10 +85,13 @@ impl Action {
     #[must_use]
     pub fn of(call: &OperationAccess) -> Self {
         Self::deserialize(&call.action).unwrap_or_else(|_| {
-            Self::Nomad(nomad::Action::Unclassified {
-                method: call.method.clone(),
-                path: call.path.clone(),
-            })
+            let (method, path) = (call.method.clone(), call.path.clone());
+            match call.provider {
+                Provider::Nomad { .. } => Self::Nomad(nomad::Action::Unclassified { method, path }),
+                Provider::Tailscale { .. } => {
+                    Self::Tailscale(tailscale::Action::Unclassified { method, path })
+                }
+            }
         })
     }
 
@@ -96,7 +105,16 @@ impl Action {
     /// Where a rule for this action applies, if its first call names what `provider` has.
     #[must_use]
     pub fn place(&self, provider: &Provider) -> Place {
-        let Provider::Nomad { namespace, region } = provider;
+        let (namespace, region) = match provider {
+            Provider::Nomad { namespace, region } => (namespace, region),
+            Provider::Tailscale { tailnet } => {
+                return Place {
+                    namespace: None,
+                    region: None,
+                    tailnet: Some(tailnet.clone()),
+                };
+            }
+        };
         let reach = self.reach();
         // Both are kept for a call that warden does not know: they can only narrow the rule.
         let namespaced = matches!(
@@ -107,13 +125,16 @@ impl Action {
         Place {
             namespace: namespaced.then(|| namespace.clone()),
             region: regional.then(|| region.clone()),
+            tailnet: None,
         }
     }
 
     #[must_use]
     pub const fn words(&self) -> Words {
-        let Self::Nomad(action) = self;
-        action.words()
+        match self {
+            Self::Nomad(action) => action.words(),
+            Self::Tailscale(action) => action.words(),
+        }
     }
 
     /// What one call does, and the name that ends these words if the call registers or plans
@@ -130,22 +151,60 @@ impl Action {
     /// The method and path of an action that warden does not know.
     #[must_use]
     pub fn unclassified(&self) -> Option<(&str, &str)> {
-        let Self::Nomad(action) = self;
-        action.unclassified()
+        match self {
+            Self::Nomad(action) => action.unclassified(),
+            Self::Tailscale(action) => action.unclassified(),
+        }
     }
 
     /// The worst that one call or any number of them can do, which the owner is warned of in
-    /// red. `None` for an action that only reads, and returns no secret by itself.
+    /// red. `None` for an action that only reads and returns no stored secret. Its answer can
+    /// still have links that work for whoever has them, as [`Self::note`] then says.
     #[must_use]
     pub const fn danger(&self) -> Option<&'static str> {
-        let Self::Nomad(action) = self;
-        action.danger()
+        match self {
+            Self::Nomad(action) => action.danger(),
+            Self::Tailscale(action) => action.danger(),
+        }
+    }
+
+    /// What an action that only reads tells of others, if the owner should think of that. It is
+    /// no warning.
+    #[must_use]
+    pub const fn note(&self) -> Option<&'static str> {
+        match self {
+            Self::Nomad(_) => None,
+            Self::Tailscale(action) => action.note(),
+        }
+    }
+
+    /// What else there is to know of any call of this action, or of a rule for it on `resource`:
+    /// what its token has beyond what the action takes, that the provider may refuse it, or what
+    /// a new credential can do. The page of one call says it of that call.
+    #[must_use]
+    pub fn more(&self, resource: Option<&str>) -> Option<String> {
+        match self {
+            Self::Nomad(_) => None,
+            Self::Tailscale(action) => action.more(resource),
+        }
+    }
+
+    /// Whether what the page of a call says that it does quotes the body, which can be long.
+    /// Nomad's words quote nothing that the line of the call or the name of the job has not.
+    #[must_use]
+    pub const fn quotes_body(&self) -> bool {
+        match self {
+            Self::Nomad(_) => false,
+            Self::Tailscale(action) => action.quotes_body(),
+        }
     }
 
     #[must_use]
     pub const fn reach(&self) -> Reach {
-        let Self::Nomad(action) = self;
-        action.reach()
+        match self {
+            Self::Nomad(action) => action.reach(),
+            Self::Tailscale(_) => Reach::Tailnet,
+        }
     }
 }
 
@@ -155,14 +214,24 @@ impl Permission {
     /// # Errors
     /// Why no call can need it, for the agent.
     pub fn asked(wanted: &OperationPermission) -> Result<Self, &'static str> {
-        static UNKNOWN: LazyLock<String> = LazyLock::new(|| {
+        static OF_NOMAD: LazyLock<String> = LazyLock::new(|| {
             let names = nomad::Action::names();
             format!("warden does not know this action. Those of Nomad are: {names}")
         });
-        let action = Action::deserialize(&wanted.action).map_err(|_| UNKNOWN.as_str())?;
-        let Action::Nomad(known) = &action;
-        known.check(wanted.resource.as_deref(), &wanted.provider)?;
-        if wanted.logs && !matches!(known, nomad::Action::DeployJob) {
+        static OF_TAILSCALE: LazyLock<String> = LazyLock::new(|| {
+            let names = tailscale::Action::names();
+            format!("warden does not know this action. Those of Tailscale are: {names}")
+        });
+        let action = Action::deserialize(&wanted.action).map_err(|_| match wanted.provider {
+            Provider::Nomad { .. } => OF_NOMAD.as_str(),
+            Provider::Tailscale { .. } => OF_TAILSCALE.as_str(),
+        })?;
+        let (resource, provider) = (wanted.resource.as_deref(), &wanted.provider);
+        match &action {
+            Action::Nomad(known) => known.check(resource, provider)?,
+            Action::Tailscale(known) => known.check(resource, provider)?,
+        }
+        if wanted.logs && !matches!(action, Action::Nomad(nomad::Action::DeployJob)) {
             return Err("only a deployment returns the log of a task");
         }
         Ok(Self {

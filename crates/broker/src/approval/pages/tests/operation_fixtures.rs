@@ -12,10 +12,11 @@ use super::super::{access_page, approve, automatic, history, pending as pending_
 use super::automatic_fixtures::linked;
 use super::{
     Destination, HistoryEntry, LinkHosts, NOW, PendingEntry, active_grants, agent, fingerprint,
-    goal, id, idle, long_goal,
+    goal, id, idle, long_goal, tailscale_page,
 };
 use crate::api::launch::{Extent, Review, Texts};
 use crate::operation::permission::Permission;
+use crate::operation::tailscale::{self, TAILNET};
 use crate::requests::automatic::{OperationScope, RuleTarget, page_fixture};
 use crate::requests::call_outcome::{CallOutcome, Sent};
 use crate::requests::history::Details;
@@ -29,6 +30,8 @@ pub(super) struct Call {
     pub(super) transport: Transport,
     pub(super) method: &'static str,
     pub(super) path: &'static str,
+    /// The body of a call to Tailscale. `None` for one to Nomad.
+    pub(super) tailscale: Option<&'static str>,
     pub(super) texts: Texts,
     pub(super) deployment: bool,
 }
@@ -39,6 +42,7 @@ pub(super) const READ: Call = Call {
     transport: Transport::Http,
     method: "GET",
     path: "/v1/jobs",
+    tailscale: None,
     texts: Texts {
         line: "GET /v1/jobs?namespace=build",
         job: None,
@@ -53,6 +57,7 @@ pub(super) const SEARCH: Call = Call {
     transport: Transport::Http,
     method: "GET",
     path: "/v1/jobs",
+    tailscale: None,
     texts: Texts {
         line: "GET /v1/jobs?namespace=build&filter=Meta.password+matches+%22%5Ea%22",
         job: None,
@@ -67,6 +72,7 @@ pub(super) const EXEC: Call = Call {
     transport: Transport::WebSocket,
     method: "GET",
     path: "/v1/client/allocation/22222222-2222-4222-8222-222222222222/exec",
+    tailscale: None,
     texts: Texts {
         line: "WebSocket GET /v1/client/allocation/22222222-2222-4222-8222-222222222222/exec?command=%5B%22cat%22%2C%22%2Fsecrets%2Fapp.env%22%5D&task=app&tty=false",
         job: None,
@@ -81,6 +87,7 @@ pub(super) const LOGS: Call = Call {
     transport: Transport::Http,
     method: "GET",
     path: "/v1/client/fs/logs/22222222-2222-4222-8222-222222222222",
+    tailscale: None,
     texts: Texts {
         line: "GET /v1/client/fs/logs/22222222-2222-4222-8222-222222222222?task=app&type=stderr",
         job: None,
@@ -95,6 +102,7 @@ pub(super) const STOP: Call = Call {
     transport: Transport::Http,
     method: "DELETE",
     path: "/v1/job/worker",
+    tailscale: None,
     texts: Texts {
         line: "DELETE /v1/job/worker?purge=true",
         job: None,
@@ -138,6 +146,7 @@ pub(super) const UNKNOWN: Call = Call {
     transport: Transport::Http,
     method: "POST",
     path: "/v1/acl/token",
+    tailscale: None,
     texts: Texts {
         line: "POST /v1/acl/token",
         job: None,
@@ -152,6 +161,7 @@ pub(super) const DEPLOY: Call = Call {
     transport: Transport::Http,
     method: "PUT",
     path: "/v1/job/worker/plan",
+    tailscale: None,
     texts: Texts {
         line: "PUT /v1/job/worker/plan",
         job: Some("worker"),
@@ -252,6 +262,12 @@ fn operation(call: &Call) -> Operation {
     let seed = include_str!("../../../../../../fuzz/seeds/proxy_operation/nomad").trim();
     let read = Operation::parse(seed.as_bytes(), 1_700_000_001).unwrap();
     let mut scope = read.scope().clone();
+    if call.tailscale.is_some() {
+        scope.target = "tailnet-01".parse().unwrap();
+        scope.provider = Provider::Tailscale {
+            tailnet: TAILNET.to_owned(),
+        };
+    }
     if call.deployment {
         scope.deployment = Some("f".repeat(64).parse().unwrap());
         scope.provider = Provider::Nomad {
@@ -271,6 +287,10 @@ fn operation(call: &Call) -> Operation {
 
 /// The permission that `call` needs, by its whole line and the job that its body names.
 fn permission(call: &Call) -> Permission {
+    if let Some(body) = call.tailscale {
+        let policy = tailscale::call(call.texts.line, body);
+        return policy.unwrap_or_else(|e| panic!("{e}")).permission;
+    }
     let body = |job| format!(r#"{{"Job":{{"ID":"{job}"}}}}"#);
     let (method, line, body) = if call.deployment {
         ("PUT", "/v1/jobs", body("worker"))
@@ -294,7 +314,7 @@ fn permission(call: &Call) -> Permission {
 
 /// The review of a rule for `call`, with and without the request that it is made from, and
 /// the rule that it saves.
-fn rule_pages(call: &Call, log: Option<Log>) -> [Html; 3] {
+pub(super) fn rule_pages(call: &Call, log: Option<Log>) -> [Html; 3] {
     let asked = view(call, goal("Keep the staging service working"), false, log);
     let scope = asked.operation.as_ref().unwrap().rule_scope();
     pages_of_rule(&asked, scope)
@@ -345,7 +365,7 @@ pub(super) fn operation_rule_pages() -> Vec<(&'static str, Html)> {
     let [read, read_edited, read_saved] = rule_pages(&READ, None);
     let [search, _, search_saved] = rule_pages(&SEARCH, None);
     let [unknown, _, unknown_saved] = rule_pages(&UNKNOWN, None);
-    vec![
+    let mut pages = vec![
         ("operation-rule-search", search),
         ("operation-rule-search-saved", search_saved),
         ("operation-rule-deploy", deploy),
@@ -361,7 +381,9 @@ pub(super) fn operation_rule_pages() -> Vec<(&'static str, Html)> {
         ("operation-rule-unknown", unknown),
         ("operation-rule-unknown-saved", unknown_saved),
         ("operation-rule-changed", changed_rule()),
-    ]
+    ];
+    pages.extend(tailscale_page::rule_pages());
+    pages
 }
 
 /// What is stored of `call`.
@@ -684,6 +706,7 @@ pub(super) fn operation_pages() -> Vec<(&'static str, Html)> {
         ("history-operations", history_page()),
     ];
     pages.extend(pages_with_little_room());
+    pages.extend(tailscale_page::pages());
     pages
 }
 

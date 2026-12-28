@@ -24,6 +24,10 @@ the only way back**, and going back loses what happened since.
   files <dir>` writes its two public files, for you to publish, and `warden-server doctor` checks what is
   published. Nothing uses it yet. An issuer item that cannot be used, such as one with a key that another
   item has, stops the whole broker at its next start: run doctor after you add or change it.
+- Approval pages can say what a call to Tailscale's API does, warn when it is dangerous and list what
+  a new or changed key can do. A call that warden cannot fully read is shown as unknown, in red. No
+  target can be a tailnet yet, so no such call can be made. See [Tailscale
+  calls](https://github.com/caldrin-dev/warden/blob/main/docs/proxy-operation.md#tailscale-calls).
 - An agent can ask you to [trust an app](docs/trusted-apps.md) by the app's own key, as a launcher or as
   an approval screen, for a time that you choose. Only your passkey can approve it, on a page that says in
   red what the role allows and shows the whole fingerprint of the key. Nothing uses the roles yet. The new

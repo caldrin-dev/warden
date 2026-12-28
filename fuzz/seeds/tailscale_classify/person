@@ -1,0 +1,2 @@
+POST /api/v2/users/u1CNTRL/role
+{"role":"member"}

@@ -218,6 +218,21 @@ async fn what_the_launcher_policy_does_not_cover_never_rings() {
         assert!(refused.status.is_client_error(), "{field}");
         assert!(refused.body.contains(why), "{field}: {}", refused.body);
     }
+    // The target is a cluster, and a rule for calls to a tailnet would match none.
+    let tailnet = json!({"tailscale":{"tailnet":"example.ts.net"}});
+    let of_tailnet = changed(&access, "provider", tailnet);
+    for (action, why) in [
+        (json!({"tailscale":"list_devices"}), "not enrolled"),
+        (json!({"nomad":"list_jobs"}), "the provider is another"),
+        (
+            json!({"tailscale":"no_such_action"}),
+            "Those of Tailscale are: list_devices,",
+        ),
+    ] {
+        let refused = ask(&f, &changed(&of_tailnet, "action", action)).await;
+        assert!(refused.status.is_client_error(), "{why}");
+        assert!(refused.body.contains(why), "{why}: {}", refused.body);
+    }
     assert_eq!(stored_but_checks(&f.broker).await, before);
     assert_eq!(f.broker.capture.rung().len(), 0);
 }

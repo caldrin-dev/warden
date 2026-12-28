@@ -1,0 +1,2 @@
+POST /api/v2/tailnet/-/keys
+{"keyType":"auth","description":"ci runners","expirySeconds":3600,"capabilities":{"devices":{"create":{"reusable":false,"ephemeral":true,"preauthorized":false,"tags":["tag:ci"]}}}}

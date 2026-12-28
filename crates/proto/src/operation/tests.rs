@@ -1,4 +1,4 @@
-use super::{Operation, OperationAccess, Request, Transport};
+use super::{Operation, OperationAccess, Provider, Request, Transport};
 use http::{HeaderName, HeaderValue, Method, header::CONTENT_TYPE, uri::PathAndQuery};
 use proptest::prelude::*;
 
@@ -282,6 +282,59 @@ fn the_summary_names_the_job_of_the_body() {
         access.summary(),
         "Nomad call on cluster for job web: PUT /v1/jobs"
     );
+}
+
+/// Stored approvals hold this digest, so a new provider must not change it.
+#[test]
+fn a_nomad_operation_keeps_its_digest() {
+    let mut scope = approved().scope().clone();
+    scope.provider = Provider::Nomad {
+        namespace: "*".to_owned(),
+        region: "west".to_owned(),
+    };
+    let operation = Operation::bind(&scope, request(), NOW).unwrap();
+    assert_eq!(
+        operation.digest().as_str(),
+        "cd260d78203bbb5f3c9d606b109e4847b7d905e93e41da713cd0ea54447d93c9"
+    );
+}
+
+/// An operation for the tailnet that `provider` names, as it is stored.
+fn on_tailnet(provider: &str) -> Result<Operation, crate::ParseError> {
+    let nomad = r#"{"nomad":{"namespace":"build","region":"global"}}"#;
+    let wire = VECTOR.trim_end().replacen(nomad, provider, 1);
+    assert_ne!(wire, VECTOR.trim_end());
+    Operation::parse(wire.as_bytes(), NOW)
+}
+
+#[test]
+fn a_tailscale_provider_round_trips() {
+    const STORED: &str = r#"{"tailscale":{"tailnet":"example.ts.net"}}"#;
+    let provider: Provider = serde_json::from_str(STORED).unwrap();
+    assert_eq!(serde_json::to_string(&provider).unwrap(), STORED);
+    assert_eq!(provider.name(), "Tailscale");
+    assert_eq!(on_tailnet(STORED).unwrap().scope().provider, provider);
+}
+
+#[test]
+fn a_tailnet_with_a_slash_is_refused() {
+    let longest = "a".repeat(253);
+    for (tailnet, accepted) in [
+        ("example.ts.net", true),
+        ("T1234CNTRL", true),
+        ("-", true),
+        (longest.as_str(), true),
+        ("example/other", false),
+        ("example%2Fother", false),
+        ("user@example.com", false),
+        ("*", false),
+        ("", false),
+        (&format!("{longest}a"), false),
+    ] {
+        let provider = format!(r#"{{"tailscale":{{"tailnet":"{tailnet}"}}}}"#);
+        assert_eq!(on_tailnet(&provider).is_ok(), accepted, "{tailnet}");
+    }
+    assert!(on_tailnet(r#"{"tailscale":{"tailnet":"example","region":"a"}}"#).is_err());
 }
 
 proptest! {

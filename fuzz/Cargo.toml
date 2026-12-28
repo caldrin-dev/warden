@@ -52,6 +52,13 @@ test = false
 doc = false
 
 [[bin]]
+name = "tailscale_classify"
+path = "fuzz_targets/tailscale_classify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "proxy_operation"
 path = "fuzz_targets/proxy_operation.rs"
 test = false
