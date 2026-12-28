@@ -12,6 +12,7 @@ mod leases;
 mod limits;
 mod refusals;
 mod registering;
+mod removed;
 
 pub(super) const REGISTER: &str = "/v1/launch/register";
 const RENEW: &str = "/v1/launch/renew";

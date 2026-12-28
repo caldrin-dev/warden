@@ -13,7 +13,7 @@ use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 use super::commit_signing::{TAG, sign, summary};
 use crate::common::logs::Logs;
-use crate::policy::{VAULT_ID, backend, connect_mock, ed25519_openssh, mount_items};
+use crate::policy::{VAULT_ID, backend, connect_mock, ed25519_openssh, mount_item, mount_items};
 
 const NAME: &str = "Example Builder";
 const EMAIL: &str = "builder@example.com";
@@ -162,6 +162,29 @@ async fn a_launcher_is_told_the_signer_whose_commits_verify() {
             logs.count(line),
             0,
             "the log has a line of the private half"
+        );
+    }
+}
+
+/// Nothing says then whether the key is one of its own, which is not the same as that it is not.
+#[tokio::test]
+async fn a_key_to_compare_with_that_cannot_be_read_is_an_outage() {
+    let pem = ed25519_openssh();
+    let whole = item(&pem, &[("tagger_name", NAME), ("tagger_email", EMAIL)]);
+    for tag in ["warden:ssh-ca", "warden:release-signing"] {
+        let server = connect_mock().await;
+        let list = json!([summary("cs1", TAG, None), summary("other", tag, None)]);
+        mount_items(&server, &list).await;
+        mount_item(&server, "cs1", &whole).await;
+        Mock::given(method("GET"))
+            .and(path(format!("/v1/vaults/{VAULT_ID}/items/other")))
+            .respond_with(ResponseTemplate::new(500))
+            .mount(&server)
+            .await;
+        let read = backend(&server).commit_signer().await;
+        assert!(
+            matches!(read, Err(PolicyError::Unavailable(_))),
+            "{tag}: {read:?}"
         );
     }
 }
