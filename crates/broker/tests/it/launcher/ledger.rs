@@ -54,31 +54,36 @@ async fn launcher(broker: &TestBroker, name: &str) -> Principal {
 /// Store a launch of `who` whose lease starts now. Returns its generation.
 async fn launch(broker: &TestBroker, who: &Principal) -> Id {
     let generation = Id::random();
+    launch_as(broker, who, &generation).await;
+    generation
+}
+
+/// As [`launch`], with this `generation`.
+async fn launch_as(broker: &TestBroker, who: &Principal, generation: &Id) {
     let started = broker.clock.now();
-    let sql = match who {
-        Principal::Launcher(_) => {
-            "INSERT INTO proxy_launches (agent, launcher_app, provider, project_label,
-                 session_label, credential_hash, generation, session_id, project, started,
-                 end_before, confirmed_before)
-             SELECT name, id, 'claude', 'service', 'fix the build', $2, $3, $4, $5, $6, $7, $7
-             FROM trusted_apps WHERE id = $1"
-        }
-        _ => {
+    let (sql, name, credential) = match who {
+        Principal::Launcher(app) => (
+            "INSERT INTO proxy_launches (launcher_app, provider, project_label, session_label,
+                 credential_hash, generation, session_id, project, started, end_before,
+                 confirmed_before)
+             VALUES ($1, 'claude', 'service', 'fix the build', $2, $3, $4, $5, $6, $7, $7)",
+            app.as_str(),
+            Some(hex::encode(Sha256::digest(format!("{app}{generation}")))),
+        ),
+        Principal::Agent(name) => (
             "INSERT INTO proxy_launches (agent, repository, target, goal, origin, revision,
                  credential_hash, generation, session_id, project, started, end_before,
                  confirmed_before)
              VALUES ($1, 'example/service', 'cluster', 'check status',
-                 'https://cluster.example:4646', 1, $2, $3, $4, $5, $6, $7, $7)"
-        }
+                 'https://cluster.example:4646', 1, $2, $3, $4, $5, $6, $7, $7)",
+            name.as_str(),
+            None,
+        ),
+        Principal::Delegate(name) => panic!("the delegate {name} has no launches"),
     };
-    let named = match who {
-        Principal::Launcher(app) => app.as_str(),
-        Principal::Agent(name) => name.as_str(),
-        Principal::Delegate(name) => name.as_str(),
-    };
-    let stored = sqlx::query(sql)
-        .bind(named)
-        .bind(hex::encode(Sha256::digest(generation.as_str())))
+    sqlx::query(sql)
+        .bind(name)
+        .bind(credential)
         .bind(generation.as_str())
         .bind(Id::random().as_str())
         .bind(Id::random().as_str())
@@ -87,8 +92,6 @@ async fn launch(broker: &TestBroker, who: &Principal) -> Id {
         .execute(&broker.state().pool)
         .await
         .unwrap();
-    assert_eq!(stored.rows_affected(), 1);
-    generation
 }
 
 /// A call of `who`'s launch `generation` that nothing but the end of that launch ends soon.
@@ -347,13 +350,13 @@ async fn a_launch_that_was_swept_does_not_come_back_with_the_role() {
     approved(&broker, &who, &next).await;
 }
 
-/// The two rows have the same text in `agent`.
+/// Two apps can choose the same generation too.
 #[tokio::test]
 async fn a_name_shared_with_a_removed_app_shares_no_launch() {
     let (broker, _) = with_agent().await;
     let old = launcher(&broker, "desk-app").await;
-    let of_old = launch(&broker, &old).await;
-    let call_of_old = approved(&broker, &old, &of_old).await;
+    let generation = launch(&broker, &old).await;
+    let call_of_old = approved(&broker, &old, &generation).await;
     let now = broker.clock.now();
     remove_app(
         &broker.state().pool,
@@ -365,25 +368,49 @@ async fn a_name_shared_with_a_removed_app_shares_no_launch() {
     .unwrap();
     let new = launcher(&broker, "desk-app").await;
     assert_ne!(old, new);
-    let of_new = launch(&broker, &new).await;
-    let call_of_new = approved(&broker, &new, &of_new).await;
+    launch_as(&broker, &new, &generation).await;
+    let call_of_new = approved(&broker, &new, &generation).await;
     is_dead(&broker, &call_of_old).await;
-
-    // Neither ends a launch of the other by its number.
-    let ledger = Ledger::new(broker.state());
-    ledger.close(&old, &of_new).await.unwrap();
-    ledger.close(&new, &of_old).await.unwrap();
-    assert_eq!(status(&broker, &call_of_new).await, Status::Approved);
-    assert_eq!(stored_ending(&broker, &call_of_old).await, None);
 
     // The sweep ends that of the old app only.
     assert_eq!(sweep(&broker).await, 1);
+    let number = generation.to_string();
+    assert_eq!(closed(&broker).await, [(named(&old), number)]);
     let by = stored_ending(&broker, &call_of_old).await;
     assert_eq!(by.as_deref(), Some("launch closed"));
     assert_eq!(status(&broker, &call_of_new).await, Status::Approved);
 
-    ledger.close(&new, &of_new).await.unwrap();
+    let ledger = Ledger::new(broker.state());
+    ledger.close(&new, &generation).await.unwrap();
     is_dead(&broker, &call_of_new).await;
+}
+
+/// The lease of each counts for itself.
+#[tokio::test]
+async fn an_agent_and_an_app_with_one_generation_share_no_launch() {
+    for app_first in [true, false] {
+        let (broker, _) = with_agent().await;
+        let app = launcher(&broker, "desk-app").await;
+        let (first, second) = if app_first {
+            (app, agent())
+        } else {
+            (agent(), app)
+        };
+        let generation = launch(&broker, &first).await;
+        let early = approved(&broker, &first, &generation).await;
+        broker.clock.advance(LEASE / 2);
+        launch_as(&broker, &second, &generation).await;
+        let late = approved(&broker, &second, &generation).await;
+        broker.clock.advance(LEASE / 2);
+
+        is_dead(&broker, &early).await;
+        assert_eq!(status(&broker, &late).await, Status::Approved);
+        assert_eq!(sweep(&broker).await, 1);
+        let number = generation.to_string();
+        assert_eq!(closed(&broker).await, [(named(&first), number)]);
+        assert_eq!(stored_ending(&broker, &late).await, None);
+        assert_eq!(status(&broker, &late).await, Status::Approved);
+    }
 }
 
 /// A clock that nobody can trust ends no launch for good, but a removal counts.

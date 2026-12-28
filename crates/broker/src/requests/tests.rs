@@ -43,15 +43,18 @@ async fn a_waiting_audit_entry_that_cannot_be_read_is_not_quoted() {
     }
 }
 
+/// The time by which [`seed_calls_of_a_rule`] ends, when the sweep looks for launches to end.
+const SWEPT: i64 = 20_000;
+
 /// The query plan of `sql`, one step per line.
 async fn plan(pool: &sqlx::PgPool, sql: &str) -> Vec<String> {
     // Test-only: `sql` is one of this module's constant queries.
-    let query = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN {sql}"))).bind(0_i64);
+    let query = sqlx::query(sqlx::AssertSqlSafe(format!("EXPLAIN {sql}")));
     let query = match sql {
-        LIVE_SSH_KEYS => query.bind(-60_i64),
-        ENDED_GRANTS => query.bind("[\"x\"]"),
-        LAPSED | WITHOUT_ROLE => query,
-        _ => query.bind("x"),
+        LIVE_SSH_KEYS => query.bind(0_i64).bind(-60_i64),
+        ENDED_GRANTS => query.bind(0_i64).bind("[\"x\"]"),
+        LAPSED | WITHOUT_ROLE => query.bind(SWEPT),
+        _ => query.bind(0_i64).bind("x"),
     };
     query
         .fetch_all(pool)
@@ -241,8 +244,9 @@ async fn the_plan_of_the_lapsed_lookup_uses_the_index() {
     let dir = tempfile::tempdir().unwrap();
     let pool = store::open(&dir.path().join("warden.db")).await.unwrap();
     seed_calls_of_a_rule(&pool).await;
-    // 10000 launches of an agent and as many of an app that keeps its role. All are over but the
-    // last ones. One of each has a call that can be sent. The other app was removed.
+    // 10000 launches each of an agent, of an app that keeps its role and of one that was removed.
+    // All are over but the last ones, and two more of the removed app, of which one was closed.
+    // One each of the agent and of the first app has a call that can be sent.
     sqlx::raw_sql(
         "INSERT INTO trusted_apps(id,name,public_key,key_fingerprint,created_at,removed_at)
             VALUES(repeat('b',32),'desk-app','one','SHA256:one',0,NULL),
@@ -254,17 +258,15 @@ async fn the_plan_of_the_lapsed_lookup_uses_the_index() {
                                    revision,origin,started,end_before,confirmed_before)
             SELECT 'bot',lpad(i::text,32,'0'),'s','p','example/service','cluster','goal',1,'o',i,
                 i+900,i+900 FROM generate_series(1,10000) i;
-        INSERT INTO proxy_launches(agent,launcher_app,generation,session_id,project,provider,
+        INSERT INTO proxy_launches(launcher_app,generation,session_id,project,provider,
                                    project_label,session_label,credential_hash,started,end_before,
                                    confirmed_before)
-            SELECT 'desk-app',repeat('b',32),lpad(i::text,32,'0'),'s','p','claude','service',
-                'goal',lpad(i::text,64,'0'),i,i+900,i+900 FROM generate_series(10001,20000) i;
-        INSERT INTO proxy_launches(agent,launcher_app,generation,session_id,project,provider,
-                                   project_label,session_label,credential_hash,started,end_before,
-                                   confirmed_before)
-            SELECT 'desk-app',repeat('c',32),lpad(i::text,32,'0'),'s','p','claude','service',
-                'goal',lpad(i::text,64,'0'),20000,20900,20900 FROM generate_series(20001,20002) i;
-        INSERT INTO proxy_closed VALUES('launcher:'||repeat('c',32),lpad('20001',32,'0'));
+            SELECT CASE WHEN i<=20000 THEN repeat('b',32) ELSE repeat('c',32) END,
+                lpad(i::text,32,'0'),'s','p','claude','service','goal',lpad(i::text,64,'0'),
+                at,at+900,at+900
+            FROM generate_series(10001,30002) i, LATERAL (SELECT CASE WHEN i<=20000 THEN i
+                WHEN i<=30000 THEN i-20000 ELSE 20000 END AS at) started;
+        INSERT INTO proxy_closed VALUES('launcher:'||repeat('c',32),lpad('30001',32,'0'));
         UPDATE proxy_operations SET phase='approved',http_status=NULL,live_until=30000,
             generation=lpad('5000',32,'0') WHERE operation='op-5000';
         UPDATE proxy_operations SET phase='approved',http_status=NULL,live_until=30000,
@@ -281,10 +283,10 @@ async fn the_plan_of_the_lapsed_lookup_uses_the_index() {
     let app = |digit: &str| format!("launcher:{}", digit.repeat(32));
     for (sql, expected) in [
         (LAPSED, vec![(agent, 5000), (app("b"), 15000)]),
-        (WITHOUT_ROLE, vec![(app("c"), 20002)]),
+        (WITHOUT_ROLE, vec![(app("c"), 30002)]),
     ] {
         let mut found: Vec<(String, i64)> = sqlx::query(sql)
-            .bind(20_000_i64)
+            .bind(SWEPT)
             .fetch_all(&pool)
             .await
             .unwrap()
@@ -297,15 +299,16 @@ async fn the_plan_of_the_lapsed_lookup_uses_the_index() {
         found.sort();
         assert_eq!(found, expected);
         let steps = plan(&pool, sql).await;
-        // Both indexes start with whose launch it is, which is all that the second one looks for.
-        let by_index = |s: &String| {
-            s.contains("proxy_launches_principal")
-                || (sql == WITHOUT_ROLE && s.contains("proxy_launches_session"))
+        // The first looks for launches that it knows, the second for those of an app that go on.
+        let index = if sql == LAPSED {
+            "proxy_launches_pkey"
+        } else {
+            "proxy_launches_lease"
         };
-        assert!(steps.iter().any(by_index), "{steps:#?}");
         let explained = sqlx::AssertSqlSafe(format!("EXPLAIN (ANALYZE, FORMAT JSON) {sql}"));
-        let read = rows_read(&pool, sqlx::query_scalar(explained).bind(20_000_i64)).await;
+        let read = rows_read(&pool, sqlx::query_scalar(explained).bind(SWEPT)).await;
         assert!(read < 100.0, "{read} rows: {steps:#?}");
+        assert!(steps.iter().any(|s| s.contains(index)), "{steps:#?}");
     }
 }
 

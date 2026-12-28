@@ -38,13 +38,14 @@ const APP_LAUNCHES: &str = include_str!("../../postgres/0019_app_launches.sql");
 /// columns.
 macro_rules! undo_app_launches {
     () => {
-        "ALTER TABLE proxy_launches DROP COLUMN principal, DROP COLUMN agent_ref, \
-             DROP COLUMN launcher_app, DROP COLUMN provider, DROP COLUMN project_label, \
-             DROP COLUMN session_label, DROP COLUMN credential_hash, \
+        "ALTER TABLE proxy_launches DROP CONSTRAINT proxy_launches_of_agent, \
+             DROP COLUMN principal, DROP COLUMN launcher_app, DROP COLUMN provider, \
+             DROP COLUMN project_label, DROP COLUMN session_label, DROP COLUMN credential_hash, \
+             ALTER COLUMN agent SET NOT NULL, \
              ALTER COLUMN target SET NOT NULL, ALTER COLUMN goal SET NOT NULL, \
              ALTER COLUMN origin SET NOT NULL, ALTER COLUMN repository SET NOT NULL, \
              ALTER COLUMN revision SET NOT NULL, \
-             ADD CONSTRAINT proxy_launches_agent_fkey FOREIGN KEY (agent) REFERENCES agents(name); "
+             ADD CONSTRAINT proxy_launches_pkey PRIMARY KEY (agent, generation); "
     };
 }
 use undo_app_launches;

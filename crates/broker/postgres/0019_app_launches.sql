@@ -31,14 +31,12 @@ BEGIN
     -- with what the app says of its session. `principal` names either, as `proxy_operations` and
     -- `proxy_closed` do: an app by its ID, as a removed app leaves its name free for another.
     ALTER TABLE proxy_launches
-        DROP CONSTRAINT proxy_launches_agent_fkey,
+        DROP CONSTRAINT proxy_launches_pkey,
+        ALTER COLUMN agent DROP NOT NULL,
         ALTER COLUMN target DROP NOT NULL, ALTER COLUMN goal DROP NOT NULL,
         ALTER COLUMN origin DROP NOT NULL, ALTER COLUMN repository DROP NOT NULL,
         ALTER COLUMN revision DROP NOT NULL,
         ADD COLUMN launcher_app TEXT REFERENCES trusted_apps(id),
-        -- An app's row holds the app's name in `agent`, which is no agent's.
-        ADD COLUMN agent_ref TEXT GENERATED ALWAYS AS
-            (CASE WHEN launcher_app IS NULL THEN agent END) STORED REFERENCES agents(name),
         ADD COLUMN principal TEXT GENERATED ALWAYS AS
             (CASE WHEN launcher_app IS NULL THEN 'agent:' || agent
                   ELSE 'launcher:' || launcher_app END) STORED NOT NULL,
@@ -46,11 +44,17 @@ BEGIN
         -- The SHA-256 of what the launcher shows to call by this launch.
         ADD COLUMN credential_hash TEXT UNIQUE CHECK (credential_hash ~ '^[0-9a-f]{64}$'),
         ADD CONSTRAINT proxy_launches_kind CHECK (CASE WHEN launcher_app IS NULL
-            THEN num_nulls(repository, target, goal, origin, revision) = 0
-                AND num_nonnulls(provider, project_label, session_label) = 0
-            ELSE num_nonnulls(repository, target, goal, origin, revision) = 0
-                AND num_nulls(provider, project_label, session_label, credential_hash) = 0 END);
-    CREATE UNIQUE INDEX proxy_launches_principal ON proxy_launches (principal, generation);
+            THEN num_nulls(agent, repository, target, goal, origin, revision) = 0
+                AND num_nonnulls(provider, project_label, session_label, credential_hash) = 0
+            ELSE num_nonnulls(agent, repository, target, goal, origin, revision) = 0
+                AND num_nulls(provider, project_label, session_label, credential_hash) = 0 END),
+        ADD CONSTRAINT proxy_launches_pkey PRIMARY KEY (principal, generation),
+        -- `warden launch` registers by these two. An app's row has no agent, so it is never equal
+        -- to another here.
+        ADD CONSTRAINT proxy_launches_of_agent UNIQUE (agent, generation);
+    -- The sweep looks for the launches of an app without the role whose lease goes on, among all
+    -- that the app ever had.
+    CREATE INDEX proxy_launches_lease ON proxy_launches (principal, confirmed_before);
     CREATE INDEX proxy_launches_session ON proxy_launches (principal, session_id);
 
     -- An earlier broker takes every launch for an agent's, so it must not run on this database.

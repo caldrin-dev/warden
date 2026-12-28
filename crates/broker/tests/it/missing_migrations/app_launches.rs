@@ -1,6 +1,8 @@
 //! A database without 0019, which lets the ledger hold launches of trusted apps.
 
-use sqlx::PgPool;
+use sha2::{Digest as _, Sha256};
+use sqlx::{PgPool, postgres::PgDatabaseError};
+use warden_broker_proto::Id;
 
 use super::{
     APP_LAUNCHES, BrokerLease, GIVING, NOT_FIRST, REMOVE_PASSKEY, Server, UNDO_CHILDREN,
@@ -91,11 +93,13 @@ fn applying_0019_leaves_what_a_new_database_has() {
     assert_eq!(earlier.schema(), new);
     for line in [
         "proxy_launches_launcher_app_fkey FOREIGN KEY",
-        "proxy_launches_agent_ref_fkey FOREIGN KEY",
+        "proxy_launches_agent_fkey FOREIGN KEY",
         "proxy_launches_kind CHECK",
-        "CREATE UNIQUE INDEX proxy_launches_principal ",
+        "proxy_launches_pkey PRIMARY KEY (principal, generation)",
+        "proxy_launches_of_agent UNIQUE (agent, generation)",
+        "CREATE INDEX proxy_launches_lease ",
         "CREATE INDEX proxy_launches_session ",
-        "proxy_launches agent text NO",
+        "proxy_launches agent text YES",
         "proxy_launches principal text NO",
         "proxy_launches project text NO",
     ] {
@@ -106,8 +110,8 @@ fn applying_0019_leaves_what_a_new_database_has() {
 /// Every launch, without the columns that 0019 adds.
 async fn launches(pool: &PgPool) -> Vec<String> {
     sqlx::query_scalar(
-        "SELECT (to_jsonb(l) - ARRAY['launcher_app', 'agent_ref', 'principal', 'provider',
-                     'project_label', 'session_label', 'credential_hash'])::text
+        "SELECT (to_jsonb(l) - ARRAY['launcher_app', 'principal', 'provider', 'project_label',
+                     'session_label', 'credential_hash'])::text
          FROM proxy_launches l ORDER BY 1",
     )
     .fetch_all(pool)
@@ -115,10 +119,12 @@ async fn launches(pool: &PgPool) -> Vec<String> {
     .unwrap()
 }
 
-/// The constraint that refused `stored`, if one did.
+/// The constraint that refused `stored`, if one did, or the column that may not be null.
 fn refused_by(stored: Result<sqlx::postgres::PgQueryResult, sqlx::Error>) -> Option<String> {
     let refused = stored.err()?.into_database_error().unwrap();
-    Some(refused.constraint().unwrap().to_owned())
+    let refused = refused.downcast_ref::<PgDatabaseError>();
+    let by = refused.constraint().or(refused.column());
+    Some(by.unwrap().to_owned())
 }
 
 #[tokio::test]
@@ -137,7 +143,7 @@ async fn migration_0019_keeps_launches_and_their_agents() {
     sqlx::raw_sql(APP_LAUNCHES).execute(&pool).await.unwrap();
     assert_eq!(launches(&pool).await, before);
     let names: (String, String, Option<String>) =
-        sqlx::query_as("SELECT principal, agent_ref, launcher_app FROM proxy_launches")
+        sqlx::query_as("SELECT principal, agent, launcher_app FROM proxy_launches")
             .fetch_one(&pool)
             .await
             .unwrap();
@@ -152,7 +158,7 @@ async fn migration_0019_keeps_launches_and_their_agents() {
          VALUES ('nobody', 'g', 's', 'p', 'example/service', 'cluster', 'goal', 1, 'o', 1, 2)",
     );
     let refused = refused_by(unknown.execute(&pool).await);
-    assert_eq!(refused.as_deref(), Some("proxy_launches_agent_ref_fkey"));
+    assert_eq!(refused.as_deref(), Some("proxy_launches_agent_fkey"));
 }
 
 /// A row is of an agent with its target, or of an app with what it says of its session.
@@ -164,51 +170,58 @@ fn a_launch_is_of_an_agent_or_of_an_app() {
                        ('new', 'desk-app', 'key', 'SHA256:two', 1, NULL)";
     let server = Server::new(&[UNDO_APP_LAUNCHES, apps, APP_LAUNCHES]);
     with_database(&server.db(), async |pool| {
-        // `has` says which of the target's five columns and of the app's four are set.
-        let stored = async |app: Option<&str>, generation: &str, has: [bool; 9]| {
+        // `has` says which of an agent's six columns and of the app's four are set.
+        let stored = async |app: Option<&str>, generation: &str, has: [bool; 10]| {
             let text = |at: usize, value: &'static str| has[at].then_some(value);
-            let digest = has[8].then(|| format!("{generation:0>64}"));
+            let digest = has[9].then(|| hex::encode(Sha256::digest(Id::random().as_str())));
             let row = sqlx::query(
                 "INSERT INTO proxy_launches (agent, launcher_app, generation, session_id, project,
                      started, end_before, repository, target, goal, origin, revision, provider,
                      project_label, session_label, credential_hash)
                  VALUES ($1, $2, $3, 's', 'p', 1, 2, $4, $5, $6, $7, $8, $9, $10, $11, $12)",
             )
-            .bind(if app.is_some() { "desk-app" } else { "bot" })
+            .bind(text(0, "bot"))
             .bind(app)
             .bind(generation)
-            .bind(text(0, "example/service"))
-            .bind(text(1, "cluster"))
-            .bind(text(2, "goal"))
-            .bind(text(3, "https://cluster.example"))
-            .bind(has[4].then_some(1_i64))
-            .bind(text(5, "claude"))
-            .bind(text(6, "service"))
-            .bind(text(7, "fix the build"))
+            .bind(text(1, "example/service"))
+            .bind(text(2, "cluster"))
+            .bind(text(3, "goal"))
+            .bind(text(4, "https://cluster.example"))
+            .bind(has[5].then_some(1_i64))
+            .bind(text(6, "claude"))
+            .bind(text(7, "service"))
+            .bind(text(8, "fix the build"))
             .bind(digest);
             refused_by(row.execute(pool).await)
         };
-        let of_agent = [true, true, true, true, true, false, false, false, false];
+        let of_agent = std::array::from_fn(|at| at < 6);
         let of_app = of_agent.map(|is_set| !is_set);
-        assert_eq!(stored(None, "1", of_agent).await, None, "an agent");
-        assert_eq!(stored(Some("old"), "2", of_app).await, None, "an app");
-        assert_eq!(stored(Some("new"), "3", of_app).await, None, "its name");
-        let kind = Some("proxy_launches_kind".to_owned());
-        for at in 0..9 {
-            let mut app = of_app;
-            app[at] = !app[at];
-            assert_eq!(stored(Some("new"), "4", app).await, kind, "{at}");
-            let mut agent = of_agent;
-            agent[at] = !agent[at];
-            // An agent's launch may have a credential too.
-            let expected = kind.clone().filter(|_| at != 8);
-            assert_eq!(stored(None, "5", agent).await, expected, "{at}");
+        // One generation for an agent and for two apps of one name.
+        for who in [None, Some("old"), Some("new")] {
+            let has = if who.is_none() { of_agent } else { of_app };
+            assert_eq!(stored(who, "1", has).await, None, "{who:?}");
+            let again = stored(who, "1", has).await;
+            assert_eq!(again.as_deref(), Some("proxy_launches_pkey"), "{who:?}");
+        }
+        for at in 0..10 {
+            for (who, mut has) in [(Some("new"), of_app), (None, of_agent)] {
+                has[at] = !has[at];
+                let refused = stored(who, "2", has).await;
+                // Without an agent and an app nothing says whose it is.
+                let is_nobodys = who.is_none() && at == 0;
+                let by = if is_nobodys {
+                    "principal"
+                } else {
+                    "proxy_launches_kind"
+                };
+                assert_eq!(refused.as_deref(), Some(by), "{who:?} {at}");
+            }
         }
         let unknown = Some("proxy_launches_launcher_app_fkey".to_owned());
-        assert_eq!(stored(Some("other"), "6", of_app).await, unknown);
+        assert_eq!(stored(Some("other"), "3", of_app).await, unknown);
     });
-    let named = "SELECT count(*) FROM proxy_launches WHERE CASE WHEN launcher_app IS NULL
-                     THEN (principal, agent_ref) = ('agent:bot', 'bot')
-                     ELSE principal = 'launcher:' || launcher_app AND agent_ref IS NULL END";
-    assert_eq!(server.count(named), 4);
+    let named = "SELECT count(*) FROM proxy_launches WHERE principal = CASE
+                     WHEN launcher_app IS NULL THEN 'agent:bot' ELSE 'launcher:' || launcher_app END";
+    assert_eq!(server.count(named), 3);
+    assert_eq!(server.count("SELECT count(*) FROM proxy_launches"), 3);
 }

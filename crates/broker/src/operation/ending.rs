@@ -248,8 +248,7 @@ pub(crate) async fn stop_agent(
     }
     let by = EndedBy::AgentRevoked;
     // An agent can be revoked before migration 0019 is applied, which adds the column that
-    // `lease_over` reads. This finds the same launches by the primary key: no app has the name of
-    // an agent.
+    // `lease_over` reads. This finds the same launches: that of an app has no `agent`.
     let stopped = sqlx::query(stop_those!(
         "principal=$4",
         "EXISTS (SELECT 1 FROM proxy_launches l
