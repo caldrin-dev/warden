@@ -1,7 +1,7 @@
 //! A broker-derived Nomad policy bound to one owner decision.
 use super::dispatch::Unready;
 use super::permission::Permission;
-use super::{Error, Guard, Reply, Sent, digest};
+use super::{Error, Guard, Reply, Rewritten, Sent, digest};
 use http::{HeaderValue, Method};
 use std::time::Duration;
 use warden_broker_proto::operation::{Digest, Operation, Provider, Request, Transport};
@@ -114,6 +114,14 @@ pub fn classify(request: Request<'_>) -> Result<Classification, Error> {
     })
 }
 
+/// Where `request` goes at the target with `origin`.
+///
+/// # Errors
+/// If the URL would not be exactly the one that the owner would approve.
+pub(crate) fn address(request: Request<'_>, origin: &str) -> Result<url::Url, Rewritten> {
+    super::address(origin, streams::upstream_path(request))
+}
+
 /// Rebuild the operation from actual bytes and trusted catalog state. A failure to log in or
 /// set the call up sends nothing and is [`Sent::Never`]. Any other failure says nothing of how
 /// far the call got, so the spend stays uncertain.
@@ -180,15 +188,7 @@ async fn prepare(guard: &Guard<'_>, request: Request<'_>) -> Result<Prepared, Un
     if scope.destination.as_str() != target.destination() {
         return Err(SETUP);
     }
-    let path = streams::upstream_path(request);
-    let address = format!("{}{path}", target.origin());
-    let url = url::Url::parse(&address).map_err(|_| SETUP)?;
-    if url.as_str() != address
-        || url.origin() != target.0.origin.origin()
-        || url.fragment().is_some()
-    {
-        return Err(SETUP);
-    }
+    let url = address(request, &target.origin()).map_err(|_| SETUP)?;
     let mut call = target.0.client.request(request.method.clone(), url);
     for &(name, value) in request.headers {
         call = call.header(name, value);

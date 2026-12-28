@@ -32,6 +32,10 @@ dispatch reads the outer write request. Scale, tag, periodic force and job
 parsing use the query. Validation takes the namespace from the nested job
 and the region from the query or outer request.
 
+Warden also refuses, before it asks the owner, a URL that it could not send exactly as it is
+written, because its HTTP client escapes some characters: write `'` in a query as `%27`, and no
+`.` or `..` as a part of the path. The refusal says so.
+
 ### Nomad HTTP output
 
 Each approval binds the [response policy](../crates/broker/src/operation/nomad/disclosure.rs).

@@ -4,8 +4,8 @@
 use http::Method;
 use warden_broker_proto::operation::{Digest, Provider, Request, Transport};
 
-use super::digest;
 use super::permission::{self, Permission};
+use super::{Rewritten, digest};
 use crate::policy::TailscaleTarget;
 
 mod actions;
@@ -33,12 +33,9 @@ pub enum Refusal {
     Call,
     #[error("{UNTAGGED}")]
     Untagged,
-    #[error("{REWRITTEN}")]
-    Rewritten,
+    #[error(transparent)]
+    Rewritten(#[from] Rewritten),
 }
-
-const REWRITTEN: &str = "warden cannot send this URL exactly as it is written: percent-encode \
-     characters such as ' (%27), and leave out the path segments . and ..";
 
 /// Why, for an agent.
 const UNTAGGED: &str = "this names no tag: Tailscale makes no auth key without one for warden, and \
@@ -77,15 +74,10 @@ pub fn classify_for(
 /// Where `request` goes at `target`.
 ///
 /// # Errors
-/// [`Refusal::Rewritten`] if the URL would not be exactly the one of the request: the HTTP client
-/// takes only URLs in their normal form, in which some characters are escaped.
-fn address(request: Request<'_>, target: &TailscaleTarget) -> Result<url::Url, Refusal> {
-    let origin = target.origin.origin();
-    let address = format!("{}{}", origin.ascii_serialization(), request.path_and_query);
-    url::Url::parse(&address)
-        .ok()
-        .filter(|url| url.as_str() == address && url.origin() == origin && url.fragment().is_none())
-        .ok_or(Refusal::Rewritten)
+/// If the URL would not be exactly the one of the request.
+fn address(request: Request<'_>, target: &TailscaleTarget) -> Result<url::Url, Rewritten> {
+    let origin = target.origin.origin().ascii_serialization();
+    super::address(&origin, request.path_and_query.as_str())
 }
 
 /// `found`, with an action of its own if it is on the identity `parent`. The end of a client ID
