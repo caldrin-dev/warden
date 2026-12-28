@@ -35,6 +35,7 @@ pub struct FakeBackend {
     api_swap: Mutex<Option<(ApiSecretPolicy, Zeroizing<String>)>>,
     api_lists: std::sync::atomic::AtomicUsize,
     policy_reads: std::sync::atomic::AtomicUsize,
+    policy_hold: Mutex<Option<tokio::sync::watch::Receiver<()>>>,
     api_list_hold: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     ca: PrivateKey,
     commit_signing: Mutex<Option<PrivateKey>>,
@@ -119,6 +120,7 @@ impl FakeBackend {
             api_swap: Mutex::new(None),
             api_lists: std::sync::atomic::AtomicUsize::new(0),
             policy_reads: std::sync::atomic::AtomicUsize::new(0),
+            policy_hold: Mutex::default(),
             api_list_hold: Mutex::new(None),
             ca: PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519)
                 .expect("CA key generation"),
@@ -440,6 +442,29 @@ impl FakeBackend {
         let (release, held) = tokio::sync::oneshot::channel();
         *self.commit_signing_hold.lock().expect("hold lock poisoned") = Some(held);
         release
+    }
+
+    /// Make every lookup that [`Self::policy_reads`] counts answer only once the returned sender
+    /// is dropped.
+    ///
+    /// # Panics
+    /// If the lock is poisoned.
+    #[must_use]
+    pub fn hold_policy_reads(&self) -> tokio::sync::watch::Sender<()> {
+        let (release, held) = tokio::sync::watch::channel(());
+        *self.policy_hold.lock().expect("hold lock poisoned") = Some(held);
+        release
+    }
+
+    /// Count a lookup by name, and wait while those are held.
+    async fn policy_read(&self) {
+        self.policy_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let held = self.policy_hold.lock().expect("hold lock poisoned").clone();
+        if let Some(mut held) = held {
+            // Nothing is ever sent, so this ends with the sender.
+            let _ = held.changed().await;
+        }
     }
 
     /// How many times the policy of an SSH target or of an API secret was looked up by name.

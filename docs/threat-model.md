@@ -161,11 +161,28 @@ label that they choose. The answer tells them the origin of each service and the
 target that the project is enrolled for, whatever the `list` field of the item says, and nothing of a project
 that the app is not enrolled for. For a project that may sign commits it also has the name, the email address and the
 public key of the commit signer, which every signed commit shows too. The answer never has a secret. The secret backend
-reads each item whole and gives warden's code for launches only these public parts: it derives the public key from the private one
-and wipes that before it answers. Each registration can have the backend read as many items as
-the project has names, at most 1,024 and 8 at a time, for at most 20 seconds. If the project may sign commits, it
-also reads the commit signing key, with the SSH CA key and every release signing key to compare it with. Once a launcher can ask for something, a stolen key will get for such a launch what
-the owner's saved rules allow. The launcher and whatever holds a credential must keep it as a password.
+reads each item whole and gives warden's code for launches only these public parts: it derives the public key
+from the private one and wipes that before it answers. Once a launcher can ask for something, a stolen key will
+get for such a launch what the owner's saved rules allow. The launcher and whatever holds a credential must keep
+it as a password.
+
+Registrations share the secret backend with approvals and signing, so what a stolen key or a launcher in a loop can
+have it read is bounded:
+
+- **One registration** looks up each name that the project is enrolled for once: at most 1,024, 8 at a time, for at
+  most 20 seconds in all. With 1Password, one name costs the list of the items and the item itself, and a name of a
+  Nomad cluster costs every Nomad item. The local backend reads its policy file again for each name. If the project
+  may sign commits, the commit signing key is read too, with the SSH CA key and every release signing key to compare
+  it with.
+- **At once**, one app has at most 2 registrations looked up, and all apps together 4. So at most 32 names are
+  looked up at a time, whatever the number of apps and connections.
+- **Over time**, one app begins at most 1,024 lookups in 15 minutes. Each counts from before its first read, also
+  if the backend then fails or the app hangs up, neither of which leaves a launch that would count.
+
+A registration beyond these is refused with `429` before anything is read. The counts are in memory: a restart of
+warden forgets them, and the limits begin anew. An app that hangs up gives its place back at once, though a read of
+the local policy file that has begun still ends by itself. These limits slow the backend down for others at worst.
+They do not stop a stolen key: remove the app for that.
 
 What a launcher may ask for is a [list that the operator
 enrols](trusted-apps.md#what-a-launcher-may-ask-for) on the server, by project and permission. It is there so
@@ -330,7 +347,7 @@ to the broker. Restrict changes to cluster administrators.
 | Owner (phone, workstation) | Root of trust. Holds the passkey and any approver device. Edits the 1Password vault. |
 | The warden host (its root, its container runtime) | Root of trust. Can read everything warden holds and act as warden. |
 | Agent (for example an AI coding agent on the owner's workstation) | Semi-trusted: well-intentioned but may be prompt-injected. Bounded by its stated goal, the approved window, and the targets and users the vault allows. It can request access and use what was granted, never approve it. |
-| warden server | Trusted. Holds a read-only 1Password Connect token in memory, and for short times what it reads with it: the SSH CA private key, from the read at an approval until the certificate is signed, the commit signing key while it signs (the release signing keys are read then too, to check that they are different keys, and dropped; a launcher's registration of a project that may sign commits reads and drops all of these keys too, for the public half), the GitHub App's private key while it mints a token (every agents' App key is also read at each release request, approval check and step, to compare with the release App's, and dropped), API secrets during a call, and relay login credentials (see below). Answering an agent's question about a repository, it also reads the GitHub App's private key to mint a token it drops, and the release signing items, keys included, and where one names the repository, every release App key and every agents' App key to compare them; and for a `GET /v1/offers` it holds no recent answer to, it reads every target and API secret item, so every API secret value and relay credential is read and dropped unused. Compromise of the server is compromise of everything it brokers, so it is hardened accordingly. |
+| warden server | Trusted. Holds a read-only 1Password Connect token in memory, and for short times what it reads with it: the SSH CA private key, from the read at an approval until the certificate is signed, the commit signing key while it signs (the release signing keys are read then too, to check that they are different keys, and dropped; a launcher's registration of a project that may sign commits reads and drops all of these keys too, for the public half, and any registration reads and drops the API secret values and relay credentials of the items that its project is enrolled for), the GitHub App's private key while it mints a token (every agents' App key is also read at each release request, approval check and step, to compare with the release App's, and dropped), API secrets during a call, and relay login credentials (see below). Answering an agent's question about a repository, it also reads the GitHub App's private key to mint a token it drops, and the release signing items, keys included, and where one names the repository, every release App key and every agents' App key to compare them; and for a `GET /v1/offers` it holds no recent answer to, it reads every target and API secret item, so every API secret value and relay credential is read and dropped unused. Compromise of the server is compromise of everything it brokers, so it is hardened accordingly. |
 | 1Password Connect | Trusted secret backend. Reachable only from warden, on its own network, and unable to reach warden's listeners. |
 | Notifiers (Home Assistant Companion, ntfy, push providers) | Untrusted doorbells. They receive the goal text, the session label the agent stated, agent, target and a link to the approval page, and nothing else. They cannot approve anything. Which channels are used is fixed at startup from a compile-time set (`WARDEN_NOTIFY`); agents cannot influence it. |
 | Tailscale | Transport and network-level identity. The tailnet policy is the outer access control. |

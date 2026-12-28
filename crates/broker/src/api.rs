@@ -29,7 +29,7 @@ use warden_broker_proto::release::MAX_MANIFEST_BYTES;
 
 use crate::AppState;
 use crate::identity::{AuthRejection, AuthedAgent, refuse_funnel, require_usable_clock};
-use crate::load::{ApiLoad, WaitSlots};
+use crate::load::{ApiLoad, AppLookups, WaitSlots};
 use crate::proxy::CallEnd;
 use crate::requests::{BACKEND_UNAVAILABLE, CLOCK_WRONG, KnownKinds, RequestError};
 use crate::signed;
@@ -75,6 +75,7 @@ pub fn router(state: AppState, load: ApiLoad) -> Router {
         waits,
         bodies,
         body_shares,
+        lookups,
     } = load;
     // An agent route with bodies of at most `limit` bytes that only ends access. The
     // signature check sits inside the body limit, which it applies when it reads the
@@ -97,7 +98,7 @@ pub fn router(state: AppState, load: ApiLoad) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/v1/info", get(info))
-        .merge(launch_routes(agent, ending, waits.clone()))
+        .merge(launch_routes(agent, ending, waits.clone(), lookups))
         .merge(approver_routes(agent))
         .route(
             "/v1/requests",
@@ -171,11 +172,12 @@ fn launch_routes(
     agent: impl Fn(MethodRouter<AppState>, usize) -> MethodRouter<AppState>,
     ending: impl Fn(MethodRouter<AppState>, usize) -> MethodRouter<AppState>,
     waits: WaitSlots,
+    lookups: AppLookups,
 ) -> Router<AppState> {
     Router::new()
         .route(
             "/v1/launch/register",
-            agent(post(launch::register), BODY_LIMIT),
+            agent(post(launch::register), BODY_LIMIT).layer(Extension(lookups)),
         )
         .route(
             "/v1/launch/renew",

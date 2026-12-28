@@ -2,9 +2,9 @@
 //! project, and its credential renews the lease. Either closes it. A launch gives no access by
 //! itself: it says which session and project a call comes from.
 
-use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
+use axum::{Extension, Json};
 use secrecy::ExposeSecret as _;
 use sqlx::{PgConnection, Row as _};
 use warden_broker_proto::launch::{Close, LaunchRegistered, RegisterLaunch, Renewed};
@@ -22,6 +22,7 @@ use crate::audit::{self, AuditEvent};
 use crate::identity::{AuthRejection, Launcher, TrustedApp, WithRole, is_held};
 use crate::launcher::enrolment::{self, Enrolment};
 use crate::launcher::lookups::{Lookups, look_up};
+use crate::load::{AppLookups, LOOKUP_WINDOW, LOOKUPS_PER_APP, LookupsFull, RECENT_LOOKUPS};
 use crate::operation::{is_closed, principal};
 use crate::requests::launches::{Ending, taken};
 use crate::requests::{RequestError, WriteTx, begin_recorded, commit_recorded};
@@ -136,17 +137,41 @@ async fn check(
 
 /// What `app` may reach by the launch that `asked` describes, and the enrolment that says so.
 /// Before the transaction that stores the launch, as others would wait for the backend with it.
-/// First [`check`], so that no refused registration has the backend read.
+/// First [`check`], so that what it refuses has the backend read nothing. The limits there count
+/// only launches that were stored, so `lookups` counts what is read for those that never are.
 async fn reachable(
     state: &AppState,
+    lookups: &AppLookups,
     app: &TrustedApp,
     asked: &RegisterLaunch,
 ) -> Result<(Enrolment, Lookups), Refused> {
     let mut conn = state.pool.acquire().await.map_err(unavailable)?;
-    let enrolled = check(&mut conn, app, asked, usable_now(state)?).await?;
+    let now = usable_now(state)?;
+    let enrolled = check(&mut conn, app, asked, now).await?;
     drop(conn);
+    let place = lookups.begin(&app.id, now);
+    let place = place.map_err(|full| busy(too_many(full)))?;
     let found = look_up(&*state.backend, &enrolled).await;
+    drop(place);
     Ok((enrolled, found.map_err(unavailable)?))
+}
+
+/// What the launcher is told of a limit of [`AppLookups`].
+fn too_many(full: LookupsFull) -> String {
+    match full {
+        LookupsFull::App => format!(
+            "the launcher has {LOOKUPS_PER_APP} registrations under way: try again once one is \
+             answered"
+        ),
+        LookupsFull::Broker => {
+            "too many registrations of all launchers are under way: try again in a moment"
+                .to_owned()
+        }
+        LookupsFull::Window => format!(
+            "the launcher tried to register {RECENT_LOOKUPS} launches in the last {LOOKUP_WINDOW} \
+             seconds: try again later"
+        ),
+    }
 }
 
 /// Store in `tx` the launch that `asked` describes, from `now` to `end_before`. Its credential has
@@ -193,11 +218,12 @@ async fn store(
 /// generation.
 pub(super) async fn register(
     State(state): State<AppState>,
+    Extension(lookups): Extension<AppLookups>,
     WithRole { app, .. }: WithRole<Launcher>,
     CodedJson(asked): CodedJson<RegisterLaunch>,
 ) -> Result<Json<LaunchRegistered>, Refused> {
     asked.check_new().map_err(|e| invalid(e.to_string()))?;
-    let (enrolled, found) = reachable(&state, &app, &asked).await?;
+    let (enrolled, found) = reachable(&state, &lookups, &app, &asked).await?;
     let credential = random_token(PREFIX).map_err(|e| {
         unavailable(RequestError::Internal(match e {
             TokenError::Random(_) => "the system gave no randomness for a launch",
