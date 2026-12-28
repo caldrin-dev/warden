@@ -9,6 +9,7 @@ use tokio::net::TcpListener;
 use tokio::signal::unix::{Signal, SignalKind};
 use tokio::sync::watch;
 use warden_broker::approval::passkeys::Passkeys;
+use warden_broker::approver::ApproverState;
 use warden_broker::audit::AuditLog;
 use warden_broker::audit_throttle::FlushHeld;
 use warden_broker::config::{BackendSettings, Config};
@@ -77,6 +78,18 @@ async fn relay_endpoint(config: &Config) -> Result<Option<(RelayEndpoint, RelayH
     );
     let endpoint = RelayEndpoint::new(addr, &key).context("encoding the relay host key")?;
     Ok(Some((endpoint, key)))
+}
+
+/// What the broker holds for approver devices, with the receipt key if one is named.
+async fn approver_state(config: &Config) -> Result<Arc<ApproverState>> {
+    let path = config.receipt_key_file.clone();
+    let approver = tokio::task::spawn_blocking(move || ApproverState::load(path.as_deref()))
+        .await
+        .context("reading the receipt key")??;
+    if let Some(fingerprint) = approver.receipt_fingerprint() {
+        tracing::info!(target: TARGET, receipt = %fingerprint, "receipt key loaded");
+    }
+    Ok(Arc::new(approver))
 }
 
 /// Bind the relay listener and start serving agents until `stop`.
@@ -209,9 +222,27 @@ async fn check_binding<'a>(
     Ok((audience, (!pinned).then_some(catalog)))
 }
 
+/// End what was stored before GitHub grants were scoped to repositories: the grants and
+/// requests that name none.
+async fn end_unscoped_github(requests: &Requests) -> Result<()> {
+    let unscoped = requests
+        .end_unscoped_github()
+        .await
+        .context("checking the stored grants and requests")?;
+    if unscoped > 0 {
+        tracing::info!(
+            target: TARGET,
+            count = unscoped,
+            "ended GitHub token grants and requests that name no repository"
+        );
+    }
+    Ok(())
+}
+
 async fn build_app(config: &Arc<Config>) -> Result<App> {
     // First, as neither the database nor waiting for it can make a refused key right.
     let (relay, relay_key) = relay_endpoint(config).await?.unzip();
+    let approver = approver_state(config).await?;
     let began = Instant::now();
     let notifier = build_notifier(config)?;
     let teller = Teller {
@@ -265,18 +296,7 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
     if let Some(throttle) = backend_throttle {
         requests.audit_throttles().register(throttle);
     }
-    // GitHub grants are scoped to repositories now; the ones stored before name none.
-    let unscoped = requests
-        .end_unscoped_github()
-        .await
-        .context("checking the stored grants and requests")?;
-    if unscoped > 0 {
-        tracing::info!(
-            target: TARGET,
-            count = unscoped,
-            "ended GitHub token grants and requests that name no repository"
-        );
-    }
+    end_unscoped_github(&requests).await?;
     let passkeys = Passkeys::new(
         pool.clone(),
         audit.clone(),
@@ -297,6 +317,7 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
         github,
         repository_offers: Arc::new(RepositoryOfferCache::new()),
         ceilings: requests.ceilings(),
+        approver,
     };
     let ended = Ledger::new(&state).end_lost_calls().await;
     ended.context("ending the `warden launch` calls of the last run")?;

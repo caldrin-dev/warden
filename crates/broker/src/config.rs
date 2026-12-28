@@ -341,6 +341,10 @@ pub struct Config {
     pub warnings: Vec<SettingWarning>,
     /// The SSH relay.
     pub relay: RelayConfig,
+    /// `WARDEN_RECEIPT_KEY_FILE`: the file with the Ed25519 key that signs what the broker
+    /// tells an approver device, which warden only reads. Unset means approver devices are
+    /// off.
+    pub receipt_key_file: Option<PathBuf>,
     /// How long the body of a signed request may take to arrive. Not set
     /// from the environment: always [`BodyReadTimeout::default`]; tests
     /// shorten it.
@@ -742,6 +746,7 @@ impl Config {
             link_hosts,
             warnings: warnings::blank_limits(&settings),
             relay,
+            receipt_key_file: get("WARDEN_RECEIPT_KEY_FILE").map(PathBuf::from),
             body_read_timeout: BodyReadTimeout::default(),
         })
     }

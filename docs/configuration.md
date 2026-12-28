@@ -74,6 +74,7 @@ proxy is not supported for these connections.
 | `WARDEN_RELAY_LISTEN` | `127.0.0.1:2222` | The SSH relay listener. Used only when `WARDEN_RELAY_PUBLIC_ADDR` is set. |
 | `WARDEN_RELAY_HOST_KEY_FILE` | | Required with `WARDEN_RELAY_PUBLIC_ADDR`: the file with the relay's SSH host key, which warden only reads. See [The relay's host key](#the-relays-host-key). |
 | `WARDEN_RELAY_MAX_SESSIONS` | `16` | Relayed sessions open at once, 1 to 1024. Each grant may hold 4. |
+| `WARDEN_RECEIPT_KEY_FILE` | unset | The file with the broker's receipt key, which warden only reads. Unset, approver devices are off. See [The receipt key](#the-receipt-key). |
 | `RUST_LOG` | `info` | Log filter, in [`tracing` `EnvFilter`](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html) syntax. Above `info`, dependencies log too, and warden does not control what they say: keep the default in production. |
 
 Pass the secrets from a secret manager, an environment file readable only by
@@ -262,6 +263,7 @@ need an initialized PostgreSQL deployment.
 | `init-database` | Makes a new schema with an audience of its own, and prints the `WARDEN_DEPLOYMENT` that names it, alone on stdout. Keep that line. | The `PG*` variables, as a role that may create a schema |
 | `serve` | Runs the agent API, the approval UI and, when configured, the SSH relay. One server runs per deployment: a second one stops at once. A new one waits 5 seconds before it serves, so that an earlier one that lost its database connection has ended. | All of the above. |
 | `relay-key` | Prints a new [host key for the relay](#the-relays-host-key) on stdout and its fingerprint on stderr, and stores nothing. | Nothing. |
+| `receipt-key` | Prints a new [receipt key](#the-receipt-key) on stdout and its fingerprint on stderr, and stores nothing. | Nothing. |
 | `issuer files <dir> [--also <public-key.pem>]` | Writes the two public files of [warden's own issuer](1password-items.md#issuer) under `<dir>`, in place of those that are there, and prints the issuer's URL. With `--also`, the file of keys lists a second RSA public key too, to [replace the key](deployment.md#publish-the-issuers-files). | The Connect settings, `WARDEN_CATALOG_REVISION` and the `PG*` variables, and a directory it can write |
 | `doctor [--send-test-notification] [--check-github] [--strict]` | Checks the configuration and says what to fix. With `--check-github`, also asks GitHub about the Apps and the release repositories. See [Checking a setup](#checking-a-setup). | The same environment as `serve`. |
 | `enroll` | Prints a one-time code (single use, valid 10 minutes) and the URL of the enrollment page, where the owner creates a passkey. | `WARDEN_DEPLOYMENT`, `WARDEN_PUBLIC_URL` |
@@ -349,6 +351,7 @@ deployment exits 7 with `--strict`.
 | `audit.size` | Always, when it can be read. It shows the space that the log takes with its index, and the number of its last entry, which is how many entries there are if `audit.log` passes. | As `audit.access`, or the role may not read the log. |
 | `listener.api`, `listener.approval`, `listener.relay` | A process accepts TCP connections on the address, and the address is not `0.0.0.0` or `::`. This does not prove the process is warden. The relay is checked only when it is on. | The connection neither succeeds nor is refused. |
 | `relay.host-key` | The server would take the [relay's host key](#the-relays-host-key). It shows the key's fingerprint. Only when the relay is on. A file that doctor's user may not read is a failure: run doctor as the server's user. | Never. |
+| `approver.receipt-key` | `WARDEN_RECEIPT_KEY_FILE` is unset, so approver devices are off, or the server would take the [receipt key](#the-receipt-key). It then shows the key's fingerprint. A file that doctor's user may not read is a failure: run doctor as the server's user. | Never, once the configuration can be read. |
 | `tailscale.funnel-off`, `tailscale.serve` | Never. | Always: from inside its container warden cannot see Tailscale's configuration. The output says what to run on the host. |
 
 What doctor does and does not do:
@@ -444,6 +447,22 @@ the file:
 
 The file may be reached through a symbolic link, as in a Kubernetes secret volume. These rules
 are then for the file that the link leads to.
+
+### The receipt key
+
+The key for signing what the broker tells an [approver device](approver-devices.md): an
+unencrypted OpenSSH Ed25519 key, in the file that `WARDEN_RECEIPT_KEY_FILE` names. Without the
+setting, approver devices are off. warden never makes, changes or replaces the file.
+`warden-server receipt-key` prints a new key, to pipe into a secret store. Give warden a key of
+its own, not the relay's host key.
+
+The server reads the file once, when it starts, and refuses to start if a named file cannot be
+read or is not such a key. The rules for the file are those of
+[the relay's host key](#the-relays-host-key).
+
+Not yet in use: no approver device can be enrolled, and nothing is signed with the key. Once
+they can, an approver device will trust only the key that it learned when it was enrolled, so
+another key will end every approver device until it is enrolled again.
 
 ### Settings that are gone
 

@@ -981,6 +981,7 @@ those items make it exit 7. On an agent machine,
 | `WARDEN_DEPLOYMENT` | Which deployment the database holds. Not secret. | Its two halves are the state schema's name and `deployment` in that schema's `broker_identity`. |
 | `WARDEN_CATALOG_REVISION` | The digest that you approved. Keep it away from the database: it shows a changed catalog. | Verify and approve the catalog again. |
 | The relay's host key, in your secret store | The relay's identity | Make a new one. Agents must ask for relay access again. |
+| The [receipt key](configuration.md#the-receipt-key), in your secret store, if you set one | What approver devices will trust warden by. None can be enrolled yet. | Make a new one. Once approver devices can be enrolled, every one must then be enrolled again. |
 
 One `pg_dump` holds state and history as they were at one moment, so warden can keep running.
 Before an upgrade, stop the broker and administrative writers first, so that nothing is newer
@@ -1528,6 +1529,9 @@ file it leads to. The image's user and group are 65532. If an earlier version ra
   [systemd guide](deployment-systemd.md) does not cover the rest of a relay.
 
 The Nomad and Kubernetes forms have not been tested.
+
+The same forms and file rules apply to the [receipt key](configuration.md#the-receipt-key), with
+`WARDEN_RECEIPT_KEY_FILE` and a file of its own.
 
 ## 11. Checklist
 

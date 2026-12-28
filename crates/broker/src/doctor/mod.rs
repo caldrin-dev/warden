@@ -41,6 +41,7 @@ mod github_app;
 mod issuer;
 pub mod live;
 mod local;
+mod receipt_key;
 mod relay_key;
 mod release;
 mod tailscale;
@@ -140,6 +141,8 @@ pub trait Environment: Send + Sync {
     async fn listener(&self, addr: SocketAddr) -> ListenerProbe;
     /// Load the relay's host key from `path` as the server does, and drop it. Its fingerprint.
     async fn relay_host_key(&self, path: &Path) -> Result<String, HostKeyError>;
+    /// Load the receipt key from `path` as the server does, and drop it. Its fingerprint.
+    async fn receipt_fingerprint(&self, path: &Path) -> Result<String, HostKeyError>;
 }
 
 /// Removes configured secrets from report text, in the encodings
@@ -251,6 +254,7 @@ fn nothing_else_checked(failed: Check, first: &[&str], why: &str, action: &str) 
         "audit",
         "listener",
         relay_key::NAME,
+        receipt_key::NAME,
     ]);
     for name in names {
         checks.push(Check::could_not_check(name, why, action));
@@ -383,6 +387,7 @@ pub async fn examine(config: &Config, env: &dyn Environment, asked: Asked) -> Re
     ));
     listener_checks(config, env, &mut checks).await;
     checks.extend(relay_key::check(config, env).await);
+    checks.push(receipt_key::check(config, env).await);
     checks.extend(by_hand_checks());
     Scrubber::new(config).report(Report {
         title: TITLE.to_owned(),

@@ -69,6 +69,10 @@ enum Command {
     /// that `WARDEN_RELAY_HOST_KEY_FILE` names, and its fingerprint on stderr. Needs
     /// no setting.
     RelayKey,
+    /// Print a new receipt key for approver devices on stdout, to store as the secret file
+    /// that `WARDEN_RECEIPT_KEY_FILE` names, and its fingerprint on stderr. Needs no
+    /// setting.
+    ReceiptKey,
     /// Publish warden's own signing identity.
     #[command(subcommand)]
     Issuer(IssuerCommand),
@@ -387,6 +391,7 @@ async fn run(command: Command) -> Result<u8> {
         }
         Command::Serve => startup::serve().await?,
         Command::RelayKey => server_cli::relay_key()?,
+        Command::ReceiptKey => server_cli::receipt_key()?,
         Command::Issuer(IssuerCommand::Files { dir, also }) => {
             server_cli::issuer_files(dir, also).await?;
         }

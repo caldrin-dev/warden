@@ -74,6 +74,7 @@ macro_rules! string_newtype {
     };
 }
 
+pub mod approver;
 pub mod aws;
 pub mod aws_policy;
 pub mod commit_signing;
