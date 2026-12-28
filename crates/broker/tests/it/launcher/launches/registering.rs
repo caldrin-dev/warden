@@ -1,6 +1,6 @@
 //! What a launcher can register, and how often.
 
-use serde_json::{Value, json};
+use serde_json::json;
 use ssh_key::Algorithm;
 use warden_broker::requests::{Clock as _, remove_app};
 use warden_broker::testkit::{TestBroker, TestLaunch, TestLauncher, TrustedAppKey};

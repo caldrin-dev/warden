@@ -12,7 +12,7 @@ use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
 use super::{RequestError, Requests, WriteTx, begin, over_by, parse};
 use crate::audit::{AuditEvent, Log};
-use crate::operation::{EndedBy, is_launcher, lease_over, principal, stop_launch};
+use crate::operation::{EndedBy, is_closed, is_launcher, lease_over, principal, stop_launch};
 
 /// How a launch ends.
 #[derive(Debug, Clone, Copy)]
@@ -37,10 +37,9 @@ impl Ending {
 /// something waits, may be sent or is being sent.
 pub(super) const LAPSED: &str = concat!(
     "SELECT l.agent, l.launcher_app, l.generation FROM proxy_launches l \
-     WHERE l.confirmed_before <= $1 \
-     AND NOT EXISTS (SELECT 1 FROM proxy_closed c \
-                     WHERE (c.principal, c.generation) = (l.principal, l.generation)) \
-     AND (l.principal, l.generation) IN ( \
+     WHERE l.confirmed_before <= $1 AND NOT ",
+    is_closed!("l"),
+    " AND (l.principal, l.generation) IN ( \
          SELECT 'agent:' || agent, ",
     super::grants::access_field!("body", "generation"),
     " FROM requests WHERE status = 'pending' AND ",
@@ -57,8 +56,8 @@ pub(super) const WITHOUT_ROLE: &str = concat!(
      FROM trusted_apps t JOIN proxy_launches l ON l.principal = 'launcher:' || t.id \
      WHERE l.confirmed_before > $1 AND NOT ",
     is_launcher!("t.id", "$1"),
-    " AND NOT EXISTS (SELECT 1 FROM proxy_closed c \
-                      WHERE (c.principal, c.generation) = (l.principal, l.generation))"
+    " AND NOT ",
+    is_closed!("l"),
 );
 
 /// Whose launch `row` of `proxy_launches` is, and its generation.
@@ -333,12 +332,11 @@ pub(super) async fn close_launches_of(
     app: &Principal,
     now: i64,
 ) -> Result<Vec<Retired>, RequestError> {
-    let open = sqlx::query(
+    let open = sqlx::query(concat!(
         "SELECT generation, confirmed_before <= $2 AS is_lapsed FROM proxy_launches l
-         WHERE principal = $1 AND confirmed_before > $3
-         AND NOT EXISTS (SELECT 1 FROM proxy_closed c
-                         WHERE (c.principal, c.generation) = (l.principal, l.generation))",
-    )
+         WHERE principal = $1 AND confirmed_before > $3 AND NOT ",
+        is_closed!("l"),
+    ))
     .bind(principal(app))
     .bind(now)
     .bind(now.saturating_sub(LEASES_OF_LATE))

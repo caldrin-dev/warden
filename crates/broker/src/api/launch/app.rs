@@ -11,17 +11,15 @@ use warden_broker_proto::launch::{Close, LaunchRegistered, RegisterLaunch, Renew
 use warden_broker_proto::operation::Principal;
 use warden_broker_proto::{AppName, AppRole, Id};
 
-use super::auth::{
-    AnyLaunch, AppLaunch, PREFIX, launch_over, not_enrolled, unavailable, usable_now,
-};
+use super::auth::{AnyLaunch, AppLaunch, Confirmed, PREFIX, not_enrolled, unavailable, usable_now};
 use super::lease_end;
 use crate::AppState;
-use crate::agents::{key_hash, random_token};
+use crate::agents::{TokenError, key_hash, random_token};
 use crate::api::coded::{CodedJson, Nothing, Refused, invalid};
 use crate::audit::{self, AuditEvent};
 use crate::identity::{AuthRejection, Launcher, TrustedApp, WithRole, is_held};
 use crate::launcher::enrolment::is_enrolled;
-use crate::operation::{is_app_launch_live, principal};
+use crate::operation::{is_closed, principal};
 use crate::requests::launches::Ending;
 use crate::requests::{RequestError, WriteTx, begin_recorded, commit_recorded};
 
@@ -51,6 +49,11 @@ fn failed(e: impl Into<RequestError>, look: &str) -> Refused {
     }
 }
 
+/// When a lease that starts at `now` ends.
+fn lease_from(now: i64) -> Result<i64, Refused> {
+    lease_end(now).ok_or_else(|| unavailable(RequestError::Internal("a lease without an end")))
+}
+
 /// Refuse in `tx`, at `now`, what `app` may not register. In this transaction, so that the end of
 /// the role and a change of the enrolment wait for it, and two registrations for each other.
 async fn check(
@@ -68,18 +71,17 @@ async fn check(
     if !is_allowed.map_err(unavailable)? {
         return Err(not_enrolled());
     }
-    let row = sqlx::query(
+    let row = sqlx::query(concat!(
         "SELECT EXISTS (SELECT 1 FROM proxy_launches WHERE principal = $1 AND generation = $2)
              OR EXISTS (SELECT 1 FROM proxy_closed WHERE principal = $1 AND generation = $2)
                  AS is_used,
              EXISTS (SELECT 1 FROM proxy_launches WHERE principal = $1 AND session_id = $3
                      AND (project, provider) IS DISTINCT FROM ($4, $5)) AS is_elsewhere,
              (SELECT count(*) FROM proxy_launches l
-              WHERE principal = $1 AND confirmed_before > $6 AND started <= $6
-                AND NOT EXISTS (SELECT 1 FROM proxy_closed c
-                                WHERE (c.principal, c.generation) = (l.principal, l.generation)))
-                 AS live",
-    )
+              WHERE principal = $1 AND confirmed_before > $6 AND started <= $6 AND NOT ",
+        is_closed!("l"),
+        ") AS live",
+    ))
     .bind(principal(&Principal::Launcher(app.id.clone())))
     .bind(asked.generation.as_str())
     .bind(asked.session.as_str())
@@ -152,8 +154,10 @@ pub(super) async fn register(
 ) -> Result<Json<LaunchRegistered>, Refused> {
     asked.check_new().map_err(|e| invalid(e.to_string()))?;
     let credential = random_token(PREFIX).map_err(|e| {
-        tracing::error!(error = %e, "no credential could be made for a launch");
-        unavailable(RequestError::Internal("no randomness"))
+        unavailable(RequestError::Internal(match e {
+            TokenError::Random(_) => "the system gave no randomness for a launch",
+            TokenError::Encoding(_) => "the credential of a launch could not be encoded",
+        }))
     })?;
     let mut tx = begin_recorded(&state.audit, &state.pool, &[])
         .await
@@ -161,8 +165,7 @@ pub(super) async fn register(
     // Only with the write lock held: the role may have ended while this waited for it.
     let now = usable_now(&state)?;
     check(&mut tx, &app, &asked, now).await?;
-    let end_before = lease_end(now)
-        .ok_or_else(|| unavailable(RequestError::Internal("a lease without an end")))?;
+    let end_before = lease_from(now)?;
     let hash = key_hash(credential.expose_secret());
     store(&mut tx, &app, &asked, &hash, (now, end_before)).await?;
     let change = AuditEvent::LaunchRegistered(audit::LaunchRegistered {
@@ -191,55 +194,46 @@ pub(in crate::api) async fn renew(
     launch: AppLaunch,
     CodedJson(Nothing {}): CodedJson<Nothing>,
 ) -> Result<Json<Renewed>, Refused> {
-    let launch = launch.into_launch();
-    let mut tx = begin_recorded(&state.audit, &state.pool, &[])
-        .await
-        .map_err(unavailable)?;
-    let now = usable_now(&state)?;
-    let is_live = is_app_launch_live(&mut tx, &launch.app, &launch.generation, now).await;
-    if !is_live.map_err(unavailable)? {
-        // It ended while this waited for the write lock, which the next change needs.
-        drop(tx);
-        launch.lapse(&state).await?;
-        return Err(launch_over());
-    }
-    let is_allowed = is_enrolled(&mut tx, &launch.app, &launch.project).await;
-    if !is_allowed.map_err(unavailable)? {
-        return Err(not_enrolled());
-    }
-    let end_before = lease_end(now)
-        .ok_or_else(|| unavailable(RequestError::Internal("a lease without an end")))?;
-    let who = launch.principal();
-    sqlx::query(
-        "UPDATE proxy_launches SET end_before = $3, confirmed_before = $3
-         WHERE principal = $1 AND generation = $2",
-    )
-    .bind(principal(&who))
-    .bind(launch.generation.as_str())
-    .bind(end_before)
-    .execute(&mut *tx)
-    .await
-    .map_err(unavailable)?;
-    let change = AuditEvent::LaunchRenewed(audit::LaunchRenewed {
-        principal: who,
-        generation: launch.generation,
-        end_before,
-    });
-    commit_recorded(&state.audit, tx, vec![change])
+    let mut confirmed = launch.confirm(&state).await?;
+    let end_before = lease_from(confirmed.now())?;
+    let change = extend(&mut confirmed, end_before).await?;
+    confirmed
+        .commit(&state, vec![change])
         .await
         .map_err(|e| failed(e, "Renew it again: that changes only the end of the lease"))?;
     Ok(Json(Renewed { end_before }))
 }
 
-/// Close the launch `generation` of `app`, whose ID is `id`. Does nothing to one that ended.
+/// Have the lease of the launch end at `end_before`. Returns the entry to commit with it.
+async fn extend(confirmed: &mut Confirmed, end_before: i64) -> Result<AuditEvent, Refused> {
+    let who = confirmed.launch().principal();
+    let generation = confirmed.launch().generation().clone();
+    sqlx::query(
+        "UPDATE proxy_launches SET end_before = $3, confirmed_before = $3
+         WHERE principal = $1 AND generation = $2",
+    )
+    .bind(principal(&who))
+    .bind(generation.as_str())
+    .bind(end_before)
+    .execute(&mut **confirmed.tx())
+    .await
+    .map_err(unavailable)?;
+    Ok(AuditEvent::LaunchRenewed(audit::LaunchRenewed {
+        principal: who,
+        generation,
+        end_before,
+    }))
+}
+
+/// Close the launch `generation` of `who`, the app named `app`. Does nothing to one that ended.
 async fn end(
     state: &AppState,
-    (id, app): (Id, &AppName),
+    (who, app): (&Principal, &AppName),
     generation: &Id,
 ) -> Result<StatusCode, Refused> {
     state
         .requests
-        .end_launch(&Principal::Launcher(id), generation, Ending::Closed)
+        .end_launch(who, generation, Ending::Closed)
         .await
         .map_err(|e| failed(e, "Close it again to see: a closed launch stays closed"))?;
     tracing::info!(%app, %generation, "launch closed");
@@ -258,10 +252,11 @@ pub(super) async fn close(
     WithRole { app, .. }: WithRole<Launcher>,
     CodedJson(Close { generation }): CodedJson<Close>,
 ) -> Result<StatusCode, Refused> {
+    let who = Principal::Launcher(app.id);
     let is_known: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM proxy_launches WHERE principal = $1 AND generation = $2)",
     )
-    .bind(principal(&Principal::Launcher(app.id.clone())))
+    .bind(principal(&who))
     .bind(generation.as_str())
     .fetch_one(&state.pool)
     .await
@@ -269,17 +264,18 @@ pub(super) async fn close(
     if !is_known {
         return Err(no_launch());
     }
-    end(&state, (app.id, &app.name), &generation).await
+    end(&state, (&who, &app.name), &generation).await
 }
 
 /// `POST /v1/launch/close`, by the credential: that launch and no other.
 pub(super) async fn close_own(
     State(state): State<AppState>,
-    AnyLaunch(launch): AnyLaunch,
+    launch: AnyLaunch,
     CodedJson(Close { generation }): CodedJson<Close>,
 ) -> Result<StatusCode, Refused> {
-    if generation != launch.generation {
+    if generation != *launch.generation() {
         return Err(no_launch());
     }
-    end(&state, (launch.app, &launch.name), &generation).await
+    let who = launch.principal();
+    end(&state, (&who, launch.name()), &generation).await
 }

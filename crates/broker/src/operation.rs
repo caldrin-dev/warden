@@ -166,6 +166,21 @@ macro_rules! lease_over {
 }
 pub(crate) use lease_over;
 
+/// SQL for whether the launch that the row `$row` names by `principal` and `generation` was ended
+/// for good. Nothing of it is sent, whatever its lease says.
+macro_rules! is_closed {
+    ($row:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM proxy_closed c WHERE (c.principal, c.generation) = (",
+            $row,
+            ".principal, ",
+            $row,
+            ".generation))"
+        )
+    };
+}
+pub(crate) use is_closed;
+
 /// SQL for whether the trusted app with the ID `$app` is a launcher at `$now`: it was not removed,
 /// and it holds the role. Without that it has no live launch. As [`is_held`] has it.
 macro_rules! is_launcher {
@@ -220,9 +235,9 @@ macro_rules! is_over {
             $crate::operation::steps_left!(),
             ") OR o.live_until <= ",
             $now,
-            " OR EXISTS (SELECT 1 FROM proxy_closed c
-                         WHERE (c.principal, c.generation) = (o.principal, o.generation))
-              OR EXISTS (SELECT 1 FROM agents a
+            " OR ",
+            $crate::operation::is_closed!("o"),
+            " OR EXISTS (SELECT 1 FROM agents a
                          WHERE a.name = substr(o.principal, 7) AND a.revoked_at IS NOT NULL)
               OR ",
             $crate::operation::lease_over!("o.principal", "o.generation", $now),
@@ -273,11 +288,9 @@ pub(crate) async fn is_app_launch_live(
     sqlx::query_scalar(concat!(
         "SELECT EXISTS (SELECT 1 FROM proxy_launches l
                         WHERE l.principal = 'launcher:' || $1 AND l.generation = $2
-                          AND l.started <= $3 AND l.confirmed_before > $3
-                          AND NOT EXISTS (SELECT 1 FROM proxy_closed c
-                                          WHERE (c.principal, c.generation)
-                                              = (l.principal, l.generation)))
-            AND ",
+                          AND l.started <= $3 AND l.confirmed_before > $3 AND NOT ",
+        is_closed!("l"),
+        ") AND ",
         is_launcher!("$1", "$3"),
     ))
     .bind(app.as_str())

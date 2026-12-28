@@ -14,10 +14,11 @@ use warden_broker_proto::{AppName, Id};
 use crate::AppState;
 use crate::agents::key_hash;
 use crate::api::coded::Refused;
+use crate::audit::{AuditError, AuditEvent};
 use crate::launcher::enrolment::is_enrolled;
-use crate::operation::is_launcher;
+use crate::operation::{is_app_launch_live, is_closed, is_launcher};
 use crate::requests::launches::Ending;
-use crate::requests::{RequestError, parse};
+use crate::requests::{RequestError, WriteTx, begin_recorded, commit_recorded, parse};
 use crate::signed::has_signing_headers;
 
 /// The scheme of `Authorization` for a credential of a launch.
@@ -28,49 +29,110 @@ pub(super) const PREFIX: &str = "wdl_";
 
 /// Extractor: the launch whose credential came as `Authorization: WardenLaunch wdl_…`. Its lease
 /// goes on, it was not closed, its app holds the role `launcher`, and its project is enrolled. All
-/// of that is read for each request. What gives something asks
-/// [`is_app_launch_live`](crate::operation::is_app_launch_live) again in its own transaction.
+/// of that is read for each request, before its body, and only here is one made.
+///
+/// It can have ended since. What gives something by a launch does so with a [`Confirmed`], which
+/// only [`AppLaunch::confirm`] makes.
 ///
 /// Whoever shows no credential of a launch gets 401, without being told what was wrong with it.
-pub(in crate::api) struct AppLaunch(Launch);
-
-/// Extractor: as [`AppLaunch`], also of a launch that is over or not enrolled any more. Only for
-/// what ends the launch.
-pub(super) struct AnyLaunch(pub(super) Launch);
-
-/// A launch of a trusted app.
-pub(in crate::api) struct Launch {
-    /// The ID of the app.
-    pub(super) app: Id,
-    /// Its name.
-    pub(super) name: AppName,
-    /// Which launch of the app it is.
-    pub(super) generation: Id,
-    /// Its project.
-    pub(super) project: Id,
+pub(in crate::api) struct AppLaunch {
+    launch: AnyLaunch,
+    project: Id,
 }
 
-impl AppLaunch {
-    /// The launch.
-    pub(super) fn into_launch(self) -> Launch {
-        self.0
-    }
+/// Extractor: which launch the credential is of, also if that is over or not enrolled any more.
+/// Only for what ends the launch.
+pub(super) struct AnyLaunch {
+    app: Id,
+    name: AppName,
+    generation: Id,
 }
 
-impl Launch {
+impl AnyLaunch {
     /// How the ledger names its app.
     pub(super) fn principal(&self) -> Principal {
         Principal::Launcher(self.app.clone())
     }
 
+    /// The name of its app.
+    pub(super) const fn name(&self) -> &AppName {
+        &self.name
+    }
+
+    /// Which launch of the app it is.
+    pub(super) const fn generation(&self) -> &Id {
+        &self.generation
+    }
+
     /// End it for good if its lease is over, so that no clock that is set back makes it live again
     /// for whoever is told that it is over. Returns whether it is.
-    pub(super) async fn lapse(&self, state: &AppState) -> Result<bool, Refused> {
+    async fn lapse(&self, state: &AppState) -> Result<bool, Refused> {
         let who = self.principal();
         let ended = state
             .requests
             .end_launch(&who, &self.generation, Ending::Lapsed);
         ended.await.map_err(unavailable)
+    }
+}
+
+/// A launch that is live and whose project is enrolled, in the write transaction that this holds:
+/// the end of the launch, of the role and of the enrolment all wait for it. Whatever changes
+/// something for a launch takes this, and it is made by [`AppLaunch::confirm`] alone, so no route
+/// can leave the check out or make its change in another transaction.
+pub(super) struct Confirmed {
+    launch: AnyLaunch,
+    tx: WriteTx,
+    now: i64,
+}
+
+impl AppLaunch {
+    /// Check the launch again in a write transaction of its own, by the time after the wait for
+    /// the lock. Refused with 410 if it is over, 403 if its project is not enrolled any more, and
+    /// 503 if that cannot be told or the audit log cannot be written.
+    pub(super) async fn confirm(self, state: &AppState) -> Result<Confirmed, Refused> {
+        let Self { launch, project } = self;
+        let mut tx = begin_recorded(&state.audit, &state.pool, &[])
+            .await
+            .map_err(unavailable)?;
+        let now = usable_now(state)?;
+        let is_live = is_app_launch_live(&mut tx, &launch.app, &launch.generation, now).await;
+        if !is_live.map_err(unavailable)? {
+            // It ended while this waited for the write lock, which the next change needs.
+            drop(tx);
+            launch.lapse(state).await?;
+            return Err(launch_over());
+        }
+        let is_allowed = is_enrolled(&mut tx, &launch.app, &project).await;
+        if !is_allowed.map_err(unavailable)? {
+            return Err(not_enrolled());
+        }
+        Ok(Confirmed { launch, tx, now })
+    }
+}
+
+impl Confirmed {
+    /// Which launch it is.
+    pub(super) const fn launch(&self) -> &AnyLaunch {
+        &self.launch
+    }
+
+    /// The time at which it was live, for all that the transaction stores.
+    pub(super) const fn now(&self) -> i64 {
+        self.now
+    }
+
+    /// The transaction in which it is live.
+    pub(super) const fn tx(&mut self) -> &mut WriteTx {
+        &mut self.tx
+    }
+
+    /// Commit what was stored by it together with the entries `changes`, or none of it.
+    pub(super) async fn commit(
+        self,
+        state: &AppState,
+        changes: Vec<AuditEvent>,
+    ) -> Result<(), AuditError> {
+        commit_recorded(&state.audit, self.tx, changes).await
     }
 }
 
@@ -125,7 +187,8 @@ fn shown(parts: &Parts) -> Option<String> {
 
 /// What a launch is at some time.
 struct Found {
-    launch: Launch,
+    launch: AnyLaunch,
+    project: Id,
     /// It was closed, or its app is no launcher.
     is_ended: bool,
     is_lapsed: bool,
@@ -138,9 +201,9 @@ async fn find(parts: &Parts, state: &AppState, now: i64) -> Result<Found, Refuse
     let hash = shown(parts).ok_or_else(unauthorized)?;
     let row = sqlx::query(concat!(
         "SELECT t.id, t.name, l.generation, l.project,
-             l.confirmed_before <= $2 AS is_lapsed, l.started <= $2 AS has_begun,
-             EXISTS (SELECT 1 FROM proxy_closed c
-                     WHERE (c.principal, c.generation) = (l.principal, l.generation)) OR NOT ",
+             l.confirmed_before <= $2 AS is_lapsed, l.started <= $2 AS has_begun, ",
+        is_closed!("l"),
+        " OR NOT ",
         is_launcher!("l.launcher_app", "$2"),
         " AS is_ended
          FROM proxy_launches l JOIN trusted_apps t ON t.id = l.launcher_app
@@ -157,12 +220,12 @@ async fn find(parts: &Parts, state: &AppState, now: i64) -> Result<Found, Refuse
     })?;
     let found = || -> Result<Found, RequestError> {
         Ok(Found {
-            launch: Launch {
+            launch: AnyLaunch {
                 app: parse(&row, "id")?,
                 name: parse(&row, "name")?,
                 generation: parse(&row, "generation")?,
-                project: parse(&row, "project")?,
             },
+            project: parse(&row, "project")?,
             is_ended: row.try_get("is_ended")?,
             is_lapsed: row.try_get("is_lapsed")?,
             has_begun: row.try_get("has_begun")?,
@@ -177,7 +240,7 @@ impl FromRequestParts<AppState> for AnyLaunch {
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Refused> {
         // Which launch it is does not depend on the time.
         let found = find(parts, state, state.clock.now()).await?;
-        Ok(Self(found.launch))
+        Ok(found.launch)
     }
 }
 
@@ -187,7 +250,7 @@ impl FromRequestParts<AppState> for AppLaunch {
     async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Refused> {
         let now = usable_now(state)?;
         let found = find(parts, state, now).await?;
-        let launch = found.launch;
+        let (launch, project) = (found.launch, found.project);
         if found.is_ended {
             return Err(launch_over());
         }
@@ -204,10 +267,10 @@ impl FromRequestParts<AppState> for AppLaunch {
             return Err(not_now());
         }
         let mut conn = state.pool.acquire().await.map_err(unavailable)?;
-        let is_allowed = is_enrolled(&mut conn, &launch.app, &launch.project).await;
+        let is_allowed = is_enrolled(&mut conn, &launch.app, &project).await;
         if !is_allowed.map_err(unavailable)? {
             return Err(not_enrolled());
         }
-        Ok(Self(launch))
+        Ok(Self { launch, project })
     }
 }
