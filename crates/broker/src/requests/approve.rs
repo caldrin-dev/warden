@@ -12,6 +12,7 @@ use super::{
     LinkHash, RequestError, Requests, WriteTx, commit_recorded, github_extras_of, github_overlap,
     parse, release_approval, renewal,
 };
+use crate::approver::display::keeps_passkey;
 use crate::approver::proof::{Approver, Enrolled, Proof};
 use crate::audit::AuditEvent;
 use crate::ssh_ca;
@@ -187,10 +188,12 @@ impl Requests {
         // Checked here so an approval that cannot apply writes nothing; the
         // update in the transaction checks again.
         let (id, agent) = self.approvable(hash, self.clock.now()).await?;
-        proof.check_device(&id, || matches!(grant.access, GrantAccess::Release(_)))?;
+        proof.check_device(&id, || keeps_passkey(&grant.access))?;
         let prepared = self.prepare_approval(id, agent, hash, approval).await?;
         let (mut tx, enrolled, events) = proof
-            .begin_recorded(&self.audit, &self.pool, |id| prepared.entries(id))
+            .begin_recorded((&self.audit, &self.pool), &*self.clock, |id| {
+                prepared.entries(id)
+            })
             .await?;
         let ended = self.apply_approval(&mut tx, &enrolled, &prepared).await?;
         commit_recorded(&self.audit, tx, events).await?;

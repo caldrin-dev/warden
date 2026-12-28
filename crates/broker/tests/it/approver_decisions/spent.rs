@@ -43,11 +43,13 @@ async fn a_decision_is_worth_one_request_once() {
     let wrong = send(&broker, &app, &begun, now, (&phone, "something else")).await;
     assert_refused(&wrong, StatusCode::FORBIDDEN, "bad_signature");
     assert_no_challenge(&decide(&broker, &app, &phone, &begun).await);
+    assert_untouched(&broker, &id, &before).await;
 
     for late in [120, 121] {
         let begun = begin(&broker, &app, &phone, (&id, "15m")).await;
         broker.clock.advance(late);
         assert_no_challenge(&decide(&broker, &app, &phone, &begun).await);
+        assert_untouched(&broker, &id, &before).await;
     }
 
     // Another approval screen cannot use it, or use it up.

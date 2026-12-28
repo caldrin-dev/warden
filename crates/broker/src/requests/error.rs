@@ -74,6 +74,11 @@ pub enum RequestError {
          was changed"
     )]
     ApproverDeviceRemoved,
+    /// The app of that approver device lost its role, or was removed.
+    #[error(
+        "the app of this approver device is no approval screen any more, so nothing was changed"
+    )]
+    NoApprovalScreen,
     /// A rule was asked for what only the passkey gives, each time.
     #[error("{}", automatic::PASSKEY_ONLY)]
     PasskeyEachTime,

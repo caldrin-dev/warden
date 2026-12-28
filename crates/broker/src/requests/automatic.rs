@@ -62,6 +62,7 @@ mod current;
 mod eligible;
 mod file;
 mod issue;
+pub(crate) use by_device::REMOVING_LEAVES;
 pub use by_device::{DeviceRule, rules_saved_by_device};
 pub(crate) use current::CurrentSettings;
 pub(super) use eligible::PASSKEY_ONLY;
@@ -466,7 +467,9 @@ impl Requests {
         // Reads the secret backend, so before the transaction, which checks the plan again.
         self.check_file_plan(plan).await?;
         let (mut tx, enrolled, mut events) = Proof::from(assertion)
-            .begin_recorded(&self.audit, &self.pool, |id| prepared.events(id).collect())
+            .begin_recorded((&self.audit, &self.pool), &*self.clock, |id| {
+                prepared.events(id).collect()
+            })
             .await?;
         let affected = prepared
             .replace(&mut tx, &enrolled, self.clock.now(), &mut events)

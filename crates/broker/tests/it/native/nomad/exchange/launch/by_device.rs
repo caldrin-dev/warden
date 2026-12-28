@@ -3,11 +3,12 @@
 
 use sqlx::Row as _;
 use warden_broker::approver::DeviceProof;
+use warden_broker::requests::RequestError;
 
 use super::ahead::listing;
 use super::asked_ahead::waiting;
 use super::deploy::{execute, propose};
-use super::rules::{asked, deployment, proposal};
+use super::rules::{self, asked, deployment, proposal};
 use super::{CapturingNotifier, Fixture, Id, StatusCode, Value, Window, json, request};
 
 /// Approve the request behind `token` with a new approver device. Returns the device.
@@ -65,6 +66,46 @@ async fn a_permission_by_a_device_and_the_calls_of_its_rule_name_the_device() {
     let call = proposal(&f, &request());
     assert_eq!(asked(&f, "create", &call).await, "approved");
     assert_all_name(&f, CALLS, 1, &device).await;
+}
+
+/// What stores a rule refuses by itself to enable one that the owner or warden stopped, whatever
+/// was checked before: it can have been stopped since.
+#[tokio::test]
+async fn a_stopped_rule_is_not_stored_for_a_device() {
+    let f = Fixture::new().await;
+    let access = listing(&f).await;
+    let pool = &f.broker.state().pool;
+    let (_, token) = waiting(&f, &access).await;
+    let device = approve(&f, &token, Window::M15).await;
+    let told = f.broker.capture.next().await;
+    assert_eq!(told.title, "warden: a phone saved a rule");
+    let (id, token) = waiting(&f, &access).await;
+    let id: Id = id.parse().unwrap();
+    // Written in the background, one for each request, so not after `before` below.
+    f.broker.wait_for_audit_kind("notified", 2).await;
+    for state in ["paused", "needs_review"] {
+        sqlx::query("UPDATE automatic_rules SET state = $1, generation = generation + 1")
+            .bind(state)
+            .execute(pool)
+            .await
+            .unwrap();
+        let before = f.broker.audit_types().await;
+        let proof = DeviceProof::by_test_device(pool, &device, &id).await;
+        let saved = f.broker.save_rule_by_device(&token, Window::H1, proof);
+        let refused = saved.await.unwrap_err();
+        assert!(matches!(refused, RequestError::PasskeyOnly), "{refused}");
+        assert_eq!(rules::state(&f).await, state);
+        assert_eq!(f.broker.audit_types().await, before);
+        assert_all_name(&f, VERSIONS, 1, &device).await;
+    }
+    sqlx::query("UPDATE automatic_rules SET state = 'enabled'")
+        .execute(pool)
+        .await
+        .unwrap();
+    let proof = DeviceProof::by_test_device(pool, &device, &id).await;
+    let saved = f.broker.save_rule_by_device(&token, Window::H1, proof);
+    saved.await.unwrap();
+    assert_all_name(&f, VERSIONS, 2, &device).await;
 }
 
 /// Ask for the permission to deploy the job of [`deployment`]. Returns the ID of the request.

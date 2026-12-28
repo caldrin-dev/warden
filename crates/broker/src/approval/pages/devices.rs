@@ -7,17 +7,20 @@ use maud::{Html, html};
 use super::server_clock::{self, timestamp};
 use super::{Nav, icon, key_icon, layout};
 use crate::approver::DeviceInfo;
-use crate::requests::{DeviceRule, is_unusable};
+use crate::requests::{DeviceRule, REMOVING_LEAVES, is_unusable};
 
-/// The page at `now`. `rules` are those that the `devices` saved and that still approve requests.
+/// The page at `now`. `rules` are those that the `devices` saved and that still approve requests,
+/// or `None` if they cannot be listed.
 /// `receipt` is the fingerprint of the broker's receipt key, without which approver devices are
 /// off.
 pub(in crate::approval) fn page(
     devices: &[DeviceInfo],
-    rules: &[DeviceRule],
+    rules: Option<&[DeviceRule]>,
     receipt: Option<&str>,
     now: i64,
 ) -> Html {
+    let is_listed = rules.is_some();
+    let rules = rules.unwrap_or_default();
     let content = html! {
         main.wide {
             h1 { "Approver devices" }
@@ -31,6 +34,12 @@ pub(in crate::approval) fn page(
             } @else if !is_unusable(now) { (enrollment()) }
             @if devices.is_empty() {
                 p.detail { "No phone is enrolled." }
+            }
+            @if !is_listed && !devices.is_empty() {
+                p {
+                    strong { "The rules that phones saved cannot be listed here right now." }
+                    " Look for them under " a href="/grants#saved" { "Saved rules on Access" } "."
+                }
             }
             @for device in devices { (card(device, rules, receipt)) }
             p.result #result role="status" {}
@@ -74,15 +83,15 @@ fn enrollment() -> Html {
     }
 }
 
-/// The `rules` that a phone saved, which go on without it, and the way to where they are stopped.
-fn saved(rules: &[&DeviceRule], is_removed: bool) -> Html {
-    let (what, them) = match rules.len() {
-        1 => ("1 rule that still approves requests".to_owned(), "it"),
-        n => (format!("{n} rules that still approve requests"), "them"),
+/// The `rules` that a phone saved and the way to where they are stopped, if there are any.
+fn saved(rules: &[&DeviceRule]) -> Html {
+    let what = match rules.len() {
+        0 => return html! {},
+        1 => "1 rule that still approves requests".to_owned(),
+        n => format!("{n} rules that still approve requests"),
     };
-    let removing = if is_removed { "did" } else { "does" };
     html! {
-        p { "It saved " (what) ". Removing the phone " (removing) " not stop " (them) "." }
+        p { "It saved " (what) "." }
         ul.repos { @for rule in rules { li { bdi { (rule.words) } } } }
         div.btns { a.btn.ghost href="/grants#saved" { "Stop a rule under Access" } }
     }
@@ -105,7 +114,8 @@ fn card(device: &DeviceInfo, rules: &[DeviceRule], receipt: Option<&str>) -> Htm
                 p.detail {
                     "Removed " (timestamp(removed_at)) ". warden never trusts this key again."
                 }
-                @if !rules.is_empty() { (saved(&rules, true)) }
+                p { (REMOVING_LEAVES) }
+                (saved(&rules))
             } @else {
                 @if receipt.is_some_and(|receipt| receipt != device.receipt_key) {
                     p {
@@ -114,7 +124,7 @@ fn card(device: &DeviceInfo, rules: &[DeviceRule], receipt: Option<&str>) -> Htm
                          phone signs. Remove it, then enroll the phone again."
                     }
                 }
-                @if !rules.is_empty() { (saved(&rules, false)) }
+                (saved(&rules))
                 div.btns {
                     button.btn.deny type="button" data-remove-rule=(device.id) { "Remove phone" }
                 }
@@ -124,12 +134,7 @@ fn card(device: &DeviceInfo, rules: &[DeviceRule], receipt: Option<&str>) -> Htm
                         "warden will no longer accept anything this phone signs, and never trusts \
                          this key again. To come back, the phone needs a new key and your passkey."
                     }
-                    @if !rules.is_empty() {
-                        p {
-                            strong { "The rules that it saved go on." }
-                            " This page lists them until you stop them under Access."
-                        }
-                    }
+                    p { (REMOVING_LEAVES) }
                     button.btn.deny type="button"
                         data-stop-rule=(format!("/devices/{}/remove", device.id)) { "Remove phone" }
                     form method="dialog" { button.btn.ghost { "Cancel" } }

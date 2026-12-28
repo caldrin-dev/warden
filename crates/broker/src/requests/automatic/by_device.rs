@@ -7,6 +7,10 @@ use warden_broker_proto::Id;
 use super::{BoundKey, RequestError, Rule, UnreadableRule, over_by, parse};
 use crate::approver::display::rule_in_words;
 
+/// What the owner is told wherever an approver device is removed.
+pub(crate) const REMOVING_LEAVES: &str = "Removing a phone ends neither the rules it saved nor \
+                                          the access it approved. End those on Access.";
+
 /// A rule that an approver device saved and that can still approve requests.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceRule {

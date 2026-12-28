@@ -372,7 +372,7 @@ impl Requests {
             proof.check_device(&id, || false)?;
             let prepared = rules.as_ref().map(PreparedRules::new).transpose()?;
             let (mut tx, enrolled, events) = proof
-                .begin_recorded(&this.audit, &this.pool, |approver| {
+                .begin_recorded((&this.audit, &this.pool), &*this.clock, |approver| {
                     let rules = prepared.iter().flat_map(|rules| rules.events(approver));
                     std::iter::once(approved_event(&review.op, &id, approver))
                         .chain(rules)

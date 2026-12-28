@@ -171,6 +171,8 @@ fn prepare_writes(plan: &RulePlan) -> Result<Vec<RuleWrite>, RequestError> {
         .collect()
 }
 
+/// Every version of a rule is stored here, and enables the rule. One that was stopped is enabled
+/// again only by a passkey, whatever was checked before.
 async fn store_versions(
     conn: &mut PgConnection,
     plan: &RulePlan,
@@ -178,15 +180,17 @@ async fn store_versions(
     enrolled: &Enrolled,
     now: i64,
 ) -> Result<(), RequestError> {
+    let is_by_passkey = enrolled.approver().passkey_id().is_some();
     for (scope, write) in plan.scopes.iter().zip(prepared) {
         let (slot, extras) = scope.target.slot()?;
-        sqlx::query(
+        let enabled = sqlx::query(
             "INSERT INTO automatic_rules (id, agent, repository, extras, revision, generation, state, file_limit)
                          VALUES ($1, $2, $3, $4, $5, 1, 'enabled', $6)
                          ON CONFLICT(id) DO UPDATE SET agent = excluded.agent, repository = excluded.repository,
                             extras = excluded.extras, revision = excluded.revision,
                             file_limit = excluded.file_limit,
-                            generation = automatic_rules.generation + 1, state = 'enabled'",
+                            generation = automatic_rules.generation + 1, state = 'enabled'
+                         WHERE $7 OR automatic_rules.state = 'enabled'",
         )
         .bind(write.id.as_str())
         .bind(scope.agent.as_str())
@@ -194,8 +198,12 @@ async fn store_versions(
         .bind(extras)
         .bind(write.revision)
         .bind(file::initial_limit(scope)?)
+        .bind(is_by_passkey)
         .execute(&mut *conn)
         .await?;
+        if enabled.rows_affected() != 1 {
+            return Err(RequestError::PasskeyOnly);
+        }
         sqlx::query(
             "INSERT INTO automatic_rule_versions
                  (rule_id, revision, scope, passkey_id, approver_device_id, created_at)

@@ -487,15 +487,17 @@ pub async fn export_audit(db: &Deployment) -> Result<()> {
     Ok(())
 }
 
-/// Print the rules that the approver device `id`, which was just removed, saved and that still
-/// approve requests at `now`: removing it stops none of them. That they cannot be read is said,
-/// and undoes nothing.
+/// Print what removing the approver device `id` left, which was just done: that it ends nothing
+/// that was approved, and the rules that it saved and that still approve requests at `now`. That
+/// they cannot be read is said, and undoes nothing. A database without migration 0017 holds no
+/// approval of a device, so nothing is said of one.
 pub async fn tell_rules_left(pool: &PgPool, id: &Id, now: i64) {
     let left = match store::rules_name_devices(pool).await {
         Ok(true) => requests::rules_saved_by_device(pool, Some(id), now).await,
         Ok(false) => return,
         Err(e) => Err(e.into()),
     };
+    eprintln!("{}", requests::REMOVING_LEAVES);
     let rules = match left {
         Ok(rules) => rules,
         Err(e) => {

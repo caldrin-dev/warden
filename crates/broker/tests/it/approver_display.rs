@@ -63,7 +63,11 @@ fn some_hash() -> String {
 }
 
 /// The answer to a new device that asks for a challenge on `id`, without having seen its display.
-async fn challenge_after(broker: &TestBroker, app: &TrustedAppKey, id: &Id) -> TestResponse {
+pub(crate) async fn challenge_after(
+    broker: &TestBroker,
+    app: &TrustedAppKey,
+    id: &Id,
+) -> TestResponse {
     let (_, device) = SoftDevice::enrol(broker, app).await;
     let asked = json!({
         "device": device, "request": id, "window": "1h", "scope": "once", "display": some_hash(),

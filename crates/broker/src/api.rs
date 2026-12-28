@@ -316,6 +316,7 @@ const fn status_of(e: &RequestError) -> Option<StatusCode> {
         | RequestError::UnreadableGrant(_)
         | RequestError::PasskeyRemoved
         | RequestError::ApproverDeviceRemoved
+        | RequestError::NoApprovalScreen
         | RequestError::Internal(_) => None,
     }
 }

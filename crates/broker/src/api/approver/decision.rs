@@ -16,7 +16,7 @@ use crate::approval::checked::{Gave, Recorded};
 use crate::approval::{DENIED_UNAUDITED, Refusal};
 use crate::approver::challenge::ApproverError;
 use crate::approver::proof::verify;
-use crate::approver::{ReceiptKey, store};
+use crate::approver::{ReceiptSigner, store};
 use crate::identity::{ApprovalScreen, WithRole};
 use crate::requests::{ActingApp, AuditOutcome, RequestError};
 
@@ -72,15 +72,19 @@ pub(in crate::api) async fn decide(
             tracing::warn!(app = %app.name, device = %device.id, request = %chosen.request,
                 error = %e, "a decision was refused");
         })?;
-    // Made before anything is committed, as nothing may fail after that.
+    // Made before anything is committed. After that nothing can fail: what answers has no error.
     let at = UnixSeconds::try_from(now).map_err(|_| RequestError::Internal("before 1970"))?;
+    let by_receipt_key = receipt
+        .signer()
+        .ok_or(RequestError::Internal("the receipt key is not Ed25519"))?;
 
     match by_device::approve(&state, chosen, proof).await {
-        Ok(recorded) => approved(receipt, &decision, recorded, at),
+        Ok(recorded) => Ok(approved(&by_receipt_key, &decision, recorded, at)),
         Err(refusal) if refusal.is_certain => {
             tracing::info!(app = %app.name, device = %device.id, request = %chosen.request,
                 why = %refusal.message, "a decision approved nothing");
-            answer(receipt, &Outcome::refused(&decision, at), refusal.message)
+            let outcome = Outcome::refused(&decision, at);
+            Ok(answer(&by_receipt_key, &outcome, refusal.message))
         }
         Err(refusal) => Err(refusal.into()),
     }
@@ -88,39 +92,28 @@ pub(in crate::api) async fn decide(
 
 /// The answer to a decision that was committed.
 fn approved(
-    receipt: &ReceiptKey,
+    by_receipt_key: &ReceiptSigner,
     decision: &Decision<'_>,
     recorded: Recorded,
     at: UnixSeconds,
-) -> Result<Json<Decided>, Refused> {
+) -> Json<Decided> {
     let (rule, until) = match &recorded.gave {
         Gave::Call => (None, None),
         Gave::Grant { not_after } => (None, Some(*not_after)),
         Gave::Rule { id, ends } => (Some(id), *ends),
         Gave::Role { ends_at } => (None, Some(*ends_at)),
     };
-    let until = until
-        .map(UnixSeconds::try_from)
-        .transpose()
-        .map_err(|_| RequestError::Internal("access that ended before 1970"))?;
     let outcome = Outcome::approved(decision, rule, until, at);
-    answer(receipt, &outcome, recorded.message)
+    answer(by_receipt_key, &outcome, recorded.message)
 }
 
-fn answer(
-    receipt: &ReceiptKey,
-    outcome: &Outcome<'_>,
-    message: String,
-) -> Result<Json<Decided>, Refused> {
+fn answer(by_receipt_key: &ReceiptSigner, outcome: &Outcome<'_>, message: String) -> Json<Decided> {
     let text = outcome.message();
-    let signature = receipt
-        .sign(&text)
-        .ok_or(RequestError::Internal("the receipt key is not Ed25519"))?;
-    Ok(Json(Decided {
+    Json(Decided {
+        signature: by_receipt_key.sign(&text),
         receipt: text,
-        signature,
         message,
-    }))
+    })
 }
 
 #[derive(Serialize)]

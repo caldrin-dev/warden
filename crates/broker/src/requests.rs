@@ -105,6 +105,7 @@ pub use self::approver_device::remove_approver_device;
 pub(crate) use self::approver_device::{ActingApp, NO_ROLE, OVER};
 pub use self::audit_notices::Teller;
 pub(crate) use self::audit_notices::{Trouble, trouble_read_only};
+pub(crate) use self::automatic::REMOVING_LEAVES;
 pub use self::automatic::{DeviceRule, PermissionTerms, rules_saved_by_device};
 pub use self::bus::StatusBus;
 pub use self::choice::{ALL_REPOSITORIES, Choice, LEAVE_ONE, LeftOut, NOT_ASKED};

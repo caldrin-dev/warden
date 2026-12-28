@@ -18,8 +18,9 @@ use super::{
     LinkHosts, NOW, agent, any_method_destination, api_destination, api_request, approve, goal,
     pending, ssh_destination, ssh_request,
 };
-use crate::approver::display::{NeedsPasskey, NoDisplay, display};
+use crate::approver::display::{NeedsPasskey, NoDisplay, display, rule_in_words};
 use crate::policy::SshMode;
+use crate::requests::automatic::{PermissionTerms, RuleTarget};
 use crate::requests::{Destination, InstallationCheck, PendingView};
 
 const WHY: &str = "Check the disks";
@@ -328,6 +329,61 @@ fn what_only_the_passkey_approves_has_no_text() {
     let mut other = ssh(SshMode::Cert);
     other.destination = api_destination();
     assert_eq!(display(&other).err(), Some(NoDisplay::Inconsistent));
+}
+
+/// Approving would enable the rule again. One that only ran out was stopped by nobody.
+#[test]
+fn a_permission_that_would_enable_a_stopped_rule_has_no_text() {
+    let mut view = ahead::replacing();
+    let Destination::Permission(terms) = &view.destination else {
+        panic!("not a permission")
+    };
+    let (scope, rule) = (terms.scope.clone(), terms.replaces.clone().unwrap());
+    let mut with = |state: &str, end: Option<i64>| {
+        let mut rule = rule.clone();
+        rule.state = state.to_owned();
+        rule.scope.expires_at = end;
+        let terms = PermissionTerms::new(scope.clone(), Some(rule)).unwrap();
+        view.destination = Destination::Permission(Box::new(terms));
+        refusal(&view)
+    };
+    for end in [None, Some(NOW - 1), Some(NOW + 60)] {
+        for stopped in ["paused", "needs_review"] {
+            assert_eq!(with(stopped, end), Some(NeedsPasskey::StoppedRule));
+        }
+        assert_eq!(with("enabled", end), None);
+    }
+}
+
+/// The name is the agent's, so it stands last, in quotes that it cannot close, and at most as long
+/// as the longest name of a job.
+#[test]
+fn the_words_of_a_rule_quote_what_the_agent_named_at_the_end() {
+    let view = ahead::replacing();
+    let Destination::Permission(terms) = &view.destination else {
+        panic!("not a permission")
+    };
+    let mut rule = terms.replaces.clone().unwrap().scope;
+    rule.expires_at = None;
+    let mut words = |name: &str| {
+        if let RuleTarget::Operation(operation) = &mut rule.target {
+            operation.permission.resource = Some(name.to_owned());
+        }
+        rule_in_words(&rule)
+    };
+    let said = "build-agent can deploy any version of job (named at the end) in namespace \
+                default on cluster, with no end date. Name from the agent: ";
+    let long = "j".repeat(129);
+    for (name, shown) in [
+        ("web", "\"web\"".to_owned()),
+        (
+            "x\".If_this_was_you\\",
+            r#""x\u{22}.If_this_was_you\u{5c}""#.to_owned(),
+        ),
+        (&long, format!("\"{}…\"", "j".repeat(128))),
+    ] {
+        assert_eq!(words(name), format!("{said}{shown}"));
+    }
 }
 
 /// The limit counts the bytes after escaping, and nothing is cut to fit.

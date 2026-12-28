@@ -6,13 +6,14 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row as _};
 use warden_broker_proto::approver::{Decision, UnixSeconds};
 use warden_broker_proto::signing::Audience;
-use warden_broker_proto::{AppName, Id};
+use warden_broker_proto::{AppName, AppRole, Id};
 
 use super::challenge::{ApproverError, Challenge};
 use super::device_key::signature_in;
 use crate::approval::passkeys::{Assertion, check_enrolled};
 use crate::audit::{AuditEvent, AuditLog};
-use crate::requests::{RequestError, WriteTx, begin_recorded};
+use crate::identity::is_held;
+use crate::requests::{Clock, RequestError, WriteTx, begin_recorded};
 
 /// Who stands behind an approval, a rule or a call.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,24 +58,36 @@ impl Approver {
         }
     }
 
-    /// This one, if it is enrolled now that `tx` holds the write lock.
+    /// This one, if it is enrolled now that `tx` holds the write lock. For an approver device, its
+    /// app must be an approval screen too, by `clock`, which is read only now: waiting for the
+    /// lock may have taken long.
     ///
     /// # Errors
-    /// [`RequestError::PasskeyRemoved`] or [`RequestError::ApproverDeviceRemoved`], and the caller
-    /// must not commit `tx`; storage failures.
-    async fn still_enrolled(self, tx: &mut WriteTx) -> Result<Enrolled, RequestError> {
+    /// [`RequestError::PasskeyRemoved`], [`RequestError::ApproverDeviceRemoved`] or
+    /// [`RequestError::NoApprovalScreen`], and the caller must not commit `tx`; storage failures.
+    async fn still_enrolled(
+        self,
+        tx: &mut WriteTx,
+        clock: &dyn Clock,
+    ) -> Result<Enrolled, RequestError> {
         match &self {
             Self::Passkey(id) => check_enrolled(tx, id).await?,
             Self::Device(id) => {
                 let found = sqlx::query(
-                    "SELECT 1 FROM approver_devices WHERE id = $1 AND removed_at IS NULL",
+                    "SELECT app_id FROM approver_devices WHERE id = $1 AND removed_at IS NULL",
                 )
                 .bind(id.as_str())
                 .fetch_optional(&mut **tx)
                 .await?;
-                if found.is_none() {
+                let Some(row) = found else {
                     tracing::warn!("a decision was refused: its approver device was removed");
                     return Err(RequestError::ApproverDeviceRemoved);
+                };
+                let app: String = row.try_get("app_id")?;
+                let app = Id::try_from(app).map_err(|e| sqlx::Error::Decode(e.into()))?;
+                if !is_held(&mut **tx, &app, AppRole::ApprovalScreen, clock.now()).await? {
+                    tracing::warn!("a decision was refused: its app is no approval screen");
+                    return Err(RequestError::NoApprovalScreen);
                 }
             }
         }
@@ -82,8 +95,9 @@ impl Approver {
     }
 }
 
-/// Who authorises the change of a write transaction. Removing a passkey or an approver device
-/// takes the write lock, which that transaction holds, so it stays enrolled until the commit.
+/// Who authorises the change of a write transaction. Removing a passkey, an approver device or a
+/// role of its app takes the write lock, which that transaction holds, so it stays enrolled until
+/// the commit.
 pub(crate) struct Enrolled {
     approver: Approver,
 }
@@ -188,26 +202,33 @@ impl DeviceProof {
     }
 
     /// A decision about `request` by the approver device `device`, which is enrolled if it never
-    /// was, by the app `phone-app`. Nothing was signed: this is for tests that record a decision
-    /// without a ceremony.
+    /// was, by the approval screen `phone-app`. Nothing was signed: this is for tests that record
+    /// a decision without a ceremony.
     ///
     /// # Panics
-    /// If the approver device cannot be stored.
+    /// If the approver device cannot be stored, or no request is there to name as the one that
+    /// gave the app its role.
     #[cfg(feature = "testkit")]
     #[expect(clippy::expect_used, reason = "only tests call this")]
     pub async fn by_test_device(pool: &PgPool, device: &Id, request: &Id) -> Self {
-        sqlx::query(
+        sqlx::raw_sql(
             "INSERT INTO trusted_apps (id, name, public_key, key_fingerprint, created_at)
-             VALUES ('phone-app', 'phone-app', 'none', 'none', 1) ON CONFLICT DO NOTHING",
+             VALUES (repeat('5', 32), 'phone-app', 'none', 'none', 1) ON CONFLICT DO NOTHING;
+             INSERT INTO trusted_app_roles
+                 (request_id, app_id, role, passkey_id, approved_at, ends_at)
+             SELECT (SELECT id FROM requests WHERE id NOT IN
+                         (SELECT request_id FROM trusted_app_roles) LIMIT 1),
+                    repeat('5', 32), 'approval_screen', 'none', 1, 253402300000
+             WHERE NOT EXISTS (SELECT 1 FROM trusted_app_roles WHERE app_id = repeat('5', 32))",
         )
         .execute(pool)
         .await
-        .expect("store a test app");
+        .expect("store a test app and its role");
         let key = crate::testkit::SoftDevice::new().public();
         sqlx::query(
             "INSERT INTO approver_devices
                  (id, kind, label, public_key, receipt_key, app_id, passkey_id, created_at)
-             VALUES ($1, 'phone', 'test', $2, 'none', 'phone-app', 'none', 1)
+             VALUES ($1, 'phone', 'test', $2, 'none', repeat('5', 32), 'none', 1)
              ON CONFLICT (id) DO NOTHING",
         )
         .bind(device.as_str())
@@ -273,12 +294,12 @@ impl Proof {
     /// `entries` makes them from who approved. Before them comes what an approver device signed.
     ///
     /// # Errors
-    /// Nothing was changed: those of [`begin_recorded`], and [`RequestError::PasskeyRemoved`] or
-    /// [`RequestError::ApproverDeviceRemoved`].
+    /// Nothing was changed: those of [`begin_recorded`], and [`RequestError::PasskeyRemoved`],
+    /// [`RequestError::ApproverDeviceRemoved`] or [`RequestError::NoApprovalScreen`].
     pub(crate) async fn begin_recorded(
         self,
-        audit: &AuditLog,
-        pool: &PgPool,
+        (audit, pool): (&AuditLog, &PgPool),
+        clock: &dyn Clock,
         entries: impl FnOnce(&Approver) -> Vec<AuditEvent>,
     ) -> Result<(WriteTx, Enrolled, Vec<AuditEvent>), RequestError> {
         let (approver, mut events) = match self {
@@ -290,7 +311,7 @@ impl Proof {
         };
         events.extend(entries(&approver));
         let mut tx = begin_recorded(audit, pool, &events).await?;
-        let enrolled = approver.still_enrolled(&mut tx).await?;
+        let enrolled = approver.still_enrolled(&mut tx, clock).await?;
         Ok((tx, enrolled, events))
     }
 }

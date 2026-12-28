@@ -74,9 +74,9 @@ impl From<&RequestError> for Refusal {
                 Self::new(StatusCode::CONFLICT, "this request was already decided")
             }
             RequestError::ReplacedChanged => Self::new(StatusCode::CONFLICT, DESTINATION_CHANGED),
-            RequestError::PasskeyRemoved | RequestError::ApproverDeviceRemoved => {
-                Self::new(StatusCode::FORBIDDEN, e.to_string())
-            }
+            RequestError::PasskeyRemoved
+            | RequestError::ApproverDeviceRemoved
+            | RequestError::NoApprovalScreen => Self::new(StatusCode::FORBIDDEN, e.to_string()),
             RequestError::AgentRevoked => Self::new(StatusCode::CONFLICT, RULE_AGENT_CHANGED),
             RequestError::PasskeyOnly | RequestError::PasskeyEachTime => {
                 Self::new(StatusCode::CONFLICT, e.to_string())
@@ -170,4 +170,33 @@ pub(super) fn ended(how: Ended) -> Refusal {
         StatusCode::CONFLICT,
         format!("{}. {}", how.title(), how.told_owner()),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The broker signs that nothing was approved only where that is certain, so a failure inside
+    /// it, which may have come after a change, must not count as such.
+    #[test]
+    fn a_failure_inside_the_broker_is_not_certain_to_have_changed_nothing() {
+        for error in [
+            RequestError::Internal("a token changed its request"),
+            RequestError::Db(sqlx::Error::PoolClosed),
+            RequestError::Corrupt("a grant".to_owned()),
+        ] {
+            let refusal = Refusal::from(&error);
+            assert!(!refusal.is_certain, "{error:?}");
+            assert_eq!(refusal.status, StatusCode::INTERNAL_SERVER_ERROR);
+            assert_eq!(refusal.message, "internal error");
+        }
+        for error in [
+            RequestError::AlreadyDecided,
+            RequestError::PasskeyOnly,
+            RequestError::ApproverDeviceRemoved,
+            RequestError::NoApprovalScreen,
+        ] {
+            assert!(Refusal::from(&error).is_certain, "{error:?}");
+        }
+    }
 }

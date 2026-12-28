@@ -12,6 +12,8 @@ use warden_broker::testkit::{TestBroker, hold_write_lock};
 use warden_broker_proto::release::{ReleaseGrant, ReleaseSteps};
 use warden_broker_proto::{CreateRequest, GrantAccess, GrantView, Id, Window};
 
+use crate::approver_display::{github_waiting, resolve_github};
+
 const AGENT: &str = "build-agent";
 
 /// A waiting `request` of [`AGENT`], its token, and an approver device that decided about it.
@@ -84,12 +86,31 @@ async fn a_grant_by_the_passkey_names_no_device() {
     assert_eq!(decisions, [] as [Value; 0]);
 }
 
-/// It is removed while its decision waits for the write lock, in the transaction that holds it.
 #[tokio::test]
 async fn a_device_removed_before_the_commit_records_nothing() {
+    let removing = "UPDATE approver_devices SET removed_at = 5";
+    Box::pin(refused_once(removing, "approver device was removed")).await;
+}
+
+/// The app carried the decision while it was an approval screen, and is none any more.
+#[tokio::test]
+async fn an_app_without_its_role_at_the_commit_records_nothing() {
+    for ending in [
+        "UPDATE trusted_app_roles SET removed_at = 5",
+        "UPDATE trusted_app_roles SET ends_at = 2",
+        "UPDATE trusted_app_roles SET role = 'launcher'",
+        "UPDATE trusted_apps SET removed_at = 5",
+    ] {
+        Box::pin(refused_once(ending, "no approval screen any more")).await;
+    }
+}
+
+/// A decision is refused with `reason`, as `change` was made while it waited for the write lock,
+/// in the transaction that held it.
+async fn refused_once(change: &'static str, reason: &str) {
     let broker = TestBroker::new().await;
     let request = TestBroker::pi_request("Check the disks", Window::M15);
-    let (id, token, device, proof) = decided(&broker, request).await;
+    let (id, token, _, proof) = decided(&broker, request).await;
     let pool = &broker.state().pool;
     let mut lock = hold_write_lock(pool).await;
     let removal = async {
@@ -107,12 +128,8 @@ async fn a_device_removed_before_the_commit_records_nothing() {
             }
         })
         .await;
-        let removed = sqlx::query("UPDATE approver_devices SET removed_at = 5 WHERE id = $1")
-            .bind(device.as_str())
-            .execute(&mut *lock)
-            .await
-            .unwrap();
-        assert_eq!(removed.rows_affected(), 1);
+        let changed = sqlx::query(change).execute(&mut *lock).await.unwrap();
+        assert_eq!(changed.rows_affected(), 1);
         lock.commit().await.unwrap();
     };
     let (told, ()) = tokio::join!(
@@ -121,7 +138,7 @@ async fn a_device_removed_before_the_commit_records_nothing() {
     );
     let (status, why) = told.unwrap_err();
     assert_eq!(status, StatusCode::FORBIDDEN, "{why}");
-    assert!(why.contains("approver device was removed"), "{why}");
+    assert!(why.contains(reason), "{why}");
     assert!(why.contains("nothing was changed"), "{why}");
     assert_nothing_approved(&broker, &id).await;
 }
@@ -138,9 +155,8 @@ async fn a_decision_about_another_request_approves_nothing() {
     assert_nothing_approved(&broker, &id).await;
 }
 
-/// The function that stores a grant refuses it by itself, whatever was checked before.
-#[tokio::test]
-async fn a_release_is_not_stored_for_a_device() {
+/// Why a grant of `access` is not stored for an approver device. Nothing is.
+async fn not_stored(access: GrantAccess) -> RequestError {
     let broker = TestBroker::new().await;
     let request = TestBroker::pi_request("Check the disks", Window::M15);
     let (id, token, _, proof) = decided(&broker, request).await;
@@ -150,25 +166,77 @@ async fn a_release_is_not_stored_for_a_device() {
         not_before: now,
         not_after: now + 900,
         withheld: None,
-        access: GrantAccess::Release(ReleaseGrant {
-            repository: "example-owner/repo-a".to_owned().try_into().unwrap(),
-            tag: "v1.2.3".to_owned().try_into().unwrap(),
-            commit: "2".repeat(40).try_into().unwrap(),
-            off_default_branch: false,
-            key_fingerprint: "SHA256:example".to_owned(),
-            steps: ReleaseSteps {
-                tag: true,
-                manifest: None,
-                publish: true,
-            },
-            digest: "0".repeat(64),
-        }),
+        access,
     };
     let requests = &broker.state().requests;
     let stored = requests.mark_approved(&token, Window::M15, grant, proof, &[]);
     let refused = stored.await.unwrap_err();
-    assert!(matches!(refused, RequestError::PasskeyOnly), "{refused}");
     assert_nothing_approved(&broker, &id).await;
+    refused
+}
+
+/// The function that stores a grant refuses it by itself, whatever was checked before.
+#[tokio::test]
+async fn a_release_is_not_stored_for_a_device() {
+    let refused = not_stored(GrantAccess::Release(ReleaseGrant {
+        repository: "example-owner/repo-a".to_owned().try_into().unwrap(),
+        tag: "v1.2.3".to_owned().try_into().unwrap(),
+        commit: "2".repeat(40).try_into().unwrap(),
+        off_default_branch: false,
+        key_fingerprint: "SHA256:example".to_owned(),
+        steps: ReleaseSteps {
+            tag: true,
+            manifest: None,
+            publish: true,
+        },
+        digest: "0".repeat(64),
+    }))
+    .await;
+    assert!(matches!(refused, RequestError::PasskeyOnly), "{refused}");
+}
+
+/// As a release. A name that this broker does not know is refused too.
+#[tokio::test]
+async fn sensitive_github_tokens_are_not_stored_for_a_device() {
+    let with = |permissions: &str| {
+        let grant = json!({
+            "app_id": "123456", "installation_id": 1, "digest": "0".repeat(64),
+            "permissions": permissions,
+        });
+        GrantAccess::GithubToken(serde_json::from_value(grant).unwrap())
+    };
+    for sensitive in [
+        "administration:write",
+        "contents:read,secrets:read",
+        "issues:admin",
+        "of_a_later_broker:read",
+    ] {
+        let refused = not_stored(with(sensitive)).await;
+        assert!(matches!(refused, RequestError::PasskeyOnly), "{refused}");
+    }
+    let refused = not_stored(with("contents:write")).await;
+    assert!(!matches!(refused, RequestError::PasskeyOnly), "{refused}");
+}
+
+/// Through the whole path that a decision takes.
+#[tokio::test]
+async fn a_sensitive_github_permission_is_refused_to_a_device() {
+    let (broker, _app, upstream, id) = github_waiting("administration:write").await;
+    let pool = &broker.state().pool;
+    let proof = DeviceProof::by_test_device(pool, &Id::random(), &id).await;
+    let link = broker.state().requests.replace_link(&id).await.unwrap();
+    let token = link.path().rsplit('/').next().unwrap();
+    resolve_github(&broker, &upstream);
+    resolve_github(&broker, &upstream);
+    let told = broker.approve_by_device(token, Window::M30, proof).await;
+    let (status, why) = told.unwrap_err();
+    assert_eq!(status, StatusCode::CONFLICT, "{why}");
+    assert!(why.contains("only with your passkey"), "{why}");
+    let grants: i64 = sqlx::query_scalar("SELECT count(*) FROM grants")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(grants, 0);
 }
 
 /// An app is trusted only by the passkey, whatever proof is brought.

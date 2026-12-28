@@ -232,7 +232,7 @@ impl Requests {
         }
 
         let (mut tx, enrolled, mut events) = Proof::from(assertion)
-            .begin_recorded(&self.audit, &self.pool, |approver| {
+            .begin_recorded((&self.audit, &self.pool), &*self.clock, |approver| {
                 let approved = prepared.iter().flat_map(|one| one.entries(approver));
                 let denied = left_out.iter().map(|id| AuditEvent::Denied {
                     id: id.clone(),

@@ -46,7 +46,7 @@ mod operation;
 pub mod pages;
 pub mod passkeys;
 mod pending;
-mod permission;
+pub(crate) mod permission;
 mod refusal;
 mod release;
 mod renew;

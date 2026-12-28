@@ -3,6 +3,7 @@
 //! rule, no set and no other proof leads here.
 
 use sqlx::{PgConnection, Row as _};
+use warden_broker_proto::approver::UnixSeconds;
 use warden_broker_proto::signing::Audience;
 use warden_broker_proto::{
     Access, AgentName, AppName, AppRole, CreateRequest, ENROLMENT_NAMESPACE, Id, RequestStatus,
@@ -309,7 +310,7 @@ impl Requests {
         terms: &TrustedAppTerms,
         window: Window,
         assertion: Assertion,
-    ) -> Result<i64, RequestError> {
+    ) -> Result<UnixSeconds, RequestError> {
         let this = self.clone();
         let (link, id, terms) = (link.clone(), id.clone(), terms.clone());
         detached(&self.background, async move {
@@ -328,7 +329,7 @@ impl Requests {
         terms: &TrustedAppTerms,
         window: Window,
         assertion: Assertion,
-    ) -> Result<i64, RequestError> {
+    ) -> Result<UnixSeconds, RequestError> {
         let now = self.clock.now();
         // Checked here so an approval that cannot apply writes nothing.
         let (found, _) = self.approvable(link.as_str(), now).await?;
@@ -339,6 +340,9 @@ impl Requests {
             .ok()
             .and_then(|secs| now.checked_add(secs))
             .ok_or(RequestError::Internal("window length out of range"))?;
+        // Made before the commit, as nothing may fail after it.
+        let ends = UnixSeconds::try_from(ends_at)
+            .map_err(|_| RequestError::Internal("a role that ends before 1970"))?;
         let app_id = terms
             .existing
             .as_ref()
@@ -377,7 +381,7 @@ impl Requests {
         enabling.store(&mut tx, &app_id, &key, &passkey).await?;
         commit_recorded(&self.audit, tx, events).await?;
         self.bus.publish(id);
-        Ok(ends_at)
+        Ok(ends)
     }
 
     /// The state of the approved request `id` to trust an app, as its agent is told it: that of

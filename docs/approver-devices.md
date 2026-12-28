@@ -186,7 +186,7 @@ Reading a statement decides nothing and changes nothing.
 
 | `code` | Status | Meaning |
 |---|---|---|
-| `needs_passkey` | 409 | Only the passkey can approve this request, on the approval page: a release, trusting an app, a sensitive GitHub permission, or a text over 16 KiB. |
+| `needs_passkey` | 409 | Only the passkey can approve this request, on the approval page: a release, trusting an app, a sensitive GitHub permission, a permission that would enable again a rule that was paused or needs review, or a text over 16 KiB. |
 | `not_approvable` | 409 | The approval page would not approve it whole either (of a GitHub request it can approve a part): the policy no longer allows it, GitHub did not confirm every repository that it names, the GitHub App's installation lacks a permission that it asks for, or the launch of the call ran out or changed. This comes before `needs_passkey`. |
 | `not_found` | 404 | No such request is waiting. It was decided, withdrawn or expired, or never existed. |
 | `unavailable` | 503 | The broker has no [receipt key](#the-receipt-key), so approver devices are off. |
@@ -268,7 +268,7 @@ The broker checks in this order, and stops at the first that fails:
    does not matter.
 6. The text to show is still the one that was signed.
 7. It approves, in one commit with the audit entries. The commit fails if the approver device was removed
-   until then.
+   until then, or its app is no approval screen any more.
 
 A failure in steps 1 to 4 is an error without a receipt:
 

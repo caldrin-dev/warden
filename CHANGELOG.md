@@ -30,7 +30,8 @@ the only way back**, and going back loses what happened since.
   [signed text](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#getting-a-statement) of a waiting request
   to show, and [approves it](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#sending-a-decision) with a
   signature of its own key, which the app only carries. The app itself can only deny. **Releases, trusting an app,
-  enrolling a phone and sensitive GitHub permissions keep your passkey**, and so does a request that is too long to show. A phone
+  enrolling a phone, sensitive GitHub permissions and enabling a stopped rule again keep your passkey**, and so
+  does a request that is too long to show. A phone
   can save a rule, by approving a permission that was asked for ahead: warden notifies you, and the page and
   `remove` list the rules that a phone saved, as removing it does not stop them. History says what each
   request was approved with, and which app denied one. The new broker needs

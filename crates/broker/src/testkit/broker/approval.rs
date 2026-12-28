@@ -11,10 +11,10 @@ use webauthn_rs::prelude::{
 };
 
 use super::{TestBroker, TestResponse};
-use crate::approval::checked;
 use crate::approval::passkeys::ApprovalBinding;
+use crate::approval::{checked, permission};
 use crate::approver::DeviceProof;
-use crate::requests::LinkHash;
+use crate::requests::{LinkHash, RequestError};
 use crate::testkit::{SoftAuthenticator, TEST_ORIGIN};
 
 impl TestBroker {
@@ -52,6 +52,30 @@ impl TestBroker {
             .await
             .map(|recorded| recorded.message)
             .map_err(|refusal| (refusal.status, refusal.message))
+    }
+
+    /// Save the rule of the permission behind `token` for `window` with `proof`, without asking
+    /// whether an approver device can show the request: what refuses then is the storing alone.
+    ///
+    /// # Errors
+    /// Why the rule was not saved.
+    ///
+    /// # Panics
+    /// If no permission waits behind `token`, or its rule cannot be prepared.
+    pub async fn save_rule_by_device(
+        &self,
+        token: &str,
+        window: Window,
+        proof: DeviceProof,
+    ) -> Result<(), RequestError> {
+        let (state, link) = (&self.state, LinkHash::of_token(token));
+        let view = state.requests.pending_with_choice(&link, None).await;
+        let view = view.expect("a waiting request");
+        let plan = permission::plan(&state.requests, state.clock.now(), &view, window).await;
+        let plan = plan.expect("a rule").expect("a permission");
+        permission::approve(state, (&link, &view.id), window, plan, proof.into())
+            .await
+            .map(drop)
     }
 
     /// A fresh enrollment code.

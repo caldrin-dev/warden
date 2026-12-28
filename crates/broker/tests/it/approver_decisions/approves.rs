@@ -95,7 +95,11 @@ async fn the_devices_page_lists_a_rule_that_a_phone_saved_until_it_is_stopped() 
         .await
         .unwrap();
 
-    let words = "launcher can deploy any version of job demo in namespace default on scheduler";
+    let words = "launcher can deploy any version of job (named at the end) in namespace default \
+                 on scheduler, until ";
+    let page = broker.get("/devices").await.body;
+    let named = "UTC. Name from the agent: &quot;demo&quot;</bdi>";
+    assert_eq!(page.matches(named).count(), 1, "{page}");
     let listed = async || broker.get("/devices").await.body.matches(words).count();
     assert_eq!(listed().await, 1);
     for phone in [&other, &phone] {
@@ -112,6 +116,26 @@ async fn the_devices_page_lists_a_rule_that_a_phone_saved_until_it_is_stopped() 
     let stopped = broker.post_json(&stop, &json!({})).await;
     assert_eq!(stopped.status, StatusCode::OK, "{}", stopped.body);
     assert_eq!(listed().await, 0);
+}
+
+/// What cannot be read must not keep the owner from removing a phone.
+#[tokio::test]
+async fn a_phone_can_be_removed_while_its_rules_cannot_be_listed() {
+    let (broker, _app, phone) = ready().await;
+    let page = broker.get("/devices").await.body;
+    assert!(!page.contains("cannot be listed"), "{page}");
+    sqlx::query("ALTER TABLE automatic_rule_versions RENAME TO out_of_reach")
+        .execute(&broker.state().pool)
+        .await
+        .unwrap();
+    let page = broker.get("/devices").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let remove = format!("/devices/{}/remove", phone.id);
+    for part in ["The rules that phones saved cannot be listed", &remove] {
+        assert_eq!(page.body.matches(part).count(), 1, "{part}: {}", page.body);
+    }
+    let removed = broker.post_json(&remove, &json!({})).await;
+    assert_eq!(removed.status, StatusCode::OK, "{}", removed.body);
 }
 
 /// A rule that ran out approves nothing, so nothing is left to stop.
@@ -163,9 +187,12 @@ async fn a_device_approves_a_permission_and_the_rule_names_it() {
     let rung = broker.capture.next().await;
     assert_eq!(rung.title, "warden: a phone saved a rule");
     assert_eq!(rung.url.path(), "/grants");
-    let said =
-        "launcher can deploy any version of job demo in namespace default on scheduler, until ";
+    // What the agent named comes last, so that it cannot read as what to do.
+    let said = "If this was not you, stop the rule and remove the phone. launcher can deploy any \
+                version of job (named at the end) in namespace default on scheduler, until ";
     assert!(rung.message.starts_with(said), "{}", rung.message);
+    let named = r#" UTC. Name from the agent: "demo""#;
+    assert!(rung.message.ends_with(named), "{}", rung.message);
 
     assert_deploys_for(&f, &phone.id).await;
 }
@@ -239,4 +266,44 @@ async fn an_unconfirmed_commit_gets_no_receipt() {
     for name in ["receipt", "signature", "message"] {
         assert_eq!(answer.get(name), None, "{answer}");
     }
+}
+
+/// The rule may be there, and lasts, so the owner is told to look.
+#[tokio::test]
+async fn the_owner_is_told_of_a_rule_whose_commit_was_not_confirmed() {
+    let f = Box::pin(Fixture::new()).await;
+    let app = screen(&f.broker, "launcher").await;
+    let phone = Phone::enrol(&f.broker, &app).await;
+    let id = ask_to_deploy(&f).await;
+    let begun = begin(&f.broker, &app, &phone, (&id, "1h")).await;
+    f.broker.wait_for_audit_kind("notified", 2).await;
+    confirm_no_commit(&f.broker).await;
+    let answer = decide(&f.broker, &app, &phone, &begun).await;
+    assert_unknown(&error(&answer));
+
+    let rung = f.broker.capture.next().await;
+    assert_eq!(rung.title, "warden: a phone may have saved a rule");
+    assert_eq!(rung.url.path(), "/grants");
+    let said = "warden cannot tell whether the rule was saved: look under Saved rules on Access. \
+                If this was not you, stop the rule if it is there, and remove the phone. launcher \
+                can deploy";
+    assert!(rung.message.starts_with(said), "{}", rung.message);
+}
+
+/// As after a commit that was not confirmed: where the broker failed, it does not say what became
+/// of the approval, and signs nothing.
+#[tokio::test]
+async fn an_error_inside_the_broker_gets_no_receipt() {
+    let (broker, app, phone) = ready().await;
+    let (id, _) = waiting(&broker, "Check disks", Window::M15).await;
+    let begun = begin(&broker, &app, &phone, (&id, "15m")).await;
+    let pool = &broker.state().pool;
+    sqlx::query("ALTER TABLE grants RENAME COLUMN view TO out_of_reach")
+        .execute(pool)
+        .await
+        .unwrap();
+    let answer = decide(&broker, &app, &phone, &begun).await;
+    let status = StatusCode::INTERNAL_SERVER_ERROR;
+    assert_eq!(answer.status, status, "{}", answer.body);
+    assert_eq!(answer.json(), json!({"error": "internal error"}));
 }

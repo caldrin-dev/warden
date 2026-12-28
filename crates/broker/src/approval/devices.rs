@@ -27,13 +27,13 @@ pub(super) async fn page(State(state): State<AppState>) -> Response {
         Ok(devices) => devices,
         Err(e) => return internal_page("approver devices", &e),
     };
-    match rules_saved_by_device(&state.pool, None, now).await {
-        Ok(rules) => {
-            let receipt = state.approver.receipt_fingerprint();
-            pages::devices::page(&devices, &rules, receipt, now).into_response()
-        }
-        Err(e) => internal_page("rules of approver devices", &e),
-    }
+    // Without them the page is still where a phone is removed.
+    let rules = rules_saved_by_device(&state.pool, None, now)
+        .await
+        .inspect_err(|e| tracing::error!(error = %e, "the rules of phones cannot be listed"))
+        .ok();
+    let receipt = state.approver.receipt_fingerprint();
+    pages::devices::page(&devices, rules.as_deref(), receipt, now).into_response()
 }
 
 #[derive(Deserialize)]

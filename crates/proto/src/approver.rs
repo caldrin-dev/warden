@@ -252,6 +252,12 @@ impl TryFrom<i64> for UnixSeconds {
     }
 }
 
+impl From<UnixSeconds> for i64 {
+    fn from(time: UnixSeconds) -> Self {
+        time.0
+    }
+}
+
 impl Display for UnixSeconds {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
@@ -694,6 +700,12 @@ mod tests {
         ));
     }
 
+    /// The 32 bytes that the documentation writes as `pair` 32 times.
+    fn repeated(pair: &str) -> [u8; 32] {
+        let bytes = hex::decode(pair.repeat(32)).unwrap();
+        bytes.try_into().unwrap()
+    }
+
     /// The documented outcomes, each made from the documented decision.
     #[test]
     fn an_outcome_answers_its_decision_and_a_refused_one_gave_nothing() {
@@ -704,11 +716,11 @@ mod tests {
             device: &device,
             request: &request,
             fingerprint: &fingerprint,
-            destination: [0xab; 32],
+            destination: repeated("ab"),
             window: M15,
             scope: DecisionScope::Once,
             display_sha256: Sha256::digest(DISPLAY).into(),
-            challenge: [0xef; 32],
+            challenge: repeated("ef"),
             signed_at: at(1_800_000_000),
         };
         let (until, now) = (Some(at(1_800_000_900)), at(1_800_000_001));

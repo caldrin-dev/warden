@@ -1,5 +1,7 @@
 //! A database without 0017, which lets an approver device stand behind a rule and a call.
 
+use sqlx::postgres::PgQueryResult;
+
 use super::{
     BY_DEVICE, BrokerLease, GIVING, NOT_FIRST, REMOVE_PASSKEY, Server, UNDO_CHILDREN, UNDO_DEVICES,
     undo_by_device, with_database,
@@ -142,12 +144,39 @@ fn a_rule_and_a_call_have_one_approver() {
                     .bind(phone)
                     .execute(pool)
                     .await;
-                let constraint = stored.err().map(|refused| {
-                    let refused = refused.into_database_error().unwrap();
-                    refused.constraint().unwrap_or(refused.message()).to_owned()
-                });
-                assert_eq!(constraint, refused_by, "{limit}: row {row}");
+                assert_eq!(refused_for(stored), refused_by, "{limit}: row {row}");
             }
+        }
+    });
+}
+
+/// The constraint that refused a change, if one did.
+fn refused_for(changed: Result<PgQueryResult, sqlx::Error>) -> Option<String> {
+    changed.err().map(|refused| {
+        let refused = refused.into_database_error().unwrap();
+        refused.constraint().unwrap_or(refused.message()).to_owned()
+    })
+}
+
+/// It was approved by a phone, denied in an app, or decided on warden's own page.
+#[test]
+fn a_request_is_decided_through_one_thing_at_most() {
+    let request = "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body,
+                                         approval_token_hash, status, created_at, expires_at)
+                   VALUES ('asked', 'bot', 'fp', 'asked', '{}', 'asked', 'approved', 1, 2)";
+    let server = Server::new(&[UNDO_BY_DEVICE, request, BY_DEVICE, PHONE]);
+    with_database(&server.db(), async |pool| {
+        let (phone, app) = (Some(PHONE_ID), Some("app"));
+        let limit = Some("requests_decided_through".to_owned());
+        for (phone, app, refused_by) in [
+            (None, None, None),
+            (phone, None, None),
+            (None, app, None),
+            (phone, app, limit),
+        ] {
+            let decided = "UPDATE requests SET approver_device_id = $1, denied_app_id = $2";
+            let decided = sqlx::query(decided).bind(phone).bind(app).execute(pool);
+            assert_eq!(refused_for(decided.await), refused_by, "{phone:?} {app:?}");
         }
     });
 }

@@ -54,9 +54,14 @@ goes to the first channel that takes it. If none does, it is not sent again. It 
 log, where `approver_device_enrolled` records the enrolment itself.
 
 warden also tells you when an approver device saved a rule: `warden: a phone saved a rule`, with what the rule
-lets which agent do, and until when. It links to **Access**, where you stop the rule. A rule lasts, and removing
-the phone does not stop it. If you did not approve it, stop the rule and remove the phone. An approval that saves no rule sends
-nothing: History names the phone. The rule stays if no channel takes the notice, which the server's log then says.
+lets which agent do, and until when. A name that the agent chose, such as that of a job, comes last, in quotes.
+It links to **Access**, where you stop the rule. A rule lasts, and removing the phone does not stop it. If you did
+not approve it, stop the rule and remove the phone. An approval that saves no rule sends nothing: History names
+the phone. The rule stays if no channel takes the notice, which the server's log then says.
+
+If the database did not confirm that the rule was saved, the title is `warden: a phone may have saved a rule`.
+warden cannot tell then, so look under **Saved rules** on **Access**. If the rule is there and you did not
+approve it, stop it and remove the phone.
 
 warden also tells you if its audit log was cut, replaced or changed by something else, which
 may mean that someone tampered with it. Whatever must be recorded first has then stopped. You

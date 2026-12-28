@@ -1,5 +1,7 @@
 //! Decisions that were signed well and approve nothing, as something else stands against it.
 
+use std::time::Duration;
+
 use warden_broker::testkit::wait::within_hang;
 use warden_broker::testkit::{FakeBackend, hold_write_lock};
 use warden_broker_proto::AppRole;
@@ -8,9 +10,12 @@ use warden_broker_proto::approver::DecidedWindow;
 use super::{
     AGENT, Begun, Clock as _, Id, Phone, RequestStatus, SETUP, StatusCode, TestBroker,
     TestResponse, TrustedAppKey, Value, Window, app_id, assert_refused, assert_refused_with, begin,
-    decide, entries, given, json, ready, screen, show, shown, some_hex, status, text, waiting,
+    decide, entries, given, json, line, ready, receipt, screen, show, shown, some_hex, status,
+    text, waiting,
 };
-use crate::approver_display::{github_waiting, resolve_github};
+use crate::approver_display::{challenge_after, github_waiting, resolve_github};
+use crate::native::nomad::exchange::launch::Fixture;
+use crate::native::nomad::exchange::launch::by_device::ask_to_deploy;
 use crate::release;
 
 /// What happened since the challenge: `change` is given the request and its token.
@@ -252,6 +257,8 @@ async fn a_device_cannot_approve_what_keeps_the_passkey() {
     let (begun, answer) = forced(&broker, &app, &phone, request, || ()).await;
     assert_refused_with(&phone, &begun, &answer, ONLY_PASSKEY);
     assert_eq!((given(&broker).await, entries(&broker).await), before);
+    let left = status(&broker, &created.id).await;
+    assert_eq!(left, RequestStatus::Pending);
     let apps = "SELECT count(*) FROM trusted_apps";
     let apps: i64 = sqlx::query_scalar(apps)
         .fetch_one(&broker.state().pool)
@@ -270,6 +277,9 @@ async fn a_device_cannot_approve_what_keeps_the_passkey() {
     let (begun, answer) = forced(&broker, &app, &phone, request, || ()).await;
     assert_refused_with(&phone, &begun, &answer, ONLY_PASSKEY);
     assert_eq!((given(&broker).await, entries(&broker).await), before);
+    let (requests, agent) = (&broker.state().requests, SETUP.parse().unwrap());
+    let left = requests.status(&agent, &created.id, Duration::ZERO).await;
+    assert_eq!(left.unwrap(), RequestStatus::Pending);
 
     for extra in ["administration:write", "secrets:read"] {
         let (broker, app, upstream, id) = github_waiting(extra).await;
@@ -284,6 +294,76 @@ async fn a_device_cannot_approve_what_keeps_the_passkey() {
         assert_eq!(given(&broker).await, given_before);
         assert_eq!(status(&broker, &id).await, RequestStatus::Pending);
     }
+}
+
+/// The owner paused the rule, or warden stopped it for a review. Approving a permission for the
+/// same calls would enable it again.
+#[tokio::test]
+async fn a_rule_that_was_stopped_is_enabled_only_with_the_passkey() {
+    let f = Box::pin(Fixture::new()).await;
+    let broker = &f.broker;
+    let app = screen(broker, "launcher").await;
+    let phone = Phone::enrol(broker, &app).await;
+    let first = ask_to_deploy(&f).await;
+    let begun = begin(broker, &app, &phone, (&first, "15m")).await;
+    let answer = decide(broker, &app, &phone, &begun).await;
+    let (receipt, _) = receipt(&phone, &begun, &answer);
+    assert_eq!(line(&receipt, "outcome"), "approved", "{receipt}");
+    let told = broker.capture.next().await;
+    assert_eq!(told.title, "warden: a phone saved a rule");
+
+    let id = ask_to_deploy(&f).await;
+    let rule = async || -> (String, i64, String) {
+        let rule = "SELECT a.state, a.revision, r.status FROM automatic_rules a, requests r
+                    WHERE r.id = $1";
+        let rule = sqlx::query_as(rule).bind(id.as_str());
+        rule.fetch_one(&broker.state().pool).await.unwrap()
+    };
+    let set = async |state: &str| {
+        sqlx::query("UPDATE automatic_rules SET state = $1, generation = generation + 1")
+            .bind(state)
+            .execute(&broker.state().pool)
+            .await
+            .unwrap();
+    };
+    for state in ["paused", "needs_review"] {
+        // One that is stopped once its challenge was given.
+        set("enabled").await;
+        let begun = begin(broker, &app, &phone, (&id, "1h")).await;
+        set(state).await;
+        let before = (given(broker).await, entries(broker).await);
+        let answer = decide(broker, &app, &phone, &begun).await;
+        assert_refused_with(&phone, &begun, &answer, "changed");
+        assert_eq!((given(broker).await, entries(broker).await), before);
+
+        for answer in [
+            show(broker, &app, &id).await,
+            challenge_after(broker, &app, &id).await,
+        ] {
+            assert_refused(&answer, StatusCode::CONFLICT, "needs_passkey");
+            assert!(answer.body.contains("stopped"), "{}", answer.body);
+        }
+        // The last one enrolled a phone of its own.
+        let before = (given(broker).await, entries(broker).await);
+        let request = (&id, Window::H1);
+        let (begun, answer) = forced(broker, &app, &phone, request, || ()).await;
+        assert_refused_with(&phone, &begun, &answer, ONLY_PASSKEY);
+        assert_eq!((given(broker).await, entries(broker).await), before);
+        let kept = (state.to_owned(), 1, "pending".to_owned());
+        assert_eq!(rule().await, kept);
+    }
+
+    // One that nothing stopped is replaced, and the approver device says so.
+    set("enabled").await;
+    let answer = shown(&show(broker, &app, &id).await);
+    let display = text(&answer, "display");
+    assert!(display.contains("replaces your rule"), "{display}");
+    let begun = begin(broker, &app, &phone, (&id, "1h")).await;
+    let answer = decide(broker, &app, &phone, &begun).await;
+    let (receipt, _) = super::receipt(&phone, &begun, &answer);
+    assert_eq!(line(&receipt, "outcome"), "approved", "{receipt}");
+    let replaced = ("enabled".to_owned(), 2, "approved".to_owned());
+    assert_eq!(rule().await, replaced);
 }
 
 /// The approver device signed over a text that the request does not have now, although the

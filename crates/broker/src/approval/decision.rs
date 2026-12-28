@@ -188,11 +188,13 @@ fn told_approved(recorded: Recorded) -> Response {
     let Recorded { message, gave } = recorded;
     let body = match gave {
         Gave::Role { ends_at } => {
-            serde_json::json!({ "message": message, "trusted_until": ends_at })
+            serde_json::json!({ "message": message, "trusted_until": i64::from(ends_at) })
         }
-        Gave::Rule { ends, .. } => serde_json::json!({ "message": message, "rule_ends": ends }),
+        Gave::Rule { ends, .. } => {
+            serde_json::json!({ "message": message, "rule_ends": ends.map(i64::from) })
+        }
         Gave::Grant { not_after } => {
-            serde_json::json!({ "message": message, "not_after": not_after })
+            serde_json::json!({ "message": message, "not_after": i64::from(not_after) })
         }
         Gave::Call => return done(message),
     };

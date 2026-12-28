@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 
 use sha2::{Digest as _, Sha256};
 use warden_broker_proto::approver::{DecidedWindow, DecisionScope};
-use warden_broker_proto::{Access, UnixUser, Window, is_hidden_char};
+use warden_broker_proto::{Access, GrantAccess, UnixUser, Window, is_hidden_char};
 
 use crate::approval::pages::window_words;
 use crate::approval::{api_scope, words};
@@ -57,8 +57,28 @@ pub(crate) enum NeedsPasskey {
     TrustedApp,
     #[error("a sensitive GitHub permission is approved only with the passkey")]
     SensitiveGithub,
+    /// The owner paused the rule for the same calls, or warden stopped it for a review.
+    #[error("a rule that was stopped is enabled again only with the passkey")]
+    StoppedRule,
     #[error("this request is too long to show whole on an approver device")]
     TooLong,
+}
+
+/// Whether only the passkey can give `access`, whatever an approver device was shown. What stores
+/// a grant asks this by itself.
+pub(crate) fn keeps_passkey(access: &GrantAccess) -> bool {
+    match access {
+        GrantAccess::Release(_) => true,
+        // A permission that this broker cannot read may be a sensitive one.
+        GrantAccess::GithubToken(token) => match token.permissions.known() {
+            Ok(permissions) => github::is_sensitive(&permissions),
+            Err(_) => true,
+        },
+        GrantAccess::Ssh(_)
+        | GrantAccess::Relay(_)
+        | GrantAccess::Api(_)
+        | GrantAccess::CommitSigning(_) => false,
+    }
 }
 
 /// Why a request has no text.
@@ -184,7 +204,7 @@ pub(crate) fn display(view: &PendingView) -> Result<Display, NoDisplay> {
             launch::call(&mut lines, call, review);
         }
         (Access::Permission(wanted), Destination::Permission(terms)) => {
-            launch::ahead(&mut lines, &view.agent, wanted, terms);
+            launch::ahead(&mut lines, &view.agent, wanted, terms)?;
         }
         (Access::Release { .. }, _) => return Err(NeedsPasskey::Release.into()),
         (Access::TrustedApp(_), _) => return Err(NeedsPasskey::TrustedApp.into()),

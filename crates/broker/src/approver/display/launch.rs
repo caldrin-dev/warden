@@ -7,7 +7,7 @@ use warden_broker_proto::AgentName;
 use warden_broker_proto::operation::{OperationAccess, Provider};
 use warden_broker_proto::permissions::OperationPermission;
 
-use super::{Form, Lines, NAMED_BELOW, push_visible};
+use super::{Form, Lines, NAMED_BELOW, NeedsPasskey, push_visible};
 use crate::api::launch::Review;
 use crate::approval::pages::utc_parts;
 use crate::approval::words;
@@ -112,26 +112,34 @@ pub(super) fn sent(part: &str) -> &str {
 /// job.
 const NAME_LIMIT: usize = 128;
 
+/// Stands in the words of a rule for the name of the agent's that comes after them.
+const NAMED_AT_THE_END: &str = "(named at the end)";
+
+/// The `name` that an agent chose, in quotes that it cannot close and marked as the agent's: at
+/// the end of a line of warden's words it cannot read as one of them.
+fn quoted(name: &str) -> String {
+    let short: String = name.chars().take(NAME_LIMIT).collect();
+    let mut shown = String::new();
+    push_visible(&mut shown, &short, Form::Plain);
+    let shown = shown.replace('"', "\\u{22}");
+    let cut = if short.len() < name.len() { "…" } else { "" };
+    format!(". Name from the agent: \"{shown}{cut}\"")
+}
+
 /// What the saved rule of `scope` lets its agent do, and until when, on one line for a
 /// notification. The page of the rules has all of it.
 pub(crate) fn rule_in_words(scope: &RuleScope) -> String {
     let agent = &scope.agent;
-    let mut said = match &scope.target {
+    let (mut said, named) = match &scope.target {
         RuleTarget::Operation(operation) => {
             let permission = &operation.permission;
             let call = permission.action.unclassified();
             let call = call.map(|(method, path)| format!("{method} {path}"));
-            let name = permission.resource.clone().or(call).unwrap_or_default();
-            let mut shown = String::new();
-            let short: String = name.chars().take(NAME_LIMIT).collect();
-            push_visible(&mut shown, &short, Form::Plain);
-            if short.len() < name.len() {
-                shown.push('…');
-            }
-            let target = &operation.target;
-            format!("{} on {target}", allows(agent, operation, &shown))
+            let named = permission.resource.clone().or(call);
+            let can = allows(agent, operation, NAMED_AT_THE_END);
+            (format!("{can} on {}", operation.target), named)
         }
-        _ => format!("{agent} has a new rule"),
+        _ => (format!("{agent} has a new rule"), None),
     };
     match scope.expires_at {
         Some(end) => {
@@ -139,6 +147,9 @@ pub(crate) fn rule_in_words(scope: &RuleScope) -> String {
             let _ = write!(said, ", until {date} {time}");
         }
         None => said.push_str(", with no end date"),
+    }
+    if let Some(name) = named {
+        said.push_str(&quoted(&name));
     }
     said
 }
@@ -189,31 +200,34 @@ fn unlimited(reach: Reach) -> Option<&'static str> {
     }
 }
 
-/// That approving replaces `rule`.
-fn replaces(rule: &Rule) -> String {
-    let state = if rule.needs_review() {
-        "needs your review".to_owned()
-    } else if !rule.is_enabled() {
-        "is paused".to_owned()
-    } else if let Some(end) = rule.scope.expires_at {
-        let (date, time) = utc_parts(end);
-        format!("has the end date {date} {time}")
-    } else {
-        "has no end date".to_owned()
-    };
-    format!(
-        "Approving this replaces your rule for the same calls, which {state}. Calls that it \
+/// That approving replaces `rule`, which would enable one that was stopped.
+fn replaces(rule: &Rule) -> Result<String, NeedsPasskey> {
+    if !rule.is_enabled() {
+        return Err(NeedsPasskey::StoppedRule);
+    }
+    let end = rule.scope.expires_at.map_or_else(
+        || "no end date".to_owned(),
+        |end| {
+            let (date, time) = utc_parts(end);
+            format!("the end date {date} {time}")
+        },
+    );
+    Ok(format!(
+        "Approving this replaces your rule for the same calls, which has {end}. Calls that it \
          approved and that have not finished end."
-    )
+    ))
 }
 
 /// The rule that approving `terms` saves, for calls that nobody made yet.
+///
+/// # Errors
+/// [`NeedsPasskey::StoppedRule`] if it takes the place of a rule that was stopped.
 pub(super) fn ahead(
     lines: &mut Lines,
     agent: &AgentName,
     wanted: &OperationPermission,
     terms: &PermissionTerms,
-) {
+) -> Result<(), NeedsPasskey> {
     let scope = &terms.scope;
     let action = &scope.permission.action;
     let mut access = wanted.kind();
@@ -231,7 +245,7 @@ pub(super) fn ahead(
     let danger = danger(action, scope.logs);
     lines.can(&allows(agent, scope, NAMED_BELOW), danger.as_deref());
     if let Some(rule) = &terms.replaces {
-        lines.say("warning", replaces(rule));
+        lines.say("warning", replaces(rule)?);
     }
     if let Some(said) = unlimited(action.reach()) {
         lines.say("detail", said);
@@ -249,6 +263,7 @@ pub(super) fn ahead(
     if let Some((method, path)) = action.unclassified() {
         lines.quote("call", format!("{method} {path}"));
     }
+    Ok(())
 }
 
 /// The namespace of a rule whose sentence in [`allows`] does not name it.

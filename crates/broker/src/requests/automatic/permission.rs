@@ -30,6 +30,24 @@ const ALREADY_ALLOWED: &str = "a rule of the owner allows this already for all o
 /// What is wrong with an approved permission without the rule that its approval saved.
 pub(in crate::requests) const NO_RULE: &str = "an approved permission has no rule";
 
+/// What the owner is told of a rule that an approver device saved, before the words of the rule.
+struct Notice {
+    title: &'static str,
+    advice: &'static str,
+}
+
+const SAVED: Notice = Notice {
+    title: "warden: a phone saved a rule",
+    advice: "If this was not you, stop the rule and remove the phone.",
+};
+
+/// After a commit that the database did not confirm.
+const MAY_BE_SAVED: Notice = Notice {
+    title: "warden: a phone may have saved a rule",
+    advice: "warden cannot tell whether the rule was saved: look under Saved rules on Access. If \
+             this was not you, stop the rule if it is there, and remove the phone.",
+};
+
 /// Refuse the request for `access` in `row` if its decision gives neither a grant nor an
 /// operation, which `gives_neither` says, and it does not ask for a permission.
 ///
@@ -296,7 +314,7 @@ impl Requests {
             let prepared = PreparedPermission::new(id, hash, &plan)?;
             let rule = prepared.rule()?;
             let (mut tx, enrolled, mut events) = proof
-                .begin_recorded(&this.audit, &this.pool, |approver| {
+                .begin_recorded((&this.audit, &this.pool), &*this.clock, |approver| {
                     prepared.entries(approver)
                 })
                 .await?;
@@ -304,38 +322,44 @@ impl Requests {
                 .apply(&mut tx, &enrolled, this.clock.now(), &mut events)
                 .await?;
             let is_by_device = enrolled.approver().device_id().is_some();
-            commit_recorded(&this.audit, tx, events).await?;
-            this.end_rule_activity(affected);
-            this.bus.publish(prepared.id());
+            let committed = commit_recorded(&this.audit, tx, events).await;
             // Here and not where the decision is answered: an app that hangs up does not stop it.
             if is_by_device {
-                this.tell_owner_rule_saved(&plan);
+                match &committed {
+                    Ok(()) => this.tell_owner_of_rule(&plan, &SAVED),
+                    Err(e) if e.is_unconfirmed() => this.tell_owner_of_rule(&plan, &MAY_BE_SAVED),
+                    Err(_) => {}
+                }
             }
+            committed?;
+            this.end_rule_activity(affected);
+            this.bus.publish(prepared.id());
             Ok(rule)
         })
         .await
     }
 
-    /// Tell the owner, in the background, that an approver device saved the rule of `plan`: it
-    /// lasts, and whoever has the approver device could have saved it.
-    fn tell_owner_rule_saved(&self, plan: &RulePlan) {
+    /// Tell the owner, in the background and as `notice` says, that an approver device saved the
+    /// rule of `plan`, or may have: it lasts, and whoever has the approver device could have saved
+    /// it.
+    fn tell_owner_of_rule(&self, plan: &RulePlan, notice: &'static Notice) {
         let this = self.clone();
-        let saved: Vec<String> = plan.scopes.iter().map(rule_in_words).collect();
+        let rules: Vec<String> = plan.scopes.iter().map(rule_in_words).collect();
+        // What to do comes first: the words of a rule end in a name that its agent chose.
+        let message = format!("{} {}", notice.advice, rules.join(". "));
         self.background.spawn(async move {
             let mut url = this.public_url.clone();
             if let Ok(mut path) = url.path_segments_mut() {
                 path.pop_if_empty().push("grants");
             }
             let bell = Doorbell {
-                title: "warden: a phone saved a rule".to_owned(),
-                message: format!(
-                    "{}. If this was not you, stop the rule and remove the phone.",
-                    saved.join(". ")
-                ),
+                title: notice.title.to_owned(),
+                message,
                 url,
             };
             if let Err(e) = this.notifier.ring(&bell).await {
-                tracing::error!(error = %e, "could not tell the owner of a rule that a phone saved");
+                tracing::error!(error = %e, notice = notice.title,
+                    "could not tell the owner of the rule of a phone");
             }
         });
     }

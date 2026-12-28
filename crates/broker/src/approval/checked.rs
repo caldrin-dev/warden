@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use axum::http::StatusCode;
+use warden_broker_proto::approver::UnixSeconds;
 use warden_broker_proto::{Fingerprint, Id, Window};
 
 use super::decision::{call_ended, check_policy};
@@ -72,16 +73,22 @@ pub(crate) struct Recorded {
     pub(crate) gave: Gave,
 }
 
-/// The one thing that an approval gave, and when that ends.
+/// The one thing that an approval gave, and when that ends, as a signed outcome says it.
 pub(crate) enum Gave {
     /// The one call that was asked for.
     Call,
     /// A grant.
-    Grant { not_after: i64 },
+    Grant { not_after: UnixSeconds },
     /// The rule `id` that it saved, which may have no end.
-    Rule { id: Id, ends: Option<i64> },
+    Rule { id: Id, ends: Option<UnixSeconds> },
     /// A role for an app.
-    Role { ends_at: i64 },
+    Role { ends_at: UnixSeconds },
+}
+
+/// The end `at` of what an approval gives, for [`Gave`]. It is made before the commit, as nothing
+/// may fail after that.
+pub(super) fn end(at: i64) -> Result<UnixSeconds, RequestError> {
+    UnixSeconds::try_from(at).map_err(|_| RequestError::Internal("access that ends before 1970"))
 }
 
 /// Every check that refuses an approval whatever its proof: the request of `binding` is still
@@ -184,7 +191,8 @@ pub(crate) async fn record(
         }
     } else {
         let grant = grant::build_grant(state, &view, binding.window, now).await?;
-        let (grant_id, not_after) = (grant.grant_id.clone(), grant.not_after);
+        let grant_id = grant.grant_id.clone();
+        let not_after = end(grant.not_after).map_err(|e| Refusal::from(&e))?;
         // The grants the owner's digest bound; approving must end exactly these.
         let replaces: Vec<Id> = view.github.as_ref().map_or_default(|github| {
             let ends = github.replaces.iter();
