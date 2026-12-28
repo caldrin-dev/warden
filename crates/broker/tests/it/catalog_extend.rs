@@ -429,6 +429,32 @@ async fn a_refused_extension_says_why_and_changes_nothing() {
     assert_eq!(deployment.approved().await, approved);
 }
 
+/// The broker pins the catalog at its first start. Until then no change can be bound to the
+/// deployment, and both ways to change it say what to do.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deployment_whose_broker_never_started_is_refused_with_what_to_do() {
+    let deployment = Deployment::new().await;
+    deployment
+        .database
+        .change("UPDATE broker_identity SET catalog = NULL")
+        .await;
+    let own = issuer(&rsa());
+    deployment.hold(&own).await;
+    let why = "start it once with this WARDEN_CATALOG_REVISION";
+    assert_refused(&deployment.extend(&[&own], &[]), why);
+    assert_refused(&deployment.extend(&[&own], &["--commit"]), why);
+    let replaced = deployment.stage(&[&own], &["--replace", &deployment.pin, "--commit"]);
+    let text = said(&replaced);
+    let refused = "catalog change refused, nothing was changed";
+    assert!(!replaced.status.success(), "{text}");
+    assert!(text.contains(refused) && text.contains(why), "{text}");
+    let stored: Option<String> = sqlx::query_scalar("SELECT catalog FROM broker_identity")
+        .fetch_one(&deployment.database.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, None);
+}
+
 /// The keys were compared with one another, and one may be another key since.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_item_with_a_key_that_is_edited_during_the_check_is_refused() {

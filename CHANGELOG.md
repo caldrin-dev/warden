@@ -82,6 +82,9 @@ the only way back**, and going back loses what happened since.
 
 ### Fixed
 
+- `warden-server stage-catalog --extend` and `--replace` on a deployment whose broker has never started say so
+  and what to do, instead of `refused or interrupted`. `--replace` also says why for a running broker or another
+  revision.
 - A call to Nomad whose URL warden cannot send exactly as it is written, such as one with a `'` in
   its query, is refused before you are asked, and the agent is told how to write it. Until now you were
   asked, and once you approved it the call failed as if warden could not log in to Nomad.
