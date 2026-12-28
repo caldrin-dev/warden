@@ -362,6 +362,12 @@ async fn a_database_that_lacks_a_migration_stops_the_server_at_once_and_names_it
             "0019_app_launches.sql",
             "\"Upgrading from 0.38.0\" in docs/upgrading.md",
         ),
+        (
+            "ALTER TABLE $SCHEMA.broker_identity DROP CONSTRAINT broker_identity_version_check; \
+             UPDATE $SCHEMA.broker_identity SET version=11",
+            "0020_launch_calls.sql",
+            "\"Upgrading from 0.38.0\" in docs/upgrading.md",
+        ),
     ] {
         let start = Start::new().await;
         start.change(undo).await;

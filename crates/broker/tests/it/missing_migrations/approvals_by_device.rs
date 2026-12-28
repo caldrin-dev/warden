@@ -3,8 +3,9 @@
 use sqlx::postgres::PgQueryResult;
 
 use super::{
-    APP_LAUNCHES, BY_DEVICE, BrokerLease, ENROLMENT, GIVING, NOT_FIRST, REMOVE_PASSKEY, Server,
-    UNDO_CHILDREN, UNDO_DEVICES, undo_app_launches, undo_by_device, undo_enrolment, with_database,
+    APP_LAUNCHES, BY_DEVICE, BrokerLease, ENROLMENT, GIVING, LAUNCH_CALLS, NOT_FIRST,
+    REMOVE_PASSKEY, Server, UNDO_CHILDREN, UNDO_DEVICES, undo_app_launches, undo_by_device,
+    undo_enrolment, undo_launch_calls, with_database,
 };
 
 const UNDO_BY_DEVICE: &str = concat!(
@@ -45,6 +46,7 @@ fn without_0017_a_change_that_gives_access_names_it_and_the_others_work() {
     server.change(BY_DEVICE);
     server.change(ENROLMENT);
     server.change(APP_LAUNCHES);
+    server.change(LAUNCH_CALLS);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -84,6 +86,7 @@ fn applying_0017_leaves_what_a_new_database_has() {
     earlier.change(BY_DEVICE);
     earlier.change(ENROLMENT);
     earlier.change(APP_LAUNCHES);
+    earlier.change(LAUNCH_CALLS);
     assert_eq!(earlier.schema(), new);
     for line in [
         "automatic_rule_versions_approver_device_id_fkey FOREIGN KEY",
