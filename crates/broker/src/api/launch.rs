@@ -1,7 +1,12 @@
 //! An enrolled device or signed agent must match explicit launcher policy.
 //! A device authenticates the whole machine, including every local process.
+//!
+//! A trusted app with the role `launcher` registers and closes launches of its own on the same
+//! routes, see [`app`].
 
 use super::Failure;
+pub(super) mod app;
+mod auth;
 mod operation;
 mod reviews;
 use crate::{
@@ -10,11 +15,14 @@ use crate::{
     identity::{AuthRejection, AuthedAgent, RuleIdentity, refuse_signed_by_no_agent},
     operation::{Error, Ledger, principal},
     requests::{FAR_FUTURE, automatic::launcher_policy, begin, commit_recorded},
+    signed::SignedApp,
 };
 use axum::{
     Json,
-    extract::{FromRequestParts, State},
-    http::{StatusCode, request::Parts},
+    extract::{FromRequestParts, Request, State},
+    handler::Handler as _,
+    http::{StatusCode, header::AUTHORIZATION, request::Parts},
+    response::Response,
 };
 pub(crate) use operation::Step;
 pub(super) use operation::{abandon, cancel, create, deploy, execute, status, stream};
@@ -93,7 +101,49 @@ fn valid_origin(origin: &str) -> bool {
     })
 }
 
-pub(super) async fn register(
+/// When a lease that starts at `now` ends, if it does.
+fn lease_end(now: i64) -> Option<i64> {
+    now.checked_add(LEASE).filter(|end| *end < FAR_FUTURE)
+}
+
+/// Whether a trusted app signed `req`. Only that decides whose call it is, never what is in it.
+fn is_of_app(req: &Request) -> bool {
+    req.extensions().get::<SignedApp>().is_some()
+}
+
+/// Whether `req` shows a credential of a launch, or tries to.
+fn is_by_launch(req: &Request) -> bool {
+    let mut values = req.headers().get_all(AUTHORIZATION).iter();
+    values.any(|value| {
+        matches!(
+            value.as_bytes().strip_prefix(auth::SCHEME.as_bytes()),
+            Some([] | [b' ', ..])
+        )
+    })
+}
+
+/// `POST /v1/launch/register`.
+pub(super) async fn register(State(state): State<AppState>, req: Request) -> Response {
+    if is_of_app(&req) {
+        app::register.call(req, state).await
+    } else {
+        register_agents.call(req, state).await
+    }
+}
+
+/// `POST /v1/launch/close`.
+pub(super) async fn close(State(state): State<AppState>, req: Request) -> Response {
+    if is_of_app(&req) {
+        app::close.call(req, state).await
+    } else if is_by_launch(&req) {
+        app::close_own.call(req, state).await
+    } else {
+        close_agents.call(req, state).await
+    }
+}
+
+/// Registers or renews a launch of an agent.
+async fn register_agents(
     State(state): State<AppState>,
     Launcher(signer): Launcher,
     body: Result<Json<Register>, axum::extract::rejection::JsonRejection>,
@@ -125,10 +175,7 @@ pub(super) async fn register(
         return Err(denied());
     }
     let now = state.clock.usable_now().ok_or_else(unavailable)?;
-    let end_before = now
-        .checked_add(LEASE)
-        .filter(|end| *end < FAR_FUTURE)
-        .ok_or_else(unavailable)?;
+    let end_before = lease_end(now).ok_or_else(unavailable)?;
     // Renewal changes only the lease deadline. Never revive a past lease or
     // retarget its generation, even if the previous policy was withdrawn.
     let inserted = sqlx::query(
@@ -182,7 +229,8 @@ fn failed(e: &Error, known: Failure, look: &str) -> Failure {
     }
 }
 
-pub(super) async fn close(
+/// Closes a launch of an agent.
+async fn close_agents(
     State(state): State<AppState>,
     Launcher(signer): Launcher,
     body: Result<Json<Close>, axum::extract::rejection::JsonRejection>,

@@ -642,8 +642,9 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
 |-----------------|---------|
 | `GET /healthz` | Liveness, unauthenticated. |
 | `GET /v1/info` | Protocols and audience, unauthenticated. |
-| `POST /v1/launch/register` | Register or renew a trusted launch using its enrolled identity. |
-| `POST /v1/launch/close` | Permanently retire this identity's launch generation. |
+| `POST /v1/launch/register` | Register or renew a trusted launch using its enrolled identity. A [trusted app](#launches-of-a-trusted-app) that is a launcher registers one. |
+| `POST /v1/launch/renew` | Only for the credential of an [app's launch](#launches-of-a-trusted-app): renew its lease. |
+| `POST /v1/launch/close` | Permanently retire this identity's launch generation. Also for an [app's launch](#launches-of-a-trusted-app). |
 | `POST /v1/requests[?partial=1]` | Ask for access. |
 | `GET /v1/requests` | The agent's own pending requests. |
 | `GET /v1/requests/{id}[?wait=N]` | A request's state; long poll. |
@@ -664,7 +665,8 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
 
 ### Trusted launcher registration
 
-All launch routes require the [enrolled launcher](postgres.md#trusted-launchers)
+This section is about the launches of `warden launch`. A [trusted app](launchers.md) registers its own on
+the same routes. All launch routes of an agent require the [enrolled launcher](postgres.md#trusted-launchers)
 to use the same authentication on every call, including WebSocket upgrades.
 Use [trusted device authentication](#trusted-device-authentication) or
 sign the exact request with a fresh nonce and the pinned broker audience.
@@ -698,6 +700,87 @@ lower one, refuses the field. Upgrade the broker before the launchers.
 204 and ends operations for this generation, including active exchanges.
 Expiry or closure requires a fresh generation. The old identity
 can close its own launch after policy removal while still enrolled.
+
+#### Launches of a trusted app
+
+A [trusted app](launchers.md#launches) with the role `launcher` registers launches of its own. A launch gives no
+access, and no call of a launch is judged or made yet. Bodies are JSON with `Content-Type: application/json`.
+Unlike on other routes, an unknown field is refused. The launch protocol of these routes is `3`. The
+`launch_protocol` of [`/v1/info`](#get-v1info) is that of `warden launch`, and says nothing about them.
+
+| Route | Who calls | Body | Success |
+|---|---|---|---|
+| `POST /v1/launch/register` | The app, [signing](#3-signing-requests) as itself | See below | 200 |
+| `POST /v1/launch/renew` | The launch's credential | `{}` | 200 `{"end_before":…}` |
+| `POST /v1/launch/close` | The launch's credential, or the app signing as itself | `{"generation":"…"}` | 204 |
+
+The body of a registration has all of these fields:
+
+```json
+{"protocol":3,
+ "session":"11111111111111111111111111111111",
+ "generation":"22222222222222222222222222222222",
+ "project":"0123456789abcdef0123456789abcdef",
+ "provider":"build-agent",
+ "labels":{"project":"example/service","session":"fix the login test"}}
+```
+
+- `session`, `generation` and `project` are 32 lower-case hexadecimal characters, and all three differ.
+- `provider` names the tool that runs the session. It matches `^[a-z0-9][a-z0-9-]{0,31}$`.
+- Each label has 1 to 64 characters, under the rules of a session label.
+
+It answers with the credential, the exclusive end of the lease in Unix seconds, and how often to renew:
+
+```json
+{"credential":"wdl_…","end_before":1800000900,"renew_after_secs":300}
+```
+
+The credential is `wdl_` and 32 random bytes in base64url without padding. It is given only here, and warden
+keeps only its SHA-256. A call shows it as `Authorization: WardenLaunch wdl_…`, where the scheme and the prefix
+are case-sensitive: exactly one `Authorization` header, no `Warden-*` header and no query. Every other route
+refuses it with 401 or 403.
+
+**Lease.** A lease lasts 900 seconds, and a renewal sets it to 900 seconds from the broker's current time.
+From `end_before` on, the launch is over. Renewing a lapsed launch closes it for good, and the broker soon
+closes one that nobody renews. A renewal within 60 seconds of the last one, or of the registration, is quiet:
+it answers 200 with the `end_before` that is stored, changes nothing and writes no audit entry.
+
+**Generations and sessions.** An app registers a generation once, for good, also after the launch ended. A
+resume is the same `session` with a new `generation`. A session keeps its `project` and `provider` for good,
+and a fork is a session of its own.
+
+**Limits** for each app: 256 live launches, 1,024 registrations in any 900 seconds, closed ones included, and
+512 launches that are not closed, with those whose lease is over and that the broker has not closed yet.
+
+**Closing** is 204 also for a launch that is closed or lapsed already. The credential closes its own launch
+only, also when the lease is over, the role or the enrolment is gone, the broker's clock is unusable or the
+audit log cannot be written. The app, signing as itself, needs the role and a usable clock. It closes any of
+its own launches, also of a project that is not enrolled any more.
+
+**Errors** of these routes have a code to act on, `{"error":"…","code":"…"}`:
+
+| Status | `code` | When |
+|---|---|---|
+| 400 | `invalid` | The body is missing or not JSON, has a missing, unknown or wrong field, or lacks its `Content-Type`. For a call with the credential, also a body over 16 KiB. |
+| 401 | `unauthorized` | The credential is missing, unknown, malformed or repeated, or the call has a query. |
+| 403 | `not_enrolled` | Register, renew: nothing is enrolled for the project. |
+| 404 | `not_found` | Close: the app has no such launch, or it is not the credential's own. |
+| 409 | `conflict` | The generation was registered before, or the session has another project or provider. |
+| 410 | `launch_over` | Renew: the launch was closed, its lease is over, or the app is no launcher. Register a new one. |
+| 429 | `busy` | Register: a limit is reached, which `error` names. Close a launch first, or try again later. There is no `Retry-After`. |
+| 503 | `unavailable` | Nothing changed: the database or the audit log failed, the enrolment cannot be read, or the clock was set back to before the launch began. For a renewal, also an unusable clock. Try again. |
+| 503 | `unconfirmed` | The change may have been made. After a registration, use a new generation. A renewal or a close can be sent again. |
+
+The checks that every signed call has answer without a code, as `{"error":"…"}`: a refused signature, a removed
+app, `Warden-*` headers beside `Authorization` (401), an app without the role (403), a body that is too slow,
+too large or finds no room (408, 413, 503). A signed call while the broker's clock is unusable also gets 503
+without a code.
+Who signed a call to `register` or `close` decides whose it is, never its body: an app's call without a body gets
+400 `invalid`.
+
+**Audit log.** A registration writes `launch_registered`, a renewal that is not quiet `launch_renewed`, and the end of a launch
+`proxy_launch_closed`, once. None holds the credential, its digest or the labels. Registering and renewing are
+refused if the audit log cannot take the entry.
 
 ### Launcher operations
 

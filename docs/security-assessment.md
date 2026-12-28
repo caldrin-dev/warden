@@ -1,26 +1,35 @@
 # Security assessment
 
-**2026-12-28, launches of trusted apps in the records.** The table of launches can now hold those of an app with
-the role `launcher`. **No access follows from it in this version**, as no route makes one. An app's launch is
-named by the app's ID, so an app that later gets the name of a removed one shares no launch with it. It counts
-only while its lease goes on, the app is trusted and the app holds the role, which is checked in the transaction
-that approves or sends a call. A call of an app is approved only for a launch that is in the records. The broker's
-sweep closes the launches of an app without the role, also those that asked for nothing. If the owner gives the
-role again before the next sweep, the transaction that stores the new role closes them first. So no launch, and
-no call approved for one, counts again after a time without the role. A role that is given again before it ends
-goes on, and so do its launches. No rating changes. The state version rises to 11, by migration 0019, and going
-back means restoring the backup.
+**2026-12-28, launches of trusted apps.** An app with the role `launcher` can now register a launch for a
+project that the operator enrolled, renew its lease and close it. Registering returns a credential of 32 random
+bytes, once, of which only the SHA-256 is stored. Whoever holds it can renew and close that one launch until the
+lease ends, at most 15 minutes after the last renewal. **No access follows from it in this version**, as no call
+that gives any takes the credential. An app has at most 256 live launches, and registers at most 1,024 in 15
+minutes, closed ones included. A renewal within 60 seconds of the last changes nothing and writes no entry, so
+whoever has a credential cannot fill the audit log with it. Closing a launch that is closed already answers at
+once, without the broker's write lock, so it cannot delay approvals or revocations. The audit log has two new events,
+`launch_registered` and `launch_renewed`. An app's launch is named by the app's ID, so an app that later gets
+the name of a removed one shares no launch with it. It counts only while its lease goes on, the app is trusted
+and the app holds the role, which is checked in the transaction that approves or sends a call. A call of an app
+is approved only for a launch that is in the records. The broker's sweep closes the launches of an app without
+the role, and those of any app whose lease is over, 64 at a time, also those that asked for nothing. If the owner
+gives the role again before the next sweep, the transaction that stores the new role first closes every launch of
+the app that is not closed yet, also one whose lease is over: if the clock ran ahead, such a lease goes on once
+it is corrected. So no launch, and no call approved for one, counts again after a time without the role. That
+transaction has at most 512 launches to close, as an app with that many can register no other. A role that is
+given again before it ends goes on, and so do its launches. No rating changes. The state version rises to 11, by migration 0019, and going back
+means restoring the backup.
 
 **2026-12-28, enrolling what a launcher may ask for.** The operator can store, for a trusted app with the role
 `launcher`, the projects and permissions that it may ask for. Only a command on the server does, as the schema
-owner: the service role can read the list and not change it. **No access follows from it in this version**, as no
-call reads it yet. A list with entries is refused for an app that does not have the role now. An empty one is
-accepted for any app that is still trusted, because it only takes away: a list that was left when a role ended
-would count again when the owner approves the role again. The table is the one with the policies of `warden
-launch`. A row is of an agent or of an app, which the database checks, and that of an app opens nothing for an
-agent. No rating changes. The audit log has a new event, `launcher_enrolment`, with a digest of the list. The
-state version rises to 10, by migration 0018, and going back means restoring the backup. See [the threat
-model](threat-model.md#actors-and-trust).
+owner: the service role can read the list and not change it. **No access follows from it in this version**: it is
+read when a launch is registered and at each renewal, and neither gives any. A list with entries is refused for an app that does
+not have the role now. An empty one is accepted for any app that is still trusted, because it only takes away: a
+list that was left when a role ended would count again when the owner approves the role again. The table is the
+one with the policies of `warden launch`. A row is of an agent or of an app, which the database checks, and that
+of an app opens nothing for an agent. No rating changes. The audit log has a new event, `launcher_enrolment`,
+with a digest of the list. The state version rises to 10, by migration 0018, and going back means restoring the
+backup. See [the threat model](threat-model.md#actors-and-trust).
 
 **2026-12-28, approving on an approver device.** A phone that the owner enrolled can now approve an ordinary
 request, by a signature of its own key over what it showed. Until now every approval needed the passkey or a rule.

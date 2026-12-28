@@ -5,13 +5,10 @@ use sha2::{Digest as _, Sha256};
 use ssh_key::Algorithm;
 use warden_broker::launcher::configure;
 use warden_broker::requests::{Clock as _, StoredEntries, remove_app};
-use warden_broker::testkit::wait::within_hang;
-use warden_broker::testkit::{
-    TestBroker, TestResponse, TrustedAppKey, audit_events, hold_write_lock,
-};
+use warden_broker::testkit::{TestBroker, TestResponse, TrustedAppKey, audit_events};
 use warden_broker_proto::{AppName, AppRole, Id};
 
-use super::{AGENT, StatusCode, trust, with_launcher};
+use super::{AGENT, StatusCode, delayed, trust, with_launcher};
 
 mod shown;
 
@@ -398,26 +395,7 @@ async fn an_apps_rows_open_nothing_for_an_agent() {
 async fn a_role_that_ends_before_the_change_starts_gives_nothing() {
     let (broker, _) = with_launcher().await;
     let input = json!([fetch()]).to_string();
-    let mut lock = hold_write_lock(&broker.state().pool).await;
-    let ending = async {
-        within_hang("the enrolment waiting for the write lock", async {
-            let waiting = "SELECT EXISTS (SELECT 1 FROM pg_locks held JOIN pg_locks waits
-                               USING (locktype, database, classid, objid, objsubid)
-                           WHERE held.pid = pg_backend_pid() AND held.granted
-                               AND NOT waits.granted)";
-            while !sqlx::query_scalar::<_, bool>(waiting)
-                .fetch_one(&mut *lock)
-                .await
-                .unwrap()
-            {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await;
-        broker.clock.advance(3600);
-        lock.commit().await.unwrap();
-    };
-    let (done, ()) = tokio::join!(enrol(&broker, "desk-app", input.as_bytes()), ending);
+    let done = delayed(&broker, 3600, enrol(&broker, "desk-app", input.as_bytes())).await;
     let why = format!("{:#}", done.expect_err("the role has ended"));
     assert!(why.contains("does not have the role launcher now"), "{why}");
     assert_eq!(stored(&broker).await, []);

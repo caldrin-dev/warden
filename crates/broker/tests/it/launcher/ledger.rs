@@ -1,5 +1,5 @@
-//! Launches of trusted apps in the ledger, beside those of agents. No route makes one of an app, so
-//! the tests store the rows.
+//! Launches of trusted apps in the ledger, beside those of agents. The tests store the rows of both,
+//! as no route gives an app a call to approve.
 
 use http::{Method, uri::PathAndQuery};
 use sha2::{Digest as _, Sha256};
@@ -12,7 +12,7 @@ use warden_broker::testkit::{TestBroker, TrustedAppKey};
 use warden_broker_proto::operation::{Operation, Principal, Provider, Request, Scope, Transport};
 use warden_broker_proto::{AppRole, Id};
 
-use super::{AGENT, trust};
+use super::{AGENT, open_means_not_closed, trust};
 
 /// How long a launch lives without a renewal.
 const LEASE: i64 = 900;
@@ -192,6 +192,7 @@ async fn told(broker: &TestBroker, key: &PrivateKey, op: &Operation) -> String {
 
 /// The generations that ended for good, of whom, by the database.
 async fn closed(broker: &TestBroker) -> Vec<(String, String)> {
+    open_means_not_closed(broker).await;
     sqlx::query_as("SELECT principal, generation FROM proxy_closed ORDER BY 1, 2")
         .fetch_all(&broker.state().pool)
         .await
@@ -407,6 +408,42 @@ async fn an_agent_and_an_app_with_one_generation_share_no_launch() {
     }
 }
 
+/// Those of an agent are left as they are unless something waits for them.
+#[tokio::test]
+async fn the_sweep_closes_the_idle_launches_of_apps_in_batches() {
+    let (broker, _) = with_agent().await;
+    let app = launcher(&broker, "desk-app").await;
+    let removed = launcher(&broker, "other-app").await;
+    let of_agent = launch(&broker, &agent()).await;
+    let mut lapsed = Vec::new();
+    for _ in 0..35 {
+        for who in [&app, &removed] {
+            let generation = launch(&broker, who).await;
+            lapsed.push((named(who), generation.to_string()));
+        }
+    }
+    lapsed.sort();
+    broker.clock.advance(LEASE - 1);
+    let live = launch(&broker, &app).await;
+    assert_eq!(sweep(&broker).await, 0);
+    broker.clock.advance(1);
+    remove(&broker, "other-app", None).await;
+    assert_eq!(sweep(&broker).await, 64);
+    assert_eq!(closed(&broker).await.len(), 64);
+    assert_eq!(sweep(&broker).await, 6);
+    assert_eq!(sweep(&broker).await, 0);
+    assert_eq!(closed(&broker).await, lapsed);
+    broker.state().requests.flush_waiting_entries().await;
+    let entries = broker.audit_events("proxy_launch_closed").await;
+    assert_eq!(entries.len(), 70);
+
+    approved(&broker, &app, &live).await;
+    let late = broker
+        .approve_call(&call(&broker, &agent(), &of_agent))
+        .await;
+    assert!(matches!(late, Err(Error::Refused)), "{late:?}");
+}
+
 /// The launches of an app end with its role, also if it gets the role again before a sweep.
 #[tokio::test]
 async fn a_role_given_again_after_a_gap_revives_no_launch() {
@@ -465,6 +502,40 @@ async fn a_role_given_again_after_a_gap_revives_no_launch() {
         let next = launch(&broker, &who).await;
         approved(&broker, &who, &next).await;
     }
+}
+
+/// A clock that runs ahead makes leases look over, and they go on again once it is corrected.
+#[tokio::test]
+async fn a_corrected_clock_revives_no_launch_across_a_gap_in_the_role() {
+    let (broker, _) = with_agent().await;
+    let app = TrustedAppKey::new(&broker, "desk-app");
+    trust(&broker, &app, AppRole::Launcher).await;
+    let who = principal_of(&broker, &app).await;
+    // No sweep found it, and its lease has been over for more than a day at the end.
+    let forgotten = launch(&broker, &who).await;
+    broker.clock.advance(86400 + LEASE);
+    trust(&broker, &app, AppRole::Launcher).await;
+    let started = broker.clock.now();
+    let idle = launch(&broker, &who).await;
+    let generation = launch(&broker, &who).await;
+    let op = approved(&broker, &who, &generation).await;
+    remove(&broker, "desk-app", Some(AppRole::Launcher)).await;
+
+    broker.clock.advance(LEASE);
+    trust(&broker, &app, AppRole::Launcher).await;
+    let by = stored_ending(&broker, &op).await;
+    broker.clock.set(started + 1);
+    is_dead(&broker, &op).await;
+    let late = broker.approve_call(&call(&broker, &who, &idle)).await;
+    assert!(matches!(late, Err(Error::Refused)), "{late:?}");
+    let ended = [forgotten, idle, generation];
+    let mut expected = ended.map(|ended| (named(&who), ended.to_string()));
+    expected.sort();
+    assert_eq!(closed(&broker).await, expected);
+    assert_eq!(by.as_deref(), Some("launch not renewed"));
+
+    let next = launch(&broker, &who).await;
+    approved(&broker, &who, &next).await;
 }
 
 /// The role goes on when the owner approves it again, and is over once that can be stored.

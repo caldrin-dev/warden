@@ -3,7 +3,7 @@
 use super::active_operations::ACTIVE;
 use super::grants::{ACTIVE_RELAY_GRANTS, ENDED_GRANTS};
 use super::insert::LIVE_SSH_KEYS;
-use super::launches::{LAPSED, WITHOUT_ROLE, launch};
+use super::launches::{IDLE, LAPSED, TAKEN, WITHOUT_ROLE, launch};
 use super::operation::REQUEST_OF_OPERATION;
 use crate::operation::principal;
 use crate::store;
@@ -53,7 +53,7 @@ async fn plan(pool: &sqlx::PgPool, sql: &str) -> Vec<String> {
     let query = match sql {
         LIVE_SSH_KEYS => query.bind(0_i64).bind(-60_i64),
         ENDED_GRANTS => query.bind(0_i64).bind("[\"x\"]"),
-        LAPSED | WITHOUT_ROLE => query.bind(SWEPT),
+        LAPSED | IDLE | WITHOUT_ROLE => query.bind(SWEPT),
         _ => query.bind(0_i64).bind("x"),
     };
     query
@@ -284,6 +284,7 @@ async fn the_plan_of_the_lapsed_lookup_uses_the_index() {
     let app = |digit: &str| format!("launcher:{}", digit.repeat(32));
     for (sql, expected) in [
         (LAPSED, vec![(agent, 5000), (app("b"), 15000)]),
+        (IDLE, vec![(app("b"), 12000), (app("b"), 15000)]),
         (WITHOUT_ROLE, vec![(app("c"), 30002)]),
     ] {
         let mut found: Vec<(String, i64)> = sqlx::query(sql)
@@ -300,7 +301,7 @@ async fn the_plan_of_the_lapsed_lookup_uses_the_index() {
         found.sort();
         assert_eq!(found, expected);
         let steps = plan(&pool, sql).await;
-        // The first looks for launches that it knows, the second for those of apps that are open.
+        // The first looks for launches that it knows, the others for those of apps that are open.
         let index = if sql == LAPSED {
             "proxy_launches_pkey"
         } else {
@@ -311,6 +312,26 @@ async fn the_plan_of_the_lapsed_lookup_uses_the_index() {
         assert!(read < 100.0, "{read} rows: {steps:#?}");
         assert!(steps.iter().any(|s| s.contains(index)), "{steps:#?}");
     }
+
+    // A registration counts the launches of its app too: 100 of the first app began in the 100 s
+    // before, and two that are over and one that goes on are open.
+    let (of_app, since) = (app("b"), SWEPT - 100);
+    let taken = sqlx::query(TAKEN)
+        .bind(&of_app)
+        .bind(SWEPT)
+        .bind(since)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let taken = ["open", "live", "recent"].map(|count| taken.get::<i64, _>(count));
+    assert_eq!(taken, [3, 1, 100]);
+    let explained = sqlx::AssertSqlSafe(format!("EXPLAIN (ANALYZE, FORMAT JSON) {TAKEN}"));
+    let query = sqlx::query_scalar(explained)
+        .bind(&of_app)
+        .bind(SWEPT)
+        .bind(since);
+    let read = rows_read(&pool, query).await;
+    assert!(read < 200.0, "{read} rows");
 }
 
 #[tokio::test]

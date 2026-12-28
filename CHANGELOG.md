@@ -69,13 +69,16 @@ the only way back**, and going back loses what happened since.
   do the same on the server.
 - `warden-server launcher configure <app>` stores [what a trusted app with the role `launcher` may ask
   for](https://github.com/caldrin-dev/warden/blob/main/docs/trusted-apps.md#what-a-launcher-may-ask-for): projects, and the
-  permissions of each. `[]` ends all of it, also after the role ended. No call uses it yet. The new broker needs
+  permissions of each. `[]` ends all of it, also after the role ended. The new broker needs
   [migration 0018](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380).
 - `warden-server launcher show <app>` prints [that list](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md)
   as `launcher configure` reads it. `warden-server launcher from-delegate <delegate>` prints the ceiling of a native
   controller in the same form, and says what it leaves out and why. Neither changes anything.
-- The database can hold launches of trusted apps with the role `launcher`, beside those of `warden launch`. No route
-  makes one yet. The envelope of an operation can name such an app as its principal, as
+- A trusted app with the role `launcher` can register a launch for a project that you enrolled for it, renew it
+  every five minutes and close it, on `/v1/launch/register`, `/v1/launch/renew` and `/v1/launch/close`. It gets a
+  credential for each launch, which warden keeps only as a hash. An app has at most 256 live launches and registers
+  at most 1,024 in 15 minutes. A renewal within a minute of the last changes nothing. A launch gives no access, and no call can ask for
+  any by it yet. The envelope of an operation can name such an app as its principal, as
   [`{"launcher":"<app id>"}`](https://github.com/caldrin-dev/warden/blob/main/docs/proxy-operation.md#canonical-encoding).
   The new broker needs
   [migration 0019](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380).
