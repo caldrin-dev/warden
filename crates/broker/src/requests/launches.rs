@@ -424,16 +424,7 @@ pub(super) async fn end_launches_of_app(
         return Ok(Vec::new());
     }
     let open = open_launches_of(tx, app, now).await?;
-    let open: Vec<_> = open
-        .into_iter()
-        .filter_map(|launch| {
-            launch
-                .inspect_err(|e| {
-                    tracing::error!(error = %e, "a launch of a removed app has a damaged record, so it was not ended");
-                })
-                .ok()
-        })
-        .collect();
+    let open: Vec<_> = open.into_iter().filter_map(Result::ok).collect();
     retire_each(tx, app, &open, now).await
 }
 
@@ -448,7 +439,7 @@ async fn has_app_launches(tx: &mut WriteTx) -> Result<bool, sqlx::Error> {
 }
 
 /// The launches of `app` that were not ended, each with the cause that the sweep would store at
-/// `now`, or why its record cannot be read.
+/// `now`, or why its record cannot be read, which is logged.
 async fn open_launches_of(
     tx: &mut WriteTx,
     app: &Principal,
@@ -470,7 +461,18 @@ async fn open_launches_of(
         };
         Ok((parse(row, "generation")?, ending))
     };
-    Ok(open.iter().map(read).collect())
+    let read_or_log = |row: &PgRow| {
+        read(row).inspect_err(|e: &RequestError| {
+            tracing::error!(
+                app = %principal(app),
+                // As it is stored, as it may not be the ID that it should be.
+                generation = ?row.try_get::<&str, _>("generation").unwrap_or_default(),
+                error = %e,
+                "a launch has a damaged record, so it was not ended"
+            );
+        })
+    };
+    Ok(open.iter().map(read_or_log).collect())
 }
 
 /// [`retire`] each of `launches` of `app`.

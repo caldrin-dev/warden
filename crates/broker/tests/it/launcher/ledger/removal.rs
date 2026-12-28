@@ -5,6 +5,7 @@ use serde_json::json;
 use warden_broker::testkit::{break_audit_log, repair_audit_log};
 
 use super::*;
+use crate::common::logs::Logs;
 
 /// Where the owner or the operator removes it.
 #[derive(Debug, Clone, Copy)]
@@ -140,6 +141,7 @@ async fn an_app_is_removed_with_its_launches_or_not_at_all() {
 /// Nothing can be asked for by it, and its app has to go all the same.
 #[tokio::test]
 async fn a_launch_with_a_damaged_record_holds_up_no_removal() {
+    let logs = Logs::capture();
     let (broker, _) = with_agent().await;
     let who = launcher(&broker, "desk-app").await;
     let damaged = launch(&broker, &who).await;
@@ -152,6 +154,10 @@ async fn a_launch_with_a_damaged_record_holds_up_no_removal() {
     remove(&broker, "desk-app", None).await;
     let ended = (named(&who), generation.to_string());
     assert_eq!(closed(&broker).await, [ended]);
+    // It says which one to repair.
+    let line = logs.line_with("has a damaged record").expect("a line");
+    assert!(line.contains(&named(&who)), "{line}");
+    assert!(line.contains("generation=\"damaged\""), "{line}");
 }
 
 /// An app that lost the role some time ago may have launches that no sweep found.
