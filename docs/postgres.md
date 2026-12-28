@@ -76,7 +76,7 @@ to the service. Example grants follow.
 GRANT USAGE ON SCHEMA warden TO run_warden;
 GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA warden TO run_warden;
 REVOKE UPDATE, DELETE, TRUNCATE, TRIGGER ON warden.audit_entries FROM run_warden;
-REVOKE DELETE ON warden.trusted_apps, warden.trusted_app_roles, warden.approver_devices FROM run_warden;
+REVOKE DELETE ON warden.trusted_apps, warden.trusted_app_roles, warden.tailscale_children, warden.approver_devices FROM run_warden;
 REVOKE DELETE ON warden.proxy_operations FROM run_warden;
 REVOKE UPDATE, DELETE ON warden.proxy_closed FROM run_warden;
 REVOKE INSERT, UPDATE, DELETE ON warden.proxy_launcher_policy FROM run_warden;
@@ -508,7 +508,14 @@ Tailscale target already: what was approved for that target and needs a token fr
 carried out, and would start to work. [The threat model](threat-model.md#adding-to-the-catalog) says why the
 kinds above are safe to add.
 
-Stop the broker and freeze Connect edits. Keep the original
+Stop the broker and back up the database before you commit. After an upgrade, this is a second backup,
+taken after the migrations: keep the one from before them too, in another place. `--replace` cannot take
+an added entry out again while a grant or a saved rule is in force, or a request is pending. The way back
+is then to [restore this backup into a new database](upgrading.md#restoring-a-backup-into-a-new-database),
+with the old `WARDEN_CATALOG_REVISION`. That keeps the migrations. You lose what happened since the
+backup, and what you have ended since then is in force again.
+
+Freeze Connect edits. Keep the original
 `WARDEN_DEPLOYMENT` and `WARDEN_CATALOG_REVISION`. Add the new entries to a complete export, and leave
 all existing entries unchanged. Use the same vault, and for each entry a fresh item, a name that no other
 entry has in any case, and field IDs that no other entry uses. For example, inside `entries`:
@@ -543,6 +550,9 @@ For the issuer, both runs also show the ID of its key, the `kid` in the [publish
 files](deployment.md#publish-the-issuers-files). The digest does not cover the key itself, so compare the two IDs as
 well as the two digests. If they differ, someone replaced the key in between: find out who, and put the
 right key into the item before you start the broker or publish the files. The digest stays the same.
+After you [publish the files](deployment.md#publish-the-issuers-files), check that the published
+`jwks.json` lists that same ID as `kid`. `warden-server doctor`'s check `issuer.files` compares the
+published files with the key that is in the item then, not with the ID that you reviewed.
 
 The command locks the deployment, waits 5 seconds so that a broker that just lost
 its connection has ended, checks the old pin, checks
