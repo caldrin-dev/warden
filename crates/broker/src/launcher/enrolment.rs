@@ -29,7 +29,8 @@ const MAX_ENTRIES: usize = 1024;
 #[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum MayAsk {
-    /// Calls of GitHub's API that need this one right, such as `issues:write`.
+    /// The GitHub calls that Warden classifies as needing this one right, such as `issues:write`:
+    /// what a delegate's `github` right means, and not every call that GitHub would take with it.
     Github { right: String },
     /// Fetching from the repository.
     Fetch {},
