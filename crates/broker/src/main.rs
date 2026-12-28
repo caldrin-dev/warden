@@ -88,7 +88,7 @@ enum Command {
     /// List or remove trusted apps. An agent asks for one, and a passkey approves it.
     #[command(subcommand)]
     App(AppCommand),
-    /// Set what a launcher, a trusted app with the role launcher, may ask for.
+    /// Set or show what a launcher, a trusted app with the role launcher, may ask for.
     #[command(subcommand)]
     Launcher(LauncherCommand),
     /// List or remove approver devices, phones that may answer requests. A trusted app enrolls
@@ -402,8 +402,15 @@ async fn run(command: Command) -> Result<u8> {
         }
         Command::App(command) => app(command).await?,
         Command::Launcher(command) => {
-            // The columns that it writes come with the last migration, also those that it empties.
-            let pool = store::open_migrated(&deployment()?).await?;
+            let deployment = deployment()?;
+            let pool = match command {
+                // It only reads what the first version has, so no migration may stop it.
+                LauncherCommand::FromDelegate { .. } => store::open_existing(&deployment).await?,
+                // Their columns come with the last migration, also those that `configure` empties.
+                LauncherCommand::Configure { .. } | LauncherCommand::Show { .. } => {
+                    store::open_migrated(&deployment).await?
+                }
+            };
             launcher::cli::run(command, &pool).await?;
         }
         Command::ApproverDevice(command) => approver_device(command).await?,

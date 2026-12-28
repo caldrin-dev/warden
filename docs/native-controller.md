@@ -42,6 +42,10 @@ before accepting the verifier. Neither names nor digests can be reused.
 | `warden-server delegate configure launcher` | Read a complete JSON array from standard input. A successful replacement invalidates prior requests, approvals and active uses. |
 | `warden-server delegate revoke launcher` | Disable this credential permanently, including in-flight uses. Names cannot be reused. |
 
+`warden-server launcher from-delegate launcher` prints the part of the policy
+that a [launcher, a trusted app](launchers.md#from-a-native-controller), can be
+enrolled for, and changes nothing.
+
 Review the whole policy before replacement. Keep a private operator copy.
 For example, the following single entry permits one project to look up
 repository metadata. Obtain the immutable repository ID from a trusted

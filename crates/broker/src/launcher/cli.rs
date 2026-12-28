@@ -5,10 +5,11 @@ use std::io::Read as _;
 use anyhow::{Context as _, Result};
 use clap::Subcommand;
 use sqlx::PgPool;
-use warden_broker_proto::AppName;
-use warden_broker_proto::output::eprintln;
+use warden_broker_proto::output::{eprintln, print};
+use warden_broker_proto::{AppName, DelegateName};
 
-use super::enrolment::{MAX_INPUT, configure_local};
+use super::enrolment::{MAX_INPUT, configure_local, listing};
+use super::{LeftOut, from_delegate, show};
 use crate::requests::SystemClock;
 
 /// The `launcher` subcommands.
@@ -24,6 +25,19 @@ pub enum LauncherCommand {
         /// The name of the trusted app, as `app list` shows it.
         app: AppName,
     },
+    /// Print all that a launcher may ask for, as the JSON array that `launcher configure` reads.
+    /// It works after the role ended too, and changes nothing.
+    Show {
+        /// The name of the trusted app, as `app list` shows it.
+        app: AppName,
+    },
+    /// Print the ceiling of a controller as the JSON array that `launcher configure` reads. What
+    /// a launcher cannot be enrolled for is left out, and named on stderr with the reason. It
+    /// changes nothing: neither the controller nor a launcher.
+    FromDelegate {
+        /// The name of the controller, as `delegate list` shows it.
+        delegate: DelegateName,
+    },
 }
 
 /// Run `command` against the database `pool`.
@@ -33,6 +47,21 @@ pub enum LauncherCommand {
 /// error then says so, and the change may have been made.
 pub async fn run(command: LauncherCommand, pool: &PgPool) -> Result<()> {
     match command {
+        LauncherCommand::Show { app } => {
+            let entries = show(pool, &app)
+                .await
+                .with_context(|| format!("reading what the launcher {app} may ask for"))?;
+            print!("{}", listing(&entries)?);
+        }
+        LauncherCommand::FromDelegate { delegate } => {
+            let (entries, left_out) = from_delegate(pool, &delegate)
+                .await
+                .with_context(|| format!("converting the ceiling of {delegate}"))?;
+            print!("{}", listing(&entries)?);
+            for LeftOut { entry, why } in left_out {
+                eprintln!("left out: {entry}: {why}");
+            }
+        }
         LauncherCommand::Configure { app } => {
             let mut input = Vec::new();
             // One byte more than is allowed, so that what is cut off is refused.

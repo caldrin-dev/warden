@@ -13,6 +13,8 @@ use warden_broker_proto::{AppName, AppRole, Id};
 
 use super::{AGENT, StatusCode, trust, with_launcher};
 
+mod shown;
+
 const PROJECT: &str = "33333333333333333333333333333333";
 const REPOSITORY: &str = "example/service";
 

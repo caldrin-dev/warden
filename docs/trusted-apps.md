@@ -9,7 +9,7 @@ It can also [read a waiting request](approver-devices.md#getting-a-statement) wh
 everything that a call of `warden launch` sends, [deny it](approver-devices.md#denying), and carry [the signed
 decision](approver-devices.md#sending-a-decision) of an approver device that it enrolled. It cannot approve anything itself.
 The role `launcher` lets an app do nothing yet: you can already store [what it may ask
-for](#what-a-launcher-may-ask-for), and no call uses that so far. You [see and remove the
+for](#what-a-launcher-may-ask-for), and no call uses that so far. See [Launchers](launchers.md). You [see and remove the
 apps](#seeing-and-removing-apps) on a page of their own.
 
 ## Roles
@@ -192,7 +192,11 @@ Each change has an entry `launcher_enrolment` in the audit log, with the app, ho
 their digest: the SHA-256 of the list in compact JSON, without a line break at the end, with the entries
 sorted by their text. The keys of an entry are in the order `project`, `repository`, `repository_id` (left out
 if the entry has none), `permission`. Those of `permission` are `kind`, then the other fields in the order of
-the table. Keep each enrolment file: the log can confirm which list was stored, but not give it back.
+the table. `launcher show` prints [the list that is stored now](launchers.md#reading-it-back). Keep the files
+of earlier ones: the log can confirm which list was stored, but not give it back.
+
+[Launchers](launchers.md) has an example of each kind, and shows how to [convert the ceiling of a native
+controller](launchers.md#from-a-native-controller).
 
 ## Seeing and removing apps
 

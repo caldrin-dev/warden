@@ -278,6 +278,8 @@ need an initialized PostgreSQL deployment.
 | `app list` | Lists the [trusted apps](trusted-apps.md): name, creation time, `trusted` or `removed@<time>`, the fingerprint of the key, and each role with `ends@`, `ended@` or `removed@<time>`. | `WARDEN_DEPLOYMENT` |
 | `app remove <name> [--role <role>]` | Removes a trusted app, or only its role `launcher` or `approval_screen`. A running server refuses its next call. It removes even if the audit log cannot be used, then prints the entry that could not be written and exits 1. | `WARDEN_DEPLOYMENT` |
 | `launcher configure <app>` | Replaces all that a trusted app with the role `launcher` [may ask for](trusted-apps.md#what-a-launcher-may-ask-for) with the JSON list on standard input. A list with entries needs the app to have the role now. `[]` ends all of it, also after the role ended, and even if the audit log cannot be used: it then prints the entry that could not be written and exits 1. Run it as the schema owner. | `WARDEN_DEPLOYMENT` |
+| `launcher show <app>` | Prints [that list](launchers.md#reading-it-back) as `launcher configure` reads it, `[]` if there is none. It works for every app that is still trusted, also after the role ended. | `WARDEN_DEPLOYMENT` |
+| `launcher from-delegate <delegate>` | Prints the ceiling of a [native controller](launchers.md#from-a-native-controller) as `launcher configure` reads it. What a launcher cannot be enrolled for is left out, and listed on stderr with the reason. | `WARDEN_DEPLOYMENT` |
 | `approver-device list` | Lists the [approver devices](approver-devices.md): id, `created@<time>`, `trusted` or `removed@<time>`, the SHA-256 of the key, the fingerprint of the receipt key that it learned, the app that enrolled it, and what that app calls it. | `WARDEN_DEPLOYMENT` |
 | `approver-device remove <id>` | Removes an approver device. Its key is never enrolled again. The rules that it saved go on: it lists on stderr those that still approve requests, for you to stop on Access. It removes even if the audit log cannot be used, then prints the entry that could not be written and exits 1. | `WARDEN_DEPLOYMENT` |
 | `audit verify [--from <file>]` | Checks the audit log's hash chain, and that it ends with the last entry warden recorded. Prints how many entries it has and the hash of the last. With `--from`, checks a file instead: an export, or the log of an earlier version. | `WARDEN_DEPLOYMENT`, except with `--from` |
@@ -383,8 +385,8 @@ What doctor does and does not do:
 - **It writes nothing to the audit log, even with a flag.** The commands that
   change an agent, an app or a passkey (`agent add`, `agent set-key`, `agent revoke`,
   `app remove`, `launcher configure`, `passkey remove`) are audited, as are enrolling a passkey and `enroll`, which makes
-  a code. Those that only read (`agent list`, `app list`, `passkey list`,
-  `audit verify`) are not. Doctor is one of those: a test message changes no
+  a code. Those that only read (`agent list`, `app list`, `launcher show`,
+  `launcher from-delegate`, `passkey list`, `audit verify`) are not. Doctor is one of those: a test message changes no
   state and decides no access, and doctor has to work when the audit log is
   what is broken.
 - **It never prints a secret.** It quotes no response body, removes the
