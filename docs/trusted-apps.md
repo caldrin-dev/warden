@@ -3,9 +3,10 @@
 A trusted app is a program that you trust for one or two roles, by a key of its own. An agent on the
 app's machine asks for it, and you approve it with your passkey, for a time that you choose.
 
-**Nothing uses the roles yet.** This version keeps the app, its key and its roles. An app can sign one
-call, which [reads its own roles](#calling-warden). You [see and remove the apps](#seeing-and-removing-apps)
-on a page of their own.
+**The roles allow little yet.** An app can [read its own roles](#calling-warden). An approval screen can also
+[enroll a phone](approver-devices.md#enrolling), which you confirm, and list and remove those that it enrolled.
+Nothing else in the table below works in this version. You [see and remove the
+apps](#seeing-and-removing-apps) on a page of their own.
 
 ## Roles
 
@@ -103,8 +104,10 @@ own name in `Warden-Agent`. The same rules apply: a signature is good for one ca
 a minute. An app needs no `Tailscale-User-Login`.
 
 An app is not an agent. Every other call of the agent API that asks who is calling answers it with
-`401 {"error":"unauthorized"}` (`GET /healthz` and `GET /v1/info` ask nobody). This one answers an agent with
-the same:
+`401 {"error":"unauthorized"}` (`GET /healthz` and `GET /v1/info` ask nobody). The calls for apps answer an
+agent with the same. Those under `/v1/approver/` are for an approval screen, and
+[have a document of their own](approver-devices.md#enrolling): an app that does not hold that role now gets
+`403 {"error":"forbidden"}`. The other one is for every app:
 
 `GET /v1/apps/self` gives the app's name and the roles that it holds now, with their ends in Unix seconds:
 
@@ -125,6 +128,9 @@ the list, after the others.
 - **Remove the launcher role** or **Remove the approval screen role** ends that role. The app stays trusted with its
   key, and can ask for the role again.
 - **Remove app** ends all of it: warden refuses the app's next call, and never trusts that key again.
+
+Either leaves the phones that the app enrolled: remove those on [**Approver
+devices**](approver-devices.md#listing-and-removing).
 
 Removing asks you to confirm and needs no passkey, as it only ends access. On the server, these commands do
 the same, also while the web page cannot be reached:

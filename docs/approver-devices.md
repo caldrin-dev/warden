@@ -4,10 +4,10 @@ An approver device is a phone, or another device, that holds a P-256 key in its 
 can sign an approval with it. This document gives the exact bytes of what an approver device and
 the broker sign, and the rules for accepting them, for whoever writes the approver device's side.
 
-**The exchange that carries these messages is not built yet.** Nothing in warden sends or accepts
-them: the only part in use is the broker's [receipt key](#the-receipt-key), which the broker
-reads and does not sign with. A rule marked *defined here, enforced when the exchange is added*
-is one that the broker does not apply today.
+**An approver device can be [enrolled](#enrolling), and cannot approve anything yet.** Of the
+messages below, the broker sends only the enrolled one. It sends no statement or outcome, and
+accepts no decision. A rule marked *defined here, enforced when decisions are added* is one that
+the broker does not apply today.
 
 An approver device is not a [trusted device](trusted-devices.md), which is a machine that
 asks for access under its Tailscale identity.
@@ -87,7 +87,7 @@ With `outcome: refused` nothing was granted, so `rule` and `until` are both `non
 A decision copies `request`, `fingerprint`, `destination` and `display` unchanged from the
 statement that the approver device verified.
 
-Defined here, enforced when the exchange is added:
+Defined here, enforced when decisions are added:
 
 - The broker makes a new challenge when the owner has chosen a window and a scope, and keeps it
   with that choice, the request and the approver device. It is valid for 120 seconds on the
@@ -145,14 +145,130 @@ With an answer from the broker:
    that it enrolled with, `device` is its own, and `request`, `challenge` and `scope` are those
    of the decision that it signed. Say that a request was approved only after all of this, and
    only for `outcome: approved`.
-10. In an enrolled message, check that `audience` is that of the broker it is enrolling with,
-    `device` is the identifier it will use, and `key` is the SHA-256 of its own key, and verify
-    the signature with the receipt key that the check code covered. It is enrolled only after
-    all of this.
+10. After [the enrolled answer](#3-the-answer), rebuild the enrolled message from the `audience`,
+    the `device` and the `at` of that answer and the SHA-256 of its own key, and verify the
+    signature over it with the receipt key that went into its check code. The approver device
+    learns its identifier and the broker's audience from these answers and has nothing else to
+    compare them with: it is the signature that makes them the broker's. Refuse if the
+    `audience` is not the one in the first answer. It is enrolled only after all of this, and
+    then keeps the receipt key, the audience and its identifier.
 
 When any check fails, show an error, sign nothing, and offer only to deny. When it is the
 outcome that fails, the decision is already sent: say that it is not confirmed, never that it
 was approved.
+
+## Enrolling
+
+An approver device never calls the broker itself. A [trusted app](trusted-apps.md) that holds the
+role `approval_screen` carries its messages, in calls [that the app signs](trusted-apps.md#calling-warden).
+The app is not trusted with what it carries: if it changes a value, the approver device shows
+another code than the one the broker works out, and nothing is enrolled.
+
+Each step gives away only what the other side can no longer use against it:
+
+1. The approver device makes its key `K` and a nonce `Nd`, and sends only their
+   [commitment](#enrolment-values).
+2. The broker stores the commitment, and only then gives its receipt key `R` and its nonce `Nb`.
+   So neither the approver device nor the app can choose a key or a nonce for the code that it gives.
+3. The approver device shows its check code, worked out from its own `K` and `Nd` and from the `R`
+   and `Nb` that it was told, and sends `K` and `Nd`. The broker checks them against the
+   commitment, and works out the code from its own values.
+4. **The owner types the code** on the broker's page **Approver devices** (`/devices`), and
+   confirms with the passkey. The page never shows a code, so it cannot be confirmed without
+   reading it on the approver device.
+
+### 1. Starting
+
+`POST /v1/approver/enrolments`
+
+```json
+{"kind":"phone","label":"Test phone","commitment":"d01fbe3f7d7a424c4f4ddb40c4d596bad111fd919d16196fde4ff935f9791baf"}
+```
+
+`kind` is always `phone`. `label` is what the owner sees as the app's name for it: 1 to 64
+characters without the spaces around it, none of them invisible. `201`, with `receipt_key` and `broker_nonce` in base64 and
+`expires_at` in Unix seconds:
+
+```json
+{"id":"00112233445566778899aabbccddeeff","audience":"0123456789abcdef0123456789abcdef","receipt_key":"11l5…","broker_nonce":"MzMz…","expires_at":1800000600}
+```
+
+### 2. Revealing
+
+`POST /v1/approver/enrolments/{id}/reveal`, with `K` and `Nd` in base64:
+
+```json
+{"public_key":"BGsX…","device_nonce":"IiIi…"}
+```
+
+`200 {"state":"waiting"}`: the owner can type the code. The broker takes this once. Values that do
+not match the commitment, or a `K` that is no point on the curve, end the enrolment. A body that is
+malformed ends nothing.
+
+### 3. The answer
+
+`GET /v1/approver/enrolments/{id}`
+
+| Answer | Meaning |
+|---|---|
+| `{"state":"committed"}` | The broker waits for the key. |
+| `{"state":"waiting"}` | The broker waits for the owner. |
+| `{"state":"enrolled","device","audience","at","signature"}` | Enrolled. `signature` is over the [enrolled message](#messages), and `at` is when it was enrolled. |
+| `404`, `not_found` | Never started by this app, over, ended, or removed. |
+
+`enrolled` is answered for as long as the broker trusts the approver device, also after a restart.
+It becomes `404` when the approver device is removed, and while the broker has another receipt key.
+The `device` is the `id` of the enrolment.
+
+### Listing and removing
+
+- `GET /v1/approver/devices` gives those that this app enrolled, removed ones too:
+  `{"devices":[{"id","kind","label","created_at","removed_at"}]}`. `removed_at` is `null` for one that
+  is not removed.
+- `POST /v1/approver/devices/{id}/remove` with the body `{}` removes one of them, and answers `{}`.
+  `404` if this app enrolled none with that identifier, or it is removed already.
+
+The owner sees all of them on **Approver devices**, which **Access** links to, and removes any
+without the passkey, also while the server's clock is wrong. On the server,
+`warden-server approver-device list` and `warden-server approver-device remove <id>` do the same. A removed key is
+never enrolled again: to come back, a phone needs a new key. Removing an app, or its role, does
+not remove the approver devices that it enrolled.
+
+### Errors
+
+These answers are `{"error","code"}`. The text of `error` can change.
+
+| `code` | Status | Meaning |
+|---|---|---|
+| `unavailable` | 503 | The broker has no [receipt key](#the-receipt-key), so approver devices are off. |
+| `busy` | 429 | Four enrolments are under way. |
+| `not_found` | 404 | No such enrolment or approver device for this app. |
+| `not_pending` | 404 | The key was revealed already. The enrolment goes on with the first one. |
+| `mismatch` | 400 | The key or the nonce is not what was committed to, or the key is no point on the curve. The enrolment ended. |
+
+Any other refusal has only `error`: `400` for a malformed body, `401` for whoever is not a trusted app,
+`403` for an app without the role, and `503` while the broker's clock is unusable.
+
+### Limits
+
+- A body is at most 16 KiB.
+- An enrolment lasts 600 seconds from its start to the owner's passkey. It is only in memory, so a
+  restart of the broker ends it.
+- Four can be under way at once, over all apps. One that ended without being enrolled keeps its
+  place until its 600 seconds are over, so an app cannot try one code after another. One that
+  was enrolled gives it up.
+- After five codes that belong to no enrolment, typed within 600 seconds, the page takes no code,
+  not even the right one, until the oldest of them is 600 seconds old. Text that cannot be a code
+  does not count.
+- If two enrolments had the same code, both end.
+- The passkey must follow within 120 seconds of the code. The app must hold its role when the code
+  is typed and when the passkey confirms: otherwise the enrolment ends.
+- A key is enrolled once, ever.
+
+Each enrolment has an entry `approver_device_enrolled` in the audit log, with the label, the
+SHA-256 of the key, the app and the passkey. It is one commit with the approver device, and
+[a notification](notifications.md) follows. A removal has an entry `approver_device_removed`, with the
+app if an app removed it.
 
 ## Enrolment values
 
@@ -390,5 +506,8 @@ The broker's receipt key is a key of its own: an unencrypted OpenSSH Ed25519 key
 `WARDEN_RECEIPT_KEY_FILE` names. See [the setting](configuration.md#the-receipt-key). Without it,
 approver devices are off.
 
-Not yet in use: once approver devices can be enrolled, one will learn the public key when it is
-enrolled, and will trust only that one.
+An approver device learns the public key when it is enrolled, and trusts only that one. The broker
+keeps the fingerprint of the key that each one learned. With another receipt key, an approver
+device ends: **Approver devices** says that it cannot approve, and it has to be removed and
+enrolled again with a new key. With the earlier receipt key back in place, it is trusted again,
+unless it was removed.

@@ -1,5 +1,17 @@
 # Security assessment
 
+**2026-12-27, enrolling an approver device.** An app with the role `approval_screen` can now carry the
+enrolment of a [phone](approver-devices.md), and list and remove those that it enrolled. This is the first
+thing that the role allows. The owner types the code that the phone shows and confirms with the passkey, so an
+app that swaps a key on the way enrols nothing. **No phone can approve yet**: warden accepts no decision from
+one, so no access follows from an enrolment in this version. It will, so what is enrolled now matters:
+risk 1 includes a phone that was compromised when it was enrolled, whose key outlives cleaning it until the
+owner removes it. The owner gets a notification of each enrolment. The receipt key is now used, to sign the
+answer that says so: whoever has it can make a phone believe that it is enrolled, and gets no access. An app with the role
+can keep others from enrolling, by filling the four places. No rating changes. The audit log has two new
+events, `approver_device_enrolled` and `approver_device_removed`. The state version rises to 7, and
+going back means restoring the backup. See [the threat model](threat-model.md#approval-binding).
+
 **2026-12-27, the Tailscale target.** warden can sign in to a tailnet as a standing parent identity,
 by a pass of its own issuer, and reads every ten minutes what that identity may give a call. No agent can ask
 for a call yet. With a target set up, whoever has the issuer's key, or can change its published files,

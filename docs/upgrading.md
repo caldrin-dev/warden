@@ -18,15 +18,18 @@ GitHub and choose **Custom**, then **Releases**.
 ## Upgrading from 0.38.0
 
 **The next release needs migrations [0012](postgres.md#migration-0012),
-[0013](postgres.md#migration-0013) and [0014](postgres.md#migration-0014), applied while the broker is
-stopped.** Without all three the new broker does not start, and says so. They delete nothing. 0012 lets
+[0013](postgres.md#migration-0013), [0014](postgres.md#migration-0014) and
+[0015](postgres.md#migration-0015), applied while the broker is
+stopped.** Without all four the new broker does not start, and says so. They delete nothing. 0012 lets
 the records of operations say that a call was never sent, 0013 lets the policy catalog hold [warden's own
-issuer](1password-items.md#issuer), and 0014 adds two tables for the [apps that you
-trust](trusted-apps.md). 0012 and 0014 change the state version, from 4 to 6 together. **0.38.0 then
+issuer](1password-items.md#issuer), 0014 adds two tables for the [apps that you
+trust](trusted-apps.md), and 0015 adds one for your [approver devices](approver-devices.md). 0012, 0014 and
+0015 change the state version, from 4 to 7 together. **0.38.0 then
 refuses the database**, so the way back is the backup that you make in step 1. From 0.37.0, follow [its
 steps](#upgrading-from-0370) to 0.38.0 first, then these. Or do it in one stop: after 0011, run step 2
-below, which applies 0012, 0013 and 0014 and lets the service role use the new tables, before you start the
-new broker. The way back is then [that to 0.37.0](#going-back-to-0370). From
+below before you start the new broker. It applies 0012, 0013, 0014 and 0015, and its `GRANT` lets the
+service role use the tables of both 0014 and 0015. The way back is then [that to
+0.37.0](#going-back-to-0370). From
 0.36.0 or earlier, follow the steps for your version below instead: they apply these migrations too.
 
 An agent or a device must not have the name of an app, and an app not that of an agent. Nothing has to be
@@ -39,12 +42,13 @@ Work in the shell that [Upgrading from 0.36.0](#upgrading-from-0360) sets up, wi
 and functions, `runtime` included. There, `broker_identity` must show `4|` instead of `2|`, and read
 0.38.0 for 0.36.0. [Verify the new image](verifying-releases.md) and pull it, or with systemd [install the
 new binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one without moving the link. Get
-the three migrations at the tag of the new release:
+the four migrations at the tag of the new release:
 
 ```sh
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0012_operation_not_sent.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0013_federation_kinds.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0014_approvers.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0015_approver_devices.sql"
 ```
 
 **1. Stop the broker and back up**, as in steps 1 and 2 of [Upgrading from
@@ -55,14 +59,15 @@ curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/c
 ```sh
 psql -X -v ON_ERROR_STOP=1 --single-transaction \
   -c "SET search_path TO $schema" -f 0012_operation_not_sent.sql -f 0013_federation_kinds.sql \
-  -f 0014_approvers.sql \
-  -c "GRANT SELECT, INSERT, UPDATE ON trusted_apps, trusted_app_roles TO \"$runtime\""
+  -f 0014_approvers.sql -f 0015_approver_devices.sql \
+  -c "GRANT SELECT, INSERT, UPDATE ON trusted_apps, trusted_app_roles, approver_devices TO \"$runtime\""
 ```
 
 *Check:* it ends with `GRANT`, and `psql -XAt -c "SELECT version FROM $schema.broker_identity"` prints
-`6`. 0012 and 0014 each first wait 5 seconds, so that a broker that just lost its connection has ended.
+`7`. 0012, 0014 and 0015 each first wait 5 seconds, so that a broker that just lost its connection has
+ended.
 
-*If it fails:* all three are applied, or none is, so while the version is `4`, nothing has changed. Do what
+*If it fails:* all four are applied, or none is, so while the version is `4`, nothing has changed. Do what
 the error says and run it again, or start 0.38.0 again:
 
 - `a broker … is running`: it has not stopped yet, or something started it again.
@@ -71,8 +76,9 @@ the error says and run it again, or start 0.38.0 again:
 - `role … does not exist`: `runtime` is not the service role.
 - `lacks migration 0011`: this is a database of 0.37.0. Follow the steps for that version.
 - `migration 0012 … already applied`: if the version is `5`, run the command again without
-  `-f 0012_operation_not_sent.sql`. If it is `6`, 0014 is applied too: run the command again with
-  `-f 0013_federation_kinds.sql` as its only file, which changes nothing if that one is applied.
+  `-f 0012_operation_not_sent.sql`. If it is `6`, 0014 is applied too: run the command again with only
+  `-f 0013_federation_kinds.sql -f 0015_approver_devices.sql`. If it is `7`, so is 0015: run it with
+  `-f 0013_federation_kinds.sql` as its only file. 0013 changes nothing if it is applied.
 
 **3. Pin the new release**, or with systemd [move the
 link](deployment-systemd.md#9-upgrades-and-rollback), **and start it**, then check it as in step 5 of
@@ -82,11 +88,12 @@ link](deployment-systemd.md#9-upgrades-and-rollback), **and start it**, then che
 
 While step 2 of the upgrade has not succeeded, start 0.38.0 again: nothing has changed. After that,
 0.38.0 says that the database `belongs to another deployment or a later version of warden`, and changes
-nothing. It cannot read a call that was never sent, a request to trust an app or the entry of its
-approval in the audit log. The way back is the backup, in a **new database**: follow [Going back to
+nothing. It cannot read a call that was never sent, a request to trust an app, or the entries in the
+audit log for its approval and for an approver device. The way back is the backup, in a **new database**:
+follow [Going back to
 0.36.0](#going-back-to-0360) with the backup of this upgrade, and read 0.38.0 for 0.36.0 there. In its
 step 2, the restored database prints `4`. **You lose what happened since the backup**, as that section
-says, the apps that you trusted included.
+says, the apps that you trusted and the approver devices that you enrolled included.
 
 ## Upgrading from 0.37.0
 
@@ -260,7 +267,7 @@ settings_back() { cp -a "$job" "$job.new" && cp -a "$backup/job" "$job"; }
 
 [Verify the new image](verifying-releases.md) and pull it. With systemd, [install the new
 binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one without moving the link.
-Get the five migrations at the tag of the new release:
+Get the six migrations at the tag of the new release:
 
 ```sh
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0010_one_approval_path.sql"
@@ -268,6 +275,7 @@ curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/c
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0012_operation_not_sent.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0013_federation_kinds.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0014_approvers.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0015_approver_devices.sql"
 ```
 
 **1. Stop, and check the log.** Close traffic. Turn off whatever starts the broker again or runs
@@ -305,23 +313,24 @@ mkdir -m 0700 "$backup" &&
 psql -X -v ON_ERROR_STOP=1 --single-transaction \
   -c "SET search_path TO $schema" -f 0010_one_approval_path.sql -f 0011_request_sets.sql \
   -f 0012_operation_not_sent.sql -f 0013_federation_kinds.sql -f 0014_approvers.sql \
-  -c "GRANT SELECT, INSERT, UPDATE ON trusted_apps, trusted_app_roles TO \"$runtime\""
+  -f 0015_approver_devices.sql \
+  -c "GRANT SELECT, INSERT, UPDATE ON trusted_apps, trusted_app_roles, approver_devices TO \"$runtime\""
 psql -XAt -c "SELECT version FROM $schema.broker_identity"
 ```
 
-*Check:* the first command prints `DO` five times and ends with `GRANT`, and the second prints `6`. Each
+*Check:* the first command prints `DO` six times and ends with `GRANT`, and the second prints `7`. Each
 migration but 0013 waits 5 seconds, so that a broker that just lost its connection has ended. 0010 then
-locks the table `requests`, for under 2 seconds with 100,000 requests and the 5 seconds that 0011, 0012 and
-0014 each wait.
+locks the table `requests`, for under 2 seconds with 100,000 requests and the 5 seconds that 0011, 0012,
+0014 and 0015 each wait.
 
-*If it fails:* all five are applied, or none is, so while the second command prints `2`, nothing has
+*If it fails:* all six are applied, or none is, so while the second command prints `2`, nothing has
 changed. Do what the error says and run it again, or start 0.36.0 again:
 
 - `a broker … is running`: it has not stopped yet, or something started it again.
 - `canceling statement due to lock timeout`: another session uses the table. Close that session.
 - `put the state schema … first`: `schema` is not set, or not to this installation's.
 - `migration 0010 … already applied`: this database is past 0.36.0. Apply 0011 alone, as in step 2
-  of [Upgrading from 0.37.0](#upgrading-from-0370), then 0012, 0013 and 0014, as in step 2 of [Upgrading
+  of [Upgrading from 0.37.0](#upgrading-from-0370), then 0012 to 0015, as in step 2 of [Upgrading
   from 0.38.0](#upgrading-from-0380), which also says what to do if 0012 is `already applied`. If 0011
   says that, it is done. Then go on with step 4.
 
@@ -582,7 +591,7 @@ the network, also export the [TLS settings](postgres.md#isolation-and-provisioni
 
 [Verify the new image](verifying-releases.md) and pull it. With systemd,
 [install the new binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one
-without moving the link. Get the seven migrations at the tag of the new release:
+without moving the link. Get the eight migrations at the tag of the new release:
 
 ```sh
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0008_audit_entries.sql"
@@ -592,6 +601,7 @@ curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/c
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0012_operation_not_sent.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0013_federation_kinds.sql"
 curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0014_approvers.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0015_approver_devices.sql"
 ```
 
 **1. Stop, and check the old log.** Close traffic. Stop the broker and everything that
@@ -719,18 +729,20 @@ second time as late. That is harmless.
 
 **6. Apply migrations [0009](postgres.md#migration-0009), [0010](postgres.md#migration-0010),
 [0011](postgres.md#migration-0011), [0012](postgres.md#migration-0012),
-[0013](postgres.md#migration-0013) and [0014](postgres.md#migration-0014)**, in this order, as the schema
+[0013](postgres.md#migration-0013), [0014](postgres.md#migration-0014) and
+[0015](postgres.md#migration-0015)**, in this order, as the schema
 owner, and let the service role use the new tables:
 
 ```sh
 psql -X -v ON_ERROR_STOP=1 --single-transaction -c "SET search_path TO $schema" \
   -f 0009_audit_cutover.sql -f 0010_one_approval_path.sql -f 0011_request_sets.sql \
   -f 0012_operation_not_sent.sql -f 0013_federation_kinds.sql -f 0014_approvers.sql \
-  -c "GRANT SELECT, INSERT, UPDATE ON trusted_apps, trusted_app_roles TO \"$runtime\""
+  -f 0015_approver_devices.sql \
+  -c "GRANT SELECT, INSERT, UPDATE ON trusted_apps, trusted_app_roles, approver_devices TO \"$runtime\""
 psql -XAt -c "SELECT version FROM $schema.broker_identity"
 ```
 
-The second command must print `6`. All six are applied, or none is: while it prints `1`,
+The second command must print `7`. All seven are applied, or none is: while it prints `1`,
 nothing has changed. Do what the error says and run them again.
 
 From here on, the database refuses the old release: see [Going back](#going-back-to-0350).
@@ -807,7 +819,7 @@ volume and the backup where only root can read them: the volume holds the relay'
 
 If the new broker does not start, its log says why: `docker compose logs --tail 20 warden`, or the
 journal. When the database does not have the deployment that `WARDEN_DEPLOYMENT` names, it stays up,
-serves nothing and tries again until you correct the settings. Without one of the migrations 0008 to 0014 it names the missing file.
+serves nothing and tries again until you correct the settings. Without one of the migrations 0008 to 0015 it names the missing file.
 So do the commands that give access or change it, and `passkey remove` while 0008 is missing.
 `warden-server agent revoke` and `delegate revoke` still end access: their entry waits in the
 database, [as Migration 0009 says](postgres.md#migration-0009).

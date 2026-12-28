@@ -694,7 +694,7 @@ minute. A call that did start always writes its result directly.
 
 Request submission and proxy/relay use are restricted by the tailnet policy to
 the devices the agents run on. An API call that needs a caller is authenticated
-as an agent, as a delegate on the delegate routes, or, on `/v1/apps/self`, as a
+as an agent, as a delegate on the delegate routes, or, on `/v1/apps/self` and `/v1/approver/*`, as a
 [trusted app](trusted-apps.md#calling-warden), which signs as an agent with a
 signing key does. An agent is authenticated in one of two ways:
 

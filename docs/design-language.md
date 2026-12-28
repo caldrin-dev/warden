@@ -119,6 +119,12 @@ WCAG AA contrast in both modes.
   when. Only what still holds has a button, "Remove the launcher role" or "Remove app", which names what goes.
   Each opens the confirmation of a saved rule, which names the app and says what ends. A removed app has the
   chip "Removed" and no button.
+- **List of approver devices** (`/devices`, from Access): as the list of trusted apps, one `.rule-card` for
+  each phone. First comes the card **Enroll a phone**, with one field for the code that the phone shows. Its
+  result stays in that card, under **Continue**, as the list below can be long. A code that is known opens
+  the same confirmation as a removal, which names the app and what the app calls the phone, and has the
+  button **Enroll with passkey**. The page never shows a code. Without a receipt key, or with a wrong clock,
+  the card is not there and the page says why.
 - **Trusted app**: a request to trust an app asks "Trust desk-app as an approval screen?". The same
   note comes right under the question, before the agent's reason, on Pending too: its heading says
   what is asked ("Makes this app an approval screen"), which stays true once the request is denied or over,
