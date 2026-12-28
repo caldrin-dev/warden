@@ -246,6 +246,7 @@ pub struct OnePasswordConnect {
     #[cfg(feature = "testkit")]
     aws_fixture: Option<Box<(String, String)>>,
     client: reqwest::Client,
+    tailscale_client: std::sync::OnceLock<reqwest::Client>,
     base: Url,
     token: SecretString,
     vault: String,
@@ -279,6 +280,7 @@ impl OnePasswordConnect {
             #[cfg(feature = "testkit")]
             aws_fixture: None,
             client,
+            tailscale_client: std::sync::OnceLock::new(),
             base: url,
             token,
             vault,

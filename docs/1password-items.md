@@ -337,10 +337,13 @@ refuses does not.
 
 | Field | Meaning |
 | --- | --- |
-| `tailnet` | The tailnet's name or ID, such as `example.ts.net`: letters, digits, dots and hyphens. |
-| `parent` | The client ID of the parent identity. |
-| `origin` | Optional. Where the API is, `https://api.tailscale.com` if missing. An `https` origin, without a path or a slash at the end. |
+| `tailnet` | The tailnet's name or ID, such as `example.ts.net`: 1 to 253 letters, digits, dots and hyphens, and not dots alone. |
+| `parent` | The client ID of the parent identity: 1 to 128 letters, digits and hyphens. |
 | `description` | Optional note of one line, at most 256 bytes. |
+
+The calls always go to `https://api.tailscale.com`, and no field changes that: another host could use the
+passes that warden sends it at the real service. There is no `list` field either: every enrolled agent
+[sees the tailnet's name and the ceiling](threat-model.md#what-an-agent-can-learn-about-what-warden-covers).
 
 To set it up:
 
@@ -353,19 +356,22 @@ To set it up:
    - as scopes, `federated_keys` with write, with which warden makes and deletes the identity of each call, and
      every scope that a call may need. **Choose them one by one, never `all` or `all:read`**:
      each holds `federated_keys` too, so warden leaves both out of what it gives to a call that it does
-     not know;
+     not know, and doctor warns of them;
    - as tags, those that a call may need. The scopes `auth_keys` and `devices:core` need at least
-     one.
+     one. **List each tag itself**: Tailscale also lets an auth key have a tag that one of these tags
+     *owns* in the tailnet's policy, but warden counts only the tags listed here.
 3. Put its client ID in the item's `parent` field. warden expects the audience that Tailscale sets by
    itself, `api.tailscale.com/<client ID>`, so do not set another.
 4. Approve the item: see [Replacing policy](postgres.md#replacing-policy).
 5. Run `warden-server doctor`. Its check `tailscale.parent` signs in and says what the ceiling is.
 
-warden reads the ceiling when it starts and every ten minutes, and keeps the last one, with its
-time, when Tailscale does not answer. Tailscale enforces the real one at each call, whatever
+warden reads the ceiling when it starts and every ten minutes. When a read fails, it keeps the last one, with
+its time, and tries again after a minute. `warden list` says when the ceiling was read once that is more than
+20 minutes ago, and `ceiling not read yet` as long as no read has worked, such as without a usable issuer:
+doctor says why. Tailscale enforces the real one at each call, whatever
 warden last read. To take a scope away from every call, take it from the parent.
 
-warden must reach the origin on port 443. If you limit its egress as [the deployment
+warden must reach `api.tailscale.com` on port 443. If you limit its egress as [the deployment
 guide](deployment.md) shows, allow it.
 
 ## Commit signing key

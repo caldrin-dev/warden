@@ -2429,16 +2429,21 @@ What it exposes, and why that is accepted:
   already see the network and its own SSH configuration, so hiding addresses by default
   protects little, and the listing grants nothing. A copied agent key gets
   the same list ([risk 9](security-assessment.md#ranked-risks)).
+- **Any agent key also gets, for each [Tailscale target](1password-items.md#tailscale-target), the
+  tailnet's name and every scope and tag of its parent identity**, with the time warden read them. They
+  say what kinds of calls are worth asking for, and the tags can hint at how the tailnet is divided. They
+  give no access: each call still needs an approval, and Tailscale enforces the scopes.
 - **Nothing secret is in it.** The listing types have no field for a host key, a relay
   credential, a secret value or a private key, so none can reach the response by accident.
   Commit signing is answered from whether a key is configured, without reading it. Releases
   are answered from item summaries, so the list names no repository and reads no release key.
-- **The owner decides what is listed, item by item**, with the `list` field
+- **The owner decides which SSH targets and API secrets are listed, item by item**, with the `list` field
   ([1Password items](1password-items.md), [local backend](local-backend.md)): `name` leaves
   out the host and port or origin, `hidden` leaves the item out. Without the field an item is
   listed in full. A 1Password item with any other value, or that fails validation, is left
   out of the list: one bad item must not take the broker down, and its `list` value cannot be
   trusted. The local backend refuses such a file, like any other bad setting.
+  A Tailscale target has no such field: a valid one is always listed, in full.
 - **`hidden` hides the listing, not the item's existence.** The broker already answers
   `unknown target` or `unknown API secret` to a request for a name that does not exist, so an
   agent can test a guess, one call at a time. `list` decides listing only, never access: an

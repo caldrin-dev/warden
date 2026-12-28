@@ -89,7 +89,7 @@ pub(crate) fn client(ca_pem: Option<&[u8]>) -> Result<Client, Failure> {
         builder = builder.tls_certs_only(roots);
     }
     builder.build().map_err(|e| {
-        tracing::error!(error = %e.without_url(), "building the GitHub HTTP client failed");
+        tracing::error!(error = %e.without_url(), "building an HTTP client failed");
         Failure::Unreachable
     })
 }

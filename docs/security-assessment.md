@@ -5,7 +5,9 @@ by a pass of its own issuer, and reads every ten minutes what that identity may 
 for a call yet. With a target set up, whoever has the issuer's key, or can change its published files,
 can do in the tailnet what the parent can, and make identities there: risks 10 and 11 include it, with no change of
 rating, as the owner chooses the parent's scopes. Tokens and passes stay in memory and out of logs and errors, and
-an answer of Tailscale is never repeated in either.
+an answer of Tailscale is never repeated in either. The passes go to `api.tailscale.com` alone: no setting names
+another host. Any enrolled agent can [list each tailnet's name](threat-model.md#what-an-agent-can-learn-about-what-warden-covers)
+and the scopes and tags of its parent, which adds to what a copied agent key shows (risk 9) and gives no access.
 
 **2026-12-27, trusting an app.** An agent can ask the owner to [trust an app](trusted-apps.md), by the
 app's own key, as a launcher or as an approval screen, until a date. Warden keeps the key and the role. The

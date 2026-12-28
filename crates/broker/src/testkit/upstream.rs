@@ -140,6 +140,12 @@ impl Gate {
     pub fn open(&self) {
         self.0.send_replace(true);
     }
+
+    /// Wait until it is open.
+    pub(super) async fn opened(&self) {
+        // The sender lives in this gate, so this cannot fail.
+        let _ = self.0.subscribe().wait_for(|open| *open).await;
+    }
 }
 
 impl Default for Gate {
@@ -662,9 +668,8 @@ async fn github_token(shared: &Shared) -> Response {
 
 /// `scripted` as a response, after its gate opens.
 pub(super) async fn answer_scripted(scripted: Scripted) -> Response {
-    if let Some(Gate(gate)) = &scripted.gate {
-        // The sender lives in the gate this response holds, so this cannot fail.
-        let _ = gate.subscribe().wait_for(|open| *open).await;
+    if let Some(gate) = &scripted.gate {
+        gate.opened().await;
     }
     let body = if scripted.stall_body {
         Body::from_stream(tokio_stream::pending::<std::io::Result<Bytes>>())

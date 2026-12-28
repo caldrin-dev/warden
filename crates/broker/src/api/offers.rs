@@ -239,7 +239,7 @@ fn tailscale_offers(
     tailnets
         .into_iter()
         .map(|(name, target)| {
-            let ceiling = ceilings.get(&name);
+            let ceiling = ceilings.get(&name, &target.destination);
             let read_at = ceiling.as_ref().map(|ceiling| ceiling.read_at);
             let (scopes, tags) = ceiling.map_or_default(|ceiling| (ceiling.scopes, ceiling.tags));
             TailscaleOffer {

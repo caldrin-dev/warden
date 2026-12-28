@@ -5,7 +5,7 @@ use warden_broker_proto::TargetName;
 use super::listing::{kept, uniquely_titled};
 use super::{OnePasswordConnect, PolicyError, titled_among};
 use crate::policy::TailscaleTarget;
-use crate::policy::tailscale::FIELDS;
+use crate::policy::tailscale::{FIELDS, client};
 
 pub(super) const TAG: &str = "warden:tailscale";
 pub(super) const POLICY_FIELDS: &[&str] = FIELDS;
@@ -29,7 +29,17 @@ impl OnePasswordConnect {
     ) -> Result<TailscaleTarget, PolicyError> {
         let mut item = self.provider_item(TAG, name.as_str(), id).await?;
         item.check_labels(POLICY_FIELDS)?;
-        TailscaleTarget::parse(name.as_str(), id, |label| item.optional(label))
+        let client = self.tailscale_client()?;
+        TailscaleTarget::parse(name.as_str(), id, client, |label| item.optional(label))
+    }
+
+    /// The client of every target: they are all at one origin, whose connections it keeps.
+    fn tailscale_client(&self) -> Result<reqwest::Client, PolicyError> {
+        if let Some(client) = self.tailscale_client.get() {
+            return Ok(client.clone());
+        }
+        let made = client()?;
+        Ok(self.tailscale_client.get_or_init(|| made).clone())
     }
 
     /// Every valid target, in name order. One that a request would be refused for is left out.

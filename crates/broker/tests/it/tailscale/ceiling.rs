@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tokio::task::JoinHandle;
 use warden_broker::policy::{PolicyError, SecretBackend as _};
 use warden_broker::requests::sweep_with_step;
 use warden_broker::tailscale::Ceiling;
@@ -51,12 +52,22 @@ fn a_write_scope_covers_its_read() {
 #[test]
 fn all_read_covers_no_write() {
     let held = ceiling(&["all:read"], &[]);
-    assert_eq!(missing(&held, &["dns:read", "policy_file:read"], &[]), None);
+    let reads = &["all:read", "dns:read", "policy_file:read"];
+    assert_eq!(missing(&held, reads, &[]), None);
     assert_eq!(
         missing(&held, &["dns:read", "dns"], &[]).as_deref(),
         Some("dns")
     );
     assert_eq!(missing(&held, &["all"], &[]).as_deref(), Some("all"));
+}
+
+#[test]
+fn what_is_no_scope_is_never_covered() {
+    let held = ceiling(&["all", "all:read", "dns", "dns:read"], &[]);
+    for scope in ["dns:read:read", "all:read:read", ":read:read", ":read", ""] {
+        let named = missing(&held, &["dns", scope], &[]);
+        assert_eq!(named.as_deref(), Some(scope));
+    }
 }
 
 #[test]
@@ -102,65 +113,112 @@ async fn refresh(broker: &TestBroker) {
     state.ceilings.refresh(backend, clock).await;
 }
 
-fn scopes(broker: &TestBroker) -> Option<BTreeSet<String>> {
-    let kept = broker.state().ceilings.get(&name());
-    kept.map(|ceiling| ceiling.scopes)
+/// The ceiling that the broker has of the target as it is now.
+async fn kept_of(broker: &TestBroker) -> Option<Ceiling> {
+    let target = broker.backend.tailscale(&name()).await.unwrap();
+    let ceilings = &broker.state().ceilings;
+    ceilings.get(&name(), &target.destination)
+}
+
+async fn scopes(broker: &TestBroker) -> Option<BTreeSet<String>> {
+    kept_of(broker).await.map(|ceiling| ceiling.scopes)
+}
+
+/// The sweep of `broker`, until told to stop.
+struct Sweep(tokio::sync::watch::Sender<bool>, JoinHandle<()>);
+
+impl Sweep {
+    fn start(broker: &TestBroker) -> Self {
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let sweeper = tokio::spawn(sweep_with_step(
+            broker.state().requests.clone(),
+            Duration::from_millis(5),
+            stopped,
+            Duration::ZERO,
+        ));
+        Self(stop, sweeper)
+    }
+
+    async fn stop(self) {
+        self.0.send(true).unwrap();
+        within_hang("the sweep stopping", self.1).await.unwrap();
+    }
+}
+
+/// Wait until the broker has a ceiling with the scopes `wanted`.
+async fn holds(broker: &TestBroker, wanted: &[&str]) {
+    let wanted: BTreeSet<String> = owned(wanted).into_iter().collect();
+    within_hang("the sweep reading the ceiling", async {
+        while scopes(broker).await.as_ref() != Some(&wanted) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
 }
 
 #[tokio::test]
 async fn the_broker_reads_the_ceiling_at_start_and_on_the_sweep() {
     let (broker, fake, parent) = broker(&["federated_keys", "dns"]).await;
-    assert_eq!(scopes(&broker), None);
-    let (stop, stopped) = tokio::sync::watch::channel(false);
-    let sweeper = tokio::spawn(sweep_with_step(
-        broker.state().requests.clone(),
-        Duration::from_millis(5),
-        stopped,
-        Duration::ZERO,
-    ));
-    let holds = async |wanted: &[&str]| {
-        let wanted: BTreeSet<String> = owned(wanted).into_iter().collect();
-        within_hang("the sweep reading the ceiling", async {
-            while scopes(&broker).as_ref() != Some(&wanted) {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await;
-    };
-    holds(&["federated_keys", "dns"]).await;
+    assert_eq!(scopes(&broker).await, None);
+    let sweep = Sweep::start(&broker);
+    holds(&broker, &["federated_keys", "dns"]).await;
     fake.change(&parent, &["federated_keys", "users:read"], &[]);
     broker.clock.advance(600);
-    holds(&["federated_keys", "users:read"]).await;
-    let kept = broker.state().ceilings.get(&name()).unwrap();
+    holds(&broker, &["federated_keys", "users:read"]).await;
+    let kept = kept_of(&broker).await.unwrap();
     assert_eq!(kept.read_at, TEST_START + 600);
     // A token and a read each time, however often the sweep ran.
     assert_eq!(fake.calls().len(), 4);
-    stop.send(true).unwrap();
-    within_hang("the sweep stopping", sweeper).await.unwrap();
+    sweep.stop().await;
+}
+
+/// Tailscale may not be in reach yet when the broker starts.
+#[tokio::test]
+async fn a_failed_read_is_tried_again_after_a_minute() {
+    let (broker, fake, _) = broker(&["federated_keys", "dns"]).await;
+    fake.fail_next("/token-exchange", 503);
+    let sweep = Sweep::start(&broker);
+    within_hang("the first read", async {
+        while fake.calls().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert_eq!(scopes(&broker).await, None);
+    // The minute counts from the start of that read, which may still be ending.
+    broker.clock.advance(60);
+    holds(&broker, &["federated_keys", "dns"]).await;
+    assert_eq!(fake.calls().len(), 3);
+    sweep.stop().await;
 }
 
 #[tokio::test]
 async fn a_ceiling_that_cannot_be_read_keeps_the_last_one_with_its_time() {
     let (broker, fake, parent) = broker(&["federated_keys", "dns"]).await;
     refresh(&broker).await;
-    let first = broker.state().ceilings.get(&name()).unwrap();
+    let first = kept_of(&broker).await.unwrap();
     assert_eq!(first.read_at, TEST_START);
     fake.change(&parent, &["federated_keys"], &[]);
     broker.clock.advance(600);
 
-    let kept = || broker.state().ceilings.get(&name());
     for path in ["/token-exchange", &parent] {
         fake.fail_next(path, 503);
         refresh(&broker).await;
-        assert_eq!(kept().as_ref(), Some(&first), "{path}");
+        assert_eq!(kept_of(&broker).await.as_ref(), Some(&first), "{path}");
+    }
+    // An answer without scopes is not a parent that may do nothing.
+    for changed in [json!({}), json!({"scopes": [], "tags": []})] {
+        fake.answer_next(&parent, &changed);
+        refresh(&broker).await;
+        assert_eq!(kept_of(&broker).await.as_ref(), Some(&first), "{changed}");
     }
     broker.backend.set_issuer(false);
     refresh(&broker).await;
-    assert_eq!(kept(), Some(first));
+    assert_eq!(kept_of(&broker).await, Some(first));
 
     broker.backend.set_issuer(true);
     refresh(&broker).await;
-    let now = kept().unwrap();
+    let now = kept_of(&broker).await.unwrap();
     assert_eq!(now.read_at, TEST_START + 600);
     assert_eq!(now.for_unknown().0, Vec::<String>::new());
 }
@@ -170,18 +228,22 @@ async fn a_ceiling_that_cannot_be_read_keeps_the_last_one_with_its_time() {
 async fn the_ceiling_of_a_replaced_or_removed_target_is_not_kept() {
     let (broker, fake, _) = broker(&["federated_keys", "dns"]).await;
     refresh(&broker).await;
-    assert!(scopes(&broker).is_some());
+    assert!(scopes(&broker).await.is_some());
     let other = fake.add_parent(&["federated_keys"], &[]);
     let target = fake.target(&other);
+    let destination = target.destination.clone();
     broker.backend.set_tailscale("tailnet-01", Some(target));
+    // At once, not only from the next read on.
+    assert_eq!(scopes(&broker).await, None);
     fake.fail_next("/token-exchange", 503);
     refresh(&broker).await;
-    assert_eq!(scopes(&broker), None);
+    assert_eq!(scopes(&broker).await, None);
     refresh(&broker).await;
-    assert!(scopes(&broker).is_some());
+    assert!(scopes(&broker).await.is_some());
     broker.backend.set_tailscale("tailnet-01", None);
     refresh(&broker).await;
-    assert_eq!(scopes(&broker), None);
+    let ceilings = &broker.state().ceilings;
+    assert_eq!(ceilings.get(&name(), &destination), None);
 }
 
 fn item() -> Value {
@@ -233,6 +295,14 @@ async fn an_item_that_cannot_be_used_is_refused_and_reported() {
         // A secret has no place in it.
         (
             vec![changed(2, json!({"label":"api_key","value":"x"}))],
+            "unknown",
+        ),
+        // Another host could use the passes that it gets at the real service.
+        (
+            vec![changed(
+                2,
+                json!({"label":"origin","value":"https://api.example.org"}),
+            )],
             "unknown",
         ),
         (vec![item(), twin], "title"),

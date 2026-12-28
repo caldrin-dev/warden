@@ -1,24 +1,26 @@
-//! A fake of Tailscale's API over HTTPS, as tested against the real one: the table "What
-//! Tailscale does, as tested" of the provider's design. Tokens for federated identities, and
-//! the identities themselves:
+//! A fake of Tailscale's API over HTTPS. It behaves as the real one was tested to, in the table
+//! "What Tailscale does, as tested" of the provider's design, and otherwise as Tailscale's
+//! published API description says:
 //!
 //! - `POST /api/v2/oauth/token-exchange` takes the form fields `client_id` and `jwt` and
 //!   ignores any other. The token has every scope of the identity and lasts an hour. A pass is
 //!   accepted again.
-//! - `POST`, and `GET` with and without an ID, and `DELETE` of
-//!   `/api/v2/tailnet/{tailnet}/keys`, for a token with `federated_keys`. What it makes has
-//!   only scopes and tags of its maker. Deleting an identity ends its tokens.
-//! - Any other path answers `{}` to a live token.
+//! - `/api/v2/tailnet/{tailnet}/keys` makes, lists, reads and deletes auth keys, OAuth clients
+//!   and federated identities, each for a token with the scope of that kind. What a token makes
+//!   has only scopes and tags of its maker. Deleting an identity ends its tokens. A deleted key
+//!   is not listed, and a read of it says that it is `invalid`.
+//! - Any other path answers `{}` to a live token that has the scope of the call. A call that
+//!   the fake does not know needs `all`.
+
+mod scopes;
+mod service;
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use aws_lc_rs::signature::{RSA_PKCS1_2048_8192_SHA256, RsaPublicKeyComponents};
 use axum::Router;
 use axum::extract::{Request, State};
-use axum::http::{Method, StatusCode, header};
+use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse as _, Response};
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http_body_util::BodyExt as _;
 use serde_json::{Value, json};
 use tokio::task::AbortHandle;
@@ -27,13 +29,14 @@ use tokio_rustls::rustls::ServerConfig;
 use tokio_rustls::rustls::crypto::aws_lc_rs::default_provider;
 use zeroize::Zeroizing;
 
+use self::service::{Answer, Inner};
 use super::ManualClock;
 use super::github_app::RSA2048_PKCS8;
 use super::tls::{certificates, serve};
-use super::upstream::Received;
+use super::upstream::{Gate, Received};
+use crate::github_http;
 use crate::issuer::Issuer;
 use crate::policy::TailscaleTarget;
-use crate::requests::Clock as _;
 
 /// The URL of [`issuer`], which every parent identity trusts.
 pub const ISSUER_URL: &str = "https://issuer.example.org";
@@ -43,9 +46,6 @@ pub const TAILNET: &str = "example.ts.net";
 
 /// What every token of the fake starts with.
 pub const TOKEN_PREFIX: &str = "tskey-api-";
-
-/// How long a token lasts, whatever is asked, in seconds.
-const TOKEN_SECS: i64 = 3600;
 
 /// An issuer with the committed test key.
 ///
@@ -96,38 +96,10 @@ impl Identity {
             "audience": audience(&self.id),
         })
     }
-
-    /// Whether a token of this identity may do what needs `scope`.
-    fn holds(&self, scope: &str) -> bool {
-        let read = scope.strip_suffix(":read");
-        self.scopes.iter().any(|held| {
-            held == scope
-                || held == "all"
-                || read.is_some_and(|write| held == write || held == "all:read")
-        })
-    }
 }
 
 fn audience(id: &str) -> String {
     format!("api.tailscale.com/{id}")
-}
-
-struct Issued {
-    token: String,
-    identity: String,
-    expires: i64,
-}
-
-struct Inner {
-    clock: Arc<ManualClock>,
-    /// The published keys that passes are verified with.
-    keys: Value,
-    identities: Vec<Identity>,
-    tokens: Vec<Issued>,
-    made: u32,
-    calls: Vec<Received>,
-    /// The answers that a test chose, by path: a body, or the status of a failure.
-    scripted: Vec<(String, Result<String, u16>)>,
 }
 
 type Shared = Arc<Mutex<Inner>>;
@@ -161,15 +133,8 @@ impl FakeTailscale {
     /// # Panics
     /// As [`Self::start`].
     pub async fn start_at(issuer_jwks: &str, clock: Arc<ManualClock>) -> Self {
-        let inner = Arc::new(Mutex::new(Inner {
-            clock,
-            keys: serde_json::from_str(issuer_jwks).expect("the file of keys"),
-            identities: Vec::new(),
-            tokens: Vec::new(),
-            made: 0,
-            calls: Vec::new(),
-            scripted: Vec::new(),
-        }));
+        let keys = serde_json::from_str(issuer_jwks).expect("the file of keys");
+        let inner = Arc::new(Mutex::new(Inner::new(keys, clock)));
         let local = std::net::Ipv4Addr::LOCALHOST;
         let (ca_pem, chain, key) = certificates(vec![local.to_string()]);
         let config = ServerConfig::builder_with_provider(Arc::new(default_provider()))
@@ -202,25 +167,30 @@ impl FakeTailscale {
         &self.origin
     }
 
-    /// A target for this server, whose parent is the identity `parent`.
+    /// A target for this server, whose parent is the identity `parent`. Its client trusts this
+    /// server alone.
     ///
     /// # Panics
     /// If `parent` is no client ID.
     #[must_use]
     pub fn target(&self, parent: &str) -> TailscaleTarget {
-        let ca = Some(self.ca_pem.as_bytes());
-        TailscaleTarget::new("tailnet-01", "item", TAILNET, parent, &self.origin, ca)
+        let origin = self.origin.parse().expect("the origin of the fake");
+        let client = github_http::client(Some(self.ca_pem.as_bytes())).expect("a client");
+        TailscaleTarget::new("tailnet-01", "item", TAILNET, parent, origin, client)
             .expect("a target of the fake")
     }
 
     /// Add an identity that trusts [`issuer`] for warden's parent subject. Its ID.
+    ///
+    /// # Panics
+    /// If Tailscale has no such scope.
     #[must_use]
     pub fn add_parent(&self, scopes: &[&str], tags: &[&str]) -> String {
         self.inner().add(
             ISSUER_URL,
             "warden:tailscale:parent",
             "warden-parent",
-            owned(scopes),
+            known(scopes),
             owned(tags),
         )
     }
@@ -228,12 +198,12 @@ impl FakeTailscale {
     /// Give the identity `id` other scopes and tags, as its owner can.
     ///
     /// # Panics
-    /// If there is no such identity.
+    /// If there is no such identity, or Tailscale has no such scope.
     pub fn change(&self, id: &str, scopes: &[&str], tags: &[&str]) {
         let mut inner = self.inner();
         let found = inner.identities.iter_mut().find(|i| i.id == id);
         let identity = found.expect("the identity");
-        (identity.scopes, identity.tags) = (owned(scopes), owned(tags));
+        (identity.scopes, identity.tags) = (known(scopes), owned(tags));
     }
 
     /// The identities there are now, oldest first.
@@ -242,23 +212,35 @@ impl FakeTailscale {
         self.inner().identities.clone()
     }
 
-    /// Every call so far, oldest first.
+    /// Every call that arrived so far, oldest first.
     #[must_use]
     pub fn calls(&self) -> Vec<Received> {
         self.inner().calls.clone()
     }
 
     /// Answer `status` to the next call whose path ends with `path`, or contains it if it ends
-    /// with a slash. The answer repeats the call's token and body.
+    /// with a slash, and do nothing else. The answer repeats the call's token and body.
     pub fn fail_next(&self, path: &str, status: u16) {
-        self.inner().scripted.push((path.to_owned(), Err(status)));
+        self.inner().fail_next(path, status);
     }
 
-    /// Answer `body` with status 200 to the next call that [`Self::fail_next`] would choose.
-    /// `<token>` in it becomes the call's token.
+    /// Answer `body` to the next call that [`Self::fail_next`] would choose, once the call is
+    /// done. A call that is refused is answered so instead. `<token>` in the body becomes the
+    /// call's token, and `<id>` the ID in the answer that `body` replaces.
     pub fn answer_next(&self, path: &str, body: &Value) {
-        let answer = Ok(body.to_string());
-        self.inner().scripted.push((path.to_owned(), answer));
+        self.answer_next_with_headers(path, &[], body);
+    }
+
+    /// [`Self::answer_next`], with `headers` too.
+    pub fn answer_next_with_headers(&self, path: &str, headers: &[(&str, &str)], body: &Value) {
+        self.inner().answer_next(path, headers, body);
+    }
+
+    /// Hold the answer to the next call that [`Self::fail_next`] would choose until the gate
+    /// opens. The call is in [`Self::calls`] and done by then: only its answer is late.
+    #[must_use]
+    pub fn hold_next(&self, path: &str) -> Gate {
+        self.inner().hold_next(path)
     }
 }
 
@@ -266,223 +248,11 @@ fn owned(texts: &[&str]) -> Vec<String> {
     texts.iter().map(|text| (*text).to_owned()).collect()
 }
 
-/// What a call is refused with.
-type Refused = (u16, String);
-
-fn refused<T>(status: u16, message: &str) -> Result<T, Refused> {
-    Err((status, message.to_owned()))
-}
-
-impl Inner {
-    fn add(
-        &mut self,
-        issuer: &str,
-        subject: &str,
-        description: &str,
-        scopes: Vec<String>,
-        tags: Vec<String>,
-    ) -> String {
-        self.made += 1;
-        let id = format!("TexampleCNTRL-k{}CNTRL", self.made);
-        self.identities.push(Identity {
-            id: id.clone(),
-            issuer: issuer.to_owned(),
-            subject: subject.to_owned(),
-            description: description.to_owned(),
-            scopes,
-            tags,
-            created: self.clock.now(),
-        });
-        id
+fn known(scopes: &[&str]) -> Vec<String> {
+    for scope in scopes {
+        assert!(scopes::is_known(scope), "Tailscale has no scope {scope}");
     }
-
-    fn scripted(&mut self, path: &str) -> Option<Result<String, u16>> {
-        let chosen = |wanted: &str| {
-            path.ends_with(wanted) || (wanted.ends_with('/') && path.contains(wanted))
-        };
-        let at = self.scripted.iter().position(|(path, _)| chosen(path))?;
-        Some(self.scripted.remove(at).1)
-    }
-
-    /// The claims of `pass`, if a published key signed it and it is valid now.
-    fn claims(&self, pass: &str) -> Option<Value> {
-        let decode = |text: &str| URL_SAFE_NO_PAD.decode(text).ok();
-        let (signed, signature) = pass.rsplit_once('.')?;
-        let (head, claims) = signed.split_once('.')?;
-        let head: Value = serde_json::from_slice(&decode(head)?).ok()?;
-        let keys = self.keys["keys"].as_array()?;
-        let key = keys.iter().find(|key| key["kid"] == head["kid"])?;
-        RsaPublicKeyComponents {
-            n: decode(key["n"].as_str()?)?,
-            e: decode(key["e"].as_str()?)?,
-        }
-        .verify(
-            &RSA_PKCS1_2048_8192_SHA256,
-            signed.as_bytes(),
-            &decode(signature)?,
-        )
-        .ok()?;
-        let claims: Value = serde_json::from_slice(&decode(claims)?).ok()?;
-        let now = self.clock.now();
-        let valid = claims["nbf"].as_i64()? <= now && now < claims["exp"].as_i64()?;
-        (head["alg"] == "RS256" && valid).then_some(claims)
-    }
-
-    fn exchange(&mut self, body: &[u8]) -> Result<Value, Refused> {
-        let field = |wanted: &str| {
-            url::form_urlencoded::parse(body)
-                .find(|(name, _)| name == wanted)
-                .map_or_default(|(_, value)| value.into_owned())
-        };
-        let id = field("client_id");
-        let claims = self.claims(&field("jwt"));
-        let trusted = self.identities.iter().find(|identity| {
-            claims.as_ref().is_some_and(|claims| {
-                identity.id == id
-                    && claims["iss"] == identity.issuer.as_str()
-                    && claims["sub"] == identity.subject.as_str()
-                    && claims["aud"] == audience(&id).as_str()
-            })
-        });
-        let Some(identity) = trusted else {
-            return refused(401, "invalid token");
-        };
-        let token = format!("{TOKEN_PREFIX}{}", hex::encode(rand_bytes()));
-        let scope = identity.scopes.join(" ");
-        self.tokens.push(Issued {
-            token: token.clone(),
-            identity: id,
-            expires: self.clock.now() + TOKEN_SECS,
-        });
-        Ok(json!({
-            "access_token": token,
-            "token_type": "Bearer",
-            "expires_in": TOKEN_SECS,
-            "scope": scope,
-        }))
-    }
-
-    /// The identity whose live token `bearer` is.
-    fn caller(&self, bearer: &str) -> Result<Identity, Refused> {
-        let token = bearer.strip_prefix("Bearer ").unwrap_or_default();
-        let now = self.clock.now();
-        let issued = self
-            .tokens
-            .iter()
-            .find(|issued| issued.token == token && now < issued.expires);
-        issued
-            .and_then(|issued| self.identities.iter().find(|i| i.id == issued.identity))
-            .cloned()
-            .ok_or_else(|| (401, "API token invalid".to_owned()))
-    }
-
-    fn create(&mut self, maker: &Identity, body: &[u8]) -> Result<Value, Refused> {
-        let Ok(asked) = serde_json::from_slice::<Value>(body) else {
-            return refused(400, "invalid body");
-        };
-        let texts = |member: &str| -> Vec<String> {
-            let list = asked[member].as_array().cloned().unwrap_or_default();
-            list.iter()
-                .filter_map(|v| v.as_str().map(str::to_owned))
-                .collect()
-        };
-        let text = |member: &str| asked[member].as_str().unwrap_or_default();
-        let (scopes, tags) = (texts("scopes"), texts("tags"));
-        if asked["keyType"] != "federated" || scopes.is_empty() {
-            return refused(400, "invalid key type or scopes");
-        }
-        let plain = |c: char| c.is_ascii_alphanumeric() || c == '-';
-        if !text("description").chars().all(plain) {
-            return refused(400, "description has invalid characters");
-        }
-        if let Some(scope) = scopes.iter().find(|scope| !maker.holds(scope)) {
-            return refused(403, &format!("actor cannot set scopes: [{scope}]"));
-        }
-        if let Some(tag) = tags.iter().find(|tag| !maker.tags.contains(tag)) {
-            let message = format!("requested tags [{tag}] are invalid or not permitted");
-            return refused(400, &message);
-        }
-        let needs_tag = |scope: &String| scope == "auth_keys" || scope == "devices:core";
-        if tags.is_empty() && scopes.iter().any(needs_tag) {
-            return refused(400, "tags are required for these scopes");
-        }
-        let (issuer, subject) = (text("issuer"), text("subject"));
-        let id = self.add(issuer, subject, text("description"), scopes, tags);
-        self.identity(&id)
-    }
-
-    fn identity(&self, id: &str) -> Result<Value, Refused> {
-        match self.identities.iter().find(|i| i.id == id) {
-            Some(identity) => Ok(identity.json()),
-            None => refused(404, "not found"),
-        }
-    }
-
-    fn delete(&mut self, id: &str) -> Result<Value, Refused> {
-        self.identity(id)?;
-        self.identities.retain(|identity| identity.id != id);
-        self.tokens.retain(|issued| issued.identity != id);
-        Ok(json!({}))
-    }
-
-    fn answer(&mut self, call: &Received) -> Result<Value, Refused> {
-        let path = call.path_and_query.split('?').next().unwrap_or_default();
-        let bearer = call.headers.get(header::AUTHORIZATION);
-        let bearer = bearer.and_then(|v| v.to_str().ok()).unwrap_or_default();
-        match self.scripted(path) {
-            Some(Err(status)) => {
-                let body = String::from_utf8_lossy(&call.body);
-                return refused(status, &format!("refused [{bearer}] {body}"));
-            }
-            Some(Ok(body)) => {
-                let token = bearer.strip_prefix("Bearer ").unwrap_or_default();
-                let body = body.replace("<token>", token);
-                return Ok(serde_json::from_str(&body).expect("JSON"));
-            }
-            None => {}
-        }
-        if path == "/api/v2/oauth/token-exchange" {
-            return self.exchange(&call.body);
-        }
-        let caller = self.caller(bearer)?;
-        let keys = path
-            .strip_prefix("/api/v2/tailnet/")
-            .and_then(|rest| rest.split_once("/keys"));
-        let Some((tailnet, id)) = keys else {
-            return Ok(json!({}));
-        };
-        if tailnet != TAILNET && tailnet != "-" {
-            return refused(404, "tailnet not found");
-        }
-        let reads = call.method == Method::GET.as_str();
-        let needed = if reads {
-            "federated_keys:read"
-        } else {
-            "federated_keys"
-        };
-        if !caller.holds(needed) {
-            return refused(403, "calling actor does not have enough permissions");
-        }
-        match (call.method.as_str(), id.strip_prefix('/')) {
-            ("POST", None) => self.create(&caller, &call.body),
-            ("GET", None) => {
-                let mut listed: Vec<Value> = self.identities.iter().map(Identity::json).collect();
-                // Of another kind, which has no subject.
-                listed.push(json!({"id": "kauthCNTRL", "keyType": "auth",
-                    "created": "2026-01-01T00:00:00Z"}));
-                Ok(json!({"keys": listed}))
-            }
-            ("GET", Some(id)) => self.identity(id),
-            ("DELETE", Some(id)) => self.delete(id),
-            _ => refused(405, "method not allowed"),
-        }
-    }
-}
-
-fn rand_bytes() -> [u8; 16] {
-    let mut bytes = [0; 16];
-    getrandom::fill(&mut bytes).expect("random bytes");
-    bytes
+    owned(scopes)
 }
 
 async fn handle(State(shared): State<Shared>, request: Request) -> Response {
@@ -494,12 +264,21 @@ async fn handle(State(shared): State<Shared>, request: Request) -> Response {
         headers: parts.headers,
         body: body.map_or_default(|b| b.to_bytes().to_vec()),
     };
-    let mut inner = shared.lock().expect("fake Tailscale poisoned");
-    let (status, answer) = match inner.answer(&call) {
-        Ok(answer) => (200, answer),
-        Err((status, message)) => (status, json!({"message": message})),
+    let (Answer(status, headers, body), gate) = {
+        let mut inner = shared.lock().expect("fake Tailscale poisoned");
+        let (answer, gate) = (inner.answer(&call), inner.gate(&call));
+        inner.calls.push(call);
+        (answer, gate)
     };
-    inner.calls.push(call);
+    if let Some(gate) = gate {
+        gate.opened().await;
+    }
     let status = StatusCode::from_u16(status).expect("a status");
-    (status, axum::Json(answer)).into_response()
+    let mut answer = (status, axum::Json(body)).into_response();
+    for (name, value) in headers {
+        let name = HeaderName::try_from(name).expect("a header name");
+        let value = HeaderValue::try_from(value).expect("a header value");
+        answer.headers_mut().insert(name, value);
+    }
+    answer
 }

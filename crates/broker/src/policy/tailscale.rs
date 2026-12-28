@@ -8,13 +8,14 @@ use zeroize::Zeroizing;
 use super::{PolicyError, digest_parts};
 use crate::github_http;
 
-/// Where Tailscale's API is, unless the item says otherwise.
+/// Where Tailscale's API is. No item can say otherwise: another host could use the passes that
+/// it gets at the real service.
 const ORIGIN: &str = "https://api.tailscale.com";
 /// The longest description, in bytes.
 const MAX_DESCRIPTION: usize = 256;
 
 /// The fields of the item, by label.
-pub(super) const FIELDS: &[&str] = &["tailnet", "parent", "origin", "description"];
+pub(super) const FIELDS: &[&str] = &["tailnet", "parent", "description"];
 
 /// A validated tailnet.
 #[derive(Debug, Clone)]
@@ -24,9 +25,9 @@ pub struct TailscaleTarget {
     /// The client ID of the parent identity, whose scopes and tags are the most that warden
     /// can give a call.
     pub parent: String,
-    /// Where the API is.
+    /// Where the API is: at Tailscale, except in tests.
     pub origin: Url,
-    /// HTTPS only, with no proxy, redirect or retry.
+    /// HTTPS only, with no proxy, redirect or retry. The targets of one backend share it.
     pub client: Client,
     /// What an approval and a rule are bound to: the item, the origin, the tailnet and the
     /// parent.
@@ -34,19 +35,17 @@ pub struct TailscaleTarget {
 }
 
 impl TailscaleTarget {
-    /// The target of the item `id`, titled `name`. `ca_pem` holds the only CAs to trust, for a
-    /// server that stands in for Tailscale; `None` trusts those of the system.
+    /// The target of the item `id`, titled `name`, at `origin`, which `client` calls.
     ///
     /// # Errors
-    /// [`PolicyError::Invalid`] naming the field that cannot be used, or
-    /// [`PolicyError::Unavailable`] if no TLS client can be made.
-    pub fn new(
+    /// [`PolicyError::Invalid`] naming the field that cannot be used.
+    pub(crate) fn new(
         name: &str,
         id: &str,
         tailnet: &str,
         parent: &str,
-        origin: &str,
-        ca_pem: Option<&[u8]>,
+        origin: Url,
+        client: Client,
     ) -> Result<Self, PolicyError> {
         if !is_tailnet(tailnet) {
             return Err(invalid(
@@ -62,30 +61,22 @@ impl TailscaleTarget {
                 "must be the client ID of a federated identity: letters, digits and hyphens",
             ));
         }
-        let url = Url::parse(origin)
-            .ok()
-            .filter(|url| url.scheme() == "https" && url.origin().ascii_serialization() == origin)
-            .ok_or_else(|| {
-                let reason = "must be a canonical https origin, without a path or a slash at the \
-                              end";
-                invalid(name, "origin", reason)
-            })?;
-        let client = github_http::client(ca_pem)
-            .map_err(|_| PolicyError::Unavailable("no TLS client could be made".to_owned()))?;
+        let at = origin.origin().ascii_serialization();
         Ok(Self {
             tailnet: tailnet.to_owned(),
             parent: parent.to_owned(),
-            origin: url,
+            origin,
             client,
-            destination: digest_parts(["tailscale-v1", id, origin, tailnet, parent]),
+            destination: digest_parts(["tailscale-v1", id, &at, tailnet, parent]),
         })
     }
 
-    /// The target of the item `id`, titled `name`. `field` gives a field by its label, if the
-    /// item has it.
+    /// The target of the item `id`, titled `name`, which `client` calls. `field` gives a field
+    /// by its label, if the item has it.
     pub(super) fn parse(
         name: &str,
         id: &str,
+        client: Client,
         mut field: impl FnMut(&str) -> Result<Option<Zeroizing<String>>, PolicyError>,
     ) -> Result<Self, PolicyError> {
         let mut required = |label: &str| {
@@ -100,10 +91,16 @@ impl TailscaleTarget {
             let reason = "must be one line of at most 256 bytes, without hidden characters";
             return Err(invalid(name, "description", reason));
         }
-        let origin = field("origin")?;
-        let origin = origin.as_ref().map_or(ORIGIN, |text| text.as_str());
-        Self::new(name, id, &tailnet, &parent, origin, None)
+        let origin = Url::parse(ORIGIN)
+            .map_err(|_| PolicyError::Unavailable("Tailscale has no usable origin".to_owned()))?;
+        Self::new(name, id, &tailnet, &parent, origin, client)
     }
+}
+
+/// A client for Tailscale's API: HTTPS only, with no proxy, redirect or retry.
+pub(super) fn client() -> Result<Client, PolicyError> {
+    github_http::client(None)
+        .map_err(|_| PolicyError::Unavailable("no TLS client could be made".to_owned()))
 }
 
 fn invalid(item: &str, field: &str, reason: &str) -> PolicyError {
@@ -142,14 +139,14 @@ mod tests {
     const PARENT: &str = "TexampleCNTRL-k1CNTRL";
 
     fn parse(id: &str, fields: &[(&str, &str)]) -> Result<TailscaleTarget, PolicyError> {
-        TailscaleTarget::parse("tailnet-01", id, |label| {
+        TailscaleTarget::parse("tailnet-01", id, super::client()?, |label| {
             let found = fields.iter().find(|(name, _)| *name == label);
             Ok(found.map(|(_, value)| Zeroizing::new((*value).to_owned())))
         })
     }
 
     #[test]
-    fn a_target_without_an_origin_is_tailscales() {
+    fn a_target_is_at_tailscale() {
         let fields = [("tailnet", "example.ts.net"), ("parent", PARENT)];
         let target = parse("item", &fields).unwrap();
         assert_eq!(target.origin.as_str(), "https://api.tailscale.com/");
@@ -173,12 +170,6 @@ mod tests {
             destination("other", "example.ts.net", PARENT, &[]),
             destination("item", "other.ts.net", PARENT, &[]),
             destination("item", "example.ts.net", "k2CNTRL", &[]),
-            destination(
-                "item",
-                "example.ts.net",
-                PARENT,
-                &[("origin", "https://api.example.org")],
-            ),
         ] {
             assert_ne!(other, base);
         }
@@ -198,11 +189,6 @@ mod tests {
             ("parent", "k1&jwt=x"),
             ("parent", "../k1"),
             ("parent", long.as_str()),
-            ("origin", "http://api.example.org"),
-            ("origin", "https://api.example.org/"),
-            ("origin", "https://user@api.example.org"),
-            ("origin", "https://API.example.org"),
-            ("origin", ""),
             ("description", "two\nlines"),
             ("description", long.as_str()),
         ] {

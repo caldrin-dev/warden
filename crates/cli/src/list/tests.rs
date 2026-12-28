@@ -9,7 +9,9 @@ use warden_broker_proto::offers::{
 };
 use zeroize::Zeroizing;
 
-use super::{Fetched, Repository, checkout_repository, fetch, json_output, json_text, render, run};
+use super::{
+    Fetched, Repository, checkout_repository, fetch, json_output, json_text, render, render_at, run,
+};
 use crate::client::{Auth, Client, OffersError, read_offer};
 use crate::{EXIT_ERROR, EXIT_USAGE, Exit};
 
@@ -156,7 +158,7 @@ fn render_a_tailnet_with_and_without_its_ceiling() {
     };
     let mut line = |tailnet: &TailscaleOffer| {
         offers.tailscale = vec![tailnet.clone()];
-        render(&offers, None)
+        render_at(&offers, None, 1_700_000_000)
     };
     let start = "Tailscale: tailnet-01: tailnet example.ts.net";
     assert_eq!(
@@ -176,6 +178,28 @@ fn render_a_tailnet_with_and_without_its_ceiling() {
     offers.unavailable = vec![OfferPart::Tailscale];
     let text = render(&offers, None);
     assert_eq!(text, "Tailscale: could not be read\n");
+}
+
+#[test]
+fn render_says_when_an_old_ceiling_was_read() {
+    let read_at = 1_700_000_000;
+    let mut offers = empty();
+    offers.tailscale = vec![TailscaleOffer {
+        name: "tailnet-01".parse().unwrap(),
+        tailnet: "example.ts.net".to_owned(),
+        scopes: vec!["dns".to_owned()],
+        tags: vec!["tag:ci".to_owned()],
+        read_at: Some(read_at),
+    }];
+    let fresh = "Tailscale: tailnet-01: tailnet example.ts.net, may be given: dns (tag:ci)";
+    // The next read may be late, and the clocks of the two machines can differ.
+    for age in [-3600, 0, 600, 1200] {
+        let text = render_at(&offers, None, read_at + age);
+        assert_eq!(text, format!("{fresh}\n"), "{age}");
+    }
+    let old = render_at(&offers, None, read_at + 1201);
+    let when = crate::local_time(read_at);
+    assert_eq!(old, format!("{fresh}, as last read at {when}\n"));
 }
 
 #[test]

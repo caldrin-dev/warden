@@ -136,6 +136,12 @@ pub struct TailscaleOffer {
     pub read_at: Option<i64>,
 }
 
+impl TailscaleOffer {
+    /// How often a broker reads the scopes and tags, in seconds. Much older ones are those of a
+    /// broker that cannot read them any more.
+    pub const REFRESH_SECS: i64 = 600;
+}
+
 /// Whether a capability exists on this broker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Availability {

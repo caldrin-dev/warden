@@ -1381,11 +1381,12 @@ is. There is no limit on how often an agent asks, so this call is never answered
 }
 ```
 
-- `tailscale` lists each [tailnet](1password-items.md#tailscale-target) that warden can sign in to, with the most that a
-  call to it can be given: `scopes` and `tags`, as Tailscale said at `read_at` (Unix seconds).
-  warden reads them every ten minutes. While `read_at` is `null` it has not read them yet, and both
-  lists are empty, which means unknown. The field is left out when there is no tailnet, and by older
-  brokers. No request for a Tailscale call exists yet.
+- `tailscale` lists each valid [Tailscale target](1password-items.md#tailscale-target), whether warden could
+  sign in to it or not, with the most that a call to it can be given: `scopes` and `tags`, as Tailscale said
+  at `read_at` (Unix seconds). warden reads them every ten minutes, and a minute after a read that failed.
+  An older `read_at` means that warden cannot read them any more, and they may have changed. While
+  `read_at` is `null` it has not read them yet, and both lists are empty, which means unknown.
+  The field is left out when there is no such target, and by older brokers. No request for a Tailscale call exists yet.
 - A target or secret the owner marked `list=name` appears with `destination` or
   `origin` set to `null`; one marked `list=hidden`, or with an invalid `list` value, is
   absent. Hiding changes only what

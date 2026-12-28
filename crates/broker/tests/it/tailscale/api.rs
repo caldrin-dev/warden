@@ -1,10 +1,10 @@
 //! The calls by which warden gets a token for one approved call.
 
-use serde_json::json;
+use serde_json::{Value, json};
 use warden_broker::issuer::Issuer;
 use warden_broker::policy::TailscaleTarget;
-use warden_broker::tailscale::{Api, Child, Refusal, Token};
-use warden_broker::testkit::tailscale::{FakeTailscale, ISSUER_URL, TAILNET, TOKEN_PREFIX, issuer};
+use warden_broker::tailscale::{Api, Child, Listed, Listing, Refusal, Token};
+use warden_broker::testkit::tailscale::{FakeTailscale, ISSUER_URL, TOKEN_PREFIX, issuer};
 use warden_broker::testkit::{ManualClock, TEST_START};
 use warden_broker_proto::Id;
 
@@ -87,12 +87,146 @@ async fn a_parent_token_then_a_child_then_its_token() {
     let refused = api.read(&token, &id).await.unwrap_err();
     assert_eq!(refused, Refusal(Some(403), None));
 
-    let children = api.children(&parent).await.unwrap();
-    let [child] = children.as_slice() else {
-        panic!("the parent and the auth key are no children: {children:?}");
+    // The parent and the auth key are no children.
+    let listed = Listed {
+        id,
+        request,
+        created: TEST_START,
     };
-    assert_eq!((&child.id, &child.subject), (&id, &made.subject));
-    assert_eq!(child.created, TEST_START);
+    assert_eq!(api.children(&parent).await, Ok(only(listed)));
+}
+
+/// A list of `child` alone.
+fn only(child: Listed) -> Listing {
+    Listing {
+        children: vec![child],
+        skipped: 0,
+    }
+}
+
+/// Another warden, or the owner, can have identities that look like a child of this one.
+#[tokio::test]
+async fn only_what_this_warden_made_is_its_child() {
+    let setup = Setup::new(SCOPES).await;
+    let api = setup.api();
+    let parent = api.parent().await.unwrap();
+    let request = Id::random();
+    let id = create(&api, &parent, &request, &["devices:core:read"], &[])
+        .await
+        .unwrap();
+    let time = "2026-12-27T10:00:00Z";
+    let mine = json!({"id": id, "keyType": "federated", "created": time,
+        "issuer": ISSUER_URL, "subject": subject(&request)});
+    let with = |member: &str, value: Value| {
+        let mut key = mine.clone();
+        key[member] = value;
+        key
+    };
+    let listed = async |other: Value| {
+        // The other one comes first, and does not hide this one.
+        let keys = json!({"keys": [other, mine]});
+        setup.fake.answer_next("/keys", &keys);
+        let listing = api.children(&parent).await.unwrap();
+        assert_eq!(listing.children.len(), 1, "{other}: {listing:?}");
+        assert_eq!(listing.children[0].request, request);
+        listing.skipped
+    };
+    for other in [
+        with("issuer", json!("https://other.example.org")),
+        with("subject", json!("warden:tailscale:parent")),
+        with("subject", json!("warden:tailscale:calls")),
+        // Deleted already.
+        with("invalid", json!(true)),
+        with("revoked", json!(time)),
+        json!({"id": "k1", "keyType": "auth", "created": time}),
+        json!({"id": "k1", "keyType": "client", "created": time}),
+    ] {
+        assert_eq!(listed(other.clone()).await, 0, "{other}");
+    }
+    // Each of these can be a child, of which warden cannot say enough.
+    for other in [
+        with("subject", json!("warden:tailscale:call:*")),
+        with("subject", json!(format!("{}0", subject(&request)))),
+        with("subject", json!("")),
+        with("subject", Value::Null),
+        with("subject", json!(1)),
+        with("issuer", Value::Null),
+        with("created", Value::Null),
+        with("created", json!("yesterday")),
+        with("id", json!("../k1")),
+        with("id", Value::Null),
+        json!({"id": "k1", "created": time}),
+        json!("k1"),
+    ] {
+        assert_eq!(listed(other.clone()).await, 1, "{other}");
+    }
+    // What is no list at all is refused.
+    for nothing in [json!({}), json!({"keys": null}), json!({"keys": {}})] {
+        setup.fake.answer_next("/keys", &nothing);
+        let refused = api.children(&parent).await;
+        assert_eq!(refused, Err(Refusal(None, None)), "{nothing}");
+    }
+}
+
+/// Tailscale still answers a read of a deleted identity.
+#[tokio::test]
+async fn a_deleted_identity_is_neither_read_nor_listed() {
+    let setup = Setup::new(SCOPES).await;
+    let api = setup.api();
+    let parent = api.parent().await.unwrap();
+    let id = create(&api, &parent, &Id::random(), &["devices:core:read"], &[])
+        .await
+        .unwrap();
+    api.read(&parent, &id).await.unwrap();
+    api.delete(&parent, &id).await.unwrap();
+    let unusable = Err(Refusal(None, None));
+    assert_eq!(api.read(&parent, &id).await, unusable);
+    let gone = api.children(&parent).await.unwrap();
+    assert_eq!((gone.children.len(), gone.skipped), (0, 0));
+    let revoked = json!({"scopes": ["dns"], "revoked": "2026-12-27T10:00:00Z"});
+    setup.fake.answer_next(&setup.target.parent, &revoked);
+    assert_eq!(api.read(&parent, &setup.target.parent).await, unusable);
+}
+
+/// A child that Tailscale made otherwise than asked could do more than was approved.
+#[tokio::test]
+async fn a_child_made_otherwise_than_asked_is_deleted_and_refused() {
+    let setup = Setup::new(SCOPES).await;
+    let api = setup.api();
+    let parent = api.parent().await.unwrap();
+    let request = Id::random();
+    let right = json!({"id": "<id>", "scopes": ["devices:core:read"], "tags": ["tag:ci"],
+        "subject": subject(&request)});
+    let make = || create(&api, &parent, &request, &["devices:core:read"], &["tag:ci"]);
+    for (member, value) in [
+        ("scopes", json!(["devices:core"])),
+        ("scopes", json!(["devices:core:read", "dns"])),
+        ("scopes", json!([])),
+        ("scopes", Value::Null),
+        ("scopes", json!("devices:core:read")),
+        ("tags", json!(["tag:ci", "tag:prod"])),
+        ("tags", Value::Null),
+        ("subject", json!("warden:tailscale:call:*")),
+    ] {
+        let mut wrong = right.clone();
+        wrong[member] = value;
+        setup.fake.answer_next("/keys", &wrong);
+        assert_eq!(make().await, Err(Refusal(None, None)), "{wrong}");
+        assert_eq!(setup.fake.identities().len(), 1, "{wrong}");
+    }
+    // It is refused also if it cannot be deleted.
+    let mut wrong = right.clone();
+    wrong["scopes"] = json!(["devices:core"]);
+    setup.fake.answer_next("/keys", &wrong);
+    setup.fake.fail_next("/keys/", 503);
+    assert_eq!(make().await, Err(Refusal(None, None)));
+    assert_eq!(setup.fake.identities().len(), 2);
+
+    // Tailscale documents the subject, but was not seen to answer it.
+    let mut unsaid = right;
+    unsaid.as_object_mut().unwrap().remove("subject");
+    setup.fake.answer_next("/keys", &unsaid);
+    make().await.unwrap();
 }
 
 #[tokio::test]
@@ -205,10 +339,12 @@ async fn no_answer_is_a_refusal_without_a_status() {
     setup.fake.fail_next("/token-exchange", 302);
     let refused = setup.api().parent().await.unwrap_err();
     assert_eq!(refused, Refusal(Some(302), None));
-    // Without the fake's CA, there is no connection to it.
-    let (parent, origin) = (&setup.target.parent, setup.fake.origin());
-    let untrusted =
-        TailscaleTarget::new("tailnet-01", "item", TAILNET, parent, origin, None).unwrap();
+    // A client that trusts another CA has no connection to it.
+    let other = FakeTailscale::start(&setup.issuer.jwks(None).unwrap()).await;
+    let untrusted = TailscaleTarget {
+        client: other.target(&setup.target.parent).client,
+        ..setup.target.clone()
+    };
     let refused = Api::new(&untrusted, &setup.issuer, &setup.clock)
         .parent()
         .await;
@@ -228,23 +364,24 @@ async fn an_answer_that_warden_cannot_use_is_a_refusal_without_a_status() {
         json!({"scopes": ["dns"], "tags": ["<token>"]}),
         json!({"scopes": ["dns\u{202e}"]}),
         json!({"scopes": "dns"}),
+        // A parent always has a scope: this is another kind of answer.
+        json!({}),
+        json!({"scopes": null, "tags": []}),
+        json!({"scopes": [], "tags": ["tag:ci"]}),
         json!({"scopes": ["dns"], "more": "a".repeat(256 * 1024)}),
     ] {
         fake.answer_next(id, &entry);
         assert_eq!(api.read(&parent, id).await.unwrap_err(), unusable);
     }
-    let subject = "warden:tailscale:call:0";
-    let time = "2026-12-27T10:00:00Z";
-    // A child that cannot be deleted, or an identity that may be one, is not left out.
-    for key in [
-        json!({"id": "k1", "keyType": "federated", "created": time}),
-        json!({"id": "k1", "created": time}),
-        json!({"id": "k1", "keyType": "federated", "subject": subject}),
-        json!({"id": "../k1", "keyType": "federated", "subject": subject, "created": time}),
+    // It need not have a tag.
+    for entry in [
+        json!({"scopes": ["dns"]}),
+        json!({"scopes": ["dns"], "tags": null}),
+        json!({"scopes": ["dns"], "tags": []}),
     ] {
-        fake.answer_next("/keys", &json!({"keys": [key]}));
-        let refused = api.children(&parent).await.unwrap_err();
-        assert_eq!(refused, unusable, "{key}");
+        fake.answer_next(id, &entry);
+        let ceiling = api.read(&parent, id).await.unwrap();
+        assert_eq!((ceiling.scopes.len(), ceiling.tags.len()), (1, 0));
     }
     fake.answer_next("/keys", &json!({"id": "<token>/../k1"}));
     let made = create(&api, &parent, &Id::random(), &["devices:core:read"], &[]).await;

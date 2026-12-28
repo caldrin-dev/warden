@@ -43,8 +43,8 @@ async fn stage(tailnet: &str, kind: &str, more: (&str, &str)) -> (bool, String) 
 /// Staging reads each item back from the catalog, as the broker does.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_tailnet_is_staged_without_a_credential() {
-    let origin = ("origin", "https://api.example.org");
-    let (staged, said) = stage("example.ts.net", "URL", origin).await;
+    let note = ("description", "the lab");
+    let (staged, said) = stage("example.ts.net", "STRING", note).await;
     assert!(staged && said.contains("revision "), "{said}");
 }
 
@@ -52,6 +52,10 @@ async fn a_tailnet_is_staged_without_a_credential() {
 async fn a_tailnet_that_cannot_be_used_is_not_staged() {
     let note = ("description", "the lab");
     let (staged, said) = stage("../keys", "STRING", note).await;
+    assert!(!staged, "{said}");
+    // It is always at Tailscale.
+    let elsewhere = ("origin", "https://api.example.org");
+    let (staged, said) = stage("example.ts.net", "URL", elsewhere).await;
     assert!(!staged, "{said}");
     // A secret has no place in it, whatever its label.
     let (staged, said) = stage("example.ts.net", "CONCEALED", note).await;

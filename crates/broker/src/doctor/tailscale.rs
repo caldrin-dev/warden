@@ -75,9 +75,21 @@ async fn parent(what: &str, target: &TailscaleTarget, issuer: &Issuer, clock: &d
         Err(Refusal(None, _)) => return no_answer(what),
     };
     match api.read(&token, &target.parent).await {
-        Ok(ceiling) if ceiling.makes_identities() => {
-            Check::pass(NAME, format!("{what}: {}", held(&ceiling)))
-        }
+        Ok(ceiling) if ceiling.makes_identities() => match ceiling.broadest() {
+            None => Check::pass(NAME, format!("{what}: {}", held(&ceiling))),
+            Some(broadest) => Check::could_not_check(
+                NAME,
+                format!(
+                    "{what}: {} The scope `{broadest}` also covers the identities, which are \
+                     warden's own, so a call that warden does not know gets nothing of it.",
+                    held(&ceiling)
+                ),
+                format!(
+                    "At Tailscale, give the parent identity the scopes that calls may need one by \
+                     one instead of `{broadest}`, and `federated_keys`. {SETUP}"
+                ),
+            ),
+        },
         // It cannot read itself without that scope either.
         Ok(_) | Err(Refusal(Some(403), _)) => Check::could_not_check(
             NAME,
@@ -120,7 +132,7 @@ fn no_answer(what: &str) -> Check {
     Check::could_not_check(
         NAME,
         format!("{what}: Tailscale gave no answer that warden can use."),
-        "Make sure that warden can reach the target's origin on port 443, then run doctor again. \
-         The log says more.",
+        "Make sure that warden can reach api.tailscale.com on port 443, then run doctor again. The \
+         log says more.",
     )
 }

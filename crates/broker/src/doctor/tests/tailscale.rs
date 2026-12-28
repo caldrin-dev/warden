@@ -70,6 +70,22 @@ async fn a_parent_without_federated_keys_warns() {
     }
 }
 
+/// Such a scope holds warden's own, so a call that warden does not know gets nothing of it.
+#[tokio::test]
+async fn a_parent_with_every_scope_at_once_warns() {
+    for (scopes, broad) in [
+        (&["all"][..], "`all`"),
+        (&["federated_keys", "all:read", "dns"], "`all:read`"),
+    ] {
+        let (fake, _tailscale, _) = doctor(scopes).await;
+        let found = parent_check(&fake).await;
+        assert_eq!(found.status, Status::CouldNotCheck, "{found:?}");
+        assert!(found.detail.contains(broad), "{found:?}");
+        let action = found.action.unwrap();
+        assert!(action.contains("one by one"), "{action}");
+    }
+}
+
 #[tokio::test]
 async fn a_target_without_an_issuer_fails() {
     let (fake, tailscale, _) = doctor(&["federated_keys"]).await;
