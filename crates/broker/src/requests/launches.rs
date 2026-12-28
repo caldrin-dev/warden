@@ -311,9 +311,18 @@ async fn retire(
     }))
 }
 
-/// Close in `tx`, at `now`, the launches of the trusted app `app` whose lease goes on. The app gets
-/// the role `launcher` again after a time without it, in which they were not live, and the new
-/// role must not revive them. One whose lease is over cannot come back.
+/// How long ago the lease of a launch can have ended for [`close_launches_of`] to close it, in
+/// seconds.
+const LEASES_OF_LATE: i64 = 86_400;
+
+/// Close in `tx`, at `now`, the launches of the trusted app `app` whose lease goes on or ended
+/// within [`LEASES_OF_LATE`]. The app gets the role `launcher` again after a time without it, in
+/// which they were not live, and the new role must not revive them.
+///
+/// A lease that is over goes on again if `now` is of a clock that runs ahead and is corrected
+/// later. So a launch can come back only if the clock was ahead by more than [`LEASES_OF_LATE`],
+/// and is corrected to a time before its lease ends. Earlier ones are left as they are: closing
+/// them would write an entry for every launch that the app ever had.
 ///
 /// The caller commits the entries of each, and then calls [`Requests::forget_launch`].
 ///
@@ -325,18 +334,26 @@ pub(super) async fn close_launches_of(
     now: i64,
 ) -> Result<Vec<Retired>, RequestError> {
     let open = sqlx::query(
-        "SELECT generation FROM proxy_launches l WHERE principal = $1 AND confirmed_before > $2
+        "SELECT generation, confirmed_before <= $2 AS is_lapsed FROM proxy_launches l
+         WHERE principal = $1 AND confirmed_before > $3
          AND NOT EXISTS (SELECT 1 FROM proxy_closed c
                          WHERE (c.principal, c.generation) = (l.principal, l.generation))",
     )
     .bind(principal(app))
     .bind(now)
+    .bind(now.saturating_sub(LEASES_OF_LATE))
     .fetch_all(&mut **tx)
     .await?;
     let mut retired = Vec::with_capacity(open.len());
     for row in &open {
         let generation = parse(row, "generation")?;
-        retired.extend(retire(tx, app, &generation, Ending::Closed, now).await?);
+        // The cause that the sweep would have stored.
+        let ending = if row.try_get("is_lapsed")? {
+            Ending::Lapsed
+        } else {
+            Ending::Closed
+        };
+        retired.extend(retire(tx, app, &generation, ending, now).await?);
     }
     Ok(retired)
 }

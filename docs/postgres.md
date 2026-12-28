@@ -433,8 +433,9 @@ A row is of an agent or of an app, which the database checks. That of an agent h
 That of an app has none of those six, which can now be null for it, and has all of the others.
 
 It deletes nothing, and every launch that is there stays as it is. PostgreSQL writes the table again for the new
-columns. Two more indexes, by `principal` with the end of the lease and with the session, keep the broker from
-reading every launch that an app ever had. The service role needs no new privilege.
+columns. Two more indexes keep the broker from reading every launch that an app ever had: by `principal` with the
+end of the lease, for the sweep that ends launches, and by `principal` with the session, for registering one. The
+service role needs no new privilege.
 
 Last, it changes `broker_identity.version` from 10, which 0018 sets, to 11, the only value that the table
 then takes. Fresh installations and offline SQLite imports apply it themselves. For an existing

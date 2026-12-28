@@ -6,9 +6,11 @@ named by the app's ID, so an app that later gets the name of a removed one share
 only while its lease goes on, the app is trusted and the app holds the role, which is checked in the transaction
 that approves or sends a call. A call of an app is approved only for a launch that is in the records. The broker's
 sweep closes the launches of an app without the role, also those that asked for nothing. If the owner gives the
-role again before the next sweep, the transaction that stores the new role closes them first. So no launch, and
-no call approved for one, counts again after a time without the role. A role that is given again before it ends
-goes on, and so do its launches. No rating changes. The state version rises to 11, by migration 0019, and going
+role again before the next sweep, the transaction that stores the new role closes them first, with those whose
+lease ended within the last day: if the clock ran ahead, a lease that looked over goes on once it is corrected.
+So no launch, and no call approved for one, counts again after a time without the role, unless the clock was more
+than a day ahead when the role was given again and is then set back to before the lease ended. A role that is
+given again before it ends goes on, and so do its launches. No rating changes. The state version rises to 11, by migration 0019, and going
 back means restoring the backup.
 
 **2026-12-28, enrolling what a launcher may ask for.** The operator can store, for a trusted app with the role

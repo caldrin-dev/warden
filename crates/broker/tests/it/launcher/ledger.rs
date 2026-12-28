@@ -467,6 +467,39 @@ async fn a_role_given_again_after_a_gap_revives_no_launch() {
     }
 }
 
+/// A clock that runs ahead makes leases look over, and they go on again once it is corrected.
+#[tokio::test]
+async fn a_corrected_clock_revives_no_launch_across_a_gap_in_the_role() {
+    let (broker, _) = with_agent().await;
+    let app = TrustedAppKey::new(&broker, "desk-app");
+    trust(&broker, &app, AppRole::Launcher).await;
+    let who = trusted(&broker, &app).await;
+    // Its lease has been over for a day at the end, so it stays as it is.
+    launch(&broker, &who).await;
+    broker.clock.advance(86400 + LEASE);
+    trust(&broker, &app, AppRole::Launcher).await;
+    let started = broker.clock.now();
+    let idle = launch(&broker, &who).await;
+    let generation = launch(&broker, &who).await;
+    let op = approved(&broker, &who, &generation).await;
+    remove(&broker, "desk-app", Some(AppRole::Launcher)).await;
+
+    broker.clock.advance(LEASE);
+    trust(&broker, &app, AppRole::Launcher).await;
+    let by = stored_ending(&broker, &op).await;
+    broker.clock.set(started + 1);
+    is_dead(&broker, &op).await;
+    let late = broker.approve_call(&call(&broker, &who, &idle)).await;
+    assert!(matches!(late, Err(Error::Refused)), "{late:?}");
+    let mut expected = [idle, generation].map(|ended| (named(&who), ended.to_string()));
+    expected.sort();
+    assert_eq!(closed(&broker).await, expected);
+    assert_eq!(by.as_deref(), Some("launch not renewed"));
+
+    let next = launch(&broker, &who).await;
+    approved(&broker, &who, &next).await;
+}
+
 /// The role goes on when the owner approves it again, and is over once that can be stored.
 #[tokio::test]
 async fn a_role_that_ends_while_it_is_given_again_revives_no_launch() {
