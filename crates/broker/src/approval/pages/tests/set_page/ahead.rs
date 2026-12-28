@@ -65,7 +65,7 @@ fn deploy() -> PendingView {
     asked(Action::DeployJob, Some("web"))
 }
 
-fn read() -> PendingView {
+pub(in crate::approval::pages::tests) fn read() -> PendingView {
     asked(Action::ReadJob, Some("web"))
 }
 
@@ -77,7 +77,7 @@ fn target(view: &PendingView) -> RuleTarget {
 }
 
 /// `deploy`, where approving replaces the rule that the owner has for the same calls.
-fn replacing() -> PendingView {
+pub(in crate::approval::pages::tests) fn replacing() -> PendingView {
     let mut view = deploy();
     let (mut rule, _) = page_fixture();
     rule.scope.target = target(&view);

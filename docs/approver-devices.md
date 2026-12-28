@@ -4,10 +4,10 @@ An approver device is a phone, or another device, that holds a P-256 key in its 
 can sign an approval with it. This document gives the exact bytes of what an approver device and
 the broker sign, and the rules for accepting them, for whoever writes the approver device's side.
 
-**An approver device can be [enrolled](#enrolling), and cannot approve anything yet.** Of the
-messages below, the broker sends only the enrolled one. It sends no statement or outcome, and
-accepts no decision, so what this document says of statements, decisions and outcomes is defined
-here and enforced when decisions are added.
+**An approver device can be [enrolled](#enrolling) and can show a waiting request, and cannot
+approve anything yet.** Of the messages below, the broker sends the enrolled one and
+[the statement](#getting-a-statement). It sends no outcome, and accepts no decision, so what this
+document says of decisions and outcomes is defined here and enforced when decisions are added.
 
 An approver device is not a [trusted device](trusted-devices.md), which is a machine that
 asks for access under its Tailscale identity.
@@ -105,6 +105,83 @@ A statement does not hold the text of the request, only `display`, the SHA-256 o
 UTF-8 bytes. The two are easy to confuse: `warden-device-display-v1` is the first line of the
 statement, which is signed, and `warden-display-v1` is the first line of the text that is shown,
 which is not signed itself.
+
+The text is for the whole request, and says what the approval page says of it, in plain text without
+markup. It is at most 16 KiB of UTF-8. A longer one is never shortened: that request
+[needs the passkey](#getting-a-statement).
+
+```text
+warden-display-v1
+title: build-agent asks to run commands on switch-01
+access: ssh deploy@switch-01 (switch-01.lan:22)
+can: Can modify: files and services
+warning: Issued certificates stay valid until expiry. Open sessions can continue.
+for: 15 min
+reason (from the agent): Check the disks
+session (from the agent): nightly checks
+fingerprint: exquisite-nautically-cakewalk-oscillator-angelfish (ab01-cd01-ef01)
+```
+
+The first line is `warden-display-v1`. Every other one is `label: value`, and each line ends in one
+line feed. A label ends at the first `: `, and a value can be empty. An approver device shows the lines
+in their order and does not interpret them: labels can be added, repeated or left out, and the words can
+change with any version.
+
+| Label | Value |
+|---|---|
+| `title` | Who asks, and for what. |
+| `access` | What the access is to. |
+| `can` | What it allows: it begins with `Read-only` when it can change nothing. |
+| `warning` | A danger, or something that approving ends. |
+| `permissions`, `beyond the default` | For GitHub tokens: what they can do, and which of it is not in your default. |
+| `then` | For a deployment: the call that follows the first one. |
+| `the agent gets back` | What the agent reads of the answer to a call. |
+| `detail` | Anything else that matters to the decision. |
+| `for` | How long, or how often, the agent asks to have the access. |
+| `reason`, `session`, `link`, `job`, `name`, `log`, `call`, `effects`, `sends`, `working directory`, each followed by ` (from the agent)` | What the agent wrote, or a sentence around it. `sends` has a line for each header and for the body of a call. |
+| `fingerprint` | The request's fingerprint, as words and as in the statement. Always the last line. |
+
+- **No value can end its line or hide anything.** Every control character, line separator, invisible
+  character and character that changes the direction of text is written as `\u{…}`, with its code point
+  in hex. In a `sends` line each byte of a header or a body that is not printable ASCII is escaped
+  already, such as `\n` or `\xe2`. So no text of the agent can look like another line.
+- **What the agent wrote freely stands only under a label that ends in ` (from the agent)`.** Other lines
+  hold only names whose form the broker checked, such as the agent's, a target, a repository, a
+  namespace, HTTP methods or a path prefix. Where the broker's own sentence is about something that the
+  agent named freely, such as a job, it says `(named below)`.
+- The text has no time that passes, so it is the same bytes until the request or its destination
+  changes. For GitHub tokens it also changes with the grants of the agent that approving would end.
+  It does not name the agent's other grants, which approving leaves as they are.
+
+## Getting a statement
+
+`GET /v1/approver/requests/{id}/display`, a call that [the app signs](trusted-apps.md#calling-warden), with
+the ID of a waiting request. Only an app that holds the role `approval_screen` gets an answer:
+
+```json
+{"display":"warden-display-v1\n…","statement":"warden-device-display-v1\n…","signature":"<base64>"}
+```
+
+`display` is the text to show, `statement` the exact bytes of the message, and `signature` the receipt
+key's signature over them. The app passes all three on unchanged. The statement names no approver device,
+so any that trusts the receipt key can use it.
+
+- `windows` has the longest that the approval can give, which is what the agent asked for or the
+  shorter limit of the provider. Before it come those of `15m`, `1h`, `4h` and `1d` that are shorter. For
+  a call through `warden launch` it is `none`.
+- `scopes` is `once`.
+
+Reading a statement decides nothing and changes nothing.
+
+| `code` | Status | Meaning |
+|---|---|---|
+| `needs_passkey` | 409 | Only the passkey can approve this request, on the approval page: a release, trusting an app, a sensitive GitHub permission, a text over 16 KiB, or a request that the broker cannot describe in full, such as one for a repository that GitHub did not confirm. |
+| `not_approvable` | 409 | The approval page would not approve it either: the policy no longer allows it, or the launch of the call ended. |
+| `not_found` | 404 | No such request is waiting. It was decided, withdrawn or expired, or never existed. |
+| `unavailable` | 503 | The broker has no [receipt key](#the-receipt-key), so approver devices are off. |
+
+These are `{"error","code"}`. Any other refusal has only `error`, [as for an enrolment](#errors), and
+`503` also while the broker cannot read its policy.
 
 ## How an approver device gets the messages
 

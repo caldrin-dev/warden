@@ -15,7 +15,7 @@ use warden_broker_proto::operation::Operation;
 use warden_broker_proto::{Id, TargetName, Window};
 
 /// What the parent of most tests holds.
-pub(super) const SCOPES: &[&str] = &[
+pub(crate) const SCOPES: &[&str] = &[
     "federated_keys",
     "auth_keys",
     "devices:core",
@@ -25,53 +25,53 @@ pub(super) const SCOPES: &[&str] = &[
 ];
 
 /// The path of [`devices`].
-pub(super) const DEVICES: &str = "/api/v2/tailnet/-/devices";
+pub(crate) const DEVICES: &str = "/api/v2/tailnet/-/devices";
 /// Where a child is made. The fake takes the end of a path.
-pub(super) const CREATE: &str = "/keys";
-pub(super) const EXCHANGE: &str = "/token-exchange";
+pub(crate) const CREATE: &str = "/keys";
+pub(crate) const EXCHANGE: &str = "/token-exchange";
 
 /// The only body that creates an auth key of these tests, with its tag and its lifetime.
-pub(super) fn auth_key(tag: &str, seconds: i64) -> String {
+pub(crate) fn auth_key(tag: &str, seconds: i64) -> String {
     json!({"keyType":"auth","description":"ci-runners","expirySeconds":seconds,
         "capabilities":{"devices":{"create":{"reusable":false,"ephemeral":true,
         "preauthorized":false,"tags":[tag]}}}})
     .to_string()
 }
 
-pub(super) fn target() -> TargetName {
+pub(crate) fn target() -> TargetName {
     "tailnet-01".parse().unwrap()
 }
 
-pub(super) fn request(method: &str, path: &str, body: &str) -> Value {
+pub(crate) fn request(method: &str, path: &str, body: &str) -> Value {
     json!({"transport":"http","method":method,"path_and_query":path,
         "headers":[["accept","Ki8q"]],"body_b64":STANDARD.encode(body)})
 }
 
 /// The read of most tests.
-pub(super) fn devices() -> Value {
+pub(crate) fn devices() -> Value {
     request("GET", DEVICES, "")
 }
 
-pub(super) struct Calls {
-    pub(super) broker: TestBroker,
-    pub(super) fake: FakeTailscale,
-    pub(super) parent: String,
-    pub(super) key: PrivateKey,
-    pub(super) project: Id,
-    pub(super) generation: Id,
+pub(crate) struct Calls {
+    pub(crate) broker: TestBroker,
+    pub(crate) fake: FakeTailscale,
+    pub(crate) parent: String,
+    pub(crate) key: PrivateKey,
+    pub(crate) project: Id,
+    pub(crate) generation: Id,
     registration: Value,
 }
 
 impl Calls {
     /// A launch whose parent has `scopes` and two tags, which the broker has read.
-    pub(super) async fn new(scopes: &[&str]) -> Self {
+    pub(crate) async fn new(scopes: &[&str]) -> Self {
         let calls = Self::unread(scopes).await;
         calls.read_ceiling().await;
         calls
     }
 
     /// [`Self::new`], before the broker has read what the parent holds.
-    pub(super) async fn unread(scopes: &[&str]) -> Self {
+    pub(crate) async fn unread(scopes: &[&str]) -> Self {
         let broker = TestBroker::new().await;
         let clock = broker.clock.clone();
         let fake = FakeTailscale::start_at(&issuer().jwks(None).unwrap(), clock).await;
@@ -106,23 +106,23 @@ impl Calls {
         calls
     }
 
-    pub(super) async fn read_ceiling(&self) {
+    pub(crate) async fn read_ceiling(&self) {
         let state = self.broker.state();
         let (backend, clock) = (state.backend.as_ref(), state.clock.as_ref());
         state.ceilings.refresh(backend, clock).await;
     }
 
-    pub(super) async fn renew(&self) {
+    pub(crate) async fn renew(&self) {
         let registered = self.register().await;
         assert_eq!(registered.status, StatusCode::OK, "{}", registered.body);
     }
 
     /// Register the launch, or renew its lease.
-    pub(super) async fn register(&self) -> TestResponse {
+    pub(crate) async fn register(&self) -> TestResponse {
         self.post("register", &self.registration).await
     }
 
-    pub(super) async fn post(&self, action: &str, body: &Value) -> TestResponse {
+    pub(crate) async fn post(&self, action: &str, body: &Value) -> TestResponse {
         let bytes = serde_json::to_vec(body).unwrap();
         let path = format!("/v1/launch/{action}");
         self.broker
@@ -131,13 +131,13 @@ impl Calls {
     }
 
     /// The answer to a proposal of `raw`.
-    pub(super) async fn create(&self, raw: &Value) -> TestResponse {
+    pub(crate) async fn create(&self, raw: &Value) -> TestResponse {
         let body = json!({"generation":self.generation,"request":raw});
         self.post("create", &body).await
     }
 
     /// The operation of a call that waits for the owner, and the token of its link.
-    pub(super) async fn propose(&self, raw: &Value) -> (Value, String) {
+    pub(crate) async fn propose(&self, raw: &Value) -> (Value, String) {
         let created = self.create(raw).await;
         assert_eq!(created.status, StatusCode::OK, "{}", created.body);
         assert_eq!(created.json()["status"], "pending");
@@ -146,7 +146,7 @@ impl Calls {
     }
 
     /// The operation of `raw`, which the owner approved.
-    pub(super) async fn approved(&self, raw: &Value) -> Value {
+    pub(crate) async fn approved(&self, raw: &Value) -> Value {
         let (operation, token) = self.propose(raw).await;
         let done = self.broker.approve(&token, Window::M15).await;
         assert_eq!(done.status, StatusCode::OK, "{}", done.body);
@@ -154,7 +154,7 @@ impl Calls {
     }
 
     /// [`Self::approved`], and the page that the owner approved it on.
-    pub(super) async fn approved_page(&self, raw: &Value) -> (Value, String) {
+    pub(crate) async fn approved_page(&self, raw: &Value) -> (Value, String) {
         let (operation, token) = self.propose(raw).await;
         let page = self.broker.get(&format!("/approve/{token}")).await;
         assert_eq!(page.status, StatusCode::OK, "{}", page.body);
@@ -164,7 +164,7 @@ impl Calls {
     }
 
     /// The ID of the only request.
-    pub(super) async fn request_id(&self) -> String {
+    pub(crate) async fn request_id(&self) -> String {
         sqlx::query_scalar("SELECT id FROM requests")
             .fetch_one(&self.broker.state().pool)
             .await
@@ -172,18 +172,18 @@ impl Calls {
     }
 
     /// Send the approved call `raw`.
-    pub(super) async fn send(&self, operation: &Value, raw: &Value) -> TestResponse {
+    pub(crate) async fn send(&self, operation: &Value, raw: &Value) -> TestResponse {
         let body = json!({"operation_b64":operation,"request":raw});
         self.post("use", &body).await
     }
 
     /// Approve `raw`, send it, and return the answer once nothing works on it any more.
-    pub(super) async fn run(&self, raw: &Value) -> TestResponse {
+    pub(crate) async fn run(&self, raw: &Value) -> TestResponse {
         let operation = self.approved(raw).await;
         self.send(&operation, raw).await
     }
 
-    pub(super) async fn revoke(&self, operation: &Value) {
+    pub(crate) async fn revoke(&self, operation: &Value) {
         let bytes = STANDARD.decode(operation.as_str().unwrap()).unwrap();
         let operation = Operation::decode(&bytes).unwrap();
         let ledger = Ledger::new(self.broker.state());
@@ -191,26 +191,26 @@ impl Calls {
     }
 
     /// What History says of the newest call.
-    pub(super) async fn history(&self) -> String {
+    pub(crate) async fn history(&self) -> String {
         let page = self.broker.get("/history").await;
         assert_eq!(page.status, StatusCode::OK, "{}", page.body);
         page.body
     }
 
     /// The identities that the fake has besides the parent.
-    pub(super) fn children(&self) -> Vec<Identity> {
+    pub(crate) fn children(&self) -> Vec<Identity> {
         let mut identities = self.fake.identities();
         identities.retain(|identity| identity.id != self.parent);
         identities
     }
 
     /// Have Tailscale refuse to delete the next child, with `status` and `headers`.
-    pub(super) fn fail_deletion(&self, status: u16, headers: &[(&str, &str)]) {
+    pub(crate) fn fail_deletion(&self, status: u16, headers: &[(&str, &str)]) {
         self.fake.fail_next_with_headers("/keys/", status, headers);
     }
 
     /// The clients that the broker asked Tailscale for a token of, oldest first.
-    pub(super) fn exchanged(&self) -> Vec<String> {
+    pub(crate) fn exchanged(&self) -> Vec<String> {
         let mut calls = self.fake.calls();
         calls.retain(|call| call.path_and_query.ends_with(EXCHANGE));
         let client = |call: Received| {
@@ -222,7 +222,7 @@ impl Calls {
     }
 
     /// How often the broker listed the identities.
-    pub(super) fn listings(&self) -> usize {
+    pub(crate) fn listings(&self) -> usize {
         let mut calls = self.fake.calls();
         calls.retain(|call| call.method == "GET" && call.path_and_query.ends_with(CREATE));
         calls.len()
@@ -230,7 +230,7 @@ impl Calls {
 
     /// Send the approved `raw`, and do `meanwhile` once Tailscale has made its child and before
     /// the broker knows that.
-    pub(super) async fn send_with(
+    pub(crate) async fn send_with(
         &self,
         operation: &Value,
         raw: &Value,
@@ -246,27 +246,27 @@ impl Calls {
     }
 
     /// How often the broker tried to delete a child.
-    pub(super) fn deletions(&self) -> usize {
+    pub(crate) fn deletions(&self) -> usize {
         let mut calls = self.fake.calls();
         calls.retain(|call| call.method == "DELETE" && call.path_and_query.contains("/keys/"));
         calls.len()
     }
 
     /// Wait for all that the broker does in the background.
-    pub(super) async fn settled(&self) {
+    pub(crate) async fn settled(&self) {
         let deadline = tokio::time::Instant::now() + HANG;
         let requests = &self.broker.state().requests;
         within_hang("the background", requests.finish_at_shutdown(deadline)).await;
     }
 
     /// Wait until no child is left and the broker has recorded that.
-    pub(super) async fn childless(&self) {
+    pub(crate) async fn childless(&self) {
         self.rows("deleted_at IS NULL", 0).await;
         assert_eq!(self.children().len(), 0);
     }
 
     /// Wait until the broker has `count` records of children for which `condition` holds.
-    pub(super) async fn rows(&self, condition: &str, count: i64) {
+    pub(crate) async fn rows(&self, condition: &str, count: i64) {
         let query = format!("SELECT count(*) FROM tailscale_children WHERE {condition}");
         let counted = async {
             loop {
@@ -284,7 +284,7 @@ impl Calls {
     }
 
     /// What the broker asked Tailscale to create, oldest first.
-    pub(super) fn created(&self) -> Vec<Value> {
+    pub(crate) fn created(&self) -> Vec<Value> {
         let made = |call: &Received| {
             let own = call.path_and_query == "/api/v2/tailnet/example.ts.net/keys";
             own && call.method == "POST"
@@ -296,14 +296,14 @@ impl Calls {
     }
 
     /// The calls to `path`, which are those that the owner approved.
-    pub(super) fn sent(&self, path: &str) -> Vec<Received> {
+    pub(crate) fn sent(&self, path: &str) -> Vec<Received> {
         let mut calls = self.fake.calls();
         calls.retain(|call| call.path_and_query == path);
         calls
     }
 
     /// How many requests are stored.
-    pub(super) async fn requests(&self) -> i64 {
+    pub(crate) async fn requests(&self) -> i64 {
         sqlx::query_scalar("SELECT count(*) FROM requests")
             .fetch_one(&self.broker.state().pool)
             .await
@@ -312,7 +312,7 @@ impl Calls {
 }
 
 /// The token that `call` carries.
-pub(super) fn bearer(call: &Received) -> String {
+pub(crate) fn bearer(call: &Received) -> String {
     let value = call.headers["authorization"].to_str().unwrap();
     value.strip_prefix("Bearer ").unwrap().to_owned()
 }

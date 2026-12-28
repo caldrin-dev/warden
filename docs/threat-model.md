@@ -136,8 +136,8 @@ out. The demo is available only from source.
 
 A [trusted app](trusted-apps.md) is a program that the owner trusts, by its own key, for one role with an
 end. For now, an app can read its own roles. One with the role `approval_screen` can also carry the
-[enrolment of an approver device](#approval-binding), and list and remove those that it enrolled. No role
-can do more yet.
+[enrolment of an approver device](#approval-binding), and list and remove those that it enrolled. It can
+[read any waiting request](#approval-binding) whose ID it knows, of every agent. No role can do more yet.
 
 | Role | What the owner trusts it with | What it cannot do |
 |---|---|---|
@@ -380,7 +380,8 @@ inputs only. [Authenticated launcher routes](agent-protocol.md#launcher-operatio
 create an [ordinary request](proxy-operation.md#a-call-is-a-request). Only the owner listener
 can approve it, on the same page and through the same checks as any other request, or a
 [rule](#automatic-approvals) that the owner saved there.
-The broker holds the query, headers and body in memory, and sends them to the owner page. It
+The broker holds the query, headers and body in memory, and sends them to the owner page and to a
+[trusted app](#actors-and-trust) with the role `approval_screen` that asks for the request. It
 forgets them when the request ends without an approval, when the operation was answered or
 cancelled, when the launch or its agent ends, or 5 minutes after the approval. They are never in
 the database, the logs, the audit log or a notification, except the ID of the job that a body
@@ -482,6 +483,21 @@ could show one thing and have the passkey sign another, and needs no signature t
     - Removing one needs the owner login or the app that enrolled it, and no passkey, as it only ends
         trust.
     - No approver device can approve yet: the broker accepts no decision from one.
+- **An approval screen reads what the owner's page alone got until now.** An app with the role
+  `approval_screen` can read [the text of any waiting request](approver-devices.md#getting-a-statement) whose
+  ID it knows, whichever agent made it: the goal, the session, the link, and all that a call through
+  `warden launch` sends, its query, headers and body included. Such a body can hold a secret that somebody
+  put there. Whoever has the app's key, or can read its memory, its logs or its screen, can read the same.
+  Trust an app as an approval screen only if it may see all of that, and keep secrets out of requests.
+    - The app is not trusted with what it passes on. The receipt key signs the SHA-256 of the text with the
+        request, its destination, what may be chosen and when it expires, so an approver device sees a text
+        that the app changed or swapped. The app can still withhold a request, or show the owner something
+        else on its own screen: only what the approver device itself shows counts.
+    - The agent's words cannot pass for warden's. Each value is on one line, with every hidden character
+        written out, and what the agent wrote freely has a label that says so. A text that would be too long
+        is refused, never shortened.
+    - A release, trusting an app and a sensitive GitHub permission have no such text: they keep the passkey.
+    - The broker does not log the text, and reading it changes nothing and leaves no audit entry.
 - The approval page and the CLI both show a short fingerprint of the request
   (a hash of the agent name and the whole request: target, user, requested
   window, goal, public key, and any session label and link). It is 48 bits, for people to compare, so an agent

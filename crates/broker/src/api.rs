@@ -226,6 +226,10 @@ fn approver_routes(
             "/v1/approver/devices/{id}/remove",
             agent(post(approver::remove), BODY_LIMIT),
         )
+        .route(
+            "/v1/approver/requests/{id}/display",
+            agent(get(approver::show), BODY_LIMIT),
+        )
 }
 
 async fn no_store(mut resp: Response) -> Response {

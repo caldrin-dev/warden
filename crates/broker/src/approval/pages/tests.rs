@@ -7,6 +7,7 @@
 
 mod accessibility;
 mod approve_page;
+mod approver_display;
 mod apps_page;
 mod automatic_fixtures;
 mod choose_page;

@@ -18,6 +18,7 @@ use self::enrolment::Enrolments;
 use crate::relay::host_key::{self, HostKeyError};
 
 pub(crate) mod device_key;
+pub(crate) mod display;
 pub(crate) mod enrolment;
 pub(crate) mod store;
 

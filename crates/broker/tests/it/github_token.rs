@@ -88,7 +88,9 @@ fn github_calls(upstream: &HttpsUpstream) -> Vec<Received> {
 }
 
 /// GitHub's answer to a read of an installation that holds `permissions`.
-fn installation(permissions: &[(&str, &str)]) -> warden_broker::testkit::upstream::Scripted {
+pub(crate) fn installation(
+    permissions: &[(&str, &str)],
+) -> warden_broker::testkit::upstream::Scripted {
     warden_broker::testkit::upstream::Scripted::with_body(200, installation_json(permissions))
 }
 

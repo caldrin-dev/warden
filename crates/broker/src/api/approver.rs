@@ -7,17 +7,20 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use hex::FromHex as _;
 use serde::{Deserialize, Serialize};
 use warden_broker_proto::Id;
-use warden_broker_proto::approver::{DeviceKey, Enrolled, UnixSeconds};
+use warden_broker_proto::approver::{DeviceKey, Enrolled, Statement, UnixSeconds};
 use warden_broker_proto::signing::Audience;
 
 use super::{ApiJson, Failure};
 use crate::AppState;
+use crate::approval::{Refusal, call_ended, check_policy};
+use crate::approver::display::{Display, display};
 use crate::approver::enrolment::{EnrolmentError, Progress, label_shown};
 use crate::approver::{self, ReceiptKey, store};
 use crate::identity::{ApprovalScreen, WithRole};
-use crate::requests::{RemovingApp, RequestError};
+use crate::requests::{PendingView, RemovingApp, RequestError};
 
 /// Why a call failed.
 pub(super) enum Refused {
@@ -69,6 +72,13 @@ impl From<sqlx::Error> for Refused {
     }
 }
 
+/// As the approval page answers it.
+impl From<Refusal> for Refused {
+    fn from(refusal: Refusal) -> Self {
+        Self::Plain(Failure::Client(refusal.status, refusal.message))
+    }
+}
+
 fn malformed(why: &str) -> Refused {
     Refused::Plain(Failure::Client(StatusCode::BAD_REQUEST, why.to_owned()))
 }
@@ -76,6 +86,16 @@ fn malformed(why: &str) -> Refused {
 fn no_device() -> Refused {
     let why = "no such approver device".to_owned();
     Refused::Coded(StatusCode::NOT_FOUND, "not_found", why)
+}
+
+fn no_request() -> Refused {
+    let why = "no such request is waiting".to_owned();
+    Refused::Coded(StatusCode::NOT_FOUND, "not_found", why)
+}
+
+/// The refusal of a request that the approval page would not approve either, for `why`.
+fn not_approvable(why: String) -> Refused {
+    Refused::Coded(StatusCode::CONFLICT, "not_approvable", why)
 }
 
 /// The receipt key and its public half.
@@ -241,6 +261,67 @@ pub(super) async fn standing(
     Ok(Json(match progress? {
         Progress::Committed => Standing::Committed,
         Progress::Waiting => Standing::Waiting,
+    }))
+}
+
+/// The waiting request `id`, and what an approver device shows of it now. Refused if no proof could
+/// approve it, or only the passkey can.
+async fn described(state: &AppState, id: &Id) -> Result<(PendingView, Display), Refused> {
+    let view = match state.requests.pending_by_id(id).await {
+        Ok(view) => view,
+        Err(RequestError::NotFound) => return Err(no_request()),
+        Err(e) => return Err(Refusal::from(&e).into()),
+    };
+    check_policy(&view, state.requests.relay()).map_err(not_approvable)?;
+    if let Some(ended) = call_ended(state, &view).await {
+        return Err(not_approvable(ended.message));
+    }
+    let shown = display(&view).map_err(|why| {
+        let why = format!("{why}: open the request on the approval page");
+        Refused::Coded(StatusCode::CONFLICT, "needs_passkey", why)
+    })?;
+    Ok((view, shown))
+}
+
+#[derive(Serialize)]
+pub(super) struct Shown {
+    display: String,
+    statement: String,
+    signature: String,
+}
+
+/// `GET /v1/approver/requests/{id}/display`: what an approver device shows of a waiting request,
+/// and the broker's word for what may be chosen. It names no approver device, so any can use it.
+pub(super) async fn show(
+    WithRole { .. }: WithRole<ApprovalScreen>,
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<Shown>, Refused> {
+    let id: Id = id.parse().map_err(|_| no_request())?;
+    let (receipt, _) = receipt_of(&state)?;
+    let (view, shown) = described(&state, &id).await?;
+    let destination = <[u8; 32]>::from_hex(view.destination_digest())
+        .map_err(|_| RequestError::Internal("a destination digest is not 32 bytes of hex"))?;
+    let nothing_offered = |_| RequestError::Internal("nothing to choose for a request");
+    let statement = Statement {
+        audience: &state.audience,
+        request: &view.id,
+        fingerprint: &view.fingerprint,
+        destination,
+        display_sha256: shown.sha256(),
+        windows: &shown.windows.try_into().map_err(nothing_offered)?,
+        scopes: &shown.scopes.try_into().map_err(nothing_offered)?,
+        expires_at: UnixSeconds::try_from(view.expires_at)
+            .map_err(|_| RequestError::Internal("a request that expired before 1970"))?,
+    }
+    .message();
+    let signature = receipt
+        .sign(&statement)
+        .ok_or(RequestError::Internal("the receipt key is not Ed25519"))?;
+    Ok(Json(Shown {
+        display: shown.text,
+        statement,
+        signature,
     }))
 }
 
