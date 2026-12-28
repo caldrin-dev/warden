@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     AppState,
-    audit::{AuditEvent, Log},
+    audit::{AuditEvent, Log, NativeClosed, NativeOperation},
     requests::{
         Clock, RequestError, StoredEntries, begin, commit_recorded,
         revocation::{commit_ending, end_access},
@@ -60,7 +60,7 @@ impl Intent {
     }
 
     pub(super) fn event(&self, delegate: &DelegateName, outcome: &str) -> AuditEvent {
-        AuditEvent::NativeOperation {
+        AuditEvent::NativeOperation(NativeOperation {
             delegate: delegate.clone(),
             session: self.session.clone(),
             generation: self.generation.clone(),
@@ -68,7 +68,7 @@ impl Intent {
             repository: self.repository.to_string(),
             resource: self.action.resource(),
             outcome: outcome.into(),
-        }
+        })
     }
 }
 
@@ -350,10 +350,10 @@ async fn close_once(
     }
     sqlx::query("UPDATE native_requests SET state='revoked',changed=$1 WHERE delegate=$2 AND generation=$3 AND state IN ('pending','approved','consumed')")
         .bind(now).bind(name.as_str()).bind(generation).execute(&mut *tx).await?;
-    let event = AuditEvent::NativeClosed {
+    let event = AuditEvent::NativeClosed(NativeClosed {
         delegate: name.clone(),
         generation: generation.into(),
-    };
+    });
     commit_ending(&log, tx, vec![event], now).await
 }
 

@@ -11,7 +11,7 @@ use warden_broker_proto::{AgentName, CommitSigningGrant, GrantAccess, Id};
 
 use super::transition::detached;
 use super::{RequestError, Requests, parse};
-use crate::audit::{AuditEvent, bounded_text};
+use crate::audit::{AuditEvent, CommitSigningRefused, bounded_text};
 use crate::kept::Kept;
 use crate::notify::Doorbell;
 use crate::policy::{CommitSigningPolicy, PolicyError};
@@ -225,12 +225,12 @@ impl Requests {
         reason: String,
         payload_sha256: Option<String>,
     ) {
-        let event = AuditEvent::CommitSigningRefused {
+        let event = AuditEvent::CommitSigningRefused(CommitSigningRefused {
             agent: agent.clone(),
             grant_id,
             reason: bounded_text(reason),
             payload_sha256,
-        };
+        });
         self.signing_refusals
             .record(&self.audit, agent, self.clock.now(), 1, event)
             .await;

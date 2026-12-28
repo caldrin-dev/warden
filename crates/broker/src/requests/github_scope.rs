@@ -17,8 +17,8 @@ use super::github_permissions::{
 };
 use super::revocation::{commit_ending, end_access};
 use super::{RequestError, Requests, begin, begin_recorded, commit_recorded, over_by, parse};
-use crate::audit::AuditEvent;
 use crate::audit::Log;
+use crate::audit::{AuditEvent, GithubRepositoriesResolved, GithubUnscopedEnded};
 use crate::github_app::{self, MintError, ResolvedRepository};
 
 /// Why a request naming repositories of more than one account is refused: one
@@ -254,11 +254,11 @@ pub(super) fn resolution_event(id: &Id, resolution: &Resolution) -> AuditEvent {
         Resolution::Resolved(list) => (list.iter().map(|r| r.id).collect(), true),
         Resolution::NotAccessible => (Vec::new(), false),
     };
-    AuditEvent::GithubRepositoriesResolved {
+    AuditEvent::GithubRepositoriesResolved(GithubRepositoriesResolved {
         request_id: id.clone(),
         repository_ids,
         accessible,
-    }
+    })
 }
 
 /// Refuse a database in which what an active grant or a pending request allows is not
@@ -518,10 +518,10 @@ impl Requests {
             .bind(request_id.as_str())
             .execute(&mut *tx)
             .await?;
-            events.push(AuditEvent::GithubUnscopedEnded {
+            events.push(AuditEvent::GithubUnscopedEnded(GithubUnscopedEnded {
                 request_id: request_id.clone(),
                 grant_id: Some(grant_id),
-            });
+            }));
             changed.push(request_id);
         }
         let pending = sqlx::query(
@@ -538,10 +538,10 @@ impl Requests {
         .await?;
         for row in &pending {
             let request_id: Id = parse(row, "id")?;
-            events.push(AuditEvent::GithubUnscopedEnded {
+            events.push(AuditEvent::GithubUnscopedEnded(GithubUnscopedEnded {
                 request_id: request_id.clone(),
                 grant_id: None,
-            });
+            }));
             changed.push(request_id);
         }
         let ended = events.len();

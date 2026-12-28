@@ -13,8 +13,8 @@ use super::ended::Ended;
 use super::operation::is_call_of_rule;
 use super::revocation::{commit_refusal, end_access};
 use super::{HistoryEntry, LinkedRule, RequestError, Requests, begin, given_roles, limits, parse};
-use crate::audit::AuditEvent;
 use crate::audit::Log;
+use crate::audit::{AuditEvent, GithubTokenRefused};
 use crate::operation::is_over;
 
 pub(crate) const OUTCOMES: [(&str, &str); 13] = [
@@ -411,12 +411,12 @@ impl Requests {
                     .await?;
             }
             limits::give_up(&mut tx, agent, place).await?;
-            let event = AuditEvent::GithubTokenRefused {
+            let event = AuditEvent::GithubTokenRefused(GithubTokenRefused {
                 agent: agent.clone(),
                 grant_id: None,
                 request_id: Some(id),
                 reason: reason.to_owned(),
-            };
+            });
             let entries = commit_refusal(&log, tx, event, now).await?;
             self.settle_entries(&entries).await;
         }

@@ -7,7 +7,7 @@
 use crate::{
     AppState,
     api::launch::{Review, Step},
-    audit::{AuditError, AuditEvent, Log},
+    audit::{AuditError, AuditEvent, Log, ProxyOperation},
     requests::{
         Clock, FAR_FUTURE, RequestError, begin, commit_recorded, is_unusable, over_by,
         revocation::{commit_ending, end_access},
@@ -227,8 +227,8 @@ fn event(op: &Operation, outcome: &str, passkey_id: Option<String>) -> AuditEven
 /// The entry for the provider's answer to `op`, with the HTTP status `answered`.
 fn answered_event(op: &Operation, answered: u16) -> AuditEvent {
     let mut event = event(op, "completed", None);
-    if let AuditEvent::ProxyOperation { http_status, .. } = &mut event {
-        *http_status = Some(answered);
+    if let AuditEvent::ProxyOperation(changed) = &mut event {
+        changed.http_status = Some(answered);
     }
     event
 }
@@ -247,7 +247,7 @@ fn entry(
     by: Option<EndedBy>,
 ) -> AuditEvent {
     let scope = op.scope();
-    AuditEvent::ProxyOperation {
+    AuditEvent::ProxyOperation(ProxyOperation {
         principal: scope.principal.clone(),
         generation: scope.generation.clone(),
         operation: scope.operation.clone(),
@@ -259,7 +259,7 @@ fn entry(
         rule_id: None,
         revision: None,
         http_status: None,
-    }
+    })
 }
 
 fn usable_now(clock: &dyn Clock) -> Result<i64, Error> {
@@ -634,8 +634,8 @@ impl<'a> Ledger<'a> {
             return Ok(Err(Error::Refused));
         }
         let mut event = entry(op, "never-sent", None, None, Some(by));
-        if let AuditEvent::ProxyOperation { http_status, .. } = &mut event {
-            *http_status = status;
+        if let AuditEvent::ProxyOperation(changed) = &mut event {
+            changed.http_status = status;
         }
         commit_ending(&log, tx, vec![event], now).await?;
         Ok(Ok(()))

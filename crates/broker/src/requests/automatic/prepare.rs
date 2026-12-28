@@ -5,9 +5,10 @@ use warden_broker_proto::github_token::{GrantRepository, MAX_REPOSITORIES, ReadP
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{Access, Window};
 
+use super::prepared::check_plan;
 use super::{
     CurrentSettings, ExactScope, GithubScope, NEW_REQUEST_NEEDED, Replacement, Rule, RuleInput,
-    RulePlan, RuleScope, RuleTarget, check_plan, enrolled_key, refused, require_installation,
+    RulePlan, RuleScope, RuleTarget, enrolled_key, refused, require_installation,
 };
 use crate::github_app;
 use crate::policy::GithubTokenPolicy;

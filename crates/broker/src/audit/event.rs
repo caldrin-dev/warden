@@ -1,10 +1,26 @@
 use serde::{Deserialize, Serialize};
 use warden_broker_proto::release::{CommitId, ReleaseTag, RepoName};
-use warden_broker_proto::{
-    AgentName, AppName, AppRole, DelegateName, Fingerprint, Id, TargetName, UnixUser,
-};
+use warden_broker_proto::{AgentName, AppName, AppRole, DelegateName, Fingerprint, Id, TargetName};
 
 use crate::proxy::CallEnd;
+
+mod commit_signing;
+mod github_token;
+mod operation;
+mod relay;
+
+pub use self::commit_signing::{CommitSigned, CommitSigningRefusalsHeld, CommitSigningRefused};
+pub use self::github_token::{
+    GithubGrantUnusedEnded, GithubRepositoriesResolved, GithubTokenGrantReplaced,
+    GithubTokenMinted, GithubTokenRefusalsHeld, GithubTokenRefused, GithubUnscopedEnded,
+};
+pub use self::operation::{
+    NativeClosed, NativeCommitSigned, NativeOperation, NativeRefusalsHeld, ProxyOperation,
+};
+pub use self::relay::{
+    RelayLoginRefused, RelayLoginsRefusedHeld, RelaySessionEnded, RelaySessionRefused,
+    RelaySessionStarted,
+};
 
 /// Something worth recording in the audit trail.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -301,196 +317,54 @@ pub enum AuditEvent {
     /// A relayed SSH session is about to reach its target. Written before
     /// the relay opens any connection to the target; the session does not
     /// start if this entry cannot be written.
-    RelaySessionStarted {
-        /// Grant id.
-        grant_id: Id,
-        /// Target name.
-        target: TargetName,
-        /// Login user on the target.
-        user: UnixUser,
-        /// The command of an `exec` session (at most 200 characters, cut
-        /// with `…`); `None` for a shell.
-        command: Option<String>,
-    },
+    RelaySessionStarted(RelaySessionStarted),
     /// A relayed SSH session ended. Follows its `relay_session_started`.
-    RelaySessionEnded {
-        /// Grant id.
-        grant_id: Id,
-        /// Why it ended (a fixed phrase, never secrets).
-        reason: String,
-        /// Bytes the agent sent on to the target.
-        bytes_to_target: u64,
-        /// Bytes the target sent back (stdout and stderr).
-        bytes_from_target: u64,
-        /// The command's exit status, if the target reported one.
-        exit_status: Option<u32>,
-    },
+    RelaySessionEnded(RelaySessionEnded),
     /// The relay refused to start a session on an authenticated
     /// connection: the grant or the target's policy changed since login.
-    RelaySessionRefused {
-        /// Grant id.
-        grant_id: Id,
-        /// Why (a fixed phrase, never secrets).
-        reason: String,
-    },
+    RelaySessionRefused(RelaySessionRefused),
     /// A connection to the relay ended without logging in after trying to.
     /// Holds no key material.
-    RelayLoginRefused {
-        /// The user name asked for (the target), or `<invalid>` if it is
-        /// not a valid target name.
-        user: String,
-        /// The peer's IP address.
-        peer: String,
-        /// Refused login attempts.
-        attempts: u32,
-    },
+    RelayLoginRefused(RelayLoginRefused),
     /// Refused relay logins, from every address, were counted over one minute
     /// instead of recorded one by one.
-    RelayLoginsRefusedHeld {
-        /// How many distinct addresses were counted (addresses beyond the 1024
-        /// held count as one).
-        peers: u64,
-        /// How many connections were refused.
-        connections: u64,
-        /// How many login attempts were refused.
-        attempts: u64,
-    },
+    RelayLoginsRefusedHeld(RelayLoginsRefusedHeld),
     /// The broker signed a commit for an agent. Written before the signature
     /// leaves the broker; it is not given out if this entry cannot be written. It
     /// means warden signed it for that agent, not that anyone reviewed the change.
-    CommitSigned {
-        /// Grant it was signed under.
-        grant_id: Id,
-        /// The agent.
-        agent: AgentName,
-        /// The id git gives the commit with this signature, as git lays it out. The
-        /// signature stays valid under another layout, which makes another id: use
-        /// `payload_sha256` to tell whether a commit is this one.
-        commit: String,
-        /// Lowercase hex SHA-256 of what was signed: the commit object without its
-        /// signature header.
-        payload_sha256: String,
-        /// Parent ids, as the commit says.
-        parents: Vec<String>,
-        /// Tree id, as the commit says.
-        tree: String,
-        /// The author header, as the commit says: the agent's word, not checked.
-        author: String,
-        /// The committer header, likewise. Absent in entries of 0.27.0 and older.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        committer: Option<String>,
-        /// `SHA256:…` fingerprint of the key that signed.
-        key_fingerprint: String,
-    },
+    CommitSigned(CommitSigned),
     /// The broker refused to sign something for an agent. Holds no payload, only
     /// its digest, since the agent chose those bytes.
-    CommitSigningRefused {
-        /// The agent.
-        agent: AgentName,
-        /// The active grant it had, if any.
-        grant_id: Option<Id>,
-        /// Why (a fixed phrase, never secrets).
-        reason: String,
-        /// Lowercase hex SHA-256 of the payload, if it could be read.
-        payload_sha256: Option<String>,
-    },
+    CommitSigningRefused(CommitSigningRefused),
     /// Refusals to sign for an agent beyond those recorded one by one in a minute,
     /// counted so that refused calls, which an agent can make as fast as it likes,
     /// cannot fill the log.
-    CommitSigningRefusalsHeld {
-        /// The agent.
-        agent: AgentName,
-        /// How many.
-        count: u64,
-    },
+    CommitSigningRefusalsHeld(CommitSigningRefusalsHeld),
     /// The broker minted a GitHub installation token for an agent. Written before
     /// the token leaves the broker; it is not given out if this entry cannot be
     /// written. The token itself is never recorded.
-    GithubTokenMinted {
-        /// Grant it was minted under.
-        grant_id: Id,
-        /// The agent.
-        agent: AgentName,
-        /// The installation the token is for.
-        installation_id: u64,
-        /// The permissions the token has, as `name:level`.
-        permissions: Vec<String>,
-        /// When GitHub ends the token, unix seconds.
-        expires_at: i64,
-        /// The repository the token is limited to, as the grant names it. Absent in
-        /// the entries 0.12.0 wrote, which a log still holds; every new mint sets it.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        repository: Option<RepoName>,
-        /// GitHub's id for that repository; absent in the same old entries.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        repository_id: Option<u64>,
-    },
+    GithubTokenMinted(GithubTokenMinted),
     /// A GitHub token grant or pending request that named no repository was ended
     /// at upgrade, because GitHub grants are now scoped to repositories.
-    GithubUnscopedEnded {
-        /// The request: the grant's, or the pending one.
-        request_id: Id,
-        /// The grant that ended; `None` for a pending request.
-        grant_id: Option<Id>,
-    },
+    GithubUnscopedEnded(GithubUnscopedEnded),
     /// A GitHub token grant ended because its agent asked for no token under it.
-    GithubGrantUnusedEnded {
-        /// The grant that ended.
-        grant_id: Id,
-        /// The agent that held it.
-        agent: AgentName,
-        /// How long it was unused, in seconds that the broker was running.
-        unused_secs: u64,
-        /// How long it could be, in the same seconds.
-        limit_secs: u64,
-    },
+    GithubGrantUnusedEnded(GithubGrantUnusedEnded),
     /// Approving a GitHub token grant ended another of the agent's, because the two
     /// cover a repository in common.
-    GithubTokenGrantReplaced {
-        /// The grant that ended.
-        grant_id: Id,
-        /// The grant approved in its place.
-        by_grant: Id,
-        /// The ended grant's repositories (by its ids) that the new grant also covers
-        /// by id or by name; empty when the ended grant named none.
-        repository_ids: Vec<u64>,
-    },
+    GithubTokenGrantReplaced(GithubTokenGrantReplaced),
     /// The broker asked GitHub which repositories a GitHub token request names,
     /// when the owner opened its approval page, with a token that reads metadata
     /// and is dropped unused.
-    GithubRepositoriesResolved {
-        /// The request.
-        request_id: Id,
-        /// The ids GitHub gave, in the request's order; empty when it cannot reach
-        /// every repository.
-        repository_ids: Vec<u64>,
-        /// Whether the App reaches every repository named.
-        accessible: bool,
-    },
+    GithubRepositoriesResolved(GithubRepositoriesResolved),
     /// The broker refused to mint a GitHub token for an agent, or minted one it
     /// then did not give out because the grant had ended; or it refused a request for
     /// GitHub token permissions the owner does not offer (an extra outside the
     /// allowlist or other extras than the ones
     /// already waiting), with no grant.
-    GithubTokenRefused {
-        /// The agent.
-        agent: AgentName,
-        /// The active grant it had, if any.
-        grant_id: Option<Id>,
-        /// The stored request, for refusals before a grant is issued.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        request_id: Option<Id>,
-        /// Why (a fixed phrase, never secrets).
-        reason: String,
-    },
+    GithubTokenRefused(GithubTokenRefused),
     /// Refusals to mint for an agent beyond those recorded one by one in a minute,
     /// counted so that refused calls cannot fill the log.
-    GithubTokenRefusalsHeld {
-        /// The agent.
-        agent: AgentName,
-        /// How many.
-        count: u64,
-    },
+    GithubTokenRefusalsHeld(GithubTokenRefusalsHeld),
     /// The broker is about to act on GitHub for a step of a release, under a
     /// release grant whose step it has claimed. Written after the release key
     /// signed, if the step signs, and before anything signed leaves the broker or
@@ -800,34 +674,7 @@ pub enum AuditEvent {
         scopes: usize,
     },
     /// A proxy operation changed state. The request bytes stay out of the log.
-    ProxyOperation {
-        principal: warden_broker_proto::operation::Principal,
-        generation: Id,
-        operation: Id,
-        digest: warden_broker_proto::operation::Digest,
-        outcome: String,
-        passkey_id: Option<String>,
-        /// The request that asked for it, for the owner's approval. Left out otherwise, and
-        /// by brokers from before operations were requests.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        request_id: Option<Id>,
-        /// Who or what ended it, for the outcomes `revoked`, `stopped` and `never-sent`. Left out
-        /// otherwise, and by brokers from before operations were requests.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        by: Option<String>,
-        /// The automatic approval rule that approved it, or the deployment that it is a step
-        /// of, and the version of that, for such an approval. It has no `passkey_id`: the entry
-        /// for saving the rule has one.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        rule_id: Option<Id>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        revision: Option<i64>,
-        /// The HTTP status that the provider answered, for the outcome `completed`: from 400
-        /// on the provider refused the call or failed. For `never-sent`, that of the refused login, if it gave one. Left out otherwise, and by brokers from
-        /// before operations were requests.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        http_status: Option<u16>,
-    },
+    ProxyOperation(ProxyOperation),
     /// The Tailscale identity that warden makes for one approved call. Its token is never here.
     TailscaleChild {
         /// `created`, `deleted` once its call is over, or `swept` if it was left. One that
@@ -857,48 +704,14 @@ pub enum AuditEvent {
         generation: Id,
     },
     /// A one-shot native operation. No credentials, queries, commands or bodies.
-    NativeOperation {
-        /// Authenticated controller.
-        delegate: DelegateName,
-        /// Trusted logical session.
-        session: String,
-        /// Controller's launch generation.
-        generation: String,
-        /// Unique operation identifier.
-        nonce: String,
-        /// Repository at the time the operation was requested.
-        repository: String,
-        /// Target and right without free text.
-        resource: String,
-        /// State change or outcome code.
-        outcome: String,
-    },
+    NativeOperation(NativeOperation),
     /// Evidence for the exact commit bytes signed, independent of the
     /// short-lived operation record. No author or commit message.
-    NativeCommitSigned {
-        /// Authenticated controller.
-        delegate: DelegateName,
-        /// Operation nonce.
-        nonce: String,
-        /// Lowercase SHA-256 of the Git payload.
-        payload_sha256: String,
-        /// Signing key's public fingerprint.
-        key_fingerprint: String,
-    },
+    NativeCommitSigned(NativeCommitSigned),
     /// Controller refusals held by the per-principal audit limiter.
-    NativeRefusalsHeld {
-        /// Authenticated controller.
-        delegate: DelegateName,
-        /// Number of additional refused operations.
-        count: u64,
-    },
+    NativeRefusalsHeld(NativeRefusalsHeld),
     /// A controller fenced a terminated launch.
-    NativeClosed {
-        /// Controller identifier.
-        delegate: DelegateName,
-        /// Closed launch generation.
-        generation: String,
-    },
+    NativeClosed(NativeClosed),
     /// A one-time passkey enrollment code was made on the host. Neither the
     /// code nor its hash is recorded.
     EnrollmentCodeCreated {

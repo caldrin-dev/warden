@@ -25,7 +25,7 @@ use warden_broker_proto::{AgentName, Id, Window};
 
 use super::{ApiJson, Failure};
 use crate::AppState;
-use crate::audit::AuditEvent;
+use crate::audit::{AuditEvent, GithubTokenMinted};
 use crate::github_app;
 use crate::identity::AuthedAgent;
 use crate::requests::device_tokens::{Lookup, Refusal, Scope, reusable};
@@ -556,7 +556,7 @@ async fn mint_and_record(
         Err(error) => return Err(mint_refusal(agent, &error)),
     };
 
-    let event = AuditEvent::GithubTokenMinted {
+    let event = AuditEvent::GithubTokenMinted(GithubTokenMinted {
         grant_id: active.grant_id.clone(),
         agent: agent.clone(),
         installation_id: key.installation_id(),
@@ -564,7 +564,7 @@ async fn mint_and_record(
         expires_at: minted.token.expires_at,
         repository: Some(repository.name.clone()),
         repository_id: Some(repository.id),
-    };
+    });
     state
         .audit
         .append(event)
