@@ -249,11 +249,17 @@ async fn an_ambiguous_or_sensitive_enrolment_changes_nothing() {
     remove_app(pool, &"old-app".parse().unwrap(), None, now)
         .await
         .unwrap();
-    for name in [AGENT, "screen-app", "old-app", "no-such-app"] {
-        for input in [kept.as_str(), "[]"] {
-            let done = enrol(&broker, name, input.as_bytes()).await;
-            assert!(done.is_err(), "{name} {input}");
-        }
+    for (name, input) in [
+        (AGENT, kept.as_str()),
+        (AGENT, "[]"),
+        ("screen-app", kept.as_str()),
+        ("old-app", kept.as_str()),
+        ("old-app", "[]"),
+        ("no-such-app", kept.as_str()),
+        ("no-such-app", "[]"),
+    ] {
+        let done = enrol(&broker, name, input.as_bytes()).await;
+        assert!(done.is_err(), "{name} {input}");
     }
     assert_eq!(stored(&broker).await, before);
     assert_eq!(recorded(&broker).await.len(), 1);
@@ -291,6 +297,48 @@ async fn an_enrolment_is_of_one_app_while_it_is_a_launcher() {
 
     broker.clock.advance(3600);
     assert!(enrol(&broker, "desk-app", input.as_bytes()).await.is_err());
+}
+
+/// To clear only takes away, so it needs no live role: a role that is given again starts with
+/// nothing.
+#[tokio::test]
+async fn an_enrolment_is_cleared_without_a_live_role() {
+    let input = json!([fetch()]).to_string();
+    for how in ["expired", "removed"] {
+        let (broker, app) = with_launcher().await;
+        enrol(&broker, "desk-app", input.as_bytes()).await.unwrap();
+        if how == "expired" {
+            broker.clock.advance(3600);
+        } else {
+            let (pool, now) = (&broker.state().pool, broker.clock.now());
+            let name = "desk-app".parse().unwrap();
+            remove_app(pool, &name, Some(AppRole::Launcher), now)
+                .await
+                .unwrap();
+        }
+        let refused = enrol(&broker, "desk-app", input.as_bytes()).await;
+        assert!(refused.is_err(), "{how}");
+        assert_eq!(stored(&broker).await.len(), 1, "{how}");
+
+        let cleared = enrol(&broker, "desk-app", b"[]").await;
+        assert!(cleared.is_ok(), "{how}: {cleared:?}");
+        assert_eq!(stored(&broker).await, [], "{how}");
+        let entries = recorded(&broker).await;
+        assert_eq!(entries.len(), 2, "{how}");
+        assert_eq!(entries[1]["entries"], 0, "{how}");
+        assert_eq!(entries[1]["app"], "desk-app", "{how}");
+
+        trust(&broker, &app, AppRole::Launcher).await;
+        assert_eq!(stored(&broker).await, [], "{how}");
+    }
+
+    // An app that never was a launcher has nothing to clear, which is on record too.
+    let broker = TestBroker::new().await;
+    broker.add_agent(AGENT).await;
+    let screen = TrustedAppKey::new(&broker, "screen-app");
+    trust(&broker, &screen, AppRole::ApprovalScreen).await;
+    enrol(&broker, "screen-app", b"[]").await.unwrap();
+    assert_eq!(recorded(&broker).await.len(), 1);
 }
 
 #[tokio::test]

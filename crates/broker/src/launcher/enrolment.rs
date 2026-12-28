@@ -172,7 +172,8 @@ fn digest(entries: &[Entry]) -> serde_json::Result<String> {
 ///
 /// # Errors
 /// Nothing changed: `input` is not a valid enrolment, no trusted app has the name, it does not
-/// hold the role `launcher` at `now`, or the audit log or the database failed.
+/// hold the role `launcher` at `now` and `input` is not empty, or the audit log or the database
+/// failed.
 pub async fn configure(
     pool: &PgPool,
     audit: &AuditLog,
@@ -224,21 +225,15 @@ enum To<'a> {
     Ending(Log),
 }
 
-/// The ID of the app that is trusted as `app` and is a launcher at `now`.
-async fn launcher(conn: &mut PgConnection, app: &AppName, now: i64) -> Result<Id, RequestError> {
+/// The ID of the app that is trusted as `app`.
+async fn trusted(conn: &mut PgConnection, app: &AppName) -> Result<Id, RequestError> {
     let id: Option<String> =
         sqlx::query_scalar("SELECT id FROM trusted_apps WHERE name = $1 AND removed_at IS NULL")
             .bind(app.as_str())
             .fetch_optional(&mut *conn)
             .await?;
     let id = id.ok_or_else(|| RequestError::Rejected(format!("no trusted app is named {app}")))?;
-    let id = Id::try_from(id)
-        .map_err(|e| RequestError::Corrupt(format!("the ID of the app {app}: {e}")))?;
-    if !is_held(conn, &id, AppRole::Launcher, now).await? {
-        let why = format!("{app} does not have the role launcher now");
-        return Err(RequestError::Rejected(why));
-    }
-    Ok(id)
+    Id::try_from(id).map_err(|e| RequestError::Corrupt(format!("the ID of the app {app}: {e}")))
 }
 
 /// Returns the audit entries left waiting in the database.
@@ -255,7 +250,13 @@ async fn replace(
         To::Giving(audit) => begin_recorded(audit, pool, &[]).await?,
         To::Ending(_) => begin(pool).await?,
     };
-    let id = launcher(&mut tx, app, now).await?;
+    let id = trusted(&mut tx, app).await?;
+    // An empty list only takes away. Without it, what a role that ended left here would count
+    // again as soon as the role is given again.
+    if !entries.is_empty() && !is_held(&mut *tx, &id, AppRole::Launcher, now).await? {
+        let why = format!("{app} does not have the role launcher now, so only [] is accepted");
+        return Err(RequestError::Rejected(why));
+    }
 
     let mut projects = Vec::with_capacity(entries.len());
     let mut repositories = Vec::with_capacity(entries.len());
