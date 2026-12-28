@@ -19,6 +19,23 @@ pub struct GivenRole {
     pub ends_at: i64,
     /// When it or its app was removed, unix seconds, if that ended it.
     pub revoked_at: Option<i64>,
+    /// Whether no removal, of it or of its app, took its place. It can be over all the same.
+    pub is_current: bool,
+}
+
+impl GivenRole {
+    /// How it stands at `now`. By an unusable clock none has ended by itself, unless a removal
+    /// came after its end: the owner must be able to end what may still hold.
+    #[must_use]
+    pub const fn state_at(&self, now: i64) -> RoleState {
+        match self.revoked_at {
+            Some(at) => RoleState::Removed(at),
+            None if !self.is_current || self.ends_at <= over_by(now) => {
+                RoleState::Ended(self.ends_at)
+            }
+            None => RoleState::Held(self.ends_at),
+        }
+    }
 }
 
 /// How a [`GivenRole`] stands at some time.
@@ -49,21 +66,6 @@ pub struct AppInfo {
     pub roles: Vec<GivenRole>,
 }
 
-impl AppInfo {
-    /// How `role`, one of this app's, stands at `now`. By an unusable clock none has ended by
-    /// itself, unless the app was removed: the owner must be able to end what may still hold.
-    #[must_use]
-    pub const fn state_of(&self, role: &GivenRole, now: i64) -> RoleState {
-        match role.revoked_at {
-            Some(at) => RoleState::Removed(at),
-            None if self.removed_at.is_some() || role.ends_at <= over_by(now) => {
-                RoleState::Ended(role.ends_at)
-            }
-            None => RoleState::Held(role.ends_at),
-        }
-    }
-}
-
 /// Every app that is trusted, by name, then those that were removed, the last one first.
 ///
 /// # Errors
@@ -74,9 +76,9 @@ pub async fn list(pool: &PgPool) -> Result<Vec<AppInfo>, sqlx::Error> {
     // last one.
     let rows = sqlx::query(concat!(
         "SELECT app.id, app.name, app.key_fingerprint, app.created_at, app.removed_at,
-                last.role, last.ends_at, last.revoked_at
+                last.role, last.ends_at, last.revoked_at, last.is_current
          FROM trusted_apps app LEFT JOIN (
-             SELECT DISTINCT ON (app_id, role) app_id, role, ends_at, revoked_at
+             SELECT DISTINCT ON (app_id, role) app_id, role, ends_at, revoked_at, is_current
              FROM ",
         given_roles!(),
         " given
@@ -117,6 +119,7 @@ fn given_role(row: &PgRow) -> Result<Option<GivenRole>, sqlx::Error> {
         role: role.parse().map_err(damaged)?,
         ends_at: row.try_get("ends_at")?,
         revoked_at: row.try_get("revoked_at")?,
+        is_current: row.try_get("is_current")?,
     }))
 }
 

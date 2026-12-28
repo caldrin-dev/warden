@@ -1,6 +1,7 @@
 //! `warden request app`: ask the owner to trust an app for a role, with a proof that the app
 //! signed. An approval gives this agent nothing, so there is nothing to set up here.
 
+use std::fs;
 use std::path::PathBuf;
 
 use anyhow::{Context as _, Result, anyhow, bail, ensure};
@@ -53,8 +54,9 @@ pub(crate) struct AppNeed {
     #[arg(long, value_name = "FILE", required_unless_present = "print_message")]
     proof: Option<String>,
     /// Print the message that the app has to sign for this broker, name, role and key, and
-    /// nothing else. Asks no one.
-    #[arg(long, conflicts_with = "proof")]
+    /// nothing else. Asks the owner nothing: it reads the broker's public information, to name
+    /// the broker in the message.
+    #[arg(long, conflicts_with_all = ["proof", "window", "goal", "session", "link"])]
     print_message: bool,
     /// What the app is for, shown to the owner.
     #[arg(long, required_unless_present = "print_message")]
@@ -137,7 +139,13 @@ async fn audience(config: &Config) -> Result<Audience> {
 /// # Errors
 /// If it holds anything else, which is not repeated: it may be a private key by mistake.
 fn read_proof(file: &str) -> Result<String> {
-    let bytes = http::read_body(None, Some(file))?.unwrap_or_default();
+    let bytes = if file == "-" {
+        http::read_limited(std::io::stdin().lock(), "the proof on standard input")?
+    } else {
+        let name = format!("proof file {}", sanitize(file));
+        let opened = fs::File::open(file).with_context(|| format!("cannot open {name}"))?;
+        http::read_limited(opened, &name)?
+    };
     signature_in(&bytes).with_context(|| {
         format!(
             "{} holds no SSH signature: give the file that `ssh-keygen -Y sign` wrote, or the \

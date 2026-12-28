@@ -969,7 +969,8 @@ tool with a time limit on commands does not end it. If you have lost the output,
 ### Trusting an app
 
 `warden request app` asks the owner to [trust an app](trusted-apps.md#asking) by the app's own key. The app
-signs what `--print-message` prints, and you send that as `--proof`. Never ask for the app's private key.
+signs what `--print-message` prints, which asks the owner nothing (it reads the broker's public
+information, to name the broker), and you send that signature as `--proof`. Never ask for the app's private key.
 Only the owner's passkey approves it. It gives you no access, and only the owner can remove the app.
 
 ### If the `warden request` is gone

@@ -304,7 +304,11 @@ pub(crate) fn read_body(data: Option<&str>, data_file: Option<&str>) -> Result<O
     Ok(Some(body))
 }
 
-fn read_limited(reader: impl std::io::Read, what: &str) -> Result<Vec<u8>> {
+/// Everything of `reader`, at most [`MAX_BODY_BYTES`], called `what` in an error.
+///
+/// # Errors
+/// If it cannot be read or is longer.
+pub(crate) fn read_limited(reader: impl std::io::Read, what: &str) -> Result<Vec<u8>> {
     let mut body = Vec::new();
     reader
         .take(MAX_BODY_BYTES as u64 + 1)

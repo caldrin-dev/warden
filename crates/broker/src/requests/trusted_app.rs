@@ -75,11 +75,12 @@ impl TrustedAppTerms {
 /// by then cannot be told, and it is over now, so it counts as revoked: to take it for a later
 /// time would say that the app has the role until `ends_at`.
 ///
-/// `is_current` says that no approval or removal of the role took the place of this approval.
+/// `is_current` says that no later approval of the role, and no removal of it or of its app, took
+/// the place of this approval.
 macro_rules! given_roles {
     () => {
         "(SELECT role.request_id, role.app_id, role.role, role.approved_at, role.ends_at,
-               role.removed_at IS NULL AS is_current,
+               ended.removed_at IS NULL AS is_current,
                CASE WHEN ended.removed_at < role.ends_at OR ended.removed_at >= 253402300799
                     THEN ended.removed_at END AS revoked_at
         FROM trusted_app_roles role JOIN trusted_apps app ON app.id = role.app_id
@@ -405,5 +406,17 @@ impl Requests {
                 until: Some(ends_at),
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::requests::FAR_FUTURE;
+
+    /// The macro can take only a literal, so this pins it to the constant.
+    #[test]
+    fn the_macro_reads_far_future_as_a_wrong_clock() {
+        let far = FAR_FUTURE.to_string();
+        assert!(given_roles!().split_whitespace().any(|word| word == far));
     }
 }

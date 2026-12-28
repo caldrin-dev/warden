@@ -139,8 +139,11 @@ Each removal has an entry `trusted_app_removed` in the audit log. If the log can
 still counts and its entry waits in the database. If the entry cannot be stored there either, nothing is
 removed and you get an error.
 
-You can remove apps while the server's clock is wrong. The removal then has no time, and a role that had
-ended just before reads as revoked, because warden cannot tell which came first.
+You can remove apps while the server's clock is wrong. The removal then has no time, and warden cannot
+tell whether a role had ended before it. So the role that you remove, or every role of the app that you
+remove, then reads as revoked in its status and in History, also one that expired long before: to call it
+expired could say that the app had it for longer than it did. An approval that a later one had already
+replaced, and a role that you had already removed, read as before.
 
 ## When it ends
 
@@ -150,7 +153,9 @@ removed, and holds no role.** A removed app can do neither.
 The agent that asked reads the state of the role [by the ID of its
 request](agent-protocol.md#get-v1requestsid-long-poll): `allowed` with its end, `expired` after that, and
 `revoked` if you removed the role or the app before its end, or a later approval of the same role replaced
-it. A role that expired stays `expired`, also when you approve it again or remove it. Revoking that agent does not end the role: it is the app's, not
-the agent's.
+it. A role that expired stays `expired` when you approve it again. It also stays so when you remove it or
+its app, unless the server's clock is wrong then: warden cannot tell that the role had expired, and [says
+`revoked`](#seeing-and-removing-apps). Revoking that agent does not end the role: it is the app's, not the
+agent's.
 
 History shows you the same: when the role expires or expired, or when it was revoked.

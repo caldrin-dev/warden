@@ -174,6 +174,11 @@ fn request_app_says_what_is_wrong_with_a_file_before_it_asks_anyone() {
         assert!(stderr.contains(proof), "{proof}: {stderr}");
         assert!(!stderr.contains("OPENSSH PRIVATE KEY"), "{stderr}");
     }
+    let more = ["--proof", "missing", "--for", "1d", "--goal", "Use my desk"];
+    let out = request(&cli, "launcher", &key, &more).output().unwrap();
+    let (_, stderr) = exited(&out, EXIT_ERROR);
+    assert!(stderr.contains("proof file missing"), "{stderr}");
+    assert!(!stderr.contains("data file"), "{stderr}");
     // The private key in place of the public one.
     let out = cli
         .command()
@@ -187,6 +192,14 @@ fn request_app_says_what_is_wrong_with_a_file_before_it_asks_anyone() {
     // Printing asks nobody, so it takes nothing that only a request has.
     for more in [
         &["--print-message", "--proof", "cut"][..],
+        &["--print-message", "--for", "1d"],
+        &["--print-message", "--goal", "Use my desk"],
+        &["--print-message", "--session", "desk"],
+        &[
+            "--print-message",
+            "--link",
+            "https://warden.example.ts.net/x",
+        ],
         &["--proof", "cut"],
         &[],
     ] {

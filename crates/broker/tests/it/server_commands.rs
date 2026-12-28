@@ -484,6 +484,22 @@ fn removing_a_role_or_an_app_ends_it_and_is_on_record() {
     assert_eq!(waiting(&server), [] as [String; 0]);
 }
 
+/// A removed app leaves its name free, and the command means the app that has it now.
+#[test]
+fn removing_by_name_ends_the_app_that_is_trusted_not_a_removed_one() {
+    let server = with_apps();
+    server.change(
+        "INSERT INTO trusted_apps (id, name, public_key, key_fingerprint, created_at) \
+         VALUES ('00000000000000000000000000000001', 'old-app', 'key', 'SHA256:three', 2)",
+    );
+    server.succeeds(&["app", "remove", "old-app"]);
+    let listed = stdout(&server.succeeds(&["app", "list"]));
+    let line = |key: &str| listed.lines().find(|line| line.contains(key)).unwrap();
+    assert!(line("SHA256:two").contains("\tremoved@5\t"), "{listed}");
+    assert!(line("SHA256:three").contains("\tremoved@"), "{listed}");
+    assert!(line("SHA256:one").contains("\ttrusted\t"), "{listed}");
+}
+
 /// As for an agent: nothing about the log can keep the app.
 #[tokio::test]
 async fn an_app_is_removed_even_if_the_audit_log_cannot_be_opened() {

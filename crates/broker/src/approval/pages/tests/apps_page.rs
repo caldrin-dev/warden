@@ -15,6 +15,7 @@ fn given(role: AppRole, ends_at: i64) -> GivenRole {
         role,
         ends_at,
         revoked_at: None,
+        is_current: true,
     }
 }
 
@@ -45,6 +46,7 @@ fn over() -> AppInfo {
         given(AppRole::Launcher, NOW + 86_400),
     ];
     roles[1].revoked_at = Some(NOW - 60);
+    roles[1].is_current = false;
     app(3, "desk-app", roles)
 }
 
@@ -53,6 +55,9 @@ fn removed() -> AppInfo {
     app.removed_at = Some(NOW - 60);
     app.roles[0].revoked_at = app.removed_at;
     app.roles[1].ends_at = NOW - 3600;
+    for role in &mut app.roles {
+        role.is_current = false;
+    }
     app
 }
 

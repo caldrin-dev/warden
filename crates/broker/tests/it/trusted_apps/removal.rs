@@ -155,6 +155,21 @@ async fn an_app_cannot_be_removed_from_another_origin_or_without_the_owner() {
         status(&broker, &launcher).await,
         RequestStatus::Allowed { .. }
     ));
+
+    // The same calls from the owner on the right origin do remove.
+    for path in [
+        format!("/apps/{id}/roles/launcher/remove"),
+        format!("/apps/{id}/remove"),
+    ] {
+        let post = Request::post(&path)
+            .header("Tailscale-User-Login", TEST_OWNER)
+            .header("Origin", TEST_ORIGIN)
+            .header("Content-Type", "application/json")
+            .body(Body::from("{}"))
+            .unwrap();
+        assert_removed(&broker.send(post).await);
+    }
+    assert_eq!(count(&broker, ended).await, 2);
 }
 
 /// The entry waits, as such a clock can date none, and nothing says after the repair that the role
@@ -221,6 +236,111 @@ async fn a_role_that_expired_stays_expired_when_it_or_its_app_is_removed() {
             assert!(page.contains(&format!("Ended {}", utc(end))), "{page}");
         }
     }
+}
+
+/// By an unusable clock warden cannot tell that a role had expired, so removing it revokes it.
+#[tokio::test]
+async fn a_role_that_expired_reads_revoked_when_removed_by_a_wrong_clock() {
+    for role in [None, Some(AppRole::Launcher)] {
+        let (broker, _, launcher, _) = with_both_roles().await;
+        let id = app_id(&broker).await;
+        let end = broker.clock.now() + 86_400;
+        broker.clock.advance(86_400 + 60);
+        let now = broker.clock.now();
+        assert_expired(&broker, &launcher, end).await;
+
+        broker.clock.set(FAR_FUTURE);
+        let removed = remove(&broker, &id, role).await;
+        assert_eq!(removed.status, StatusCode::OK, "{}", removed.body);
+        broker.clock.set(now);
+
+        assert_eq!(status(&broker, &launcher).await, RequestStatus::Revoked);
+        let shown = listed(&broker, &launcher, "revoked").await.unwrap();
+        let unknown = "Revoked while the server's clock was wrong";
+        assert!(shown.contains(unknown), "{shown}");
+        assert_eq!(listed(&broker, &launcher, "expired").await, None);
+    }
+}
+
+#[tokio::test]
+async fn a_replaced_role_keeps_its_own_time_when_its_app_is_removed() {
+    for is_clock_wrong in [false, true] {
+        let broker = TestBroker::new().await;
+        broker.add_agent(AGENT).await;
+        let app = TrustedAppKey::new(&broker, "desk-app");
+        let replaced = trust(&broker, &app, AppRole::Launcher, Window::D1).await;
+        broker.clock.advance(60);
+        let revoked = format!("Revoked {}", utc(broker.clock.now()));
+        trust(&broker, &app, AppRole::Launcher, Window::D1).await;
+        broker.clock.advance(60);
+        let id = app_id(&broker).await;
+        let now = broker.clock.now();
+        if is_clock_wrong {
+            broker.clock.set(FAR_FUTURE);
+        }
+        let removed = remove(&broker, &id, None).await;
+        assert_eq!(removed.status, StatusCode::OK, "{}", removed.body);
+        broker.clock.set(now);
+
+        assert_eq!(status(&broker, &replaced).await, RequestStatus::Revoked);
+        let shown = listed(&broker, &replaced, "revoked").await.unwrap();
+        assert!(shown.contains(&revoked), "{shown}");
+        assert_eq!(listed(&broker, &replaced, "expired").await, None);
+    }
+}
+
+/// A role that was removed after its end holds nothing by any clock, so there is nothing to
+/// remove.
+#[tokio::test]
+async fn a_wrong_clock_offers_no_removal_of_what_was_removed() {
+    for role in [None, Some(AppRole::Launcher)] {
+        let (broker, _, _, _) = with_both_roles().await;
+        let id = app_id(&broker).await;
+        let end = broker.clock.now() + 86_400;
+        broker.clock.advance(86_400 + 60);
+        assert_removed(&remove(&broker, &id, role).await);
+        broker.clock.set(FAR_FUTURE);
+
+        let page = broker.get("/apps").await.body;
+        assert!(!page.contains("/roles/launcher/remove"), "{page}");
+        assert!(page.contains(&format!("Ended {}", utc(end))), "{page}");
+        // A role that nobody removed may still hold.
+        let other = page.contains("/roles/approval_screen/remove");
+        assert_eq!(other, role.is_some(), "{page}");
+    }
+}
+
+#[tokio::test]
+async fn an_ask_from_before_its_app_was_removed_cannot_be_approved() {
+    let broker = TestBroker::new().await;
+    broker.add_agent(AGENT).await;
+    let app = TrustedAppKey::new(&broker, "desk-app");
+    trust(&broker, &app, AppRole::Launcher, Window::D1).await;
+    let ask = app.ask(AppRole::ApprovalScreen, Window::D1);
+    let (created, token) = broker.create_request(AGENT, ask).await;
+    let id = app_id(&broker).await;
+    assert_removed(&remove(&broker, &id, None).await);
+
+    let refusal = broker.approve(&token, Window::D1).await;
+    assert_eq!(refusal.status, StatusCode::CONFLICT, "{}", refusal.body);
+    assert!(refusal.body.contains("removed"), "{}", refusal.body);
+    assert_eq!(status(&broker, &created.id).await, RequestStatus::Pending);
+    assert_eq!(count(&broker, "SELECT count(*) FROM trusted_apps").await, 1);
+    let roles = "SELECT count(*) FROM trusted_app_roles";
+    assert_eq!(count(&broker, roles).await, 1);
+    assert_eq!(broker.audit_events("trusted_app_enabled").await.len(), 1);
+}
+
+/// The general answer names pages that do not list apps.
+#[tokio::test]
+async fn an_unconfirmed_removal_sends_the_owner_to_the_apps_page() {
+    let (broker, _, _, _) = with_both_roles().await;
+    let id = app_id(&broker).await;
+    crate::unconfirmed::confirm_no_commit(&broker).await;
+    let said = crate::unconfirmed::error(&remove(&broker, &id, None).await);
+    crate::unconfirmed::assert_unknown(&said);
+    assert!(said.contains("The apps page"), "{said}");
+    assert!(!said.contains("History"), "{said}");
 }
 
 /// An app whose entry could not be stored would be gone without a trace.

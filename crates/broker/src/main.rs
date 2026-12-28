@@ -144,6 +144,7 @@ enum AppCommand {
     /// Remove a trusted app, which can then sign no more calls, or one of its roles.
     /// Warden never trusts the key of a removed app again.
     Remove {
+        /// The name of the app, as `app list` shows it.
         name: AppName,
         /// Remove only this role: `launcher` or `approval_screen`.
         #[arg(long)]
@@ -548,7 +549,7 @@ async fn app(command: AppCommand) -> Result<()> {
                     .roles
                     .iter()
                     .map(|role| {
-                        let (how, at) = match app.state_of(role, now) {
+                        let (how, at) = match role.state_at(now) {
                             RoleState::Held(at) => ("ends", at),
                             RoleState::Ended(at) => ("ended", at),
                             RoleState::Removed(at) => ("removed", at),

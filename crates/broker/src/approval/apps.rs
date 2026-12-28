@@ -6,7 +6,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use warden_broker_proto::{AppRole, Id};
 
-use super::{done, internal_page, json_error, pages, request_error};
+use super::{Refusal, done, internal_page, json_error, pages, request_error};
 use crate::AppState;
 use crate::requests::{AuditOutcome, RequestError};
 
@@ -39,6 +39,10 @@ async fn end(state: &AppState, id: &Id, role: Option<AppRole>) -> Response {
             StatusCode::NOT_FOUND,
             "this app does not have that any more; reload the page",
         ),
+        // What the general answer names does not list apps.
+        Err(RequestError::Audit(cause)) if cause.is_unconfirmed() => {
+            Refusal::unconfirmed(&cause, "The apps page shows whether it was.").into_response()
+        }
         Err(e) => request_error(&e),
     }
 }

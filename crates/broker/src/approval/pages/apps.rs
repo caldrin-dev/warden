@@ -38,7 +38,7 @@ fn card(app: &AppInfo, now: i64) -> Html {
     let held: Vec<AppRole> = app
         .roles
         .iter()
-        .filter(|role| matches!(app.state_of(role, now), RoleState::Held(_)))
+        .filter(|role| matches!(role.state_at(now), RoleState::Held(_)))
         .map(|role| role.role)
         .collect();
     html! {
@@ -46,7 +46,7 @@ fn card(app: &AppInfo, now: i64) -> Html {
             @if app.removed_at.is_some() { span.chip { "Removed" } }
             h2 { bdi { (app.name) } }
             p.detail { "Key " code { (app.key_fingerprint) } }
-            @for role in &app.roles { (state(app, role, now)) }
+            @for role in &app.roles { (state(role, now)) }
             @if let Some(removed_at) = app.removed_at {
                 p.detail {
                     "Removed " (timestamp(removed_at)) ". warden never trusts this key again."
@@ -84,12 +84,12 @@ fn card(app: &AppInfo, now: i64) -> Html {
 }
 
 /// What the app may do, and until when or since when not.
-fn state(app: &AppInfo, role: &GivenRole, now: i64) -> Html {
+fn state(role: &GivenRole, now: i64) -> Html {
     html! {
         p {
             strong { (title(role.role)) }
             br;
-            @match app.state_of(role, now) {
+            @match role.state_at(now) {
                 RoleState::Held(end) if is_unusable(now) => { "Set to end " (timestamp(end)) }
                 RoleState::Held(end) => { "Ends " (timestamp(end)) }
                 RoleState::Ended(end) => { "Ended " (timestamp(end)) }
