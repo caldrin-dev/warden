@@ -13,18 +13,18 @@ mod limits;
 mod refusals;
 mod registering;
 
-const REGISTER: &str = "/v1/launch/register";
+pub(super) const REGISTER: &str = "/v1/launch/register";
 const RENEW: &str = "/v1/launch/renew";
 const CLOSE: &str = "/v1/launch/close";
 
-const PROJECT: &str = "33333333333333333333333333333333";
-const OTHER_PROJECT: &str = "44444444444444444444444444444444";
+pub(super) const PROJECT: &str = "33333333333333333333333333333333";
+pub(super) const OTHER_PROJECT: &str = "44444444444444444444444444444444";
 
 /// How long a launch lives without a renewal.
-const LEASE: i64 = 900;
+pub(super) const LEASE: i64 = 900;
 
 /// Leave to sign commits in each of `projects`.
-fn commits_in(projects: &[&str]) -> Value {
+pub(super) fn commits_in(projects: &[&str]) -> Value {
     projects
         .iter()
         .map(|project| {
@@ -44,7 +44,7 @@ fn said(answer: &TestResponse) -> &str {
 }
 
 #[track_caller]
-fn refused(answer: &TestResponse, status: StatusCode, code: &str) {
+pub(super) fn refused(answer: &TestResponse, status: StatusCode, code: &str) {
     assert_eq!(answer.status, status, "{}", said(answer));
     let body = answer.json();
     assert_eq!(body["code"], code, "{}", answer.body);
@@ -58,7 +58,7 @@ fn plainly_refused(answer: &TestResponse, status: StatusCode) {
     assert_eq!(answer.json().get("code"), None, "{}", answer.body);
 }
 
-async fn renew(broker: &TestBroker, launch: &TestLaunch) -> TestResponse {
+pub(super) async fn renew(broker: &TestBroker, launch: &TestLaunch) -> TestResponse {
     launch.post(broker, RENEW, &json!({})).await
 }
 
@@ -74,7 +74,7 @@ async fn close(broker: &TestBroker, launch: &TestLaunch) -> TestResponse {
 }
 
 /// The generations on record.
-async fn stored(broker: &TestBroker) -> Vec<String> {
+pub(super) async fn stored(broker: &TestBroker) -> Vec<String> {
     sqlx::query_scalar("SELECT generation FROM proxy_launches ORDER BY started, generation")
         .fetch_all(&broker.state().pool)
         .await
@@ -82,7 +82,7 @@ async fn stored(broker: &TestBroker) -> Vec<String> {
 }
 
 /// Wait until `count` calls wait for the write lock that `lock` holds.
-async fn until_waiting(lock: &mut Transaction<'static, Postgres>, count: i64) {
+pub(super) async fn until_waiting(lock: &mut Transaction<'static, Postgres>, count: i64) {
     within_hang("calls waiting for the write lock", async {
         let waiting = "SELECT count(*) FROM pg_locks held JOIN pg_locks waits
                            USING (locktype, database, classid, objid, objsubid)
@@ -108,7 +108,7 @@ async fn closed(broker: &TestBroker) -> Vec<String> {
 }
 
 /// No launch is stored, and the audit log knows of none.
-async fn nothing_is_registered(broker: &TestBroker) {
+pub(super) async fn nothing_is_registered(broker: &TestBroker) {
     assert_eq!(stored(broker).await, Vec::<String>::new());
     let entries = broker.audit_events("launch_registered").await;
     assert_eq!(entries, Vec::<Value>::new());

@@ -7,7 +7,7 @@ use std::time::Duration;
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use ssh_key::{Algorithm, PrivateKey, PublicKey};
 use url::Url;
-use warden_broker_proto::{SecretName, TargetName, UnixUser};
+use warden_broker_proto::{SecretName, TargetName, UnixUser, Window};
 use zeroize::Zeroizing;
 
 use super::{NAS_HOST, PI_HOST};
@@ -255,6 +255,20 @@ impl FakeBackend {
             ca_pem: None,
             provider_max: None,
             listing: Listing::Full,
+        }
+    }
+
+    /// As [`FakeBackend::example_api_secret`], but an offer of a provider's API, whose credential
+    /// warden gets for each call.
+    ///
+    /// # Panics
+    /// Never: every part is a valid constant.
+    #[must_use]
+    pub fn example_provider_offer() -> ApiSecretPolicy {
+        ApiSecretPolicy {
+            format: ValueFormat::provider("example".to_owned()),
+            provider_max: Some(Window::M15),
+            ..Self::example_api_secret()
         }
     }
 

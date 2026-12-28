@@ -6,19 +6,22 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use secrecy::ExposeSecret as _;
-use sqlx::Row as _;
+use sqlx::{PgConnection, Row as _};
 use warden_broker_proto::launch::{Close, LaunchRegistered, RegisterLaunch, Renewed};
 use warden_broker_proto::operation::Principal;
 use warden_broker_proto::{AppName, AppRole, Id};
 
-use super::auth::{AnyLaunch, AppLaunch, Confirmed, PREFIX, not_enrolled, unavailable, usable_now};
+use super::auth::{
+    AnyLaunch, AppLaunch, Confirmed, PREFIX, not_enrolled, not_now, unavailable, usable_now,
+};
 use super::{LEASE, lease_end};
 use crate::AppState;
 use crate::agents::{TokenError, key_hash, random_token};
 use crate::api::coded::{CodedJson, Nothing, Refused, invalid};
 use crate::audit::{self, AuditEvent};
 use crate::identity::{AuthRejection, Launcher, TrustedApp, WithRole, is_held};
-use crate::launcher::enrolment::is_enrolled;
+use crate::launcher::enrolment::{self, Enrolment};
+use crate::launcher::lookups::{Lookups, look_up};
 use crate::operation::{is_closed, principal};
 use crate::requests::launches::{Ending, taken};
 use crate::requests::{RequestError, WriteTx, begin_recorded, commit_recorded};
@@ -71,23 +74,22 @@ fn lease_from(now: i64) -> Result<i64, Refused> {
     lease_end(now).ok_or_else(|| unavailable(RequestError::Internal("a lease without an end")))
 }
 
-/// Refuse in `tx`, at `now`, what `app` may not register. In this transaction, so that the end of
-/// the role and a change of the enrolment wait for it, and two registrations for each other.
+/// Refuse what `app` may not register at `now`. Returns what the project is enrolled for. That it
+/// may register it holds only in the transaction that stores the launch: there the end of the role
+/// and a change of the enrolment wait for it, and two registrations for each other.
 async fn check(
-    tx: &mut WriteTx,
+    conn: &mut PgConnection,
     app: &TrustedApp,
     asked: &RegisterLaunch,
     now: i64,
-) -> Result<(), Refused> {
-    let role = is_held(&mut **tx, &app.id, AppRole::Launcher, now).await;
+) -> Result<Enrolment, Refused> {
+    let role = is_held(&mut *conn, &app.id, AppRole::Launcher, now).await;
     if !role.map_err(unavailable)? {
         // As the extractor would have refused it.
         return Err(Refused::Plain(AuthRejection::Forbidden.into()));
     }
-    let is_allowed = is_enrolled(tx, &app.id, &asked.project).await;
-    if !is_allowed.map_err(unavailable)? {
-        return Err(not_enrolled());
-    }
+    let enrolled = enrolment::read(conn, &app.id, &asked.project).await;
+    let enrolled = enrolled.map_err(unavailable)?.ok_or_else(not_enrolled)?;
     let who = Principal::Launcher(app.id.clone());
     // One launch of a session says what all of them are of, as this lets no other in.
     let row = sqlx::query(
@@ -102,7 +104,7 @@ async fn check(
     .bind(asked.session.as_str())
     .bind(asked.project.as_str())
     .bind(asked.provider.as_str())
-    .fetch_one(&mut **tx)
+    .fetch_one(&mut *conn)
     .await
     .map_err(unavailable)?;
     if row.try_get("is_used").map_err(unavailable)? {
@@ -112,7 +114,7 @@ async fn check(
         let why = "this session has another project or provider: use a new session";
         return Err(conflict(why));
     }
-    let has = taken(tx, &who, now, now.saturating_sub(LEASE)).await;
+    let has = taken(conn, &who, now, now.saturating_sub(LEASE)).await;
     let has = has.map_err(unavailable)?;
     if has.live >= LIVE_LAUNCHES {
         let why = format!("the launcher has {LIVE_LAUNCHES} live launches: close one first");
@@ -129,7 +131,22 @@ async fn check(
         );
         return Err(busy(why));
     }
-    Ok(())
+    Ok(enrolled)
+}
+
+/// What `app` may reach by the launch that `asked` describes, and the enrolment that says so.
+/// Before the transaction that stores the launch, as others would wait for the backend with it.
+/// First [`check`], so that no refused registration has the backend read.
+async fn reachable(
+    state: &AppState,
+    app: &TrustedApp,
+    asked: &RegisterLaunch,
+) -> Result<(Enrolment, Lookups), Refused> {
+    let mut conn = state.pool.acquire().await.map_err(unavailable)?;
+    let enrolled = check(&mut conn, app, asked, usable_now(state)?).await?;
+    drop(conn);
+    let found = look_up(&*state.backend, &enrolled).await;
+    Ok((enrolled, found.map_err(unavailable)?))
 }
 
 /// Store in `tx` the launch that `asked` describes, from `now` to `end_before`. Its credential has
@@ -180,6 +197,7 @@ pub(super) async fn register(
     CodedJson(asked): CodedJson<RegisterLaunch>,
 ) -> Result<Json<LaunchRegistered>, Refused> {
     asked.check_new().map_err(|e| invalid(e.to_string()))?;
+    let (enrolled, found) = reachable(&state, &app, &asked).await?;
     let credential = random_token(PREFIX).map_err(|e| {
         unavailable(RequestError::Internal(match e {
             TokenError::Random(_) => "the system gave no randomness for a launch",
@@ -191,7 +209,10 @@ pub(super) async fn register(
         .map_err(unavailable)?;
     // Only with the write lock held: the role may have ended while this waited for it.
     let now = usable_now(&state)?;
-    check(&mut tx, &app, &asked, now).await?;
+    // Not told what is of a permission that was withdrawn since, nor without what is new.
+    if check(&mut tx, &app, &asked, now).await? != enrolled {
+        return Err(not_now());
+    }
     let end_before = lease_from(now)?;
     let hash = key_hash(credential.expose_secret());
     store(&mut tx, &app, &asked, &hash, (now, end_before)).await?;
@@ -212,6 +233,8 @@ pub(super) async fn register(
         credential: credential.expose_secret().to_owned(),
         end_before,
         renew_after_secs: RENEW_AFTER,
+        services: found.services,
+        ssh: found.ssh,
     }))
 }
 

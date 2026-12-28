@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use super::{RegisterLaunch, ToolName};
+use super::{LaunchRegistered, RegisterLaunch, ToolName};
 use crate::{Id, ParseError};
 
 const PROJECT: &str = "33333333333333333333333333333333";
@@ -67,6 +67,29 @@ fn a_field_that_is_missing_or_unknown_is_refused() {
         let object = body.pointer_mut(at).and_then(Value::as_object_mut);
         object.unwrap().insert("goal".to_owned(), json!("deploy"));
         assert!(serde_json::from_value::<RegisterLaunch>(body).is_err());
+    }
+}
+
+#[test]
+fn an_answer_names_the_places_that_there_are() {
+    let plain = json!({"credential": "c", "end_before": 900, "renew_after_secs": 300});
+    let read: LaunchRegistered = serde_json::from_value(plain.clone()).unwrap();
+    assert_eq!((read.services.len(), read.ssh.len()), (0, 0));
+    assert_eq!(serde_json::to_value(&read).unwrap(), plain);
+
+    let whole = json!({
+        "credential": "c", "end_before": 900, "renew_after_secs": 300,
+        "services": [{"service": "monitor", "origin": "https://monitor.example.com"}],
+        "ssh": [{"target": "build", "user": "backup", "host": "192.0.2.30", "port": 22}],
+    });
+    let read: LaunchRegistered = serde_json::from_value(whole.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&read).unwrap(), whole);
+    for at in ["", "/services/0", "/ssh/0"] {
+        let mut body = whole.clone();
+        let object = body.pointer_mut(at).and_then(Value::as_object_mut);
+        object.unwrap().insert("note".to_owned(), json!("more"));
+        let read = serde_json::from_value::<LaunchRegistered>(body);
+        assert!(read.is_err(), "{at}");
     }
 }
 

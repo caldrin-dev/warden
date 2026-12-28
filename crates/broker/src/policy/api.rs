@@ -177,7 +177,7 @@ impl ValueFormat {
         })
     }
 
-    pub(super) fn provider(binding: String) -> Self {
+    pub(crate) fn provider(binding: String) -> Self {
         Self {
             prefix: String::new(),
             suffix: String::new(),

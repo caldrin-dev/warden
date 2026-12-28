@@ -3,8 +3,8 @@
 //! header pair is a lower-case name, the second its base64-encoded bytes.
 
 use crate::{
-    Ended, Goal, Id, ParseError, SessionLabel, TargetName, names::is_principal_name,
-    operation::Provider, release::RepoName, tailscale,
+    Ended, Goal, Id, ParseError, SecretName, SessionLabel, TargetName, UnixUser,
+    names::is_principal_name, operation::Provider, release::RepoName, tailscale,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -128,6 +128,34 @@ pub struct LaunchRegistered {
     pub end_before: i64,
     /// How often to renew the lease, in seconds.
     pub renew_after_secs: u32,
+    /// Where the services are that the project is enrolled for. One that warden does not know is
+    /// left out, and so is the field without any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<ServiceLookup>,
+    /// Where the SSH targets are that the project is enrolled for, once for each user. Left out as
+    /// the services are.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ssh: Vec<SshLookup>,
+}
+
+/// Where a service is that a project may ask to call. It gives no access.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ServiceLookup {
+    pub service: SecretName,
+    /// Such as `https://api.example.com`, with the port if it is not 443.
+    pub origin: String,
+}
+
+/// Where an SSH target is that a project may ask to run commands on as `user`. It gives no access.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SshLookup {
+    pub target: TargetName,
+    pub user: UnixUser,
+    /// A host name or an IP address, without brackets.
+    pub host: String,
+    pub port: u16,
 }
 
 /// The answer to the renewal of a lease.
