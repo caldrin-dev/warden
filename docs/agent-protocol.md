@@ -741,11 +741,16 @@ are case-sensitive: exactly one `Authorization` header, no `Warden-*` header and
 refuses it with 401 or 403.
 
 **Lease.** A lease lasts 900 seconds, and a renewal sets it to 900 seconds from the broker's current time.
-From `end_before` on, the launch is over. Renewing a lapsed launch closes it for good.
+From `end_before` on, the launch is over. Renewing a lapsed launch closes it for good, and the broker soon
+closes one that nobody renews. A renewal within 60 seconds of the last one, or of the registration, is quiet:
+it answers 200 with the `end_before` that is stored, changes nothing and writes no audit entry.
 
 **Generations and sessions.** An app registers a generation once, for good, also after the launch ended. A
 resume is the same `session` with a new `generation`. A session keeps its `project` and `provider` for good,
-and a fork is a session of its own. An app has at most 256 live launches.
+and a fork is a session of its own.
+
+**Limits** for each app: 256 live launches, 1,024 registrations in any 900 seconds, closed ones included, and
+512 launches that are not closed, with those whose lease is over and that the broker has not closed yet.
 
 **Closing** is 204 also for a launch that is closed or lapsed already. The credential closes its own launch
 only, also when the lease is over, the role or the enrolment is gone, the broker's clock is unusable or the
@@ -762,17 +767,18 @@ its own launches, also of a project that is not enrolled any more.
 | 404 | `not_found` | Close: the app has no such launch, or it is not the credential's own. |
 | 409 | `conflict` | The generation was registered before, or the session has another project or provider. |
 | 410 | `launch_over` | Renew: the launch was closed, its lease is over, or the app is no launcher. Register a new one. |
-| 429 | `busy` | Register: the app has 256 live launches. Close one first. There is no `Retry-After`. |
-| 503 | `unavailable` | Nothing changed: the database or the audit log failed, the enrolment cannot be read, or the clock was set back to before the launch began. Try again. |
+| 429 | `busy` | Register: a limit is reached, which `error` names. Close a launch first, or try again later. There is no `Retry-After`. |
+| 503 | `unavailable` | Nothing changed: the database or the audit log failed, the enrolment cannot be read, or the clock was set back to before the launch began. For a renewal, also an unusable clock. Try again. |
 | 503 | `unconfirmed` | The change may have been made. After a registration, use a new generation. A renewal or a close can be sent again. |
 
 The checks that every signed call has answer without a code, as `{"error":"…"}`: a refused signature, a removed
 app, `Warden-*` headers beside `Authorization` (401), an app without the role (403), a body that is too slow,
-too large or finds no room (408, 413, 503). A broker whose clock is unusable also answers 503 without a code.
+too large or finds no room (408, 413, 503). A signed call while the broker's clock is unusable also gets 503
+without a code.
 An app's call to `register` or `close` **without a body** gets the same plain `401 {"error":"unauthorized"}` as
 on a route of agents.
 
-**Audit log.** A registration writes `launch_registered`, each renewal `launch_renewed`, and the end of a launch
+**Audit log.** A registration writes `launch_registered`, a renewal that is not quiet `launch_renewed`, and the end of a launch
 `proxy_launch_closed`, once. None holds the credential, its digest or the labels. Registering and renewing are
 refused if the audit log cannot take the entry.
 

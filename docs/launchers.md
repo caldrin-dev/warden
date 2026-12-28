@@ -134,7 +134,13 @@ The app signs `POST /v1/launch/register` with its own key, while it holds the ro
 The project must be in the app's enrolment at that moment. This is what reads the enrolment today: the
 registration, and each renewal. Warden believes the app about the session, the tool and the labels.
 
-One app can have at most 256 live launches. A launch that was closed, or whose lease is over, does not count.
+Three limits hold for each app, and a registration beyond one is refused with `429` and the code `busy`:
+
+- **256 live launches.** A launch that was closed, or whose lease is over, does not count.
+- **1,024 registrations in 15 minutes**, also of launches that were closed since: each leaves its records and
+  audit entries for good. An app with 256 sessions can start all of them again three times in that time.
+- **512 launches that are not closed**, with those whose lease is over. Warden closes these by itself soon after,
+  so an app meets this limit only if that is held up.
 
 ### The credential
 
@@ -157,15 +163,19 @@ Authorization: WardenLaunch wdl_<the rest of the credential>
 A launch lasts 15 minutes from its registration or its last renewal. The launcher renews it every five minutes,
 with `POST /v1/launch/renew` and the credential, for as long as the session runs. Once a lease is over, the
 launch cannot be renewed: **renewing a lapsed launch closes it for good**, so that a clock that is set back
-later does not make it live again. A restart of the broker keeps launches and their leases.
+later does not make it live again. Warden soon closes a lapsed launch by itself too, 64 at a time. A restart
+of the broker keeps launches and their leases.
+
+A renewal less than 60 seconds after the last one, or after the registration, changes nothing: the answer has
+the end that the lease has already, and the audit log gets no entry.
 
 A launch is also over at once when it is closed, when the app's role `launcher` ends or you remove it, or when
 you remove the app. If you take its project out of the enrolment, renewing is refused. It goes on if the
 project is back before the lease ends.
 
-If you give the role `launcher` again **after a time without it**, the app's launches of the last day are
-closed: those not closed yet whose lease still goes on, or ended within 24 hours. A role that you give again
-before it ends goes on, and so do its launches.
+If you give the role `launcher` again **after a time without it**, every launch of the app that is not closed yet
+is closed, also one whose lease is over. A role that you give again before it ends goes on, and so do its
+launches.
 
 `POST /v1/launch/close` ends a launch when the session is done. The launch's credential closes that launch
 only, also when its lease is over, the role is gone, or the project is no longer enrolled. The app, signing as

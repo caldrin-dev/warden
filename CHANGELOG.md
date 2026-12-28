@@ -76,7 +76,8 @@ the only way back**, and going back loses what happened since.
   controller in the same form, and says what it leaves out and why. Neither changes anything.
 - A trusted app with the role `launcher` can register a launch for a project that you enrolled for it, renew it
   every five minutes and close it, on `/v1/launch/register`, `/v1/launch/renew` and `/v1/launch/close`. It gets a
-  credential for each launch, which warden keeps only as a hash. A launch gives no access, and no call can ask for
+  credential for each launch, which warden keeps only as a hash. An app has at most 256 live launches and registers
+  at most 1,024 in 15 minutes. A renewal within a minute of the last changes nothing. A launch gives no access, and no call can ask for
   any by it yet. The envelope of an operation can name such an app as its principal, as
   [`{"launcher":"<app id>"}`](https://github.com/caldrin-dev/warden/blob/main/docs/proxy-operation.md#canonical-encoding).
   The new broker needs

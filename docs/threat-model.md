@@ -149,6 +149,9 @@ access.
 Each [launch](launchers.md#launches) has a credential, which warden gives to the app once and stores only as a
 digest. Whoever holds it is that launch, without the app's key: they can close it, and keep it alive by
 renewing it. Once a launch can ask for something, they will make that launch's calls until the lease ends.
+However often they renew it, that writes at most one audit entry a minute, and a renewal in between does not wait
+for or hold the broker's write lock. An app registers at most 1,024 launches in 15 minutes, closed ones included, which
+bounds what a hostile launcher can add to the database and the audit log.
 Whoever has a launcher's key can register a launch of any project enrolled for it, under any session and
 label that they choose. Once a launcher can ask for something, a stolen key will get for such a launch what
 the owner's saved rules allow. The launcher and whatever holds a credential must keep it as a password.
@@ -598,7 +601,7 @@ the changes it records, so a change and its entries are committed together.
 
 - **Recorded, or the action does not happen.** Creating a request, approving one, adding an
   agent or changing its key, enrolling or removing a passkey, making an enrollment code,
-  registering a launch, renewing that of a trusted app, saving a rule and the changes of a
+  registering a launch, extending the lease of a trusted app's launch, saving a rule and the changes of a
   controller that give access are committed in one transaction with their entries. If the log
   does not take an entry, nothing is changed and the caller gets an error. If the database does
   not confirm the commit, the change and its entries are both there or both absent, and the
