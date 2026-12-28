@@ -11,7 +11,7 @@ use axum::{
 use serde_json::{Value, json};
 use std::time::Duration;
 
-use super::{Failure, auth::AuthedDelegate, intent::Intent, requests};
+use super::{Failure, auth::AuthedDelegate, intent::Intent, requests, run};
 use crate::{
     AppState,
     identity::require_usable_clock,
@@ -180,7 +180,7 @@ async fn execute(
     }
     let (data, permit) = body(&b, request, e.intent.action.profile().body_limit).await?;
     let (response, outcome) =
-        match tokio::time::timeout_at(e.deadline, upstream::run(&s, &name, &e, data))
+        match tokio::time::timeout_at(e.deadline, run::run(&s, &name, &e, data))
             .await
             .unwrap_or(Err(Failure::Expired))
             .and_then(|response| {
@@ -207,7 +207,7 @@ async fn execute(
         return Err(Failure::Expired);
     }
     Ok(match response {
-        upstream::Reply::Data(v) => Json(v).into_response(),
-        upstream::Reply::Git(stream) => stream.relay(s, name, e, permit),
+        run::Reply::Data(v) => Json(v).into_response(),
+        run::Reply::Git(stream) => stream.relay(s, name, e, permit),
     })
 }

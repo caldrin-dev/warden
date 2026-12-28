@@ -1,9 +1,9 @@
 //! Authenticate each classified call at a fixed upstream. A matching
 //! installation, numerical repository ID, repository name and exact set of
 //! rights are all required. The token never travels to a controller.
-use super::{Action, Failure, Use, requests};
+use super::{Failure, Use, requests};
 use crate::{
-    delegate::{intent, limit},
+    delegate::{intent, intent::Action, limit},
     github_app::{self, InstallationToken, MintError},
     github_http::{self, Payload},
     proxy,
@@ -322,7 +322,7 @@ fn repository_call(
     })
 }
 
-pub(super) async fn execute(grant: &Use<'_>, data: &[u8]) -> Result<Value, Failure> {
+pub(crate) async fn execute(grant: &Use<'_>, data: &[u8]) -> Result<Value, Failure> {
     let call = match &grant.entry.intent.action {
         Action::GithubRest { method, path, .. } => repository_call(grant, data, method, path)?,
         _ => parse(data)?,

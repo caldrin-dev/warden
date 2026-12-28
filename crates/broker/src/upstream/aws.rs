@@ -241,7 +241,7 @@ fn operation(
     .map_err(|_| Failure::Invalid)
 }
 
-pub(super) async fn execute(
+pub(crate) async fn execute(
     grant: &Use<'_>,
     r: &AwsRequest,
     bytes: &[u8],

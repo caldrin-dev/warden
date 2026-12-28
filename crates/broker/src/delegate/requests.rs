@@ -393,7 +393,7 @@ async fn end_once(
 
 /// Consume before dispatch. Loss of the response can never send the
 /// operation again. A cancellation can still fence the ongoing use.
-pub(crate) async fn consume(
+pub(super) async fn consume(
     state: &AppState,
     name: &DelegateName,
     e: &Entry,

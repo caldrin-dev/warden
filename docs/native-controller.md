@@ -359,8 +359,8 @@ in `profile.rs`. Git fetch, push and GitHub HTTP share the hourly `github`
 budget. The daily `api`, `ssh` and `commit` counters are separate. These
 names are persisted, so changing one would discard usage history.
 
-Dispatch the action to an adapter in `upstream.rs`. Keep authentication,
-single-use consumption and revocation in the common path. The adapter must
+Dispatch the action in `delegate/run.rs` to an adapter under `upstream/`. Keep
+authentication, single-use consumption and revocation in the common path. The adapter must
 validate the exact payload against the approved action, recheck before
 sending, and return a bounded response without credentials. Test the
 operation through the controller routes, including refusal and revocation.

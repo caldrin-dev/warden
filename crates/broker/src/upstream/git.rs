@@ -1,26 +1,18 @@
 //! Git smart HTTP, with a single fixed service for each direction.
 //! The controller supplies "advertise" or "rpc\n" + the native packet bytes.
 //! It cannot choose headers, a URL or a different repository.
-use super::{Entry, Failure, Use, github};
+use super::{Failure, Use, github};
 use crate::{
-    AppState,
-    delegate::limit,
+    delegate::{limit, run::Reply},
     github_app::InstallationToken,
     github_http::{self, Payload},
-    load::BodyReservation,
 };
-use axum::{
-    body::{Body, Bytes},
-    response::Response,
-};
+use axum::body::Bytes;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http::{Method, header};
 use secrecy::ExposeSecret as _;
 use serde_json::Value;
-use std::io;
 use tokio::sync::mpsc;
-use tokio_stream::{StreamExt as _, wrappers::ReceiverStream};
-use warden_broker_proto::DelegateName;
 use zeroize::Zeroizing;
 
 const MAX_RESULT: usize = 512 * 1024 * 1024;
@@ -233,9 +225,9 @@ async fn unprotected(
 
 pub(crate) struct Stream {
     response: reqwest::Response,
-    token: InstallationToken,
+    pub(crate) token: InstallationToken,
     encoded: Zeroizing<String>,
-    media: String,
+    pub(crate) media: String,
 }
 
 async fn authorize(grant: &Use<'_>, data: &[u8], read: bool) -> Result<InstallationToken, Failure> {
@@ -264,16 +256,16 @@ async fn authorize(grant: &Use<'_>, data: &[u8], read: bool) -> Result<Installat
     Ok(token)
 }
 
-pub(super) enum Direction {
+pub(crate) enum Direction {
     Fetch,
     Push,
 }
 
-pub(super) async fn execute(
+pub(crate) async fn execute(
     grant: &Use<'_>,
     data: Bytes,
     direction: Direction,
-) -> Result<super::Reply, Failure> {
+) -> Result<Reply, Failure> {
     let (read, service) = match direction {
         Direction::Fetch => (true, "git-upload-pack"),
         Direction::Push => (false, "git-receive-pack"),
@@ -349,7 +341,7 @@ pub(super) async fn execute(
     {
         return Err(Failure::Denied);
     }
-    Ok(super::Reply::Git(Box::new(Stream {
+    Ok(Reply::Git(Box::new(Stream {
         response,
         token,
         encoded,
@@ -357,7 +349,7 @@ pub(super) async fn execute(
     })))
 }
 
-enum Frame {
+pub(crate) enum Frame {
     Data(Bytes),
     Complete,
     Interrupted,
@@ -365,7 +357,7 @@ enum Frame {
 type Sender = mpsc::Sender<Frame>;
 
 impl Stream {
-    async fn pump(mut self, grant: &Use<'_>, send: &Sender) -> Result<(), Failure> {
+    pub(crate) async fn pump(mut self, grant: &Use<'_>, send: &Sender) -> Result<(), Failure> {
         let mut pending = Vec::with_capacity(CHUNK * 2);
         let token = self.token.token.expose_secret().as_bytes();
         let tail = self.encoded.len().max(token.len());
@@ -411,82 +403,5 @@ impl Stream {
                 return Ok(());
             }
         }
-    }
-    pub(crate) fn relay(
-        self,
-        state: AppState,
-        name: DelegateName,
-        entry: Entry,
-        permit: BodyReservation,
-    ) -> Response {
-        let (sender, receiver) = mpsc::channel(2);
-        let media = self.media.clone();
-        let background = state.requests.background();
-        let target = std::sync::Arc::new((state, name, entry));
-        let delivery = target.clone();
-        let expires = self.token.expires_at;
-        // The HTTP receiver owns the transfer through sender.closed(). A
-        // disconnect drops the upstream future but lets its audit finish.
-        background.spawn(async move {
-            let (state, name, entry) = target.as_ref();
-            let grant = Use {
-                state,
-                delegate: name,
-                entry,
-            };
-            let result = tokio::select! {
-                biased;
-                end=grant.ended()=>Err(end),
-                ()=sender.closed()=>Err(Failure::Unavailable),
-                r=self.pump(&grant,&sender)=>r,
-            };
-            drop(permit);
-            if result.is_err() {
-                let stopped = entry.intent.event(name, "stream_stopped");
-                state.audit.append_late(stopped).await;
-                return;
-            }
-            if state
-                .audit
-                .append(entry.intent.event(name, "stream_complete"))
-                .await
-                .is_ok()
-            {
-                tokio::select! {
-                    _=grant.ended()=>{},
-                    _=sender.send(Frame::Complete)=>{},
-                }
-            }
-        });
-        // Only an audited completion frame permits EOF. A failed or canceled
-        // producer closes the channel, even if the queue is full.
-        let stream = ReceiverStream::new(receiver)
-            .chain(tokio_stream::once(Frame::Interrupted))
-            .then(move |frame| {
-                let target = delivery.clone();
-                async move {
-                    let (state, delegate, entry) = target.as_ref();
-                    let grant = Use {
-                        state,
-                        delegate,
-                        entry,
-                    };
-                    let error = || Some(Err(io::Error::other("stream stopped")));
-                    if grant.live().await.is_err() || state.clock.now() >= expires {
-                        return error();
-                    }
-                    match frame {
-                        Frame::Data(bytes) => Some(Ok(bytes)),
-                        Frame::Interrupted => error(),
-                        Frame::Complete => None,
-                    }
-                }
-            })
-            .map_while(std::convert::identity);
-        let mut response = Response::new(Body::from_stream(stream));
-        if let Ok(value) = header::HeaderValue::from_str(&media) {
-            response.headers_mut().insert(header::CONTENT_TYPE, value);
-        }
-        response
     }
 }

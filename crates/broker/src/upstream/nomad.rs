@@ -83,7 +83,7 @@ struct Payload {
     body_b64: String,
 }
 
-pub(super) async fn api(
+pub(crate) async fn api(
     grant: &Use<'_>,
     name: &TargetName,
     rights: &[String],
@@ -151,7 +151,7 @@ struct Receipt<'a> {
     child: &'a str,
 }
 
-pub(super) async fn execute(
+pub(crate) async fn execute(
     grant: &Use<'_>,
     request: &NomadRequest,
     rights: &[String],
