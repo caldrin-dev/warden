@@ -22,7 +22,7 @@ it shows requests:
   "Cannot approve this call" and says that the broker does not hold it.
 - **Access**, for an approved one that can still do something: you can revoke it there. Nothing can approve one
   yet.
-- **History**, afterwards, and filtered by the app's name. "Trusted app" stands under that name. It shows the
+- **History**, afterwards, and filtered by the app's name. "Trusted app" stands with that name. It shows the
   repository, method, path, permissions and project label. The query and the body are not kept.
 
 Removing the app cancels its calls that wait. One whose stored request is too damaged to say its launch stays on
