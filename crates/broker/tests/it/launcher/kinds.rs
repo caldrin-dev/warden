@@ -86,8 +86,13 @@ async fn a_call_of_an_app_is_listed_as_a_request() {
             assert!(!filtered.contains(path), "{status} has {path}: {filtered}");
         }
     }
-    let of_another = broker.get("/history?agent=build-agent").await.body;
-    assert!(!of_another.contains("example/service/"), "{of_another}");
+    let of_another = broker.get("/history?agent=build-agent").await;
+    assert_eq!(of_another.status, StatusCode::OK, "{}", of_another.body);
+    assert!(
+        !of_another.body.contains("example/service/"),
+        "{}",
+        of_another.body
+    );
     for (path, shown, others) in [
         (
             "/pending",
@@ -318,7 +323,8 @@ async fn nobody_asks_for_such_a_call_at_the_ordinary_route() {
         let sent = json!({"goal": "fix the build", "needs": needs}).to_string();
         let path = "/v1/permissions/request";
         let answer = broker.api_signed(&signer, "other-agent", "POST", path, sent.as_bytes());
-        answer.await.status
+        let answer = answer.await;
+        (answer.status, answer.body)
     };
     let of_agent = async || -> i64 {
         sqlx::query_scalar("SELECT count(*) FROM requests WHERE agent = 'other-agent'")
@@ -327,12 +333,13 @@ async fn nobody_asks_for_such_a_call_at_the_ordinary_route() {
             .unwrap()
     };
     for _ in 0..2 {
-        let refused = ask(json!([signing, call])).await;
-        assert_eq!(refused, StatusCode::BAD_REQUEST);
+        let (status, said) = ask(json!([signing, call])).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{said}");
+        assert!(said.contains("asked for by a trusted app"), "{said}");
         assert_eq!(of_agent().await, 0);
         std::mem::swap(&mut signing, &mut call);
     }
-    assert_eq!(ask(json!([signing])).await, StatusCode::CREATED);
+    assert_eq!(ask(json!([signing])).await.0, StatusCode::CREATED);
     assert_eq!(of_agent().await, 1);
 }
 

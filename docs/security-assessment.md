@@ -5,8 +5,8 @@ trusted app with the role `launcher` asks for. **No route creates one yet, so no
 version**, and it could not be approved: the broker holds no bytes to send. Its request is the app's and no
 agent's: the database keeps the app's ID where an agent's name stands, in a form that no agent can have, so no
 agent can read, withdraw or use it, also not one with the app's name. The database refuses a call without an
-app, and anything but a call with one. The audit entry of the request has the app's ID beside its name, which a
-later app can have. It keeps the method, path, permissions
+app, and anything but a call with one, for a body that it can read. The audit entry of the request has the app's
+ID beside its name, which a later app can have. It keeps the method, path, permissions
 and repository, and the SHA-256 of the call's bytes, never the query or the body. The request limits are those
 of agents and do not count such a call. No rating changes. The state version rises to 12, by migration 0020,
 and going back means restoring the backup. See [the threat model](threat-model.md#actors-and-trust).
