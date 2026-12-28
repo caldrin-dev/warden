@@ -23,7 +23,7 @@ use crate::requests::{Clock, RequestError, begin, commit_recorded};
 pub(crate) const STAYS_SECS: i64 = 3600 + 60;
 
 /// The age from which the sweep deletes a child, in seconds. No call lasts this long.
-const LEFT_SECS: i64 = 600;
+pub(crate) const LEFT_SECS: i64 = 600;
 
 /// How often in a row warden tries to delete a child before it leaves it to the sweep.
 const TRIES: usize = 2;

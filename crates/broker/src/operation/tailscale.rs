@@ -64,9 +64,16 @@ pub fn classify_for(
     request: Request<'_>,
     target: &TailscaleTarget,
 ) -> Result<Classification, Refusal> {
-    let mut found = classify(request, &target.tailnet)?;
+    with_own_login(classify(request, &target.tailnet)?, &target.parent)
+}
+
+/// `found`, with an action of its own if it is on the identity `parent`. The end of a client ID
+/// is taken for the whole, in any case: Tailscale does not say that it knows no key by that.
+fn with_own_login(mut found: Classification, parent: &str) -> Result<Classification, Refusal> {
+    let end = parent.rsplit_once('-').map_or(parent, |(_, end)| end);
+    let is_parent = |key: &str| key.eq_ignore_ascii_case(parent) || key.eq_ignore_ascii_case(end);
     if let permission::Action::Tailscale(action) = &found.permission.action
-        && found.permission.resource.as_deref() == Some(&target.parent)
+        && found.permission.resource.as_deref().is_some_and(is_parent)
         && let Some(own) = action.on_own_login()
     {
         found.permission.action = permission::Action::Tailscale(own);

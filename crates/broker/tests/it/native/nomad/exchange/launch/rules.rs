@@ -9,6 +9,7 @@ use super::deploy::{answered_with, execute, propose};
 use super::requests::{PATH, answer};
 use super::{CapturingNotifier, Fixture, Id, STANDARD, Scripted, StatusCode, TEST_START};
 use super::{TestBroker, TestResponse, Value, device, json, request, token};
+use crate::common::saved_rule;
 use crate::policy::replace_single_item;
 
 const NODE: &str = "01234567-89ab-cdef-0123-456789abcdef";
@@ -59,18 +60,7 @@ pub(super) fn deployment(f: &Fixture, image: &str, logs: bool) -> Value {
 
 /// Have the owner sign the rule that the review at `path` shows, saved with `input`.
 pub(super) async fn save(f: &Fixture, path: &str, input: &Value) -> TestResponse {
-    let review = f.broker.get(path).await;
-    assert_eq!(review.status, StatusCode::OK, "{}", review.body);
-    let digest = review.body.split_once("data-digest=\"").unwrap().1;
-    let digest = digest.split_once('"').unwrap().0;
-    let mut passkey = f.broker.enroll_soft_passkey().await;
-    let begin = json!({"input":input,"digest":digest});
-    let started = f.broker.post_json("/automatic/begin", &begin).await;
-    let (ceremony, credential) = TestBroker::sign(&mut passkey, &started);
-    let finish = json!({"input":input,"ceremony":ceremony,"credential":credential});
-    let saved = f.broker.post_json("/automatic/finish", &finish).await;
-    assert_eq!(saved.status, StatusCode::OK, "{}", saved.body);
-    review
+    saved_rule::save(&f.broker, path, input).await
 }
 
 /// Always approve what `body` proposes to `action`. Returns the rule, the page that the

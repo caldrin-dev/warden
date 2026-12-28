@@ -7,10 +7,9 @@ use http::StatusCode;
 use serde_json::{Value, json};
 use ssh_key::{Algorithm, PrivateKey};
 use warden_broker::operation::Ledger;
-use warden_broker::policy::SecretBackend as _;
 use warden_broker::testkit::tailscale::{FakeTailscale, Identity, issuer};
 use warden_broker::testkit::upstream::Received;
-use warden_broker::testkit::wait::within_hang;
+use warden_broker::testkit::wait::{HANG, within_hang};
 use warden_broker::testkit::{CapturingNotifier, TestBroker, TestResponse};
 use warden_broker_proto::operation::Operation;
 use warden_broker_proto::{Id, TargetName, Window};
@@ -194,10 +193,31 @@ impl Calls {
         identities
     }
 
+    /// Have Tailscale refuse both tries of the broker to delete the next child.
+    pub(super) fn fail_deletions(&self) {
+        for _ in 0..2 {
+            self.fake.fail_next("/keys/", 500);
+        }
+    }
+
+    /// How often the broker tried to delete a child.
+    pub(super) fn deletions(&self) -> usize {
+        let mut calls = self.fake.calls();
+        calls.retain(|call| call.method == "DELETE" && call.path_and_query.contains("/keys/"));
+        calls.len()
+    }
+
+    /// Wait for all that the broker does in the background.
+    pub(super) async fn settled(&self) {
+        let deadline = tokio::time::Instant::now() + HANG;
+        let requests = &self.broker.state().requests;
+        within_hang("the background", requests.finish_at_shutdown(deadline)).await;
+    }
+
     /// Wait until no child is left and the broker has recorded that.
     pub(super) async fn childless(&self) {
         self.rows("deleted_at IS NULL", 0).await;
-        assert!(self.children().is_empty());
+        assert_eq!(self.children().len(), 0);
     }
 
     /// Wait until the broker has `count` records of children for which `condition` holds.
@@ -243,11 +263,6 @@ impl Calls {
             .fetch_one(&self.broker.state().pool)
             .await
             .unwrap()
-    }
-
-    pub(super) async fn destination(&self) -> String {
-        let found = self.broker.backend.tailscale(&target()).await;
-        found.unwrap().destination
     }
 }
 

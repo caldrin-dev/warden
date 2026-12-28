@@ -120,7 +120,7 @@ async fn a_call_beyond_the_ceiling_is_refused_before_a_request_exists() {
         );
         assert!(refused.body.contains(&said), "{}", refused.body);
         assert_eq!(calls.requests().await, 0);
-        assert!(calls.created().is_empty());
+        assert_eq!(calls.created().len(), 0);
     }
 }
 

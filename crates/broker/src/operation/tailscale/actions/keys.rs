@@ -361,7 +361,7 @@ impl<'a> Credential<'a> {
             said.extend(of.audience.map(|audience| format!("Audience {audience}.")));
             let claims = of.claims.unwrap_or_default().iter();
             said.extend(claims.map(|(name, pattern)| format!("Claim {name} is {pattern}.")));
-            if changes && of.claims.is_none() {
+            if changes && of.claims.is_none_or(<[_]>::is_empty) {
                 let unsaid = "The call names no claim, so it checks none or keeps its own.";
                 said.push(unsaid.to_owned());
             }

@@ -12,7 +12,8 @@ use super::{LinkHosts, NOW, goal};
 use crate::api::launch::Texts;
 use crate::operation::permission::{Action, summary};
 use crate::operation::tailscale::{self, KNOWN, TAILNET, call};
-use crate::requests::{ActiveOperations, OperationState};
+use crate::requests::call_outcome::{CallOutcome, Sent};
+use crate::requests::{ActiveOperations, HistoryEntry, OperationState};
 
 const ANSWER: &str = "HTTP status and the whole answer of Tailscale.";
 
@@ -128,6 +129,16 @@ const STREAM_LOGS: Call = Call {
     ..READ
 };
 
+const DELETE_OWN_LOGIN: Call = Call {
+    method: "DELETE",
+    path: "/api/v2/tailnet/-/keys/TexampleCNTRL-kparentCNTRL",
+    texts: Texts {
+        line: "DELETE /api/v2/tailnet/-/keys/TexampleCNTRL-kparentCNTRL",
+        ..READ.texts
+    },
+    ..READ
+};
+
 const INVITE_USER: Call = Call {
     method: "POST",
     path: "/api/v2/tailnet/-/user-invites",
@@ -163,6 +174,23 @@ fn page(call: &Call) -> Html {
     )
 }
 
+/// An answered call whose identity is not known to be deleted.
+fn still_works() -> CallOutcome {
+    CallOutcome {
+        token_until: Some(NOW + 3000),
+        ..ANSWERED
+    }
+}
+
+/// A call that was not sent, as the parent identity had lost a scope that it needs.
+fn not_given() -> CallOutcome {
+    CallOutcome {
+        sent: Sent::Refused(Some(403)),
+        missing: Some("devices:core".to_owned()),
+        ..ANSWERED
+    }
+}
+
 /// The approval pages, and the lists with a call of each.
 pub(super) fn pages() -> Vec<(&'static str, Html)> {
     let hosts = LinkHosts::default();
@@ -186,7 +214,10 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
             .collect(),
         unreadable: Vec::new(),
     };
-    let over = calls.map(|call| past(stored(call), WHY, "approved", Some(ANSWERED)));
+    let mut over = calls.map(|call| past(stored(call), WHY, "approved", Some(ANSWERED)));
+    let of = |entry: &mut HistoryEntry, call| entry.details.call = Some(call);
+    of(&mut over[0], still_works());
+    of(&mut over[2], not_given());
     vec![
         ("approve-tailscale-read", page(&READ)),
         ("approve-tailscale-read-policy", page(&READ_POLICY)),
@@ -198,6 +229,7 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
             "approve-tailscale-change-credential",
             page(&CHANGE_CREDENTIAL),
         ),
+        ("approve-tailscale-own-login", page(&DELETE_OWN_LOGIN)),
         ("approve-tailscale-stream-logs", page(&STREAM_LOGS)),
         ("approve-tailscale-invite-user", page(&INVITE_USER)),
         ("approve-tailscale-unknown", page(&UNKNOWN)),
@@ -495,6 +527,28 @@ fn a_read_of_the_policy_a_log_or_invites_says_what_it_shows() {
             assert!(page.contains("Read-only"), "{line}: {page}");
             assert!(!page.contains("danger-note"), "{line}: {page}");
         }
+    }
+}
+
+#[test]
+fn history_says_what_can_still_work_and_what_was_not_given() {
+    let secs = (NOW + 3000).rem_euclid(86_400);
+    let until = format!("{:02}:{:02} UTC", secs / 3600, secs % 3600 / 60);
+    for (call, said) in [
+        (
+            still_works(),
+            format!("Completed. Its token may still work until {until}."),
+        ),
+        (
+            not_given(),
+            "Not sent: warden may not give devices:core in Tailscale. Nothing was changed, and \
+             you can ask again."
+                .to_owned(),
+        ),
+    ] {
+        let entry = past(stored(&READ), WHY, "approved", Some(call));
+        let page = history(&[entry], &LinkHosts::default()).into_string();
+        assert!(page.contains(&said), "{said}: {page}");
     }
 }
 

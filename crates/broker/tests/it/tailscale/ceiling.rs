@@ -114,7 +114,7 @@ async fn refresh(broker: &TestBroker) {
 }
 
 /// The ceiling that the broker has of the target as it is now.
-async fn kept_of(broker: &TestBroker) -> Option<Ceiling> {
+pub(super) async fn kept_of(broker: &TestBroker) -> Option<Ceiling> {
     let target = broker.backend.tailscale(&name()).await.unwrap();
     let ceilings = &broker.state().ceilings;
     ceilings.get(&name(), &target.destination)
@@ -125,10 +125,10 @@ async fn scopes(broker: &TestBroker) -> Option<BTreeSet<String>> {
 }
 
 /// The sweep of `broker`, until told to stop.
-struct Sweep(tokio::sync::watch::Sender<bool>, JoinHandle<()>);
+pub(super) struct Sweep(tokio::sync::watch::Sender<bool>, JoinHandle<()>);
 
 impl Sweep {
-    fn start(broker: &TestBroker) -> Self {
+    pub(super) fn start(broker: &TestBroker) -> Self {
         let (stop, stopped) = tokio::sync::watch::channel(false);
         let sweeper = tokio::spawn(sweep_with_step(
             broker.state().requests.clone(),
@@ -139,7 +139,7 @@ impl Sweep {
         Self(stop, sweeper)
     }
 
-    async fn stop(self) {
+    pub(super) async fn stop(self) {
         self.0.send(true).unwrap();
         within_hang("the sweep stopping", self.1).await.unwrap();
     }

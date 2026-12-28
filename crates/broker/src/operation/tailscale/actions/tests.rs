@@ -3,11 +3,13 @@ use std::collections::BTreeSet;
 use http::{HeaderName, HeaderValue, uri::PathAndQuery};
 use warden_broker_proto::operation::{Provider, Transport};
 
-use super::super::{Classification, Refusal, classify};
+use super::super::{Classification, Refusal, classify, with_own_login};
 use super::words::ALL_TAGS;
 use super::*;
 
 pub(crate) const TAILNET: &str = "example.ts.net";
+/// The client ID of the identity that warden signs in as.
+const PARENT: &str = "TexampleCNTRL-kparentCNTRL";
 
 /// Tailscale's description of its API, from
 /// `https://api.tailscale.com/api/v2?outputOpenapiSchema=true` on 2026-12-27.
@@ -44,7 +46,7 @@ fn request_with(line: &str, header: &str, body: &str) -> Result<Classification, 
         headers: &[(&name, &value)],
         body: body.as_bytes(),
     };
-    classify(request, TAILNET)
+    with_own_login(classify(request, TAILNET)?, PARENT)
 }
 
 pub(crate) fn call(line: &str, body: &str) -> Result<Classification, Refusal> {
@@ -583,6 +585,44 @@ fn every_action_but_an_unknown_call_is_listed_by_its_name() {
         assert!(names.split(", ").any(|name| name == listed), "{names}");
     }
     assert!(!names.contains("unclassified"), "{names}");
+    assert!(!names.contains("own_login"), "{names}");
+}
+
+/// Whoever may change or delete any other key must not do it to the identity that warden signs in
+/// as without the owner being told what it is.
+#[test]
+fn wardens_own_login_is_not_like_another_key() {
+    for (action, own) in [
+        (Action::ChangeCredential, Action::ChangeOwnLogin),
+        (Action::DeleteKey, Action::DeleteOwnLogin),
+    ] {
+        assert_eq!(action.on_own_login(), Some(own.clone()));
+        assert!(own.words().call.contains("warden’s own login"));
+        assert!(own.danger().is_some());
+        // No agent can ask for it ahead of the call that shows it.
+        let refused = own.check(Some("k1CNTRL"), &on_tailnet());
+        assert!(refused.unwrap_err().contains("ahead"));
+    }
+    let keys = "/api/v2/tailnet/-/keys";
+    for (key, is_own) in [
+        (PARENT, true),
+        ("kparentCNTRL", true),
+        ("KPARENTCNTRL", true),
+        ("TexampleCNTRL-kotherCNTRL", false),
+        ("TexampleCNTRL", false),
+    ] {
+        let (deleted, _) = known(&format!("DELETE {keys}/{key}"), "").unwrap();
+        assert_eq!(deleted == Action::DeleteOwnLogin, is_own, "{key}");
+        let (changed, _) = known(&format!("PUT {keys}/{key}"), FEDERATED_CHANGE).unwrap();
+        assert_eq!(changed == Action::ChangeOwnLogin, is_own, "{key}");
+        // Reading it changes nothing.
+        let (read, _) = known(&format!("GET {keys}/{key}"), "").unwrap();
+        assert_eq!(read, Action::ReadKey, "{key}");
+    }
+    for (_, _, action, _) in KNOWN {
+        let has_own = matches!(action, Action::ChangeCredential | Action::DeleteKey);
+        assert_eq!(action.on_own_login().is_some(), has_own, "{action:?}");
+    }
 }
 
 #[test]

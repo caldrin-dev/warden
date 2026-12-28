@@ -6,5 +6,6 @@ pub(crate) mod hung;
 pub(crate) mod logs;
 pub(crate) mod own_database;
 pub(crate) mod removal;
+pub(crate) mod saved_rule;
 pub(crate) mod still;
 pub(crate) mod together;
