@@ -35,11 +35,13 @@ const fn invalid(reason: &'static str) -> ParseError {
 ///
 /// - control character, and nothing else that [`is_hidden_char`](crate::is_hidden_char) names:
 ///   invisible, blank and unassigned characters, and line and paragraph separators;
-/// - presentation selector (U+FE0E, U+FE0F), not even after an emoji;
+/// - combining mark (Mn, Mc, Me), and so no presentation selector (U+FE0E, U+FE0F), not even
+///   after an emoji;
 /// - space (general category Zs) but U+0020;
-/// - private-use character (Co);
-/// - combining mark (Mn, Me) at its start or right after a space, tab or line feed, and no more
-///   than 4 of them in a row.
+/// - private-use character (Co).
+///
+/// Text in a script that needs marks, and an accent written as a character of its own, are so
+/// shown as size and hash.
 ///
 /// `docs/proxy-operation.md` has the exact code points. Whoever shows the text still escapes it
 /// for its screen, and keeps its line breaks and gaps from passing for the screen's own words.
@@ -160,8 +162,10 @@ pub fn is_query(query: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-._~=&%+,:/".contains(&b))
 }
 
-/// Whether `rights` are GitHub permissions with a comma between them, sorted and each once. The
-/// broker takes fewer: none that is sensitive, and none that does not go with the method.
+/// Whether `rights` are GitHub permissions with a comma between them, sorted and each once. Each
+/// is compared as its whole `name:level` string, byte by byte: `a0:read` comes before `a:read`,
+/// and `issues:read,issues:write` is taken. The broker takes fewer: none that is sensitive, and
+/// none that does not go with the method.
 #[must_use]
 pub fn is_rights(rights: &str) -> bool {
     let mut last = "";
@@ -459,7 +463,8 @@ impl CallAccess {
     ///
     /// `derived` is what the broker reads in `bytes`, with [`Shown::of`] the real body. It is
     /// never what the app described: the app could describe a harmless call and give the digest
-    /// of the bytes of another.
+    /// of the bytes of another. This cannot check that `derived` was read from `bytes`: that is
+    /// the caller's duty.
     ///
     /// The result is that of the approved scope only if the person was shown `derived`.
     /// [`Operation::verify_bytes`] compares the two.

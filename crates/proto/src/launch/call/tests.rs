@@ -6,6 +6,8 @@ use super::{Call, CallAccess, CallReference, CallStatus, CreateCall, Decided, Sh
 use crate::operation::{Digest, Operation, Scope};
 
 const CREATE: &str = include_str!("../../../../../fuzz/seeds/proxy_operation/create_call");
+const CREATE_TEXT: &str =
+    include_str!("../../../../../fuzz/seeds/proxy_operation/create_call_text");
 const ACCESS: &str = include_str!("../../../../../fuzz/seeds/proxy_operation/call_access");
 const ENVELOPE: &str = include_str!("../../../../../fuzz/seeds/proxy_operation/call");
 
@@ -105,30 +107,50 @@ fn text_that_hides_something_is_not_shown() {
     }
 }
 
-/// A mark needs a character that it can be seen on, and a tower of them draws over other lines.
+/// Fonts draw many combining marks as nothing, so no text that holds one is shown.
 #[test]
-fn marks_show_only_on_a_visible_character() {
-    let marks = |base: &str, count: usize| format!("{base}{}", "\u{301}".repeat(count));
-    for (text, is_shown) in [
-        (marks("e", 4), true),
-        (marks("e", 5), false),
-        (marks("1\u{20e3}", 3), true),
-        (marks("1\u{20e3}", 4), false),
-        (marks("eeeee", 4).repeat(3), true),
-        (marks("", 1), false),
-        (marks("e ", 1), false),
-        (marks("e\t", 1), false),
-        (marks("e\n", 1), false),
+fn a_text_with_a_combining_mark_is_not_shown() {
+    let rows = [
+        ("e\u{301}", false),
+        ("1\u{20e3}", false),
+        // A spacing mark (Mc).
+        ("\u{915}\u{93f}", false),
+        ("a\u{93f}", false),
+        // Marks that draw nothing on a letter.
+        ("main\u{2d7f}", false),
+        ("main\u{16fe4}", false),
+        ("main\u{1107f}", false),
+        ("\u{301}", false),
+        ("e \u{301}", false),
+        ("e\t\u{301}", false),
+        ("e\n\u{301}", false),
         // Not even where an emoji has one.
-        ("\u{2764}\u{fe0f}".to_owned(), false),
-        ("\u{2764}".to_owned(), true),
-        ("  a:\t\tb  \n\n".to_owned(), true),
+        ("\u{2764}\u{fe0f}", false),
+        ("\u{2764}", true),
+        // CJK, and accents that are part of their letter.
+        ("\u{65e5}\u{672c}\u{8a9e}", true),
+        ("caf\u{e9} \u{c5}ngstr\u{f6}m", true),
+        // One Hangul syllable, and the letters that make it: two texts of one shape.
+        ("\u{ac00}", true),
+        ("\u{1100}\u{1161}", true),
+        ("  a:\t\tb  \n\n", true),
         // A screen keeps these in their place, as `docs/proxy-operation.md` says.
-        ("\u{5d0} 1:2".to_owned(), true),
-    ] {
-        let shown = Shown::of(text.as_bytes());
-        assert_eq!(shown.text.is_some(), is_shown, "{}", text.escape_unicode());
-    }
+        ("\u{5d0} 1:2", true),
+    ];
+    let wrong: Vec<_> = rows
+        .into_iter()
+        .filter(|(text, is_shown)| Shown::of(text.as_bytes()).text.is_some() != *is_shown)
+        .map(|(text, _)| text.escape_unicode().to_string())
+        .collect();
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
+/// The rule of a shown text is part of the wire form and names one version of Unicode. A bump of
+/// these tables changes the rule: change `docs/proxy-operation.md` with it, and whoever else
+/// applies the rule.
+#[test]
+fn the_rule_of_a_shown_text_is_that_of_unicode_18() {
+    assert_eq!(unicode_properties::UNICODE_VERSION, (18, 0, 0));
 }
 
 /// Code can build what nobody could have sent. The approval would then be of a call that cannot
@@ -315,6 +337,24 @@ fn an_approval_commits_to_all_that_is_stored_and_shown() {
         let changed: CallAccess = serde_json::from_value(stored).unwrap();
         assert_ne!(changed.commitment(&asked().call).unwrap(), whole, "{field}");
     }
+}
+
+/// A second vector, computed without this code, for what JSON escapes in a shown text and what it
+/// writes as it is.
+#[test]
+fn a_text_is_escaped_in_what_is_committed_to_as_the_document_says() {
+    let asked: CreateCall = parsed(CREATE_TEXT);
+    assert_eq!(
+        serde_json::to_string(&asked).unwrap(),
+        CREATE_TEXT.trim_end()
+    );
+    let Call::Github { body, .. } = &asked.call;
+    let text = "{\n\t\"title\":\"Caf\u{e9} \\ \u{65e5}\u{672c} a/b\"}\n";
+    assert!(*body == Shown::of(text.as_bytes()) && body.text.as_deref() == Some(text));
+    assert_eq!(
+        access().commitment(&asked.call).unwrap().as_str(),
+        "72a0f5d167bdb3c1253bdc6e38dac13e6c54d3217485caee38fb2ab19d4cb5e1"
+    );
 }
 
 /// What is stored would otherwise name another action than what was shown.
