@@ -669,6 +669,13 @@ Fields without a value are left out. The query and the body are never stored, be
 can hold secrets, but another query or body is another commitment. The stored SHA-256 of the
 bytes has no salt, so whoever sees it can confirm a guess of them.
 
+In the strings of both frames only four characters are escaped: `"` as `\"`, `\` as `\\`, a line
+feed as `\n` and a tab as `\t`. All others are written as they are, `/` and every character beyond
+ASCII included, not as `\/` or `\u` and four digits. No other character that JSON must escape can
+occur: a shown text holds no control character but line feed and tab, and the label of the project
+and the forms of method, path, query and permissions take none. Line feeds and tabs occur only in
+the text of the body. A path and the label can hold `"`, and the label also `\`.
+
 The broker commits only to a call whose parts have the form that it reads, also when it made the
 description itself:
 
@@ -677,7 +684,10 @@ description itself:
 | method | `GET`, `HEAD`, `POST`, `PUT`, `PATCH` or `DELETE` |
 | path | starts with `/`, at most 512 bytes of printable ASCII without space, `?`, `#`, `\`, `;` or `%` |
 | query | at most 4096 bytes of ASCII letters, digits and `-._~=&%+,:/`, without the question mark |
-| permissions | at most 1024 bytes, such as `contents:read,issues:write`, sorted and each once |
+| permissions | at most 1024 bytes of permissions with a comma between them, such as `contents:read,issues:write`, sorted and each once |
+
+Permissions are compared as whole `name:level` strings, byte by byte: `a0:read` comes before
+`a:read`, and `issues:read,issues:write` is taken, as the two strings differ.
 
 The broker's own checks of a call start with these and are stricter.
 
@@ -698,23 +708,29 @@ the bytes of another.
 The body is shown as text only if it is at most 8192 bytes of valid UTF-8 and every character
 shows as itself. Otherwise only its size and SHA-256 are shown, as text that hides something could
 pass for another body. The rule is part of the wire form. General categories are those of Unicode
-18.0, and a character that a version of warden does not know counts as unassigned. A text can hold
-line feeds (U+000A) and tabs (U+0009). Apart from these it holds none of the following:
+18.0: a code point that 18.0 does not assign counts as unassigned, also when a later version of
+Unicode assigns it. A text can hold line feeds (U+000A) and tabs (U+0009). Apart from these it
+holds none of the following:
 
 - a character of the categories Cc (control), Cf (format, such as bidirectional controls and
   zero-width characters), Zl and Zp (line and paragraph separators), Cn (unassigned) or Co (private
   use);
 - a space (category Zs) other than U+0020;
-- a presentation selector, U+FE0E or U+FE0F, not even after an emoji;
+- a combining mark (categories Mn, Mc and Me). The presentation selectors, U+FE0E and U+FE0F, are
+  marks, so none is allowed, not even after an emoji;
 - another character that is invisible or blank: U+034F, U+115F to U+1160, U+17B4 to U+17B5, U+180B to
   U+180F, U+2065, U+2800, U+3164, U+FE00 to U+FE0D, U+FFA0, U+FFF0 to U+FFF8, U+FFFC, U+13441 to
-  U+13442, U+1D159 or U+E0000 to U+E0FFF;
-- a combining mark (categories Mn and Me) at the start of the text or right after U+0020, a tab or
-  a line feed, or more than four combining marks in a row.
+  U+13442, U+1D159 or U+E0000 to U+E0FFF.
 
 So a body with a carriage return, a joined emoji or an emoji with a selector is not shown as text.
+The rule on marks has a cost. Text that needs one is shown only as size and SHA-256: most text in
+scripts such as Hindi, Thai, Bengali, Tamil, Khmer and Burmese, pointed Hebrew or Arabic, and an
+accent written as a character of its own (decomposed). A font can draw a mark as nothing, also
+after a Latin letter, so no mark is taken.
 
-A text whose size or hash is not the one beside it, or that breaks this rule, is refused. Without
+A text whose size or hash is not the one beside it, or that breaks this rule, is refused. Whoever
+reads a call never makes a text itself: it checks the one that it got, and refuses the call if its
+own tables disagree. A call without a text is read, and its body shows as size and SHA-256. Without
 a text nothing about the body is checked when a call is read: the size can be false, and an app can
 leave out a text that could be shown. So the broker must compare the body with the one that it
 makes from the real bytes before anyone is asked.
@@ -726,8 +742,11 @@ The rule leaves these to whoever shows the text:
   and force left-to-right order.
 - Line breaks, tabs and runs of spaces, also at the end of a line, are in the text as they are. A
   screen must keep them, and keep them from passing for its own words.
-- Different characters can have the same shape, such as a Latin and a Cyrillic letter, or a letter
-  with an accent in one character and in two. The rule does not find these.
+- A tab can draw exactly like spaces, and spaces at the end of a line are not seen. A screen must
+  mark tabs and trailing spaces visibly, or say that they cannot be told apart.
+- Different characters can have the same shape, such as a Latin and a Cyrillic letter, or the
+  Hangul syllable U+AC00 and the two letters, U+1100 and U+1161, that make it. The rule does not
+  find these.
 
 #### The vector of a call
 
@@ -738,3 +757,8 @@ Its operation digest is
 `3e0bda2c136f1b2e4a1dd6585ce6a5060209211770f2b20de87ab08fa9b6849b`.
 These bytes are arbitrary and only for the vector. Nothing defines their format yet: that comes
 with the route that takes a call.
+
+A second vector is for the escapes. Its text holds line feeds, a tab, quotes, a backslash, `/` and
+characters beyond ASCII. With the same [stored call](../fuzz/seeds/proxy_operation/call_access)
+and the `call` of [this request](../fuzz/seeds/proxy_operation/create_call_text), the `call` of the
+scope is `72a0f5d167bdb3c1253bdc6e38dac13e6c54d3217485caee38fb2ab19d4cb5e1`.
