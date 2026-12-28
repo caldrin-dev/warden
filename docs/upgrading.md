@@ -92,15 +92,19 @@ link](deployment-systemd.md#9-upgrades-and-rollback), **and start it**, then che
 catalog](postgres.md#adding-to-a-pinned-catalog). Your grants, rules and pending requests stay. It takes the new
 release and migration 0013, and gives a new `WARDEN_CATALOG_REVISION`. Add the issuer first, or both at once.
 
+Before you commit, back up again: set `backup` to a new directory and repeat step 2 of [Upgrading from
+0.36.0](#upgrading-from-0360). Replacing the catalog to take the new entries out again is refused while
+grants or rules are in force, so this second backup is the way back that keeps the migrations.
+
 ### Going back to 0.38.0
 
 While step 2 of the upgrade has not succeeded, start 0.38.0 again: nothing has changed. After that,
 0.38.0 says that the database `belongs to another deployment or a later version of warden`, and changes
 nothing. It cannot read a call that was never sent, a request to trust an app, or the entries in the
-audit log of its approval, of a call to Tailscale and of an approver device. The way back is the backup, in a **new database**:
-follow [Going back to 0.36.0](#going-back-to-0360) with the backup of this upgrade, and read 0.38.0 for 0.36.0 there. In its
-step 2, the restored database prints `4`. **You lose what happened since the backup**, as that section
-says, the apps that you trusted and the approver devices that you enrolled included.
+audit log of its approval, of a call to Tailscale and of an approver device. The way back is the backup of
+step 1, in a **new database**: follow [Going back to 0.36.0](#going-back-to-0360) with it, and read 0.38.0
+for 0.36.0 there. In its step 2, the restored database prints `4`. **You lose what happened since the
+backup**, as that section says, the apps that you trusted and the approver devices that you enrolled included.
 
 ## Upgrading from 0.37.0
 
