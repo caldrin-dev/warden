@@ -652,7 +652,7 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
 | `GET /v1/grants` | The agent's live grants. |
 | `POST /v1/permissions/check` | What the agent is allowed now, without asking. |
 | `POST /v1/permissions/request[?partial=1]` | Ask for several permissions at once. |
-| `GET /v1/offers` | What the agent may request: targets, API secrets, GitHub, commit signing, releases. |
+| `GET /v1/offers` | What the agent may request: targets, API secrets, GitHub, commit signing, releases, tailnets. |
 | `GET /v1/offers/repository/{owner}/{name}` | Whether GitHub tokens, commit signing and releases work for one repository. |
 | `POST /v1/grants/{id}/revoke` | End a grant. |
 | `POST /v1/grants/{id}/http` | Make an HTTPS call with an `api` grant. |
@@ -1373,10 +1373,20 @@ is. There is no limit on how often an agent asks, so this call is never answered
              "extra_permissions":"actions:read,checks:read"},
   "commit_signing": {"available":true},
   "releases": {"available":true},
+  "tailscale": [
+    {"name":"tailnet-01","tailnet":"example.ts.net","scopes":["devices:core","dns:read"],
+     "tags":["tag:ci"],"read_at":1798362000}
+  ],
   "unavailable": ["api_secrets"]
 }
 ```
 
+- `tailscale` lists each valid [Tailscale target](1password-items.md#tailscale-target), whether warden could
+  sign in to it or not, with the most that a call to it can be given: `scopes` and `tags`, as Tailscale said
+  at `read_at` (Unix seconds). warden reads them every ten minutes, and a minute after a read that failed.
+  An older `read_at` means that warden cannot read them any more, and they may have changed. While
+  `read_at` is `null` it has not read them yet, and both lists are empty, which means unknown.
+  The field is left out when there is no such target, and by older brokers. No request for a Tailscale call exists yet.
 - A target or secret the owner marked `list=name` appears with `destination` or
   `origin` set to `null`; one marked `list=hidden`, or with an invalid `list` value, is
   absent. Hiding changes only what
@@ -1406,7 +1416,7 @@ is. There is no limit on how often an agent asks, so this call is never answered
 - `releases.available` is true when a release signing key and a release GitHub App
   both exist. No repository is named.
 - `unavailable` names the parts that could not be read (`ssh_targets`, `api_secrets`,
-  `github`, `commit_signing`, `releases`). The other parts are complete, and a part
+  `github`, `commit_signing`, `releases`, `tailscale`). The other parts are complete, and a part
   named there is empty or `false`, which means unknown, not absent.
 - `503` `{"error":"secret backend unavailable"}` when SSH targets, API secrets and
   commit signing all failed, and section 5.

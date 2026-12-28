@@ -23,11 +23,13 @@ use crate::policy::{
 };
 use crate::relay::host_key::HostKeyError;
 use crate::store::Deployment;
+use crate::testkit::{FakeBackend, ManualClock, TEST_START};
 
 mod github_flag;
 mod issuer;
 mod relay_key;
 mod release;
+mod tailscale;
 
 const TOKEN: &str = "connect-token-do-not-leak-0123456789";
 const WEBHOOK_ID: &str = "webhook-id-do-not-leak-0123456789";
@@ -92,6 +94,8 @@ struct Fake {
     asked_github: Mutex<bool>,
     /// What reads a public file.
     public: Option<reqwest::Client>,
+    /// What holds the tailnets and the issuer.
+    tailnets: Option<FakeBackend>,
 }
 
 impl Fake {
@@ -115,6 +119,7 @@ impl Fake {
             github_app: GithubAppProbe::NotConfigured,
             asked_github: Mutex::new(false),
             public: None,
+            tailnets: None,
         }
     }
 }
@@ -131,6 +136,11 @@ impl Environment for Fake {
 
     async fn fetch_public(&self, url: &reqwest::Url) -> Result<Vec<u8>, String> {
         super::issuer::fetch(self.public.as_ref().unwrap(), url).await
+    }
+
+    async fn tailscale(&self) -> Vec<Check> {
+        let clock = ManualClock::new(TEST_START);
+        super::tailscale::ask(self.tailnets.as_ref().unwrap(), &clock).await
     }
 
     async fn commit_signing(&self) -> CommitSigningProbe {

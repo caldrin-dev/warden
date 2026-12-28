@@ -53,6 +53,7 @@ pub mod shutdown;
 pub mod signed;
 pub mod ssh_ca;
 pub mod store;
+pub mod tailscale;
 #[cfg(any(test, feature = "testkit"))]
 #[expect(clippy::expect_used, reason = "test helpers: a panic fails the test")]
 pub mod test_keys;
@@ -133,6 +134,9 @@ pub struct AppState {
     /// Recent answers of `GET /v1/offers/repository/{owner}/{name}`, and the last one
     /// of `GET /v1/offers`.
     pub repository_offers: Arc<RepositoryOfferCache>,
+    /// What warden can give a call to each tailnet, as last read; the same as the sweep of
+    /// [`AppState::requests`] reads.
+    pub ceilings: Arc<tailscale::Ceilings>,
 }
 
 /// The two routers of the broker: the agent API and the approval UI, each

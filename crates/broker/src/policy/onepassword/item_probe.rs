@@ -20,6 +20,8 @@ pub struct ItemsProbe {
     pub api_secrets: usize,
     /// Valid native Nomad items.
     pub nomad: usize,
+    /// Valid Tailscale items.
+    pub tailscale: usize,
     /// Valid AWS role items.
     pub aws_targets: usize,
     /// A unique, structurally valid AWS issuer was configured.
@@ -42,6 +44,7 @@ const TAG_PREFIX: &str = "warden:";
 enum Kind {
     Aws,
     Nomad,
+    Tailscale,
     Target,
     ApiSecret,
 }
@@ -51,6 +54,7 @@ impl Kind {
         match self {
             Self::Aws => super::aws::TARGET,
             Self::Nomad => super::nomad::TAG,
+            Self::Tailscale => super::tailscale::TAG,
             Self::Target => TARGET_TAG,
             Self::ApiSecret => API_TAG,
         }
@@ -106,6 +110,9 @@ impl OnePasswordConnect {
             Err(e) => probe.unread.push(e.to_string()),
         }
         let none = super::nomad::Batch::default;
+        probe.tailscale = self
+            .probe_kind(Kind::Tailscale, &items, none(), &mut probe)
+            .await;
         probe.targets = self
             .probe_kind(Kind::Target, &items, none(), &mut probe)
             .await;
@@ -181,6 +188,10 @@ impl OnePasswordConnect {
                 return self.read_aws_item(&name, id).await.map(drop);
             }
             Kind::Nomad => return nomad.take(id).map(drop),
+            Kind::Tailscale => {
+                let name = TargetName::try_from(title.to_owned()).map_err(bad_title)?;
+                return self.read_tailscale_item(&name, id).await.map(drop);
+            }
             Kind::Target => {
                 let name = TargetName::try_from(title.to_owned()).map_err(bad_title)?;
                 self.read_target_item(&name, id).await?.0.listing

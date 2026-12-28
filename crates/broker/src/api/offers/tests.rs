@@ -19,6 +19,8 @@ use crate::testkit::github_app::RSA2048_PKCS8;
 use crate::testkit::wait::until;
 use crate::testkit::{FakeBackend, TestBroker, github_app_key};
 
+mod tailscale;
+
 const BACKEND_DOWN: &str = "connect down at 192.0.2.99";
 
 async fn broker() -> (TestBroker, String) {

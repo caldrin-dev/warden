@@ -8,11 +8,12 @@ use std::time::Duration;
 use anyhow::Context as _;
 use async_trait::async_trait;
 use tokio::net::TcpStream;
-use warden_broker_proto::doctor::Report;
+use warden_broker_proto::doctor::{Check, Report};
 
 use super::{
     Asked, AuditLogProbe, AuditTable, Environment, GithubAccess, ListenerProbe, PasskeyProbe,
-    audit_log, audit_table, examine, github, invalid_config_report, issuer, unusable_client_report,
+    audit_log, audit_table, examine, github, invalid_config_report, issuer, tailscale,
+    unusable_client_report,
 };
 use crate::approval::passkeys;
 use crate::config::{BackendSettings, Config};
@@ -25,6 +26,7 @@ use crate::policy::{
     OnePasswordConnect, PolicyError, ReleaseAppProbe, ReleaseSigningProbe, VaultProbe,
 };
 use crate::relay::host_key::{self, HostKeyError};
+use crate::requests::SystemClock;
 use crate::requests::revocation::count_waiting_read_only;
 use crate::store::{self, Deployment};
 
@@ -45,7 +47,7 @@ pub async fn report(asked: Asked) -> Report {
             Ok(env) => {
                 let mut result = examine(&config, &env, asked).await;
                 if let Err(e) = check_deployment(&config).await {
-                    result.checks.push(warden_broker_proto::doctor::Check::fail(
+                    result.checks.push(Check::fail(
                         "deployment",
                         format!("The deployment's database, audience or catalog is refused: {e:#}"),
                         "Correct WARDEN_DEPLOYMENT, the PG* variables, the database role or the \
@@ -113,6 +115,13 @@ impl Environment for Live {
         let client = github_http::client(None)
             .map_err(|_| "cannot be read, as no TLS client could be made".to_owned())?;
         issuer::fetch(&client, url).await
+    }
+
+    async fn tailscale(&self) -> Vec<Check> {
+        match self {
+            Self::OnePassword(connect) => tailscale::ask(connect, &SystemClock).await,
+            Self::Local(_) => Vec::new(),
+        }
     }
 
     async fn items(&self) -> ItemsProbe {

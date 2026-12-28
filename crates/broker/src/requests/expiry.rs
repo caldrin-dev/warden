@@ -1,5 +1,6 @@
 //! Expiry of pending requests and the periodic sweep.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use warden_broker_proto::Id;
@@ -11,6 +12,7 @@ use super::{RequestError, Requests, Scope, begin, parse, revocation};
 use crate::audit::AuditEvent;
 use crate::audit::Log;
 use crate::background::Background;
+use crate::tailscale::Ceilings;
 
 /// The entry of a pending request that expired, whose `id` is `None` if it is damaged.
 pub(super) fn expired_entry(id: Option<&Id>) -> AuditEvent {
@@ -27,6 +29,29 @@ impl Requests {
     /// The tasks to finish before the broker exits.
     pub(crate) fn background(&self) -> Background {
         self.background.clone()
+    }
+
+    /// What warden can give a call to each tailnet, as the sweep last read it.
+    #[must_use]
+    pub fn ceilings(&self) -> Arc<Ceilings> {
+        self.ceilings.clone()
+    }
+
+    /// Read the ceilings again if ten minutes have passed, on a task of its own: Tailscale
+    /// may be slow to answer. Does nothing while the clock is unusable, as no pass would be
+    /// valid.
+    fn refresh_ceilings(&self) {
+        if self
+            .clock
+            .usable_now()
+            .is_some_and(|now| self.ceilings.is_due(now))
+        {
+            let this = self.clone();
+            self.background.spawn(async move {
+                let (backend, clock) = (this.backend.as_ref(), this.clock.as_ref());
+                this.ceilings.refresh(backend, clock).await;
+            });
+        }
     }
 
     /// Finish the calls, notices and entries under way, until `deadline` at most, then
@@ -167,7 +192,8 @@ impl Requests {
 
 /// Expire due pending requests, end launches that were not renewed, cancel requests nobody
 /// waits for any more, forget expired nonces, record held-back limit refusals, end the GitHub
-/// grants nobody uses, send the owner's notices that are due and check the audit log every
+/// grants nobody uses, send the owner's notices that are due, read what warden may do in each
+/// tailnet (every ten minutes) and check the audit log every
 /// `every` until `shutdown` changes (or its sender is dropped). Failures are logged and never
 /// end the loop.
 pub async fn sweep_loop(
@@ -210,6 +236,7 @@ pub(super) async fn sweep_with_clock(
             _ = ticker.tick() => {
                 // Say after each step that it is over: see `Requests::watch`.
                 let sweep = requests.sweeping.begin_or_break_off();
+                requests.refresh_ceilings();
                 requests.device_tokens.sweep(requests.clock.now()).await;
                 if let Err(e) = requests.sync_github_file().await {
                     tracing::error!(error = %e, "GitHub file reconciliation failed");

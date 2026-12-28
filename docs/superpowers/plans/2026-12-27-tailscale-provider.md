@@ -18,7 +18,7 @@
 - Fail closed: unreadable or ambiguous state refuses and audits.
 - A pass lives 60 seconds. The child's subject is `warden:tailscale:call:<request id>` and its description `warden-<request id>`. The parent's subject is `warden:tailscale:parent`.
 - An unknown call is sent with every scope and tag of the ceiling except `federated_keys`.
-- Never edit a released migration. The next PostgreSQL migration is `0012`. Every place that lists migrations is updated with it: `crates/broker/src/store.rs` (list and `MissingMigration`), `crates/broker/src/doctor/audit_log.rs`, `scripts/migrate_postgres.py`, `scripts/test_stage_catalog.py`, `crates/broker/tests/it/missing_migrations.rs`, `crates/broker/tests/it/database_unavailable.rs`, `docs/postgres.md`, `docs/upgrading.md`.
+- Never edit a released migration. The next PostgreSQL migration is `0012`. (`main` has since taken `0014`, for approvers: Part 5 uses the next free number where this plan says `0014`.) Every place that lists migrations is updated with it: `crates/broker/src/store.rs` (list and `MissingMigration`), `crates/broker/src/doctor/audit_log.rs`, `scripts/migrate_postgres.py`, `scripts/test_stage_catalog.py`, `crates/broker/tests/it/missing_migrations.rs`, `crates/broker/tests/it/database_unavailable.rs`, `docs/postgres.md`, `docs/upgrading.md`.
 - Tests do not wait on time: use `testkit::clock::ManualClock` and the sweep's step helper.
 - No file passes about 800 lines. New integration tests are modules declared in `crates/broker/tests/it/main.rs` or `crates/cli/tests/it/main.rs`.
 - Examples and tests use generic names only: `tailnet-01`, `example.ts.net`, `https://issuer.example.org`, `tag:ci`.
@@ -164,7 +164,7 @@ trait SecretBackend { async fn issuer(&self) -> Result<Issuer, PolicyError>; }
 pub struct TailscaleTarget {
     pub tailnet: String,        // 1..=253 of [A-Za-z0-9.-]
     pub parent: String,         // client ID, 1..=128 of [A-Za-z0-9-]
-    pub origin: Url,            // optional item field, default https://api.tailscale.com
+    pub origin: Url,            // always https://api.tailscale.com, except in tests: no item field
     pub client: reqwest::Client,// https only, no proxy, no redirect, no retry
     pub destination: String,    // SHA-256 over "tailscale-v1", item id, origin, tailnet, parent
 }
@@ -182,9 +182,10 @@ impl Api<'_> {
     pub async fn create(&self, parent: &Token, child: &Child<'_>) -> Result<String, Refusal>;
     pub async fn delete(&self, parent: &Token, id: &str) -> Result<(), Refusal>; // 404 is Ok
     pub async fn read(&self, parent: &Token, id: &str) -> Result<Ceiling, Refusal>;
-    pub async fn children(&self, parent: &Token) -> Result<Vec<Listed>, Refusal>;
+    pub async fn children(&self, parent: &Token) -> Result<Listing, Refusal>;
 }
-pub struct Listed { pub id: String, pub subject: String, pub created: i64 }
+pub struct Listing { pub children: Vec<Listed>, pub skipped: usize } // skipped: may be warden's, unreadable
+pub struct Listed { pub id: String, pub request: Id, pub created: i64 } // of warden's own issuer only
 
 // crates/broker/src/tailscale/ceiling.rs
 pub struct Ceiling { pub scopes: BTreeSet<String>, pub tags: BTreeSet<String>, pub read_at: i64 }
@@ -194,7 +195,7 @@ impl Ceiling {
     /// Every scope but federated_keys and federated_keys:read, and every tag.
     pub fn for_unknown(&self) -> (Vec<String>, Vec<String>);
 }
-pub struct Ceilings; // in AppState: get(&TargetName) -> Option<Ceiling>, set, refresh(&AppState)
+pub struct Ceilings; // in AppState: get(&TargetName, destination) -> Option<Ceiling>, set, refresh(backend, clock)
 
 // crates/broker/src/testkit/tailscale.rs
 pub struct FakeTailscale; // start(issuer_jwks) -> Self; origin(); add_parent(scopes, tags) -> id;
@@ -214,7 +215,7 @@ pub struct FakeTailscale; // start(issuer_jwks) -> Self; origin(); add_parent(sc
 ### Task 2: The item and the ceiling
 
 - [ ] Write `ceiling.rs` tests: `a_write_scope_covers_its_read`, `all_read_covers_no_write`, `a_missing_tag_is_named`, `unknown_calls_never_get_federated_keys`, `the_broker_reads_the_ceiling_at_start_and_on_the_sweep` (drive the sweep's step, not time), `a_ceiling_that_cannot_be_read_keeps_the_last_one_with_its_time`.
-- [ ] Run: fail. Implement `onepassword/tailscale.rs` (tag `warden:tailscale`, fields `tailnet`, `parent`, optional `origin`, `description`, no slot), `Ceiling`, `Ceilings`, and the refresh call from `requests/expiry.rs`'s sweep every ten minutes by the clock. Run: pass. Commit.
+- [ ] Run: fail. Implement `onepassword/tailscale.rs` (tag `warden:tailscale`, fields `tailnet`, `parent`, optional `description`, no slot), `Ceiling`, `Ceilings`, and the refresh call from `requests/expiry.rs`'s sweep every ten minutes by the clock. Run: pass. Commit.
 
 ### Task 3: Doctor and the list
 
@@ -334,6 +335,8 @@ pub async fn sweep(state: &AppState) -> usize; // deleted
 
 - Table `tailscale_children(request_id PK, target, child_id NULL, noted_at, deleted_at NULL)`. A row without `deleted_at` means the call's token may live; `call_outcome` adds `Its token may still work until {time}.` with `noted_at` + 1 hour, until the deletion is confirmed.
 - Order in `execute`: ceiling check; `note`; parent token; `create`; child token; `guard.before_send()`; the call; `spawn_delete`. A failure before `before_send` returns `Sent::Never(status)`. After it, a missing answer is `Sent::Unknown`.
+- After a `create` that Tailscale refuses for a scope or a tag (a `Refusal` that names one), refresh that target's ceiling at once with `Ceilings::refresh`, in the background: the ceiling that warden has is out of date.
+- The sweep deletes `Listing::children` whatever `Listing::skipped` says, and doctor reports a `skipped` over zero.
 - Returned headers: `content-type`, `etag`, `retry-after`. The body is whole, capped at the configured response limit and 1 MiB. `Accept-Encoding` is refused before approval, as for Nomad.
 - Before the owner is asked, in `propose`: `Needs::Known` is checked with `Ceiling::allows`. A missing scope refuses with `Tailscale target {name} may not be given {scope}: it is not in the parent identity's scopes.` and creates no request. With no ceiling read, the request is created and its page carries `Warden could not read what it may do in Tailscale. This call may be refused.`
 - Also before the owner is asked: a `PUT` or a `DELETE` of `…/keys/{key}` whose key is the target's own parent identity gets words of its own, on the page and in a rule: it changes or ends warden's own login to this tailnet. `classify` does not know the parent's client ID, so `propose` compares it. The usual words say that the credential "lives outside warden", which is wrong for this one.
@@ -403,6 +406,7 @@ Needs the owner: a 1Password issuer item, the two public files published, and a 
 
 - [ ] With the owner's approval, on a broker built from `main`: `warden-server doctor` shows `issuer.files` and `tailscale.parent` passing, with the ceiling.
 - [ ] Through `warden launch` with `curl`: list devices (approved once), then with a rule; a call beyond the ceiling; an unknown call; a single-use auth key that expires in five minutes, deleted afterwards. Check in Tailscale that no `warden:tailscale:call:` identity is left.
+- [ ] Check three things that the fake assumes and nobody has seen: (a) a parent that holds `devices:core` can make a child with `devices:core:read`; (b) the list of keys gives `subject` and `issuer` for federated identities, and whether deleted ones are in it, with `invalid`; (c) whether the `tags` of a parent without a tag are absent, empty or null. Correct the fake and the client if one differs.
 - [ ] Read the policy file through `warden launch`, with only `policy_file:read` on the token. Tailscale's docs name extra scopes for it (`devices:core:read`, `devices:posture_attributes:read`) that the API file does not. If it is refused, add them in a pull request of its own before releasing.
 - [ ] Run the Terraform provider's `plan` through the launcher, to prove the placeholder credential with a real tool. If it fails, fix it in a pull request of its own before releasing.
 - [ ] Kill the broker between create and delete, start it, and check that the sweep deleted the child and History says the token may have worked.

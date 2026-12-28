@@ -190,11 +190,21 @@ async fn a_different_key_fails_and_names_the_url() {
     let mut other = keys(Some(next.public_key_pem().as_bytes()));
     other["keys"].as_array_mut().unwrap().remove(0);
     let url = site.server.url(JWKS);
-    failed(&site.check_keys(file(&other)).await, &[&url]);
+    let replaced = async |keys: &Value| {
+        let check = site.check_keys(file(keys)).await;
+        let kid = site.published.key.kid.as_str();
+        failed(&check, &[&url, "does not list", kid, "sign as warden"]);
+        let action = check.action.unwrap();
+        assert!(action.contains("find out who changed"), "{action}");
+    };
+    replaced(&other).await;
     // Nor under the ID of the issuer's key.
     other["keys"][0]["kid"] = json!(site.published.key.kid);
-    failed(&site.check_keys(file(&other)).await, &[&url]);
-    failed(&site.check_keys(file(&json!({"keys": []}))).await, &[&url]);
+    replaced(&other).await;
+    // Nobody can sign with a file that lists no key.
+    let empty = site.check_keys(file(&json!({"keys": []}))).await;
+    failed(&empty, &[&url, "does not list"]);
+    assert!(!empty.detail.contains("sign as warden"), "{empty:?}");
 }
 
 #[tokio::test]

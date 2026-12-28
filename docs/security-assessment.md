@@ -1,5 +1,14 @@
 # Security assessment
 
+**2026-12-27, the Tailscale target.** warden can sign in to a tailnet as a standing parent identity,
+by a pass of its own issuer, and reads every ten minutes what that identity may give a call. No agent can ask
+for a call yet. With a target set up, whoever has the issuer's key, or can change its published files,
+can do in the tailnet what the parent can, and make identities there: risks 10 and 11 include it, with no change of
+rating, as the owner chooses the parent's scopes. Tokens and passes stay in memory and out of logs and errors, and
+an answer of Tailscale is never repeated in either. The passes go to `api.tailscale.com` alone: no setting names
+another host. Any enrolled agent can [list each tailnet's name](threat-model.md#what-an-agent-can-learn-about-what-warden-covers)
+and the scopes and tags of its parent, which adds to what a copied agent key shows (risk 9) and gives no access.
+
 **2026-12-27, trusting an app.** An agent can ask the owner to [trust an app](trusted-apps.md), by the
 app's own key, as a launcher or as an approval screen, until a date. Warden keeps the key and the role. The
 app can sign one call, which reads its own roles, under the same checks as an agent's signed call, and it is
@@ -14,7 +23,7 @@ not change. The state version rises to 6, so 0.38.0 refuses the database, and go
 the backup. See [the threat model](threat-model.md#approval-binding).
 
 **2026-12-27, warden's own issuer.** warden can hold a signing identity that other services trust by
-federation, in one 1Password item. Nothing uses it yet: this adds the item, the command
+federation, in one 1Password item. This adds the item, the command
 that writes the issuer's two public files, and doctor's check of what is published. The key is one more secret
 in the vault, so risks 10 and 11 now include it: whoever has it can pose as warden to every service that trusts
 the issuer. Whoever can change the published files can do the same without the key, which is a new way in outside

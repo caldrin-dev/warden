@@ -581,6 +581,7 @@ impl TestBroker {
             audit,
             backend: policy_source.clone(),
             clock: clock.clone(),
+            ceilings: requests.ceilings(),
             requests,
             passkeys: Arc::new(passkeys),
             audience,

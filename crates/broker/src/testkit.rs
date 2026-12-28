@@ -16,6 +16,8 @@ mod hung;
 mod notify;
 mod relay_key;
 pub mod sshd;
+pub mod tailscale;
+mod tls;
 pub mod upstream;
 
 /// Waiting on a condition, bounded by one hang guard.

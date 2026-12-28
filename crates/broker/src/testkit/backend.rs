@@ -15,7 +15,8 @@ use super::{NAS_HOST, PI_HOST};
 use crate::policy::SecretBackend;
 use crate::policy::{
     AllowedMethods, ApiSecretPolicy, GithubAppKey, GithubPermissionPolicy, Listing, PolicyError,
-    RelayCredential, ReleaseAppKey, ReleaseSigningKey, SshMode, SshTarget, ValueFormat,
+    RelayCredential, ReleaseAppKey, ReleaseSigningKey, SshMode, SshTarget, TailscaleTarget,
+    ValueFormat,
 };
 
 mod secret_backend;
@@ -25,6 +26,8 @@ mod secret_backend;
 /// and target or CA lookups can be made to fail as if the backend were down.
 pub struct FakeBackend {
     nomad: Mutex<HashMap<String, Zeroizing<String>>>,
+    has_issuer: std::sync::atomic::AtomicBool,
+    tailscale: Mutex<std::collections::BTreeMap<String, TailscaleTarget>>,
     targets: Mutex<HashMap<String, (SshTarget, Option<RelayCredential>)>>,
     api_secrets: Mutex<HashMap<String, (ApiSecretPolicy, Zeroizing<String>)>>,
     api_swap: Mutex<Option<(ApiSecretPolicy, Zeroizing<String>)>>,
@@ -48,6 +51,7 @@ pub struct FakeBackend {
     release_app_outage: Mutex<Option<String>>,
     release_key_problem: Mutex<Option<String>>,
     target_outage: Mutex<Option<String>>,
+    tailscale_outage: Mutex<Option<String>>,
     ca_outage: Mutex<Option<String>>,
     ca_state: Mutex<CaState>,
     api_outage: Mutex<Option<String>>,
@@ -71,6 +75,24 @@ impl FakeBackend {
         *self.nomad.lock().unwrap() = fields;
     }
 
+    /// Whether warden's own issuer is configured: that of [`super::tailscale::issuer`].
+    pub fn set_issuer(&self, configured: bool) {
+        self.has_issuer
+            .store(configured, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Set the Tailscale target `name`, or remove it with `None`.
+    ///
+    /// # Panics
+    /// If the lock is poisoned.
+    pub fn set_tailscale(&self, name: &str, target: Option<TailscaleTarget>) {
+        let mut targets = self.tailscale.lock().expect("fake backend lock poisoned");
+        match target {
+            Some(target) => targets.insert(name.to_owned(), target),
+            None => targets.remove(name),
+        };
+    }
+
     /// A backend holding [`FakeBackend::pi_target`] and a fresh Ed25519 CA.
     ///
     /// # Panics
@@ -80,6 +102,8 @@ impl FakeBackend {
         let pi = Self::pi_target();
         Self {
             nomad: Mutex::default(),
+            has_issuer: std::sync::atomic::AtomicBool::new(false),
+            tailscale: Mutex::default(),
             targets: Mutex::new(HashMap::from([(pi.name.as_str().to_owned(), (pi, None))])),
             api_secrets: Mutex::new(HashMap::new()),
             api_swap: Mutex::new(None),
@@ -107,6 +131,7 @@ impl FakeBackend {
             release_app_outage: Mutex::new(None),
             release_key_problem: Mutex::new(None),
             target_outage: Mutex::new(None),
+            tailscale_outage: Mutex::new(None),
             ca_outage: Mutex::new(None),
             ca_state: Mutex::new(CaState::Usable),
             api_outage: Mutex::new(None),
@@ -319,6 +344,15 @@ impl FakeBackend {
     /// If the lock is poisoned.
     pub fn set_target_outage(&self, detail: Option<&str>) {
         *self.target_outage.lock().expect("outage lock poisoned") = detail.map(str::to_owned);
+    }
+
+    /// Make lookups of Tailscale targets fail, as [`Self::set_target_outage`].
+    ///
+    /// # Panics
+    /// If the lock is poisoned.
+    pub fn set_tailscale_outage(&self, detail: Option<&str>) {
+        let mut outage = self.tailscale_outage.lock().expect("outage lock poisoned");
+        *outage = detail.map(str::to_owned);
     }
 
     /// Make CA lookups fail with [`PolicyError::Unavailable`] carrying

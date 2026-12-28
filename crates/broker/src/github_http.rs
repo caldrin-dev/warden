@@ -89,7 +89,7 @@ pub(crate) fn client(ca_pem: Option<&[u8]>) -> Result<Client, Failure> {
         builder = builder.tls_certs_only(roots);
     }
     builder.build().map_err(|e| {
-        tracing::error!(error = %e.without_url(), "building the GitHub HTTP client failed");
+        tracing::error!(error = %e.without_url(), "building an HTTP client failed");
         Failure::Unreachable
     })
 }
@@ -178,6 +178,14 @@ pub(crate) async fn read_public_body(
     limit: usize,
 ) -> Result<Zeroizing<Vec<u8>>, Failure> {
     bounded(response, limit, public_read_failed).await
+}
+
+/// [`read_body`], for an answer that is not GitHub's. The caller logs a failure.
+pub(crate) async fn read_answer(
+    response: Response,
+    limit: usize,
+) -> Result<Zeroizing<Vec<u8>>, Failure> {
+    bounded(response, limit, |_| Failure::Unreachable).await
 }
 
 async fn bounded(

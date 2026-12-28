@@ -49,10 +49,14 @@ pub(super) fn check(probe: Option<ItemsProbe>) -> Check {
     } else {
         ""
     };
+    let tailscale = match probe.tailscale {
+        0 => String::new(),
+        n => format!(", {n} Tailscale target(s)"),
+    };
     Check::pass(
         NAME,
         format!(
-            "{} SSH target item(s) and {} API secret item(s), {} Nomad target(s){aws}{issuer}, all valid{withdrawn}",
+            "{} SSH target item(s) and {} API secret item(s), {} Nomad target(s){tailscale}{aws}{issuer}, all valid{withdrawn}",
             probe.targets, probe.api_secrets, probe.nomad
         ),
     )
@@ -71,6 +75,7 @@ mod tests {
             targets: 1,
             api_secrets: 2,
             nomad: 0,
+            tailscale: 0,
             aws_targets: 0,
             aws_issuer: false,
             issuer: None,

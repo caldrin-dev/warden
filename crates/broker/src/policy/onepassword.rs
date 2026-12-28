@@ -51,6 +51,7 @@ mod one_list;
 mod probe;
 mod provider;
 mod release;
+mod tailscale;
 mod transport;
 mod vault;
 
@@ -245,6 +246,7 @@ pub struct OnePasswordConnect {
     #[cfg(feature = "testkit")]
     aws_fixture: Option<Box<(String, String)>>,
     client: reqwest::Client,
+    tailscale_client: std::sync::OnceLock<reqwest::Client>,
     base: Url,
     token: SecretString,
     vault: String,
@@ -278,6 +280,7 @@ impl OnePasswordConnect {
             #[cfg(feature = "testkit")]
             aws_fixture: None,
             client,
+            tailscale_client: std::sync::OnceLock::new(),
             base: url,
             token,
             vault,
@@ -615,6 +618,14 @@ impl SecretBackend for OnePasswordConnect {
         }
         let nomad = self.nomad_batch(&items).await;
         self.read_issuer(&items, &nomad).await?.ok_or_else(none)
+    }
+    async fn tailscale(&self, name: &TargetName) -> Result<super::TailscaleTarget, PolicyError> {
+        self.read_tailscale(name).await
+    }
+    async fn list_tailscale(
+        &self,
+    ) -> Result<Vec<(TargetName, super::TailscaleTarget)>, PolicyError> {
+        self.listed_tailscale().await
     }
     async fn nomad_target(&self, name: &TargetName) -> Result<super::NomadTarget, PolicyError> {
         self.read_nomad(name).await

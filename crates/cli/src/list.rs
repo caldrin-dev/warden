@@ -10,14 +10,14 @@ use warden_broker_proto::ANY_METHOD;
 use warden_broker_proto::github_permissions::{GrantedPermissions, Permission};
 use warden_broker_proto::offers::{
     ApiSecretOffer, GithubOffer, GithubTokenStatus, OfferPart, Offers, ReleaseStatus,
-    RepositoryOffer, SshModeName, SshTargetOffer,
+    RepositoryOffer, SshModeName, SshTargetOffer, TailscaleOffer,
 };
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{doctor::sanitize, is_hidden_char};
 
 use crate::client::{Client, OffersError, read_offer};
 use crate::github_repo;
-use crate::{EXIT_ERROR, EXIT_USAGE, Exit};
+use crate::{EXIT_ERROR, EXIT_USAGE, Exit, local_time, unix_now};
 
 /// The repository of the checkout in `dir`, if its origin is on GitHub. Never prints.
 #[must_use]
@@ -142,6 +142,11 @@ pub(crate) const NOTHING: &str = "The broker offers this agent nothing.";
 /// Everything the broker supplied is made safe to print.
 #[must_use]
 pub(crate) fn render(offers: &Offers, repo: Option<&Repository>) -> String {
+    render_at(offers, repo, unix_now())
+}
+
+/// [`render`], at the time `now`.
+fn render_at(offers: &Offers, repo: Option<&Repository>, now: i64) -> String {
     let mut out = String::new();
     if let Some(max) = offers.grant_window_max {
         let _ = writeln!(
@@ -197,6 +202,13 @@ pub(crate) fn render(offers: &Offers, repo: Option<&Repository>) -> String {
         out.push_str("Releases: could not be read\n");
     } else if offers.releases.available {
         out.push_str("Releases: available\n");
+    }
+    if unreadable(OfferPart::Tailscale) {
+        out.push_str("Tailscale: could not be read\n");
+    } else {
+        for tailnet in &offers.tailscale {
+            let _ = writeln!(out, "Tailscale: {}", tailscale_line(tailnet, now));
+        }
     }
     if offers.unavailable.contains(&OfferPart::Unknown) {
         out.push_str("Other offers: could not be read\n");
@@ -296,6 +308,27 @@ fn ssh_line(target: &SshTargetOffer, legacy: bool) -> String {
         } else {
             write!(line, ", {host}:{}", destination.port)
         };
+    }
+    line
+}
+
+fn tailscale_line(offer: &TailscaleOffer, now: i64) -> String {
+    let mut line = format!("{}: tailnet {}", offer.name, sanitize(&offer.tailnet));
+    let Some(read_at) = offer.read_at else {
+        line.push_str(", ceiling not read yet");
+        return line;
+    };
+    let scopes = match offer.scopes.as_slice() {
+        [] => "nothing".to_owned(),
+        scopes => sanitize(&scopes.join(", ")),
+    };
+    let _ = write!(line, ", may be given: {scopes}");
+    if !offer.tags.is_empty() {
+        let _ = write!(line, " ({})", sanitize(&offer.tags.join(", ")));
+    }
+    // The broker missed two reads: what it says may no longer be so.
+    if now.saturating_sub(read_at) > 2 * TailscaleOffer::REFRESH_SECS {
+        let _ = write!(line, ", as last read at {}", local_time(read_at));
     }
     line
 }

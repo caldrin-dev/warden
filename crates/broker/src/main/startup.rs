@@ -296,6 +296,7 @@ async fn build_app(config: &Arc<Config>) -> Result<App> {
         audience,
         github,
         repository_offers: Arc::new(RepositoryOfferCache::new()),
+        ceilings: requests.ceilings(),
     };
     let ended = Ledger::new(&state).end_lost_calls().await;
     ended.context("ending the `warden launch` calls of the last run")?;

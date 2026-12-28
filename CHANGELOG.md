@@ -22,8 +22,11 @@ the only way back**, and going back loses what happened since.
 - warden can have a signing identity of its own, an [issuer](https://github.com/caldrin-dev/warden/blob/main/docs/1password-items.md#issuer)
   that other services can trust without a stored secret. It is one 1Password item. `warden-server issuer
   files <dir>` writes its two public files, for you to publish, and `warden-server doctor` checks what is
-  published. Nothing uses it yet. An issuer item that cannot be used, such as one with a key that another
+  published. An issuer item that cannot be used, such as one with a key that another
   item has, stops the whole broker at its next start: run doctor after you add or change it.
+- warden can sign in to a tailnet with that issuer, by a [Tailscale
+  target](https://github.com/caldrin-dev/warden/blob/main/docs/1password-items.md#tailscale-target) that holds no secret. Doctor and
+  `warden list` show the most that a call to it can be given. No agent can ask for a call yet.
 - Approval pages can say what a call to Tailscale's API does, warn when it is dangerous and list what
   a new or changed key can do. A call that warden cannot fully read is shown as unknown, in red. No
   target can be a tailnet yet, so no such call can be made. See [Tailscale
