@@ -4,14 +4,17 @@
 use std::time::Duration;
 
 use axum::http::StatusCode;
-use serde_json::json;
+use serde_json::{Value, json};
 use ssh_key::Algorithm;
 use warden_broker::agents::{self, AgentError};
 use warden_broker::requests::{Clock as _, RequestError, remove_app, revoke_agent};
 use warden_broker::testkit::{TestBroker, TestCall, TestLaunch, TestLauncher};
+use warden_broker_proto::launch::call::CallAction;
 use warden_broker_proto::{AgentName, AppName, Id, Window};
 
 use super::launches::commits_in;
+
+mod told;
 
 const RIGHT: &str = "issues:write";
 
@@ -75,10 +78,27 @@ async fn a_call_of_an_app_is_listed_as_a_request() {
             );
             assert!(page.contains("GitHub call on "), "{page}");
         }
+        for (other, _) in calls
+            .iter()
+            .filter(|(other, _)| other.request != call.request)
+        {
+            let CallAction::Github { path, .. } = &other.access.action;
+            assert!(!filtered.contains(path), "{status} has {path}: {filtered}");
+        }
     }
+    let of_another = broker.get("/history?agent=build-agent").await.body;
+    assert!(!of_another.contains("example/service/"), "{of_another}");
     for (path, shown, others) in [
-        ("/pending", "waiting", ["denied", "approved"]),
-        ("/grants", "approved", ["denied", "waiting"]),
+        (
+            "/pending",
+            "waiting",
+            ["denied", "approved", "cancelled", "expired"],
+        ),
+        (
+            "/grants",
+            "approved",
+            ["denied", "waiting", "cancelled", "expired"],
+        ),
     ] {
         let page = broker.get(path).await.body;
         assert!(page.contains("desk-app"), "{page}");
@@ -139,11 +159,14 @@ async fn a_call_that_the_broker_does_not_hold_cannot_be_approved() {
     let call = ask(&launcher, &launch, "issues").await;
     let page = broker.get(&format!("/approve/{}", call.link)).await;
     assert!(!page.status.is_success(), "{}", page.body);
-    assert!(
-        page.body.contains("does not hold this call"),
-        "{}",
-        page.body
-    );
+    for said in [
+        "<h1>Cannot approve this call</h1>",
+        "The broker does not hold this call, so it cannot be approved. The app can ask again.",
+        "You can deny it under Pending.",
+    ] {
+        assert!(page.body.contains(said), "{said}: {}", page.body);
+    }
+    assert!(!page.body.contains("Policy unavailable"), "{}", page.body);
     // No passkey is asked for, whatever destination the page is said to have shown.
     let shown = call.access.digest.as_str();
     let begin = broker.begin_approval_for(&call.link, Window::M15, shown);
@@ -287,6 +310,30 @@ async fn nobody_asks_for_such_a_call_at_the_ordinary_route() {
     .await
     .unwrap();
     assert_eq!(stored, 1);
+
+    // Beside a permission that the agent can have, whichever comes first.
+    let mut signing = json!({"access": {"kind": "commit_signing"}, "secs": 900});
+    let mut call = needs[0].clone();
+    let ask = async |needs: Value| {
+        let sent = json!({"goal": "fix the build", "needs": needs}).to_string();
+        let path = "/v1/permissions/request";
+        let answer = broker.api_signed(&signer, "other-agent", "POST", path, sent.as_bytes());
+        answer.await.status
+    };
+    let of_agent = async || -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM requests WHERE agent = 'other-agent'")
+            .fetch_one(&broker.state().pool)
+            .await
+            .unwrap()
+    };
+    for _ in 0..2 {
+        let refused = ask(json!([signing, call])).await;
+        assert_eq!(refused, StatusCode::BAD_REQUEST);
+        assert_eq!(of_agent().await, 0);
+        std::mem::swap(&mut signing, &mut call);
+    }
+    assert_eq!(ask(json!([signing])).await, StatusCode::CREATED);
+    assert_eq!(of_agent().await, 1);
 }
 
 #[tokio::test]

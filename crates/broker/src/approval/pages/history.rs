@@ -8,7 +8,9 @@ use super::end_states::end_state_parts;
 use super::format::secs_label;
 use super::server_clock::{timestamp, warning};
 use super::stated::stated_lines;
-use super::{Chip, Nav, empty_icon, fingerprint_forms, layout, utc_parts};
+use super::{
+    Chip, Nav, REASON_OF_APP, empty_icon, fingerprint_forms, is_of_app, layout, utc_parts,
+};
 use crate::operation::EndedBy;
 use crate::operation::permission::summary_ahead;
 use crate::policy::methods_label;
@@ -17,6 +19,9 @@ use crate::requests::{HistoryEntry, LinkHosts, UNUSED, is_unusable};
 
 /// What still works while the clock is wrong. Nothing can be ended from this page.
 const STILL: &str = "You can still revoke grants under Access and deny requests under Pending.";
+
+/// What says that a name is not that of an agent, in the column of the agents.
+const APP: &str = "Trusted app";
 
 /// Read-only list of recent requests, newest first: a card per request on a
 /// phone, a table from 720 px. Without filters, and as a usable clock shows it.
@@ -85,13 +90,19 @@ pub(in crate::approval) fn filtered(
                         // On a phone each row is a card; `data-label` names
                         // the cell there, where the header row is hidden.
                         @let (date, time) = utc_parts(entry.created_at);
+                        @let by_app = is_of_app(&entry.request.access);
                         tr {
-                            td.who data-label="Agent" {
+                            td.who data-label=(if by_app { APP } else { "Agent" }) {
                                 bdi { (entry.agent) }
-                                span.detail { span.nowrap { (date) } " " span.nowrap { (time) } }
+                                span.detail {
+                                    @if by_app { (APP) br; }
+                                    span.nowrap { (date) } " " span.nowrap { (time) }
+                                }
                             }
                             td data-label="Access" { (access(&entry.request.access)) }
-                            td data-label="Goal" { bdi.said { (entry.request.goal) } }
+                            td data-label=(if by_app { REASON_OF_APP } else { "Goal" }) {
+                                bdi.said { (entry.request.goal) }
+                            }
                             td data-label="Status" { (decision(entry, is_unusable(now))) }
                             td data-label="Details" {
                                 details.disclosure {
@@ -203,7 +214,7 @@ fn access(access: &Access) -> Html {
             Access::Permission(permission) => { code { bdi { (summary_ahead(permission)) } } }
             Access::TrustedApp(asked) => { span { bdi { (asked.summary()) } } }
             Access::Call(call) => {
-                span { "GitHub call on " bdi { (call.repository) } }
+                span { (call.action.provider_name()) " call on " bdi { (call.repository) } }
                 (super::app_call::access(call))
                 (super::app_call::past_warning(call))
             }

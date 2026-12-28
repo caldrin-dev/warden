@@ -8,11 +8,12 @@ use warden_broker_proto::operation::method_line;
 /// The call in one line, for lists and notifications. A long path is shortened, and it says so.
 pub(crate) fn summary(access: &CallAccess) -> String {
     let CallAction::Github { method, path, .. } = &access.action;
-    let line = method_line(method, path);
-    format!("GitHub call on {}: {line}", access.repository)
+    let (provider, line) = (access.action.provider_name(), method_line(method, path));
+    format!("{provider} call on {}: {line}", access.repository)
 }
 
-/// All that is known of the call once the broker does not hold it any more, for its details.
+/// All that is known of the call once the broker does not hold it any more, for the details of a
+/// card that names its app.
 pub(crate) fn kept(access: &CallAccess) -> Html {
     let CallAction::Github {
         method,
@@ -24,7 +25,6 @@ pub(crate) fn kept(access: &CallAccess) -> Html {
         div { "Call " code { bdi { (method) " " (path) } } }
         div { "Permission " code { bdi { (right.replace(',', ", ")) } } }
         div { "Project (from the launcher) " bdi.said { (access.project_label) } }
-        div { "Trusted app " code { (access.app) } }
         div { "Its query and its body are not kept." }
     }
 }

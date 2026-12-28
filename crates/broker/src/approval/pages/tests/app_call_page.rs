@@ -5,10 +5,10 @@ use maud::Html;
 use warden_broker_proto::launch::call::{CallAccess, CallAction};
 use warden_broker_proto::{Access, CreateRequest, Goal, Window};
 
-use super::super::{history, pending, unavailable};
+use super::super::{history, not_held, pending};
 use super::{
-    Destination, HistoryEntry, LinkHosts, NOW, PendingEntry, agent, fingerprint, goal, id,
-    long_goal, operation_fixtures,
+    Destination, HistoryEntry, LinkHosts, NOW, PendingEntry, agent, fingerprint, goal,
+    history_entries, id, long_goal, operation_fixtures,
 };
 use crate::operation::EndedBy;
 use crate::requests::history::Details;
@@ -146,10 +146,45 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
         ),
         (
             "approve-app-call-not-held",
-            unavailable(
-                "the broker does not hold this call, so it cannot be approved. The app can ask \
-                 again",
+            not_held(
+                "The broker does not hold this call, so it cannot be approved. The app can ask \
+                 again.",
             ),
         ),
     ]
+}
+
+/// The header of the table says "Agent" and "Goal", as most rows are of agents.
+#[test]
+fn history_says_that_a_call_is_of_an_app_and_whose_reason_it_has() {
+    let mut entries = history_entries();
+    let of_agents = history(&entries, &LinkHosts::default()).into_string();
+    entries.push(past(short(), goal(WHY), "denied", None));
+    let html = history(&entries, &LinkHosts::default()).into_string();
+    let row = html.rsplit("<tr>").next().unwrap();
+    for said in [
+        r#"<td class="who" data-label="Trusted app"><bdi>desk-app</bdi><span class="detail">Trusted app<br>"#,
+        r#"<td data-label="Reason (from the launcher)">"#,
+    ] {
+        assert!(row.contains(said), "{said}: {row}");
+        assert_eq!(html.matches(said).count(), 1, "{said}: {html}");
+        assert!(!of_agents.contains(said), "{said}: {of_agents}");
+    }
+    for label in ["Agent", "Goal"] {
+        let label = format!(r#"data-label="{label}""#);
+        assert!(!row.contains(&label), "{label}: {row}");
+    }
+}
+
+/// The card names the app, and the owner knows it by nothing else.
+#[test]
+fn the_id_of_the_app_is_on_no_page() {
+    let app = short().app;
+    let mut naming = 0;
+    for (name, page) in pages() {
+        let html = page.into_string();
+        naming += usize::from(html.contains(APP));
+        assert!(!html.contains(app.as_str()), "{name}: {html}");
+    }
+    assert_eq!(naming, pages().len() - 1, "all but the refusal name it");
 }

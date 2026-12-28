@@ -34,18 +34,37 @@ use crate::operation::{
 };
 
 /// What the owner is told of a call whose bytes are gone.
-const NOT_HELD: &str = "the broker does not hold this call any more, so it cannot be approved. \
-                        The agent can ask again";
+const NOT_HELD: &str = "The broker does not hold this call any more, so it cannot be approved. \
+                        The agent can ask again.";
 
-/// What an agent is told of an approved call that can still be sent. It gets no grant, so the
-/// status `approved`, which has one, cannot say it.
-const APPROVED: &str = "this call was approved, which gives no grant: only the \
-                        `warden launch` that asked for it can use the approval";
+/// Whether a request was refused for `why` because the broker does not hold its call.
+pub(crate) fn is_not_held(why: &str) -> bool {
+    [NOT_HELD, super::app_call::NOT_HELD].contains(&why)
+}
 
-/// What an agent is told of a call whose approval was used, which comes just before it is
-/// sent. What became of it follows, in the words of History.
-const USED: &str = "this call was approved, which gives no grant, and `warden launch` used \
-                    the approval.";
+/// What whoever asked for a call is told once it was approved. It gets no grant, so the status
+/// `approved`, which has one, cannot say it.
+pub(super) struct Told {
+    /// While the call can still be sent.
+    waits: &'static str,
+    /// Once the approval was used, which comes just before the call is sent. What became of it
+    /// follows, in the words of History.
+    used: &'static str,
+}
+
+/// For the agent whose `warden launch` asked.
+pub(super) const TOLD_AGENT: Told = Told {
+    waits: "this call was approved, which gives no grant: only the `warden launch` that asked for \
+            it can use the approval",
+    used: "this call was approved, which gives no grant, and `warden launch` used the approval.",
+};
+
+/// For the trusted app that asked.
+pub(super) const TOLD_APP: Told = Told {
+    waits: "this call was approved, which gives no grant: only the trusted app that asked for it \
+            can use the approval",
+    used: "this call was approved, which gives no grant, and the trusted app used the approval.",
+};
 
 /// SQL for whether a row of `requests` is for a call: whether [`slot`] made its slot.
 macro_rules! is_operation {
@@ -204,6 +223,7 @@ impl Requests {
             AuditEvent::RequestCreated {
                 id: id.clone(),
                 agent: agent.clone(),
+                app_id: None,
                 fingerprint: fp.clone(),
                 summary: format!("{subject} once: {}", request.goal),
                 session: None,
@@ -420,7 +440,7 @@ impl Requests {
         .await
     }
 
-    /// The state of request `id` for a call, which the owner approved, as its agent is told
+    /// The state of request `id` for a call, which the owner approved, as whoever asked is `told`
     /// it. A call that was not sent and can no longer be is `expired` or `revoked`. A deployment
     /// that the owner or a restart ended after its plan was answered is `revoked` too. The rest
     /// is an `error` whose message says it: `approved` has a grant, and an earlier client knows
@@ -428,17 +448,21 @@ impl Requests {
     ///
     /// # Errors
     /// Storage failures, and [`RequestError::Corrupt`] if the approval has no record.
-    pub(super) async fn approved_call(&self, id: &Id) -> Result<RequestStatus, RequestError> {
+    pub(super) async fn approved_call(
+        &self,
+        id: &Id,
+        told: &Told,
+    ) -> Result<RequestStatus, RequestError> {
         let no_record = || RequestError::Corrupt("an approved call has no record".to_owned());
         let status = status_of_request(&self.pool, &*self.clock, id).await?;
         Ok(match status.ok_or_else(no_record)? {
             Status::Approved => RequestStatus::Error {
-                message: APPROVED.to_owned(),
+                message: told.waits.to_owned(),
             },
             Status::Uncertain | Status::Completed | Status::NeverSent(_) => {
                 let became = self.call_words(id).await?.ok_or_else(no_record)?;
                 RequestStatus::Error {
-                    message: format!("{USED} {became}"),
+                    message: format!("{} {became}", told.used),
                 }
             }
             Status::Expired => RequestStatus::Expired,

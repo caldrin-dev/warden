@@ -12,6 +12,7 @@ use super::automatic::check_neither;
 use super::bus::next_change;
 use super::choice::{Choice, NOT_IN_PART};
 use super::ended::NotPending;
+use super::operation::{TOLD_AGENT, TOLD_APP};
 use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
 use super::trimmed;
@@ -59,7 +60,7 @@ impl Requests {
         let deadline = tokio::time::Instant::now() + wait.min(MAX_WAIT);
         let mut listening = None;
         loop {
-            let status = self.read_status(agent, id).await?;
+            let status = self.read_status(agent.as_str(), id).await?;
             if status != RequestStatus::Pending || wait.is_zero() {
                 return Ok(status);
             }
@@ -69,32 +70,39 @@ impl Requests {
             }
             match tokio::time::timeout_at(deadline, next_change(&mut rx, id)).await {
                 Ok(true) => {}
-                Ok(false) | Err(_) => return self.read_status(agent, id).await,
+                Ok(false) | Err(_) => return self.read_status(agent.as_str(), id).await,
             }
         }
     }
 
-    async fn read_status(&self, agent: &AgentName, id: &Id) -> Result<RequestStatus, RequestError> {
-        let mut row = self.status_row(agent, id).await?;
+    /// The state of request `id` of `asker`, as the column `agent` has it: the name of an agent,
+    /// or how the ledger names a trusted app.
+    pub(super) async fn read_status(
+        &self,
+        asker: &str,
+        id: &Id,
+    ) -> Result<RequestStatus, RequestError> {
+        let mut row = self.status_row(asker, id).await?;
         let status: String = row.try_get("status")?;
         let expires_at: i64 = row.try_get("expires_at")?;
         if status == "pending" && expires_at <= self.clock.now() {
             self.expire_due(Scope::Request(id.clone())).await?;
-            row = self.status_row(agent, id).await?;
+            row = self.status_row(asker, id).await?;
         }
         if row.try_get("gives_neither")? {
             let request: CreateRequest = serde_json::from_str(row.try_get("body")?)?;
             check_neither(&row, &request.access)?;
         }
         match approved_without_grant(&row)? {
-            Some(Access::Operation(_)) => self.approved_call(id).await,
+            Some(Access::Operation(_)) => self.approved_call(id, &TOLD_AGENT).await,
+            Some(Access::Call(_)) => self.approved_call(id, &TOLD_APP).await,
             Some(Access::Permission(_)) => self.approved_permission(id).await,
             Some(Access::TrustedApp(_)) => self.approved_app_role(id).await,
             _ => to_status(&row),
         }
     }
 
-    async fn status_row(&self, agent: &AgentName, id: &Id) -> Result<PgRow, RequestError> {
+    async fn status_row(&self, asker: &str, id: &Id) -> Result<PgRow, RequestError> {
         sqlx::query(
             "SELECT CASE WHEN d.reused = 1 AND g.revoked_at IS NOT NULL THEN 'revoked' \
                                       WHEN d.reused = 1 AND g.not_after <= $1 THEN 'expired' \
@@ -110,7 +118,7 @@ impl Requests {
         )
         .bind(self.clock.now())
         .bind(id.as_str())
-        .bind(agent.as_str())
+        .bind(asker)
         .fetch_optional(&self.pool)
         .await?
         .ok_or(RequestError::NotFound)

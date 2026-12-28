@@ -4,7 +4,6 @@
 use sqlx::Row as _;
 use sqlx::postgres::PgRow;
 use warden_broker_proto::Access;
-use warden_broker_proto::launch::call::CallAction;
 use warden_broker_proto::launch::{not_sent, not_sent_call};
 use warden_broker_proto::operation::OperationAccess;
 
@@ -161,9 +160,7 @@ impl CallOutcome {
         match access {
             Access::Operation(call) => Some(self.words(call)),
             Access::Call(call) => {
-                let provider = match call.action {
-                    CallAction::Github { .. } => "GitHub",
-                };
+                let provider = call.action.provider_name();
                 Some(self.became(&Called {
                     provider,
                     deployment: false,

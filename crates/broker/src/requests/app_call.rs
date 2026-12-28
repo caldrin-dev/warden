@@ -18,24 +18,23 @@ macro_rules! asker {
 pub(super) use asker;
 
 /// What an owner is told of a waiting call that the broker does not hold.
-pub(super) const NOT_HELD: &str = "the broker does not hold this call, so it cannot be approved. \
-                                   The app can ask again";
+pub(super) const NOT_HELD: &str = "The broker does not hold this call, so it cannot be approved. \
+                                   The app can ask again.";
 
 #[cfg(any(test, feature = "testkit"))]
 mod stored {
     use warden_broker_proto::operation::{Digest, Principal};
     use warden_broker_proto::{Access, CreateRequest, CreatedResponse, Id};
 
-    use super::super::insert::{Attached, Call};
+    use super::super::insert::{AskedBy, Attached, Call};
     use super::super::operation::slot;
     use super::super::{ActingApp, RequestError, Requests, approval_token};
     use crate::launcher::words::summary;
     use crate::operation::principal;
 
     impl Requests {
-        /// Store the call `req` of `app` for `operation`, which `named` names by its nonce and the
-        /// SHA-256 of its description. Nobody is notified. Returns the request with the secret of
-        /// its link.
+        /// Store the call `req` of `app` for `operation`, which has this `nonce` and SHA-256 of its
+        /// `description`. Nobody is notified. Returns the request with the secret of its link.
         ///
         /// # Errors
         /// Those of storing any request, and if the app is no launcher or its launch is over.
@@ -44,7 +43,8 @@ mod stored {
             app: &ActingApp,
             req: &CreateRequest,
             operation: &Id,
-            named: (&Id, &Digest),
+            nonce: &Id,
+            description: &Digest,
         ) -> Result<(CreatedResponse, String), RequestError> {
             let Access::Call(call) = &req.access else {
                 return Err(RequestError::Internal("not a call"));
@@ -52,7 +52,11 @@ mod stored {
             let (id, link) = (Id::random(), approval_token()?);
             let slot = slot(&principal(&Principal::Launcher(app.id.clone())), operation);
             let attached = Attached {
-                app: Some((app, named)),
+                app: Some(AskedBy {
+                    app,
+                    nonce,
+                    description,
+                }),
                 call: Some(Call {
                     request: &id,
                     generation: &call.generation,
@@ -73,10 +77,12 @@ mod stored {
 mod tests {
     use serde_json::json;
     use sqlx::Row as _;
-    use warden_broker_proto::Id;
     use warden_broker_proto::launch::call::CallAccess;
+    use warden_broker_proto::operation::Principal;
+    use warden_broker_proto::{Id, RequestStatus};
 
     use super::super::launches::LAPSED;
+    use crate::operation::principal;
     use crate::requests::{Clock as _, RequestError};
     use crate::testkit::{TestBroker, TestCall, TestLaunch, TestLauncher};
 
@@ -121,6 +127,41 @@ mod tests {
             let op = launcher.operation(&moved);
             let found = requests.operation_request(&op).await.unwrap();
             assert_eq!(found, None, "{:?}", moved.access);
+        }
+    }
+
+    /// It has no grant, and its state is in the ledger. The words for its app do not send it to
+    /// `warden launch`.
+    #[tokio::test]
+    async fn the_status_of_an_approved_call_comes_from_the_ledger() {
+        let broker = TestBroker::new().await;
+        let project = Id::random().to_string();
+        let entries = json!([{"project": project, "repository": "example/service",
+                              "permission": {"kind": "commit"}}]);
+        let launcher = TestLauncher::new(&broker, "desk-app", &entries).await;
+        let launch = launcher.register(&Id::random()).await;
+        let asked = launcher.ask_call(&launch, "GET", "/user", "metadata:read");
+        let asked = asked.await.unwrap();
+        let app = principal(&Principal::Launcher(launcher.id().await));
+        let requests = &broker.state().requests;
+        let status = async || requests.read_status(&app, &asked.request).await.unwrap();
+        assert_eq!(status().await, RequestStatus::Pending);
+        launcher.approve_call(&asked).await;
+        let told = async || match status().await {
+            RequestStatus::Error { message } => message,
+            other => panic!("{other:?}"),
+        };
+        let ready = told().await;
+        assert!(ready.contains("only the trusted app that"), "{ready}");
+        sqlx::query("UPDATE proxy_operations SET phase = 'completed', http_status = 200")
+            .execute(&broker.state().pool)
+            .await
+            .unwrap();
+        let used = told().await;
+        assert!(used.contains("the trusted app used"), "{used}");
+        assert!(used.ends_with(" Completed"), "{used}");
+        for said in [ready, used] {
+            assert!(!said.contains("warden launch"), "{said}");
         }
     }
 

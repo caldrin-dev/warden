@@ -293,7 +293,7 @@ background:var(--surface);border:1px solid var(--line);border-radius:18px}
 .history tr+tr td{border-top:1px solid var(--line)}
 .history td.who{min-width:12ch}
 .history td[data-label="Access"]{min-width:18ch}
-.history td[data-label="Goal"]{min-width:9ch}
+.history td:is([data-label="Goal"],[data-label^="Reason"]){min-width:9ch}
 .history td:is([data-label="Status"],[data-label="Details"]){min-width:17ch}
 .history td[data-label="Access"] code{overflow-wrap:anywhere}}
 /* Keep tall screens in reading order. Short folded landscape still needs two panes. */

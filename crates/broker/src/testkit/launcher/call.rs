@@ -69,8 +69,8 @@ impl TestLauncher<'_> {
         id.parse().expect("the ID of the app")
     }
 
-    /// What a call of GitHub for `launch` stores, on the repository `example/service`. Its app is
-    /// and what it does are left for [`Self::ask`] to check.
+    /// What a call of GitHub by this app for `launch` stores, on the repository `example/service`.
+    /// Nothing is checked before [`Self::ask`].
     ///
     /// # Panics
     /// If the launcher has no project or its app is not in the database.
@@ -120,6 +120,21 @@ impl TestLauncher<'_> {
     /// # Panics
     /// If its method, path or right cannot be of a call, which no route would take.
     pub async fn ask(&self, access: CallAccess) -> Result<TestCall, RequestError> {
+        self.ask_because("fix the build", access).await
+    }
+
+    /// As [`Self::ask`], for the reason `why`.
+    ///
+    /// # Errors
+    /// Those of [`Self::ask`].
+    ///
+    /// # Panics
+    /// As [`Self::ask`], and if `why` cannot be a goal.
+    pub async fn ask_because(
+        &self,
+        why: &str,
+        access: CallAccess,
+    ) -> Result<TestCall, RequestError> {
         // Only for its check: nothing is approved yet.
         commitment(&access);
         let app = ActingApp {
@@ -127,7 +142,7 @@ impl TestLauncher<'_> {
             name: self.app.app.clone(),
         };
         let request = CreateRequest {
-            goal: "fix the build".parse().expect("a goal"),
+            goal: why.parse().expect("a goal"),
             access: Access::Call(Box::new(access.clone())),
             window: Window::M15,
             session: None,
@@ -137,7 +152,7 @@ impl TestLauncher<'_> {
         let state = self.broker.state();
         let (stored, link) = state
             .requests
-            .store_test_call(&app, &request, &operation, (&nonce, &random_digest()))
+            .store_test_call(&app, &request, &operation, &nonce, &random_digest())
             .await?;
         Ok(TestCall {
             request: stored.id,
@@ -201,18 +216,18 @@ impl TestLauncher<'_> {
         .await
         .expect("approve the request");
         assert_eq!(approved.rows_affected(), 1, "it does not wait any more");
-        let key = Approver::Passkey("test-passkey".to_owned());
+        let decider = Approver::Passkey("test-passkey".to_owned());
         Ledger::new(state)
             .insert_approved(
                 &mut tx,
                 &op,
                 Origin::Request(&asked.request),
-                &key,
+                &decider,
                 op.scope().end_before,
             )
             .await
             .expect("store the operation");
-        let event = approved_event(&op, &asked.request, &key);
+        let event = approved_event(&op, &asked.request, &decider);
         commit_recorded(&state.audit, tx, vec![event])
             .await
             .expect("commit the approval");

@@ -25,7 +25,7 @@ use crate::proxy::CallInfo;
 use crate::relay::LiveSessionInfo;
 use crate::requests::{
     ActiveGrants, BACKEND_UNAVAILABLE, Choice, LinkHash, NotPending, RELAY_NOT_CONFIGURED,
-    RequestError,
+    RequestError, is_not_held,
 };
 
 pub(crate) use self::decision::{api_scope, call_ended, check_policy};
@@ -493,6 +493,9 @@ async fn no_page(state: &AppState, token: &str, error: RequestError) -> Response
         RequestError::UnreadableGrant(what) => {
             tracing::error!(error = %what, "refused beside an unreadable grant");
             (StatusCode::CONFLICT, pages::unreadable_grant(&what)).into_response()
+        }
+        RequestError::Rejected(why) if is_not_held(&why) => {
+            (StatusCode::SERVICE_UNAVAILABLE, pages::not_held(&why)).into_response()
         }
         e @ (RequestError::UnknownTarget(_)
         | RequestError::UnknownSecret(_)

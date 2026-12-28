@@ -12,7 +12,7 @@ use crate::operation::permission::Reach;
 
 /// What a request asks to be allowed to do, after the name of its agent.
 pub(crate) struct Asks<'a> {
-    pub(crate) before: &'static str,
+    pub(crate) before: [&'static str; 3],
     /// What the request names, which the pages emphasise.
     pub(crate) name: Option<&'a str>,
     pub(crate) after: [&'static str; 2],
@@ -20,7 +20,9 @@ pub(crate) struct Asks<'a> {
 
 impl fmt::Display for Asks<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.before)?;
+        self.before
+            .iter()
+            .try_for_each(|words| f.write_str(words))?;
         f.write_str(self.name.unwrap_or_default())?;
         self.after.iter().try_for_each(|words| f.write_str(words))
     }
@@ -50,7 +52,7 @@ pub(crate) fn asks(access: &Access, is_unmerged: bool) -> Asks<'_> {
             (before, Some(call.target.as_str()), ["", ""])
         }
         Access::Call(call) => (
-            " to send one call to GitHub on ",
+            " to send one call to ",
             Some(call.repository.as_str()),
             ["", ""],
         ),
@@ -60,8 +62,12 @@ pub(crate) fn asks(access: &Access, is_unmerged: bool) -> Asks<'_> {
             [" trusted as ", asked.role.words()],
         ),
     };
+    let to = match access {
+        Access::Call(call) => [call.action.provider_name(), " on "],
+        _ => ["", ""],
+    };
     Asks {
-        before,
+        before: [before, to[0], to[1]],
         name,
         after,
     }
@@ -162,12 +168,15 @@ pub(crate) const fn unchecked(reach: Reach) -> Option<&'static str> {
 /// The method and path of the registration that follows the plan of a deployment.
 pub(crate) const REGISTRATION: &str = "PUT /v1/jobs";
 
+/// How much approving a single call allows.
+pub(crate) const ONE_CALL: &str = "One call";
+
 /// How much approving a call allows, where the other kinds have a window.
 pub(crate) const fn extent(call: &OperationAccess) -> &'static str {
     if call.deployment {
         "One deployment, up to 5 minutes from approval"
     } else {
-        "One call"
+        ONE_CALL
     }
 }
 

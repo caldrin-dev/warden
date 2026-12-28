@@ -124,8 +124,10 @@ fn broken_sets(rows: &[PgRow]) -> Vec<Id> {
 pub struct UnreadableRequest {
     /// Request id.
     pub id: Option<Id>,
-    /// Requesting agent.
+    /// The agent or the trusted app that asked for it, by its name.
     pub agent: Option<AgentName>,
+    /// Whether a trusted app asked for it.
+    pub is_app: bool,
     /// When the request expires, Unix seconds.
     pub expires_at: Option<i64>,
 }
@@ -135,6 +137,7 @@ impl UnreadableRequest {
         Self {
             id: parse(row, "id").ok(),
             agent: parse(row, "agent").ok(),
+            is_app: row.try_get("is_app").unwrap_or_default(),
             expires_at: row.try_get("expires_at").ok(),
         }
     }
@@ -154,8 +157,9 @@ fn read_pending(row: &PgRow) -> Result<PendingEntry, RequestError> {
 }
 
 impl Requests {
-    /// Every request still waiting for a decision, soonest expiry first. Their
-    /// number is bounded by the agents' pending limit. One past its expiry that
+    /// Every request still waiting for a decision, soonest expiry first. The pending limit
+    /// bounds those of each agent. Nothing bounds the calls of trusted apps: no route makes
+    /// one yet, and the one that will must bring their limits. One past its expiry that
     /// no sweep has reached yet is left out, except by an unusable clock, which cannot
     /// tell. One that cannot be read does not hide the others: it is listed apart.
     ///
@@ -166,8 +170,8 @@ impl Requests {
         let rows = sqlx::query(concat!(
             "SELECT id, set_id, ",
             asker!("requests"),
-            " AS agent, fingerprint, body, expires_at FROM requests \
-             WHERE status = 'pending' AND expires_at > $1 \
+            " AS agent, launcher_app IS NOT NULL AS is_app, fingerprint, body, expires_at \
+             FROM requests WHERE status = 'pending' AND expires_at > $1 \
              ORDER BY expires_at, set_position, rowid",
         ))
         .bind(over_by(self.clock.now()))

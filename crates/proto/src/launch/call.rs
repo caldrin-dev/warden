@@ -328,6 +328,16 @@ pub enum CallAction {
     },
 }
 
+impl CallAction {
+    /// Who gets the call, as a person knows it.
+    #[must_use]
+    pub const fn provider_name(&self) -> &'static str {
+        match self {
+            Self::Github { .. } => "GitHub",
+        }
+    }
+}
+
 /// Asks for one call. All of it is what the app says. The broker compares the body with
 /// [`Shown::of`] the real one before anyone is asked, as a [`Shown`] without a text can have a
 /// false size or leave out a text that could be shown.

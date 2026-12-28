@@ -251,7 +251,7 @@ fn longest(view: &PendingView) -> Window {
 
 /// The windows to choose from: the longest, and the usual ones that are shorter.
 fn windows(view: &PendingView) -> Vec<DecidedWindow> {
-    if matches!(view.request.access, Access::Operation(_)) {
+    if matches!(view.request.access, Access::Operation(_) | Access::Call(_)) {
         return vec![DecidedWindow::None];
     }
     let longest = longest(view);
@@ -265,8 +265,10 @@ fn windows(view: &PendingView) -> Vec<DecidedWindow> {
 
 /// How long, or how often, the agent asks to have the access.
 fn asked_for(view: &PendingView) -> String {
-    if let Access::Operation(call) = &view.request.access {
-        return words::extent(call).to_owned();
+    match &view.request.access {
+        Access::Operation(call) => return words::extent(call).to_owned(),
+        Access::Call(_) => return words::ONE_CALL.to_owned(),
+        _ => {}
     }
     let (asked, longest) = (view.request.window, longest(view));
     let mut said = window_words(asked);

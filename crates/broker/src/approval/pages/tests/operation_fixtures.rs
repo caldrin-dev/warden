@@ -607,6 +607,7 @@ fn approved_calls() -> ActiveOperations {
     let damaged = |request, state| UnreadableOperation {
         request,
         agent: Some(agent("build-agent")),
+        is_app: false,
         state,
         live_until: NOW + 60,
     };

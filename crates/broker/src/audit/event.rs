@@ -38,6 +38,10 @@ pub enum AuditEvent {
         id: Id,
         /// Requesting agent, or the trusted app by its name, which no agent can have.
         agent: AgentName,
+        /// The ID of the trusted app, which no later app with its name has. Absent when an agent
+        /// asked, and so in every entry of 0.38.0 and older.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app_id: Option<Id>,
         /// Request fingerprint.
         fingerprint: Fingerprint,
         /// Free-text summary (never secrets).

@@ -129,7 +129,7 @@ pub use self::link_hosts::LinkHosts;
 pub(crate) use self::linked_rule::LinkedRule;
 pub use self::listening::{DEFAULT_PENDING_SECS, ListenGuard, MAX_PENDING_SECS, UNHEARD_AFTER};
 pub use self::methods::ApiPart;
-pub(crate) use self::operation::Admission;
+pub(crate) use self::operation::{Admission, is_not_held};
 pub use self::pending::{
     KnownKinds, PendingEntry, PendingExpiry, PendingList, PendingSet, UnreadableRequest,
 };

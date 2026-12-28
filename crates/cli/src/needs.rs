@@ -26,6 +26,9 @@ pub(crate) use calls::{Launches, command as calls_command};
 pub(crate) use nomad::NomadNeed;
 pub(crate) use tailscale::{TailscaleNeed, offered as offered_tailnets};
 
+/// A request that no agent makes and that the broker lists to none.
+pub(crate) const APP_CALL: &str = "one call of a trusted app";
+
 /// An account on a target.
 #[derive(Debug, Args)]
 pub(crate) struct SshNeed {
@@ -186,7 +189,7 @@ pub(crate) fn describe(access: &Access) -> String {
             repository, tag, ..
         } => format!("release {repository} {tag}"),
         Access::Operation(_) => "one call through warden launch".to_owned(),
-        Access::Call(_) => "one call of a trusted app".to_owned(),
+        Access::Call(_) => APP_CALL.to_owned(),
         Access::Permission(permission) => calls::describe(permission),
         Access::TrustedApp(asked) => asked.summary(),
     }

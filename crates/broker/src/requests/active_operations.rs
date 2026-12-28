@@ -22,7 +22,8 @@ use crate::operation::{Error, Ledger, is_over};
 pub(super) const ACTIVE: &str = concat!(
     "SELECT r.id, ",
     asker!("r"),
-    " AS agent, r.fingerprint, r.body, o.phase, o.envelope, o.live_until,
+    " AS agent, r.launcher_app IS NOT NULL AS is_app, r.fingerprint, r.body,
+            o.phase, o.envelope, o.live_until,
             d.rule_id, d.revision,
             r.approval_token_hash LIKE 'automatic:%' AS auto_approved
      FROM proxy_operations o JOIN requests r ON r.id = o.request_id
@@ -82,8 +83,10 @@ pub struct ActiveOperation {
 pub struct UnreadableOperation {
     /// The id of its request.
     pub request: Option<Id>,
-    /// The agent that asked for it.
+    /// The agent or the trusted app that asked for it, by its name.
     pub agent: Option<AgentName>,
+    /// Whether a trusted app asked for it.
+    pub is_app: bool,
     /// How far it is.
     pub state: OperationState,
     /// When it ends by itself, Unix seconds.
@@ -190,6 +193,7 @@ impl Requests {
                 Err(_) => calls.unreadable.push(UnreadableOperation {
                     request: parse(row, "id").ok(),
                     agent: parse(row, "agent").ok(),
+                    is_app: row.try_get("is_app")?,
                     state,
                     live_until,
                 }),

@@ -42,9 +42,15 @@ pub(super) struct Attached<'a> {
     pub app: Option<AskedBy<'a>>,
 }
 
-/// The trusted app that asks for a call. The call goes by its nonce, and the SHA-256 of its
-/// description tells whether a repeated one is the same call.
-pub(super) type AskedBy<'a> = (&'a ActingApp, (&'a Id, &'a Digest));
+/// The trusted app that asks for a call, and how it names the call.
+#[derive(Clone, Copy)]
+pub(super) struct AskedBy<'a> {
+    pub app: &'a ActingApp,
+    /// Names the call for its app.
+    pub nonce: &'a Id,
+    /// The SHA-256 of its description, which tells whether a repeated nonce is for the same call.
+    pub description: &'a Digest,
+}
 
 /// What storing a request for a call depends on.
 #[derive(Clone, Copy)]
@@ -89,7 +95,7 @@ impl NewRow<'_> {
     /// Refuse a call that is not of the app that asks, and anything else that an app asks for.
     fn check_asker(&self) -> Result<(), RequestError> {
         let is_right = match (&self.request.access, self.app) {
-            (Access::Call(call), Some((app, _))) => call.app == app.id,
+            (Access::Call(call), Some(by)) => call.app == by.app.id,
             (Access::Call(_), None) | (_, Some(_)) => false,
             (_, None) => true,
         };
@@ -110,10 +116,12 @@ pub(super) struct InSet<'a> {
     pub token_hash: &'a str,
 }
 
-/// The audit entry of a new request for `subject`.
+/// The audit entry of a new request for `subject`, of `agent` or of the trusted `app`, whose name
+/// `agent` is then.
 pub(super) fn created_event(
     id: &Id,
     agent: &AgentName,
+    app: Option<&ActingApp>,
     fingerprint: &Fingerprint,
     subject: &str,
     req: &CreateRequest,
@@ -127,6 +135,7 @@ pub(super) fn created_event(
     AuditEvent::RequestCreated {
         id: id.clone(),
         agent: agent.clone(),
+        app_id: app.map(|app| app.id.clone()),
         fingerprint: fingerprint.clone(),
         summary: format!("{subject} {how_long}: {}", req.goal),
         session: req.session.as_ref().map(ToString::to_string),
@@ -150,7 +159,7 @@ pub(super) async fn store_row(
         row.accepts_partial && matches!(row.request.access, Access::GithubToken(_));
     let who = row.app.map_or_else(
         || agent.to_string(),
-        |(app, _)| principal(&Principal::Launcher(app.id.clone())),
+        |by| principal(&Principal::Launcher(by.app.id.clone())),
     );
     let inserted = sqlx::query(concat!(
         "INSERT INTO requests (id, agent, fingerprint, dedupe_key, body, \
@@ -174,9 +183,9 @@ pub(super) async fn store_row(
     .bind(row.set.as_ref().map(|set| set.id.as_str()))
     .bind(row.set.as_ref().map(|set| set.position))
     .bind(row.set.as_ref().map(|set| set.token_hash))
-    .bind(row.app.map(|(app, _)| app.id.as_str()))
-    .bind(row.app.map(|(_, (nonce, _))| nonce.as_str()))
-    .bind(row.app.map(|(_, (_, description))| description.to_string()))
+    .bind(row.app.map(|by| by.app.id.as_str()))
+    .bind(row.app.map(|by| by.nonce.as_str()))
+    .bind(row.app.map(|by| by.description.as_str()))
     .execute(&mut *conn)
     .await?;
     if inserted.rows_affected() == 0 {
@@ -258,7 +267,9 @@ impl Requests {
             req.check_new()
                 .map_err(|refused| RequestError::Rejected(refused.to_string()))?;
         }
-        let mut events = vec![created_event(&id, agent, &fp, subject, req, by_owner)];
+        let acting = app.map(|by| by.app);
+        let created = created_event(&id, agent, acting, &fp, subject, req, by_owner);
+        let mut events = vec![created];
         if let Some(resolution) = resolution {
             events.push(resolution_event(&id, resolution));
         }
@@ -286,7 +297,7 @@ impl Requests {
             // finds, and none may come after.
             let is_open = match app {
                 None => is_launch_open(&mut tx, agent, call.generation).await?,
-                Some((app, _)) => live_app_lease(&mut tx, &app.id, call.generation, now)
+                Some(by) => live_app_lease(&mut tx, &by.app.id, call.generation, now)
                     .await?
                     .is_some(),
             };
