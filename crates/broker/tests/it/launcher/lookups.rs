@@ -17,6 +17,7 @@ use super::launches::{
 use crate::common::logs::Logs;
 
 mod bounds;
+mod left_out;
 
 /// The value of every item that the tests store, which no answer may have.
 const VALUE: &str = "the value of an item";

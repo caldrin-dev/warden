@@ -139,6 +139,54 @@ async fn failed_and_abandoned_registrations_count_for_the_time_of_a_lease() {
     reachable(&register(&launcher).await);
 }
 
+/// Services, targets and the signer are read side by side, so that none of them has only what the
+/// others leave of the 20 seconds. Together they are still 8 at a time.
+#[tokio::test]
+async fn the_kinds_are_looked_up_side_by_side() {
+    let broker = TestBroker::new().await;
+    store_service(&broker, "monitor");
+    store_target(&broker, target("build", "192.0.2.30", 22));
+    let mut entries = commits_in(&[PROJECT]);
+    entries.as_array_mut().unwrap().extend([
+        service(PROJECT, "monitor", "GET"),
+        ssh(PROJECT, "build", "backup"),
+    ]);
+    let launcher = TestLauncher::new(&broker, "desk-app", &entries).await;
+    let held = broker.backend.hold_policy_reads();
+    let signer = broker.backend.hold_next_commit_signing_read();
+    let (answer, ()) = tokio::join!(register(&launcher), async {
+        until_read(&broker, 2).await;
+        within_hang("the read of the signer", async {
+            while broker.backend.commit_signing_reads() < 1 {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+        drop((held, signer));
+    });
+    assert_eq!(reachable(&answer)["ssh"].as_array().unwrap().len(), 1);
+
+    let many: Vec<Value> = (0..20)
+        .flat_map(|n| {
+            [
+                service(PROJECT, &format!("service-{n}"), "GET"),
+                ssh(PROJECT, &format!("target-{n}"), "backup"),
+            ]
+        })
+        .collect();
+    launcher.enrol(&json!(many)).await;
+    let reads = broker.backend.policy_reads();
+    let held = broker.backend.hold_policy_reads();
+    let (answer, ()) = tokio::join!(register(&launcher), async {
+        until_read(&broker, reads + 8).await;
+        // Whatever else could begin does so before the time is over.
+        pass(std::time::Duration::from_secs(20)).await;
+    });
+    refused(&answer, StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+    assert_eq!(broker.backend.policy_reads(), reads + 8);
+    drop(held);
+}
+
 /// A backend that hangs holds neither the launcher nor its places for good.
 #[tokio::test]
 async fn lookups_that_take_20_seconds_are_given_up() {

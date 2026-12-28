@@ -36,6 +36,7 @@ pub struct FakeBackend {
     api_lists: std::sync::atomic::AtomicUsize,
     policy_reads: std::sync::atomic::AtomicUsize,
     policy_hold: Mutex<Option<tokio::sync::watch::Receiver<()>>>,
+    item_faults: Mutex<HashMap<String, ItemFault>>,
     api_list_hold: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     ca: PrivateKey,
     commit_signing: Mutex<Option<PrivateKey>>,
@@ -63,6 +64,15 @@ pub struct FakeBackend {
     api_outage: Mutex<Option<String>>,
     relay_read_delay: Mutex<Option<Duration>>,
     relay_reads_started: std::sync::atomic::AtomicUsize,
+}
+
+/// What is wrong with one item of [`FakeBackend`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemFault {
+    /// It can be read, and a field of it is missing.
+    Invalid,
+    /// It cannot be read, and nothing says what it is.
+    Unreadable,
 }
 
 /// What [`FakeBackend`] has for an SSH CA.
@@ -121,6 +131,7 @@ impl FakeBackend {
             api_lists: std::sync::atomic::AtomicUsize::new(0),
             policy_reads: std::sync::atomic::AtomicUsize::new(0),
             policy_hold: Mutex::default(),
+            item_faults: Mutex::default(),
             api_list_hold: Mutex::new(None),
             ca: PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519)
                 .expect("CA key generation"),
@@ -456,14 +467,36 @@ impl FakeBackend {
         release
     }
 
-    /// Count a lookup by name, and wait while those are held.
-    async fn policy_read(&self) {
+    /// Have the item `name`, a target or an API secret, fail with `fault` when it is looked up.
+    ///
+    /// # Panics
+    /// If the lock is poisoned.
+    pub fn set_item_fault(&self, name: &str, fault: ItemFault) {
+        let mut faults = self.item_faults.lock().expect("fault lock poisoned");
+        faults.insert(name.to_owned(), fault);
+    }
+
+    /// Count a lookup of the item `name`, wait while lookups are held, and fail if the item does.
+    async fn policy_read(&self, name: &str) -> Result<(), PolicyError> {
         self.policy_reads
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let held = self.policy_hold.lock().expect("hold lock poisoned").clone();
         if let Some(mut held) = held {
             // Nothing is ever sent, so this ends with the sender.
             let _ = held.changed().await;
+        }
+        let faults = self.item_faults.lock().expect("fault lock poisoned");
+        match faults.get(name) {
+            None => Ok(()),
+            Some(ItemFault::Invalid) => Err(PolicyError::Invalid {
+                item: name.to_owned(),
+                field: "website".to_owned(),
+                reason: "missing or empty".to_owned(),
+            }),
+            Some(ItemFault::Unreadable) => {
+                let why = format!("the item \"{name}\" is not what Connect documents");
+                Err(PolicyError::Unavailable(why))
+            }
         }
     }
 
