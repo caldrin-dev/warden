@@ -8,11 +8,12 @@ use warden_broker_proto::github_permissions::{
     GrantedPermissions, Level, Permission, PermissionSet, sensitive_meaning,
 };
 use warden_broker_proto::github_token::{
-    AutomaticCaller, EXTRA_NOT_ALLOWED, EXTRAS_NOT_ALLOWED, GithubTokenAccess, GrantScope,
+    EXTRA_NOT_ALLOWED, EXTRAS_NOT_ALLOWED, GithubTokenAccess, GrantScope,
 };
 use warden_broker_proto::{Access, AgentName};
 
 use super::github_also_live::also_live;
+use super::words::{REVOKING_TOKENS as REVOKING, TokenReach, filed_by, token_reach, written_by};
 use super::{icon, warning_icon};
 use crate::notify::sensitive_heading;
 use crate::policy::GithubTokenPolicy;
@@ -230,11 +231,6 @@ fn listed(permissions: impl Iterator<Item = Permission>, extras: &[Permission]) 
     }
 }
 
-/// What the end of a grant does and does not stop.
-const REVOKING: &str = "Once the grant is revoked or expires, it issues no new token. A token \
-                        already issued cannot be recalled: it works until it expires, at most 1 \
-                        hour after it was issued.";
-
 /// The App and installation, as the owner approves and later reads them.
 pub(super) fn app(app_id: &str, installation_id: u64) -> Html {
     html! { "GitHub App " code { bdi { (app_id) } } ", installation " code { (installation_id) } }
@@ -299,11 +295,7 @@ fn listing(repos: &[Named], headline: bool) -> Html {
 
 /// The warning of what `set` can change, beside a line that names the repositories.
 pub(super) fn writes_badge(set: &PermissionSet) -> Html {
-    let writes: Vec<_> = set
-        .iter()
-        .filter(|p| p.level() >= Level::Write)
-        .map(|p| p.name().to_owned())
-        .collect();
+    let writes = written_by(set);
     if writes.is_empty() {
         return super::read_only_badge();
     }
@@ -312,16 +304,10 @@ pub(super) fn writes_badge(set: &PermissionSet) -> Html {
 
 /// The warning of what the access can change, for the repositories it covers.
 fn reach_of(repos: &[Named], set: &PermissionSet) -> Html {
-    let writes: Vec<_> = set
-        .iter()
-        .filter(|p| p.level() >= Level::Write)
-        .map(|p| p.name().to_owned())
-        .collect();
-    if writes.is_empty() {
-        return super::read_only_badge();
-    }
-    if !writes.iter().any(|n| n == "contents") || !writes.iter().any(|n| n == "pull_requests") {
-        return super::can_modify_badge(&writes.join(", "));
+    match token_reach(set) {
+        TokenReach::ReadOnly => return super::read_only_badge(),
+        TokenReach::Modify(what) => return super::can_modify_badge(&what),
+        TokenReach::PushAndMerge => {}
     }
     html! {
         strong.badge.modify {
@@ -403,10 +389,7 @@ fn automatic(request: &GithubTokenAccess) -> Html {
             // Normal text, not muted: the owner must not mistake it for a deliberate push.
             span.automatic {
                 "Filed automatically by "
-                (match auto.by {
-                    AutomaticCaller::GitCredential => "the git credential helper",
-                    AutomaticCaller::GhWrapper => "the gh wrapper",
-                })
+                (filed_by(auto.by))
                 @if let Some(dir) = &auto.dir {
                     ". Working directory: " code { bdi.said { (dir) } }
                 }

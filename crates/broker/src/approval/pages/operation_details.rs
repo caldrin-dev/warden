@@ -4,12 +4,11 @@
 use maud::{Html, html};
 use warden_broker_proto::operation::{OperationAccess, Provider, Transport};
 
+pub(super) use super::words::extent;
+use super::words::{DEVICE_WIDE, LOG_DANGER, LOG_EXTENT, REGISTRATION, unchecked};
 use super::{icon, read_only_badge, warning_icon};
 use crate::api::launch::Review;
 use crate::operation::permission::{Action, Reach};
-
-/// The worst of a deployment that gives the agent a log too.
-const LOG_DANGER: &str = "The log can contain secrets.";
 
 /// The worst that `action` can do, in red, or that it only reads. `logs` is whether a
 /// deployment gives the agent a log too.
@@ -88,22 +87,6 @@ fn place(provider: &Provider, reach: Reach) -> Html {
     }
 }
 
-/// What the owner is told of [`Reach::OfCredential`], under the tailnet of the target.
-pub(super) const OTHER_TAILNET: &str = "The credential can be for another tailnet.";
-
-/// What may not limit a call although [`place`] names it.
-const fn unchecked(reach: Reach) -> Option<&'static str> {
-    match reach {
-        Reach::ById => Some("Nomad finds it by ID and does not check this namespace."),
-        Reach::ByIdInAnyRegion => {
-            Some("Nomad finds it by ID and does not check this namespace, nor always the region.")
-        }
-        Reach::OfCredential => Some(OTHER_TAILNET),
-        Reach::Unknown => Some("Warden cannot tell whether that limits it."),
-        Reach::Namespace | Reach::EveryRegion | Reach::Cluster | Reach::Tailnet => None,
-    }
-}
-
 /// Characters of the names in the question and in [`target`], and of the call, that surely fit
 /// above the decision panel together, on a screen of 320 × 568 and under the longest warning.
 const SEEN_WHOLE: usize = 64;
@@ -111,9 +94,6 @@ const SEEN_WHOLE: usize = 64;
 /// Characters of these names alone that leave room above that panel for the line that says how
 /// long the call is.
 const SEEN_NAMES: usize = 52;
-
-/// The method and path of the registration that follows the plan of a deployment.
-const REGISTRATION: &str = "PUT /v1/jobs";
 
 /// Characters by which both limits are lower when [`unchecked`] adds its lines to [`target`].
 const UNCHECKED: usize = 8;
@@ -249,15 +229,6 @@ pub(super) fn whole_path(call: &OperationAccess) -> Html {
     }
 }
 
-/// How much approving allows, where the other kinds have a window.
-pub(super) fn extent(call: &OperationAccess) -> &'static str {
-    if call.deployment {
-        "One deployment, up to 5 minutes from approval"
-    } else {
-        "One call"
-    }
-}
-
 /// The call as it will be sent, with its query.
 fn call(review: &Review) -> Html {
     let line = html! { bdi.said { (review.line) } };
@@ -280,15 +251,15 @@ fn consequences(access: &OperationAccess, review: &Review) -> Html {
             @if let Some(log) = review.deployment_log() {
                 span {
                     "Also one " bdi { (log.stream) } " log of task " bdi { (log.task) }
-                    ", up to 1 MiB, from the first allocation that Nomad lists. That one may not \
-                     have the task."
+                    (LOG_EXTENT)
                 }
             }
         }
         @if review.device_wide() {
             div.field.tight {
-                strong { "Any process on this device can ask for this" }
-                span.detail { "The project and the repository are what that process says." }
+                @let [who, what_it_says] = DEVICE_WIDE;
+                strong { (who) }
+                span.detail { (what_it_says) }
             }
         }
     }

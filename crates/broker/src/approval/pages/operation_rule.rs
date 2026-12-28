@@ -4,7 +4,8 @@ use maud::{Html, html};
 use warden_broker_proto::AgentName;
 
 use super::format::utc_parts;
-use super::operation_details::{OTHER_TAILNET, whole_warning};
+use super::operation_details::whole_warning;
+use super::words::OTHER_TAILNET;
 use crate::operation::permission::Reach;
 use crate::requests::automatic::{OperationScope, Rule};
 

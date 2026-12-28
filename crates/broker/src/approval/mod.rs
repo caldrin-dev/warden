@@ -28,12 +28,10 @@ use crate::requests::{
     RequestError,
 };
 
-pub(crate) use self::decision::api_scope;
-use self::decision::{
-    approve_begin, approve_finish, check_policy, deny, not_reviewable, revoke_grant,
-};
+pub(crate) use self::decision::{api_scope, call_ended, check_policy};
+use self::decision::{approve_begin, approve_finish, deny, not_reviewable, revoke_grant};
 use self::passkeys::PasskeyError;
-use self::refusal::Refusal;
+pub(crate) use self::refusal::Refusal;
 
 mod apps;
 mod automatic;
@@ -53,6 +51,7 @@ mod release;
 mod renew;
 mod sets;
 mod trusted_app;
+pub(crate) mod words;
 
 /// The browser glue, served as `/static/warden.js`.
 const SCRIPT: &str = concat!(

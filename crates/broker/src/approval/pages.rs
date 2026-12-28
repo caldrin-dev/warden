@@ -10,6 +10,7 @@
 use maud::{DOCTYPE, Html, html};
 use warden_broker_proto::{Access, AgentName, ApiGrant, CreateRequest, Fingerprint, GrantAccess};
 
+use super::words;
 use crate::operation::permission::summary;
 use crate::policy::{ApiScope, ApiSecretPolicy, SshMode, methods_label};
 use crate::requests::{ActiveGrant, Destination, GithubPending};
@@ -50,7 +51,8 @@ pub(super) use self::end_states::ended;
 use self::end_states::{Chip, empty_icon, end_state_parts};
 pub use self::end_states::{internal_error, not_found, not_pending, unavailable, unreadable_grant};
 pub use self::enroll::enroll;
-use self::format::{clock, ends, utc_parts, window_words};
+use self::format::{clock, ends};
+pub(crate) use self::format::{utc_parts, window_words};
 pub(super) use self::grants::access_page;
 #[cfg(test)]
 use self::grants::{access, grants};
@@ -173,10 +175,7 @@ fn layout(title: &str, current: Option<Nav>, with_script: bool, content: &Html) 
 /// `ssh user@target (host:port)` for a request and the address it reaches.
 fn access_line(request: &CreateRequest, host: &str, port: u16) -> String {
     match &request.access {
-        Access::Ssh { target, user, .. } if host.contains(':') => {
-            format!("ssh {user}@{target} ([{host}]:{port})")
-        }
-        Access::Ssh { target, user, .. } => format!("ssh {user}@{target} ({host}:{port})"),
+        Access::Ssh { target, user, .. } => words::ssh_line(user, target.as_str(), host, port),
         Access::Api { secret, .. } => format!("api {secret}"),
         Access::CommitSigning {} => "commit signing".to_owned(),
         Access::GithubToken(github) => github.summary(),
@@ -289,11 +288,11 @@ fn destination_access(
         Destination::Ssh(target) => html! {
             @if let Access::Ssh { user, .. } = &request.access {
                 span.ssh-account { "SSH as " strong { bdi { (user) } }
-                    @if target.mode == SshMode::Relay { " via the warden relay" }
+                    @if target.mode == SshMode::Relay { (words::VIA_RELAY) }
                 }
-                (can_modify_badge("files and services"))
+                (can_modify_badge(words::SSH_MODIFIES))
                 @if target.mode == SshMode::Cert {
-                    span.detail { "Issued certificates stay valid until expiry. Open sessions can continue." }
+                    span.detail { (words::CERTIFICATES_LAST) }
                 }
             }
         },
