@@ -1328,14 +1328,25 @@ not, because it only adds, and only what cannot change the meaning of anything y
   enrolled](postgres.md#trusted-launchers) for it. Every enrolled agent sees a tailnet's name and ceiling.
 
 One addition would change something, so `--extend` refuses it: an issuer for a catalog that has a Tailscale
-target already. You can approve a call or save a rule for a target without an issuer, but no such call can be
-sent. An issuer would make them work, without a new decision. For the same reason `--extend` adds a Tailscale
+target already. You can approve a call or save a rule for a target without an issuer, but the call cannot be
+sent. The exception is [a login of the tool](proxy-operation.md#a-login-of-the-tool), which carries the tool's
+own credential and no token of warden's, so an issuer changes nothing for it. An issuer would make all the others
+work, without a new decision. For the same reason `--extend` adds a Tailscale
 target only where there is an issuer, or together with one. `--replace` makes both changes, once
-you have ended what is in force.
+you have ended what is in force, for every target.
 
-What remains is trust in the operator, who reads the preview: `--extend` does not judge whether the
-issuer's URL, the tailnet or the parent is the right one. Whoever can change the issuer's key or its published files
-can pose as warden to every service that trusts it, and the preview says so.
+What remains is trust in the operator, who reads the preview: `--extend` does not judge whether the item, the
+issuer's URL, the tailnet or the parent is the right one. It shows everything that the catalog records of each new
+entry. An item's own title and its fields that are not secret are never compared with that.
+
+**The catalog approves where a key is, not which key it is.** That holds for every kind of entry. The revision covers the
+IDs of the item and the field, so that you can rotate a key without a new approval. Whoever can edit the item can
+therefore replace the key, also between the preview and `--commit`, and the revision stays the same. For the
+issuer, both print the ID of the key that they read, so that you can compare them. The broker does not notice a
+replaced key when it starts, unless the key cannot be used or another item has it. `warden-server doctor` notices one
+that the published files do not list, but not if the files were written after the key was replaced. Whoever
+can change the issuer's key or its published files can pose as warden to every service that trusts it, and the
+preview says so.
 
 ## Calls to Tailscale
 

@@ -3,24 +3,23 @@
 //! Every grant, rule and pending request stays valid, so only what cannot change the meaning
 //! of one may be added. docs/threat-model.md has the argument for each kind.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use anyhow::{Result, anyhow, ensure};
 use serde::Deserialize;
 use sqlx::PgPool;
 
-use super::edit::{locked, read, record};
+use super::edit::{Refused, locked, read, record};
 use super::{
     Catalog, Entry, GITHUB_APP_TAG, OnePasswordConnect, RELEASE_APP_TAG, check_id, issuer, nomad,
     tailscale,
 };
+use crate::policy::SecretBackend as _;
 use crate::store::missing_migration;
 
-/// Why an extension is refused, in words for the operator. It never quotes a credential.
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-struct Refused(String);
+/// What every refusal starts with.
+const REFUSED: &str = "catalog extension refused, nothing was changed";
 
 fn refuse<T>(why: impl Into<String>) -> Result<T, Refused> {
     Err(Refused(why.into()))
@@ -75,57 +74,57 @@ fn additions(old: &Catalog, next: &Catalog) -> Result<BTreeMap<String, Entry>, R
 
 /// Only a management target, an issuer or a tailnet, each with its own fields.
 fn check_kind(id: &str, entry: &Entry) -> Result<(), Refused> {
-    let fields = || entry.policy.keys().map(String::as_str);
-    let is_known = match entry.kind.as_str() {
+    let me = shown(id, entry);
+    let (needed, optional): (&[&str], &[&str]) = match entry.kind.as_str() {
         nomad::TAG => {
-            entry
-                .policy
-                .get("mode")
-                .is_some_and(|mode| mode == "management")
-                && fields().eq(["audience", "auth_method", "ca_pem", "mode", "origin"])
+            if entry.policy.get("mode").map(String::as_str) != Some("management") {
+                return refuse(format!(
+                    "--extend adds a Nomad target only with `mode` set to `management`, and {me} \
+                     has another mode or none"
+                ));
+            }
+            (
+                &["origin", "ca_pem", "auth_method", "audience", "mode"],
+                &[],
+            )
         }
-        issuer::TAG => fields().eq(issuer::POLICY_FIELDS.iter().copied()),
-        tailscale::TAG => {
-            ["parent", "tailnet"]
-                .iter()
-                .all(|field| entry.policy.contains_key(*field))
-                && fields().all(|field| tailscale::POLICY_FIELDS.contains(&field))
-        }
+        issuer::TAG => (issuer::POLICY_FIELDS, &[]),
+        tailscale::TAG => (&["tailnet", "parent"], &["description"]),
         _ => {
             return refuse(format!(
-                "--extend does not add {}. It adds Nomad management targets, one issuer and \
-                 Tailscale targets: for any other entry, use --replace",
-                shown(id, entry)
+                "--extend does not add {me}. It adds Nomad management targets, one issuer and \
+                 Tailscale targets: for any other entry, use --replace"
             ));
         }
     };
-    if is_known {
-        return Ok(());
+    if let Some(field) = needed.iter().find(|f| !entry.policy.contains_key(**f)) {
+        return refuse(format!(
+            "{me} lacks the field `{field}`. See docs/1password-items.md"
+        ));
     }
-    refuse(match entry.kind.as_str() {
-        nomad::TAG => format!(
-            "--extend adds a Nomad target only with `mode` set to `management` and the fields \
-             origin, ca_pem, auth_method and audience, which {} is not",
-            shown(id, entry)
-        ),
-        _ => format!(
-            "{} lacks a field that it needs. See docs/1password-items.md",
-            shown(id, entry)
-        ),
-    })
+    let is_known = |field: &str| needed.contains(&field) || optional.contains(&field);
+    if let Some(field) = entry.policy.keys().find(|f| !is_known(f)) {
+        return refuse(format!(
+            "{me} has the field `{}`, which it cannot have here. See docs/1password-items.md",
+            field.escape_debug()
+        ));
+    }
+    Ok(())
 }
 
 /// Nothing of `entry` is that of another entry of `next`: approvals name a target, and a
 /// credential serves one purpose.
 fn check_fresh(id: &str, entry: &Entry, next: &Catalog) -> Result<(), Refused> {
     let me = shown(id, entry);
-    let mut fields = BTreeSet::new();
-    for (field, _) in entry.slots.values() {
+    let mut fields = BTreeMap::new();
+    for (slot, (field, _)) in &entry.slots {
         if check_id(field).is_err() {
-            return refuse(format!("{me} names a credential field with a malformed ID"));
+            return refuse(format!("{me} gives `{slot}` a malformed field ID"));
         }
-        if !fields.insert(field) {
-            return refuse(format!("{me} uses one credential field twice"));
+        if let Some(other) = fields.insert(field, slot) {
+            return refuse(format!(
+                "{me} uses one credential field twice, for `{other}` and `{slot}`"
+            ));
         }
     }
     for (other, peer) in next.0.iter().filter(|(other, _)| *other != id) {
@@ -138,8 +137,11 @@ fn check_fresh(id: &str, entry: &Entry, next: &Catalog) -> Result<(), Refused> {
                 "{me} has the name of {them}. An approval names its target, so choose another"
             ));
         }
-        if peer.slots.values().any(|(field, _)| fields.contains(field)) {
-            return refuse(format!("{me} uses a credential field ID of {them}"));
+        let mut taken = peer.slots.values();
+        if let Some(slot) = taken.find_map(|(field, _)| fields.get(field)) {
+            return refuse(format!(
+                "{me} uses for `{slot}` a credential field ID of {them}"
+            ));
         }
     }
     Ok(())
@@ -152,61 +154,77 @@ fn check_issuer(
     added: &BTreeMap<String, Entry>,
 ) -> Result<(), Refused> {
     let adds = |kind: &str| added.values().filter(|entry| entry.kind == kind).count();
-    match adds(issuer::TAG) {
-        0 => {}
-        _ if has(old, issuer::TAG) => {
-            return refuse("the catalog has an issuer already, and only one may be in it");
-        }
-        1 if has(old, tailscale::TAG) => {
-            return refuse(
-                "the catalog has a Tailscale target and no issuer, so no call to that target could \
-                 be sent until now. With an issuer, the rules and requests that exist for it would \
-                 start to work. Use --replace, for which you end them first",
-            );
-        }
-        1 => {}
-        several => {
-            return refuse(format!(
-                "the document adds {several} issuers, and only one may be in the catalog"
-            ));
-        }
+    let (issuers, tailnets) = (adds(issuer::TAG), adds(tailscale::TAG));
+    if issuers > 0 && has(old, issuer::TAG) {
+        return refuse("the catalog has an issuer already, and only one may be in it");
     }
-    if adds(tailscale::TAG) > 0 && !has(next, issuer::TAG) {
+    if issuers > 1 {
+        return refuse(format!(
+            "the document adds {issuers} issuers, and only one may be in the catalog"
+        ));
+    }
+    let is_stranded = has(old, tailscale::TAG) && !has(old, issuer::TAG);
+    if is_stranded && issuers + tailnets > 0 {
         return refuse(
-            "a Tailscale target needs an issuer, and the catalog has none. Add the issuer in the \
-             same document: --extend does not add it later",
+            "the catalog has a Tailscale target and no issuer. A call to that target that needs a \
+             token from warden could not be sent until now, and with an issuer the rules and \
+             requests that exist for it would start to work. So --extend adds neither an issuer \
+             nor another Tailscale target to this catalog. Use --replace with a document that has \
+             an issuer. It first needs every grant, pending request, enabled rule, open request \
+             of a native controller and device's read access to be ended, for all targets",
+        );
+    }
+    if tailnets > 0 && !has(next, issuer::TAG) {
+        return refuse(
+            "a Tailscale target needs an issuer, and the catalog has none. Add the issuer first, \
+             or in the same document",
         );
     }
     Ok(())
 }
 
-/// What `entry` is and what it brings, for the operator to review.
-fn described(entry: &Entry) -> String {
-    let name = entry.name.escape_debug();
-    let field = |label: &str| {
-        let value = entry.policy.get(label).map_or("", String::as_str);
-        value.escape_debug().to_string()
-    };
-    match entry.kind.as_str() {
-        issuer::TAG => format!(
-            "adds warden's own issuer \"{name}\", {}\n  \
-             WARNING: its key signs as warden. Whoever can change the key, or the files published \
+/// Everything that the catalog records of the entry `id`, and what it brings, for the operator
+/// to review. `signer` is the ID of the issuer's key.
+fn described(id: &str, entry: &Entry, signer: Option<&str>) -> Result<String, Refused> {
+    let (what, brings) = match entry.kind.as_str() {
+        issuer::TAG => (
+            "warden's own issuer",
+            "WARNING: its key signs as warden. Whoever can change the key, or the files published \
              under that URL, can pose as warden to every service that trusts it.",
-            field("issuer")
         ),
-        tailscale::TAG => format!(
-            "adds the Tailscale target \"{name}\": tailnet {}, parent identity {}\n  \
-             Calls to Tailscale's API can then be approved, with at most what the parent identity \
+        tailscale::TAG => (
+            "the Tailscale target",
+            "Calls to Tailscale's API can then be approved, with at most what the parent identity \
              holds. Every enrolled agent sees the target's name and that limit.",
-            field("tailnet"),
-            field("parent")
         ),
-        _ => format!(
-            "adds the Nomad management target \"{name}\" at {}\n  \
-             Calls to that cluster can then be approved. warden holds management rights there.",
-            field("origin")
+        _ => (
+            "the Nomad management target",
+            "Calls to that cluster can then be approved. warden holds management rights there.",
         ),
+    };
+    let mut lines = vec![
+        format!("adds {what} \"{}\"", entry.name.escape_debug()),
+        format!("1Password item: {id}, in vault {}", entry.vault),
+    ];
+    for (label, value) in &entry.policy {
+        lines.push(if label == "ca_pem" {
+            let found = crate::ca_fingerprints(value)
+                .map_err(|why| Refused(format!("{}: `ca_pem` {why}", shown(id, entry))))?;
+            format!("ca_pem, SHA-256 of each certificate: {}", found.join(", "))
+        } else {
+            format!("{label}: {}", value.escape_debug())
+        });
     }
+    for (slot, (field, _)) in &entry.slots {
+        lines.push(format!("{slot}: the value of field {field}"));
+    }
+    if let Some(signer) = signer {
+        lines.push(format!(
+            "key ID now, which the revision does not cover: {signer}"
+        ));
+    }
+    lines.push(brings.to_owned());
+    Ok(lines.join("\n  "))
 }
 
 impl OnePasswordConnect {
@@ -227,7 +245,7 @@ impl OnePasswordConnect {
                     .get_found(&["v1", "vaults", &entry.vault, "items", id], &[])
                     .await
                     .map_err(|_| anyhow!("cannot check binding"))?
-                    .ok_or_else(|| anyhow!("missing binding"))?;
+                    .ok_or_else(|| Refused(format!("{} is not in 1Password", shown(id, entry))))?;
                 let item: Version = serde_json::from_slice(&bytes)?;
                 ensure!(item.version > 0, "invalid item version");
                 versions.push(item.version);
@@ -248,7 +266,9 @@ impl OnePasswordConnect {
         pin: &str,
         commit: bool,
     ) -> Result<(usize, String, Vec<String>)> {
-        let next = tokio::task::spawn_blocking(move || read(file)).await??;
+        let next = tokio::task::spawn_blocking(move || read(file))
+            .await?
+            .map_err(|e| e.context(REFUSED))?;
         let digest = next.digest()?;
         let count = next.0.len();
         self.catalog = Some(Box::new(next));
@@ -278,10 +298,17 @@ impl OnePasswordConnect {
                     "the catalog with the additions cannot be used: {e}"
                 ))
             })?;
-            let (ids, said) = added
-                .iter()
-                .map(|(id, entry)| (id.clone(), described(entry)))
-                .unzip();
+            let mut said = Vec::new();
+            for (id, entry) in &added {
+                let signer = if entry.kind == issuer::TAG {
+                    let issuer = self.issuer().await.map_err(|e| Refused(e.to_string()))?;
+                    Some(issuer.published().key.kid)
+                } else {
+                    None
+                };
+                said.push(described(id, entry, signer.as_deref())?);
+            }
+            let ids = added.keys().cloned().collect();
             Catalog(added).write_rows(&mut tx).await?;
             ensure!(
                 Catalog::load(&mut tx).await? == *next,
@@ -290,7 +317,10 @@ impl OnePasswordConnect {
             record(&mut tx, pin, &digest, ids).await?;
             ensure!(
                 self.key_versions(next).await? == versions,
-                "credential drift"
+                Refused(
+                    "an item with a key was edited in 1Password during the check: run it again"
+                        .into()
+                )
             );
             if commit {
                 tx.commit().await?;
@@ -302,7 +332,7 @@ impl OnePasswordConnect {
         .await;
         let added = result.map_err(|e| {
             if e.is::<Refused>() {
-                return e.context("catalog extension refused, nothing was changed");
+                return e.context(REFUSED);
             }
             anyhow!("catalog extension refused or interrupted, verify deployment and revision")
         })?;
@@ -452,15 +482,23 @@ mod tests {
     /// The rules and requests for a tailnet that could not be called would start to work.
     #[test]
     fn an_issuer_never_brings_a_tailnet_to_life() {
-        assert_refused(
-            &[("i1", api()), ("i4", tailnet("t1"))],
-            &[("i2", issuer_item("jwt2"))],
-            "would start to work",
-        );
+        let stranded = [("i1", api()), ("i4", tailnet("t1"))];
+        let (issuer, another) = (("i2", issuer_item("jwt2")), ("i5", tailnet("t2")));
+        // Whatever is added, the way out is the same, and it is one that works.
+        for added in [
+            vec![issuer.clone()],
+            vec![another.clone()],
+            vec![issuer, another],
+        ] {
+            assert_refused(&stranded, &added, "would start to work");
+            assert_refused(&stranded, &added, "Use --replace with a document");
+        }
+        let cluster = extend(&stranded, &[("i3", manager("management"))]);
+        assert_eq!(cluster, Ok(vec!["i3".to_owned()]));
         assert_refused(
             &[("i1", api())],
             &[("i4", tailnet("t1"))],
-            "needs an issuer",
+            "Add the issuer first, or in the same document",
         );
     }
 
@@ -476,11 +514,17 @@ mod tests {
         assert_refused(
             &old[..1],
             &[("i2", issuer_item("f1"))],
-            "a credential field ID of",
+            "for `jwt_key` a credential field ID of \"home-api\"",
         );
         let shared = [("i2", issuer_item("jwt3")), ("i3", manager("management"))];
         assert_refused(&old[..1], &shared, "a credential field ID of");
-        assert_refused(&old[..1], &[("i2", issuer_item("a/b"))], "malformed ID");
+        let malformed = [("i2", issuer_item("a/b"))];
+        assert_refused(&old[..1], &malformed, "gives `jwt_key` a malformed field");
+        let mut twice = manager("management");
+        let field = ("tls3".to_owned(), "CONCEALED".to_owned());
+        twice.slots.insert("jwt_key".to_owned(), field);
+        let why = "one credential field twice, for `identity_pem` and `jwt_key`";
+        assert_refused(&old, &[("i3", twice)], why);
     }
 
     #[test]
@@ -492,23 +536,63 @@ mod tests {
         assert_refused(&old, &[("i9", manager("api"))], "`management`");
         let mut partial = tailnet("t1");
         partial.policy.remove("parent");
-        assert_refused(&old, &[("i9", partial)], "lacks a field");
+        assert_refused(&old, &[("i9", partial)], "lacks the field `parent`");
+        let mut partial = manager("management");
+        partial.policy.remove("audience");
+        assert_refused(&old, &[("i9", partial)], "lacks the field `audience`");
+        let mut more = manager("management");
+        more.policy.insert("job".to_owned(), "web".to_owned());
+        assert_refused(&old, &[("i9", more)], "has the field `job`");
     }
 
+    /// The operator approves what they read: all that the entry records has to be there.
     #[test]
-    fn what_is_added_is_said_on_lines_of_its_own() {
+    fn all_that_an_entry_records_is_said_on_lines_of_its_own() {
         let mut forged = issuer_item("jwt2");
-        forged.name = "a\u{202e}b".to_owned();
-        let said = described(&forged);
-        assert!(said.contains("https://issuer.example.org"), "{said}");
-        assert!(
-            said.contains("can pose as warden to every service"),
-            "{said}"
+        forged.name = "a\u{202e}b\n".to_owned();
+        assert_eq!(
+            described("i2", &forged, Some("the-kid")).unwrap(),
+            "adds warden's own issuer \"a\\u{202e}b\\n\"\n  \
+             1Password item: i2, in vault vault1\n  \
+             issuer: https://issuer.example.org\n  \
+             jwt_key: the value of field jwt2\n  \
+             key ID now, which the revision does not cover: the-kid\n  \
+             WARNING: its key signs as warden. Whoever can change the key, or the files published \
+             under that URL, can pose as warden to every service that trusts it."
         );
-        assert!(!said.contains('\u{202e}'), "{said}");
-        let said = described(&tailnet("t1"));
-        for part in ["\"t1\"", "example.ts.net", "k1CNTRL"] {
+
+        let mut lab = tailnet("t1");
+        let text = "the lab\u{202e}".to_owned();
+        lab.policy.insert("description".to_owned(), text);
+        let said = described("i4", &lab, None).unwrap();
+        for part in [
+            "adds the Tailscale target \"t1\"\n  1Password item: i4, in vault vault1\n",
+            "\n  description: the lab\\u{202e}\n",
+            "\n  tailnet: example.ts.net\n",
+            "\n  parent: k1CNTRL\n",
+        ] {
             assert!(said.contains(part), "{said}");
         }
+        assert!(!said.contains("key ID"), "{said}");
+
+        let ca = include_str!("../../../../tests/fixtures/throwaway-test-only-ca.pem");
+        let mut cluster = manager("management");
+        cluster.policy.insert("ca_pem".to_owned(), ca.to_owned());
+        let said = described("i3", &cluster, None).unwrap();
+        let fingerprint = crate::ca_fingerprints(ca).unwrap().join(", ");
+        for part in [
+            "1Password item: i3, in vault vault1\n",
+            "\n  origin: https://cluster.example:4646\n",
+            "\n  auth_method: manager\n",
+            "\n  audience: management\n",
+            "\n  mode: management\n",
+            "\n  identity_pem: the value of field tls3\n",
+            "\n  jwt_key: the value of field jwt3\n",
+            &format!("\n  ca_pem, SHA-256 of each certificate: {fingerprint}\n"),
+        ] {
+            assert!(said.contains(part), "{said}");
+        }
+        let unusable = described("i3", &manager("management"), None).unwrap_err();
+        assert!(unusable.to_string().contains("`ca_pem`"), "{unusable}");
     }
 }

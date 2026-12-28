@@ -57,8 +57,9 @@ the only way back**, and going back loses what happened since.
 
 - `warden-server stage-catalog --extend` also adds the issuer and Tailscale targets, several entries at once, to
   a [catalog that is pinned already](https://github.com/caldrin-dev/warden/blob/main/docs/postgres.md#adding-to-a-pinned-catalog).
-  Your grants, rules and pending requests stay. The preview says what is added, and a refused document gets the
-  reason. An issuer is refused if the catalog has a Tailscale target already.
+  Your grants, rules and pending requests stay. The preview shows all that the catalog records of each new entry, and
+  the ID of the issuer's key. A refused document gets the reason. An issuer is refused if the catalog has a
+  Tailscale target already.
 
 ### Changed
 

@@ -4,7 +4,7 @@ use std::io::{Read as _, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::PathBuf;
 
-use anyhow::{Result, anyhow, ensure};
+use anyhow::{Context as _, Result, anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
 use zeroize::Zeroizing;
@@ -15,6 +15,11 @@ use super::{
 };
 
 const MAX_DOCUMENT: u64 = 16 * 1024 * 1024;
+
+/// Why an edit is refused, in words for the operator. It never quotes a credential.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(super) struct Refused(pub(super) String);
 
 #[derive(Serialize)]
 struct Document<'a> {
@@ -77,44 +82,63 @@ pub(super) fn read(file: PathBuf) -> Result<Catalog> {
         "invalid catalog version or empty catalog"
     );
     for (id, entry) in &doc.entries {
-        check_id(id)?;
-        check_id(&entry.vault)?;
-        let labels = public_fields(&entry.kind)?;
-        ensure!(
-            !entry.name.is_empty() && !entry.name.chars().any(char::is_control),
-            "invalid name"
-        );
-        for (name, value) in &entry.policy {
-            ensure!(
-                (labels.contains(&name.as_str()) || (entry.kind == API_TAG && name == "origin"))
-                    && !value.contains("PRIVATE KEY"),
-                "invalid policy field"
-            );
-        }
-        ensure!(
-            entry.slots.len() == credential_count(&entry.kind, &entry.policy),
-            "wrong credential count"
-        );
-        for (role, (field, kind)) in &entry.slots {
-            let native = field == "private_key"
-                && matches!(
-                    entry.kind.as_str(),
-                    CA_TAG | COMMIT_SIGNING_TAG | RELEASE_SIGNING_TAG
-                );
-            ensure!(
-                is_slot(&entry.kind, role)
-                    && (!matches!(entry.kind.as_str(), CA_TAG | COMMIT_SIGNING_TAG) || native)
-                    && (kind == "CONCEALED" || (native && kind == "SSHKEY")),
-                "invalid credential binding"
-            );
-        }
+        check_entry(id, entry).with_context(|| {
+            let name = entry.name.escape_debug();
+            format!("the entry \"{name}\" (item {})", id.escape_debug())
+        })?;
     }
     Ok(Catalog(doc.entries))
 }
 
+/// The shape of one entry of a document. An error names the field, and never quotes a value.
+fn check_entry(id: &str, entry: &Entry) -> Result<()> {
+    check_id(id).map_err(|_| anyhow!("malformed item ID"))?;
+    check_id(&entry.vault).map_err(|_| anyhow!("malformed vault ID"))?;
+    let labels = public_fields(&entry.kind)?;
+    ensure!(
+        !entry.name.is_empty() && !entry.name.chars().any(char::is_control),
+        "invalid name"
+    );
+    for (label, value) in &entry.policy {
+        let shown = label.escape_debug();
+        ensure!(
+            labels.contains(&label.as_str()) || (entry.kind == API_TAG && label == "origin"),
+            "invalid policy field \"{shown}\": this kind has none of that name"
+        );
+        ensure!(
+            !value.contains("PRIVATE KEY"),
+            "invalid policy field \"{shown}\": it holds a private key"
+        );
+    }
+    let needed = credential_count(&entry.kind, &entry.policy);
+    let given = entry.slots.len();
+    ensure!(
+        given == needed,
+        "wrong credential count: `slots` has {given}, and this entry needs {needed}"
+    );
+    for (role, (field, kind)) in &entry.slots {
+        let native = field == "private_key"
+            && matches!(
+                entry.kind.as_str(),
+                CA_TAG | COMMIT_SIGNING_TAG | RELEASE_SIGNING_TAG
+            );
+        ensure!(
+            is_slot(&entry.kind, role)
+                && (!matches!(entry.kind.as_str(), CA_TAG | COMMIT_SIGNING_TAG) || native)
+                && (kind == "CONCEALED" || (native && kind == "SSHKEY")),
+            "invalid credential binding \"{}\"",
+            role.escape_debug()
+        );
+    }
+    Ok(())
+}
+
 pub(super) async fn locked(db: &mut sqlx::PgConnection, pin: &str) -> Result<Catalog> {
     let stopped = crate::store::claim_stopped(&mut *db).await?;
-    ensure!(stopped, "stop the broker before editing policy");
+    ensure!(
+        stopped,
+        Refused("a broker or another catalog command uses this deployment: stop it first".into())
+    );
     sqlx::raw_sql(
         "LOCK TABLE broker_identity, requests, grants, automatic_rules,
         native_requests, device_reads, agents, warden_catalog.entries,
@@ -123,7 +147,10 @@ pub(super) async fn locked(db: &mut sqlx::PgConnection, pin: &str) -> Result<Cat
     .execute(&mut *db)
     .await?;
     let old = Catalog::load(db).await?;
-    ensure!(old.digest()? == pin, "stale policy");
+    ensure!(
+        old.digest()? == pin,
+        Refused("the catalog in the database has another revision than the one given".into())
+    );
     Ok(old)
 }
 

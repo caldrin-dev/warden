@@ -1,11 +1,13 @@
 //! `stage-catalog --extend`, the real binary, on a deployment with approvals that are in force.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::process::Output;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rcgen::{CertificateParams, KeyPair, PKCS_RSA_SHA256};
 use serde_json::{Value, json};
+use warden_broker::issuer::Issuer;
 use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -16,8 +18,8 @@ const TOKEN: &str = "connect-token-do-not-leak-0123456789";
 const SECRET: &str = "synthetic-credential-value";
 const CA: &str = include_str!("../fixtures/throwaway-test-only-ca.pem");
 
-/// What the owner approved, all of it in force: a grant, a rule, a request that waits and a
-/// launcher.
+/// What the owner approved, all of it in force: a grant, a rule, a request that waits, a
+/// launcher, a request of a native controller and what a device may read.
 const APPROVED: &str = "
     INSERT INTO agents(name,key_hash,created_at) VALUES('agent','h',1);
     INSERT INTO automatic_rules(id,agent,repository,extras,revision,state,generation)
@@ -31,6 +33,11 @@ const APPROVED: &str = "
         VALUES('grant','used','agent',3600,1,4102444800,'{}');
     INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
         VALUES('agent','f','p','org/repo','manager','https://cluster.example:4646');
+    INSERT INTO delegates(name,digest,created) VALUES('controller','d',1);
+    INSERT INTO native_requests(delegate,nonce,generation,revision,envelope,fingerprint,destination,
+        created,expires,state,changed)
+        VALUES('controller','n','g',1,'{}','f','manager',1,4102444800,'approved',1);
+    INSERT INTO device_reads(agent,secret,url) VALUES('agent','home-api','https://api.example.com/');
 ";
 
 fn rsa() -> String {
@@ -42,7 +49,8 @@ fn item(id: &str, tag: &str, title: &str, fields: &[(&str, &str, &str)]) -> Valu
     let fields: Vec<_> = fields
         .iter()
         .map(|(id, label, value)| {
-            let kind = if ["credential", "jwt_key", "identity_pem"].contains(label) {
+            let secret = ["credential", "jwt_key", "identity_pem", "private_key"];
+            let kind = if secret.contains(label) {
                 "CONCEALED"
             } else {
                 "STRING"
@@ -74,6 +82,27 @@ fn nomad(id: &str, name: &str, key: &str) -> Value {
         (&key_field, "jwt_key", key),
     ];
     item(id, "warden:nomad", name, &fields)
+}
+
+fn app(id: &str, tag: &str, app_id: &str) -> Value {
+    let (key, key_field) = (rsa(), format!("key{id}"));
+    let mut fields = vec![
+        ("a", "app_id", app_id),
+        (key_field.as_str(), "private_key", key.as_str()),
+    ];
+    if tag == "warden:github-app" {
+        fields.push(("b", "installation_id", "7"));
+    }
+    item(id, tag, id, &fields)
+}
+
+/// The ID of `key`, as the issuer's published files give it.
+fn key_id(key: &str) -> String {
+    let field = |label: &str| {
+        let value = if label == "issuer" { URL } else { key };
+        Ok(value.to_owned().into())
+    };
+    Issuer::parse("issuer", field).unwrap().published().key.kid
 }
 
 /// The entry of a catalog document for `item`.
@@ -113,7 +142,16 @@ fn revision(output: &Output) -> String {
     found.to_owned()
 }
 
-/// A deployment with [`APPROVED`], whose approved catalog holds an API secret and a cluster.
+#[track_caller]
+fn assert_refused(output: &Output, why: &str) {
+    let text = said(output);
+    assert!(!output.status.success() && text.contains(why), "{text}");
+    let nothing = "catalog extension refused, nothing was changed";
+    assert!(text.contains(nothing), "{text}");
+}
+
+/// A deployment with [`APPROVED`], whose approved catalog holds an API secret, a cluster and
+/// both kinds of GitHub App.
 struct Deployment {
     server: MockServer,
     database: OwnDatabase,
@@ -121,6 +159,8 @@ struct Deployment {
     pin: String,
     /// The approved catalog, as a document.
     document: Value,
+    /// The items of the approved catalog, by ID.
+    items: BTreeMap<String, Value>,
     /// The cluster's signing key.
     cluster_key: String,
     folder: tempfile::TempDir,
@@ -135,7 +175,12 @@ impl Deployment {
             "home-api",
             &[("f1", "credential", SECRET)],
         );
-        let items = [api, nomad("nomad1", "manager", &cluster_key)];
+        let items = [
+            api,
+            nomad("nomad1", "manager", &cluster_key),
+            app("app1", "warden:github-app", "123456"),
+            app("app2", "warden:github-release-app", "654321"),
+        ];
         let server = MockServer::start().await;
         for (at, body) in [
             ("/v1/vaults", json!([{"id": "vault1", "name": "Warden"}])),
@@ -153,12 +198,15 @@ impl Deployment {
             setting: String::new(),
             pin: String::new(),
             document: json!({"version": 1, "entries": {}}),
+            items: BTreeMap::new(),
             cluster_key,
             folder: tempfile::tempdir().unwrap(),
         };
         for item in &items {
             made.hold(item).await;
-            made.document["entries"][item["id"].as_str().unwrap()] = entry(item);
+            let id = item["id"].as_str().unwrap();
+            made.document["entries"][id] = entry(item);
+            made.items.insert(id.to_owned(), item.clone());
         }
         made.document["entries"]["api1"]["policy"]["origin"] = json!("https://api.example.com");
 
@@ -231,6 +279,8 @@ impl Deployment {
             "automatic_rules",
             "automatic_rule_versions",
             "proxy_launcher_policy",
+            "native_requests",
+            "device_reads",
         ] {
             let sql = format!("SELECT to_jsonb(t) FROM {table} t ORDER BY t::text");
             let found: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
@@ -268,7 +318,8 @@ fn tailnet(id: &str, name: &str) -> Value {
 async fn what_is_approved_survives_a_new_issuer_tailnet_and_cluster() {
     let mut deployment = Deployment::new().await;
     let approved = deployment.approved().await;
-    let (issuer, tailnet_1) = (issuer(&rsa()), tailnet("tailnet1", "tailnet-01"));
+    let key = rsa();
+    let (issuer, tailnet_1) = (issuer(&key), tailnet("tailnet1", "tailnet-01"));
     let cluster = nomad("nomad2", "second", &rsa());
     for item in [&issuer, &tailnet_1, &cluster] {
         deployment.hold(item).await;
@@ -284,11 +335,16 @@ async fn what_is_approved_survives_a_new_issuer_tailnet_and_cluster() {
     let next = revision(&preview);
     let text = said(&preview);
     for part in [
+        "1Password item: issuer1, in vault vault1",
         URL,
+        &format!("does not cover: {}\n", key_id(&key)),
         "can pose as warden to every service that trusts it",
-        "\"tailnet-01\": tailnet example.ts.net, parent identity TexampleCNTRL-k1CNTRL",
-        "Nomad management target \"second\" at https://cluster.example:4646",
-        "rolled back 5 catalog entries",
+        "Tailscale target \"tailnet-01\"\n  1Password item: tailnet1, in vault vault1",
+        "parent: TexampleCNTRL-k1CNTRL",
+        "tailnet: example.ts.net",
+        "Nomad management target \"second\"\n  1Password item: nomad2, in vault vault1",
+        "origin: https://cluster.example:4646",
+        "rolled back 7 catalog entries",
     ] {
         assert!(text.contains(part), "{part}: {text}");
     }
@@ -339,47 +395,96 @@ async fn a_refused_extension_says_why_and_changes_nothing() {
         (vec![&shared], "a Nomad item has this key too"),
         (vec![&shared, &clash], "has the name of \"manager\""),
         (vec![&alone], "needs an issuer"),
-        (vec![&origin], "invalid policy field"),
+        (vec![&origin], "the entry \"tailnet-01\" (item tailnet1)"),
+        (vec![&origin], "invalid policy field \"origin\""),
+        // An ID that was mistyped.
+        (
+            vec![&nomad("nomad2", "second", &rsa())],
+            "\"second\" (warden:nomad, item nomad2) is not in 1Password",
+        ),
     ] {
-        let refused = deployment.extend(&added, &["--commit"]);
-        let text = said(&refused);
-        assert!(!refused.status.success() && text.contains(why), "{text}");
+        assert_refused(&deployment.extend(&added, &["--commit"]), why);
     }
-    let good = Deployment::new().await;
+    let mut good = Deployment::new().await;
     let own = issuer(&rsa());
     good.hold(&own).await;
     let refused = good.extend(&[&own, &slash], &["--commit"]);
-    let text = said(&refused);
-    assert!(
-        !refused.status.success() && text.contains("tailnet"),
-        "{text}"
-    );
+    assert_refused(&refused, "must be the name or ID of a tailnet");
     assert_eq!(good.pinned().await, good.pin);
+
+    // Another process holds the deployment, as a broker does.
+    let schema = good.setting.split_once(':').unwrap().0.to_owned();
+    let mut broker = good.database.pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,1))")
+        .bind(schema)
+        .execute(&mut *broker)
+        .await
+        .unwrap();
+    assert_refused(&good.extend(&[&own], &["--commit"]), "stop it first");
+    broker.rollback().await.unwrap();
+    good.pin = "0".repeat(64);
+    assert_refused(&good.extend(&[&own], &["--commit"]), "another revision");
+
     assert_eq!(deployment.pinned().await, deployment.pin);
     assert_eq!(deployment.approved().await, approved);
 }
 
-/// Its key was compared with those of the other items, and may be another one since.
+/// The keys were compared with one another, and one may be another key since.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_issuer_that_is_edited_during_the_check_is_refused() {
+async fn an_item_with_a_key_that_is_edited_during_the_check_is_refused() {
     let deployment = Deployment::new().await;
     let own = issuer(&rsa());
-    let (edited, version) = (own.clone(), AtomicU64::new(1));
-    Mock::given(path("/v1/vaults/vault1/items/issuer1"))
-        .respond_with(move |_: &Request| {
-            let mut item = edited.clone();
-            item["version"] = json!(version.fetch_add(1, Ordering::Relaxed));
-            ResponseTemplate::new(200).set_body_json(item)
-        })
-        .mount(&deployment.server)
-        .await;
-    let refused = deployment.extend(&[&own], &["--commit"]);
-    let text = said(&refused);
-    assert!(
-        !refused.status.success() && text.contains("refused or interrupted"),
-        "{text}"
-    );
+    deployment.hold(&own).await;
+    // Without an edit it is accepted.
+    revision(&deployment.extend(&[&own], &[]));
+    for id in ["issuer1", "nomad1", "app1", "app2"] {
+        let at = format!("/v1/vaults/vault1/items/{id}");
+        let held = deployment.server.received_requests().await.unwrap();
+        assert!(held.iter().any(|request| request.url.path() == at), "{id}");
+        let edited = if id == "issuer1" {
+            own.clone()
+        } else {
+            deployment.items[id].clone()
+        };
+        let version = AtomicU64::new(1);
+        let edits = Mock::given(path(at))
+            .respond_with(move |_: &Request| {
+                let mut item = edited.clone();
+                item["version"] = json!(version.fetch_add(1, Ordering::Relaxed));
+                ResponseTemplate::new(200).set_body_json(item)
+            })
+            .with_priority(1)
+            .mount_as_scoped(&deployment.server)
+            .await;
+        let refused = deployment.extend(&[&own], &["--commit"]);
+        assert_refused(&refused, "was edited in 1Password during the check");
+        drop(edits);
+    }
     assert_eq!(deployment.pinned().await, deployment.pin);
+}
+
+/// The catalog names the item and the field of a key, not the key. So a key that is replaced
+/// after the preview keeps the revision, and the key ID is what tells.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_replaced_after_the_preview_shows_in_its_id_and_not_in_the_revision() {
+    let deployment = Deployment::new().await;
+    let (first, second) = (rsa(), rsa());
+    deployment.hold(&issuer(&first)).await;
+    let own = issuer(&first);
+    let preview = deployment.extend(&[&own], &[]);
+    let replaced = Mock::given(path("/v1/vaults/vault1/items/issuer1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(issuer(&second)))
+        .with_priority(1);
+    replaced.mount(&deployment.server).await;
+    let committed = deployment.extend(&[&own], &["--commit"]);
+    assert_eq!(revision(&preview), revision(&committed));
+    let (first, second) = (key_id(&first), key_id(&second));
+    let (preview, committed) = (said(&preview), said(&committed));
+    assert!(preview.contains(&first), "{preview}");
+    assert!(
+        committed.contains(&second) && !committed.contains(&first),
+        "{committed}"
+    );
 }
 
 /// The catalog of 0.38.0 cannot hold an issuer: the migration is named.
@@ -390,16 +495,13 @@ async fn without_0013_an_issuer_is_refused_with_its_name() {
         .database
         .change(
             "ALTER TABLE warden_catalog.entries DROP CONSTRAINT entries_kind_check, \
-             ADD CONSTRAINT entries_kind_check CHECK (kind IN ('warden:api-secret','warden:nomad'))",
+             ADD CONSTRAINT entries_kind_check CHECK (kind IN ('warden:api-secret','warden:nomad', \
+             'warden:github-app','warden:github-release-app'))",
         )
         .await;
     let own = issuer(&rsa());
     deployment.hold(&own).await;
     let refused = deployment.extend(&[&own], &["--commit"]);
-    let text = said(&refused);
-    assert!(
-        !refused.status.success() && text.contains("0013_federation_kinds.sql"),
-        "{text}"
-    );
+    assert_refused(&refused, "0013_federation_kinds.sql");
     assert_eq!(deployment.pinned().await, deployment.pin);
 }

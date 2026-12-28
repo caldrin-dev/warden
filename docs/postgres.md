@@ -481,8 +481,9 @@ pending requests keep their scopes and expiration times. It takes these kinds, o
   document adds it.
 
 Everything else needs [`--replace`](#replacing-policy), and so does an issuer for a catalog that has a
-Tailscale target already: what was approved for that target could not be carried out, and would start to
-work. [The threat model](threat-model.md#adding-to-the-catalog) says why the kinds above are safe to add.
+Tailscale target already: what was approved for that target and needs a token from warden could not be
+carried out, and would start to work. [The threat model](threat-model.md#adding-to-the-catalog) says why the
+kinds above are safe to add.
 
 Stop the broker and freeze Connect edits. Keep the original
 `WARDEN_DEPLOYMENT` and `WARDEN_CATALOG_REVISION`. Add the new entries to a complete export, and leave
@@ -508,20 +509,35 @@ entry has in any case, and field IDs that no other entry uses. For example, insi
 }
 ```
 
-Preview with `warden-server stage-catalog --from FILE --extend OLD_DIGEST`. It says what is added, with
-the issuer's URL and each target's address or tailnet: check them. **Whoever can change the issuer's key or its
+Preview with `warden-server stage-catalog --from FILE --extend OLD_DIGEST`. For each new entry it shows the
+ID of the 1Password item and everything that the catalog records, with the fingerprints of a `ca_pem` in place of its
+text. Check each line, and that the ID is that of the item you mean: warden does not compare the item's title and
+its fields that are not secret with the document. **Whoever can change the issuer's key or its
 published files can pose as warden to every service that trusts it.**
 Review the new digest independently, then repeat with `--commit`.
+
+For the issuer, both runs also show the ID of its key, the `kid` in the [published
+files](deployment.md#publish-the-issuers-files). The digest does not cover the key itself, so compare the two IDs as
+well as the two digests. If they differ, someone replaced the key in between: find out who, and put the
+right key into the item before you start the broker or publish the files. The digest stays the same.
+
 The command locks the deployment, waits 5 seconds so that a broker that just lost
 its connection has ended, checks the old pin, checks
 Connect credentials and the versions of the items whose keys must differ, and records the operator,
-item IDs and both digests atomically. If it refuses the document, it says why and changes nothing.
+item IDs and both digests atomically. If it refuses the document, it changes nothing and says
+why, with the entry and the field if it is about one.
 
 Check the returned digest against the preview, verify with
 `warden-server stage-catalog --verify NEW_DIGEST`, update the external pin
 and restart. If the result is uncertain, reconcile the ledger and pin before
-restarting. To withdraw access, remove the management binding in Nomad, or the parent identity at
-Tailscale, and retain the new catalog and pin. Never restore an old pin over the extended database.
+restarting. Never restore an old pin over the extended database. To withdraw access, retain the new catalog
+and pin, and:
+
+- For a Nomad management target, remove the management binding in Nomad.
+- For a tailnet, remove the parent identity at Tailscale.
+- For the issuer, remove the trust in it at each service, which for Tailscale is the parent identity of each
+  tailnet. Then take the published files down. That alone is not enough at once: a service can keep the old files for
+  a while, often a day.
 
 ### Replacing policy
 
