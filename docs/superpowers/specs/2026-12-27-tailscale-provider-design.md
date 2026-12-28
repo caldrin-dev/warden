@@ -56,6 +56,7 @@ depends on, and a builder should keep a test double that behaves the same way.
 |---|---|
 | A federated identity accepts a signed pass from any public HTTPS issuer, whose key file can be a static file | Warden can be the issuer with one static public file |
 | `POST /oauth/token-exchange` takes `client_id` and `jwt`. A `scope` parameter is ignored: the token always has every scope of its identity | A narrow token needs a narrow identity |
+| An identity made without an `audience` accepts passes whose `aud` is `api.tailscale.com/<id>`. The `id` in the answer that makes it is also its `client_id` at the exchange, and its name in `/tailnet/-/keys/{id}` | Warden sends no audience, and needs only the `id` |
 | The token lasts 3600 seconds, whatever is asked | Ending it early needs another way |
 | The same pass is accepted again until it expires | Passes live seconds, and name one identity |
 | Deleting a federated identity ends its live tokens within seconds, and later exchanges answer 401 | Deleting the identity is the revocation |
