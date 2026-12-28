@@ -47,6 +47,13 @@ pub fn is_hidden_char(c: char) -> bool {
         )
 }
 
+/// Whether `c` is the text or the emoji presentation selector: it draws nothing itself, and only
+/// chooses how the character before it is drawn.
+#[must_use]
+pub const fn is_presentation_selector(c: char) -> bool {
+    matches!(c, '\u{fe0e}' | '\u{fe0f}')
+}
+
 /// A check of free text: which field it is for, and the text.
 pub(crate) type FreeTextCheck = fn(&'static str, &str) -> Result<(), ParseError>;
 
@@ -151,8 +158,8 @@ impl Line {
         );
         self.marks = match (c, self.marks) {
             (' ', _) => None,
-            ('\u{fe0e}' | '\u{fe0f}', Some(0)) => Some(1),
-            ('\u{fe0e}' | '\u{fe0f}', _) => {
+            (_, Some(0)) if is_presentation_selector(c) => Some(1),
+            _ if is_presentation_selector(c) => {
                 return Err(
                     "must hold a presentation selector only right after a visible character",
                 );
@@ -178,6 +185,17 @@ impl Line {
 pub(crate) fn check_new_free_text(what: &'static str, text: &str) -> Result<(), ParseError> {
     let mut line = Line::default();
     check_chars(what, text, |c| line.push(c).err())
+}
+
+/// Whether each character of `text`, which can have several lines and tabs, shows as itself. Each
+/// part between two of those follows the rules of [`check_new_free_text`], and holds no
+/// presentation selector at all: one that is dropped or added would often not be seen.
+pub(crate) fn shows_exactly(text: &str) -> bool {
+    text.split(['\n', '\t']).all(|part| {
+        let mut line = Line::default();
+        part.chars()
+            .all(|c| !is_presentation_selector(c) && line.push(c).is_ok())
+    })
 }
 
 /// `text`, which is not an agent's to correct, made to follow the rules for new

@@ -462,6 +462,39 @@ fn a_scope_is_of_a_target_or_of_a_call() {
     assert!(Operation::decode(null.as_bytes()).is_err());
 }
 
+/// Only a trusted app asks for a call, and a call is no step of a deployment.
+#[test]
+fn a_call_is_of_a_launcher_alone() {
+    let of_call = approved_call().scope().clone();
+    let agent = Scope {
+        principal: approved().scope().principal.clone(),
+        ..of_call.clone()
+    };
+    let delegate = Scope {
+        principal: Principal::Delegate("builder".parse().unwrap()),
+        ..of_call.clone()
+    };
+    let step = Scope {
+        deployment: Some(of_call.output.clone()),
+        ..of_call
+    };
+    let bytes = Shown::of(SENT).sha256;
+    for (scope, why) in [
+        (agent, "a call is of a launcher"),
+        (delegate, "a call is of a launcher"),
+        (step, "a call has no deployment"),
+    ] {
+        let refused = Operation::bind_bytes(&scope, &bytes, NOW).unwrap_err();
+        assert!(refused.to_string().contains(why), "{refused}");
+        let wire = format!(
+            r#"{{"version":1,"scope":{},"request":"{bytes}"}}"#,
+            serde_json::to_string(&scope).unwrap(),
+        );
+        let refused = Operation::decode(wire.as_bytes()).unwrap_err();
+        assert!(refused.to_string().contains(why), "{refused}");
+    }
+}
+
 /// The bytes of a call are chosen by whoever asks. They could spell what a request to a target
 /// hashes to.
 #[test]
@@ -470,9 +503,12 @@ fn a_call_is_never_a_request_to_a_target() {
     let (of_target, of_call) = (approved(), approved_call());
     assert!(Operation::bind(of_call.scope(), request(), NOW).is_err());
     assert!(Operation::bind_bytes(of_target.scope(), &bytes, NOW).is_err());
-    assert!(of_call.verify(of_call.scope(), request(), NOW).is_err());
+    // Not only as another digest: whatever the request or the bytes are.
+    let refused = of_call.verify(of_call.scope(), request(), NOW).unwrap_err();
+    assert!(refused.to_string().contains("needs the scope of a target"));
     let refused = of_target.verify_bytes(of_target.scope(), SENT, NOW);
-    assert!(refused.is_err());
+    let refused = refused.unwrap_err().to_string();
+    assert!(refused.contains("needs the scope of a call"), "{refused}");
 }
 
 #[test]

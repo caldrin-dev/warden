@@ -11,7 +11,6 @@ use std::{fmt, str::FromStr};
 use http::{HeaderName, HeaderValue, Method, uri::PathAndQuery};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use subtle::ConstantTimeEq as _;
 
 use crate::{
     AgentName, DelegateName, Id, ParseError, TargetName, is_lower_hex,
@@ -135,7 +134,8 @@ pub struct Scope {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<Provider>,
     /// [`CallAccess::commitment`](crate::launch::call::CallAccess::commitment) of a launcher's
-    /// call. A scope has either this or a target and its provider, which [`Operation`] checks
+    /// call, whose principal is a [`Principal::Launcher`] and which has no [`Self::deployment`].
+    /// A scope has either this or a target and its provider. [`Operation`] checks all of this
     /// whenever one is made or read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call: Option<Digest>,
@@ -217,11 +217,22 @@ impl Scope {
         }
         match self.on_target() {
             Some((_, provider)) => provider.check(),
-            None if self.is_of_call() => Ok(()),
+            None if self.is_of_call() => self.check_call(),
             None => Err(invalid(
                 "a scope is of a target or a call, and never of both",
             )),
         }
+    }
+
+    /// What else holds for the scope of a call.
+    const fn check_call(&self) -> Result<(), ParseError> {
+        if !matches!(self.principal, Principal::Launcher(_)) {
+            return Err(invalid("a call is of a launcher"));
+        }
+        if self.deployment.is_some() {
+            return Err(invalid("a call has no deployment"));
+        }
+        Ok(())
     }
 }
 
@@ -516,12 +527,17 @@ impl Operation {
     /// As [`Self::verify`], of a launcher's call: compare the approved commitment with a
     /// reconstruction from trusted live state and the exact bytes about to be sent.
     ///
+    /// `live` is made again from those bytes. Its [`Scope::call`] comes from
+    /// [`CallAccess::live_commitment`] and from nowhere else. Never pass [`Self::scope`]: that
+    /// verifies any bytes whose digest the launcher gave, also when it described a harmless call
+    /// to the owner and these bytes make another.
+    ///
+    /// [`CallAccess::live_commitment`]: crate::launch::call::CallAccess::live_commitment
+    ///
     /// # Errors
     /// Refuses another scope, a change to any byte or an operation outside its dispatch window.
     pub fn verify_bytes(&self, live: &Scope, bytes: &[u8], now: i64) -> Result<(), ParseError> {
-        let actual = Self::bind_bytes(live, &Digest::of(bytes), now)?.digest();
-        // In constant time, as a digest can identify bytes that are guessable.
-        if !bool::from(self.digest().0.as_bytes().ct_eq(actual.0.as_bytes())) {
+        if *self != Self::bind_bytes(live, &Digest::of(bytes), now)? {
             return Err(invalid("operation changed"));
         }
         Ok(())

@@ -11,7 +11,9 @@ use std::fmt::Write as _;
 
 use sha2::{Digest as _, Sha256};
 use warden_broker_proto::approver::{DecidedWindow, DecisionScope};
-use warden_broker_proto::{Access, GrantAccess, UnixUser, Window, is_hidden_char};
+use warden_broker_proto::{
+    Access, GrantAccess, UnixUser, Window, is_hidden_char, is_presentation_selector,
+};
 
 use crate::approval::pages::window_words;
 use crate::approval::{api_scope, words};
@@ -112,8 +114,8 @@ fn is_blank(c: char, before: Option<char>, after: Option<char>) -> bool {
     match c {
         ' ' => matches!(before, None | Some(' ')) || after.is_none(),
         // They choose how the character before them is drawn, if there is one.
-        '\u{fe0e}' | '\u{fe0f}' => {
-            matches!(before, None | Some(' ' | '\u{fe0e}' | '\u{fe0f}'))
+        _ if is_presentation_selector(c) => {
+            before.is_none_or(|before| before == ' ' || is_presentation_selector(before))
         }
         _ => c.is_whitespace() || is_hidden_char(c),
     }

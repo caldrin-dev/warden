@@ -3,9 +3,10 @@
 //! an approval.
 //!
 //! The app describes the call first and hands over its bytes when it is approved. So nothing
-//! here is proof of what the bytes do: the broker derives [`Call`] from them again before it
-//! sends them, and [`Operation::verify_bytes`](crate::operation::Operation::verify_bytes) holds
-//! them to the digest that was approved. See `docs/proxy-operation.md`.
+//! here is proof of what the bytes do: before the broker sends them, it derives [`Call`] from
+//! them, commits to that with [`CallAccess::live_commitment`], and holds both to what was
+//! approved with [`Operation::verify_bytes`](crate::operation::Operation::verify_bytes). See
+//! `docs/proxy-operation.md`.
 
 use serde::{Deserialize, Deserializer, Serialize, de};
 use sha2::{Digest as _, Sha256};
@@ -13,8 +14,8 @@ use sha2::{Digest as _, Sha256};
 use super::Status;
 use crate::{
     Ended, Fingerprint, Id, ParseError, SessionLabel,
+    free_text::shows_exactly,
     github_permissions::Permission,
-    is_hidden_char,
     operation::{Digest, frame},
     release::RepoName,
 };
@@ -29,12 +30,26 @@ const fn invalid(reason: &'static str) -> ParseError {
 /// Bytes as a person is shown them: their exact text, or only their size and hash.
 ///
 /// They are text if they are at most [`Self::MAX`] bytes of UTF-8 and each character shows as
-/// itself: a line feed, a tab, or one that [`is_hidden_char`] does not name. Otherwise a body
-/// could show as one thing and be another. Whoever shows the text still escapes it for its
-/// screen, and keeps its line breaks and gaps from passing for the screen's own words.
+/// itself. Otherwise a body could show as one thing and be another. Beside line feeds and tabs,
+/// a text holds no:
+///
+/// - control character, and nothing else that [`is_hidden_char`](crate::is_hidden_char) names:
+///   invisible, blank and unassigned characters, and line and paragraph separators;
+/// - presentation selector (U+FE0E, U+FE0F), not even after an emoji;
+/// - space (general category Zs) but U+0020;
+/// - private-use character (Co);
+/// - combining mark (Mn, Me) at its start or right after a space, tab or line feed, and no more
+///   than 4 of them in a row.
+///
+/// `docs/proxy-operation.md` has the exact code points. Whoever shows the text still escapes it
+/// for its screen, and keeps its line breaks and gaps from passing for the screen's own words.
+/// It also forces left-to-right order: right-to-left letters are in the text as they are, and
+/// can reorder the digits and punctuation beside them without any control character.
 ///
 /// [`Self::of`] alone makes one. One that is read has the text of its size and hash, or none.
-/// Without a text it says nothing of why: an app can leave out one that could be shown.
+/// Without a text nothing about it is checked. The size can be false, and an app can leave out a
+/// text that could be shown. So the broker compares it with [`Self::of`] the real bytes before
+/// anyone is asked.
 ///
 /// It has no `Debug`, as it can hold secrets. So have the types that hold one.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,7 +71,7 @@ impl Shown {
         let text = (bytes.len() <= Self::MAX)
             .then(|| std::str::from_utf8(bytes).ok())
             .flatten()
-            .filter(|text| text.chars().all(shows));
+            .filter(|text| shows_exactly(text));
         Self {
             // No platform has a longer slice than a u64 counts.
             bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
@@ -64,11 +79,18 @@ impl Shown {
             text: text.map(str::to_owned),
         }
     }
-}
 
-/// Whether `c` shows as itself in a text of several lines.
-fn shows(c: char) -> bool {
-    matches!(c, '\n' | '\t') || !is_hidden_char(c)
+    /// Checks that a text, if there is one, is what [`Self::of`] gives for its bytes.
+    fn check(&self) -> Result<(), ParseError> {
+        let text = self.text.as_ref();
+        if text.is_none_or(|text| Self::of(text.as_bytes()) == *self) {
+            Ok(())
+        } else {
+            Err(invalid(
+                "the text is not that of the bytes, or not one to show",
+            ))
+        }
+    }
 }
 
 /// A [`Shown`] as someone else wrote it.
@@ -90,100 +112,126 @@ impl TryFrom<Claimed> for Shown {
             sha256,
             text,
         } = claimed;
-        let of_text = text.as_ref().map(|text| Self::of(text.as_bytes()));
         let shown = Self {
             bytes,
             sha256,
             text,
         };
-        match of_text {
-            Some(of_text) if of_text != shown => Err(invalid(
-                "the text is not that of the bytes, or not one to show",
-            )),
-            _ => Ok(shown),
-        }
+        shown.check()?;
+        Ok(shown)
     }
 }
 
-/// Longest path, as the broker sends one.
+/// Longest path of a call, in bytes.
 const PATH_MAX: usize = 512;
-/// Longest query, as the broker sends one.
+/// Longest query of a call, in bytes.
 const QUERY_MAX: usize = 4096;
-/// Longest list of rights, as the broker takes one.
-const RIGHT_MAX: usize = 1024;
+/// Longest list of rights of a call, in bytes.
+const RIGHTS_MAX: usize = 1024;
 /// Longest that an answer about a call is held back, in seconds.
 const WAIT_MAX: u8 = 30;
 
-/// Reads a string that `holds`. The error says `why` not, without the string.
-fn read<'de, D: Deserializer<'de>>(
-    input: D,
-    holds: impl FnOnce(&str) -> bool,
-    why: &'static str,
-) -> Result<String, D::Error> {
-    let text = String::deserialize(input)?;
-    if holds(&text) {
-        Ok(text)
-    } else {
-        Err(de::Error::custom(invalid(why)))
-    }
+// The broker's own checks of a call start with the four that follow, and add their stricter rules.
+
+/// Whether a call of GitHub's API can have this method.
+#[must_use]
+pub fn is_method(method: &str) -> bool {
+    matches!(method, "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE")
 }
 
-fn method<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
-    let known =
-        |method: &str| matches!(method, "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE");
-    read(
-        input,
-        known,
+/// Whether `path` has the form of the path of a call. The broker takes fewer: none with an empty
+/// or a dot segment.
+#[must_use]
+pub fn is_path(path: &str) -> bool {
+    path.len() <= PATH_MAX
+        && path.starts_with('/')
+        && path
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !b"?#\\;%".contains(&b))
+}
+
+/// Whether `query`, without the question mark, has the form of the query of a call. The broker
+/// takes fewer: only parameters that it knows, each once.
+#[must_use]
+pub fn is_query(query: &str) -> bool {
+    query.len() <= QUERY_MAX
+        && query
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._~=&%+,:/".contains(&b))
+}
+
+/// Whether `rights` are GitHub permissions with a comma between them, sorted and each once. The
+/// broker takes fewer: none that is sensitive, and none that does not go with the method.
+#[must_use]
+pub fn is_rights(rights: &str) -> bool {
+    let mut last = "";
+    rights.len() <= RIGHTS_MAX
+        && rights.split(',').all(|right| {
+            let follows = last < right && right.parse::<Permission>().is_ok();
+            last = right;
+            follows
+        })
+}
+
+/// The error if a part does not hold says `why`, without the part.
+const fn check(holds: bool, why: &'static str) -> Result<(), ParseError> {
+    if holds { Ok(()) } else { Err(invalid(why)) }
+}
+
+fn check_method(method: &str) -> Result<(), ParseError> {
+    check(
+        is_method(method),
         "method must be GET, HEAD, POST, PUT, PATCH or DELETE",
     )
 }
 
-fn path<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
-    let plain = |path: &str| {
-        path.len() <= PATH_MAX
-            && path.starts_with('/')
-            && path
-                .bytes()
-                .all(|b| b.is_ascii_graphic() && !b"?#\\;%".contains(&b))
-    };
-    read(
-        input,
-        plain,
+fn check_path(path: &str) -> Result<(), ParseError> {
+    check(
+        is_path(path),
         "path must start with / and be at most 512 printable ASCII characters without ?, #, \\, \
          ; or %",
     )
 }
 
-fn query<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
-    let plain = |query: &str| {
-        query.len() <= QUERY_MAX
-            && query
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-._~=&%+,:/".contains(&b))
-    };
-    read(
-        input,
-        plain,
+fn check_query(query: &str) -> Result<(), ParseError> {
+    check(
+        is_query(query),
         "query must be at most 4096 ASCII letters, digits or -._~=&%+,:/",
     )
 }
 
-fn right<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
-    let sorted = |rights: &str| {
-        let mut last = "";
-        rights.len() <= RIGHT_MAX
-            && rights.split(',').all(|right| {
-                let follows = last < right && right.parse::<Permission>().is_ok();
-                last = right;
-                follows
-            })
-    };
-    read(
-        input,
-        sorted,
+fn check_right(right: &str) -> Result<(), ParseError> {
+    check(
+        is_rights(right),
         "right must be GitHub permissions such as issues:write, sorted and each once, in at most \
          1024 bytes",
     )
+}
+
+/// Reads a string that passes `check`.
+fn read<'de, D: Deserializer<'de>>(
+    input: D,
+    check: fn(&str) -> Result<(), ParseError>,
+) -> Result<String, D::Error> {
+    let text = String::deserialize(input)?;
+    check(&text).map_err(de::Error::custom)?;
+    Ok(text)
+}
+
+fn method<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    read(input, check_method)
+}
+
+fn path<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    read(input, check_path)
+}
+
+fn query<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    read(input, check_query)
+}
+
+fn right<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    read(input, check_right)
 }
 
 fn wait<'de, D: Deserializer<'de>>(input: D) -> Result<u8, D::Error> {
@@ -197,9 +245,8 @@ fn wait<'de, D: Deserializer<'de>>(input: D) -> Result<u8, D::Error> {
 
 /// All that a person is shown of what a call does.
 ///
-/// The form of each part is no wider than what the broker can send, and that is all that
-/// reading one checks. Whether the call is one that warden knows, and needs this right, the
-/// broker tells from its bytes.
+/// Reading one checks the form of each part, as [`Self::check`] does. Whether the call is one
+/// that warden knows, and needs this right, the broker tells from its bytes.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Call {
@@ -221,6 +268,29 @@ pub enum Call {
 }
 
 impl Call {
+    /// Checks one that was made in code as reading does, so that what is approved can be stored
+    /// and read again.
+    ///
+    /// # Errors
+    /// If a part does not have its form, or the body has a text that is not that of its bytes.
+    pub fn check(&self) -> Result<(), ParseError> {
+        match self {
+            Self::Github {
+                method,
+                path,
+                query,
+                right,
+                body,
+            } => {
+                check_method(method)?;
+                check_path(path)?;
+                check_query(query)?;
+                check_right(right)?;
+                body.check()
+            }
+        }
+    }
+
     /// What is stored of it.
     #[must_use]
     pub fn action(&self) -> CallAction {
@@ -254,7 +324,9 @@ pub enum CallAction {
     },
 }
 
-/// Asks for one call.
+/// Asks for one call. All of it is what the app says. The broker compares the body with
+/// [`Shown::of`] the real one before anyone is asked, as a [`Shown`] without a text can have a
+/// false size or leave out a text that could be shown.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateCall {
@@ -329,6 +401,13 @@ pub struct CallStatus {
 
 /// One call that a trusted app asks for, as its request stores it. It holds no query, body,
 /// command or credential.
+///
+/// Its digest is still a plain SHA-256 of the call's bytes, without a salt, and it is stored and
+/// printed with `Debug`. Whoever sees it can confirm a guess of the bytes, so a body that is easy
+/// to guess is not hidden by it.
+///
+/// Reading one takes a label by the rules for stored text, which let some blank characters
+/// through. Whoever makes one from what an app sent applies the rules for new text to the label.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CallAccess {
@@ -356,9 +435,13 @@ impl CallAccess {
     /// to the query and the body, which are not stored. It goes into
     /// [`Scope::call`](crate::operation::Scope::call), so that an approval is of what was shown.
     ///
+    /// This is for the scope that a person is asked about. When the call is sent, that of the live
+    /// scope comes from [`Self::live_commitment`] alone.
+    ///
     /// # Errors
-    /// If `shown` does something else than what this stores.
+    /// If `shown` could not be read, or does something else than what this stores.
     pub fn commitment(&self, shown: &Call) -> Result<Digest, ParseError> {
+        shown.check()?;
         if shown.action() != self.action {
             return Err(invalid("what is shown is not what is stored"));
         }
@@ -368,5 +451,29 @@ impl CallAccess {
         frame(&mut hash, &serde_json::to_vec(self).map_err(unwritable)?)?;
         frame(&mut hash, &serde_json::to_vec(shown).map_err(unwritable)?)?;
         hex::encode(hash.finalize()).parse()
+    }
+
+    /// [`Self::commitment`] when the call is about to be sent: the only way to obtain
+    /// [`Scope::call`] of the `live` scope that [`Operation::verify_bytes`] takes. The scope that
+    /// was approved is never passed as the live one, as it would agree with itself.
+    ///
+    /// `derived` is what the broker reads in `bytes`, with [`Shown::of`] the real body. It is
+    /// never what the app described: the app could describe a harmless call and give the digest
+    /// of the bytes of another.
+    ///
+    /// The result is that of the approved scope only if the person was shown `derived`.
+    /// [`Operation::verify_bytes`] compares the two.
+    ///
+    /// [`Scope::call`]: crate::operation::Scope::call
+    /// [`Operation::verify_bytes`]: crate::operation::Operation::verify_bytes
+    ///
+    /// # Errors
+    /// If `bytes` are not those that this was stored for, or `derived` could not be read or does
+    /// something else than what this stores.
+    pub fn live_commitment(&self, derived: &Call, bytes: &[u8]) -> Result<Digest, ParseError> {
+        if self.digest != Digest::of(bytes) {
+            return Err(invalid("the bytes are not those that were asked for"));
+        }
+        self.commitment(derived)
     }
 }

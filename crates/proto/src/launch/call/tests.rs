@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 use super::{Call, CallAccess, CallReference, CallStatus, CreateCall, Decided, Shown};
-use crate::operation::{Digest, Operation};
+use crate::operation::{Digest, Operation, Scope};
 
 const CREATE: &str = include_str!("../../../../../fuzz/seeds/proxy_operation/create_call");
 const ACCESS: &str = include_str!("../../../../../fuzz/seeds/proxy_operation/call_access");
@@ -80,10 +80,126 @@ fn text_that_hides_something_is_not_shown() {
         '\u{feff}',
         '\u{3164}',
         '\u{e0041}',
+        // The presentation selectors, which draw nothing on a letter.
+        '\u{fe0e}',
+        '\u{fe0f}',
+        // Spaces that look like U+0020, like a gap or like nothing.
+        '\u{a0}',
+        '\u{1680}',
+        '\u{2000}',
+        '\u{200a}',
+        '\u{202f}',
+        '\u{205f}',
+        '\u{3000}',
+        // For private use.
+        '\u{e000}',
+        '\u{f0000}',
+        '\u{10fffd}',
+        // Not assigned.
+        '\u{378}',
+        '\u{ffff}',
     ] {
         let shown = Shown::of(format!("main{hidden}").as_bytes());
         assert!(shown.text.is_none(), "U+{:04X}", u32::from(hidden));
         assert_eq!(shown.bytes, 4 + hidden.len_utf8() as u64);
+    }
+}
+
+/// A mark needs a character that it can be seen on, and a tower of them draws over other lines.
+#[test]
+fn marks_show_only_on_a_visible_character() {
+    let marks = |base: &str, count: usize| format!("{base}{}", "\u{301}".repeat(count));
+    for (text, is_shown) in [
+        (marks("e", 4), true),
+        (marks("e", 5), false),
+        (marks("1\u{20e3}", 3), true),
+        (marks("1\u{20e3}", 4), false),
+        (marks("eeeee", 4).repeat(3), true),
+        (marks("", 1), false),
+        (marks("e ", 1), false),
+        (marks("e\t", 1), false),
+        (marks("e\n", 1), false),
+        // Not even where an emoji has one.
+        ("\u{2764}\u{fe0f}".to_owned(), false),
+        ("\u{2764}".to_owned(), true),
+        ("  a:\t\tb  \n\n".to_owned(), true),
+        // A screen keeps these in their place, as `docs/proxy-operation.md` says.
+        ("\u{5d0} 1:2".to_owned(), true),
+    ] {
+        let shown = Shown::of(text.as_bytes());
+        assert_eq!(shown.text.is_some(), is_shown, "{}", text.escape_unicode());
+    }
+}
+
+/// Code can build what nobody could have sent. The approval would then be of a call that cannot
+/// be stored and read again, or of a text that is not that of the body.
+#[test]
+fn an_approval_is_never_of_a_call_that_does_not_read() {
+    let made = |at: &str, value: &str| {
+        let part = |name: &str, valid: &str| if at == name { value } else { valid }.to_owned();
+        Call::Github {
+            method: part("method", "POST"),
+            path: part("path", "/repos/example/service/issues"),
+            query: part("query", "page=2"),
+            right: part("right", "issues:write"),
+            body: Shown::of(b"main"),
+        }
+    };
+    let committed = |call: &Call| {
+        let stored = CallAccess {
+            action: call.action(),
+            ..access()
+        };
+        stored.commitment(call).map_err(|error| error.to_string())
+    };
+    committed(&made("", "")).unwrap();
+    let long = format!("ref={}", "a".repeat(4093));
+    for (at, value) in [
+        ("method", "CONNECT"),
+        ("path", "/repos/example%2fservice"),
+        ("query", &long),
+        ("right", "issues:write,contents:read"),
+    ] {
+        let refused = committed(&made(at, value)).unwrap_err();
+        assert!(refused.contains(&format!("{at} must")), "{refused}");
+        assert!(!refused.contains(value), "{refused}");
+    }
+
+    let main = Shown::of(b"main");
+    let hidden = "ma\u{202e}n";
+    for body in [
+        Shown {
+            text: Some("mean".to_owned()),
+            ..main.clone()
+        },
+        Shown {
+            bytes: 5,
+            ..main.clone()
+        },
+        Shown {
+            sha256: Shown::of(b"other").sha256,
+            ..main
+        },
+        Shown {
+            text: Some(hidden.to_owned()),
+            ..Shown::of(hidden.as_bytes())
+        },
+    ] {
+        let Call::Github {
+            method,
+            path,
+            query,
+            right,
+            ..
+        } = made("", "");
+        let refused = committed(&Call::Github {
+            method,
+            path,
+            query,
+            right,
+            body,
+        });
+        assert!(refused.unwrap_err().contains("the text is not that"));
     }
 }
 
@@ -213,25 +329,100 @@ fn an_approval_is_of_the_action_that_is_stored() {
     }
 }
 
+/// An app can describe a harmless call and give the digest of the bytes of another.
+#[test]
+fn bytes_that_make_another_call_than_the_one_described_are_not_sent() {
+    const NOW: i64 = 1_700_000_001;
+    let described = asked().call;
+    let bytes = b"the bytes of the call that is sent";
+    let stored = CallAccess {
+        digest: Shown::of(bytes).sha256,
+        ..access()
+    };
+    let envelope = Operation::decode(ENVELOPE.trim_end().as_bytes()).unwrap();
+    let scope = |call: Digest| Scope {
+        call: Some(call),
+        ..envelope.scope().clone()
+    };
+    let asked_for = scope(stored.commitment(&described).unwrap());
+    let approved = Operation::bind_bytes(&asked_for, &stored.digest, NOW).unwrap();
+    // It agrees with itself, whatever the bytes do.
+    approved.verify_bytes(&asked_for, bytes, NOW).unwrap();
+
+    for (at, value) in [
+        ("/method", json!("PATCH")),
+        ("/path", json!("/repos/example/service/pulls")),
+        ("/right", json!("pull_requests:write")),
+    ] {
+        let refused = stored.live_commitment(&call_with(at, value), bytes);
+        let refused = refused.unwrap_err().to_string();
+        assert!(refused.contains("not what is stored"), "{at}: {refused}");
+    }
+    for (at, value) in [
+        ("/query", json!("page=2")),
+        ("/body", json!(Shown::of(b"{\"title\":\"Other\"}"))),
+    ] {
+        let derived = call_with(at, value);
+        let live = scope(stored.live_commitment(&derived, bytes).unwrap());
+        let refused = approved.verify_bytes(&live, bytes, NOW).unwrap_err();
+        assert!(refused.to_string().contains("operation changed"), "{at}");
+    }
+    let refused = stored.live_commitment(&described, b"other").unwrap_err();
+    assert!(refused.to_string().contains("not those that were asked"));
+
+    let live = scope(stored.live_commitment(&described, bytes).unwrap());
+    approved.verify_bytes(&live, bytes, NOW).unwrap();
+}
+
+/// Two values under one name could be read as one by the broker and as the other by a screen.
+#[test]
+fn a_field_that_is_there_twice_is_refused() {
+    let twice = |text: &str, field: &str| {
+        let text = text.replacen(field, &format!("{field},{field}"), 1);
+        assert_eq!(text.matches(field).count(), 2, "{field}");
+        text
+    };
+    for field in [
+        r#""nonce":"55555555555555555555555555555555""#,
+        r#""kind":"github""#,
+        r#""method":"POST""#,
+        r#""bytes":32"#,
+    ] {
+        let error = serde_json::from_str::<CreateCall>(&twice(CREATE, field)).err();
+        let error = error.unwrap_or_else(|| panic!("{field}")).to_string();
+        assert!(error.contains("duplicate field"), "{error}");
+    }
+    for field in [
+        r#""project_label":"service""#,
+        r#""kind":"github""#,
+        r#""right":"issues:write""#,
+    ] {
+        let error = serde_json::from_str::<CallAccess>(&twice(ACCESS, field)).unwrap_err();
+        assert!(error.to_string().contains("duplicate field"), "{error}");
+    }
+    let refused = r#"{"status":"refused","status":"refused","reason":"not_enrolled"}"#;
+    assert!(serde_json::from_str::<Decided>(refused).is_err());
+}
+
 #[test]
 fn a_request_reads_only_as_it_is_written() {
     assert_eq!(serde_json::to_string(&asked()).unwrap(), CREATE.trim_end());
     assert_eq!(serde_json::to_string(&access()).unwrap(), ACCESS.trim_end());
-    for (text, places) in [
-        (CREATE, ["", "/call", "/call/body"]),
-        (ACCESS, ["", "/action", ""]),
+    for (text, at) in [
+        (CREATE, ""),
+        (CREATE, "/call"),
+        (CREATE, "/call/body"),
+        (ACCESS, ""),
+        (ACCESS, "/action"),
     ] {
-        for at in places {
-            let mut body: Value = parsed(text);
-            let object = body.pointer_mut(at).and_then(Value::as_object_mut);
-            object.unwrap().insert("note".to_owned(), json!("more"));
-            let reads = if text == CREATE {
-                serde_json::from_value::<CreateCall>(body).is_ok()
-            } else {
-                serde_json::from_value::<CallAccess>(body).is_ok()
-            };
-            assert!(!reads, "{at}");
-        }
+        let mut body: Value = parsed(text);
+        set(body.pointer_mut(at).unwrap(), "note", json!("more"));
+        let reads = if text == CREATE {
+            serde_json::from_value::<CreateCall>(body).is_ok()
+        } else {
+            serde_json::from_value::<CallAccess>(body).is_ok()
+        };
+        assert!(!reads, "{at}");
     }
 }
 
@@ -251,6 +442,8 @@ fn a_call_has_the_form_of_one_that_can_be_sent() {
         ("/call/path", "/a?b=c".to_owned(), false),
         ("/call/path", "/a%2fb".to_owned(), false),
         ("/call/path", "/a\\b".to_owned(), false),
+        ("/call/path", "/a;b".to_owned(), false),
+        ("/call/path", "/a#b".to_owned(), false),
         ("/call/path", "/a b".to_owned(), false),
         ("/call/path", "/\u{202e}a".to_owned(), false),
         ("/call/query", longest("ref=", 4096), true),
@@ -270,6 +463,13 @@ fn a_call_has_the_form_of_one_that_can_be_sent() {
         ("/digest", "a".repeat(63), false),
     ] {
         assert_eq!(reads_with(at, &json!(value)), reads, "{at} {value:?}");
+        // A stored action has the same parts, but no query.
+        let mut stored: Value = parsed(ACCESS);
+        if let Some(part) = stored.pointer_mut(&at.replacen("/call", "/action", 1)) {
+            *part = json!(value);
+            let stored = serde_json::from_value::<CallAccess>(stored);
+            assert_eq!(stored.is_ok(), reads, "stored {at} {value:?}");
+        }
     }
     // 21 bytes each with the comma after it.
     let rights = |count: usize| {
@@ -291,9 +491,11 @@ fn a_caller_waits_at_most_30_seconds() {
     assert_eq!(reference(json!(30)).unwrap().wait, 30);
     assert!(reference(json!(31)).is_err());
     assert!(reference(json!(-1)).is_err());
-    let plain = json!({"generation": "2".repeat(32), "operation": "4".repeat(32)});
-    let plain: CallReference = serde_json::from_value(plain).unwrap();
-    assert_eq!(plain.wait, 0);
+    let mut plain = json!({"generation": "2".repeat(32), "operation": "4".repeat(32)});
+    let read: CallReference = serde_json::from_value(plain.clone()).unwrap();
+    assert_eq!(read.wait, 0);
+    set(&mut plain, "note", json!("more"));
+    assert!(serde_json::from_value::<CallReference>(plain).is_err());
 }
 
 #[test]
@@ -326,6 +528,4 @@ fn an_answer_reads_as_it_is_written() {
         set(&mut more, "note", json!("more"));
         assert!(serde_json::from_value::<CallStatus>(more).is_err());
     }
-    // A digest is no ID: neither can stand for the other.
-    assert!("4".repeat(32).parse::<Digest>().is_err());
 }

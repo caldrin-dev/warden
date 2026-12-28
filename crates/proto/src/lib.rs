@@ -100,7 +100,7 @@ mod withheld;
 mod wordlist;
 mod words;
 
-pub use self::free_text::{is_hidden_char, plain_line};
+pub use self::free_text::{is_hidden_char, is_presentation_selector, plain_line};
 pub use self::grant::{
     ApiGrant, GrantAccess, GrantView, ListedGrant, ProxyRequest, ProxyResponse, RelayGrant,
     SshGrant,

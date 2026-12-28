@@ -598,7 +598,8 @@ versions. All hashes are SHA-256 in lowercase hex.
 - The scope of a trusted app's call has no `target` and no `provider`. In their
   place it has `call`, the [commitment to what was shown](#the-call-of-a-trusted-app).
   A scope with both forms, with neither or with half of one is refused, when
-  an envelope is made and when it is read. An envelope of an agent or a
+  an envelope is made and when it is read. So is a scope with `call` whose
+  principal is not a `launcher`, or that has a `deployment`. An envelope of an agent or a
   delegate has no field `call`, not even an empty one.
 - The broker supplies three mandatory policy digests. `destination` binds
   the upstream origin, TLS trust and credential configuration. `authority`
@@ -665,22 +666,75 @@ Both are compact UTF-8 JSON in the field order of the vectors for [what is
 stored](../fuzz/seeds/proxy_operation/call_access) and [what is asked
 for](../fuzz/seeds/proxy_operation/create_call), whose `call` is the second frame.
 Fields without a value are left out. The query and the body are never stored, because they
-can hold secrets, but another query or body is another commitment.
+can hold secrets, but another query or body is another commitment. The stored SHA-256 of the
+bytes has no salt, so whoever sees it can confirm a guess of them.
+
+The broker commits only to a call whose parts have the form that it reads, also when it made the
+description itself:
+
+| Part | Form |
+|---|---|
+| method | `GET`, `HEAD`, `POST`, `PUT`, `PATCH` or `DELETE` |
+| path | starts with `/`, at most 512 bytes of printable ASCII without space, `?`, `#`, `\`, `;` or `%` |
+| query | at most 4096 bytes of ASCII letters, digits and `-._~=&%+,:/`, without the question mark |
+| permissions | at most 1024 bytes, such as `contents:read,issues:write`, sorted and each once |
+
+The broker's own checks of a call start with these and are stricter.
 
 The app chooses the bytes, so they could spell what the hash of a request to a target covers.
 Therefore bytes are bound only to a scope with `call`, and a request only to one with a target.
 Bytes that were changed, another scope and a use at or after `dispatch_before` all fail
 verification.
 
-The body is shown as text only if it is at most 8 KiB of valid UTF-8 and every character
-shows as itself: a line feed, a tab, or one that is not a control, bidirectional, zero-width or
-other invisible character. Otherwise only its size and SHA-256 are shown, as text that hides
-something could pass for another body. A text whose size or hash is not the one beside it is
-refused. An app can leave out a text that could be shown, so the broker must derive the
-whole description from the bytes again before it sends them.
+**When the call is sent,** the broker derives the whole description from the bytes again. It
+makes the `call` of the live scope with `CallAccess::live_commitment`, from what is stored, that
+description and the bytes, and then calls `Operation::verify_bytes`. There is no other way to
+obtain `call` for the live scope. The scope that was approved must never be passed as the live
+one: it agrees with itself, also when the app described a harmless call and gave the SHA-256 of
+the bytes of another.
+
+#### When a body is shown as text
+
+The body is shown as text only if it is at most 8192 bytes of valid UTF-8 and every character
+shows as itself. Otherwise only its size and SHA-256 are shown, as text that hides something could
+pass for another body. The rule is part of the wire form. General categories are those of Unicode
+18.0, and a character that a version of warden does not know counts as unassigned. A text can hold
+line feeds (U+000A) and tabs (U+0009). Apart from these it holds none of the following:
+
+- a character of the categories Cc (control), Cf (format, such as bidirectional controls and
+  zero-width characters), Zl and Zp (line and paragraph separators), Cn (unassigned) or Co (private
+  use);
+- a space (category Zs) other than U+0020;
+- a presentation selector, U+FE0E or U+FE0F, not even after an emoji;
+- another character that is invisible or blank: U+034F, U+115F to U+1160, U+17B4 to U+17B5, U+180B to
+  U+180F, U+2065, U+2800, U+3164, U+FE00 to U+FE0D, U+FFA0, U+FFF0 to U+FFF8, U+FFFC, U+13441 to
+  U+13442, U+1D159 or U+E0000 to U+E0FFF;
+- a combining mark (categories Mn and Me) at the start of the text or right after U+0020, a tab or
+  a line feed, or more than four combining marks in a row.
+
+So a body with a carriage return, a joined emoji or an emoji with a selector is not shown as text.
+
+A text whose size or hash is not the one beside it, or that breaks this rule, is refused. Without
+a text nothing about the body is checked when a call is read: the size can be false, and an app can
+leave out a text that could be shown. So the broker must compare the body with the one that it
+makes from the real bytes before anyone is asked.
+
+The rule leaves these to whoever shows the text:
+
+- Strong right-to-left letters, such as Hebrew and Arabic ones, are shown. They can reorder the
+  digits and punctuation beside them without any control character. A screen must isolate the text
+  and force left-to-right order.
+- Line breaks, tabs and runs of spaces, also at the end of a line, are in the text as they are. A
+  screen must keep them, and keep them from passing for its own words.
+- Different characters can have the same shape, such as a Latin and a Cyrillic letter, or a letter
+  with an accent in one character and in two. The rule does not find these.
+
+#### The vector of a call
 
 The [envelope of a call](../fuzz/seeds/proxy_operation/call) is made from those two vectors, for
 the bytes
 `{"repository":"example/service","method":"POST","path":"/repos/example/service/issues","body_b64":"eyJ0aXRsZSI6Ik5pZ2h0bHkgYnVpbGQgZmFpbGVkIn0="}`.
 Its operation digest is
 `3e0bda2c136f1b2e4a1dd6585ce6a5060209211770f2b20de87ab08fa9b6849b`.
+These bytes are arbitrary and only for the vector. Nothing defines their format yet: that comes
+with the route that takes a call.
