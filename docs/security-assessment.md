@@ -1,5 +1,16 @@
 # Security assessment
 
+**2026-12-28, enrolling what a launcher may ask for.** The operator can store, for a trusted app with the role
+`launcher`, the projects and permissions that it may ask for. Only a command on the server does, as the schema
+owner: the service role can read the list and not change it. **No access follows from it in this version**, as no
+call reads it yet. A list with entries is refused for an app that does not have the role now. An empty one is
+accepted for any app that is still trusted, because it only takes away: a list that was left when a role ended
+would count again when the owner approves the role again. The table is the one with the policies of `warden
+launch`. A row is of an agent or of an app, which the database checks, and that of an app opens nothing for an
+agent. No rating changes. The audit log has a new event, `launcher_enrolment`, with a digest of the list. The
+state version rises to 10, by migration 0018, and going back means restoring the backup. See [the threat
+model](threat-model.md#actors-and-trust).
+
 **2026-12-28, approving on an approver device.** A phone that the owner enrolled can now approve an ordinary
 request, by a signature of its own key over what it showed. Until now every approval needed the passkey or a rule.
 **So one more key gives access**, and whoever controls the phone's system or ships its app can approve ordinary

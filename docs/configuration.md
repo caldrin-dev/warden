@@ -277,6 +277,7 @@ need an initialized PostgreSQL deployment.
 | `agent revoke <name>` | Disables the agent, ends its pending requests and grants, and ends its relay sessions. A running server notices within about 30 seconds for waiting clients and within seconds for relay sessions. It revokes even if the audit log cannot be used, then prints the entries that could not be written and exits with an error; a running server writes them once the log works. | `WARDEN_DEPLOYMENT` |
 | `app list` | Lists the [trusted apps](trusted-apps.md): name, creation time, `trusted` or `removed@<time>`, the fingerprint of the key, and each role with `ends@`, `ended@` or `removed@<time>`. | `WARDEN_DEPLOYMENT` |
 | `app remove <name> [--role <role>]` | Removes a trusted app, or only its role `launcher` or `approval_screen`. A running server refuses its next call. It removes even if the audit log cannot be used, then prints the entry that could not be written and exits 1. | `WARDEN_DEPLOYMENT` |
+| `launcher configure <app>` | Replaces all that a trusted app with the role `launcher` [may ask for](trusted-apps.md#what-a-launcher-may-ask-for) with the JSON list on standard input. A list with entries needs the app to have the role now. `[]` ends all of it, also after the role ended, and even if the audit log cannot be used: it then prints the entry that could not be written and exits 1. Run it as the schema owner. | `WARDEN_DEPLOYMENT` |
 | `approver-device list` | Lists the [approver devices](approver-devices.md): id, `created@<time>`, `trusted` or `removed@<time>`, the SHA-256 of the key, the fingerprint of the receipt key that it learned, the app that enrolled it, and what that app calls it. | `WARDEN_DEPLOYMENT` |
 | `approver-device remove <id>` | Removes an approver device. Its key is never enrolled again. The rules that it saved go on: it lists on stderr those that still approve requests, for you to stop on Access. It removes even if the audit log cannot be used, then prints the entry that could not be written and exits 1. | `WARDEN_DEPLOYMENT` |
 | `audit verify [--from <file>]` | Checks the audit log's hash chain, and that it ends with the last entry warden recorded. Prints how many entries it has and the hash of the last. With `--from`, checks a file instead: an export, or the log of an earlier version. | `WARDEN_DEPLOYMENT`, except with `--from` |
@@ -381,7 +382,7 @@ What doctor does and does not do:
   patterns in `namespaces`: a key listed only with those is not a pass.
 - **It writes nothing to the audit log, even with a flag.** The commands that
   change an agent, an app or a passkey (`agent add`, `agent set-key`, `agent revoke`,
-  `app remove`, `passkey remove`) are audited, as are enrolling a passkey and `enroll`, which makes
+  `app remove`, `launcher configure`, `passkey remove`) are audited, as are enrolling a passkey and `enroll`, which makes
   a code. Those that only read (`agent list`, `app list`, `passkey list`,
   `audit verify`) are not. Doctor is one of those: a test message changes no
   state and decides no access, and doctor has to work when the audit log is
@@ -484,7 +485,7 @@ the relay's host key in `/data/relay_host_ed25519`. Reuse that key: a new one en
 that are pinned to the old one.
 
 A deployment that an earlier version initialized and never started has no audience in its
-database, and does not start. If it has an audience file, apply migrations 0009 to 0017, then, as the
+database, and does not start. If it has an audience file, apply migrations 0009 to 0018, then, as the
 owner of the schema, set `audience` to the file's content where it is null:
 `UPDATE broker_identity SET audience = '<content>' WHERE audience IS NULL`. Otherwise run
 `init-database` again and use the new deployment.

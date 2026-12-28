@@ -142,8 +142,17 @@ A [trusted app](trusted-apps.md) is a program that the owner trusts, by its own 
 end. For now, an app can read its own roles. One with the role `approval_screen` can also carry the
 [enrolment of an approver device](#approval-binding), and list and remove those that it enrolled. It can
 [read any waiting request](#approval-binding) whose ID it knows, of every agent, deny it, and carry the signed
-decision of an approver device that it enrolled. It cannot approve by itself. The role `launcher` does
-nothing more yet.
+decision of an approver device that it enrolled. It cannot approve by itself. The role `launcher` lets
+an app do nothing more yet.
+
+What a launcher may ask for is a [list that the operator
+enrols](trusted-apps.md#what-a-launcher-may-ask-for) on the server, by project and permission. It is there so
+that whoever has the key of a launcher can ask for nothing outside it, nor have the owner asked. For now warden
+only stores it, and no call reads it. No page and no API call changes it: the service role can only read it, and the
+schema owner writes it. It cannot hold a sensitive GitHub permission or SSH as `root`. A permission on
+GitHub names the repository by its ID too, so that another repository that takes over the name is not meant.
+The list outlives the end of the role, and counts again when the owner approves the role again: the operator
+can empty it at any time while the app is trusted. Each change is in the audit log, with a digest of the list.
 
 | Role | What the owner trusts it with | What it cannot do |
 |---|---|---|

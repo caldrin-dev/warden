@@ -1220,7 +1220,7 @@ passkeys that you ended since the backup are live again, and spent uses can be s
 
 ### Upgrades
 
-The release after 0.38.0 needs migrations 0012 to 0017, applied while the broker is stopped: follow
+The release after 0.38.0 needs migrations 0012 to 0018, applied while the broker is stopped: follow
 [Upgrading from 0.38.0](upgrading.md#upgrading-from-0380), which also has the way back.
 
 0.38.0 needs migration 0011, applied while the broker is stopped: follow

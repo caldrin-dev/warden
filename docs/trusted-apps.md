@@ -8,7 +8,8 @@ app's machine asks for it, and you approve it with your passkey, for a time that
 It can also [read a waiting request](approver-devices.md#getting-a-statement) whose ID it knows, with
 everything that a call of `warden launch` sends, [deny it](approver-devices.md#denying), and carry [the signed
 decision](approver-devices.md#sending-a-decision) of an approver device that it enrolled. It cannot approve anything itself.
-The role `launcher` does nothing yet. You [see and remove the
+The role `launcher` lets an app do nothing yet: you can already store [what it may ask
+for](#what-a-launcher-may-ask-for), and no call uses that so far. You [see and remove the
 apps](#seeing-and-removing-apps) on a page of their own.
 
 ## Roles
@@ -121,6 +122,56 @@ agent with the same. Those under `/v1/approver/` are for an approval screen, and
 - `200` with `"roles":[]`: every role of the app has ended. It has to ask again.
 - `401`: no app has this key, or the app was removed. The answer does not say which.
 - `503`: the broker's clock is unusable, so it cannot tell which roles have ended.
+
+## What a launcher may ask for
+
+An app with the role `launcher` may ask only for what the operator of the server enrolled it for: a list of
+projects, with the permissions of each. This is its enrolment. **A call outside it is refused, and you are not
+asked.** An entry gives no access by itself. **For now warden only stores the enrolment**: no call with which a
+launcher asks for something exists yet.
+
+Only this command changes it, on the server and as the schema owner. No page and no API call does. It reads
+the whole list from standard input, and puts it in place of the one before:
+
+```sh
+warden-server launcher configure desk-app < enrolment.json
+```
+
+```json
+[
+  {"project":"0123456789abcdef0123456789abcdef","repository":"example/service","repository_id":1001,
+   "permission":{"kind":"push","prefix":"topic/"}},
+  {"project":"0123456789abcdef0123456789abcdef","repository":"example/service",
+   "permission":{"kind":"ssh","target":"nas","user":"deploy"}}
+]
+```
+
+`project` is 32 lower-case hexadecimal characters, and `repository` is in lower case. An entry is for the
+project, never for one session. It has one permission:
+
+| `kind` | Other fields | What it is |
+|---|---|---|
+| `github` | `right` | Calls of GitHub's API that need this one right, such as `issues:write`. A sensitive one is refused. |
+| `fetch` | | Fetching from the repository. |
+| `push` | `prefix` | Pushing to the branches that start with `prefix`, which ends in `/`. |
+| `api` | `service`, `method`, `prefix` | Calls of an API secret with one method, at the path `prefix` and below. |
+| `ssh` | `target`, `user` | Commands on an SSH target as one user, never `root`. |
+| `commit` | | Signing commits. |
+
+`github`, `fetch` and `push` need `repository_id`, the ID that GitHub gives the repository, so that another
+repository that later gets the name is not meant. The others refuse it. One repository has one ID in the
+whole list. The list has at most 1,024 entries and 256 KiB. If anything in it is wrong, such as an unknown
+field or an entry that is there twice, nothing changes and the command says where.
+
+- **A list with entries needs an app that has the role `launcher` now.**
+- **`[]` ends all of it.** It works for every app that is still trusted, also when its role has ended or you
+  removed the role. It works even if the audit log cannot be written: the entry then waits in the database,
+  and the command prints it and exits 1.
+- **The enrolment stays stored when the role ends**, and counts again once you approve the role again. Use
+  `[]` if you do not want that. That of a removed app never counts again, as its key is never trusted again.
+
+Each change has an entry `launcher_enrolment` in the audit log, with the app, how many entries there are and
+their digest: the SHA-256 of the list in compact JSON, with the entries sorted by their text.
 
 ## Seeing and removing apps
 

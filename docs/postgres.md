@@ -387,8 +387,31 @@ there keeps its passkey. The apps that you trust and the approver devices themse
 It deletes nothing, and the service role needs no new privilege.
 
 Last, it changes `broker_identity.version` from 8, which 0016 sets, to 9, the only value that the table
-then takes. Fresh installations and offline SQLite imports apply it themselves. For an existing
+then takes until 0018. Fresh installations and offline SQLite imports apply it themselves. For an existing
 installation, apply it as 0014 is, after 0016 and before you start the new broker, as [Upgrading from
+0.38.0](upgrading.md#upgrading-from-0380) says. Without it, the new release refuses what it refuses [without
+0010](#migration-0010), and names this file.
+
+### Migration 0018
+
+[0018_launcher_enrolment.sql](../crates/broker/postgres/0018_launcher_enrolment.sql) lets the table
+`proxy_launcher_policy` hold what a trusted app with the role `launcher` [may ask
+for](trusted-apps.md#what-a-launcher-may-ask-for), beside the policies of agents. It adds three columns:
+
+- `launcher_app`: the ID of the app, not its name, which a removed app leaves free for another.
+- `permission`: the one permission that the row lets it ask for, as JSON.
+- `repository_id`: the ID that GitHub gives the repository, if the permission is one of GitHub.
+
+A row is of an agent or of an app, never of both, which the database checks. That of an agent has `agent`,
+`fingerprint`, `target` and `origin`, as before, and none of the new columns. That of an app has none of
+those four, which can now be null for it. An app has each permission once per project and repository.
+
+It deletes nothing, and every row that is there stays as it is. The service role needs no new privilege: it
+keeps only `SELECT` on this table, which the schema owner writes.
+
+Last, it changes `broker_identity.version` from 9, which 0017 sets, to 10, the only value that the table
+then takes. Fresh installations and offline SQLite imports apply it themselves. For an existing
+installation, apply it as 0014 is, after 0017 and before you start the new broker, as [Upgrading from
 0.38.0](upgrading.md#upgrading-from-0380) says. Without it, the new release refuses what it refuses [without
 0010](#migration-0010), and names this file.
 
@@ -413,6 +436,10 @@ launches offline, retire old generations and reconcile uncertain writes
 against the upstream before authorizing further work.
 
 ## Trusted launchers
+
+This section is about the agents that use [`warden launch`](agent-usage.md#standalone-launcher), whose rows
+you insert by hand. The rows of a [trusted app](trusted-apps.md#what-a-launcher-may-ask-for), which have
+`launcher_app` set, are written by `warden-server launcher configure` only, and let no agent launch.
 
 Existing deployments apply [0004_launches.sql](../crates/broker/postgres/0004_launches.sql)
 after the operation tables, in the same private state schema and stopped
