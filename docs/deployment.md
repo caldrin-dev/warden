@@ -450,8 +450,8 @@ the domain's DNS. So use a static host with nothing else on it, let nobody have 
 access, no agent above all, and publish by hand.
 
 1. With the issuer in the approved catalog, write the files. For a catalog that is pinned already,
-   first [add the item to it](1password-items.md#issuer), by [replacing the
-   policy](postgres.md#replacing-policy).
+   first [add the item to it](postgres.md#adding-to-a-pinned-catalog) with `stage-catalog --extend`, which
+   keeps your grants and rules.
 
     ```sh
     warden-server issuer files <dir>

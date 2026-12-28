@@ -11,9 +11,10 @@ PostgreSQL administrators and the offline catalog operator are trusted for
 authorization state. Give the broker read-only access to the credential
 catalog and isolate the database network, local sockets and backups.
 
-The offline [catalog extension](postgres.md#adding-a-nomad-management-target)
+The offline [catalog extension](postgres.md#adding-to-a-pinned-catalog)
 trusts that operator to approve the new destination. It preserves existing
-authority only when every prior entry and credential binding is unchanged.
+authority only when every prior entry and credential binding is unchanged, and
+[adds only what cannot change what that authority means](#adding-to-the-catalog).
 Nomad management keys and authentication scope must be dedicated.
 
 Network connections verify the server name. The broker trusts public roots
@@ -1307,6 +1308,34 @@ These were recorded during implementation and are accepted for this release.
         well: it must not read as evidence, and the page says so. Opening a link tells
         that host the owner's address, and acts as the owner if they are signed in there,
         as any link does.
+
+## Adding to the catalog
+
+`stage-catalog --replace` can change what an approval leads to, so it refuses while a grant, a rule, a
+request or a device's read access is in force. [`--extend`](postgres.md#adding-to-a-pinned-catalog) does
+not, because it only adds, and only what cannot change the meaning of anything you approved:
+
+- **Every existing entry stays exactly as it was**, with its credential bindings. The command compares each
+  one and refuses a document that changes or leaves out any.
+- **Nothing new can be taken for something old.** Approvals and rules name a target, so a new entry's name must
+  differ from every other one, of any kind and in any case. An approval for a call through `warden launch` is
+  also bound to a digest of its destination: for a tailnet that is the item's ID, the address, the tailnet and
+  the parent. A new target has another item ID.
+- **An issuer signs only for Tailscale targets.** Nomad targets sign with their own key, AWS roles with
+  their own source key, and neither looks for an issuer. The issuer's key must differ from those of Nomad targets
+  and GitHub Apps, which the command checks, so it cannot stand in for one of them.
+- **A new target gives nobody access.** Each call to it still needs an approval or a rule, and a [launcher
+  enrolled](postgres.md#trusted-launchers) for it. Every enrolled agent sees a tailnet's name and ceiling.
+
+One addition would change something, so `--extend` refuses it: an issuer for a catalog that has a Tailscale
+target already. You can approve a call or save a rule for a target without an issuer, but no such call can be
+sent. An issuer would make them work, without a new decision. For the same reason `--extend` adds a Tailscale
+target only where there is an issuer, or together with one. `--replace` makes both changes, once
+you have ended what is in force.
+
+What remains is trust in the operator, who reads the preview: `--extend` does not judge whether the
+issuer's URL, the tailnet or the parent is the right one. Whoever can change the issuer's key or its published files
+can pose as warden to every service that trusts it, and the preview says so.
 
 ## Calls to Tailscale
 

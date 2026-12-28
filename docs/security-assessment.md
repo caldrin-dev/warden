@@ -1,5 +1,12 @@
 # Security assessment
 
+**2026-12-28, adding the issuer and tailnets to a pinned catalog.** The offline catalog operator can add
+warden's issuer and Tailscale targets, as well as Nomad management targets, while existing approvals remain valid.
+Existing entries must be unchanged, names and credential fields must be new, and an issuer is refused where a
+Tailscale target already waits for one, because approvals for that target would start to work. The operator could
+already make these changes by replacing the policy, so no rating changes. See [the threat
+model](threat-model.md#adding-to-the-catalog).
+
 **2026-12-27, sending a Tailscale call.** An agent can ask for a call to a tailnet that the owner set up as a
 target. For each approved call the broker signs in as the parent, makes a child identity with exactly the
 scopes and tags of that call, sends the call with the child's token and deletes the child. What is new is that

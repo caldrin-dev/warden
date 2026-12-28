@@ -55,6 +55,11 @@ the only way back**, and going back loses what happened since.
 - `warden request app` asks for a [trusted app](docs/trusted-apps.md#asking) from the command line, and
   `--print-message` prints what the app has to sign. `warden status` lists such a request while it waits.
 
+- `warden-server stage-catalog --extend` also adds the issuer and Tailscale targets, several entries at once, to
+  a [catalog that is pinned already](https://github.com/caldrin-dev/warden/blob/main/docs/postgres.md#adding-to-a-pinned-catalog).
+  Your grants, rules and pending requests stay. The preview says what is added, and a refused document gets the
+  reason. An issuer is refused if the catalog has a Tailscale target already.
+
 ### Changed
 
 - An agent or a device cannot be added under the name of a trusted app, nor get the key of one.

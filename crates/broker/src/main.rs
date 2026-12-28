@@ -56,7 +56,8 @@ enum Command {
         /// Replace an existing deployment's policy only at this approved digest.
         #[arg(long, requires = "from")]
         replace: Option<String>,
-        /// Add one isolated Nomad management target to the pinned deployment.
+        /// Add Nomad management targets, the issuer or Tailscale targets to the catalog approved
+        /// at this digest. Grants and rules stay.
         #[arg(long, requires = "from", conflicts_with = "replace")]
         extend: Option<String>,
         /// Commit the verified catalog. The default rolls the import back.
@@ -320,7 +321,13 @@ async fn catalog_command(
                     settings.revision.as_ref() == Some(pin),
                     "extension requires the configured catalog revision"
                 );
-                client.extend_catalog(file, &pool, pin, commit).await?
+                let (count, digest, added) =
+                    client.extend_catalog(file, &pool, pin, commit).await?;
+                for addition in added {
+                    println!("{addition}");
+                }
+                println!("Every other entry, grant, rule and pending request stays as it is.");
+                (count, digest)
             } else {
                 client
                     .import_catalog(file, Some((pool, pin.clone())), commit)
