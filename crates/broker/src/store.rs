@@ -111,10 +111,10 @@ async fn connect(deployment: &Deployment, used: For, new: bool) -> Result<PgPool
                 let exists: bool = sqlx::query_scalar(HAS_IDENTITY)
                     .bind(expected.schema()).fetch_one(&mut *conn).await?;
                 // Migration 0009 makes version 2 of version 1, 0010 version 3 of that, 0011
-                // version 4, 0012 version 5, 0014 version 6 and 0015 version 7. Some commands run
-                // before them: `missing_migration` stops the others.
+                // version 4, 0012 version 5, 0014 version 6, 0015 version 7 and 0016 version 8. Some
+                // commands run before them: `missing_migration` stops the others.
                 let ours = exists && sqlx::query_scalar(
-                    "SELECT EXISTS (SELECT 1 FROM broker_identity WHERE version IN (1,2,3,4,5,6,7) AND deployment=$1)")
+                    "SELECT EXISTS (SELECT 1 FROM broker_identity WHERE version IN (1,2,3,4,5,6,7,8) AND deployment=$1)")
                     .bind(expected.id().as_str()).fetch_one(&mut *conn).await?;
                 if !ours {
                     // An unrecognized connection must never resolve a broker table, even
@@ -208,13 +208,16 @@ pub async fn initialize() -> Result<(PgPool, Deployment)> {
     sqlx::raw_sql(include_str!("../postgres/0014_approvers.sql"))
         .execute(&mut *tx)
         .await?;
-    sqlx::raw_sql(include_str!("../postgres/0015_approver_devices.sql"))
+    sqlx::raw_sql(include_str!("../postgres/0015_tailscale_children.sql"))
+        .execute(&mut *tx)
+        .await?;
+    sqlx::raw_sql(include_str!("../postgres/0016_approver_devices.sql"))
         .execute(&mut *tx)
         .await?;
     sqlx::query("INSERT INTO broker_run_time (id,secs) VALUES(1,0)")
         .execute(&mut *tx)
         .await?;
-    sqlx::query("INSERT INTO broker_identity (version,deployment,audience) VALUES(7,$1,$2)")
+    sqlx::query("INSERT INTO broker_identity (version,deployment,audience) VALUES(8,$1,$2)")
         .bind(deployment.id().as_str())
         .bind(Audience::random().as_str())
         .execute(&mut *tx)
@@ -370,10 +373,18 @@ pub enum MissingMigration {
         self.upgrade_section()
     )]
     Approvers,
-    /// There is no table for approver devices.
+    /// There is no table for the Tailscale identities of calls.
     #[error(
         "the database lacks migration 0015. With warden stopped, apply \
-         crates/broker/postgres/0015_approver_devices.sql and its grants as the owner of the \
+         crates/broker/postgres/0015_tailscale_children.sql and its grant as the owner of the \
+         schema: see \"{}\" in docs/upgrading.md",
+        self.upgrade_section()
+    )]
+    TailscaleChildren,
+    /// There is no table for approver devices.
+    #[error(
+        "the database lacks migration 0016. With warden stopped, apply \
+         crates/broker/postgres/0016_approver_devices.sql and its grant as the owner of the \
          schema: see \"{}\" in docs/upgrading.md",
         self.upgrade_section()
     )]
@@ -390,6 +401,7 @@ impl MissingMigration {
             Self::OperationNotSent
             | Self::FederationKinds
             | Self::Approvers
+            | Self::TailscaleChildren
             | Self::ApproverDevices => "Upgrading from 0.38.0",
         }
     }
@@ -427,8 +439,9 @@ pub(crate) async fn missing_migration(
             Some(4) => Some(MissingMigration::OperationNotSent),
             Some(5..) if !has_kinds => Some(MissingMigration::FederationKinds),
             Some(5) => Some(MissingMigration::Approvers),
-            Some(6) => Some(MissingMigration::ApproverDevices),
-            Some(7..) => None,
+            Some(6) => Some(MissingMigration::TailscaleChildren),
+            Some(7) => Some(MissingMigration::ApproverDevices),
+            Some(8..) => None,
         }
     })
 }
@@ -498,6 +511,7 @@ pub async fn open_audit_log(deployment: &Deployment, read_only: bool) -> Result<
             | MissingMigration::OperationNotSent
             | MissingMigration::FederationKinds
             | MissingMigration::Approvers
+            | MissingMigration::TailscaleChildren
             | MissingMigration::ApproverDevices,
         ) => Ok(pool),
     }

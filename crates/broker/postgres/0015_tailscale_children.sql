@@ -27,25 +27,28 @@ BEGIN
     -- no broker, and no row to wait for.
     PERFORM pg_sleep(5) FROM broker_identity;
 
-    -- Phones whose key the owner confirmed with the passkey, each by that key.
-    CREATE TABLE approver_devices (
-        id TEXT PRIMARY KEY,
-        kind TEXT NOT NULL CHECK (kind = 'phone'),
-        label TEXT NOT NULL,
-        -- 0x04, X and Y of a P-256 point. For ever: a removed key is never enrolled again.
-        public_key BYTEA NOT NULL UNIQUE CHECK (octet_length(public_key) = 65),
-        -- Fingerprint of the receipt key the device learned. Another key ends the device.
-        receipt_key TEXT NOT NULL,
-        -- The app that carried the enrolment. Removing it does not remove the device.
-        app_id TEXT NOT NULL REFERENCES trusted_apps(id),
-        passkey_id TEXT NOT NULL,
-        created_at BIGINT NOT NULL,
-        removed_at BIGINT
+    -- The Tailscale identity of each approved call to a tailnet: see `tailscale/children.rs`.
+    CREATE TABLE tailscale_children (
+        request_id TEXT PRIMARY KEY REFERENCES requests(id),
+        -- The name of the target.
+        target TEXT NOT NULL,
+        -- Its ID at Tailscale, which is stored before warden asks for a token of it.
+        child_id TEXT,
+        -- The scope or the tag that the call needed and warden may not give, if that ended it.
+        missing TEXT,
+        noted_at BIGINT NOT NULL,
+        -- Until when a token of it can work. Without it, there is no such token.
+        token_until BIGINT,
+        -- When to try again to delete it, as its call is over and Tailscale refused.
+        delete_after BIGINT,
+        -- When warden knew that there is none, or none any more.
+        deleted_at BIGINT
     );
 
-    -- An earlier broker cannot read the entry for an enrolment, so it must not run on this
-    -- database. It looks for the versions that it knows, and without one uses no table of this
-    -- schema. Keep this last: version 7 says that all of the above is done.
+    -- An earlier broker would not delete the identities that this one left, nor say in History that
+    -- the token of a call may still work, so it must not run on this database. It looks for the
+    -- versions that it knows, and without one uses no table of this schema. Keep this last: version
+    -- 7 says that all of the above is done.
     ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check;
     UPDATE broker_identity SET version = 7;
     ALTER TABLE broker_identity

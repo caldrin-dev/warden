@@ -3,7 +3,7 @@ use super::{
     json, setup, token,
 };
 use serde_json::Value;
-use warden_broker::operation::nomad::Reply;
+use warden_broker::operation::Reply;
 
 const UNPLACED: &str = "why a group could not be placed";
 

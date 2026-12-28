@@ -116,6 +116,7 @@ pub(crate) use self::ended::{Ended, NotPending};
 pub use self::github_permissions::{InstallationCheck, StoredPermissions};
 pub use self::github_scope::{GithubPending, ReplacedGrant, Resolution, ScopedRepository};
 pub use self::github_token::{ActiveGithubToken, GithubLookup, MINTS_PER_HOUR};
+pub(crate) use self::limits::Place;
 use self::limits::Refusals;
 pub use self::limits::{LimitRefusal, RequestLimits};
 pub use self::link_hash::LinkHash;

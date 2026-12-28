@@ -282,7 +282,7 @@ not at all, refuses while a broker runs, and waits 5 seconds for one that just l
 
 [0013_federation_kinds.sql](../crates/broker/postgres/0013_federation_kinds.sql) lets the policy
 catalog hold two more kinds of entry: `warden:issuer`, [warden's own issuer](1password-items.md#issuer),
-and `warden:tailscale`, which nothing uses yet. It changes one constraint of
+and `warden:tailscale`, a [Tailscale target](1password-items.md#tailscale-target). It changes one constraint of
 `warden_catalog.entries`, and no row. The catalog's digest stays the same.
 
 It does nothing where there is no catalog, as with a file-backed installation, or where the catalog
@@ -328,7 +328,29 @@ entry in the audit log for its approval. To go back, see [Going back to
 
 ### Migration 0015
 
-[0015_approver_devices.sql](../crates/broker/postgres/0015_approver_devices.sql) adds the table
+[0015_tailscale_children.sql](../crates/broker/postgres/0015_tailscale_children.sql) adds the table
+`tailscale_children`, for the identity that warden makes at Tailscale [for each approved
+call](proxy-operation.md#how-a-call-to-tailscale-is-sent). A row has the request, the name of the target, when the
+broker was about to make the identity, its ID, until when a token of it can work, when to try again a deletion
+that Tailscale refused, when it was deleted, and the scope or tag that Tailscale or warden refused, if one was.
+It never has a token. A token may still work only if the row has a time until when, and none of deletion.
+A row without either is of an identity that Tailscale may have made without saying so, and warden got no token of it.
+
+It deletes nothing. The service role needs `SELECT`, `INSERT` and `UPDATE` on it, and no `DELETE`:
+
+```sql
+GRANT SELECT, INSERT, UPDATE ON warden.tailscale_children TO run_warden;
+```
+
+Last, it changes `broker_identity.version` from 6, which 0014 sets, to 7, the only value that the table
+then takes until 0016. Fresh installations and offline SQLite imports apply it themselves. For an existing
+installation, apply it as 0014 is, after it and before you start the new broker, as [Upgrading from
+0.38.0](upgrading.md#upgrading-from-0380) says. Without it, the new release refuses what it refuses [without
+0010](#migration-0010), and names this file.
+
+### Migration 0016
+
+[0016_approver_devices.sql](../crates/broker/postgres/0016_approver_devices.sql) adds the table
 `approver_devices`, with a row for each [approver device](approver-devices.md) that the owner enrolled: what
 its app calls it, its public key, the fingerprint of the receipt key that it learned, the app that carried
 its enrolment, the passkey that confirmed it, and when. Nothing in it is secret. A row stays when the
@@ -340,19 +362,14 @@ It deletes nothing. The service role needs `SELECT`, `INSERT` and `UPDATE` on it
 GRANT SELECT, INSERT, UPDATE ON warden.approver_devices TO run_warden;
 ```
 
-Last, it changes `broker_identity.version` from 6, which 0014 sets, to 7, the only value that the table
-then takes: that says that all of it is applied. Fresh installations and offline SQLite imports apply it
-themselves.
-
-For an existing installation, apply it once, as the schema owner, with the state schema first on the
-search path, while the broker is stopped, after 0014 and before you start the new broker, as [Upgrading
-from 0.38.0](upgrading.md#upgrading-from-0380) says. As 0014 does, it is applied whole or not at all,
-refuses while a broker runs, waits 5 seconds for one that just lost its connection, and has no other limit
-but 30 seconds for each lock.
+Last, it changes `broker_identity.version` from 7, which 0015 sets, to 8, the only value that the table
+then takes. Fresh installations and offline SQLite imports apply it themselves. For an existing
+installation, apply it as 0014 is, after 0015 and before you start the new broker, as [Upgrading from
+0.38.0](upgrading.md#upgrading-from-0380) says. Without it, the new release refuses what it refuses [without
+0010](#migration-0010), and names this file.
 
 0.38.0, which refuses the database from 0012 on, cannot read the entries in the audit log for an
-approver device either. To go back, see [Going back to 0.38.0](upgrading.md#going-back-to-0380). Without
-0015, the new release refuses what it refuses [without 0010](#migration-0010), and names this file.
+approver device either. To go back, see [Going back to 0.38.0](upgrading.md#going-back-to-0380).
 
 ## Proxy operation records
 

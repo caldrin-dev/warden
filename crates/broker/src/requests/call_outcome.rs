@@ -10,7 +10,7 @@ use super::RequestError;
 use crate::operation::EndedBy;
 
 /// What became of an approved call.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct CallOutcome {
     pub sent: Sent,
     /// Whether nothing more can happen to it.
@@ -21,6 +21,12 @@ pub(crate) struct CallOutcome {
     pub registration: Sent,
     /// The reads of a deployment that were answered after its registration.
     pub reads: i64,
+    /// The scope or the tag that warden could not give the token of the call, so that it was
+    /// not sent.
+    pub missing: Option<String>,
+    /// Until when the token of the call can still work, as the identity it is of is not known
+    /// to be deleted.
+    pub token_until: Option<i64>,
 }
 
 /// How far one call to the provider went.
@@ -85,8 +91,8 @@ const fn doubt(status: u16) -> &'static str {
 }
 
 impl CallOutcome {
-    /// Read from a row of History. `None` if no call was approved.
-    pub(super) fn read(row: &PgRow) -> Result<Option<Self>, RequestError> {
+    /// Read from a row of History, as it is `now`. `None` if no call was approved.
+    pub(super) fn read(row: &PgRow, now: i64) -> Result<Option<Self>, RequestError> {
         let Some(phase) = row.try_get::<Option<&str>, _>("call_phase")? else {
             return Ok(None);
         };
@@ -104,7 +110,10 @@ impl CallOutcome {
             Some(_) => Sent::Answered(200),
         };
         let answered: i64 = row.try_get("steps_answered")?;
+        let token_until: Option<i64> = row.try_get("token_until")?;
         Ok(Some(Self {
+            missing: row.try_get("missing")?,
+            token_until: token_until.filter(|until| *until > now),
             sent: Sent::of(
                 phase,
                 row.try_get("http_status")?,
@@ -119,8 +128,20 @@ impl CallOutcome {
     }
 
     /// What became of `call`. Unanswered means that nobody knows whether it took effect once
-    /// nothing more can happen to it. For a deployment this says which step it was.
+    /// nothing more can happen to it. For a deployment this says which step it was. A token of
+    /// the call that can still work is told too.
     pub(crate) fn words(&self, call: &OperationAccess) -> String {
+        let became = self.became(call);
+        let until = self.token_until.map(jiff::Timestamp::from_second);
+        let Some(Ok(until)) = until else {
+            return became;
+        };
+        let became = became.trim_end_matches('.');
+        let until = until.strftime("%Y-%m-%d %H:%M");
+        format!("{became}. Its token may still work until {until} UTC.")
+    }
+
+    fn became(&self, call: &OperationAccess) -> String {
         let provider = call.provider.name();
         let unanswered = |what: &str| match (self.over, self.restarted) {
             (false, _) => format!("{what} started, no answer yet"),
@@ -130,7 +151,13 @@ impl CallOutcome {
             ),
         };
         match (self.sent, self.registration) {
-            (Sent::Refused(status), _) => not_sent(provider, status),
+            (Sent::Refused(status), _) => match &self.missing {
+                Some(missing) => format!(
+                    "Not sent: warden may not give {missing} in {provider}. Nothing was changed. You \
+                     can ask again once warden's parent identity there has it."
+                ),
+                None => not_sent(provider, status),
+            },
             (_, Sent::Refused(status)) => format!("Registration: {}", not_sent(provider, status)),
             (_, Sent::Unanswered) => unanswered("Registration"),
             (_, Sent::Answered(status)) => match (refusal(provider, status), self.reads) {

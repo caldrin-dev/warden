@@ -360,9 +360,14 @@ class Catalog(unittest.TestCase):
                 pg.execute("SELECT version FROM broker_identity").fetchall(), [(6,)]
             )
             self.assertEqual(invoke("--verify", revision).returncode, 0)
-            pg.execute((steps / "0015_approver_devices.sql").read_text())
+            pg.execute((steps / "0015_tailscale_children.sql").read_text())
             self.assertEqual(
                 pg.execute("SELECT version FROM broker_identity").fetchall(), [(7,)]
+            )
+            self.assertEqual(invoke("--verify", revision).returncode, 0)
+            pg.execute((steps / "0016_approver_devices.sql").read_text())
+            self.assertEqual(
+                pg.execute("SELECT version FROM broker_identity").fetchall(), [(8,)]
             )
             self.assertEqual(invoke("--verify", revision).returncode, 0)
             revision = self.extend(server, pg, env, invoke, revision, file, proposal)

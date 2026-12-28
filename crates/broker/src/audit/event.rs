@@ -828,6 +828,16 @@ pub enum AuditEvent {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         http_status: Option<u16>,
     },
+    /// The Tailscale identity that warden makes for one approved call. Its token is never here.
+    TailscaleChild {
+        /// `created`, `deleted` once its call is over, or `swept` if it was left. One that
+        /// Tailscale made without telling warden has no `created`.
+        outcome: String,
+        /// The request of the call.
+        request_id: Id,
+        /// Its ID at Tailscale.
+        child: String,
+    },
     /// Owner removed a saved proxy decision. No longer written: kept to read the logs of
     /// earlier brokers.
     ProxyRuleStopped { rule: Id },

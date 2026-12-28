@@ -423,19 +423,27 @@ fn history_says_what_became_of_a_call() {
         (READ, ANSWERED, "Completed"),
         (
             READ,
-            unanswered,
+            unanswered.clone(),
             "Call outcome unknown: it may have been carried out",
         ),
-        (READ, live(unanswered), "Call started, no answer yet"),
-        (READ, unsent, "Never sent"),
-        (READ, live(unsent), "Not sent yet"),
-        (DEPLOY, live(unanswered), "Plan started, no answer yet"),
+        (
+            READ,
+            live(unanswered.clone()),
+            "Call started, no answer yet",
+        ),
+        (READ, unsent.clone(), "Never sent"),
+        (READ, live(unsent.clone()), "Not sent yet"),
         (
             DEPLOY,
-            unanswered,
+            live(unanswered.clone()),
+            "Plan started, no answer yet",
+        ),
+        (
+            DEPLOY,
+            unanswered.clone(),
             "Plan outcome unknown, job never registered",
         ),
-        (DEPLOY, unsent, "Never sent"),
+        (DEPLOY, unsent.clone(), "Never sent"),
         (DEPLOY, ANSWERED, "Planned, job never registered"),
         (DEPLOY, live(ANSWERED), "Planned, not registered yet"),
         (
@@ -455,7 +463,7 @@ fn history_says_what_became_of_a_call() {
         ),
         (
             DEPLOY,
-            restarted(unanswered),
+            restarted(unanswered.clone()),
             "Plan outcome unknown, the broker restarted, job never registered",
         ),
     ] {

@@ -21,11 +21,13 @@ enum Named {
 impl Action {
     /// Each action that an agent can ask for by its name alone, with what its resource is.
     pub(in crate::operation) fn names() -> String {
-        names::list(|action: &Self| match action.named() {
-            Named::Nothing => "",
-            Named::Job => " JOB",
-            Named::Node => " NODE",
-            Named::Variable => " VARIABLE",
+        names::list(|action: &Self| {
+            Some(match action.named() {
+                Named::Nothing => "",
+                Named::Job => " JOB",
+                Named::Node => " NODE",
+                Named::Variable => " VARIABLE",
+            })
         })
     }
 

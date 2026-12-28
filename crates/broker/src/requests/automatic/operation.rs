@@ -10,6 +10,7 @@ use warden_broker_proto::{AgentName, Id, TargetName};
 
 use super::{PreparedRules, Rule, RuleScope, RuleTarget, enrolled_key, extras_slot, refused};
 use crate::operation::permission::{Permission, Place};
+use crate::policy::PolicyError;
 use crate::requests::{DailyUse, LimitRefusal, RequestError, Requests, sha256_hex};
 
 /// What the owner is told of a rule in review whose calls the broker would refuse now.
@@ -271,7 +272,8 @@ impl Requests {
         scope: &OperationScope,
     ) -> Result<OperationScope, RequestError> {
         let place = (&scope.project, &scope.repository, &scope.target);
-        let launches = self.launches_to(&saved.agent, place).await?;
+        let tailnet = scope.place.tailnet.as_deref();
+        let launches = self.launches_to(&saved.agent, place, tailnet).await?;
         let (policy_revision, origin, destination) =
             launches.ok_or_else(|| refused(NOT_ALLOWED))?;
         Ok(OperationScope {
@@ -283,8 +285,9 @@ impl Requests {
     }
 
     /// Where the launches of `agent` in `place` go now: the revision and the origin of the
-    /// launcher policy that lets it launch there, and the destination of the target. `None` if
-    /// no policy does, or the target has another origin.
+    /// launcher policy that lets it launch there, and the destination of the target, which is
+    /// `tailnet` or a Nomad cluster. `None` if no policy does, or the target has another origin
+    /// or is another tailnet.
     ///
     /// # Errors
     /// Failures of the storage or of the secret backend.
@@ -292,6 +295,7 @@ impl Requests {
         &self,
         agent: &AgentName,
         place: (&Id, &RepoName, &TargetName),
+        tailnet: Option<&str>,
     ) -> Result<Option<(i64, String, Digest)>, RequestError> {
         let mut conn = self.pool.acquire().await?;
         let Some(key) = enrolled_key(&mut conn, agent).await? else {
@@ -301,12 +305,27 @@ impl Requests {
             return Ok(None);
         };
         drop(conn);
-        let management = self.backend.nomad_management(place.2).await?;
-        if management.origin() != origin {
-            return Ok(None);
-        }
-        let destination = management.destination().parse();
-        Ok(destination.ok().map(|found| (revision, origin, found)))
+        let (is_enrolled, destination) = if let Some(tailnet) = tailnet {
+            let target = match self.backend.tailscale(place.2).await {
+                Ok(target) => target,
+                // It can be a cluster, or gone.
+                Err(PolicyError::NotFound(_)) => return Ok(None),
+                Err(e) => return Err(e.into()),
+            };
+            let found = target.origin.origin().ascii_serialization();
+            (
+                found == origin && target.tailnet == tailnet,
+                target.destination.parse(),
+            )
+        } else {
+            let management = self.backend.nomad_management(place.2).await?;
+            (
+                management.origin() == origin,
+                management.destination().parse(),
+            )
+        };
+        let destination = destination.ok().filter(|_| is_enrolled);
+        Ok(destination.map(|found| (revision, origin, found)))
     }
 }
 

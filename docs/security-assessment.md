@@ -8,10 +8,22 @@ yet**: warden accepts no decision from one, so no access follows from an enrolme
 so what is enrolled now matters: risk 1 includes an approver device that was compromised when it was
 enrolled, whose key outlives cleaning it until the owner removes it. The owner gets a notification of each
 enrolment. The receipt key is now used, to sign the answer that says so: whoever has it can make an approver
-device believe that it is enrolled, and gets no access. An app with the role
-can keep others from enrolling, by filling the four places. No rating changes. The audit log has two new
-events, `approver_device_enrolled` and `approver_device_removed`. The state version rises to 7, and
-going back means restoring the backup. See [the threat model](threat-model.md#approval-binding).
+device believe that it is enrolled, and gets no access. An app with the role can keep others from enrolling,
+by filling the four places. No rating changes. The audit log has two new events, `approver_device_enrolled`
+and `approver_device_removed`. The state version rises to 8, and going back means restoring the backup. See
+[the threat model](threat-model.md#approval-binding).
+
+**2026-12-27, sending a Tailscale call.** An agent can ask for a call to a tailnet that the owner set up as a
+target. For each approved call the broker signs in as the parent, makes a child identity with exactly the
+scopes and tags of that call, sends the call with the child's token and deletes the child. What is new is that
+a broker that cannot delete a child leaves a token that works for up to an hour, with the scopes and tags of
+that one call. Only the broker had it, and it is not stored. The broker tries again within ten minutes, usually after one, and
+History and doctor show it. A call that warden does not know gets nearly the whole ceiling, and its page says so
+in red. An auth key or an invite link in an answer goes to the agent and outlives the call. This is part
+of risks 1, 8 and 10, whose ratings do not change: the owner decides each call or type of call, and chooses
+the parent's scopes. The state version rises to 7, so 0.38.0 refuses the database, and going back means
+restoring the backup. It was tested against a fake of Tailscale's API, not yet against the service. See
+[the threat model](threat-model.md#calls-to-tailscale).
 
 **2026-12-27, the Tailscale target.** warden can sign in to a tailnet as a standing parent identity,
 by a pass of its own issuer, and reads every ten minutes what that identity may give a call. No agent can ask

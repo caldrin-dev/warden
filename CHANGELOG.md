@@ -7,9 +7,9 @@ All notable changes to this project are recorded here. The format follows
 ## [Unreleased]
 
 **Schedule a stopped upgrade.** Stop the broker, back up the database, apply migrations 0012 to
-0015, with the grant for the tables of 0014 and 0015, then start the new version. Follow [the upgrade
+0016, the last three with their grant, then start the new version. Follow [the upgrade
 steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380) in order. The new broker does not
-start without all four, and 0.38.0 refuses the database once 0012 is applied. **The backup made before is
+start without all five, and 0.38.0 refuses the database once 0012 is applied. **The backup made before is
 the only way back**, and going back loses what happened since.
 
 ### Added
@@ -27,7 +27,7 @@ the only way back**, and going back loses what happened since.
   behind **Manage approver devices** on Access, and confirm with your passkey. warden then notifies you. The
   page, and `warden-server approver-device list` and `remove <id>`, show and remove the phones. **A phone cannot
   approve anything yet**: this version only enrolls it. The new broker needs
-  [migration 0015](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380).
+  [migration 0016](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380).
 - warden can have a signing identity of its own, an [issuer](https://github.com/caldrin-dev/warden/blob/main/docs/1password-items.md#issuer)
   that other services can trust without a stored secret. It is one 1Password item. `warden-server issuer
   files <dir>` writes its two public files, for you to publish, and `warden-server doctor` checks what is
@@ -35,10 +35,14 @@ the only way back**, and going back loses what happened since.
   item has, stops the whole broker at its next start: run doctor after you add or change it.
 - warden can sign in to a tailnet with that issuer, by a [Tailscale
   target](https://github.com/caldrin-dev/warden/blob/main/docs/1password-items.md#tailscale-target) that holds no secret. Doctor and
-  `warden list` show the most that a call to it can be given. No agent can ask for a call yet.
-- Approval pages can say what a call to Tailscale's API does, warn when it is dangerous and list what
-  a new or changed key can do. A call that warden cannot fully read is shown as unknown, in red. No
-  target can be a tailnet yet, so no such call can be made. See [Tailscale
+  `warden list` show the most that a call to it can be given.
+- The broker can send a call to Tailscale's API that you approve, once or with a rule. Each call gets an
+  identity of its own, with only the scopes and tags that it needs, which is deleted after it. History says
+  if its token may still work, and the new doctor check `tailscale.children` lists what is left. `warden launch`
+  cannot be set up for a tailnet yet. The new broker needs [migration
+  0015](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380).
+- Approval pages say what a call to Tailscale's API does, warn when it is dangerous and list what
+  a new or changed key can do. A call that warden cannot fully read is shown as unknown, in red. See [Tailscale
   calls](https://github.com/caldrin-dev/warden/blob/main/docs/proxy-operation.md#tailscale-calls).
 - A trusted app can [sign calls](docs/trusted-apps.md#calling-warden) with its key, as agents do.
   `GET /v1/apps/self` tells it which roles it holds, and until when. It is refused everywhere else.

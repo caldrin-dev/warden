@@ -227,7 +227,13 @@ mod tests {
             (
                 "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
                  UPDATE broker_identity SET version = 6",
-                "0015_approver_devices.sql",
+                "0015_tailscale_children.sql",
+                "Upgrading from 0.38.0",
+            ),
+            (
+                "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
+                 UPDATE broker_identity SET version = 7",
+                "0016_approver_devices.sql",
                 "Upgrading from 0.38.0",
             ),
         ] {
