@@ -10,6 +10,7 @@ use wiremock::{Mock, ResponseTemplate};
 
 use crate::common::pinned_deployment::{Deployment, SECRET, item, nomad, revision, rsa, said};
 
+mod launcher;
 mod refused;
 
 /// 2100-01-01 00:00:00 UTC.
