@@ -6,6 +6,12 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The project page describes what warden does today, with current screenshots. It said that an SSH certificate lasts at
+  most 4 hours. **A certificate lasts for the window that you approve, up to 365 days**, and cannot be revoked on its
+  hosts before that.
+
 ### Added
 
 - A launcher can [call a

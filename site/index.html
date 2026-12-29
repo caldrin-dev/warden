@@ -84,7 +84,7 @@
     <div class="hero-copy">
       <p class="chip"><span class="dot" aria-hidden="true"></span>Early, before 1.0, with no independent security review</p>
       <h1 id="pitch"><span>Your agent asks.</span> <span>You approve from your phone.</span> <span>The grant expires.</span></h1>
-      <p class="lede">warden is a self-hosted approval broker for AI agents and scripts. An agent asks for SSH or API access and says why. You approve with a passkey for a time window, the agent gets that access and no reusable key for your systems, and what warden does goes in an audit log. When the window ends, API calls are refused and relay sessions close. In SSH certificate mode new logins stop, but a session already open keeps running.</p>
+      <p class="lede">warden is a self-hosted approval broker for AI agents and scripts. An agent asks for access to a server, an API or a GitHub repository and says why. You approve with a passkey for a time window, and what warden does goes in an audit log. The agent gets that access and no reusable key for your systems, except a GitHub token that lasts an hour. When the window ends, API calls are refused and relay sessions close. In SSH certificate mode new logins stop, but a session already open keeps running.</p>
       <p class="cta">
         <a class="btn primary" href="#start">Try the demo</a>
         <a class="btn ghost" href="https://github.com/caldrin-dev/warden/blob/main/docs/threat-model.md">Read the threat model</a>
@@ -93,7 +93,7 @@
     <figure class="phone hero-phone">
       <picture>
         <source srcset="img/approve-ssh-relay-dark.webp" media="(prefers-color-scheme: dark)">
-        <img src="img/approve-ssh-relay-light.webp" width="600" height="1298" fetchpriority="high" alt="warden's approval page on a phone. build-agent asks for ssh deploy@switch-01 through the warden relay. Below are the fingerprint exquisite-nautically-cakewalk-oscillator-angelfish, with ab01-cd01-ef01 in hex, presets for 15 minutes, 1 day and 30 days and a duration field, and the buttons Approve with passkey and Deny.">
+        <img src="img/approve-ssh-relay-light.webp" width="600" height="1298" fetchpriority="high" alt="warden's approval page on a phone, headed: Allow build-agent to run commands on switch-01? Below are SSH as deploy via the warden relay, the badge Can modify: files and services, the reason Deploy the nightly build, access for 30 minutes, the fingerprint exquisite-nautically-cakewalk-oscillator-angelfish, and the buttons Deny, Approve once and Always approve.">
       </picture>
     </figure>
   </div>
@@ -107,7 +107,7 @@
     <div class="why-grid">
       <article class="card">
         <h3>A reusable key on the agent's machine</h3>
-        <p>An SSH key, API token or vault service account token works unattended. It also works for anything, at any time, and the agent, or whatever compromises it, holds it for good. warden exists because that is not an acceptable price for never getting stuck: no SSH key, API token or target password on the agent's machine, and no standing access by default. An operator can enrol a trusted device through Tailscale Serve and allow repeated GETs to exact URLs. Every process on that device shares its authority.</p>
+        <p>An SSH key, API token or vault service account token works unattended. It also works for anything, at any time, and the agent, or whatever compromises it, holds it for good. warden exists because that is not an acceptable price for never getting stuck: no SSH key, API token or target password on the agent's machine, and no standing access unless you set it up.</p>
       </article>
       <article class="card">
         <h3>Approving each use at the computer</h3>
@@ -115,7 +115,8 @@
       </article>
       <article class="answer">
         <h3>warden moves the approval to your phone</h3>
-        <p>The agent asks for one piece of access, with a stated goal and a proposed duration. You can edit it, approve it, or deny it from wherever you are. Secrets stay in your vault and on your warden server (on the server alone with the weaker local backend). It still needs a person: if nobody answers, the request ends, after 30 minutes by default, or about two minutes after nothing waits for it any more, and the agent has to ask again. You can approve a grant for 1 minute to 365 days. If you are asleep, the agent waits.</p>
+        <p>The agent asks for the access it needs, with a stated goal and a proposed duration. You can change the duration, approve, or deny from wherever you are. Secrets stay in your vault and on your warden server (on the server alone with the weaker local backend).</p>
+        <p>Before long work, the agent can check what it is missing and ask for all of it at once, while you are still there. For access that comes back often, you can save a rule. Anything else still needs a person: if nobody answers, the request ends, after 30 minutes by default, and the agent has to ask again. If you are asleep, the agent waits.</p>
       </article>
     </div>
   </div>
@@ -129,7 +130,7 @@
     <ol class="flow">
       <li class="step half">
         <h3>The agent asks</h3>
-        <p>It names the access, the window and the goal, then waits. warden checks the request against your policy, in the PostgreSQL catalog. Without <code class="nb">--methods</code>, an API request is read-only.</p>
+        <p>It names the access, the window and the goal, then waits. warden refuses what your policy does not allow, before you are asked. Without <code class="nb">--methods</code>, an API request is read-only.</p>
         <figure class="cmd">
           <figcaption>On the agent's machine</figcaption>
 <pre><code>warden request api home-api \
@@ -150,31 +151,31 @@
       </li>
       <li class="step third">
         <h3>You approve with a passkey</h3>
-        <p>The page shows the goal, the exact access and a fingerprint to compare with the agent's. Edit the requested duration from 1 minute to 365 days, or tap a preset for 15 minutes, 1 day, or 30 days.</p>
+        <p>The page shows the access, whether it can modify anything, the agent's reason and a fingerprint to compare with the agent's. Set the duration, from 1 minute to 365 days. You can leave out some of the API methods, or some GitHub repositories and permissions. <strong>Approve once</strong> covers this request. <strong>Always approve…</strong> lets you review a rule that also approves the same access next time.</p>
         <figure class="phone">
           <picture>
             <source srcset="img/approve-api-read-only-dark.webp" media="(prefers-color-scheme: dark)">
-            <img src="img/approve-api-read-only-light.webp" width="600" height="1298" loading="lazy" decoding="async" alt="The approval page for an API request. build-agent asks to use secret home-api for GET on https://api.example.com/v1/devices/, with a Read-only badge. Below are the fingerprint exquisite-nautically-cakewalk-oscillator-angelfish, with ab01-cd01-ef01 in hex, presets for 15 minutes, 1 day and 30 days and a duration field, and the buttons Approve with passkey and Deny.">
+            <img src="img/approve-api-read-only-light.webp" width="600" height="1298" loading="lazy" decoding="async" alt="The approval page for an API request, headed: Allow build-agent to make API calls? It would use secret home-api for GET on https://api.example.com/v1/devices/, with a Read-only badge. Below are the reason Read device status, access for 1 hour, the fingerprint exquisite-nautically-cakewalk-oscillator-angelfish, and the buttons Deny, Approve once and Always approve.">
           </picture>
         </figure>
       </li>
       <li class="step third">
         <h3>The agent gets that access</h3>
-        <p>Only what you approved, for the window you chose. Your grants page shows what is active, with open relay sessions and calls in flight, and lets you revoke.</p>
+        <p>Only what you approved, for the window you chose. Your Access page shows what is active, with open relay sessions and calls in flight, and the rules you saved. Revoke a grant there, or remove a rule.</p>
         <figure class="phone">
           <picture>
             <source srcset="img/grants-live-dark.webp" media="(prefers-color-scheme: dark)">
-            <img src="img/grants-live-light.webp" width="600" height="1298" loading="lazy" decoding="async" alt="The Active grants page. One card shows ssh deploy@switch-01 through the warden relay, ending in 30 minutes, with 2 sessions open and the bytes each one moved. A second card shows secret home-api with a Can modify: POST badge. Each card has a Revoke button.">
+            <img src="img/grants-live-light.webp" width="600" height="1298" loading="lazy" decoding="async" alt="The Access page, under Active now. One card shows build-agent on switch-01, running commands as deploy via the warden relay, ending in 30 minutes, with 2 sessions open, the bytes each one moved, and the buttons Details and Revoke grant. A second card shows secret home-api with a Can modify: POST badge.">
           </picture>
         </figure>
       </li>
       <li class="step third">
         <h3>What warden does is audited</h3>
-        <p>Requests, decisions, relay sessions and API calls go to a hash-chained log. Certificate logins appear in the target's own log. <code>warden-server audit verify</code> detects an edited, reordered or removed entry before the last one. Your history page lists agent requests. The audit log also records native controller operations.</p>
+        <p>Requests, decisions, relay sessions and API calls go to a hash-chained log. Certificate logins appear in the target's own log. <code>warden-server audit verify</code> detects an edited, reordered or removed entry before the last one. Your History page lists each request, what you decided and how it ended.</p>
         <figure class="phone">
           <picture>
             <source srcset="img/history-dark.webp" media="(prefers-color-scheme: dark)">
-            <img src="img/history-light.webp" width="600" height="1298" loading="lazy" decoding="async" alt="The History page. One card shows the time, the agent, a long goal, the access api:home-api, its fingerprint, the status approved and a window of 15 minutes. The next card starts below it, for build-agent with the goal: Deploy the nightly build.">
+            <img src="img/history-light.webp" width="600" height="1298" loading="lazy" decoding="async" alt="The History page, with a filter at the top. One card shows the agent, the time, the access api:home-api for GET on /v1/devices/, a long goal, the status Approved and a Request details line to open. The next card starts below it, for build-agent and deploy@switch-01.">
           </picture>
         </figure>
       </li>
@@ -185,8 +186,8 @@
 <section id="uses" class="band" aria-labelledby="uses-h">
   <div class="wrap">
     <p class="label">Use cases</p>
-    <h2 id="uses-h">Three kinds of access</h2>
-    <p class="intro">warden grants these three, one target or secret at a time. Each card ends with what to know before relying on it. warden can also sign an agent's commits, mint it a GitHub token and, once you approve one tag at one commit on your phone, sign and publish that release itself. That token is the exception to the cards below: the agent holds it for an hour, even past the end of its grant, and revoking does not recall it.</p>
+    <h2 id="uses-h">What an agent can ask for</h2>
+    <p class="intro">You choose which of these to set up, and for which servers, services and repositories. Each card ends with what to know before relying on it.</p>
     <div class="use-grid">
       <article class="card use">
         <h3>SSH with no key on the agent's machine</h3>
@@ -201,7 +202,7 @@
         </div>
         <div class="field">
           <p class="label">Limit</p>
-          <p>Revoking stops new use through warden, but an issued certificate stays valid on the host until it expires, at most 4 hours, and a login already open continues after that (<a href="https://github.com/caldrin-dev/warden/issues/35">#35</a>).</p>
+          <p>Revoking stops new use through warden, but an issued certificate stays valid on the host until the end of the window you approved, and a login already open continues after that. So keep these windows short (<a href="https://github.com/caldrin-dev/warden/issues/35">#35</a>).</p>
         </div>
       </article>
       <article class="card use">
@@ -236,6 +237,54 @@
           <p>It needs the <a href="https://github.com/caldrin-dev/warden/blob/main/docs/deployment.md#10-the-sidecar-layout-for-relay-targets">sidecar layout</a>, which is documented but not yet tested end to end. warden uses these credentials, so a compromised warden can expose them.</p>
         </div>
       </article>
+      <article class="card use">
+        <h3>GitHub without a personal token</h3>
+        <p class="access"><code>git push</code></p>
+        <div class="field">
+          <p class="label">How</p>
+          <p>warden issues tokens from a <a href="https://github.com/caldrin-dev/warden/blob/main/docs/github-app.md">GitHub App</a> that you create and install only where agents may work. A grant covers the repositories and permissions you approve, and <code>git</code> and <code>gh</code> get a token for one repository at a time.</p>
+        </div>
+        <div class="field">
+          <p class="label">The agent never sees</p>
+          <p>The App's private key.</p>
+        </div>
+        <div class="field">
+          <p class="label">Limit</p>
+          <p>The token is the one credential that the agent holds. It works for an hour, even if the grant ends or you revoke it. It can also open issues, and probably comment, on public repositories outside the grant.</p>
+        </div>
+      </article>
+      <article class="card use">
+        <h3>Signed commits and releases</h3>
+        <p class="access"><code>warden release tag example-owner/example-repo v1.2.3</code></p>
+        <div class="field">
+          <p class="label">How</p>
+          <p>Under a grant, warden signs the agent's commits. For a release, you approve one tag at one commit after reading its changelog on your phone. warden then signs the tag and publishes the draft release itself.</p>
+        </div>
+        <div class="field">
+          <p class="label">The agent never sees</p>
+          <p>The signing keys, or the token that publishes the release.</p>
+        </div>
+        <div class="field">
+          <p class="label">Limit</p>
+          <p>A signature means that warden signed for that agent, not that you reviewed the change. An agent's ordinary GitHub token can still publish a draft release early.</p>
+        </div>
+      </article>
+      <article class="card use">
+        <h3>Nomad and Tailscale, call by call</h3>
+        <p class="access"><code>warden launch --goal "Check the jobs" -- nomad job status</code></p>
+        <div class="field">
+          <p class="label">How</p>
+          <p>On macOS, <a href="https://github.com/caldrin-dev/warden/blob/main/docs/agent-usage.md#standalone-launcher"><code>warden launch</code></a> runs the Nomad CLI, or a tool such as <code>curl</code> for Tailscale's API, in a sandbox. Each call it makes waits for your approval, unless a rule you saved covers that type of call, and warden sends it with a credential of its own.</p>
+        </div>
+        <div class="field">
+          <p class="label">The agent never sees</p>
+          <p>warden's credential for the cluster or the tailnet.</p>
+        </div>
+        <div class="field">
+          <p class="label">Limit</p>
+          <p>The tool must be a single program: scripts and Terraform do not work. A rule covers a type of call, not its content, so a rule to deploy a job lets the agent change everything in that job.</p>
+        </div>
+      </article>
     </div>
   </div>
 </section>
@@ -252,12 +301,13 @@
       <div class="card">
         <h3><svg class="ico" width="20" height="20" aria-hidden="true"><use href="#i-lock"/></svg>What warden is built to hold</h3>
         <ul class="plain">
-          <li><strong>An agent can only ask.</strong> Your passkey approves a request or an automatic rule. A phone that you enrolled with it can approve ordinary requests too. GitHub installation rules can come from a broker file. Reductions apply automatically and increases require your passkey. The broker operator can also authorize exact device reads at enrolment.</li>
-          <li><strong>Grants are bounded.</strong> A grant lasts for the duration you approve, from 1 minute to 365 days. In SSH certificate mode the time limit is on new logins: a session already open keeps running. A release grant covers one tag at one commit. warden keeps the signing key and records each signature, but a signature means warden signed for that agent, not that you reviewed the change. A GitHub token is the one credential the agent holds: it lasts an hour, covers one repository you approved, and neither revoking the grant nor its expiry recalls one already minted.</li>
+          <li><strong>An agent can only ask.</strong> Your passkey approves a request, or a rule for requests like it. The broker can also accept ordinary approvals signed by a phone that you enrolled with your passkey, but that needs an app, and warden does not come with one.</li>
+          <li><strong>Standing access is your choice.</strong> There is none until you set it up. A rule belongs to one agent, can have an end date, and stops for review if the destination or the agent's key changes. Whoever operates the server can also let a <a href="https://github.com/caldrin-dev/warden/blob/main/docs/trusted-devices.md">trusted device</a> read exact URLs, or let a <a href="https://github.com/caldrin-dev/warden/blob/main/docs/native-controller.md">controller</a> approve its own operations within a fixed ceiling.</li>
+          <li><strong>Grants are bounded.</strong> A grant covers the access you approve, for the duration you approve, from 1 minute to 365 days. At the end, or when you revoke it, warden refuses API calls and closes relay sessions. SSH certificates and GitHub tokens that were already issued are the exceptions.</li>
           <li><strong>The approval page stays off agent machines.</strong> Your tailnet policy grants it to your phone only, so an injected agent cannot put a prompt in front of you on a machine it controls. You set this policy: warden itself only checks that the caller is the owner.</li>
           <li><strong>Nothing on the internet.</strong> warden is reachable only over your tailnet, and refuses requests that arrive through Tailscale Funnel.</li>
           <li><strong>Open source.</strong> MIT or Apache-2.0, written in Rust with <code>unsafe</code> forbidden in its own crates. The <a href="https://github.com/caldrin-dev/warden/blob/main/docs/threat-model.md">threat model</a> is public.</li>
-          <li><strong>Attested releases.</strong> For images from before the transfer, see the <a href="https://github.com/caldrin-dev/warden/blob/main/docs/verifying-releases.md">verification guide</a>. For new images, run
+          <li><strong>Attested releases.</strong> For images from before the project moved to <code class="nb">caldrin-dev</code>, see the <a href="https://github.com/caldrin-dev/warden/blob/main/docs/verifying-releases.md">verification guide</a>. For new images, run
             <figure class="cmd inline">
 <pre><code>gh attestation verify \
   oci://ghcr.io/caldrin-dev/warden:&lt;version&gt; \
@@ -270,12 +320,13 @@
         <h3><svg class="ico" width="20" height="20" aria-hidden="true"><use href="#i-warn"/></svg>What warden does not protect against</h3>
         <ul class="plain">
           <li><strong>Whoever controls the warden host.</strong> Root there can read the CA key and relay credentials (and every secret, with the local backend), rewrite the database and audit log, and issue grants. Keep the host as locked down as the most sensitive thing it reaches.</li>
-          <li><strong>The catalog operator and database administrators.</strong> They control policy and authorization records. The vault supplies credential values.</li>
-          <li><strong>A compromised agent machine, within its approvals.</strong> Code running as the agent's OS user can make requests and use its active grants. A copied agent key works until you revoke the agent, though it cannot approve anything.</li>
+          <li><strong>Whoever controls the policy, the database or the vault.</strong> The operator and database administrators control the policy and the record of what is approved. The vault supplies the credentials.</li>
+          <li><strong>A compromised agent machine, within its approvals.</strong> Code running as the agent's OS user can make requests and use its active grants. A copied agent key works until you revoke the agent, though it cannot approve anything. On a trusted device, every process shares the device's access.</li>
+          <li><strong>A rule used for something else.</strong> A saved rule gives its access again and again without asking you, whatever goal the agent states. Choose <strong>Approve once</strong> when the reason matters each time.</li>
           <li><strong>A grant used for another task.</strong> Grants are not tied to a task, so everything running as that OS user can use them (<a href="https://github.com/caldrin-dev/warden/issues/49">#49</a>).</li>
           <li><strong>A misleading goal you approve.</strong> warden shows the goal, the scope and a fingerprint. It cannot judge whether the goal is honest.</li>
           <li><strong>What happens during the window.</strong> An approved shell or API scope can do anything it permits until the grant ends.</li>
-          <li><strong>Instant revocation everywhere.</strong> Issued certificates last until they expire, open logins to those hosts continue after that, and stopping an API call in flight does not undo what the API already did.</li>
+          <li><strong>Instant revocation everywhere.</strong> Issued certificates last until they expire, open logins to those hosts continue after that, a GitHub token works for up to an hour, and stopping an API call in flight does not undo what the API already did.</li>
           <li><strong>An audit log rewritten whole.</strong> A database administrator can rewrite the whole chain, and a restored older database brings back an older log. warden reports neither, so export the log to somewhere they cannot modify.</li>
         </ul>
       </div>
@@ -328,7 +379,8 @@ target/debug/warden request api demo-api --for 15m \
     <div class="real">
       <div class="real-copy">
         <h3>For a real setup</h3>
-        <p>Run warden with Tailscale, Docker and 1Password on a dedicated Linux server. Each server has one owner who approves requests and can remember specific permissions for each agent or trusted device.</p>
+        <p>Run warden with Tailscale, Docker and 1Password on a dedicated Linux server. Each server has one owner, who approves requests, and can serve many agents.</p>
+        <p>An agent learns what it may ask for, and how, from <code>warden prime</code>. For Claude Code, <a href="https://github.com/caldrin-dev/warden/blob/main/docs/agent-usage.md#the-claude-code-plugin">a plugin</a> runs it at the start of each session and flags shell commands that would go around warden. The plugin catches honest mistakes. It is not a security boundary.</p>
         <p class="cta">
           <a class="btn primary" href="https://github.com/caldrin-dev/warden#quick-start">README quick start</a>
           <a class="btn ghost" href="https://github.com/caldrin-dev/warden/blob/main/docs/deployment.md">Deployment guide</a>
@@ -341,6 +393,7 @@ target/debug/warden request api demo-api --for 15m \
           <li>A Linux host, and to be comfortable running it</li>
           <li>A <a href="https://tailscale.com">Tailscale</a> tailnet</li>
           <li>Docker Engine 28 or later and Compose 2.33 or later</li>
+          <li>PostgreSQL 16 or later, for warden's policy, grants and audit log</li>
           <li>A 1Password account that can run a Connect server (recommended; local files are weaker)</li>
           <li>A phone with a passkey, on the tailnet</li>
           <li>Home Assistant or ntfy for notifications</li>
@@ -361,6 +414,9 @@ target/debug/warden request api demo-api --for 15m \
       <li><a href="https://github.com/caldrin-dev/warden/blob/main/docs/threat-model.md">Threat model</a><span>What warden protects, what it does not, and what it assumes.</span></li>
       <li><a href="https://github.com/caldrin-dev/warden/blob/main/docs/agent-usage.md">Agent usage</a><span>Setting up an agent and how it should ask for access.</span></li>
       <li><a href="https://github.com/caldrin-dev/warden/blob/main/docs/agent-instructions.md">Agent instructions</a><span>The rules an agent follows to ask for access, which <code>warden prime</code> prints with what the broker offers it.</span></li>
+      <li><a href="https://github.com/caldrin-dev/warden/blob/main/docs/github-app.md">GitHub tokens</a><span>Creating the GitHub App, automatic approvals, and what a token can do.</span></li>
+      <li><a href="https://github.com/caldrin-dev/warden/blob/main/docs/trusted-devices.md">Trusted devices</a><span>Letting a dedicated machine ask without an agent key, and what that trusts.</span></li>
+      <li><a href="https://github.com/caldrin-dev/warden/blob/main/docs/verifying-releases.md">Verifying a release</a><span>Checking the signatures and attestations before you install.</span></li>
       <li><a href="https://github.com/caldrin-dev/warden/blob/main/docs/configuration.md">Configuration</a><span>Every environment variable and command.</span></li>
       <li><a href="https://github.com/caldrin-dev/warden/blob/main/docs/design.md">Design</a><span>The design and its decisions.</span></li>
       <li><a href="https://github.com/caldrin-dev/warden/blob/main/CHANGELOG.md">Changelog</a><span>What changed in each release. Read it before you upgrade.</span></li>
