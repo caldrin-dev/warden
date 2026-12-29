@@ -24,7 +24,7 @@ use crate::api::coded::{CodedJson, Refused, invalid};
 use crate::delegate::api::read_body;
 use crate::identity::clock_wrong;
 use crate::launcher::call::{self, NotDescribed};
-use crate::load::{AppBodies, AppBody, AppLookups, LaunchWaits, WaitSlots};
+use crate::load::{AppBodies, AppBody, AppCommands, AppLookups, LaunchWaits, WaitSlots};
 use crate::requests::{NamedCall, NotAsked, RequestError};
 use crate::upstream::failure::Failure;
 
@@ -32,8 +32,8 @@ mod git;
 mod service;
 mod ssh;
 mod using;
-pub(in crate::api) use git::git_bodies;
-pub(in crate::api) use using::{use_call, used_bodies};
+
+pub(in crate::api) use using::{UsePlaces, use_call};
 
 /// The longest payload that is described, as for a delegate.
 const DESCRIBE_LIMIT: usize = PROXY_BODY_LIMIT;

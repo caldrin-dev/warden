@@ -92,9 +92,43 @@ impl Host {
         self.dir.path().join("started")
     }
 
-    /// A command that says that it started, and then does not end by itself for long.
+    /// A command that says that it started, and then does not end by itself.
     fn long_command(&self) -> String {
-        format!("printf ready > {} && exec sleep 30", quoted(&self.marker()))
+        Held::named(self, "started").command
+    }
+}
+
+/// A command that says that it started, and ends once it is told to.
+struct Held {
+    command: String,
+    started: PathBuf,
+    end: PathBuf,
+}
+
+impl Held {
+    fn named(host: &Host, name: &str) -> Self {
+        let started = host.dir.path().join(name);
+        let end = host.dir.path().join(format!("{name}-end"));
+        // One whose connection was closed runs on. It ends with the directory of its test, so that
+        // no test leaves one behind.
+        let command = format!(
+            "printf ready > {0} && while [ -e {0} ] && [ ! -e {1} ]; do sleep 0.1; done",
+            quoted(&started),
+            quoted(&end)
+        );
+        Self {
+            command,
+            started,
+            end,
+        }
+    }
+
+    async fn started(&self) {
+        until("a command started", || self.started.is_file()).await;
+    }
+
+    fn end(&self) {
+        std::fs::write(&self.end, "").unwrap();
     }
 }
 
@@ -149,9 +183,18 @@ async fn closed(passing: Passing) {
 
 /// A launcher that may run commands on the target as `user`, and may open issues.
 async fn commander<'a>(broker: &'a TestBroker, user: &str) -> (TestLauncher<'a>, TestLaunch) {
-    let mut entries = may(&["issues:write"]);
+    commander_as(APP, broker, user, may(&["issues:write"])).await
+}
+
+/// The launcher `name` that may run commands on the target as `user`, and what `entries` say.
+async fn commander_as<'a>(
+    name: &str,
+    broker: &'a TestBroker,
+    user: &str,
+    mut entries: Value,
+) -> (TestLauncher<'a>, TestLaunch) {
     entries.as_array_mut().unwrap().push(may_run(user));
-    let launcher = TestLauncher::new(broker, APP, &entries).await;
+    let launcher = TestLauncher::new(broker, name, &entries).await;
     let launch = launcher.register(&Id::random()).await;
     (launcher, launch)
 }

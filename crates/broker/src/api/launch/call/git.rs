@@ -32,7 +32,7 @@ pub(in crate::api) struct GitBodies(AppBodies);
 
 /// Two of the longest at once, each of another app. Most are short, and each takes the room of the
 /// size that it says it has.
-pub(in crate::api) fn git_bodies() -> GitBodies {
+pub(super) fn git_bodies() -> GitBodies {
     GitBodies(AppBodies::new(2 * MAX_REQUEST, MAX_REQUEST))
 }
 

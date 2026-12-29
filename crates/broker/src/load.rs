@@ -9,6 +9,8 @@
 //!   and lately. A lookup beyond that is a 429.
 //! - [`AppBodies`] and [`LaunchWaits`]: the bodies that trusted apps send for the
 //!   calls of their launches, and their status calls in flight. One more is a 429.
+//! - [`AppCommands`]: the commands over SSH that run for trusted apps. One more is
+//!   a 429.
 //!
 //! The listeners' connection caps are in [`crate::serve`].
 
@@ -22,7 +24,10 @@ use warden_broker_proto::AgentName;
 mod app_lookups;
 mod of_apps;
 
-pub use self::of_apps::{AppBodies, AppBody, LaunchWait, LaunchWaits, MAX_WAITS_PER_LAUNCH};
+pub use self::of_apps::{
+    AppBodies, AppBody, AppCommand, AppCommands, COMMANDS, COMMANDS_PER_APP, LaunchWait,
+    LaunchWaits, MAX_WAITS_PER_LAUNCH,
+};
 
 pub use self::app_lookups::{
     AppLookup, AppLookups, LOOKUP_WINDOW, LOOKUPS, LOOKUPS_PER_APP, LookupsFull, RECENT_LOOKUPS,

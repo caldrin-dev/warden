@@ -16,12 +16,13 @@ use warden_broker_proto::operation::{Operation, Scope};
 use warden_broker_proto::{Id, launch::LIVE_SECS};
 
 use super::super::auth::{launch_over, usable_now};
-use super::git::{GitBodies, use_git};
+use super::git::{GitBodies, git_bodies, use_git};
 use super::service::use_service;
 use super::ssh::use_command;
 use super::{
-    AppBodies, AppLaunch, AppLookups, AppState, DESCRIBE_LIMIT, Digest, Extension, Json, NamedCall,
-    Refused, Request, Response, State, StatusCode, Told, no_call, not_now, not_told, unavailable,
+    AppBodies, AppCommands, AppLaunch, AppLookups, AppState, DESCRIBE_LIMIT, Digest, Extension,
+    Json, NamedCall, Refused, Request, Response, State, StatusCode, Told, no_call, not_now,
+    not_told, unavailable,
 };
 use crate::launcher::call::destination::destination_now;
 use crate::launcher::call::live::LiveCall;
@@ -39,11 +40,27 @@ pub(super) const USE_LIMIT: usize = DESCRIBE_LIMIT;
 /// The bytes of payloads that are handed over at once.
 const USED_AT_ONCE: usize = 8 * USE_LIMIT;
 
-/// The room for payloads until their calls are answered: one app has four of its own at a time.
-/// Each takes the room of the longest, however short it is, as this is also what limits how many
-/// calls are sent at once, and so how often the backend is read for them.
-pub(in crate::api) fn used_bodies() -> AppBodies {
-    AppBodies::new(USED_AT_ONCE, 4 * USE_LIMIT)
+/// What the calls that apps use at once have together.
+#[derive(Clone)]
+pub(in crate::api) struct UsePlaces {
+    /// The room for payloads until their calls are answered, or until a command starts: one app has
+    /// four of its own at a time. Each takes the room of the longest, however short it is, as this
+    /// is also what limits how many calls are sent at once, and so how often the backend is read for
+    /// them.
+    bodies: AppBodies,
+    of_git: GitBodies,
+    /// The commands that run, which can take minutes.
+    commands: AppCommands,
+}
+
+impl UsePlaces {
+    pub(in crate::api) fn new() -> Self {
+        Self {
+            bodies: AppBodies::new(USED_AT_ONCE, 4 * USE_LIMIT),
+            of_git: git_bodies(),
+            commands: AppCommands::default(),
+        }
+    }
 }
 
 /// Of the bytes of an approved call.
@@ -242,11 +259,15 @@ pub(in crate::api) async fn use_call(
     State(state): State<AppState>,
     launch: AppLaunch,
     Path(operation): Path<String>,
-    Extension(bodies): Extension<AppBodies>,
-    Extension(of_git): Extension<GitBodies>,
+    Extension(places): Extension<UsePlaces>,
     Extension(lookups): Extension<AppLookups>,
     request: Request,
 ) -> Result<Response, Refused> {
+    let UsePlaces {
+        bodies,
+        of_git,
+        commands,
+    } = places;
     let operation = operation.parse().map_err(|_| no_call())?;
     let (op, access) = approved(&state, &launch.call(operation)).await?;
     let approved = Approved {
@@ -268,7 +289,8 @@ pub(in crate::api) async fn use_call(
             Ok(Json(answer).into_response())
         }
         CallAction::Ssh { .. } => {
-            let answer = use_command(&state, &approved, &bodies, &lookups, request).await?;
+            let places = (&bodies, &commands);
+            let answer = use_command(&state, &approved, places, &lookups, request).await?;
             Ok(Json(answer).into_response())
         }
     }

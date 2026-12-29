@@ -42,10 +42,25 @@ impl SlotRefusal {
     }
 }
 
+/// Whose sessions are counted together.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum SlotHolder {
+    /// A grant of an agent, or a launch of a delegate, which has made up its ID itself.
+    Grant(Id),
+    /// A launch of a trusted app. The app makes up its generation, so that alone names nobody.
+    Launch { principal: String, generation: Id },
+}
+
+impl From<&Id> for SlotHolder {
+    fn from(grant: &Id) -> Self {
+        Self::Grant(grant.clone())
+    }
+}
+
 #[derive(Debug, Default)]
 struct SlotCounts {
     total: usize,
-    per_grant: HashMap<Id, usize>,
+    per_grant: HashMap<SlotHolder, usize>,
 }
 
 /// Counts live relay sessions, overall and per grant.
@@ -60,7 +75,7 @@ pub(crate) struct SessionSlots {
 #[derive(Debug)]
 pub(crate) struct SessionSlot {
     slots: Arc<SessionSlots>,
-    grant_id: Id,
+    holder: SlotHolder,
 }
 
 impl SessionSlots {
@@ -72,12 +87,16 @@ impl SessionSlots {
         })
     }
 
-    /// Take a place for a session of `grant_id`, if both limits allow.
-    pub(crate) fn try_acquire(self: &Arc<Self>, grant_id: &Id) -> Result<SessionSlot, SlotRefusal> {
+    /// Take a place for a session of `holder`, such as a grant, if both limits allow.
+    pub(crate) fn try_acquire(
+        self: &Arc<Self>,
+        holder: impl Into<SlotHolder>,
+    ) -> Result<SessionSlot, SlotRefusal> {
+        let holder = holder.into();
         // The counts stay consistent even if a holder panicked mid-update:
         // every update is a single increment or decrement.
         let mut counts = self.counts.lock().unwrap_or_else(PoisonError::into_inner);
-        let held = counts.per_grant.get(grant_id).copied().unwrap_or(0);
+        let held = counts.per_grant.get(&holder).copied().unwrap_or(0);
         if held >= self.max_per_grant {
             return Err(SlotRefusal::Grant);
         }
@@ -85,10 +104,10 @@ impl SessionSlots {
             return Err(SlotRefusal::Total);
         }
         counts.total += 1;
-        *counts.per_grant.entry(grant_id.clone()).or_insert(0) += 1;
+        *counts.per_grant.entry(holder.clone()).or_insert(0) += 1;
         Ok(SessionSlot {
             slots: Arc::clone(self),
-            grant_id: grant_id.clone(),
+            holder,
         })
     }
 
@@ -107,10 +126,10 @@ impl Drop for SessionSlot {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         counts.total = counts.total.saturating_sub(1);
-        if let Some(held) = counts.per_grant.get_mut(&self.grant_id) {
+        if let Some(held) = counts.per_grant.get_mut(&self.holder) {
             *held = held.saturating_sub(1);
             if *held == 0 {
-                counts.per_grant.remove(&self.grant_id);
+                counts.per_grant.remove(&self.holder);
             }
         }
     }
@@ -397,7 +416,9 @@ mod tests {
     use tokio::time::Instant;
     use warden_broker_proto::Id;
 
-    use super::{Admission, Pace, PreAuthLimiter, PreAuthPermit, SessionSlots, SlotRefusal};
+    use super::{
+        Admission, Pace, PreAuthLimiter, PreAuthPermit, SessionSlots, SlotHolder, SlotRefusal,
+    };
     use crate::relay::RelayLimits;
 
     #[test]
@@ -415,6 +436,28 @@ mod tests {
         drop((a2, b1, b2));
         // Nothing is left behind for grants with no session.
         assert_eq!(slots.live(), (0, 0));
+    }
+
+    /// An app makes up its generations. One that is the ID of a grant, or a generation of another
+    /// app, takes no place of theirs, and none of its own from them.
+    #[test]
+    fn launches_of_apps_share_no_places_with_others_of_the_same_id() {
+        let slots = SessionSlots::new(8, 1);
+        let id = Id::random();
+        let launch = |principal: &str| SlotHolder::Launch {
+            principal: principal.to_owned(),
+            generation: id.clone(),
+        };
+        let _of_grant = slots.try_acquire(&id).unwrap();
+        let of_app = slots.try_acquire(launch("launcher:one")).unwrap();
+        let _of_other = slots.try_acquire(launch("launcher:other")).unwrap();
+        assert_eq!(slots.live(), (3, 3));
+        for full in [SlotHolder::from(&id), launch("launcher:one")] {
+            assert_eq!(slots.try_acquire(full).unwrap_err(), SlotRefusal::Grant);
+        }
+        drop(of_app);
+        assert_eq!(slots.live(), (2, 2));
+        assert_eq!(slots.try_acquire(&id).unwrap_err(), SlotRefusal::Grant);
     }
 
     #[test]

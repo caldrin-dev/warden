@@ -75,9 +75,66 @@ impl LaunchWaits {
     }
 }
 
+/// Most commands over SSH that one app has run at once.
+pub const COMMANDS_PER_APP: usize = 2;
+
+/// Most that all apps have run at once: a quarter of the relayed sessions that may be open unless it
+/// is configured otherwise, so that the agents keep the others.
+pub const COMMANDS: usize = 4;
+
+/// Counts the commands over SSH that run for trusted apps, by the ID of the app. One can run for
+/// minutes, so it holds none of [`AppBodies`] meanwhile.
+#[derive(Clone, Debug)]
+pub struct AppCommands {
+    all: Counts<()>,
+    shares: Counts<Id>,
+}
+
+/// The place of a command that runs, given back when dropped.
+#[derive(Debug)]
+pub struct AppCommand {
+    // Only held, for their drop.
+    _share: Count<Id>,
+    _count: Count<()>,
+}
+
+impl Default for AppCommands {
+    fn default() -> Self {
+        Self {
+            all: Counts::new(COMMANDS),
+            shares: Counts::new(COMMANDS_PER_APP),
+        }
+    }
+}
+
+impl AppCommands {
+    /// Take a place for a command of `app`, or `None` if it has as many as allowed, or all have.
+    #[must_use]
+    pub fn try_acquire(&self, app: &Id) -> Option<AppCommand> {
+        Some(AppCommand {
+            _share: self.shares.try_take(app, 1)?,
+            _count: self.all.try_take(&(), 1)?,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_app_leaves_places_to_the_commands_of_others() {
+        let commands = AppCommands::default();
+        let [app, other, third] = [(); 3].map(|()| Id::random());
+        let two = [(); 2].map(|()| commands.try_acquire(&app).unwrap());
+        assert!(commands.try_acquire(&app).is_none());
+        let _others = [(); 2].map(|()| commands.try_acquire(&other).unwrap());
+        // What does not fit into all takes nothing of the share.
+        assert!(commands.try_acquire(&third).is_none());
+        drop(two);
+        let _thirds = [(); 2].map(|()| commands.try_acquire(&third).unwrap());
+        assert!(commands.try_acquire(&app).is_none());
+    }
 
     #[test]
     fn one_app_leaves_room_for_the_bodies_of_others() {
