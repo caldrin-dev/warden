@@ -2,7 +2,11 @@
 //! launch ends it, and whoever waits for it hears of any end.
 
 use super::*;
+use crate::approver_decisions::refused_by_device;
 use crate::approver_display::{challenge, screen, show};
+
+/// Why nothing approves such a call.
+const CANNOT: &str = "This call cannot be approved yet: warden only shows it. You can deny it.";
 
 /// A new call of `launch`, and the token of the link to its page.
 async fn held(broker: &TestBroker, launch: &TestLaunch) -> (Id, RequestId, String) {
@@ -31,9 +35,20 @@ async fn a_held_call_cannot_be_approved() {
     let (operation, request, link) = held(&broker, &launch).await;
 
     let page = broker.get(&format!("/approve/{link}")).await;
-    assert!(!page.status.is_success(), "{}", page.body);
-    let begin = broker.begin_approval_for(&link, Window::M15, "").await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    for shown in [CANNOT, "/repos/example/service/issues", "a new one"] {
+        assert!(page.body.contains(shown), "{shown}: {}", page.body);
+    }
+    assert!(!page.body.contains("id=\"approve\""), "{}", page.body);
+    let begin = broker.begin_approval(&link, Window::M15).await;
     assert_eq!(begin.status, StatusCode::BAD_REQUEST, "{}", begin.body);
+    assert!(begin.body.contains(CANNOT), "{}", begin.body);
+    // Nor does a passkey that signed for all of it.
+    let begin = broker.force_begin(&link).await;
+    let (ceremony, credential) = TestBroker::sign(&mut passkey, &begin);
+    let finish = broker.finish_approval(&link, &ceremony, &credential).await;
+    assert_eq!(finish.status, StatusCode::CONFLICT, "{}", finish.body);
+    assert!(finish.body.contains(CANNOT), "{}", finish.body);
     // What the owner signs for another request does not approve it either.
     let begin = broker.begin_approval(&other, Window::M15).await;
     let (ceremony, credential) = TestBroker::sign(&mut passkey, &begin);
@@ -41,7 +56,7 @@ async fn a_held_call_cannot_be_approved() {
     assert!(finish.status.is_client_error(), "{}", finish.body);
 
     let display = show(&broker, &screen, &request).await;
-    assert_eq!(display.status, StatusCode::BAD_REQUEST, "{}", display.body);
+    assert_eq!(display.status, StatusCode::CONFLICT, "{}", display.body);
     assert!(
         display.body.contains("cannot be approved"),
         "{}",
@@ -60,6 +75,20 @@ async fn a_held_call_cannot_be_approved() {
     let answer = screen.call(&broker, "POST", path, Some(&decision)).await;
     assert!(answer.status.is_client_error(), "{}", answer.body);
 
+    // Nor one that it was given, and signed well.
+    let rung = broker.capture.next().await;
+    assert!(rung.title.contains("launch-app"), "{}", rung.title);
+    refused_by_device(&broker, &screen, &request, CANNOT).await;
+    // No rule can be made from it.
+    for path in ["automatic", "choose"] {
+        let page = broker.get(&format!("/approve/{link}/{path}")).await;
+        assert!(
+            !page.body.contains("id=\"approve\""),
+            "{path}: {}",
+            page.body
+        );
+        assert!(!page.status.is_success(), "{path}: {}", page.body);
+    }
     assert_eq!(approved(&broker).await, 0);
     assert_eq!(
         told(&broker, &launch, &operation).await["status"],
@@ -70,13 +99,43 @@ async fn a_held_call_cannot_be_approved() {
     assert!(!broker.holds_calls());
 }
 
+/// Nothing puts such a call in a set. The page of one would not approve it either.
+#[tokio::test]
+async fn a_held_call_cannot_be_approved_in_a_set() {
+    let broker = TestBroker::new().await;
+    broker.enroll_soft_passkey().await;
+    let (_, launch) = with_calls(&broker, "desk-app").await;
+    let (operation, request, link) = held(&broker, &launch).await;
+    let target = broker.page_target_digest(&link).await;
+    let in_a_set = "UPDATE requests SET set_id = $1, set_position = 0, accepts_partial = 1,
+                        set_token_hash = encode(sha256(convert_to('a-set', 'UTF8')), 'hex')
+                    WHERE id = $2";
+    sqlx::query(in_a_set)
+        .bind(Id::random().as_str())
+        .bind(request.as_str())
+        .execute(&broker.state().pool)
+        .await
+        .unwrap();
+    // A set is one agent's, and the call has none: it cannot even be read as a part of one.
+    let page = broker.get("/sets/a-set").await;
+    assert!(!page.status.is_success(), "{}", page.body);
+    let approve = json!({"id": request, "target": target,
+                         "choice": {"approve": {"window": "15m"}}});
+    let begin = json!({ "entries": [approve] });
+    let begin = broker.post_json("/sets/a-set/begin", &begin).await;
+    assert!(!begin.status.is_success(), "{}", begin.body);
+    assert_eq!(approved(&broker).await, 0);
+    let told = told(&broker, &launch, &operation).await;
+    assert_eq!(told["status"], "pending");
+}
+
 /// The broker has the query and the body of a call that waits, so it does not say otherwise.
 #[tokio::test]
 async fn the_owner_is_told_what_is_not_shown_of_a_call() {
     let broker = TestBroker::new().await;
     let (_, launch) = with_calls(&broker, "desk-app").await;
     let (_, _, link) = held(&broker, &launch).await;
-    let waits = "Its query and its body are not shown here.";
+    let waits = "Review opens its page, with its query and what the launcher gave of its body.";
     let over = "Its query and its body are not kept.";
     let page = broker.get("/pending").await.body;
     assert!(page.contains(waits), "{page}");

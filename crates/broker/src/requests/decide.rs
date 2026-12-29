@@ -7,7 +7,7 @@ use sqlx::Row as _;
 use sqlx::postgres::PgRow;
 use warden_broker_proto::{Access, AgentName, AppName, CreateRequest, Id, RequestStatus};
 
-use super::app_call::{NOT_HELD, asker};
+use super::app_call::asker;
 use super::automatic::check_neither;
 use super::bus::next_change;
 use super::choice::{Choice, NOT_IN_PART};
@@ -222,7 +222,10 @@ impl Requests {
             {
                 return Err(RequestError::Rejected(NOT_IN_PART.to_owned()));
             }
-            _ => (self.destination(&agent, &request.access).await?, None),
+            _ => (
+                self.destination_of(&id, &agent, &request.access).await?,
+                None,
+            ),
         };
         let api = match (&destination, choice) {
             (super::Destination::Api(_), Some(choice)) => {
@@ -232,8 +235,6 @@ impl Requests {
         };
         let operation = match &request.access {
             Access::Operation(call) => Some(self.call_of(&id, call)?),
-            // Nothing holds the bytes of an app's call yet, so there is nothing to approve.
-            Access::Call(_) => return Err(RequestError::Rejected(NOT_HELD.to_owned())),
             _ => None,
         };
         Ok(PendingView {

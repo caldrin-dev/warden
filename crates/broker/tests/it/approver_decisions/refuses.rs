@@ -244,6 +244,22 @@ async fn forced(
     (begun, answer)
 }
 
+/// That a new device of `app` cannot approve `request`, also when it was given a challenge for it,
+/// because of `why`.
+pub(crate) async fn refused_by_device(
+    broker: &TestBroker,
+    app: &TrustedAppKey,
+    request: &Id,
+    why: &str,
+) {
+    let phone = Phone::enrol(broker, app).await;
+    let before = (given(broker).await, entries(broker).await);
+    let request = (request, Window::M15);
+    let (begun, answer) = forced(broker, app, &phone, request, || ()).await;
+    assert_refused_with(&phone, &begun, &answer, why);
+    assert_eq!((given(broker).await, entries(broker).await), before);
+}
+
 const ONLY_PASSKEY: &str = "only with your passkey";
 
 #[tokio::test]

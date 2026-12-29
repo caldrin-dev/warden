@@ -189,7 +189,10 @@ impl Requests {
                 continue;
             };
             if !backend_out {
-                match once.destination(&entry.agent, &entry.request.access).await {
+                match once
+                    .destination_of(&entry.id, &entry.agent, &entry.request.access)
+                    .await
+                {
                     Ok(destination) => entry.destination = Some(destination),
                     Err(e) => {
                         backend_out = matches!(e, RequestError::Unavailable(_));
@@ -311,7 +314,8 @@ impl Requests {
         })
     }
 
-    /// The current policy of what `access` names, for `agent`.
+    /// The current policy of what `access` names, for `agent`. The call of a trusted app names
+    /// none: [`Self::destination_of`] finds it.
     pub(super) async fn destination(
         &self,
         agent: &AgentName,
@@ -334,7 +338,9 @@ impl Requests {
                 repository, tag, ..
             } => Destination::Release(self.release_policy(repository, tag).await?),
             Access::Operation(call) => Destination::Operation(call.digest.clone()),
-            Access::Call(call) => Destination::Operation(call.digest.clone()),
+            Access::Call(_) => {
+                return Err(RequestError::Internal("a call is found by its request"));
+            }
             Access::Permission(wanted) => {
                 Destination::Permission(Box::new(self.permission_terms(agent, wanted).await?))
             }

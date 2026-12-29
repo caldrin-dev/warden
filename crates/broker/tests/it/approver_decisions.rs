@@ -21,6 +21,8 @@ mod denies;
 mod refuses;
 mod spent;
 
+pub(crate) use self::refuses::refused_by_device;
+
 /// Who asks for the app and the approver device.
 const SETUP: &str = "build-agent";
 /// Who asks for access.

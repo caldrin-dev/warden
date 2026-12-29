@@ -68,6 +68,7 @@ impl CurrentSettings {
             Destination::Api(_)
             | Destination::CommitSigning(_)
             | Destination::Operation(_)
+            | Destination::Call(_)
             | Destination::Permission(_)
             | Destination::TrustedApp(_) => None,
         })

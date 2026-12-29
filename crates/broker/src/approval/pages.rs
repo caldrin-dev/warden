@@ -18,6 +18,7 @@ use crate::requests::{ActiveGrant, Destination, GithubPending};
 mod app_call;
 mod approve;
 pub(super) mod apps;
+mod call;
 pub(super) mod choose;
 mod commit_signing;
 pub(super) mod devices;
@@ -281,6 +282,7 @@ fn connection_details(request: &CreateRequest, destination: &Destination) -> Htm
             Destination::CommitSigning(_)
             | Destination::Release(_)
             | Destination::Operation(_)
+            | Destination::Call(_)
             | Destination::TrustedApp(_) => {},
         }
     }
@@ -332,8 +334,11 @@ fn destination_access(
             @if let Access::Operation(call) = &request.access {
                 (operation_details::stored_warning(call))
                 (operation_details::access(call))
-            } @else if let Access::Call(call) = &request.access {
-                (app_call::warning(call))
+            }
+        },
+        Destination::Call(held) => html! {
+            @if let Access::Call(call) = &request.access {
+                (app_call::warning(call, Some(held.call())))
                 (app_call::access(call))
             }
         },

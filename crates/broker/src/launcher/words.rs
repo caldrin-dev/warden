@@ -9,6 +9,7 @@ use warden_broker_proto::launch::call::{Call, CallAccess, CallAction, Shown};
 use warden_broker_proto::operation::method_line;
 
 use crate::approver::display::{Lines, READ_ONLY, modify};
+use crate::requests::NOT_HELD;
 
 #[cfg(test)]
 mod tests;
@@ -23,16 +24,30 @@ pub(crate) fn summary(access: &CallAccess) -> String {
 /// All that is known of the call once the broker does not hold it any more, for the details of a
 /// card that names its app.
 pub(crate) fn kept(access: &CallAccess) -> Html {
-    details(access, "Its query and its body are not kept.")
+    details(access, false, "Its query and its body are not kept.")
 }
 
-/// As [`kept`], for a call that waits. The broker holds its query and what it knows of its body.
-pub(crate) fn waiting(access: &CallAccess) -> Html {
-    details(access, "Its query and its body are not shown here.")
+/// As [`kept`], for a call that waits. `held` is the call, unless the broker lost it.
+pub(crate) fn waiting(access: &CallAccess, held: Option<&Call>) -> Html {
+    let rest = if held.is_some() {
+        ON_ITS_PAGE
+    } else {
+        NOT_HELD
+    };
+    details(access, held.is_some_and(claims_right), rest)
 }
 
-/// What the request of the call keeps, and what became of the `rest` of it.
-fn details(access: &CallAccess, rest: &str) -> Html {
+/// Where the owner sees the parts of a waiting call that a list leaves out.
+const ON_ITS_PAGE: &str = "Review opens its page, with its query and what the launcher gave of \
+                           its body.";
+
+/// Why the page of a call has no button to approve it, and why nothing else approves it.
+pub(crate) const NOT_YET_APPROVABLE: &str = "This call cannot be approved yet: warden only shows \
+                                             it. You can deny it.";
+
+/// What the request of the call keeps, and what became of the `rest` of it. The permissions can be
+/// `claimed` by the launcher only.
+fn details(access: &CallAccess, claimed: bool, rest: &str) -> Html {
     let CallAction::Github {
         method,
         path,
@@ -41,7 +56,7 @@ fn details(access: &CallAccess, rest: &str) -> Html {
     html! {
         div { "Repository " bdi { (access.repository) } }
         div { "Call " code { bdi { (method) " " (path) } } }
-        div { "Permission " code { bdi { (listed(right)) } } }
+        div { "Permission " @if claimed { "(from the launcher) " } code { bdi { (listed(right)) } } }
         div { "Project (from the launcher) " bdi.said { (access.project_label) } }
         div { (rest) }
     }

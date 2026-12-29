@@ -7,8 +7,8 @@ use warden_broker_proto::{Access, CreateRequest, Goal, Window};
 
 use super::super::{history, not_held, pending};
 use super::{
-    Destination, HistoryEntry, LinkHosts, NOW, PendingEntry, agent, fingerprint, goal,
-    history_entries, id, long_goal, operation_fixtures,
+    HistoryEntry, LinkHosts, NOW, PendingEntry, agent, fingerprint, goal, history_entries, id,
+    long_goal, operation_fixtures,
 };
 use crate::operation::EndedBy;
 use crate::requests::history::Details;
@@ -67,7 +67,7 @@ fn waiting(access: CallAccess, goal: Goal) -> PendingEntry {
         id: id(1),
         agent: agent(APP),
         fingerprint: fingerprint(1),
-        destination: Some(Destination::Operation(access.digest.clone())),
+        destination: None,
         request: request(access, goal),
         expires_at: NOW + 240,
     }

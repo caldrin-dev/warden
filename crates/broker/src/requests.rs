@@ -42,6 +42,8 @@ use crate::relay::{LiveSessions, RelayEndpoint};
 pub mod revocation;
 mod transition;
 
+use crate::api::launch::AppCall;
+
 pub(crate) use self::renewal::renewable;
 #[cfg(feature = "testkit")]
 pub use self::revocation::write_entries_within;
@@ -105,6 +107,7 @@ use self::watchdog::{WatchedLock, Work};
 pub use self::active_operations::{
     ActiveOperation, ActiveOperations, ApprovedCall, OperationState, UnreadableOperation,
 };
+pub(crate) use self::app_call::NOT_HELD;
 pub use self::approver_device::remove_approver_device;
 pub(crate) use self::approver_device::{ActingApp, NO_ROLE, OVER};
 pub use self::audit_notices::Teller;
@@ -196,6 +199,8 @@ pub enum Destination {
     /// One call through `warden launch`, by the digest of all its bytes and of its launch,
     /// the destination included.
     Operation(warden_broker_proto::operation::Digest),
+    /// One call that a trusted app asked for, as the broker holds it.
+    Call(Arc<AppCall>),
     /// Calls through `warden launch` asked for ahead: the rule that approving saves.
     Permission(Box<PermissionTerms>),
     /// Trusting an app for a role: what approving stores.
@@ -216,6 +221,8 @@ impl Destination {
             Self::GithubToken(policy) => policy.destination_digest(),
             Self::Release(policy) => policy.digest(),
             Self::Operation(digest) => digest.as_str().to_owned(),
+            // It commits to all that the owner is shown of the call, and to its launch.
+            Self::Call(held) => held.op.digest().as_str().to_owned(),
             Self::Permission(terms) => terms.digest().to_owned(),
             Self::TrustedApp(terms) => terms.digest(),
         }

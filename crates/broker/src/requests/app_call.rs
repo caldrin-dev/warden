@@ -2,6 +2,14 @@
 //! and in `agent` how the operations name it, `launcher:` and the ID. No agent can have that name,
 //! so whatever looks for the requests of an agent finds none of an app.
 
+use std::sync::Arc;
+
+use warden_broker_proto::launch::call::CallAccess;
+use warden_broker_proto::{Access, AgentName, Id};
+
+use super::{Destination, RequestError, Requests};
+use crate::api::launch::AppCall;
+
 /// SQL for who asked for the request `$row`, by the name that the owner knows: the agent or the
 /// trusted app, also one that was removed.
 macro_rules! asker {
@@ -18,8 +26,44 @@ macro_rules! asker {
 pub(super) use asker;
 
 /// What an owner is told of a waiting call that the broker does not hold.
-pub(super) const NOT_HELD: &str = "The broker does not hold this call, so it cannot be approved. \
+pub(crate) const NOT_HELD: &str = "The broker does not hold this call, so it cannot be approved. \
                                    The app can ask again.";
+
+impl Requests {
+    /// The call that request `id` asks for as `access`.
+    ///
+    /// # Errors
+    /// [`RequestError::Rejected`] if the broker does not hold it, and [`RequestError::Corrupt`] if
+    /// what it holds is not what the request stores.
+    fn app_call_of(&self, id: &Id, access: &CallAccess) -> Result<Arc<AppCall>, RequestError> {
+        let held = self.reviews.app_call(id);
+        let held = held.ok_or_else(|| RequestError::Rejected(NOT_HELD.to_owned()))?;
+        if held.is_stored_as(access) {
+            Ok(held)
+        } else {
+            Err(RequestError::Corrupt(
+                "a request does not match its call".to_owned(),
+            ))
+        }
+    }
+
+    /// What request `id` of `agent` for `access` is to: the call that is held for it, or the
+    /// current policy of what it names.
+    ///
+    /// # Errors
+    /// If the call is not held, or the policy cannot be read.
+    pub(super) async fn destination_of(
+        &self,
+        id: &Id,
+        agent: &AgentName,
+        access: &Access,
+    ) -> Result<Destination, RequestError> {
+        match access {
+            Access::Call(call) => Ok(Destination::Call(self.app_call_of(id, call)?)),
+            _ => self.destination(agent, access).await,
+        }
+    }
+}
 
 #[cfg(any(test, feature = "testkit"))]
 mod stored {

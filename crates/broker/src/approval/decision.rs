@@ -16,6 +16,7 @@ use super::{
     request_error,
 };
 use crate::AppState;
+use crate::launcher::words::NOT_YET_APPROVABLE;
 use crate::operation::{CHANGED, EndedBy};
 use crate::policy::{ApiScope, ApiSecretPolicy, SshMode, SshTarget};
 use crate::relay::RelayEndpoint;
@@ -43,6 +44,8 @@ pub(crate) fn check_policy(
         // The transaction that approves it checks its name, its key and its proof.
         | (Access::TrustedApp(_), Destination::TrustedApp(_))
         | (Access::Release { .. }, Destination::Release(_)) => Ok(()),
+        // Every path to an approval asks this first, so nothing approves such a call.
+        (Access::Call(_), _) => Err(NOT_YET_APPROVABLE.to_owned()),
         _ => Err("the request does not match its policy kind".to_owned()),
     }
 }

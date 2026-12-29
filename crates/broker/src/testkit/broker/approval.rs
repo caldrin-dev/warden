@@ -149,6 +149,33 @@ impl TestBroker {
         .await
     }
 
+    /// What `POST /approve/<token>/begin` answers for all of the request, also where the broker
+    /// would refuse to begin.
+    ///
+    /// # Panics
+    /// If no request waits behind `token`, or no passkey is enrolled.
+    pub async fn force_begin(&self, token: &str) -> TestResponse {
+        let link = LinkHash::of_token(token);
+        let view = self.state.requests.pending_with_choice(&link, None).await;
+        let view = view.expect("a waiting request");
+        let binding = ApprovalBinding {
+            destination_digest: view.destination_digest(),
+            request_id: view.id,
+            link,
+            window: view.request.window,
+            fingerprint: view.fingerprint,
+            choice: None,
+            request_expires_at: view.expires_at,
+        };
+        let begun = self.state.passkeys.begin_approval(binding).await;
+        let (ceremony, options) = begun.expect("a ceremony");
+        TestResponse {
+            status: StatusCode::OK,
+            headers: http::HeaderMap::new(),
+            body: json!({"ceremony": ceremony, "options": options}).to_string(),
+        }
+    }
+
     /// Sign the challenge in a successful `begin` response.
     ///
     /// # Panics

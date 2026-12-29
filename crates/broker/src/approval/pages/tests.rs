@@ -11,6 +11,7 @@ mod approve_page;
 mod approver_display;
 mod apps_page;
 mod automatic_fixtures;
+mod call_page;
 mod choose_page;
 mod damaged_page;
 mod devices_page;
@@ -487,6 +488,7 @@ fn kind_pages() -> impl Iterator<Item = (&'static str, Html)> {
         .chain(release_fixtures::release_pages())
         .chain(trusted_app_page::pages())
         .chain(app_call_page::pages())
+        .chain(call_page::pages())
         .chain(apps_page::pages())
         .chain(devices_page::pages())
         .chain(longest_fingerprint_pages())

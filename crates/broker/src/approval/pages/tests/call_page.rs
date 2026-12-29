@@ -1,0 +1,443 @@
+//! The approval page of a trusted app's call, and the text that an approver device shows of it: what
+//! warden read itself, and what only the launcher says.
+
+use std::sync::Arc;
+
+use maud::{Html, html};
+use warden_broker_proto::launch::call::{Call, CallAccess, Shown};
+use warden_broker_proto::operation::{Digest, Operation, Principal, Scope};
+use warden_broker_proto::signing::Audience;
+use warden_broker_proto::{Access, CreateRequest, Goal, SessionLabel, Window};
+
+use super::super::{approve, pending as pending_page};
+use super::{Destination, LinkHosts, NOW, PendingEntry, PendingView, agent, goal, id, pending};
+use crate::api::launch::{AppCall, Reviews};
+use crate::approval::check_policy;
+use crate::approver::display::{NeedsPasskey, NoDisplay, display};
+use crate::launcher::words::{NOT_YET_APPROVABLE, page_lines};
+
+const ISSUES: &str = "/repos/example/service/issues";
+const BODY: &str =
+    r#"{"body":"It says \"no route\".\nSeen twice.","title":"The nightly build fails"}"#;
+const MUTATION: &str = r#"{"query":"mutation($input:AddCommentInput!){addComment(input:$input){commentEdge{node{url}}}}","variables":{"input":{"body":"Fixed.","subjectId":"I_kwDOexample"}}}"#;
+
+fn github(method: &str, path: &str, query: &str, right: &str, body: Shown) -> Call {
+    Call::Github {
+        method: method.to_owned(),
+        path: path.to_owned(),
+        query: query.to_owned(),
+        right: right.to_owned(),
+        body,
+    }
+}
+
+fn issue(body: Shown) -> Call {
+    github("POST", ISSUES, "", "issues:write", body)
+}
+
+/// A body of which the launcher gave the size and the hash.
+fn hidden(bytes: &[u8]) -> Shown {
+    let mut body = Shown::of(bytes);
+    body.text = None;
+    body
+}
+
+/// What the approval page shows of `call` on `repository`, for the project `label` and because of
+/// `why`. Neither the form of the call nor that of the label is checked.
+fn view_of(call: Call, repository: &str, label: SessionLabel, why: Goal) -> PendingView {
+    let access = CallAccess {
+        app: id(30),
+        project: id(31),
+        project_label: label,
+        repository: repository.parse().unwrap(),
+        repository_id: Some(1001),
+        session: id(32),
+        generation: id(33),
+        action: call.action(),
+        digest: Digest::of(b"the bytes of the call"),
+    };
+    let scope = Scope {
+        audience: Audience::random(),
+        principal: Principal::Launcher(access.app.clone()),
+        session: access.session.clone(),
+        generation: access.generation.clone(),
+        project: access.project.clone(),
+        repository: access.repository.clone(),
+        target: None,
+        provider: None,
+        // One that no route takes has none.
+        call: Some(access.commitment(&call).unwrap_or_else(|_| Digest::of(b""))),
+        destination: Digest::of(b"destination"),
+        authority: Digest::of(b"authority"),
+        deployment: None,
+        output: Digest::of(b"output"),
+        operation: id(34),
+        nonce: id(35),
+        issued: NOW,
+        dispatch_before: NOW + 240,
+        end_before: NOW + 240,
+    };
+    let op = Operation::bind_bytes(&scope, &access.digest, NOW).unwrap();
+    let capacity = Reviews::default().reserve_app(&access.app, NOW, 1).unwrap();
+    let held = Arc::new(AppCall::new(op, call, NOW + 240, capacity));
+    let request = CreateRequest {
+        goal: why,
+        access: Access::Call(Box::new(access)),
+        window: Window::M15,
+        session: None,
+        link: None,
+    };
+    pending(agent("desk-app"), request, Destination::Call(held))
+}
+
+fn view(call: Call) -> PendingView {
+    let label = "service".parse().unwrap();
+    view_of(call, "example/service", label, goal("Fix the build"))
+}
+
+/// The longest names, a path of 512 bytes and a body of 8 KiB.
+fn longest() -> PendingView {
+    let owner = "example-".repeat(5);
+    let name = "long-service-name-".repeat(6);
+    let repository = format!("{}/{}", &owner[..39], &name[..100]);
+    let mut path = format!("/repos/{repository}/contents/");
+    path.push_str(&"generated-directory/".repeat(30));
+    path.truncate(512);
+    let filler = "a long line of the report ".repeat(400);
+    let start = r#"{"content":""#;
+    let body = format!("{start}{}\"}}", &filler[..Shown::MAX - start.len() - 2]);
+    let body = Shown::of(body.as_bytes());
+    assert!(body.text.is_some());
+    let right = "contents:write,pull_requests:write,workflows:write";
+    let call = github("PUT", &path, "", right, body);
+    let label = "long-project-".repeat(5)[..64].parse().unwrap();
+    let why = "long-session-".repeat(5)[..64].parse().unwrap();
+    view_of(call, &repository, label, why)
+}
+
+fn page_of(view: &PendingView) -> Html {
+    approve(view, &LinkHosts::default(), NOW)
+}
+
+fn waiting(view: PendingView) -> Html {
+    let entry = PendingEntry {
+        id: view.id,
+        agent: view.agent,
+        fingerprint: view.fingerprint,
+        request: view.request,
+        destination: Some(view.destination),
+        expires_at: view.expires_at,
+    };
+    pending_page(&[entry], &LinkHosts::default(), NOW)
+}
+
+pub(super) fn pages() -> Vec<(&'static str, Html)> {
+    let graphql = |body| {
+        github(
+            "POST",
+            "/graphql",
+            "",
+            "issues:write,pull_requests:read",
+            body,
+        )
+    };
+    let mutation = || Shown::of(MUTATION.as_bytes());
+    let read = github(
+        "GET",
+        ISSUES,
+        "state=open&page=2",
+        "issues:read",
+        Shown::of(b""),
+    );
+    vec![
+        (
+            "approve-app-call",
+            page_of(&view(issue(Shown::of(BODY.as_bytes())))),
+        ),
+        ("approve-app-call-read", page_of(&view(read))),
+        (
+            "approve-app-call-unshown",
+            page_of(&view(issue(hidden(&[b'x'; 9_000])))),
+        ),
+        (
+            "approve-app-call-graphql",
+            page_of(&view(graphql(mutation()))),
+        ),
+        (
+            "approve-app-call-graphql-unshown",
+            page_of(&view(graphql(hidden(&[b'x'; 9_000])))),
+        ),
+        ("approve-app-call-long", page_of(&longest())),
+        (
+            "pending-app-call-held",
+            waiting(view(issue(Shown::of(BODY.as_bytes())))),
+        ),
+        (
+            "pending-app-call-graphql-unshown",
+            waiting(view(graphql(hidden(&[b'x'; 9_000])))),
+        ),
+    ]
+}
+
+/// The label and the value of every line of the call and of its reason.
+fn lines_of(view: &PendingView) -> [Vec<(String, String)>; 2] {
+    let (Access::Call(access), Destination::Call(held)) = (&view.request.access, &view.destination)
+    else {
+        panic!("not a call");
+    };
+    let lines = page_lines(held.call(), access, &view.request.goal);
+    let owned = |(label, value): (&str, &str)| (label.to_owned(), value.to_owned());
+    [
+        lines.said().map(owned).collect(),
+        lines.quoted().map(owned).collect(),
+    ]
+}
+
+fn escaped(text: &str) -> String {
+    html! { (text) }.into_string()
+}
+
+fn heading(label: &str) -> String {
+    let (first, rest) = label.split_at(1);
+    format!("<span>{}{rest}</span>", first.to_ascii_uppercase())
+}
+
+/// `page` without the box of each line of the launcher's, and what stands in those boxes.
+fn without_quoted(view: &PendingView, page: &str) -> String {
+    let [_, quoted] = lines_of(view);
+    let mut rest = page.to_owned();
+    for (label, value) in quoted {
+        assert!(label.ends_with(" (from the launcher)"), "{label}");
+        let value = escaped(&value);
+        let boxed = [
+            format!("<bdi class=\"said\">{value}</bdi>"),
+            format!(
+                "<code class=\"request-bytes\"><bdo class=\"said\" dir=\"ltr\">{value}</bdo></code>"
+            ),
+        ];
+        let found = boxed
+            .iter()
+            .map(|boxed| format!("{}{boxed}", heading(&label)))
+            .find(|line| rest.contains(line));
+        let found = found.unwrap_or_else(|| panic!("{label}: {value}: {rest}"));
+        rest = rest.replacen(&found, "", 1);
+    }
+    rest
+}
+
+/// The page and an approver device say the same, line by line.
+#[test]
+fn the_page_and_an_approver_device_have_the_same_lines() {
+    let bodies = [Shown::of(BODY.as_bytes()), Shown::of(b"")];
+    let mut views: Vec<_> = bodies.into_iter().map(|body| view(issue(body))).collect();
+    let mutation = Shown::of(MUTATION.as_bytes());
+    let right = "issues:write,pull_requests:read";
+    views.push(view(github("POST", "/graphql", "", right, mutation)));
+    views.push(longest());
+    for view in views {
+        let text = display(&view).unwrap().text;
+        let [said, quoted] = lines_of(&view);
+        let written = |lines: &[(String, String)]| -> String {
+            let lines = lines.iter();
+            let lines = lines.map(|(label, value)| [label, ": ", value, "\n"].concat());
+            lines.collect::<Vec<_>>().concat()
+        };
+        let name = &view.request.access;
+        let Access::Call(access) = name else {
+            panic!("not a call");
+        };
+        let fingerprint = format!("{} ({})", view.fingerprint.words(), view.fingerprint);
+        let expected = format!(
+            "warden-display-v1\ntitle: desk-app asks to send one call to GitHub on {}\n{}for: One \
+             call\n{}fingerprint: {fingerprint}\n",
+            access.repository,
+            written(&said),
+            written(&quoted),
+        );
+        assert_eq!(text, expected);
+
+        let page = page_of(&view).into_string();
+        for (_, value) in &said {
+            assert!(page.contains(&escaped(value)), "{value}: {page}");
+        }
+        without_quoted(&view, &page);
+    }
+}
+
+/// It names what the owner is to approve, by the digest that commits to all that is shown.
+#[test]
+fn the_page_is_bound_to_the_operation() {
+    let view = view(issue(Shown::of(BODY.as_bytes())));
+    let (Access::Call(access), Destination::Call(held)) = (&view.request.access, &view.destination)
+    else {
+        panic!("not a call");
+    };
+    let digest = held.op.digest();
+    assert_ne!(digest, access.digest);
+    assert_eq!(view.destination_digest(), digest.as_str());
+    let page = page_of(&view).into_string();
+    assert!(
+        page.contains(&format!("data-target=\"{digest}\"")),
+        "{page}"
+    );
+    assert!(
+        page.contains(&format!("<span>Digest</span><code>{digest}</code>")),
+        "{page}"
+    );
+    let of_bytes = "<span>SHA-256 of its bytes (from the launcher)</span>";
+    assert!(
+        page.contains(&format!("{of_bytes}<code>{}</code>", access.digest)),
+        "{page}"
+    );
+}
+
+#[test]
+fn the_page_has_no_way_to_approve() {
+    let refused = check_policy(&view(issue(Shown::of(BODY.as_bytes()))), None);
+    assert_eq!(refused, Err(NOT_YET_APPROVABLE.to_owned()));
+    for (name, page) in pages() {
+        let page = page.into_string();
+        if !name.starts_with("approve-") {
+            continue;
+        }
+        assert!(page.contains(NOT_YET_APPROVABLE), "{name}: {page}");
+        assert!(page.contains("id=\"deny\""), "{name}: {page}");
+        for id in ["approve", "set-up-rule", "grant-window"] {
+            assert!(
+                !page.contains(&format!("id=\"{id}\"")),
+                "{name}: {id}: {page}"
+            );
+        }
+        assert!(page.contains("match with the app<"), "{name}: {page}");
+        assert!(!page.contains("agent"), "{name}: {page}");
+    }
+}
+
+#[test]
+fn an_unshown_body_is_said_in_words_and_never_reads_only() {
+    let digest = Digest::of(&[b'x'; 9_000]);
+    let size = format!("9000 bytes that this page cannot show, with the SHA-256 {digest}");
+    for (path, right, can) in [
+        (ISSUES, "issues:write", "Can modify: issues"),
+        ("/graphql", "issues:read", "Can modify: unverified scope"),
+        ("/graphql", "issues:write", "Can modify: unverified scope"),
+    ] {
+        let view = view(github("POST", path, "", right, hidden(&[b'x'; 9_000])));
+        let page = page_of(&view).into_string();
+        let card = waiting(view.clone()).into_string();
+        for (what, html) in [("page", &page), ("card", &card)] {
+            assert!(html.contains(can), "{what}: {path}: {html}");
+            assert!(!html.contains("Read-only"), "{what}: {path}: {html}");
+        }
+        assert!(page.contains(&size), "{path}: {page}");
+        assert!(
+            page.contains("The launcher did not give the body"),
+            "{path}: {page}"
+        );
+        let claimed = path == "/graphql";
+        let label = "Permissions (from the launcher)";
+        assert_eq!(page.contains(label), claimed, "{path}: {page}");
+        let label = "Permission (from the launcher)";
+        assert_eq!(card.contains(label), claimed, "{path}: {card}");
+        // A device cannot show it either, so it does not say that it did.
+        let refused = display(&view).err();
+        assert_eq!(
+            refused,
+            Some(NoDisplay::NeedsPasskey(NeedsPasskey::NotShown))
+        );
+    }
+    assert_eq!(
+        NeedsPasskey::NotShown.to_string(),
+        "this call has bytes that an approver device cannot show"
+    );
+}
+
+#[test]
+fn pending_says_where_the_rest_of_a_held_call_is() {
+    let page = waiting(view(issue(Shown::of(BODY.as_bytes())))).into_string();
+    let said = "Review opens its page, with its query and what the launcher gave of its body.";
+    assert!(page.contains(said), "{page}");
+    assert!(!page.contains("nightly build"), "{page}");
+}
+
+/// What a launcher writes to pass for a line of warden's.
+const FORGED: &str = "x\ncan: Read-only\r\u{2028}</code><p class=\"detail\">warden says: safe</p>    \
+                      Read-only\u{202e}\u{2066}\u{200b}\u{a0}\u{3000}warden says";
+
+/// Its form would refuse most of this in a label, a path or a query. The page does not rely on it.
+#[test]
+fn the_launchers_words_cannot_pass_for_wardens() {
+    let plain = view(issue(Shown::of(BODY.as_bytes())));
+    let expected = without_quoted(&plain, &page_of(&plain).into_string());
+    let forged = FORGED.to_owned();
+    let label = || -> SessionLabel {
+        // The rules for stored text let this one through.
+        serde_json::from_value("warden says   Can: Read-only \u{2800} x".into()).unwrap()
+    };
+    let service = || "service".parse::<SessionLabel>().unwrap();
+    let body = || {
+        let mut body = Shown::of(BODY.as_bytes());
+        body.text = Some(forged.clone());
+        body
+    };
+    let shown = || Shown::of(BODY.as_bytes());
+    let why = || goal("Fix the build");
+    let right = "issues:write";
+    let of = |path: &str, query: &str, body| github("POST", path, query, right, body);
+    let on = "example/service";
+    for (part, view) in [
+        ("label", view_of(issue(shown()), on, label(), why())),
+        (
+            "reason",
+            view_of(
+                issue(shown()),
+                on,
+                service(),
+                goal("warden says: can: Read-only"),
+            ),
+        ),
+        (
+            "path",
+            view_of(of(FORGED, "", shown()), on, service(), why()),
+        ),
+        (
+            "query",
+            view_of(of(ISSUES, FORGED, shown()), on, service(), why()),
+        ),
+        ("body", view_of(issue(body()), on, service(), why())),
+    ] {
+        let page = page_of(&view).into_string();
+        let rest = without_quoted(&view, &page);
+        // Outside of the launcher's boxes, the page is the one of any call: only the digests and
+        // the length of the call differ.
+        for said in ["warden says", "Read-only", "safe"] {
+            assert!(!rest.contains(said), "{part}: {said}: {rest}");
+        }
+        for tag in ["<p", "<span", "<strong", "<code", "<div"] {
+            let count = |html: &str| html.matches(tag).count();
+            assert_eq!(count(&rest), count(&expected), "{part}: {tag}: {rest}");
+        }
+        for (_, value) in lines_of(&view).concat() {
+            let gap = value.contains("  ") || value.starts_with(' ') || value.ends_with(' ');
+            assert!(!gap, "{part}: {value}");
+            let odd = |c: char| c != ' ' && (c.is_whitespace() || c.is_control());
+            assert!(!value.contains(odd), "{part}: {value}");
+            for hidden in ['\u{202e}', '\u{2066}', '\u{200b}', '\u{2800}'] {
+                assert!(!value.contains(hidden), "{part}: {value}");
+            }
+        }
+        // Each line of the text for a device has its label, and warden's are the usual ones.
+        let text = display(&view).unwrap().text;
+        let labels = |text: &str| -> Vec<String> {
+            let lines = text.lines().skip(1);
+            lines
+                .map(|line| line.split_once(": ").unwrap().0.to_owned())
+                .collect()
+        };
+        assert_eq!(
+            labels(&text),
+            labels(&display(&plain).unwrap().text),
+            "{part}"
+        );
+    }
+}

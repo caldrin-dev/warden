@@ -8,10 +8,10 @@ use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::{Access, Id};
 
 use super::{
-    Chip, Nav, REASON_OF_APP, can_modify_badge, clock, commit_signing, destination_access,
-    empty_icon, end_state_parts, fingerprint_forms, github_token, icon, is_of_app, key_icon,
-    layout, modify_line, operation_details, release, server_clock, stated_fields, trusted_app,
-    unreadable, window_words,
+    Chip, Nav, REASON_OF_APP, app_call, can_modify_badge, clock, commit_signing,
+    destination_access, empty_icon, end_state_parts, fingerprint_forms, github_token, icon,
+    is_of_app, key_icon, layout, modify_line, operation_details, release, server_clock,
+    stated_fields, trusted_app, unreadable, window_words,
 };
 use crate::approval::api_scope;
 use crate::approval::words::ONE_CALL;
@@ -51,7 +51,13 @@ fn access(entry: &PendingEntry, now: i64) -> Html {
         div.field.tight {
             @match &entry.destination {
                 Some(destination) => (destination_access(&entry.agent, &entry.request, destination, None, now)),
-                None => (stored_access(entry)),
+                None => @if let Access::Call(call) = &entry.request.access {
+                    // It names no policy, and its request says what it can do.
+                    (app_call::warning(call, None))
+                    (app_call::access(call))
+                } @else {
+                    (stored_access(entry))
+                },
             }
         }
     }
@@ -122,7 +128,11 @@ fn card(entry: &PendingEntry, hosts: &LinkHosts, now: i64) -> Html {
                 @if let Access::Operation(call) = &entry.request.access {
                     (operation_details::whole_path(call))
                 } @else if let Access::Call(call) = &entry.request.access {
-                    (crate::launcher::words::waiting(call))
+                    @let held = match &entry.destination {
+                        Some(Destination::Call(held)) => Some(held.call()),
+                        _ => None,
+                    };
+                    (crate::launcher::words::waiting(call, held))
                 }
                 (stated_fields(&entry.request, hosts))
                 @if let Some(destination) = &entry.destination {
@@ -212,6 +222,13 @@ fn marks(entry: &PendingEntry, permissions: Option<&PermissionSet>) -> Html {
         (Destination::Operation(_), _) => {
             if let Access::Operation(call) = &entry.request.access {
                 operation_details::stored_warning(call)
+            } else {
+                html! {}
+            }
+        }
+        (Destination::Call(held), _) => {
+            if let Access::Call(call) = &entry.request.access {
+                app_call::warning(call, Some(held.call()))
             } else {
                 html! {}
             }

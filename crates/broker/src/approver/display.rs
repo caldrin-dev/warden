@@ -17,6 +17,7 @@ use warden_broker_proto::{
 
 use crate::approval::pages::window_words;
 use crate::approval::{api_scope, words};
+use crate::launcher;
 use crate::policy::{ApiSecretPolicy, SshMode, SshTarget, methods_label};
 use crate::requests::{Destination, PendingView};
 
@@ -62,6 +63,9 @@ pub(crate) enum NeedsPasskey {
     /// The owner paused the rule for the same calls, or warden stopped it for a review.
     #[error("a rule that was stopped is enabled again only with the passkey")]
     StoppedRule,
+    /// The launcher gave only the size and the hash of what the call sends.
+    #[error("this call has bytes that an approver device cannot show")]
+    NotShown,
     #[error("this request is too long to show whole on an approver device")]
     TooLong,
 }
@@ -228,7 +232,10 @@ impl Lines {
 /// whoever asks for one checks that first.
 pub(crate) fn display(view: &PendingView) -> Result<Display, NoDisplay> {
     let request = &view.request;
-    let mut lines = Lines::default();
+    let mut lines = match &request.access {
+        Access::Call(_) => Lines::of_launcher(),
+        _ => Lines::default(),
+    };
     let asks = words::asks(&request.access, false);
     lines.say("title", format!("{} asks{asks}", view.agent));
     match (&request.access, &view.destination) {
@@ -252,6 +259,12 @@ pub(crate) fn display(view: &PendingView) -> Result<Display, NoDisplay> {
         }
         (Access::Permission(wanted), Destination::Permission(terms)) => {
             launch::ahead(&mut lines, &view.agent, wanted, terms)?;
+        }
+        (Access::Call(access), Destination::Call(held)) => {
+            if launcher::words::hides_body(held.call()) {
+                return Err(NeedsPasskey::NotShown.into());
+            }
+            launcher::words::lines(held.call(), access, &mut lines);
         }
         (Access::Release { .. }, _) => return Err(NeedsPasskey::Release.into()),
         (Access::TrustedApp(_), _) => return Err(NeedsPasskey::TrustedApp.into()),

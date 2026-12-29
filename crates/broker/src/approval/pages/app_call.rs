@@ -1,41 +1,23 @@
 //! A call that a trusted app asked for, on the pages that list requests.
 
 use maud::{Html, html};
-use warden_broker_proto::is_read_only;
-use warden_broker_proto::launch::call::{CallAccess, CallAction};
+use warden_broker_proto::launch::call::{Call, CallAccess, CallAction};
 use warden_broker_proto::operation::method_line;
 
 use super::{can_modify_badge, read_only_badge};
+use crate::launcher::words::modifies;
 
-/// What the call can change: what its permissions let it write. One that has none to write and is
-/// still no read can change something that they do not name.
-fn modifies(call: &CallAccess) -> Option<String> {
-    let CallAction::Github { method, right, .. } = &call.action;
-    let written: Vec<_> = right
-        .split(',')
-        .filter_map(|right| right.split_once(':'))
-        .filter(|(_, level)| *level != "read")
-        .map(|(name, _)| name.replace('_', " "))
-        .collect();
-    if !written.is_empty() {
-        Some(written.join(", "))
-    } else if is_read_only(std::slice::from_ref(method)) {
-        None
-    } else {
-        Some("unverified scope".to_owned())
-    }
-}
-
-/// The badge that says whether the call can change something.
-pub(super) fn warning(call: &CallAccess) -> Html {
-    modifies(call).map_or_else(read_only_badge, |what| can_modify_badge(&what))
+/// The badge that says whether the call can change something. `held` is the call, if the broker
+/// holds it.
+pub(super) fn warning(call: &CallAccess, held: Option<&Call>) -> Html {
+    modifies(call, held).map_or_else(read_only_badge, |what| can_modify_badge(&what))
 }
 
 /// [`warning`] in plain text, for History, where nothing can be decided.
 pub(super) fn past_warning(call: &CallAccess) -> Html {
     html! {
         span.detail {
-            @if let Some(what) = modifies(call) { "Can modify: " (what) } @else { "Read-only" }
+            @if let Some(what) = modifies(call, None) { "Can modify: " (what) } @else { "Read-only" }
         }
     }
 }

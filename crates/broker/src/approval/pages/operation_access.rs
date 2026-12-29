@@ -58,7 +58,7 @@ pub(super) fn card(call: &ActiveOperation, now: i64) -> Html {
         ApprovedCall::App(stored) => (
             false,
             stored.repository.as_str(),
-            html! { (app_call::warning(stored)) (app_call::access(stored)) },
+            html! { (app_call::warning(stored, None))(app_call::access(stored)) },
             words::kept(stored),
         ),
     };
