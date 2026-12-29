@@ -60,7 +60,7 @@ pub enum LookupsFull {
     /// It began [`RECENT_LOOKUPS`] in the last [`LOOKUP_WINDOW`].
     #[error(
         "the launcher tried to register a launch, or to ask for or use a call, {} times in the \
-                 last {} seconds: try again later",
+         last {} seconds: try again later",
         RECENT_LOOKUPS,
         LOOKUP_WINDOW
     )]

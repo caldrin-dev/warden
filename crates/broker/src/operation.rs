@@ -631,8 +631,9 @@ impl<'a> Ledger<'a> {
         Ok(Ok(()))
     }
 
-    /// Record that the spent `op` was never sent, as warden's own login failed. `status` is
-    /// that of the provider's refusal, if it gave one.
+    /// Record that the spent `op` was never sent: warden's own login failed, or the call was not
+    /// prepared, as `by` says. `status` is that of the provider's refusal of the login, if it
+    /// gave one.
     async fn never_sent(
         self,
         op: &Operation,
@@ -654,7 +655,6 @@ impl<'a> Ledger<'a> {
     ) -> Result<Result<(), Error>, RequestError> {
         let mut tx = begin(&self.0.pool).await?;
         let now = self.0.clock.now();
-
         // One that was stopped meanwhile keeps what stopped it.
         let ended = sqlx::query(
             "UPDATE proxy_operations SET phase='revoked', stopped=true, changed=$1,

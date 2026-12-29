@@ -12,7 +12,6 @@ use warden_broker_proto::operation::{Digest, Operation, Principal, Scope};
 use warden_broker_proto::{Access, CreateRequest, Id, Window};
 
 use super::{TestBroker, TestLaunch, TestLauncher, TestResponse};
-
 use crate::operation::{Ledger, Origin, approved_event};
 use crate::requests::{ActingApp, Clock as _, RequestError, begin, commit_recorded};
 
@@ -258,7 +257,6 @@ impl TestLauncher<'_> {
         .await
         .expect("approve the request");
         assert_eq!(approved.rows_affected(), 1, "it does not wait any more");
-
         Ledger::new(state)
             .insert_approved(
                 &mut tx,

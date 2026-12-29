@@ -65,7 +65,7 @@ async fn a_check_that_refuses_a_spent_call_is_not_told_as_a_refused_login() {
         })
         .await;
         refused(&answer, StatusCode::BAD_GATEWAY, "not_sent");
-        assert_eq!(answer.json()["error"], SAID.replace("&#39;", "'"), "{what}");
+        assert_eq!(answer.json()["error"], SAID, "{what}");
 
         let status = told(&broker, &launch, &operation).await;
         let never = json!({"never_sent": {"status": null}});

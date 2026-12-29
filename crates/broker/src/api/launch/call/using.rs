@@ -69,8 +69,8 @@ fn not_spent(why: Unspent) -> Refused {
             StatusCode::CONFLICT,
             "ended",
             "the approval of this call was taken back, or the device or passkey that gave it was \
-                         removed, so nothing was sent: the status of the call says which"
-                            .to_owned(),
+             removed, so nothing was sent: the status of the call says which"
+                .to_owned(),
         ),
         Unspent::Late => (
             StatusCode::GONE,
@@ -84,7 +84,7 @@ fn not_spent(why: Unspent) -> Refused {
             StatusCode::FORBIDDEN,
             "not_enrolled",
             "what the project may ask for changed since this call was approved, so nothing was sent \
-                         and nothing will be: to ask again, use a new nonce"
+             and nothing will be: to ask again, use a new nonce"
                 .to_owned(),
         ),
         // The bytes were found to make the call before.

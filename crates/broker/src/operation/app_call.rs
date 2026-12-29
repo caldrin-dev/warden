@@ -110,7 +110,7 @@ async fn approved(tx: &mut Tx, op: &Operation, now: i64) -> Result<Approved, Err
     match row.try_get("phase")? {
         "approved" if !row.try_get::<bool, _>("stopped")? => {}
         "consumed" | "completed" => return Err(Unspent::Used.into()),
-        // Its approval was used, and warden's own login failed then.
+        // Its approval was used, and then warden's own login failed or the call was not prepared.
         "revoked" if was_never_sent(row.try_get("ended_by")?) => {
             return Err(Unspent::Used.into());
         }

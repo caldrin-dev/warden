@@ -97,7 +97,8 @@ pub(crate) use steps_left;
 /// SQL for whether nothing more can happen at `$now` by the approval in the row `o` of
 /// `proxy_operations`: it was answered and has no steps left, it was ended, its time is over,
 /// or its launch, its agent, the role of its app or the approver of its app's call is. The ledger,
-/// Access and History all go by this. What is left of the name of a delegate or an app without six characters is no agent's.
+/// Access and History all go by this. What is left of the name of a delegate or an app without six
+/// characters is no agent's.
 macro_rules! is_over {
     ($now:literal) => {
         concat!(
