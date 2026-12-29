@@ -606,6 +606,31 @@ async fn each_missing_grant_fails_and_its_repair_works() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// Without the right to change one of these columns the broker cannot renew or end a launch.
+#[tokio::test]
+async fn a_missing_grant_on_a_column_of_the_launches_fails_and_its_repair_works() {
+    let installation = Installation::new().await;
+    for columns in ["is_open", "end_before, confirmed_before"] {
+        let revoke = format!("REVOKE UPDATE ({columns}) ON {{s}}.proxy_launches FROM {{r}}");
+        installation.run(0, &revoke).await;
+        let [access, _] = installation.judge().await;
+        assert_eq!(access.status, Status::Fail, "{access:?}");
+        let reason = format!("lacks UPDATE ({columns}) on proxy_launches.");
+        assert!(access.detail.contains(&reason), "{access:?}");
+        let grant = format!(
+            "GRANT UPDATE ({columns}) ON {}.proxy_launches TO {};",
+            installation.schema, installation.role
+        );
+        assert_eq!(repair(&access), grant);
+        assert_eq!(installation.repair(0, &access).await, None, "{columns}");
+    }
+    // Before migration 0019 there is no such column to grant.
+    let earlier = "ALTER TABLE {s}.proxy_launches DROP COLUMN is_open";
+    installation.run(0, earlier).await;
+    let [access, _] = installation.judge().await;
+    assert_eq!(access.status, Status::Pass, "{access:?}");
+}
+
 /// A membership that gives nothing, or nothing against the log, is no failure.
 #[tokio::test]
 async fn a_harmless_membership_passes() {
