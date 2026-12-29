@@ -181,7 +181,7 @@ WCAG AA contrast in both modes.
   checks that it only reads." (`.unseen`). That of a git push says there "This is a git push. What its commits contain is not
   shown.", under a badge that names the branch, and has the two commits and the pack after the project. Its details say
   that it can also remove commits from the branch, unless it creates the branch. That of the list of
-  branches says "It only lists the branches and tags, which GitHub gives for a push only to a token that may write. The push
+  branches says "It only lists the branches and tags. The push
   itself needs its own approval." Each must show without scrolling on every
   screen. A size of a KiB or more is shown in that unit, or in MiB, with the exact bytes beside it. History says of an
   answered push that Git answered, and not that the push is completed. Then the permissions with how warden

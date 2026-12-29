@@ -234,8 +234,7 @@ fn the_list_for_a_push_says_that_the_push_is_another_call() {
             ("can", "Read-only"),
             (
                 "detail",
-                "It only lists the branches and tags, which GitHub gives for a push only to a token \
-                 that may write. The push itself needs its own approval.",
+                "It only lists the branches and tags. The push itself needs its own approval.",
             ),
             ("permissions", "contents:write"),
             (
@@ -245,8 +244,8 @@ fn the_list_for_a_push_says_that_the_push_is_another_call() {
             ),
             (
                 "detail",
-                "Warden uses the token that may write for this request alone, and the launcher \
-                 never gets it.",
+                "GitHub gives this list only to a token that may write. Warden uses the token for \
+                                 this request alone, and the launcher never gets it.",
             ),
         ],
         &[(

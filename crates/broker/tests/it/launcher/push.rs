@@ -413,11 +413,11 @@ async fn a_push_outside_the_prefixes_or_to_a_protected_branch_is_refused() {
         ),
         (
             "two commands",
-            commands(&[(OLD, NEW, &topic), (OLD, NEW, &second)], CAPABILITIES),
+            commands(&[(OLD, NEW, topic), (OLD, NEW, second)], CAPABILITIES),
         ),
         (
             "a push option",
-            commands(&[(OLD, NEW, &topic)], &with_options),
+            commands(&[(OLD, NEW, topic)], &with_options),
         ),
     ] {
         let asked = pushing(&launch, &sent);

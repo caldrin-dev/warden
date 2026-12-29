@@ -32,8 +32,7 @@ pub(super) const PUSH_UNSEEN: &str = " Can modify: branch topic/a</strong><div c
                            unseen\"><span>This is a git push. What its commits contain is not \
                            shown.</span></div>";
 pub(super) const PUSH_REFS_ONLY: &str = " Read-only</strong><div class=\"field target unseen\"><span>It only \
-                              lists the branches and tags, which GitHub gives for a push only to a \
-                              token that may write. The push itself needs its own \
+                              lists the branches and tags. The push itself needs its own \
                               approval.</span></div>";
 
 /// Of a push that moves a branch. One that creates it has nothing to remove.

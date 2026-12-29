@@ -556,14 +556,14 @@ const PUSH_CREATES: &str = "Warden sends the push once, and only if the branch d
                             GitHub has no rule for it, and it is not the default branch.";
 
 /// Of the request for the branches, in short.
-const PUSH_REFS_ONLY: &str = "It only lists the branches and tags, which GitHub gives for a push \
-                              only to a token that may write. The push itself needs its own \
+const PUSH_REFS_ONLY: &str = "It only lists the branches and tags. The push itself needs its own \
                               approval.";
 
 const PUSH_REFS_DETAILS: [&str; 2] = [
     "This is the first request of a git push: for the list of branches and tags. It changes \
      nothing.",
-    "Warden uses the token that may write for this request alone, and the launcher never gets it.",
+    "GitHub gives this list only to a token that may write. Warden uses the token for this request \
+         alone, and the launcher never gets it.",
 ];
 
 /// Of a fetch, in short. It is two lines on the smallest phone, where no more fits above the call.
