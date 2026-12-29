@@ -41,6 +41,8 @@ mod audit_unwritable;
 #[cfg(test)]
 mod catalog_extend;
 #[cfg(test)]
+mod catalog_remove;
+#[cfg(test)]
 mod commit_signing;
 #[cfg(test)]
 mod commit_signing_logs;

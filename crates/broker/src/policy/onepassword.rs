@@ -57,6 +57,7 @@ mod vault;
 
 use super::github_app::{parse_item as parse_github_app, parse_permission_fields};
 pub use aws::{AwsKey, AwsTarget};
+pub use catalog::Removal;
 pub use item_probe::ItemsProbe;
 use items::invalid;
 pub(crate) use items::parse_host_port;

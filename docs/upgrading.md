@@ -17,10 +17,10 @@ GitHub and choose **Custom**, then **Releases**.
 
 ## Upgrading from 0.39.0
 
-**The next release needs [migration 0021](postgres.md#migration-0021), applied while the broker is
+**0.40.0 needs [migration 0021](postgres.md#migration-0021), applied while the broker is
 stopped.** Without it the new broker does not start, and says so. It deletes nothing, and changes the
 state version from 12 to 13. **0.39.0 then refuses the database**, so the way back is the backup that you
-make before. **The next release also lets a trusted app with the role `launcher` get access:** the call that you
+make before. **0.40.0 also lets a trusted app with the role `launcher` get access:** the call that you
 approve for it is [sent once](launchers.md#using-a-call). Check [what each one may ask
 for](launchers.md#reading-it-back). From 0.37.0 or 0.38.0, follow the steps for your version below to 0.39.0 first, then these. Or do it in
 one stop: apply 0021 after 0020, before you start the new broker. From 0.36.0 or earlier, follow the steps for your
@@ -33,10 +33,10 @@ Work in the shell that [Upgrading from 0.36.0](#upgrading-from-0360) sets up, wi
 and functions, `runtime` included. There, `broker_identity` must show `12|` instead of `2|`, and read
 0.39.0 for 0.36.0. [Verify the new image](verifying-releases.md) and pull it, or with systemd [install the
 new binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one without moving the link. Stop the
-broker and back up, as in steps 1 and 2 there. Get the migration at the tag of the new release:
+broker and back up, as in steps 1 and 2 there. Get the migration at the tag of 0.40.0:
 
 ```sh
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0021_launch_call_uses.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.40.0/crates/broker/postgres/0021_launch_call_uses.sql"
 ```
 
 Apply it, once, as the schema owner, with the grant that [the documents of 0.39.0
@@ -49,8 +49,8 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction \
 ```
 
 *Check:* it ends with `GRANT`, and `psql -XAt -c "SELECT version FROM $schema.broker_identity"` prints
-`13`. The migration first waits 5 seconds, so that a broker that just lost its connection has ended. Then pin the
-new release, or with systemd move the link, start it, and upgrade the CLIs after the broker.
+`13`. The migration first waits 5 seconds, so that a broker that just lost its connection has ended. Then pin
+0.40.0, or with systemd move the link, start it, and upgrade the CLIs after the broker.
 
 *If it fails:* nothing has changed while the version is `12`. The errors are those of [Upgrading from
 0.38.0](#upgrading-from-0380). `migration 0021 … already applied` says that it is done.
@@ -94,18 +94,19 @@ Work in the shell that [Upgrading from 0.36.0](#upgrading-from-0360) sets up, wi
 and functions, `runtime` included. There, `broker_identity` must show `4|` instead of `2|`, and read
 0.38.0 for 0.36.0. [Verify the new image](verifying-releases.md) and pull it, or with systemd [install the
 new binary](deployment-systemd.md#9-upgrades-and-rollback) beside the old one without moving the link. Get
-the nine migrations at the tag of 0.39.0:
+the nine migrations at the tag of the release that you are upgrading to, 0.39.0 or later, as the files are the
+same in each:
 
 ```sh
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.39.0/crates/broker/postgres/0012_operation_not_sent.sql"
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.39.0/crates/broker/postgres/0013_federation_kinds.sql"
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.39.0/crates/broker/postgres/0014_approvers.sql"
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.39.0/crates/broker/postgres/0015_tailscale_children.sql"
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.39.0/crates/broker/postgres/0016_approver_devices.sql"
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.39.0/crates/broker/postgres/0017_approvals_by_device.sql"
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.39.0/crates/broker/postgres/0018_launcher_enrolment.sql"
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.39.0/crates/broker/postgres/0019_app_launches.sql"
-curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v0.39.0/crates/broker/postgres/0020_launch_calls.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0012_operation_not_sent.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0013_federation_kinds.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0014_approvers.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0015_tailscale_children.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0016_approver_devices.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0017_approvals_by_device.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0018_launcher_enrolment.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0019_app_launches.sql"
+curl -fLO "https://raw.githubusercontent.com/caldrin-dev/warden/v<new version>/crates/broker/postgres/0020_launch_calls.sql"
 ```
 
 **1. Stop the broker and back up**, as in steps 1 and 2 of [Upgrading from

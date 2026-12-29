@@ -6,6 +6,10 @@ below describe the old vault layout for migrations. For new installations use
 Bind slots to exact vault, item and field IDs. Editing a title, tag, note or URL
 in 1Password does not edit live policy.
 
+**Remove an entry from the catalog before you archive or delete its item.** The broker does not start while
+an item of a pinned entry is archived or deleted. For an API secret, see [Removing from a pinned
+catalog](postgres.md#removing-from-a-pinned-catalog), which also works when the item is gone already.
+
 ## Legacy discovery
 
 - The vault is named by `WARDEN_OP_VAULT` (default `Warden`). Keep it for
