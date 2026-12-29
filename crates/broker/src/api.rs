@@ -207,7 +207,10 @@ fn launch_routes(
             "/v1/launch/deploy",
             agent(post(launch::deploy), PROXY_BODY_LIMIT * 2),
         )
-        .route("/v1/launch/status", agent(post(launch::status), BODY_LIMIT))
+        .route(
+            "/v1/launch/status",
+            agent(post(launch::call::status), BODY_LIMIT).layer(Extension(waits.clone())),
+        )
         .route(
             "/v1/launch/stream/{digest}",
             agent(get(launch::stream), BODY_LIMIT).layer(Extension(waits)),

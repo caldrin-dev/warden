@@ -6,7 +6,7 @@ use super::{
 };
 use crate::{
     operation::{Status, nomad, principal},
-    requests::{Admission, Place, RequestError, automatic::CallType},
+    requests::{Admission, Place, RequestError, automatic::CallType, status_unless_approved},
 };
 use axum::{
     Json,
@@ -449,30 +449,15 @@ async fn status_of(state: &AppState, op: &Operation) -> Result<launch::Status, F
     if let Some((id, status)) = request.map_err(|_| unavailable())?
         && status != "approved"
     {
-        return match status.as_str() {
-            "pending" => {
-                drop(state.requests.listen(&id).await);
-                Ok(launch::Status::Pending)
-            }
-            "denied" => Ok(launch::Status::Denied),
-            "expired" => Ok(launch::Status::Expired),
-            // Also when the owner could not be told of it.
-            "cancelled" | "error" => Ok(launch::Status::Cancelled),
-            "revoked" => Ok(launch::Status::Revoked),
-            _ => Err(unavailable()),
-        };
+        let status = status_unless_approved(&status).ok_or_else(unavailable)?;
+        if status == launch::Status::Pending {
+            drop(state.requests.listen(&id).await);
+        }
+        return Ok(status);
     }
     let status = Ledger::new(state).status(op).await;
-    Ok(
-        match status.map_err(|_| unavailable())?.ok_or_else(denied)? {
-            Status::Approved => launch::Status::Approved,
-            Status::Expired => launch::Status::Expired,
-            Status::Revoked => launch::Status::Revoked,
-            Status::Uncertain => launch::Status::Uncertain,
-            Status::Completed => launch::Status::Completed,
-            Status::NeverSent(status) => launch::Status::NeverSent { status },
-        },
-    )
+    let status = status.map_err(|_| unavailable())?.ok_or_else(denied)?;
+    Ok(status.into())
 }
 
 /// End `op`, whether it waits for the owner or was approved.

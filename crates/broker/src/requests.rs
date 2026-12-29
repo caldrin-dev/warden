@@ -64,6 +64,7 @@ mod bus;
 mod call;
 mod call_limits;
 pub(crate) mod call_outcome;
+mod call_status;
 mod choice;
 mod clock;
 mod commit_signing;
@@ -113,6 +114,7 @@ pub use self::automatic::{DeviceRule, PermissionTerms, rules_saved_by_device};
 pub use self::bus::StatusBus;
 pub(crate) use self::call::NotAsked;
 pub use self::call_limits::CallLimit;
+pub(crate) use self::call_status::NamedCall;
 pub use self::choice::{ALL_REPOSITORIES, Choice, LEAVE_ONE, LeftOut, NOT_ASKED};
 pub(crate) use self::choice::{LEAVE_A_METHOD, NOT_IN_PART, NOT_RESOLVED};
 pub(crate) use self::clock::{CLOCK_WRONG, LISTED_BY_WRONG_CLOCK, is_unusable, over_by};
@@ -133,7 +135,7 @@ pub use self::link_hosts::LinkHosts;
 pub(crate) use self::linked_rule::LinkedRule;
 pub use self::listening::{DEFAULT_PENDING_SECS, ListenGuard, MAX_PENDING_SECS, UNHEARD_AFTER};
 pub use self::methods::ApiPart;
-pub(crate) use self::operation::{Admission, is_not_held};
+pub(crate) use self::operation::{Admission, is_not_held, status_unless_approved};
 pub use self::pending::{
     KnownKinds, PendingEntry, PendingExpiry, PendingList, PendingSet, UnreadableRequest,
 };

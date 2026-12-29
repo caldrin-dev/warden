@@ -15,6 +15,8 @@ pub(crate) struct Ended {
     pub by: EndedBy,
     /// How long the owner had to answer, in seconds.
     pub answer_secs: i64,
+    /// Whether a trusted app asked for it, and no agent.
+    pub of_app: bool,
 }
 
 /// `secs` as people say it, and exactly: `30 minutes`, `90 seconds`, `14 minutes and 59 seconds`.
@@ -36,8 +38,8 @@ fn span(secs: i64) -> String {
 }
 
 impl Ended {
-    /// Read from a row with the columns `ended_by`, `created_at` and `expires_at` of a request.
-    /// `None` if nothing ended it while it waited.
+    /// Read from a row with the columns `ended_by`, `created_at` and `expires_at` of a request, and
+    /// in `of_app` whether it has an app. `None` if nothing ended it while it waited.
     pub(super) fn read(row: &PgRow) -> Result<Option<Self>, RequestError> {
         let Some(by) = row.try_get::<Option<&str>, _>("ended_by")? else {
             return Ok(None);
@@ -50,6 +52,7 @@ impl Ended {
         Ok(Self {
             by,
             answer_secs: expires.saturating_sub(made),
+            of_app: row.try_get("of_app")?,
         })
     }
 
@@ -73,8 +76,12 @@ impl Ended {
     pub(crate) fn told_owner(self) -> String {
         let said = match self.by {
             EndedBy::Owner => "You denied it.",
+            EndedBy::Agent if self.of_app => "Cancelled by the launcher.",
             EndedBy::Agent => "Cancelled by the agent.",
-            // The broker can only tell that it no longer heard the command wait.
+            // The broker can only tell that it no longer heard the launcher or the command wait.
+            EndedBy::CallerTimeout if self.of_app => {
+                "The launcher stopped waiting, or lost contact with warden, before you answered."
+            }
             EndedBy::CallerTimeout => {
                 "The command stopped waiting, or lost contact with warden, before you answered."
             }
@@ -99,11 +106,11 @@ impl Ended {
         said.to_owned()
     }
 
-    /// What happened, for the agent.
-    fn told_agent(self) -> proto::Ended {
+    /// What happened, for whoever asked: the agent, or the app.
+    fn told_asker(self) -> proto::Ended {
         let reason = match self.by {
             EndedBy::Owner => "the owner denied it".to_owned(),
-            EndedBy::Agent => "the agent withdrew it".to_owned(),
+            EndedBy::Agent => happened(self.by, self.of_app).to_owned(),
             EndedBy::NoAnswer => {
                 format!("the owner did not answer within {}", span(self.answer_secs))
             }
@@ -111,9 +118,9 @@ impl Ended {
             EndedBy::NoRepositories => "it named no repositories".to_owned(),
             EndedBy::NotSent => NOT_SENT.to_owned(),
             EndedBy::Rule | EndedBy::KeyChanged | EndedBy::LoginRefused => {
-                happened(self.by).to_owned()
+                happened(self.by, self.of_app).to_owned()
             }
-            by => format!("{} before the owner decided", happened(by)),
+            by => format!("{} before the owner decided", happened(by, self.of_app)),
         };
         proto::Ended {
             by: self.by.as_str().to_owned(),
@@ -122,9 +129,14 @@ impl Ended {
     }
 }
 
-/// The clause for what can end a request that waits as well as an approved call.
-const fn happened(by: EndedBy) -> &'static str {
+/// The clause for what can end a request that waits as well as an approved call, of an app if
+/// `of_app`.
+const fn happened(by: EndedBy, of_app: bool) -> &'static str {
     match by {
+        EndedBy::CallerTimeout if of_app => {
+            "the launcher stopped waiting, or lost contact with warden,"
+        }
+        EndedBy::Agent if of_app => "the launcher withdrew it",
         EndedBy::CallerTimeout => "the command stopped waiting, or lost contact with warden,",
         EndedBy::LaunchClosed => "its launch ended",
         EndedBy::LaunchNotRenewed => "its launch was not renewed, so it ended",
@@ -147,15 +159,15 @@ const fn happened(by: EndedBy) -> &'static str {
 /// Without the five minutes, as the end of a rule or of a launch can come sooner.
 const NOT_SENT: &str = "it was approved, and not sent in time";
 
-/// What an agent is told of an approval, of the owner or of a rule, that `by` ended before the
-/// call was sent, or before the last step of a deployment.
-fn approval_ended(by: EndedBy) -> proto::Ended {
+/// What an agent, or an app if `of_app`, is told of an approval, of the owner or of a rule, that
+/// `by` ended before the call was sent, or before the last step of a deployment.
+fn approval_ended(by: EndedBy, of_app: bool) -> proto::Ended {
     let reason = match by {
         EndedBy::NotSent => NOT_SENT.to_owned(),
         EndedBy::Owner | EndedBy::Rule | EndedBy::KeyChanged | EndedBy::LoginRefused => {
-            happened(by).to_owned()
+            happened(by, of_app).to_owned()
         }
-        by => format!("{} after it was approved", happened(by)),
+        by => format!("{} after it was approved", happened(by, of_app)),
     };
     proto::Ended {
         by: by.as_str().to_owned(),
@@ -261,12 +273,24 @@ macro_rules! select_ended {
     ($which:literal) => {
         concat!(
             "SELECT id, set_id, status, ended_by, created_at, expires_at, \
+                    launcher_app IS NOT NULL AS of_app, \
                     launcher_app IS NOT NULL \
                         OR EXISTS (SELECT 1 FROM agents WHERE name = requests.agent \
                                    AND revoked_at IS NULL) AS agent_active \
              FROM requests WHERE ",
             $which
         )
+    };
+}
+
+/// SQL for what ended the request `$1`, or the approval of its call. The condition that says whose
+/// it is follows.
+macro_rules! select_told {
+    () => {
+        "SELECT r.ended_by, r.created_at, r.expires_at, r.launcher_app IS NOT NULL AS of_app, \
+                o.operation \
+         FROM requests r LEFT JOIN proxy_operations o ON o.request_id = r.id \
+         WHERE r.id = $1 AND "
     };
 }
 
@@ -357,27 +381,44 @@ impl Requests {
         agent: &AgentName,
         id: &Id,
     ) -> Result<Option<proto::Ended>, RequestError> {
-        let Some(row) = sqlx::query(
-            "SELECT r.ended_by, r.created_at, r.expires_at, o.operation \
-             FROM requests r LEFT JOIN proxy_operations o ON o.request_id = r.id \
-             WHERE r.id = $1 AND r.agent = $2",
-        )
-        .bind(id.as_str())
-        .bind(agent.as_str())
-        .fetch_optional(&self.pool)
-        .await?
-        else {
-            return Ok(None);
-        };
+        let row = sqlx::query(concat!(select_told!(), "r.agent = $2"))
+            .bind(id.as_str())
+            .bind(agent.as_str())
+            .fetch_optional(&self.pool)
+            .await?;
+        self.told_in(row).await
+    }
+
+    /// As [`Self::ending_told`], for the call of the trusted app `app` that is the request `id`.
+    ///
+    /// # Errors
+    /// Storage failures.
+    pub(super) async fn ending_told_app(
+        &self,
+        app: &Id,
+        id: &Id,
+    ) -> Result<Option<proto::Ended>, RequestError> {
+        let row = sqlx::query(concat!(select_told!(), "r.launcher_app = $2"))
+            .bind(id.as_str())
+            .bind(app.as_str())
+            .fetch_optional(&self.pool)
+            .await?;
+        self.told_in(row).await
+    }
+
+    /// What `row`, read with `select_told`, says.
+    async fn told_in(&self, row: Option<PgRow>) -> Result<Option<proto::Ended>, RequestError> {
+        let Some(row) = row else { return Ok(None) };
         if let Some(ended) = Ended::read(&row)? {
-            return Ok(Some(ended.told_agent()));
+            return Ok(Some(ended.told_asker()));
         }
         if row.try_get::<Option<&str>, _>("operation")?.is_none() {
             return Ok(None);
         }
         let operation = parse(&row, "operation")?;
         let by = ending_of(&self.pool, &operation, self.clock.now()).await?;
-        Ok(by.map(approval_ended))
+        let of_app = row.try_get("of_app")?;
+        Ok(by.map(|by| approval_ended(by, of_app)))
     }
 }
 
@@ -410,13 +451,16 @@ mod tests {
     fn each_cause_is_named() {
         for by in EndedBy::ALL {
             assert_eq!(EndedBy::of(by.as_str()).unwrap(), by);
-            let ended = Ended {
-                by,
-                answer_secs: 1800,
-            };
-            assert!(ended.told_owner().ends_with('.'), "{by:?}");
-            assert!(!ended.told_agent().reason.contains("it is over"), "{by:?}");
-            assert_eq!(approval_ended(by).by, by.as_str());
+            for of_app in [false, true] {
+                let ended = Ended {
+                    by,
+                    answer_secs: 1800,
+                    of_app,
+                };
+                assert!(ended.told_owner().ends_with('.'), "{by:?}");
+                assert!(!ended.told_asker().reason.contains("it is over"), "{by:?}");
+                assert_eq!(approval_ended(by, of_app).by, by.as_str());
+            }
         }
         assert!(EndedBy::of("nobody").is_err());
     }

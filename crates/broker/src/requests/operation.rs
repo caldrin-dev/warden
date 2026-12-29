@@ -6,6 +6,7 @@ use std::fmt::Display;
 use std::sync::Arc;
 
 use sqlx::Row as _;
+use warden_broker_proto::launch;
 use warden_broker_proto::launch::call::CallAccess;
 use warden_broker_proto::operation::{Operation, OperationAccess, Principal};
 use warden_broker_proto::{
@@ -113,6 +114,20 @@ pub(crate) enum Admission {
 /// [`is_operation`] tells it from the slots of other requests.
 pub(super) fn slot(asker: &impl Display, id: &Id) -> String {
     format!("{asker}|operation|{id}")
+}
+
+/// What a launcher is told of a request for a call whose stored `status` is not `approved`: from
+/// then on the ledger says it. `None` for a status that no request has.
+pub(crate) fn status_unless_approved(status: &str) -> Option<launch::Status> {
+    match status {
+        "pending" => Some(launch::Status::Pending),
+        "denied" => Some(launch::Status::Denied),
+        "expired" => Some(launch::Status::Expired),
+        // Also when the owner could not be told of it.
+        "cancelled" | "error" => Some(launch::Status::Cancelled),
+        "revoked" => Some(launch::Status::Revoked),
+        _ => None,
+    }
 }
 
 /// Whether `call`, which a request of a trusted app stores, is the one that `op` is for: the same

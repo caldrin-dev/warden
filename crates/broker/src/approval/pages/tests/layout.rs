@@ -62,6 +62,7 @@ fn end_states_show_the_mascot_in_a_halo_with_a_chip() {
             ended(Ended {
                 by: crate::operation::EndedBy::Agent,
                 answer_secs: 1800,
+                of_app: false,
             }),
         ),
         ("not_found", not_found()),

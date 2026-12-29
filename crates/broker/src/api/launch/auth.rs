@@ -18,7 +18,9 @@ use crate::audit::{AuditError, AuditEvent};
 use crate::launcher::enrolment;
 use crate::operation::{is_closed, is_launcher, live_app_lease};
 use crate::requests::launches::Ending;
-use crate::requests::{ActingApp, RequestError, WriteTx, begin_recorded, commit_recorded, parse};
+use crate::requests::{
+    ActingApp, NamedCall, RequestError, WriteTx, begin_recorded, commit_recorded, parse,
+};
 use crate::signed::has_signing_headers;
 
 /// The scheme of `Authorization` for a credential of a launch.
@@ -51,8 +53,12 @@ struct Labels {
     of_session: SessionLabel,
 }
 
+/// Extractor: as [`AnyLaunch`], but its app must still be a launcher. Only for what it learns of the
+/// calls that the launch asked for: what became of them stays true once the launch is over.
+pub(super) struct KnownLaunch(pub(super) AnyLaunch);
+
 /// Extractor: which launch the credential is of, also if that is over or not enrolled any more.
-/// Only for what ends the launch.
+/// Only for what ends the launch or a call of it.
 pub(super) struct AnyLaunch {
     app: Id,
     name: AppName,
@@ -70,6 +76,15 @@ impl AnyLaunch {
     /// How the ledger names its app.
     pub(super) fn principal(&self) -> Principal {
         Principal::Launcher(self.app.clone())
+    }
+
+    /// The call that `operation` is, if this launch asked for it.
+    pub(super) fn call(&self, operation: Id) -> NamedCall {
+        NamedCall {
+            app: self.app.clone(),
+            generation: self.generation.clone(),
+            operation,
+        }
     }
 
     /// The name of its app.
@@ -343,6 +358,18 @@ impl FromRequestParts<AppState> for AnyLaunch {
         // Which launch it is does not depend on the time.
         let found = find(parts, state, state.clock.now()).await?;
         Ok(found.launch)
+    }
+}
+
+impl FromRequestParts<AppState> for KnownLaunch {
+    type Rejection = Refused;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Refused> {
+        let found = find(parts, state, usable_now(state)?).await?;
+        if found.has_no_role {
+            return Err(launch_over());
+        }
+        Ok(Self(found.launch))
     }
 }
 

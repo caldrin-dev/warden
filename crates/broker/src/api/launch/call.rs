@@ -2,25 +2,27 @@
 //! describes it from its bytes, and then asks the owner about what it described. Nobody can approve
 //! one yet, so none is made.
 
+use std::time::Duration;
+
 use axum::extract::{Request, State};
 use axum::handler::Handler as _;
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::{Extension, Json};
 use serde::Serialize;
-use warden_broker_proto::launch::call::{Call, CreateCall, Decided};
+use warden_broker_proto::launch::call::{Call, CallReference, CallStatus, CreateCall, Decided};
 use warden_broker_proto::operation::Digest;
 use warden_broker_proto::release::RepoName;
 
-use super::auth::{AppLaunch, not_now, unavailable};
+use super::auth::{AnyLaunch, AppLaunch, KnownLaunch, not_now, unavailable};
 use super::{is_by_launch, operation};
 use crate::AppState;
 use crate::api::PROXY_BODY_LIMIT;
-use crate::api::coded::{Refused, invalid};
+use crate::api::coded::{CodedJson, Refused, invalid};
 use crate::delegate::api::body;
 use crate::launcher::call;
-use crate::load::BodyBudget;
-use crate::requests::{NotAsked, RequestError};
+use crate::load::{BodyBudget, WaitSlots};
+use crate::requests::{NamedCall, NotAsked, RequestError};
 use crate::upstream::failure::Failure;
 
 /// The longest description of a call that is asked for: a body is shown up to 8 KiB.
@@ -116,6 +118,65 @@ async fn create_by_launch(
             Err(not_now())
         }
         Err(e) => Err(not_asked(e)),
+    }
+}
+
+/// `POST /v1/launch/status`: by the credential of an app's launch, or by an agent.
+pub(in crate::api) async fn status(State(state): State<AppState>, request: Request) -> Response {
+    if is_by_launch(&request) {
+        status_by_launch.call(request, state).await
+    } else {
+        operation::status.call(request, state).await
+    }
+}
+
+/// Where a call of the launch stands, after a change or once the wait is over. As an agent is, its
+/// app is told also when the launch has ended meanwhile, or its project is not enrolled any more.
+async fn status_by_launch(
+    State(state): State<AppState>,
+    Extension(waits): Extension<WaitSlots>,
+    KnownLaunch(launch): KnownLaunch,
+    CodedJson(asked): CodedJson<CallReference>,
+) -> Result<Json<CallStatus>, Refused> {
+    let wait = Duration::from_secs(asked.wait.into());
+    let call = named(&launch, asked)?;
+    let requests = &state.requests;
+    let request = requests.request_of_call(&call).await.map_err(not_told)?;
+    // Only one that may wait holds a place, as for the requests of an agent.
+    let _slot = if wait.is_zero() {
+        None
+    } else {
+        // No agent can have the name of an app.
+        Some(waits.try_acquire(&launch.name().signer()).ok_or_else(|| {
+            requests.refused_wait(&request);
+            let why = "too many status calls of this launcher wait: try again";
+            Refused::Coded(StatusCode::TOO_MANY_REQUESTS, "busy", why.to_owned())
+        })?)
+    };
+    let status = requests.call_status(&call, wait).await.map_err(not_told)?;
+    Ok(Json(status))
+}
+
+/// The call that `asked` names, if it can be one of `launch`.
+fn named(launch: &AnyLaunch, asked: CallReference) -> Result<NamedCall, Refused> {
+    if asked.generation == *launch.generation() {
+        Ok(launch.call(asked.operation))
+    } else {
+        Err(no_call())
+    }
+}
+
+/// The one answer for a call that is not of the launch, whoever else may have it.
+fn no_call() -> Refused {
+    let why = "this launch asked for no such call".to_owned();
+    Refused::Coded(StatusCode::NOT_FOUND, "not_found", why)
+}
+
+/// The answer to an app that is not told what became of a call, because of `e`.
+fn not_told(e: RequestError) -> Refused {
+    match e {
+        RequestError::NotFound => no_call(),
+        e => unavailable(e),
     }
 }
 

@@ -19,7 +19,7 @@ use sha2::{Digest as _, Sha256};
 use sqlx::{PgConnection, PgPool, Row as _};
 use warden_broker_proto::{
     AppRole, Id,
-    launch::LIVE_SECS,
+    launch::{self, LIVE_SECS},
     operation::{Digest, Operation, Principal},
 };
 
@@ -51,6 +51,20 @@ pub enum Status {
     /// Its approval was used, and it was never sent. With the status of warden's refused
     /// login, if the provider gave one.
     NeverSent(Option<u16>),
+}
+
+/// As a launcher is told it.
+impl From<Status> for launch::Status {
+    fn from(status: Status) -> Self {
+        match status {
+            Status::Approved => Self::Approved,
+            Status::Expired => Self::Expired,
+            Status::Revoked => Self::Revoked,
+            Status::Uncertain => Self::Uncertain,
+            Status::Completed => Self::Completed,
+            Status::NeverSent(status) => Self::NeverSent { status },
+        }
+    }
 }
 
 /// A refusal never includes request bytes, credentials or database contents.

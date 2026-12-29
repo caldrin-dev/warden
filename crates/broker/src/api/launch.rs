@@ -27,7 +27,7 @@ use axum::{
     response::Response,
 };
 pub(crate) use operation::Step;
-pub(super) use operation::{abandon, cancel, deploy, execute, status, stream};
+pub(super) use operation::{abandon, cancel, deploy, execute, stream};
 pub(crate) use reviews::{APP_COUNT, AppCall, Review, Reviews};
 #[cfg(test)]
 pub(crate) use reviews::{Extent, Texts};
