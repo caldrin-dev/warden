@@ -11,9 +11,10 @@ not in it. Runs without any cache, as after a change to the toolchain or to
 `Cargo.toml` other than Warden's own version, took up to 2.9 minutes for `lint` and
 5.3 for `test`. The slowest of about 130 runs, failed ones included, took 2.9 and 6.1.
 On 2026-12-26 a `test` run without a cache was stopped at its limit of 8 minutes: 3.1
-to build and 4.4 for the tests. The two test jobs now share one nextest archive
-and run half the tests each. The build runs doctests once. The required `test`
-check requires the build and both parts to pass. Only a release tag can reuse
+to build and 4.4 for the tests. The test jobs share one nextest archive and
+run a part of the tests each: two at first, three since 2026-12-29, when a part took
+up to 7.2 minutes and the required checks 10.5. The build runs doctests once. The
+required `test` check requires the build and every part to pass. Only a release tag can reuse
 successful main CI on the exact commit. The new jobs have no measured p95 yet.
 
 On pull requests, compare the merge commit with its first parent, counting
