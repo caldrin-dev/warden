@@ -646,6 +646,7 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
 | `POST /v1/launch/renew` | Only for the credential of an [app's launch](#launches-of-a-trusted-app): renew its lease. |
 | `POST /v1/launch/close` | Permanently retire this identity's launch generation. Also for an [app's launch](#launches-of-a-trusted-app). |
 | `POST /v1/launch/describe` | Only for the credential of an [app's launch](#launches-of-a-trusted-app): [what a call of GitHub does](#describing-a-call), read from its bytes. |
+| `POST /v1/launch/use/{operation}` | Only for the credential of an [app's launch](#launches-of-a-trusted-app): [send the call that the owner approved](launchers.md#using-a-call), once. |
 | `POST /v1/requests[?partial=1]` | Ask for access. |
 | `GET /v1/requests` | The agent's own pending requests. |
 | `GET /v1/requests/{id}[?wait=N]` | A request's state; long poll. |
@@ -705,9 +706,10 @@ can close its own launch after policy removal while still enrolled.
 #### Launches of a trusted app
 
 A [trusted app](launchers.md#launches) with the role `launcher` registers launches of its own. A launch gives no
-access. A call of it can be [described](#describing-a-call), asked for, watched and withdrawn. The owner can [approve or deny
-it](launchers.md#deciding-a-call), and nothing sends an approved one yet. Bodies are JSON with `Content-Type: application/json`.
-Unlike on other routes, an unknown field is refused. The launch protocol of these routes is `3`. The
+access by itself. A call of it can be [described](#describing-a-call), asked for, watched and withdrawn. The owner can [approve or deny
+it](launchers.md#deciding-a-call), and the launcher then [has an approved one sent once](launchers.md#using-a-call). Bodies are JSON with
+`Content-Type: application/json`, except that of `use`, which is the bytes of the call. In JSON, unlike on other routes, an unknown field is
+refused. The launch protocol of these routes is `3`. The
 `launch_protocol` of [`/v1/info`](#get-v1info) is that of `warden launch`, and says nothing about them.
 
 | Route | Who calls | Body | Success |
@@ -719,6 +721,10 @@ Unlike on other routes, an unknown field is refused. The launch protocol of thes
 | `POST /v1/launch/create` | The launch's credential | That description, `generation` and `nonce` | 200 with [what became of it](launchers.md#asking-for-a-call) |
 | `POST /v1/launch/status` | The launch's credential | `{"generation":"…","operation":"…","wait":30}`, `wait` optional | 200 with [where the call stands](launchers.md#watching-and-withdrawing-a-call), after a change or `wait` seconds |
 | `POST /v1/launch/cancel` | The launch's credential | As for `status` | The same, once the call is withdrawn |
+| `POST /v1/launch/use/{operation}` | The launch's credential | The exact bytes of the approved call, as `application/octet-stream`, at most 2 MiB | 200 with GitHub's `status`, `headers`, `body_b64` and `redactions` |
+
+`use` has [its own codes](launchers.md#using-a-call), of which `502` `uncertain` says never to send the call again. The table of
+errors below is not for it.
 
 `create` answers `waiting`, `refused`, or, for a nonce whose call was approved and can still be sent, `approved` with
 `use_before`. `status` and `cancel` answer [a status](launchers.md#watching-and-withdrawing-a-call); `approved` has

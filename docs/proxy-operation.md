@@ -81,7 +81,9 @@ owner listener.
 
 ### A call is a request
 
-Each operation is stored as an ordinary request, with the access kind `operation`. It rings
+Each operation is stored as an ordinary request: that of an agent with the access kind `operation`, and
+[that of a trusted app](#the-call-of-a-trusted-app) with the kind `call`, which [Launchers](launchers.md#calls) covers
+and the rest of this section does not. An agent's rings
 the owner once, is listed in **Pending** and **History**, and is approved or denied on
 `/approve/{token}` like any other. **Review** in Pending gives it a new link. Its agent can
 cancel it, and it ends when nobody decides or nobody waits for it any more. One that a
@@ -118,8 +120,8 @@ broker soon cancels its waiting requests, with the cause `launch not renewed`, r
 approved calls and cuts those in progress. A lease that is over cannot be renewed.
 
 A [trusted app](trusted-apps.md) with the role `launcher` can register launches too. Such a launch can ask for a
-[call](#the-call-of-a-trusted-app), which you can approve and nothing sends yet, and not for an operation of the kind that this
-page describes. It has a lease, which ends it in the same way, and it is live only while the app
+[call](#the-call-of-a-trusted-app), which the broker sends once after you approve it, and not for an operation of the kind that
+this page describes. It has a lease, which ends it in the same way, and it is live only while the app
 is trusted and holds the role. When the app or its role is removed, or the role's time is over, nothing of the
 launch is sent any more. The broker soon closes it for good, with the cause `launch closed`, or `launch not
 renewed` if its lease is over by then too. A launch of an app whose lease is over is closed also if nothing of it
@@ -648,16 +650,15 @@ Its operation digest is
 ### The call of a trusted app
 
 An app can [ask for such a call](launchers.md#asking-for-a-call), you can [approve or deny
-it](launchers.md#deciding-a-call), and nothing sends one yet. An approval writes one row of the ledger: the operation
+it](launchers.md#deciding-a-call), and the broker [sends an approved one once](launchers.md#using-a-call). An approval writes one row of the ledger: the operation
 below, the app's ID, the launch, the revision of the enrolment, the passkey or the approver device that gave it, and
 the time until which it may be sent, at most 5 minutes later. This is its
 [wire form](../crates/proto/src/launch/call.rs). The broker
 [stores and lists it](launchers.md#calls) as a request, and [describes
 it](agent-protocol.md#describing-a-call) from its bytes.
 
-The app first describes the call and names the SHA-256 of the bytes that make it. It will
-hand over the bytes once the call is approved; no route takes them yet. Three hashes hold
-them together:
+The app first describes the call and names the SHA-256 of the bytes that make it. It hands over the bytes, with
+`POST /v1/launch/use/{operation}`, once the call is approved. Three hashes hold them together:
 
 | Hash | Covers |
 |---|---|
@@ -714,6 +715,16 @@ description and the bytes, and then calls `Operation::verify_bytes`. There is no
 obtain `call` for the live scope. The scope that was approved must never be passed as the live
 one: it agrees with itself, also when the app described a harmless call and gave the SHA-256 of
 the bytes of another.
+
+The broker keeps no description of an approved call, so it derives both forms that the owner can have been shown, with
+the text of the body and without it, and takes the one whose `call` is the approved one. The live scope is otherwise
+made from the launch whose credential was shown, the project's enrolment as it is then and the GitHub App as the backend
+has it then. `Ledger::consume_bytes` reads the launch, the role, the ledger row, the enrolment and the limit in the one
+write transaction that marks the row `consumed`, so an approval is spent once. The ledger's `used_at` and `budget`
+count the use. While the call is sent, the broker checks the launch, the role, the enrolment and the row several times a
+second and before each request to GitHub, and compares the GitHub App before each request. The row then becomes
+`completed`, with the HTTP status, or `revoked` with `ended_by` of `login refused` if the call was never sent. It stays
+`consumed` if nobody knows what became of it. [Using a call](launchers.md#using-a-call) says what the app is told.
 
 #### When a body is shown as text
 

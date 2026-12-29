@@ -4,10 +4,11 @@ A launcher is a [trusted app](trusted-apps.md) with the role `launcher`: a progr
 says which session and project a call comes from. Warden will believe it about that, and about nothing else.
 It approves nothing and makes no rule.
 
-**Nothing sends a launcher's call yet, so a launcher gets no access.** It can [ask you for a
-call](#asking-for-a-call), and [watch and withdraw it](#watching-and-withdrawing-a-call). You can [approve or deny
-it](#deciding-a-call). Warden stores what each launcher may ask for, and a launcher can register a launch only for
-a project on that list. This page is about the list, the enrolment, about [launches](#launches) and about calls.
+**What a launcher can get is one call that you approved, sent once by warden.** It [asks you for the
+call](#asking-for-a-call), can [watch and withdraw it](#watching-and-withdrawing-a-call), and after you [approve
+it](#deciding-a-call) [hands over its exact bytes](#using-a-call). It never gets the GitHub credential. Warden stores
+what each launcher may ask for, and a launcher can register a launch only for a project on that list. This page is
+about the list, the enrolment, about [launches](#launches) and about calls.
 
 It is not about [`warden launch`](agent-usage.md#standalone-launcher), which an agent uses with [policies of its
 own](postgres.md#trusted-launchers).
@@ -23,7 +24,9 @@ API. The broker stores it as a request, and shows it wherever it shows requests:
 - **Access**, for an approved one that can still do something: you can revoke it there.
 - **History**, afterwards, and filtered by the app's name. "Trusted app" stands with that name. It shows the
   repository, method, path, permissions and project label, and whether you approved with the passkey or a phone.
-  The query and the body are not kept.
+  The query and the body are not kept. For an approval that was used it says what became of the call, in the words
+  for the calls of agents: `Completed`, or what GitHub answered instead; `Not sent: …`; or that the outcome is
+  unknown.
 
 The launcher can withdraw its call, and a call also ends [in other ways](#watching-and-withdrawing-a-call). Removing the
 app cancels its calls that wait. One whose stored request is too damaged to say its launch stays on
@@ -148,9 +151,9 @@ It fails for a controller that is unknown or revoked: what you revoked is not ha
 ## Launches
 
 A launch is one run of one session: the app tells warden "this is session X of project Y, run by this tool",
-and gets a credential for it. **A launch gives no access.** Its credential renews and closes it, and has warden
-[describe a call](#describing-a-call), [ask you for it](#asking-for-a-call), and [say what became of
-it](#watching-and-withdrawing-a-call).
+and gets a credential for it. **A launch gives no access by itself.** Its credential renews and closes it, and has
+warden [describe a call](#describing-a-call), [ask you for it](#asking-for-a-call), [say what became of
+it](#watching-and-withdrawing-a-call), and [send it](#using-a-call) once you approved it.
 
 [The agent protocol](agent-protocol.md#launches-of-a-trusted-app) has the fields, the answers and the errors.
 
@@ -162,8 +165,8 @@ The app signs `POST /v1/launch/register` with its own key, while it holds the ro
 - the tool that runs the session, such as `build-agent`
 - a label for the project and one for the session
 
-The project must be in the app's enrolment at that moment. This is what reads the enrolment today: the
-registration, and each renewal. Warden believes the app about the session, the tool and the labels.
+The project must be in the app's enrolment at that moment. Warden reads the enrolment again at each renewal, new
+call, approval and use. Warden believes the app about the session, the tool and the labels.
 
 The answer also says **what the project may reach**, for the launcher's own tools: the origin of each service
 that is enrolled for it, and the host and port of each SSH target, with the user. If the project is enrolled to
@@ -219,15 +222,15 @@ Three limits hold for the launches of each app, and a registration beyond one is
   so an app meets this limit only if that is held up.
 
 Looking up what a project may reach costs 1Password a read for each item, and approvals and signing need 1Password
-too. [Asking for a call](#asking-for-a-call) reads it as well. So three more limits hold, for registrations and new
-calls together, with the same answer, before anything is read:
+too. [Asking for a call](#asking-for-a-call) and [using one](#using-a-call) read it as well. So three more limits
+hold, for registrations, new calls and uses together, with the same answer, before anything is read for them:
 
-- **2 registrations or calls of one app at once** while warden reads for them. An app that starts many sessions
+- **2 registrations, calls or uses of one app at once** while warden reads for them. An app that starts many sessions
   registers them two at a time, or tries again after a `429`.
 - **4 of all apps at once**, in the same way.
-- **1,024 lookups of one app in 15 minutes**, also for registrations and calls that failed, or that the app gave up.
-  Calls and registrations share this count, and an app may ask for 128 new calls a minute: one that asks and
-  withdraws at that rate reaches it in 8 minutes, and can then register no session until lookups are older than
+- **1,024 lookups of one app in 15 minutes**, also for registrations, calls and uses that failed, or that the app gave
+  up. All three share this count, and an app may ask for 128 new calls a minute: one that asks and withdraws at that
+  rate reaches it in 8 minutes, and can then register no session and use no approval until lookups are older than
   15 minutes. An app that asks for no calls and whose registrations work never meets this limit before that of
   1,024 registrations. It is kept in memory, so a restart of warden begins it anew.
 
@@ -237,7 +240,7 @@ The answer to the registration holds the credential, `wdl_` and 43 more characte
 
 - **It is shown once.** Warden stores only its SHA-256 digest, and cannot give it back.
 - **Keep it like a password.** Whoever holds it acts as that launch: they renew and close it, have calls described,
-  ask you for calls in its name, and watch and withdraw those.
+  ask you for calls in its name, watch and withdraw those, and send one that you approved, if they have its bytes.
 - It is of one launch. It opens no other launch and no other call of warden.
 - If it is lost, also because the answer never arrived, let the lease run out and register a new generation.
 
@@ -329,7 +332,8 @@ than that of the bodies, as `calls_refused`: the first in a minute, and the coun
 
 If the body has only its size and SHA-256, the broker does not have the bytes yet, and takes the launcher's word
 until they arrive: the fields of a REST call are not checked, and the permissions of a GraphQL call are those that
-the app states. Such a body is at most 256 KiB for a REST call and 1.5 MiB for GraphQL.
+the app states. Warden checks both [when the call is used](#using-a-call), and sends nothing if they are not as
+claimed. Such a body is at most 256 KiB for a REST call and 1.5 MiB for GraphQL.
 
 ### Deciding a call
 
@@ -366,11 +370,95 @@ still holds the role `launcher`, that the project's enrolment is the one that co
 App that would make it is the same, and that no approved call has its nonce. If not, nothing is approved and the page
 says why.
 
-**Nothing sends an approved call yet, so an approval gives no access.** An approval lasts 5 minutes: the launcher is
-told `use_before`. It ends sooner if you revoke it on **Access**, if the launcher withdraws it, if the launch ends
-(closed, not renewed, the role gone or the app removed) or if the broker restarts. Changing the enrolment, or
-removing the approver device that approved it, does not end an approval already given. Sending will have to check
-again before the call goes out.
+An approval lasts 5 minutes: the launcher is told `use_before`. It ends sooner if you revoke it on **Access**, if the
+launcher withdraws it, if the launch ends (closed, not renewed, the role gone or the app removed) or if the broker
+restarts. Changing the enrolment or the GitHub App does not end it on **Access**, but [using
+it](#using-a-call) checks both again and then sends nothing. **Removing the approver device that approved a call does
+not end the approval**, as for [what it approved for agents](approver-devices.md#listing-and-removing): revoke it on
+**Access**.
+
+### Using a call
+
+The launcher sends an approved call with `POST /v1/launch/use/{operation}`: the ID of the operation in the path, the
+launch's credential, and as the body the exact bytes that it had [described](#describing-a-call), as
+`application/octet-stream`, at most 2 MiB. **One approval sends one call, once.**
+
+Warden checks, in this order, and sends nothing if one of these fails:
+
+1. The credential is that of a live launch, and its app still holds the role `launcher`.
+2. The launch asked for that operation, and its approval can still be used. A call of another launch or app is
+   answered like one that never was.
+3. **The bytes make the call that you approved.** Warden reads them as when it [describes a
+   call](#describing-a-call) and works out the repository, method, path, query, body and permissions itself. All of
+   this must be what you were shown, and the SHA-256 the one of the description. Nothing that the launcher claimed is
+   taken: of a body that you saw only as size and SHA-256, the fields of a REST call are checked now, and for a
+   GraphQL call the permissions that it needs. Any difference is refused.
+4. The GitHub App that makes the call, and where it goes, are those of the approval, and it still permits the
+   permissions. Warden reads them from the backend.
+5. In the transaction that spends the approval: the launch and the role again, that the approval is unused, not
+   revoked or withdrawn and in time, that the project's enrolment still covers the call as when you were asked, and
+   that the app has not used its limit.
+
+The enrolment is compared by the entry that covers the call. Withdrawing it refuses the use, also if you add the same
+entry again afterwards.
+
+A refusal up to here **leaves the approval as it is**: the launcher can use it later, while it lasts, once the cause is
+gone. From then on the approval is spent, whatever happens.
+
+Warden then gets a token from GitHub for that repository, by its enrolled ID, with exactly the approved permissions,
+and refuses a token that has other ones. For a GraphQL call that names what it changes by an ID, it asks GitHub with
+that token that the object is in the repository. It then sends the call. Before each of these requests it checks that
+the approval still stands, and compares the App again with the backend. The token is for this one use: **the app never
+gets it**, warden removes it from the answer, and does not cache it.
+
+The answer is `200` with what GitHub answered, whatever its status, also an error:
+
+```text
+{"status":201,"headers":{"content-type":"application/json; charset=utf-8"},"body_b64":"…","redactions":0}
+```
+
+Only some headers are passed on: `content-type`, `link`, `etag`, `last-modified`, `retry-after`, the `x-ratelimit-`
+headers for limit, remaining and reset, and `x-github-request-id`. GitHub's answer is at most 8 MiB. A redirect is not
+followed, and counts as no answer. **Warden stores no answer**: an app that loses it cannot ask for it again.
+
+| Status and code | Why | The approval |
+| --- | --- | --- |
+| `400` `invalid` | The bytes do not make the approved call, are longer than 2 MiB, or did not arrive in 15 seconds | Can still be used |
+| `401` `unauthorized` | No credential that warden knows | Can still be used |
+| `404` `not_found` | This launch asked for no such call | |
+| `409` `not_approved` | You have not approved it: it waits, or was denied or ended before an approval | |
+| `403` `not_enrolled` | What the project may ask for changed since the approval | Kept, and of no use for this call |
+| `409` `changed` | The GitHub App is another one, gone, or permits less than the call needs | Can still be used, if the App is restored in time |
+| `409` `ended` | The approval was revoked, withdrawn or ended otherwise | Gone |
+| `409` `conflict` | It was used before: [the status](#watching-and-withdrawing-a-call) says what became of the call | Spent |
+| `410` `expired` | `use_before` is over | Gone |
+| `410` `launch_over` | The launch ended, or the app is no launcher any more | Gone |
+| `429` `busy` | A limit, which `error` names: try again later | Can still be used |
+| `503` `unavailable` | Warden could not check: the backend, the database or its clock. Try again | Can still be used |
+| `503` `unconfirmed` | **Nothing was sent**, but the database did not say whether the approval was spent: the status says so | Unknown |
+| `502` `not_sent` | **The call was never sent**: something failed after the approval was spent and before the call went out, such as GitHub refusing the token | Spent |
+| `502` `uncertain` | **Nobody knows whether the call was carried out** | Spent |
+
+The limits, beside [those on reading the backend](#registering):
+
+- **60 uses of one app in an hour**, over all its launches: the limit on GitHub tokens of one agent, counted for each
+  app by itself. A use counts from the moment the approval is spent, also if the call was not sent then.
+- **4 calls of one app being sent**, and 8 of all apps, counted from when warden reads the bytes until it has
+  answered.
+
+#### What to do after a failure, and what never to repeat
+
+- **`uncertain`: never send the call again by yourself**, neither with this approval nor by asking for a new one. It
+  may have been carried out. Look at GitHub first, and ask again only if it was not. Warden answers `uncertain` when
+  no answer came, the answer was a redirect or too large, or the launch, the enrolment or the approval's 5 minutes
+  ended while the call was under way, also if GitHub had answered by then.
+- **The same holds if the launcher gets no answer from warden at all**, such as after a timeout or a lost connection.
+  Ask for [the status](#watching-and-withdrawing-a-call). `uncertain` there says that the call is being sent or that
+  nobody knows. Closing the connection does not undo anything.
+- **`not_sent`: nothing was changed.** The approval is spent, so ask again with a new nonce. GitHub refusing the token
+  is likely to happen again until the App's installation is fixed.
+- A refusal that leaves the approval usable can be answered by another use of the same approval, before `use_before`.
+  The call has to be **answered** before then too, so use an approval early.
 
 ### Watching and withdrawing a call
 
@@ -395,6 +483,9 @@ credential with `401` `unauthorized`.
 | `pending` | | It waits for you |
 | `approved` | | [You approved it](#deciding-a-call). The answer has `use_before`, in Unix seconds |
 | `denied` | `owner` | You denied it, or an [approval screen](approver-devices.md#denying) did |
+| `completed` | | [It was used](#using-a-call), and GitHub answered, whatever its status |
+| `uncertain` | | Its approval was used, and no answer is on record: the call is being sent, or nobody knows what became of it |
+| `{"never_sent":{"status":422}}` | | Its approval was used, and the call was never sent. The number is that of GitHub's refusal of the token, or `null` |
 | `expired` | `not sent in time` | You approved it, and it was not sent before `use_before` |
 | `revoked` | `owner` | You approved it, and revoked it on **Access** |
 | `revoked` | `launch closed`, `launch not renewed`, `broker restarted` | You approved it, and then its launch ended or warden restarted |

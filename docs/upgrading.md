@@ -20,7 +20,9 @@ GitHub and choose **Custom**, then **Releases**.
 **The next release needs [migration 0021](postgres.md#migration-0021), applied while the broker is
 stopped.** Without it the new broker does not start, and says so. It deletes nothing, and changes the
 state version from 12 to 13. **0.39.0 then refuses the database**, so the way back is the backup that you
-make before. From 0.37.0 or 0.38.0, follow the steps for your version below to 0.39.0 first, then these. Or do it in
+make before. **The next release also lets a trusted app with the role `launcher` get access:** the call that you
+approve for it is [sent once](launchers.md#using-a-call). Check [what each one may ask
+for](launchers.md#reading-it-back). From 0.37.0 or 0.38.0, follow the steps for your version below to 0.39.0 first, then these. Or do it in
 one stop: apply 0021 after 0020, before you start the new broker. From 0.36.0 or earlier, follow the steps for your
 version below instead: they apply this migration too.
 

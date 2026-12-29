@@ -737,7 +737,7 @@ signing key does. An agent is authenticated in one of two ways:
 - One kind of request is not an agent's: a [call of a trusted
   app](proxy-operation.md#the-call-of-a-trusted-app) with the role `launcher`.
   The broker stores, lists and names it, and the owner can approve or deny it;
-  nothing sends it yet. No
+  the broker sends an approved one once. No
   agent sees it, and the field `agent` of its `request_created` audit entry is
   the app's name, beside the app's ID in `app_id`.
 - Grants are bound to the requesting agent; another agent cannot use them.

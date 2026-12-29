@@ -21,14 +21,22 @@ All notable changes to this project are recorded here. The format follows
 - You can [approve or deny a launcher's call](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#deciding-a-call):
   its page, and the text on an approver device, show what warden read and, apart from it, what the launcher wrote. Approve
   it once, with the passkey or, if the device can show all of it, on an approver device. The approval lasts 5 minutes, and
-  the launcher is told `use_before`. **Nothing sends an approved call yet, so it gives no access.**
+  the launcher is told `use_before`.
+- A launcher can [have an approved call
+  sent](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#using-a-call), once, with
+  `POST /v1/launch/use/{operation}` and the exact bytes of the call. The broker reads the whole call from the bytes,
+  refuses any difference from what you approved, and sends it with a GitHub token for that repository and those
+  permissions, which the app never gets. One app can use 60 approvals in an hour. An answer of `502` `uncertain` says
+  that nobody knows whether the call was carried out: never send it again by yourself. **History** says what became of
+  each.
 
 ### Changed
 
+- **A launcher now gets access**: what you enrolled it to ask for, it can have sent once you approve the call.
 - **Upgrading needs a stopped broker and [migration
-  0021](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0390)**, which prepares the
-  records for counting the calls of a launcher. The new broker does not start without it, and 0.39.0 refuses the
-  database after it.
+  0021](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0390)**, which adds the
+  records that count the uses of a launcher's calls. The new broker does not start without it, and 0.39.0 refuses the
+  database after it. The service role needs no new privilege for it.
 
 ### Fixed
 
