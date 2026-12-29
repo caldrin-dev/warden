@@ -5,7 +5,7 @@ use sqlx::PgPool;
 use warden_broker_proto::operation::Principal;
 use warden_broker_proto::{AppName, AppRole, Id};
 
-use super::super::launches::{Retired, end_launches_of_app};
+use super::super::launches::{OfApp, end_launches_of_app};
 use super::super::revocation::{commit_ending, end_access};
 use super::super::{AuditOutcome, RequestError, Requests, StoredEntries, begin, detached, parse};
 use crate::audit::{AuditEvent, Log};
@@ -24,8 +24,8 @@ struct Removed {
     entries: StoredEntries,
     /// How the ledger names the app.
     who: Principal,
-    /// Its launches that this ended.
-    launches: Vec<Retired>,
+    /// What this ended of its launches and calls.
+    ended: OfApp,
 }
 
 /// Remove `role` of the app `which` at `now`, or the app with all of them, in one transaction with
@@ -58,7 +58,7 @@ async fn remove_to(
     .ok_or(RequestError::NotFound)?;
     let app_id: Id = parse(&row, "id")?;
     let app: AppName = parse(&row, "name")?;
-    let ended = match role {
+    let removal = match role {
         Some(role) => sqlx::query(
             "UPDATE trusted_app_roles SET removed_at = $1
              WHERE app_id = $2 AND role = $3 AND removed_at IS NULL",
@@ -73,26 +73,26 @@ async fn remove_to(
         .bind(now)
         .bind(app_id.as_str()),
     };
-    if ended.execute(&mut *tx).await?.rows_affected() == 0 {
+    if removal.execute(&mut *tx).await?.rows_affected() == 0 {
         return Err(RequestError::NotFound);
     }
     let who = Principal::Launcher(app_id.clone());
-    let launches = match role {
+    let mut ended = match role {
         None | Some(AppRole::Launcher) => end_launches_of_app(&mut tx, &who, now).await?,
-        Some(AppRole::ApprovalScreen) => Vec::new(),
+        Some(AppRole::ApprovalScreen) => OfApp::default(),
     };
     let mut events = vec![AuditEvent::TrustedAppRemoved {
         app_id,
         app: app.clone(),
         role,
     }];
-    events.extend(launches.iter().flat_map(|launch| launch.events.clone()));
+    events.append(&mut ended.events);
     let entries = commit_ending(&log, tx, events, now).await?;
     Ok(Removed {
         app,
         entries,
         who,
-        launches,
+        ended,
     })
 }
 
@@ -133,13 +133,16 @@ impl Requests {
                 app,
                 entries,
                 who,
-                launches,
+                ended,
             } = end_access(&this.audit, |log| {
                 remove_to(log, &this.pool, Which::Id(&id), role, this.clock.now())
             })
             .await?;
-            for launch in &launches {
+            for launch in &ended.launches {
                 this.forget_launch(&who, &launch.generation, &launch.cancelled);
+            }
+            for request in &ended.cancelled {
+                this.publish_ended(request);
             }
             let outcome = this.settle_entries(&entries).await;
             if outcome == AuditOutcome::Missing {

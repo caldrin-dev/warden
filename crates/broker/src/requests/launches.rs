@@ -374,6 +374,24 @@ pub(super) struct Retired {
     pub(super) events: Vec<AuditEvent>,
 }
 
+/// What the end of all launches of an app did in a transaction that is not committed yet.
+#[derive(Default)]
+pub(super) struct OfApp {
+    pub(super) launches: Vec<Retired>,
+    /// The other calls that waited: nothing readable says which launch they are of.
+    pub(super) cancelled: Vec<Id>,
+    /// The audit entries for all of it.
+    pub(super) events: Vec<AuditEvent>,
+}
+
+/// The audit entries for the requests `ids`, which `by` ended while they waited.
+fn ended_events(ids: &[Id], by: &str) -> impl Iterator<Item = AuditEvent> {
+    ids.iter().map(move |id| AuditEvent::RequestEnded {
+        id: id.clone(),
+        by: by.to_owned(),
+    })
+}
+
 /// Retire `who`'s launch `generation` in `tx` at `now`, as [`Requests::end_launch`] says. `None`
 /// if it ended before.
 async fn retire(
@@ -395,7 +413,9 @@ async fn retire(
     }
     let by = ending.ended_by().as_str();
     let cancelled = match who {
-        Principal::Agent(agent) => cancel_requests(tx, agent.as_str(), generation, by, now).await?,
+        Principal::Agent(agent) => {
+            cancel_requests(tx, agent.as_str(), Some(generation), by, now).await?
+        }
         // It has no requests: a row of `requests` is of an agent or of a trusted app.
         Principal::Delegate(_) => Vec::new(),
         Principal::Launcher(_) => {
@@ -409,16 +429,10 @@ async fn retire(
             .await?;
             // The rows of an app name it as the ledger does. This finds none before migration
             // 0020 is applied, which lets an app have some, and needs nothing that it adds.
-            cancel_requests(tx, &principal(who), generation, by, now).await?
+            cancel_requests(tx, &principal(who), Some(generation), by, now).await?
         }
     };
-    let mut events: Vec<_> = cancelled
-        .iter()
-        .map(|id| AuditEvent::RequestEnded {
-            id: id.clone(),
-            by: by.to_owned(),
-        })
-        .collect();
+    let mut events: Vec<_> = ended_events(&cancelled, by).collect();
     events.extend(stop_launch(tx, who, generation, ending.ended_by(), now).await?);
     events.push(AuditEvent::ProxyLaunchClosed {
         principal: who.clone(),
@@ -453,13 +467,14 @@ pub(super) async fn close_launches_of(
     retire_each(tx, app, &open, now).await
 }
 
-/// End in `tx`, at `now`, every open launch of the trusted app `app`, with its calls. The app, or
-/// its role `launcher`, is removed in `tx`.
+/// End in `tx`, at `now`, every open launch of the trusted app `app`, with its calls, and every other
+/// call of it that waits. The app, or its role `launcher`, is removed in `tx`.
 ///
 /// A launch whose record is damaged is logged and holds up no removal: no call finds it, and with
 /// [`close_launches_of`] the app does not get the role again before it is repaired.
 ///
-/// The caller commits the entries of each, and then calls [`Requests::forget_launch`].
+/// The caller commits the entries, and then calls [`Requests::forget_launch`] for each launch and
+/// tells whoever waits for the other calls.
 ///
 /// # Errors
 /// Storage failures. The caller must not commit `tx` then.
@@ -467,14 +482,26 @@ pub(super) async fn end_launches_of_app(
     tx: &mut WriteTx,
     app: &Principal,
     now: i64,
-) -> Result<Vec<Retired>, RequestError> {
+) -> Result<OfApp, RequestError> {
     // An app can be removed before migration 0019 is applied, which brings the launches of apps.
     if !has_app_launches(tx).await? {
-        return Ok(Vec::new());
+        return Ok(OfApp::default());
     }
     let open = open_launches_of(tx, app, now).await?;
     let open: Vec<_> = open.into_iter().filter_map(Result::ok).collect();
-    retire_each(tx, app, &open, now).await
+    let launches = retire_each(tx, app, &open, now).await?;
+    let by = EndedBy::LaunchClosed.as_str();
+    let cancelled = cancel_requests(tx, &principal(app), None, by, now).await?;
+    let mut events: Vec<_> = launches
+        .iter()
+        .flat_map(|launch| launch.events.clone())
+        .collect();
+    events.extend(ended_events(&cancelled, by));
+    Ok(OfApp {
+        launches,
+        cancelled,
+        events,
+    })
 }
 
 /// Whether the database can hold launches of apps.
@@ -538,13 +565,13 @@ async fn retire_each(
     Ok(retired)
 }
 
-/// Cancel in `tx` the pending requests for calls of the launch `generation`, which `by` ended, of
-/// `asker`: what the column `agent` holds for the agent or the app. Returns them. One whose time is
-/// over is left to expire.
+/// Cancel in `tx` the pending requests of `asker` for calls of the launch `generation`, or of any,
+/// which `by` ended. `asker` is what the column `agent` holds for the agent or the app. Returns them.
+/// One whose time is over is left to expire.
 async fn cancel_requests(
     tx: &mut WriteTx,
     asker: &str,
-    generation: &Id,
+    generation: Option<&Id>,
     by: &str,
     now: i64,
 ) -> Result<Vec<Id>, RequestError> {
@@ -552,14 +579,14 @@ async fn cancel_requests(
         "UPDATE requests SET status = 'cancelled', ended_by = $1, decided_at = $2 \
          WHERE agent = $3 AND status = 'pending' AND ",
         is_operation!(),
-        " AND ",
+        " AND ($4::text IS NULL OR ",
         super::grants::access_field!("body", "generation"),
-        " = $4 AND expires_at > $5 RETURNING id"
+        " = $4) AND expires_at > $5 RETURNING id"
     ))
     .bind(by)
     .bind(now)
     .bind(asker)
-    .bind(generation.as_str())
+    .bind(generation.map(Id::as_str))
     .bind(over_by(now))
     .fetch_all(&mut **tx)
     .await?;

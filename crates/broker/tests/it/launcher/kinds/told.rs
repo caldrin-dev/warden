@@ -75,6 +75,12 @@ async fn the_audit_log_tells_two_apps_of_one_name_in_turn_apart() {
 /// `warden-server agent revoke` would end nothing of an app, so the page says what does.
 #[tokio::test]
 async fn a_damaged_call_of_an_app_ends_as_the_page_says() {
+    for is_removed in [false, true] {
+        damaged_call_ends(is_removed).await;
+    }
+}
+
+async fn damaged_call_ends(is_removed: bool) {
     let broker = TestBroker::new().await;
     let project = Id::random().to_string();
     let launcher = TestLauncher::new(&broker, "desk-app", &commits_in(&[&project])).await;
@@ -86,10 +92,10 @@ async fn a_damaged_call_of_an_app_ends_as_the_page_says() {
     // As damage does, which keeps to no foreign key.
     sqlx::raw_sql(
         "SET session_replication_role = replica;
-         UPDATE proxy_operations SET request_id = 'planted-approved';
-         UPDATE requests SET id = 'planted-' || status, body = 'planted'
-             WHERE launcher_app IS NOT NULL;
-         SET session_replication_role = origin",
+     UPDATE proxy_operations SET request_id = 'planted-approved';
+     UPDATE requests SET id = 'planted-' || status, body = 'planted'
+         WHERE launcher_app IS NOT NULL;
+     SET session_replication_role = origin",
     )
     .execute(&mut *conn)
     .await
@@ -106,15 +112,16 @@ async fn a_damaged_call_of_an_app_ends_as_the_page_says() {
         assert!(!page.contains("agent revoke"), "{path}: {page}");
         assert!(page.contains(ends), "{path}: {page}");
     }
-    remove(&broker, "desk-app").await;
-    let access = page(&broker, "/grants").await;
-    assert!(!access.contains("Unreadable"), "{access}");
-    let pending = page(&broker, "/pending").await;
-    assert!(pending.contains("Unreadable"), "{pending}");
-    broker.clock.advance(1_800);
-    broker.state().requests.sweep_expired().await.unwrap();
-    let pending = page(&broker, "/pending").await;
-    assert!(!pending.contains("Unreadable"), "{pending}");
+    if is_removed {
+        remove(&broker, "desk-app").await;
+    } else {
+        broker.clock.advance(1_800);
+        broker.state().requests.sweep_expired().await.unwrap();
+    }
+    for path in ["/pending", "/grants"] {
+        let page = page(&broker, path).await;
+        assert!(!page.contains("Unreadable"), "{path}: {page}");
+    }
     let waiting: i64 = sqlx::query_scalar("SELECT count(*) FROM requests WHERE status = 'pending'")
         .fetch_one(&broker.state().pool)
         .await

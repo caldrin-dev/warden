@@ -29,8 +29,8 @@ API. The broker stores it as a request, and shows it wherever it shows requests:
   unknown.
 
 The launcher can withdraw its call, and a call also ends [in other ways](#watching-and-withdrawing-a-call). Removing the
-app cancels its calls that wait. One whose stored request is too damaged to say its launch stays on
-Pending until you deny it or it expires.
+app, or its role `launcher`, cancels all its calls that wait. The end of one launch leaves a call whose stored
+request is too damaged to say its launch: that one stays on Pending until you deny it or it expires.
 
 It is the app's request and no agent's: no agent sees it, also not one with the app's name. `POST /v1/requests`
 and `POST /v1/permissions/request` refuse an access of the kind `call` with `400`, `POST

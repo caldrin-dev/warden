@@ -400,6 +400,32 @@ async fn happen(
     }
 }
 
+/// Nothing says which launch it is of, so the end of the launch leaves it. That of the app does not.
+#[tokio::test]
+async fn a_waiting_call_that_cannot_be_read_ends_with_its_app() {
+    for cause in [
+        Cause::AppRemoved,
+        Cause::AppRemovedByCommand,
+        Cause::RoleRemoved,
+    ] {
+        let (broker, _) = at_github(10).await;
+        let (launcher, launch) = launcher(&broker, APP, &["issues:write"]).await;
+        let (operation, _) = asked_until(State::Waiting, cause, &broker, &launch).await;
+        sqlx::query("UPDATE requests SET body = 'planted' WHERE launcher_app IS NOT NULL")
+            .execute(broker.operator())
+            .await
+            .unwrap();
+        happen(cause, &launcher, &broker, (&launch, &operation), None).await;
+        let ended = ("cancelled".to_owned(), CLOSED.map(str::to_owned));
+        assert_eq!(stored(&broker, &operation).await, ended, "{cause:?}");
+        assert!(!broker.holds_calls(), "{cause:?}");
+        broker.state().requests.flush_waiting_entries().await;
+        let entries = broker.audit_events("request_ended").await;
+        assert_eq!(entries.len(), 1, "{cause:?}: {entries:?}");
+        assert_eq!(entries[0]["by"], "launch closed", "{cause:?}");
+    }
+}
+
 async fn sweep(broker: &TestBroker) -> usize {
     broker.state().requests.sweep_launches().await.unwrap()
 }
