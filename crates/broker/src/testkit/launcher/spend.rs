@@ -3,13 +3,12 @@
 
 use serde_json::Value;
 use warden_broker_proto::launch::call::Call;
-use warden_broker_proto::operation::{Operation, Principal, Scope};
+use warden_broker_proto::operation::{Operation, Scope};
 use warden_broker_proto::{Access, CreateRequest, Id};
 
 use super::{TestBroker, TestLaunch, TestLauncher};
-use crate::launcher::call::Bound;
+use crate::launcher::call::live::{LiveCall, destination_now};
 use crate::launcher::call::verify::verify;
-use crate::launcher::enrolment;
 use crate::operation::{Budget, Dispatch, Error, Ledger};
 
 /// The bytes of a call that a launch handed over, with all that the broker reads before it spends
@@ -74,38 +73,23 @@ impl TestLauncher<'_> {
         let verified = verify(&access, op.scope().call.as_ref(), &bytes);
         let verified = verified.map_err(|_| "another call").expect("the call");
         assert!(verified.shown == *claimed, "not as it was described");
-        let mut conn = state.pool.acquire().await.expect("a connection");
         let project: Id = self.project.parse().expect("the project");
-        let enrolment = enrolment::read(&mut conn, &app, &project).await;
-        let enrolment = enrolment.expect("read the enrolment").expect("a project");
         let action = verified.shown.action();
-        let row = enrolment.covers(verified.call.repository(), &action);
-        let row = row.map_err(|_| "not enrolled").expect("an enrolled call");
-        let github = state.backend.github_app(row.repository.owner()).await;
-        let policy = github.expect("the GitHub App").policy();
-        let bound = Bound::new(state.github.base(), &policy, row, &action);
-        let call = verified.commitment;
-        let live = Scope {
-            audience: state.audience.clone(),
-            principal: Principal::Launcher(app),
-            session: launch.session.clone(),
-            generation: launch.generation.clone(),
-            project,
-            repository: row.repository.clone(),
-            target: None,
-            provider: None,
-            call: Some(call),
-            destination: bound.destination,
-            authority: bound.authority,
-            deployment: None,
-            output: bound.output,
-            // These only name the approval, and say how long it may last.
-            operation: op.scope().operation.clone(),
-            nonce: op.scope().nonce.clone(),
-            issued: op.scope().issued,
-            dispatch_before: op.scope().dispatch_before,
-            end_before: op.scope().end_before,
+        let destination = destination_now(state, &access.repository, &action).await;
+        let destination = destination.expect("the GitHub App").expect("permitted");
+        let of_the_launch = LiveCall {
+            audience: &state.audience,
+            app: &app,
+            session: &launch.session,
+            generation: &launch.generation,
+            project: &project,
+            approved: &op,
+            action,
+            call: verified.commitment,
         };
+        let mut conn = state.pool.acquire().await.expect("a connection");
+        let live = of_the_launch.at(&mut conn, destination).await;
+        let live = live.expect("read the enrolment").expect("an enrolled call");
         HandedOver { op, live, bytes }
     }
 }

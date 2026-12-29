@@ -16,6 +16,7 @@ use crate::policy::GithubTokenPolicy;
 use crate::upstream::failure::Failure;
 use crate::upstream::github;
 
+pub(crate) mod live;
 #[cfg(test)]
 mod tests;
 pub(crate) mod verify;

@@ -9,26 +9,23 @@ use std::sync::Arc;
 
 use axum::extract::Path;
 use serde_json::Value;
-use sqlx::PgConnection;
-use warden_broker_proto::launch::call::{CallAccess, CallAction};
+use warden_broker_proto::launch::call::CallAccess;
 use warden_broker_proto::launch::not_sent;
-use warden_broker_proto::operation::{Operation, Principal, Scope};
+use warden_broker_proto::operation::{Operation, Scope};
 use warden_broker_proto::{Id, launch::LIVE_SECS};
 
 use super::super::auth::{launch_over, usable_now};
 use super::{
     AppBodies, AppLaunch, AppLookups, AppState, DESCRIBE_LIMIT, Digest, Extension, Json, NamedCall,
-    Refused, Request, RequestError, State, StatusCode, Told, no_call, not_now, not_told,
-    unavailable,
+    Refused, Request, State, StatusCode, Told, no_call, not_now, not_told, unavailable,
 };
+use crate::launcher::call::live::{LiveCall, destination_now};
 use crate::launcher::call::verify::{Verified, verify};
-use crate::launcher::call::{Bound, destination};
-use crate::launcher::enrolment::{self, Enrolled};
 use crate::launcher::lookups::in_time;
 use crate::operation::{Budget, Error, Ledger, Status, Unspent, live_app_lease};
 use crate::policy::PolicyError;
 use crate::requests::call_outcome::NOT_PREPARED;
-use crate::upstream::{app_for, send_github};
+use crate::upstream::send_github;
 
 /// The longest payload that is handed over: the longest that is described.
 const USE_LIMIT: usize = DESCRIBE_LIMIT;
@@ -160,70 +157,16 @@ async fn approved(state: &AppState, named: &NamedCall) -> Result<(Operation, Cal
     Err(not_spent(why))
 }
 
-/// What the scope of an approved call is made of again: the launch whose credential was shown, and
-/// the call that the bytes make.
-struct Live<'a> {
-    state: &'a AppState,
-    launch: &'a AppLaunch,
-    app: Id,
-    approved: &'a Operation,
-    action: CallAction,
-    call: Digest,
-}
-
-impl Live<'_> {
-    /// The scope for what lets the project ask for the call now, if anything does.
-    async fn at(
-        &self,
-        conn: &mut PgConnection,
-        destination: Digest,
-    ) -> Result<Option<Scope>, RequestError> {
-        let enrolment = enrolment::read(conn, &self.app, self.launch.project()).await?;
-        let repository = &self.approved.scope().repository;
-        let row = enrolment
-            .as_ref()
-            .and_then(|enrolment| enrolment.covers(repository, &self.action).ok());
-        Ok(row.map(|row| self.scope(row, destination)))
-    }
-
-    fn scope(&self, row: &Enrolled, destination: Digest) -> Scope {
-        let bound = Bound::at(destination, row, &self.action);
-        let approved = self.approved.scope();
-        Scope {
-            audience: self.state.audience.clone(),
-            principal: Principal::Launcher(self.app.clone()),
-            session: self.launch.session().clone(),
-            generation: self.launch.generation().clone(),
-            project: self.launch.project().clone(),
-            repository: row.repository.clone(),
-            target: None,
-            provider: None,
-            call: Some(self.call.clone()),
-            destination: bound.destination,
-            authority: bound.authority,
-            deployment: None,
-            output: bound.output,
-            // These only name the approval, and say how long it may last.
-            operation: approved.operation.clone(),
-            nonce: approved.nonce.clone(),
-            issued: approved.issued,
-            dispatch_before: approved.dispatch_before,
-            end_before: approved.end_before,
-        }
-    }
-
-    /// The scope while the call is sent, or `None` once its launch or its enrolment is over. This is
-    /// asked several times a second, so it reads the database alone and takes the destination as it
-    /// was approved. That is compared with the backend right before each request.
-    async fn now(&self) -> Option<Scope> {
-        let mut conn = self.state.pool.acquire().await.ok()?;
-        let now = self.state.clock.usable_now()?;
-        let generation = self.launch.generation();
-        let lease = live_app_lease(&mut conn, &self.app, generation, now).await;
-        lease.ok()??;
-        let destination = self.approved.scope().destination.clone();
-        self.at(&mut conn, destination).await.ok()?
-    }
+/// The scope while the call is sent, or `None` once its launch or its enrolment is over. This is
+/// asked several times a second, so it reads the database alone and takes the destination as it was
+/// approved. That is compared with the backend right before each request.
+async fn still_live(state: &AppState, live: &LiveCall<'_>) -> Option<Scope> {
+    let mut conn = state.pool.acquire().await.ok()?;
+    let now = state.clock.usable_now()?;
+    let lease = live_app_lease(&mut conn, live.app, live.generation, now).await;
+    lease.ok()??;
+    let destination = live.approved.scope().destination.clone();
+    live.at(&mut conn, destination).await.ok()?
 }
 
 /// Where the call `access` of `app` goes, and as which GitHub App, by what the backend has now.
@@ -238,14 +181,10 @@ async fn current_destination(
             format!("nothing was sent, and the approval can still be used while it lasts: {full}");
         Refused::Coded(StatusCode::TOO_MANY_REQUESTS, "busy", why)
     })?;
-    let CallAction::Github { right, .. } = &access.action;
-    let github = in_time(app_for(state, &access.repository, right)).await;
+    let destination = in_time(destination_now(state, &access.repository, &access.action)).await;
     drop(lookup);
-    match github {
-        Ok(Some((github, _))) => {
-            let github = github.policy().destination_digest();
-            Ok(destination(state.github.base(), &github))
-        }
+    match destination {
+        Ok(Some(destination)) => Ok(destination),
         Ok(None) | Err(PolicyError::NoGithubApp) => Err(not_spent(Unspent::Changed)),
         Err(e) => Err(unavailable(e)),
     }
@@ -277,15 +216,18 @@ pub(in crate::api) async fn use_call(
         );
         HANDED_OVER.refused(&e)
     })?;
-    let live = Live {
-        state: &state,
-        launch: &launch,
-        app: launch.app().id,
+    let app = launch.app().id;
+    let live = LiveCall {
+        audience: &state.audience,
+        app: &app,
+        session: launch.session(),
+        generation: launch.generation(),
+        project: launch.project(),
         approved: &op,
         action: shown.action(),
         call: commitment,
     };
-    let destination = current_destination(&state, &lookups, &live.app, &access).await?;
+    let destination = current_destination(&state, &lookups, &app, &access).await?;
     let mut conn = state.pool.acquire().await.map_err(unavailable)?;
     let scope = live.at(&mut conn, destination).await.map_err(unavailable)?;
     drop(conn);
@@ -294,6 +236,6 @@ pub(in crate::api) async fn use_call(
     let dispatch = spent.await.map_err(|e| not_begun(&e))?;
     let access = Arc::new(access);
     let send = async |guard: crate::operation::Guard<'_>| send_github(guard, access, call).await;
-    let outcome = dispatch.run(|| live.now(), send).await;
+    let outcome = dispatch.run(|| still_live(&state, &live), send).await;
     Ok(Json(outcome.map_err(|e| not_answered(&e))?.answer))
 }
