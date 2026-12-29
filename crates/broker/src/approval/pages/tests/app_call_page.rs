@@ -16,6 +16,7 @@ use crate::requests::call_outcome::{CallOutcome, Sent};
 use crate::requests::history::Details;
 use crate::requests::{ActiveOperation, ActiveOperations, ApprovedCall, Ended, OperationState};
 
+pub(super) mod commit;
 pub(super) mod service;
 pub(super) mod ssh;
 

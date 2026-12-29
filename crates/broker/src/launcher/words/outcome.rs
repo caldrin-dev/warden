@@ -4,7 +4,7 @@
 use warden_broker_proto::launch;
 use warden_broker_proto::launch::call::CallAction;
 
-use super::ssh;
+use super::{commit, ssh};
 
 /// What History says of a call that has no answer, by how far it went.
 pub(crate) struct Unanswered {
@@ -34,6 +34,20 @@ pub(crate) const CALL_NOT_PREPARED: &str = "Not sent: one of warden's checks ref
                                             warden could not prepare it. Nothing was changed, and \
                                             you can ask again.";
 
+/// Whether what answers `action` gives an HTTP status or an exit status. The ledger has a status for
+/// every answer, and that of a signature says nothing.
+pub(crate) const fn has_status(action: &CallAction) -> bool {
+    match action {
+        CallAction::Github { .. }
+        | CallAction::Fetch {}
+        | CallAction::PushRefs {}
+        | CallAction::Push { .. }
+        | CallAction::Api { .. }
+        | CallAction::Ssh { .. } => true,
+        CallAction::Commit {} => false,
+    }
+}
+
 /// What History says of a call that was to do `action` and has no answer.
 pub(crate) const fn unanswered(action: &CallAction) -> &'static Unanswered {
     match action {
@@ -43,6 +57,7 @@ pub(crate) const fn unanswered(action: &CallAction) -> &'static Unanswered {
         | CallAction::Push { .. }
         | CallAction::Api { .. } => &UNANSWERED_CALL,
         CallAction::Ssh { .. } => &ssh::UNANSWERED,
+        CallAction::Commit {} => &commit::UNANSWERED,
     }
 }
 
@@ -60,6 +75,7 @@ pub(crate) fn not_sent(action: &CallAction, status: Option<u16>) -> String {
              again."
         ),
         CallAction::Ssh { target, .. } => ssh::no_login(target),
+        CallAction::Commit {} => commit::NOT_SIGNED.to_owned(),
     }
 }
 
@@ -72,6 +88,7 @@ pub(crate) const fn not_prepared(action: &CallAction) -> &'static str {
         | CallAction::Push { .. }
         | CallAction::Api { .. } => CALL_NOT_PREPARED,
         CallAction::Ssh { .. } => ssh::NOT_PREPARED,
+        CallAction::Commit {} => commit::NOT_SIGNED,
     }
 }
 
@@ -99,5 +116,6 @@ pub(crate) const fn uncertain(action: &CallAction) -> &'static str {
              send it again: look at the service first"
         }
         CallAction::Ssh { .. } => ssh::UNCERTAIN,
+        CallAction::Commit {} => commit::UNCERTAIN,
     }
 }

@@ -215,12 +215,13 @@ fn event(op: &Operation, outcome: &str, approver: Option<&Approver>) -> AuditEve
 }
 
 /// The entry for the provider's answer to `op`, with the HTTP status `answered`, or for the end of
-/// a command, with its exit status.
+/// a command, with its exit status. That of a signature has neither.
 fn answered_event(op: &Operation, answered: Answered) -> AuditEvent {
     let mut event = event(op, "completed", None);
     if let AuditEvent::ProxyOperation(changed) = &mut event {
         match answered.exit {
             Some(exit) => changed.exit_status = Some(exit),
+            None if answered.is_signature => {}
             None => changed.http_status = Some(answered.http),
         }
     }

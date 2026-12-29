@@ -66,10 +66,14 @@ pub(in crate::launcher) async fn approved_call_on(
     let request: Id = serde_json::from_value(status["request"].clone()).unwrap();
     let begun = begin(broker, &screen, &phone, (&request, "none")).await;
     let answer = decide(broker, &screen, &phone, &begun).await;
-    let once = if matches!(asked.call, Call::Ssh { .. }) {
-        "Approved for one command."
-    } else {
-        "Approved for one call."
+    let once = match asked.call {
+        Call::Ssh { .. } => "Approved for one command.",
+        Call::Commit { .. } => "Approved for one signature.",
+        Call::Github { .. }
+        | Call::Fetch {}
+        | Call::PushRefs {}
+        | Call::Push { .. }
+        | Call::Api { .. } => "Approved for one call.",
     };
     assert_eq!(receipt(&phone, &begun, &answer).1, once);
     assert_eq!(told(broker, launch, &operation).await["status"], "approved");

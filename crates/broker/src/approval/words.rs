@@ -60,6 +60,7 @@ pub(crate) fn asks(access: &Access, is_unmerged: bool) -> Asks<'_> {
                 | CallAction::Push { .. }
                 | CallAction::Api { .. } => " to send one call to ",
                 CallAction::Ssh { .. } => " to run one command on ",
+                CallAction::Commit {} => " to sign one commit for ",
             };
             (before, Some(call.repository.as_str()), ["", ""])
         }
@@ -71,14 +72,16 @@ pub(crate) fn asks(access: &Access, is_unmerged: bool) -> Asks<'_> {
     };
     let to = match access {
         Access::Call(call) => {
-            let relation = match call.action {
+            let provider = call.action.provider_name();
+            match call.action {
                 CallAction::Github { .. }
                 | CallAction::Fetch {}
                 | CallAction::PushRefs {}
-                | CallAction::Push { .. } => " on ",
-                CallAction::Api { .. } | CallAction::Ssh { .. } => " for ",
-            };
-            [call.action.provider_name(), relation]
+                | CallAction::Push { .. } => [provider, " on "],
+                CallAction::Api { .. } | CallAction::Ssh { .. } => [provider, " for "],
+                // Warden signs it itself, so it goes to nobody.
+                CallAction::Commit {} => ["", ""],
+            }
         }
         _ => ["", ""],
     };

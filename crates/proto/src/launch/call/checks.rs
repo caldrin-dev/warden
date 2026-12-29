@@ -15,6 +15,8 @@ const HEADERS_MAX: usize = 100;
 const HEADERS_MAX_BYTES: usize = Shown::MAX;
 /// Longest command, in bytes.
 const COMMAND_MAX: usize = 32 * 1024;
+/// Longest commit object that is signed for a launch, in bytes.
+pub const MAX_COMMIT_BYTES: usize = 256 * 1024;
 /// Longest list of rights of a call, in bytes.
 const RIGHTS_MAX: usize = 1024;
 /// Longest name of a branch, in bytes.
@@ -218,6 +220,13 @@ pub(super) fn check_pack(pack: &Shown) -> Result<(), ParseError> {
     check(pack.text.is_none(), "a pack has no text")
 }
 
+pub(super) fn check_object(object: &Shown) -> Result<(), ParseError> {
+    let fits =
+        usize::try_from(object.bytes).is_ok_and(|bytes| (1..=MAX_COMMIT_BYTES).contains(&bytes));
+    check(fits, "a commit object must be 1 byte to 256 KiB")?;
+    object.check()
+}
+
 /// Reads a string that passes `check`.
 fn read<'de, D: Deserializer<'de>>(
     input: D,
@@ -272,6 +281,12 @@ pub(super) fn pack<'de, D: Deserializer<'de>>(input: D) -> Result<Shown, D::Erro
     let pack = Shown::deserialize(input)?;
     check_pack(&pack).map_err(de::Error::custom)?;
     Ok(pack)
+}
+
+pub(super) fn object<'de, D: Deserializer<'de>>(input: D) -> Result<Shown, D::Error> {
+    let object = Shown::deserialize(input)?;
+    check_object(&object).map_err(de::Error::custom)?;
+    Ok(object)
 }
 
 pub(super) fn wait<'de, D: Deserializer<'de>>(input: D) -> Result<u8, D::Error> {

@@ -18,6 +18,7 @@ mod ledger;
 mod lookups;
 mod push;
 mod services;
+mod signing;
 mod ssh;
 
 /// The agent that asks to trust an app.

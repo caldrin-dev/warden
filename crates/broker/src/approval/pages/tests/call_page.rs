@@ -20,6 +20,7 @@ use crate::launcher::words::{summary, told};
 use crate::notify::doorbell;
 use crate::requests::automatic::Eligibility;
 
+mod commit;
 mod git;
 mod service;
 mod ssh;
@@ -84,6 +85,7 @@ fn view_of(call: Call, repository: &str, label: SessionLabel, why: Goal) -> Pend
     let address = match call {
         Call::Api { .. } => Some(service::ADDRESS.to_owned()),
         Call::Ssh { .. } => Some(ssh::ADDRESS.to_owned()),
+        Call::Commit { .. } => Some(commit::FINGERPRINT.to_owned()),
         Call::Github { .. } | Call::Fetch {} | Call::PushRefs {} | Call::Push { .. } => None,
     };
     let capacity = Reviews::default().reserve_app(&access.app, NOW, 1).unwrap();
@@ -233,6 +235,7 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
     ];
     pages.extend(service::pages());
     pages.extend(ssh::pages());
+    pages.extend(commit::pages());
     pages
 }
 
@@ -302,6 +305,7 @@ fn the_page_and_an_approver_device_have_the_same_lines() {
     views.push(longest());
     views.extend(service::calls().map(view));
     views.extend(ssh::calls().map(view));
+    views.extend(commit::calls().map(view));
     views.push(view(Call::Fetch {}));
     views.push(view(Call::PushRefs {}));
     views.push(view(push("topic/a", OLD)));
@@ -322,6 +326,7 @@ fn the_page_and_an_approver_device_have_the_same_lines() {
         let (to, once) = match access.action {
             CallAction::Api { .. } => ("send one call to status-api for", "One call"),
             CallAction::Ssh { .. } => ("run one command on build-host for", "One command"),
+            CallAction::Commit {} => ("sign one commit for", "One signature"),
             CallAction::Github { .. }
             | CallAction::Fetch {}
             | CallAction::PushRefs {}
@@ -469,6 +474,8 @@ fn a_long_call_scrolls_beside_its_decision() {
         found += usize::from(is_call);
         let what = if name.starts_with("approve-app-call-ssh") {
             "Command (from the launcher)<"
+        } else if ["approve-app-call-commit", "approve-app-call-commit-long"].contains(&name) {
+            "Commit (from the launcher)<"
         } else {
             "Call (from the launcher)<"
         };
@@ -477,6 +484,9 @@ fn a_long_call_scrolls_beside_its_decision() {
             "approve-app-call-ssh"
             | "approve-app-call-ssh-input"
             | "approve-app-call-ssh-unshown" => ssh::RUNS,
+            "approve-app-call-commit"
+            | "approve-app-call-commit-long"
+            | "approve-app-call-commit-unshown" => commit::SIGNS,
             "approve-app-call-ssh-long" => {
                 " as the user deploy_deploy_deploy_deploy_depl.</span></div>"
             }
@@ -489,7 +499,7 @@ fn a_long_call_scrolls_beside_its_decision() {
         let said = [after, said, what].concat();
         assert_eq!(page.contains(&said), is_call, "{name}: {page}");
     }
-    assert_eq!(found, 21);
+    assert_eq!(found, 24);
     let (_, watched) = SCRIPT.split_once("const WARNINGS = ").unwrap();
     let (watched, _) = watched.split_once(';').unwrap();
     assert!(watched.contains(".call-length"), "{watched}");

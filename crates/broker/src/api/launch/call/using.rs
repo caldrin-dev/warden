@@ -16,6 +16,7 @@ use warden_broker_proto::operation::{Operation, Scope};
 use warden_broker_proto::{Id, launch::LIVE_SECS};
 
 use super::super::auth::{launch_over, usable_now};
+use super::commit::use_commit;
 use super::git::{GitBodies, git_bodies, use_git};
 use super::service::use_service;
 use super::ssh::use_command;
@@ -117,15 +118,15 @@ fn not_spent(why: Unspent) -> Refused {
         Unspent::Changed => (
             StatusCode::CONFLICT,
             "changed",
-            "the GitHub App, the service or the SSH target of this call, or what it permits, is \
-             not what it was when the call was asked for, so nothing was sent"
+            "the GitHub App, the service, the SSH target or the signing key of this call, or what it \
+             permits, is not what it was when the call was asked for, so nothing was sent or signed"
                 .to_owned(),
         ),
         Unspent::Busy => (
             StatusCode::TOO_MANY_REQUESTS,
             "busy",
-            "this launcher used as many calls of GitHub as it may in an hour, or of services or \
-             commands in a day: the approval can still be used while it lasts"
+            "this launcher used as many calls of GitHub as it may in an hour, or of services, \
+             commands or signatures in a day: the approval can still be used while it lasts"
                 .to_owned(),
         ),
     };
@@ -167,6 +168,7 @@ const fn budget(action: &CallAction) -> Budget {
         | CallAction::Push { .. } => Budget::Github,
         CallAction::Api { .. } => Budget::Api,
         CallAction::Ssh { .. } => Budget::Ssh,
+        CallAction::Commit {} => Budget::Commit,
     }
 }
 
@@ -291,6 +293,10 @@ pub(in crate::api) async fn use_call(
         CallAction::Ssh { .. } => {
             let places = (&bodies, &commands);
             let answer = use_command(&state, &approved, places, &lookups, request).await?;
+            Ok(Json(answer).into_response())
+        }
+        CallAction::Commit {} => {
+            let answer = use_commit(&state, &approved, &bodies, &lookups, request).await?;
             Ok(Json(answer).into_response())
         }
     }

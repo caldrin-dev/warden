@@ -80,6 +80,9 @@ fn commitment(access: &CallAccess) -> Digest {
             command: "uptime".to_owned(),
             stdin: Shown::of(b""),
         },
+        CallAction::Commit {} => Call::Commit {
+            object: Shown::unshown(b"a commit"),
+        },
     };
     access.commitment(&shown).expect("a call")
 }

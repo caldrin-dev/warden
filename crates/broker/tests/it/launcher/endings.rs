@@ -17,6 +17,7 @@ use super::github::approver::{Approver, approved_call_on};
 use super::github::held::{holds_the_call, owner_revokes, until_called};
 use super::push::{listing, pack, pusher, pushing};
 use super::services::{may_call, reading, serves};
+use super::signing::{a_commit, signer};
 use super::ssh::{a_command, command_asker};
 use super::{StatusCode, overtaken};
 
@@ -293,6 +294,21 @@ async fn everything_that_ends_an_agents_call_ends_an_apps_call() {
     each_holds(cells).await;
 }
 
+/// The same table for a signature, but for [`State::Sent`]: see [`Kind::Commit`].
+#[tokio::test]
+async fn everything_that_ends_a_call_ends_a_signing() {
+    let mut cells = Vec::new();
+    for (cause, states) in MATRIX {
+        for (state, left) in states.iter().filter(|(state, _)| *state != State::Sent) {
+            cells.push((
+                format!("{cause:?}, {state:?}"),
+                Box::pin(ends(Kind::Commit, cause, *state, *left)),
+            ));
+        }
+    }
+    each_holds(cells).await;
+}
+
 /// Have `cause` happen to a call in `state`, and check that `left` is left of it.
 async fn ends(kind: Kind, cause: Cause, state: State, left: Left) {
     let Scene {
@@ -343,6 +359,9 @@ pub(super) enum Kind {
     Service,
     /// Its state [`State::Sent`] is in `launcher::ssh::cut`.
     Ssh,
+    /// Nothing of it is sent. That it ends between the spend and the signature is in
+    /// `launcher::signing`.
+    Commit,
 }
 
 /// The call of `kind` that `launch` asks for.
@@ -354,6 +373,7 @@ async fn asking(kind: Kind, broker: &TestBroker, launch: &TestLaunch) -> CreateC
         Kind::Push => pushing(launch, &pack()),
         Kind::Service => reading(launch).0,
         Kind::Ssh => a_command(launch).0,
+        Kind::Commit => a_commit(launch).0,
     }
 }
 
@@ -381,6 +401,7 @@ async fn brought(kind: Kind, cause: Cause, state: State) -> Scene {
         Kind::PushRefs | Kind::Push => pusher(&broker, APP).await,
         Kind::Service => service_reader(&broker, &upstream).await,
         Kind::Ssh => command_asker(&broker).await,
+        Kind::Commit => signer(&broker).await,
     };
     if cause == Cause::LaunchLapsed {
         // So that the approval outlives the lease.
@@ -667,6 +688,7 @@ async fn is_left(
         Kind::Push => pack(),
         Kind::Service => reading(launch).1,
         Kind::Ssh => a_command(launch).1,
+        Kind::Commit => a_commit(launch).1,
     };
     for _ in 0..2 {
         let answer = hand_over(broker, launch, operation.as_str(), bytes.clone()).await;

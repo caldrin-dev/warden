@@ -14,6 +14,7 @@ use crate::github_http;
 use crate::upstream::failure::Failure;
 use crate::upstream::{git, github};
 
+mod commit;
 pub(crate) mod destination;
 pub(crate) mod live;
 mod service;
@@ -37,6 +38,8 @@ pub(crate) enum NotDescribed {
     Service,
     /// It is a command that no bytes make which are taken.
     Command,
+    /// It is a signature on what is seen to be no commit.
+    Commit,
     Failed(Failure),
 }
 
@@ -150,6 +153,13 @@ pub(crate) fn check(repository: &RepoName, call: &Call) -> Result<(), NotDescrib
                 Err(NotDescribed::Command)
             };
         }
+        Call::Commit { object } => {
+            return if commit::is_possible(object) {
+                Ok(())
+            } else {
+                Err(NotDescribed::Commit)
+            };
+        }
     };
     let is_taken = if body.bytes == 0 || body.text.is_some() {
         let sent = body.text.as_deref().unwrap_or_default();
@@ -211,6 +221,12 @@ impl Bound {
             CallAction::Ssh { .. } => {
                 json!(["warden-launcher-ssh-output-v1", "status, stdout and stderr"])
             }
+            CallAction::Commit {} => {
+                json!([
+                    "warden-launcher-commit-output-v1",
+                    "signature, commit and public_key"
+                ])
+            }
         };
         Self {
             destination,
@@ -228,6 +244,7 @@ pub(crate) fn authority(enrolled: &Enrolled, action: &CallAction) -> Digest {
         CallAction::Api { .. } => "api",
         // The target and the user are those of the revision.
         CallAction::Ssh { .. } => "ssh",
+        CallAction::Commit {} => "commit",
         // No list of permissions, each of which has a colon.
         CallAction::Fetch {} => "fetch",
         CallAction::PushRefs {} => "push_refs",

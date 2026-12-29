@@ -356,6 +356,7 @@ impl Enrolment {
                 | MayAsk::Api { .. }
                 | MayAsk::Commit {} => false,
             }),
+            CallAction::Commit {} => first(&|may| matches!(may, MayAsk::Commit {})),
         };
         row.ok_or(NotEnrolled::Permission)
     }

@@ -28,6 +28,7 @@ use crate::load::{AppBodies, AppBody, AppCommands, AppLookups, LaunchWaits, Wait
 use crate::requests::{NamedCall, NotAsked, RequestError};
 use crate::upstream::failure::Failure;
 
+mod commit;
 mod git;
 mod service;
 mod ssh;
@@ -88,8 +89,8 @@ const PAYLOAD: Told = Told {
 /// Of the description of one that is asked for.
 const DESCRIPTION: Told = Told {
     invalid: "this is not a call as warden describes it (the branch of a push has at most 120 \
-              characters, and a command at most 32 KiB of text in which each character shows as \
-              itself), or longer than 64 KiB, or it did not arrive in 15 seconds",
+              characters, a command at most 32 KiB of text in which each character shows as \
+              itself, and a commit object 1 byte to 256 KiB), or longer than 64 KiB, or it did not arrive in 15 seconds",
     denied: "warden describes no call like this: have the bytes of the call described, and ask \
              for that",
     busy: BEING_READ,
@@ -131,6 +132,11 @@ impl Told {
                 let why = "a command and its input, whose size and SHA-256 are its own, fit \
                            into 2 MiB together as the JSON that is handed over, in which the input \
                            is base64";
+                invalid(why.to_owned())
+            }
+            NotDescribed::Commit => {
+                let why = "warden signs one commit object as git writes it, without a signature: \
+                           no tag and nothing else";
                 invalid(why.to_owned())
             }
             NotDescribed::Failed(failure) => self.refused(failure),
@@ -340,7 +346,7 @@ fn not_asked(e: NotAsked) -> Refused {
     let why = e.to_string();
     match e {
         // As an agent is told that asks for a GitHub token. Asking again changes nothing.
-        NotAsked::NotConfigured | NotAsked::NoService | NotAsked::NoTarget => {
+        NotAsked::NotConfigured | NotAsked::NoService | NotAsked::NoTarget | NotAsked::NoKey => {
             Refused::Coded(StatusCode::BAD_REQUEST, "not_configured", why)
         }
         NotAsked::NotTaken(_) => Refused::Coded(StatusCode::FORBIDDEN, "denied", why),
