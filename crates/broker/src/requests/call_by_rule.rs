@@ -83,9 +83,8 @@ impl Requests {
         let Some(approver) = rule.standing(&mut tx, now).await? else {
             return Ok(None);
         };
-        // The digest that the operation is bound to was made of the one that the rule names.
-        let destination = match &rule.scope.target {
-            RuleTarget::Call(saved) if saved.covers(access) => &saved.destination,
+        let saved = match &rule.scope.target {
+            RuleTarget::Call(saved) if saved.covers(access) => saved,
             RuleTarget::Call(_)
             | RuleTarget::Installation { .. }
             | RuleTarget::Github(_)
@@ -94,7 +93,13 @@ impl Requests {
                 return Err(RequestError::Internal("a rule for another call"));
             }
         };
-        let revision = standing(&mut tx, (op, access), destination, now).await?;
+        // The digest that the operation is bound to was made of the one that the rule names.
+        let revision = standing(&mut tx, (op, access), &saved.destination, now).await?;
+        // A rule for fetching rests on another permission than the list before a push does.
+        let enrolment = enrolment::read(&mut tx, &access.app, &access.project).await?;
+        if !enrolment.is_some_and(|enrolment| saved.is_enrolled_since(&enrolment, access)) {
+            return Ok(None);
+        }
         // History and the limits tell by this that a rule decided. No link has it as its token.
         let hash = format!("automatic:{id}");
         sqlx::query(
@@ -162,10 +167,13 @@ impl Requests {
         let mut conn = self.pool.acquire().await?;
         let now = self.clock.now();
         standing(&mut conn, (&held.op, access), &destination, now).await?;
+        // First, so that what is enrolled between the two reads is not in the rule.
+        let newest = enrolment::newest(&mut conn, &access.app).await?;
         let enrolment = enrolment::read(&mut conn, &access.app, &access.project).await?;
-        let enrolment = enrolment.ok_or_else(|| refused(NOT_ENROLLED))?;
+        let enrolled = enrolment.as_ref().zip(newest);
+        let enrolled = enrolled.ok_or_else(|| refused(NOT_ENROLLED))?;
         drop(conn);
-        let covered = CallScope::of(access, reach, &enrolment, destination)
+        let covered = CallScope::of(access, reach, enrolled, destination)
             .ok_or_else(|| refused("a rule for this call cannot reach that far"))?;
         self.plan_for_app(covered, view.agent.clone(), input.expires_at, now)
             .await

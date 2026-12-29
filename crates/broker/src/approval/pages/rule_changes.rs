@@ -151,6 +151,11 @@ fn between(old_scope: &RuleScope, new_scope: &RuleScope) -> Changes {
                 let elsewhere = "Where these calls go, or by which credential, changed.";
                 changes.notes.push(elsewhere.to_owned());
             }
+            if old.enrolled_to != new.enrolled_to {
+                let enrolment = "What the launcher is enrolled for changed. Check that you or your \
+                                 operator did that.";
+                changes.notes.push(enrolment.to_owned());
+            }
         }
         (RuleTarget::Operation(old), RuleTarget::Operation(new)) => {
             let before = changes.values.len();

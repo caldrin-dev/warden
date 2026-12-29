@@ -26,7 +26,9 @@ use crate::common::saved_rule::save;
 
 mod bounds;
 mod endings;
+mod enrolled;
 mod race;
+mod reach;
 
 const APP: &str = "desk-app";
 const DAY: i64 = 86_400;
@@ -332,8 +334,9 @@ async fn a_rule_never_goes_beyond_the_enrolment() {
 
     assert_eq!(broker.capture.rung().len(), rung);
 
+    // What is given again is another permission, which the owner said nothing about.
     app.enrol(&may(&["issues:write"])).await;
-    assert!(passes(&broker, &launch, &but(&asked, &json!({}))).await);
+    assert!(!passes(&broker, &launch, &but(&asked, &json!({}))).await);
 }
 
 #[tokio::test]

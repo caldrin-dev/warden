@@ -303,7 +303,6 @@ pub(crate) struct Enrolment {
 }
 
 impl Enrolment {
-    /// Each permission, in the order in which they were stored.
     /// The prefixes of the branches that the project can push to in `repository`, each once and in
     /// order.
     pub(crate) fn push_prefixes(&self, repository: &RepoName) -> Vec<String> {
@@ -440,6 +439,17 @@ pub(crate) async fn read(
         project: project.clone(),
         entries,
     }))
+}
+
+/// The newest revision of all that the launcher `app` may ask for now, in any project. What is
+/// enrolled later gets a higher one. `None` when it may ask for nothing.
+///
+/// # Errors
+/// The database failed.
+pub(crate) async fn newest(conn: &mut PgConnection, app: &Id) -> Result<Option<i64>, RequestError> {
+    let newest = "SELECT max(revision) FROM proxy_launcher_policy WHERE launcher_app = $1";
+    let newest = sqlx::query_scalar(newest).bind(app.as_str());
+    Ok(newest.fetch_one(conn).await?)
 }
 
 /// Replace all that the launcher `app` may ask for with `input`, a JSON list, in one transaction

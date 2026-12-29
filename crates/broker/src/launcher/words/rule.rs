@@ -5,9 +5,9 @@ use warden_broker_proto::AgentName;
 use crate::requests::automatic::{CallPermission, CallReach, CallScope};
 
 /// What the owner is told of a rule in review: only a call says where it goes now.
-pub(crate) const ASK_AGAIN: &str = "where these calls go, or by which credential, changed. The \
-                                    launcher's next such call asks you, and you can save the rule \
-                                    again with it";
+pub(crate) const ASK_AGAIN: &str = "where these calls go, by which credential, or what the \
+                                    launcher is enrolled for changed. The launcher's next such \
+                                    call asks you, and you can save the rule again with it";
 
 /// What the rule of `scope` lets the launcher `app` do without asking, and for which launches.
 pub(crate) fn rule_lets(app: &AgentName, scope: &CallScope) -> String {
@@ -30,8 +30,20 @@ pub(crate) fn rule_lets(app: &AgentName, scope: &CallScope) -> String {
     let whence = match &scope.reach {
         CallReach::Session { repository, .. } => format!("in one session, for {repository}"),
         CallReach::Repository { repository, .. } => format!("in one project, for {repository}"),
-        CallReach::Project { .. } => "in one project".to_owned(),
-        CallReach::AllSessions {} => "in all its sessions".to_owned(),
+        CallReach::Project { account, .. } => {
+            format!("in one project{}", in_account(account.as_deref()))
+        }
+        CallReach::AllSessions { account } => {
+            format!("in all its sessions{}", in_account(account.as_deref()))
+        }
     };
     format!("{app} can {what} {whence}")
+}
+
+/// Whose repositories a rule that reaches several is for, and that it is for no later ones.
+fn in_account(account: Option<&str>) -> String {
+    let whose = account.map_or_else(String::new, |account| {
+        format!(", for the repositories of {account} on GitHub")
+    });
+    format!("{whose}, as far as it is enrolled when the rule is saved")
 }

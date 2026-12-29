@@ -24,7 +24,7 @@ use crate::api::launch::{AppCall, AppLaunch};
 use crate::audit::AuditError;
 use crate::launcher::call::Bound;
 use crate::launcher::call::destination::{NoDestination, destination_to_ask};
-use crate::launcher::enrolment::{self, Enrolled};
+use crate::launcher::enrolment::{self, Enrolled, Enrolment};
 use crate::launcher::words::summary;
 use crate::load::AppLookups;
 use crate::notify::doorbell;
@@ -76,6 +76,14 @@ impl From<NoDestination> for NotAsked {
             NoDestination::Failed(e) => RequestError::from(e).into(),
         }
     }
+}
+
+/// What lets a project ask for a call.
+#[derive(Clone, Copy)]
+struct LetBy<'a> {
+    enrolment: &'a Enrolment,
+    /// The row of it that the ledger names.
+    row: &'a Enrolled,
 }
 
 /// A call that its project may ask for by `row`, at `now`.
@@ -209,10 +217,11 @@ impl Requests {
         let enrolment = enrolment::read(&mut conn, &app.id, launch.project()).await?;
         drop(conn);
         let action = asked.call.action();
-        let row = enrolment
-            .as_ref()
-            .and_then(|enrolment| enrolment.covers(&asked.repository, &action).ok());
-        let Some(row) = row else {
+        let let_by = enrolment.as_ref().and_then(|enrolment| {
+            let row = enrolment.covers(&asked.repository, &action).ok()?;
+            Some(LetBy { enrolment, row })
+        });
+        let Some(let_by) = let_by else {
             self.record_refused_call(&app, Refused::NOT_ENROLLED).await;
             return Ok(Decided::Refused {
                 reason: RefusedCall::NotEnrolled,
@@ -220,7 +229,7 @@ impl Requests {
         };
         let again = named.clone();
         let failure = match self
-            .ask_for_call(state, launch, lookups, row, asked, named)
+            .ask_for_call(state, launch, lookups, let_by, asked, named)
             .await
         {
             Err(NotAsked::Failed(e)) => e,
@@ -322,14 +331,14 @@ impl Requests {
         }
     }
 
-    /// Ask the owner for `asked`, which the project may ask for by `row`. The limits come first,
-    /// then the backend is read.
+    /// Ask the owner for `asked`, which the project may ask for by `row` of `enrolment`. The limits
+    /// come first, then the backend is read.
     async fn ask_for_call(
         &self,
         state: &AppState,
         launch: &AppLaunch,
         lookups: &AppLookups,
-        row: &Enrolled,
+        LetBy { enrolment, row }: LetBy<'_>,
         asked: CreateCall,
         named: Named,
     ) -> Result<Decided, NotAsked> {
@@ -356,7 +365,7 @@ impl Requests {
             named: &named,
             now,
         };
-        if let Some(rule) = self.rule_for_launch_call(&access).await?
+        if let Some(rule) = self.rule_for_launch_call(&access, enrolment).await?
             && self.take_call_of(&rule).await?
             && let Some(approved) = self.by_rule(asking, lookups, rule).await?
         {
