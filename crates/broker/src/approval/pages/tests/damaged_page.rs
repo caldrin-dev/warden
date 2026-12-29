@@ -22,11 +22,13 @@ fn rules() -> [UnreadableRule; 2] {
             id: Some(id(9)),
             agent: Some(bot()),
             agent_revoked: false,
+            is_app: false,
         },
         UnreadableRule {
             id: None,
             agent: None,
             agent_revoked: false,
+            is_app: false,
         },
     ]
 }

@@ -4,7 +4,7 @@ use sqlx::Row as _;
 use sqlx::postgres::PgRow;
 use warden_broker_proto::{AgentName, Id};
 
-use super::{RequestError, Requests, Rule, parse};
+use super::{CallReach, RequestError, Requests, Rule, RuleTarget, parse};
 
 /// The rules that are not deleted.
 #[derive(Debug, Default)]
@@ -23,6 +23,8 @@ pub(crate) struct UnreadableRule {
     pub agent: Option<AgentName>,
     /// Its agent is revoked, for good, so it can give nothing whatever it says.
     pub agent_revoked: bool,
+    /// It is for the calls of a trusted app, which `agent` then names.
+    pub is_app: bool,
 }
 
 impl UnreadableRule {
@@ -31,6 +33,9 @@ impl UnreadableRule {
             id: parse(row, "id").ok(),
             agent: parse(row, "agent").ok(),
             agent_revoked: row.try_get("agent_revoked").unwrap_or(false),
+            is_app: row
+                .try_get::<Option<String>, _>("launcher_app")
+                .is_ok_and(|app| app.is_some()),
         }
     }
 
@@ -53,6 +58,23 @@ impl UnreadableRule {
     }
 }
 
+/// The app, the project and the session that `rule` is for, if it is for one session or one project.
+fn one_launch(rule: &Rule) -> Option<(&Id, &Id, Option<&Id>)> {
+    match &rule.scope.target {
+        RuleTarget::Call(covers) => match &covers.reach {
+            CallReach::Session {
+                project, session, ..
+            } => Some((&covers.app, project, Some(session))),
+            CallReach::Project { project, .. } => Some((&covers.app, project, None)),
+            CallReach::Repository { .. } | CallReach::AllSessions { .. } => None,
+        },
+        RuleTarget::Installation { .. }
+        | RuleTarget::Github(_)
+        | RuleTarget::Exact(_)
+        | RuleTarget::Operation(_) => None,
+    }
+}
+
 impl RuleList {
     /// The error of the first rule that cannot be read and could give something if it
     /// were, if there is one.
@@ -71,10 +93,49 @@ impl Requests {
     /// # Errors
     /// Storage failures.
     pub(crate) async fn listed_rules(&self) -> Result<RuleList, RequestError> {
-        self.rules_from(rules_where!(
-            "state != 'deleted' ORDER BY agent, repository, extras"
-        ))
-        .await
+        let mut rules = self
+            .rules_from(rules_where!(
+                "state != 'deleted' ORDER BY agent, repository, extras"
+            ))
+            .await?;
+        // A list without the names still stops every rule.
+        if let Err(e) = self.name_reaches(&mut rules.readable).await {
+            tracing::warn!(error = %e, "the names of the launches of rules cannot be read");
+        }
+        Ok(rules)
+    }
+
+    /// Give each of `rules` that is for one session or one project what its launcher calls that. A
+    /// rule goes by the ID and stores no name, so it has one only while such a launch goes on.
+    async fn name_reaches(&self, rules: &mut [Rule]) -> Result<(), RequestError> {
+        if !rules.iter().any(|rule| one_launch(rule).is_some()) {
+            return Ok(());
+        }
+        let launches: Vec<(String, String, String, String, String)> = sqlx::query_as(
+            "SELECT launcher_app, project, session_id, project_label, session_label
+             FROM proxy_launches WHERE is_open AND confirmed_before > $1 ORDER BY started DESC",
+        )
+        .bind(self.clock.now())
+        .fetch_all(&self.pool)
+        .await?;
+        for rule in rules {
+            let Some((app, project, session)) = one_launch(rule) else {
+                continue;
+            };
+            let label = launches
+                .iter()
+                .find_map(|(of, within, id, project_label, label)| {
+                    let is_of = of == app.as_str() && within == project.as_str();
+                    let label = match session {
+                        Some(session) if session.as_str() == id => label,
+                        Some(_) => return None,
+                        None => project_label,
+                    };
+                    is_of.then(|| label.clone())
+                });
+            rule.label = label;
+        }
+        Ok(())
     }
 
     /// The rules of agents that are not deleted. Those for the calls of an app are left out:

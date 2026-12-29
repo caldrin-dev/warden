@@ -88,20 +88,16 @@ pub(super) fn technical_details(view: &PendingView) -> Html {
     let heading = of_app.map_or("Technical details", |(access, _)| {
         call::details_heading(access)
     });
-    details_under(heading, view)
+    html! { details.disclosure { summary { (heading) } (in_details(view)) } }
 }
 
-/// [`technical_details`] with another `heading`.
-pub(super) fn details_under(heading: &str, view: &PendingView) -> Html {
-    let of_app = app_call_in(view);
+/// What the details of a request have.
+pub(super) fn in_details(view: &PendingView) -> Html {
     html! {
-        details.disclosure {
-            summary { (heading) }
-            (super::connection_details(&view.request, &view.destination))
-            @if let Some((_, review)) = call_in(view) { (operation_details::details(review)) }
-            @if let Some((access, held)) = of_app { (call::details(access, held, &view.request.goal)) }
-            span.fp-hex { "In hex " code { (view.fingerprint) } }
-        }
+        (super::connection_details(&view.request, &view.destination))
+        @if let Some((_, review)) = call_in(view) { (operation_details::details(review)) }
+        @if let Some((access, held)) = app_call_in(view) { (call::details(access, held, &view.request.goal)) }
+        span.fp-hex { "In hex " code { (view.fingerprint) } }
     }
 }
 

@@ -184,10 +184,12 @@ pub(super) fn rule(rule: &UnreadableRule) -> Html {
     html! {
         section.card.rule-card {
             (chip())
-            h2 { (agent_name(rule.agent.as_ref())) }
+            h2 { (asker_name(rule.agent.as_ref(), rule.is_app)) }
             p.detail {
-                "This rule cannot be read, so what it allows is not shown. Grants it gave \
-                 earlier may still be active."
+                "This rule cannot be read, so what it allows is not shown. "
+                @if rule.is_app {
+                    "It approves nothing. Calls it approved earlier may still go on."
+                } @else { "Grants it gave earlier may still be active." }
             }
             @if let Some(id) = &rule.id {
                 p.detail { "Rule " code { (id) } }

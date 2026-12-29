@@ -118,6 +118,88 @@ async fn each_reach_on_offer_is_signed_on_its_own() {
     assert_eq!(saved.len(), 4);
 }
 
+/// The whole way of the owner: from the button on the page of the call to its review, whose passkey
+/// approves the call and saves the reach that was chosen, and to the next call, which asks nobody.
+#[tokio::test]
+async fn always_approve_saves_the_reach_that_was_chosen() {
+    for reach in ["session", "repository", "project", "all_sessions"] {
+        let broker = TestBroker::new().await;
+        broker.enroll_soft_passkey().await;
+        let (_app, launch) = command_asker(&broker).await;
+        let asked = a_command(&launch).0;
+        let link = waiting(&broker, &launch, &asked).await;
+        let call = broker.get(&format!("/approve/{link}")).await.body;
+        assert!(call.contains("data-reach=\"session\""), "{call}");
+        let first = broker
+            .get(&format!("/approve/{link}/automatic?reach=session"))
+            .await;
+        let query = format!("reach={reach}");
+        assert!(reach == "session" || leads_to(&first.body).contains(&query.as_str()));
+        let path = format!("/approve/{link}/automatic?{query}");
+        let review = broker.get(&path).await.body;
+        let saved = save(&broker, &path, &input_in(&review)).await;
+        assert_eq!(digest_in(&saved.body), digest_in(&review));
+        assert!(passes(&broker, &launch, &a_command(&launch).0).await);
+        assert_eq!(rules(&broker).await, 1);
+    }
+}
+
+/// The list has the rule by what it does and whose it is, while its session goes on by the name that
+/// the launcher gave. A paused one says how to get it back, which the next approval does.
+#[tokio::test]
+async fn access_lists_such_a_rule_and_stops_it() {
+    let broker = TestBroker::new().await;
+    let (_app, launch) = command_asker(&broker).await;
+    always(&broker, &launch, &a_command(&launch).0, "session").await;
+    let id: String = sqlx::query_scalar("SELECT id FROM automatic_rules")
+        .fetch_one(&broker.state().pool)
+        .await
+        .unwrap();
+    let label: String = sqlx::query_scalar("SELECT session_label FROM proxy_launches")
+        .fetch_one(&broker.state().pool)
+        .await
+        .unwrap();
+    let named = format!("Only in the session <bdi class=\"said\">{label}</bdi>");
+    let again = "It is off. To use it again, choose Always approve… the next time Warden asks you.";
+    let pause = format!("/automatic/{id}/pause");
+    for path in ["/grants", "/automatic"] {
+        let page = broker.get(path).await.body;
+        for said in ["<h2>Run any command on ", &named, "For <bdi>", &pause] {
+            assert!(page.contains(said), "{path}: {said}: {page}");
+        }
+        assert!(!page.contains(&format!("edit={id}")), "{path}: {page}");
+    }
+    let paused = broker.post_json(&pause, &json!({})).await;
+    assert_eq!(paused.status, StatusCode::OK, "{}", paused.body);
+    let page = broker.get("/automatic").await.body;
+    assert!(page.contains(again) && !page.contains(&pause), "{page}");
+    // The next call asks, and approving it with a rule turns that on again.
+    always(&broker, &launch, &a_command(&launch).0, "session").await;
+    assert!(passes(&broker, &launch, &a_command(&launch).0).await);
+    assert!(!broker.get("/automatic").await.body.contains(again));
+
+    // Without a launch that goes on, nothing says what its name is.
+    sqlx::query("UPDATE proxy_launches SET is_open = FALSE")
+        .execute(&broker.state().pool)
+        .await
+        .unwrap();
+    let page = broker.get("/automatic").await.body;
+    assert!(page.contains("Only in one session"), "{page}");
+    // One that cannot be read is said to be of the app, and can be removed.
+    sqlx::query("UPDATE automatic_rule_versions SET scope = '{}'")
+        .execute(&broker.state().pool)
+        .await
+        .unwrap();
+    let page = broker.get("/automatic").await.body;
+    assert!(page.contains("It approves nothing. Calls it approved"));
+    assert!(!page.contains("Unknown agent"), "{page}");
+    let remove = format!("/automatic/{id}/delete");
+    assert!(page.contains(&remove), "{page}");
+    let removed = broker.post_json(&remove, &json!({})).await;
+    assert_eq!(removed.status, StatusCode::OK, "{}", removed.body);
+    assert!(!broker.get("/automatic").await.body.contains(&id));
+}
+
 /// A push stays in its repository, whatever the owner's browser is made to send.
 #[tokio::test]
 async fn a_reach_that_is_not_on_offer_is_refused() {

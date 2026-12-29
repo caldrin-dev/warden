@@ -17,6 +17,7 @@ use crate::requests::automatic::{
 };
 use crate::requests::{Destination, LinkedRule, PendingView, over_by};
 
+mod call_card;
 mod cards;
 use cards::cards;
 #[cfg(test)]

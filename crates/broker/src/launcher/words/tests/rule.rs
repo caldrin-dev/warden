@@ -64,6 +64,22 @@ fn commit() -> Value {
     json!({"kind": "commit"})
 }
 
+/// The first sentence of a warning, which is bold on the page, and the rest.
+fn first(said: &'static str) -> (&'static str, &'static str) {
+    let end = said.find(". ").unwrap() + 1;
+    (&said[..end], said[end..].trim_start())
+}
+
+fn warning(said: &'static str) -> RuleNote {
+    let (what, more) = first(said);
+    RuleNote::Warning(what, more)
+}
+
+fn danger(said: &'static str) -> RuleNote {
+    let (what, more) = first(said);
+    RuleNote::Danger(what, more.to_owned())
+}
+
 #[test]
 fn every_rule_says_what_it_covers() {
     let on_github = [
@@ -128,9 +144,9 @@ fn every_rule_says_what_the_owner_will_not_see() {
         (
             changes,
             "change issues",
-            RuleNote::Warning(
+            warning(
                 "Any change that this GitHub permission allows, not only this one. You will not \
-                 see the calls.",
+             see the calls.",
             ),
         ),
         (
@@ -143,37 +159,42 @@ fn every_rule_says_what_the_owner_will_not_see() {
         (
             push_to(&["topic/"]),
             "push",
-            RuleNote::Warning(
+            warning(
                 "It can also remove commits from these branches. You will not see what it pushes.",
             ),
         ),
         (
             deploy(),
             "send POST /deploy",
-            RuleNote::Warning(
-                "Any query, headers and body, not only these. You will not see them.",
-            ),
+            warning("Any query, headers and body, not only these. You will not see them."),
         ),
         (
             on_host(),
             "run any command on build-host",
-            RuleNote::Danger(
+            danger(
                 "Any command, not only this one. It can do all that deploy can do there. You will \
-                 not see the commands."
-                    .to_owned(),
+             not see the commands.",
             ),
         ),
         (
             commit(),
             "sign commits",
-            RuleNote::Warning(
+            warning(
                 "Any commit, whatever it changes. You will not see them. The signature is valid \
-                 in any repository.",
+             in any repository.",
             ),
         ),
     ] {
         let permission: CallPermission = serde_json::from_value(permission).unwrap();
-        assert_eq!(rule_does(&permission), does);
+        let (said, host) = rule_does(&permission);
+        assert_eq!(
+            [Some(said.as_str()), host]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" "),
+            does
+        );
         assert_eq!(rule_note(&permission), note);
     }
 }
@@ -185,7 +206,8 @@ fn a_long_path_is_whole_in_the_sentence_only() {
     let path = format!("/v1/{}", "a/".repeat(200));
     let mut long = deploy();
     long["path"] = json!(path);
-    let does = rule_does(&serde_json::from_value(long.clone()).unwrap());
+    let permission: CallPermission = serde_json::from_value(long.clone()).unwrap();
+    let (does, _) = rule_does(&permission);
     assert!(does.ends_with("... (shortened)"), "{does}");
     let whole = said(&long, &reaches(false)[0]);
     assert!(whole.contains(&path), "{whole}");

@@ -145,6 +145,10 @@ pub(in super::super) fn pages() -> Vec<(&'static str, Html)> {
         ("automatic-call-ssh-renewed", renewed()),
         ("automatic-call-commit", review(sign, "repository")),
         ("automatic-call-unshown", not_possible(TOKEN)),
+        (
+            "automatic-call-list",
+            automatic::page(&listed(), &[], None, NOW, None),
+        ),
     ]
 }
 
@@ -193,12 +197,33 @@ fn no_rule_is_made_of_a_call_with_a_hidden_part() {
     }
 }
 
+/// How a review with this `class` of note has it. The first sentence of a warning is bold.
+fn warned(class: &str, said: &str) -> String {
+    let (what, more) = said.split_once(". ").unwrap_or((said, ""));
+    match class {
+        "danger-note" => format!("</svg><span>{what}.</span></strong> {more}</p>"),
+        "warning" => {
+            format!("<p class=\"warning rule-warning\"><strong>{what}.</strong> {more}</p>")
+        }
+        class => format!("<p class=\"{class}\">{said}</p>"),
+    }
+}
+
+/// The question of a review, for what the rule `does`. A host in it is named as the app is.
+fn question(does: &str) -> String {
+    let (does, host) = match does.strip_suffix(" build-host") {
+        Some(does) => (does, " <em><bdi>build-host</bdi></em>"),
+        None => (does, ""),
+    };
+    format!(
+        "<h1><span class=\"prompt\">Let </span><em><bdi>desk-app</bdi></em> \
+         <bdi>{}</bdi>{host}<span class=\"prompt\"> without asking you?</span></h1>",
+        escaped(does)
+    )
+}
+
 #[test]
 fn a_review_asks_warns_and_has_the_call_that_it_approves() {
-    let warned = |class: &str, said: &str| match class {
-        "danger-note" => format!("</svg><span>{said}</span></strong></p>"),
-        class => format!("<p class=\"{class}\">{said}</p>"),
-    };
     let asked = [
         (
             "read pull requests",
@@ -267,19 +292,16 @@ fn a_review_asks_warns_and_has_the_call_that_it_approves() {
     for ((name, call), (does, class, note, shown)) in calls().into_iter().zip(asked) {
         let of_call = view(call.clone());
         let page = review(call, "session").into_string();
-        let title = format!(
-            "<h1><span class=\"prompt\">Let </span><em><bdi>desk-app</bdi></em> \
-             <bdi>{}</bdi><span class=\"prompt\"> without asking you?</span></h1>",
-            escaped(does)
-        );
         let seen = in_view(&page);
-        assert!(seen.contains(&title), "{name}: {seen}");
+        assert!(seen.contains(&question(does)), "{name}: {seen}");
         let warned = warned(class, note);
         assert!(seen.contains(&warned), "{name}: {warned}: {seen}");
         for part in shown {
-            // The lines of the page are markup already, and the rest is text.
-            let found = seen.contains(part) || seen.contains(&escaped(part));
-            assert!(found, "{name}: {part}: {seen}");
+            // The lines of the page are markup already, and the rest is text. The owner has read the
+            // call on its own page, so it is in the details.
+            let has = |html: &str| html.contains(part) || html.contains(&escaped(part));
+            assert!(has(&page), "{name}: {part}: {page}");
+            assert!(!has(&seen), "{name}: {part}: {seen}");
         }
         // Each line that the page of the call has, and none that is not there.
         let alone = page_of(&of_call).into_string();
@@ -301,7 +323,6 @@ fn a_review_asks_warns_and_has_the_call_that_it_approves() {
 #[test]
 fn no_identifier_is_in_view() {
     for (name, call) in calls() {
-        let is_push = name.starts_with("push");
         for reach in ["session", "repository"] {
             let page = review(call.clone(), reach).into_string();
             let seen = in_view(&page);
@@ -311,8 +332,8 @@ fn no_identifier_is_in_view() {
             }
             assert!(!seen.contains("Technical details"), "{name}: {seen}");
             assert!(!seen.contains("SHA256:"), "{name}: {seen}");
-            // The commits and the pack are what a push is approved by.
-            assert!(is_push || !seen.contains("SHA-256"), "{name}: {seen}");
+            assert!(!seen.contains("SHA-256"), "{name}: {seen}");
+            assert!(!seen.contains("<code>"), "{name}: {seen}");
             assert!(!page.contains("<details open"), "{name}: {page}");
             assert!(
                 page.contains("<summary>Details</summary>"),
@@ -323,17 +344,23 @@ fn no_identifier_is_in_view() {
     }
 }
 
-/// The session and the project are named once, by the launcher's words.
+/// The session or the project of the rule is named under its sentence, by the launcher's words. Both
+/// are in the details, with the call.
 #[test]
 fn the_rule_names_whose_calls_it_covers() {
-    let session = "<span>Session (from the launcher)</span><bdi class=\"said\">Fix the build</bdi>";
-    let project = "<span>Project (from the launcher)</span><bdi class=\"said\">service</bdi>";
+    let said = |what: &str, name: &str| {
+        format!(
+            "<p class=\"detail\">{what}: <bdi class=\"said\">{name}</bdi> (from the launcher)</p>"
+        )
+    };
+    let session = &said("Session", "Fix the build");
+    let project = &said("Project", "service");
     for (reach, sentence, named) in [
         ("session", "in this session.", Some(session)),
         (
             "repository",
             "in any session of this project that works on example/service.",
-            Some(project),
+            None,
         ),
         (
             "project",
@@ -351,12 +378,18 @@ fn the_rule_names_whose_calls_it_covers() {
             format!("<p>desk-app can run any command on build-host as deploy {sentence}</p>");
         let after = page.split_once(&sentence).map(|(_, after)| after);
         let after = after.unwrap_or_else(|| panic!("{sentence}: {page}"));
-        if let Some(named) = named {
-            let next = format!("<div class=\"field reason\">{named}</div>");
-            assert!(after.starts_with(&next), "{reach}: {after}");
-        }
+        let next = named.map_or("</div></div>", String::as_str);
+        assert!(after.starts_with(next), "{reach}: {after}");
         for each in [session, project] {
-            assert_eq!(page.matches(each).count(), 1, "{reach}: {each}: {page}");
+            assert_eq!(
+                page.contains(each.as_str()),
+                named == Some(each),
+                "{reach}: {page}"
+            );
+        }
+        for what in ["Session", "Project"] {
+            let heading = format!("<span>{what} (from the launcher)</span>");
+            assert_eq!(page.matches(&heading).count(), 1, "{reach}: {page}");
         }
     }
 }
@@ -381,10 +414,20 @@ fn each_reach_on_offer_is_a_link_to_its_own_review() {
                 let page = review_of(&view, &plan).into_string();
                 let end = end.map_or_else(String::new, |end| format!("&amp;expires_at={end}"));
                 for (i, (reach, said)) in names.iter().enumerate() {
-                    let link = format!("href=\"?reach={reach}{end}\">{said}</a>");
+                    let row = "<span class=\"radio\"></span>";
+                    let link =
+                        format!("<a class=\"choice\" href=\"?reach={reach}{end}\">{row}{said}</a>");
                     let is_link = i < on_offer && reach != chosen;
                     assert_eq!(page.contains(&link), is_link, "{name}: {link}: {page}");
+                    let row = format!(
+                        "<div class=\"choice\" aria-current=\"true\">{row}<div>\
+                         <strong>{said}</strong><p>desk-app can "
+                    );
+                    assert_eq!(page.contains(&row), reach == chosen, "{name}: {page}");
                 }
+                // An end can be taken away again.
+                let endless = format!("href=\"?reach={chosen}\">No end date</a>");
+                assert_eq!(page.contains(&endless), !end.is_empty(), "{name}: {page}");
                 assert_eq!(page.matches("aria-current=\"true\"").count(), 1, "{page}");
                 let kept = format!("<input type=\"hidden\" name=\"reach\" value=\"{chosen}\">");
                 assert!(page.contains(&kept), "{name}: {page}");
@@ -398,10 +441,14 @@ fn a_renewed_rule_says_what_it_replaces_and_when_it_ends() {
     let page = renewed().into_string();
     let replaced = "This replaces the rule that you saved for the same calls before";
     assert_eq!(page.matches(replaced).count(), 1, "{page}");
-    assert!(page.contains("Until 20"), "{page}");
+    assert!(in_view(&page).contains(replaced), "{page}");
+    assert!(page.contains("Ends <strong>20"), "{page}");
     let first = review(restart(), "session").into_string();
     assert!(!first.contains("This replaces"), "{first}");
-    assert!(first.contains("Until paused or removed"), "{first}");
+    assert!(
+        first.contains("Ends <strong>When you remove it</strong>"),
+        "{first}"
+    );
 }
 
 /// A saved rule for `call`, whose app has what `key` says.
@@ -444,6 +491,77 @@ fn a_rule_of_an_app_that_is_gone_says_so_of_the_app() {
         }
         let chip = "<span class=\"chip\">App removed</span>";
         assert_eq!(list.contains(chip), key == BoundKey::Revoked, "{list}");
+    }
+}
+
+/// The rules of the fixture of the list: two that are on, a paused one, and one of a removed app.
+fn listed() -> Vec<Rule> {
+    let mut on_host = saved(restart(), "session", BoundKey::Live);
+    on_host.label = Some("Fix <the> build".to_owned());
+    let mut pushes = saved(push("topic/a", OLD), "repository", BoundKey::Live);
+    pushes.scope.expires_at = Some(NOW + 86_400);
+    let mut reads = saved(read_pulls(), "project", BoundKey::Live);
+    reads.state = "paused".to_owned();
+    let signs = saved(calls().remove(7).1, "all_sessions", BoundKey::Revoked);
+    vec![on_host, pushes, reads, signs]
+}
+
+/// The card says what goes on, where and until when. Nothing on it leads to where such a rule cannot
+/// be changed, and a stopped one says how to get it back.
+#[test]
+fn a_card_says_what_goes_on_and_offers_only_what_stops_it() {
+    let session = "<p>Only in the session <bdi class=\"said\">Fix &lt;the&gt; build</bdi> \
+                   (from the launcher)</p>";
+    let danger = "<span>Can do all that deploy can do there.</span></strong> You do not see the \
+                  commands.</p>";
+    let again = "It is off. To use it again, choose Always approve… the next time Warden asks you.";
+    let cards = [
+        (
+            "Run any command on build-host as deploy",
+            vec![session, danger, " · Until you remove it", ">Pause<"],
+            vec![again, "class=\"chip\""],
+        ),
+        (
+            "Push to topic/ branches",
+            vec![
+                "<p>Any session on example/service</p>",
+                " · Until 20",
+                ">Pause<",
+            ],
+            vec![again, "danger-note", "class=\"chip\""],
+        ),
+        (
+            "Read pull requests",
+            vec![
+                "<p>Any session of one project, for the GitHub account example</p>",
+                ">Paused<",
+                again,
+            ],
+            vec![">Pause<", "Until"],
+        ),
+        (
+            "Sign any commit",
+            vec![
+                "<p>Any session of any project</p>",
+                ">App removed<",
+                "This app is removed, so the rule gives nothing.",
+            ],
+            vec![">Pause<", again],
+        ),
+    ];
+    for (rule, (title, has, has_not)) in listed().into_iter().zip(cards) {
+        let page = automatic::saved(&[rule], NOW).into_string();
+        assert!(page.contains(&format!("<h2>{title}</h2>")), "{page}");
+        let seen = in_view(page.split_once("<dialog").unwrap().0);
+        for said in has {
+            assert!(seen.contains(said), "{title}: {said}: {seen}");
+        }
+        let never = ["edit=", "Edit rule", "Review and enable", "<code>"];
+        for said in has_not.into_iter().chain(never) {
+            assert!(!seen.contains(said), "{title}: {said}: {seen}");
+        }
+        assert!(seen.contains(">Remove</button>"), "{title}: {seen}");
+        assert!(page.contains(">Remove rule</button>"), "{title}: {page}");
     }
 }
 

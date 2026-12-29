@@ -132,7 +132,7 @@
    *  are what the owner has to check, so they must be in view like a warning. So must the line that
    *  says that a part of the call of an app is out of sight. */
   const WARNINGS = '.danger-note, .badge.modify, .sensitive-line, .sensitive-note[role="note"], .replaces, '
-    + '.app-key, .app-standing, .call-length, .not-signer';
+    + '.app-key, .app-standing, .call-length, .not-signer, .rule-warning';
 
   /** The height of a line of a call with the space around it. */
   const A_LINE = 30;
@@ -173,7 +173,7 @@
     let width = null;
     const look = () => {
       // A phone also changes its height, while it scrolls: the page must not move then.
-      if (window.innerWidth === width || !document.getElementById('approve')) return;
+      if (window.innerWidth === width || !document.querySelector('#approve, #enable-rule')) return;
       width = window.innerWidth;
       approval.classList.remove('unpinned');
       uncut();
@@ -184,7 +184,7 @@
         notice.hidden = at(parts.at(-1), 'bottom') <= fold;
       }
       const hidden = [...approval.querySelectorAll(WARNINGS)].some((warning) =>
-        !warning.hidden && at(warning, 'bottom') > fold)
+        !warning.hidden && !warning.closest('details:not([open])') && at(warning, 'bottom') > fold)
         // Nor is there anything to decide on before the first line of the call.
         || (notice && at(parts[0].lastElementChild, 'top') + A_LINE > fold);
       approval.classList.toggle('unpinned', hidden);
@@ -460,6 +460,9 @@
       }
     }
     const enable = document.getElementById('enable-rule');
+    // The review of a rule for a launcher's calls has pinned buttons, as the page of a request.
+    const ofCall = document.querySelector('main.of-call');
+    if (ofCall) keepWarningsInView(ofCall);
     const inputs = document.querySelectorAll('.rule-form input, .rule-form button');
     for (const form of document.querySelectorAll('.rule-form')) {
       // The passkey signs the last server-rendered review. Never let an

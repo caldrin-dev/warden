@@ -238,6 +238,7 @@ pub(crate) fn page_fixture() -> (Rule, RulePlan) {
         state: "enabled".to_owned(),
         key: BoundKey::Live,
         asked_ahead: false,
+        label: None,
         generation: 1,
     };
     (rule, plan)
@@ -302,6 +303,9 @@ pub(crate) struct Rule {
     pub key: BoundKey,
     /// Whether an agent asked for a version of it before any call needed it.
     pub asked_ahead: bool,
+    /// What the launcher calls the session or the project that the rule is for, while a launch of
+    /// that goes on. No rule stores it.
+    pub label: Option<String>,
     generation: i64,
 }
 
@@ -348,6 +352,7 @@ impl Rule {
             scope,
             state: row.try_get("state")?,
             asked_ahead: row.try_get("asked_ahead")?,
+            label: None,
             generation: row.try_get("generation")?,
         })
     }

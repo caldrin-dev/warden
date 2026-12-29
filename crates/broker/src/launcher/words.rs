@@ -26,8 +26,10 @@ pub(crate) use outcome::{
     not_prepared, not_sent, nothing, unanswered, uncertain,
 };
 pub(crate) use rule::{
-    APP_REMOVED, NEW_KEY_GETS_NOTHING, NO_RULE_UNSHOWN, REMOVED_APP_GETS_NOTHING, RuleNote,
-    SAVED_WITH_A_CALL, approves_now, reach_name, rule_does, rule_lets, rule_limits, rule_note,
+    APP_REMOVED, FROM_LAUNCHER, NEW_KEY_GETS_NOTHING, NO_RULE_UNSHOWN, REMOVED_APP_GETS_NOTHING,
+    RuleNote, SAVED_WITH_A_CALL, UNTIL_REMOVED, UNTIL_YOU_REMOVE, USE_AGAIN, approves_now,
+    reach_name, rule_does, rule_lets, rule_limits, rule_note, rule_reveals, rule_title, rule_where,
+    whose,
 };
 
 #[cfg(test)]
