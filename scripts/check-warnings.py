@@ -29,10 +29,11 @@ or of one whose input is not.
 The page of a signature on a commit shows without scrolling its title, the badge that says that it can
 sign one commit, the line under it that says that nobody checks what the commit changes, and the label
 and all of the first line of the message. In large text the message may be further down, if the buttons
-are too, after it. The page has its raw text and its identifiers only in its details, which are closed:
-no ID of a git object, no other hash and no written-out character is in view, wherever on the page. Of
-a commit that is not shown, its own part has its SHA-256. The run fails if it found no such page of each
-kind in COMMIT_KINDS.
+are too, after it. All of the line that says that warden does not sign for the committer, where a page
+has it, is in view in either size of text. The page has its raw text and its identifiers only in its
+details, which are closed: no ID of a git object, whole or abbreviated, no other hash and no written-out
+character is in view, wherever on the page. Of a commit that is not shown, on a page without a message,
+its own part has its SHA-256. The run fails if it found no such page of each kind in COMMIT_KINDS.
 
 Where the buttons of the page of a launcher's call are pinned, their panel cuts no first line as the
 page opens: a labelled part of the call that shows at all shows the whole first line of its label and
@@ -253,15 +254,22 @@ COMMIT = """(large) => {
   const wrong = [];
   if (merges !== parents.length > 1) wrong.push('it is wrong about being a merge');
   if (!details || details.open || details.querySelector('summary').textContent !== 'Details') wrong.push('no closed details');
-  // Without what is in the closed details.
+  // Without what is in the closed details. The part of a commit that is not shown has its SHA-256, on a
+  // page that has no message.
+  const exempt = message ? null : unshown;
   const seen = [];
   const texts = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   while (texts.nextNode()) {
     const node = texts.currentNode;
-    if (node.parentElement.checkVisibility() && !unshown?.contains(node)) seen.push(node.data);
+    if (node.parentElement.checkVisibility() && !exempt?.contains(node)) seen.push(node.data);
   }
   const found = seen.join('').match(/[0-9a-f]{40,}|SHA256:\\S+|\\\\u\\{[0-9a-f]+\\}/gi) ?? [];
   if (found.length) wrong.push(['raw text or an identifier is in view', found]);
+  // Nor the start of an ID of the tree or of a parent, as git abbreviates one.
+  const ids = raw.split('author ')[0].match(/[0-9a-f]{40,}/g) ?? [];
+  if (!unshown && !ids.length) wrong.push('the raw commit has no ID to look for');
+  const short = ids.map((id) => id.slice(0, 7)).filter((start) => seen.join('').includes(start));
+  if (short.length) wrong.push(['an abbreviated object ID is in view', short]);
   if (!unshown && !/[0-9a-f]{40}/.test(details?.textContent ?? '')) wrong.push('the details have no ID of a git object');
   const title = document.querySelector('#approval h1');
   const badge = document.querySelector('#approval .badge');
@@ -282,6 +290,8 @@ COMMIT = """(large) => {
   for (const [what, node] of [['title', title], ['badge', badge], ['line under the badge', line]]) {
     if (!node || !lines(node).length || !lines(node).every(inView)) wrong.push(`the ${what} is out of sight`);
   }
+  // That warden does not sign for the committer is read before the decision, in large text too.
+  if (notSigner && !lines(notSigner).every(inView)) wrong.push('that warden does not sign for the committer is out of sight');
   if (message) {
     const subject = message.querySelector('.subject') ?? message.lastElementChild;
     if (blank && subject.textContent !== 'No message') wrong.push('it does not say that there is no message');
