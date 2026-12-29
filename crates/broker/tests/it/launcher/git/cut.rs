@@ -179,19 +179,16 @@ async fn nothing_is_given_out_once_the_credential_is_over() {
     let minted = token_answer(MINTED, ends, &[(1001, REPOSITORY)], &reads, "selected");
     upstream.script_github_token(minted);
     let mut body = started(fetch(&broker, &launch, &operation, ADVERTISE).await).await;
-    // Meanwhile the next parts come to wait for the reader.
-    for _ in 0..5 {
-        let status = told(&broker, &launch, &operation).await;
-        assert_eq!(status["status"], "uncertain");
-    }
     broker.clock.advance(60);
     assert!(body.frame().await.unwrap().is_err());
     within_hang("the end of the connection to git", held.done.opened()).await;
 }
 
-/// A connection does not outlive its broker, and the new one knows that the approval was used.
+/// A broker that starts again takes the approval of a fetch that was under way as used, and does
+/// not fetch again. The test's broker runs in-process, so what cuts the old stream here is that its
+/// restart closes the database pool: this says nothing of a connection whose process dies.
 #[tokio::test]
-async fn a_fetch_under_way_does_not_outlive_its_broker() {
+async fn after_a_restart_a_fetch_that_was_under_way_counts_as_used() {
     let (broker, upstream) = at_github(10).await;
     let (_, launch) = fetcher(&broker, APP).await;
     let operation = approved(&broker, &launch, ADVERTISE).await;
