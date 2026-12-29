@@ -186,7 +186,7 @@ WCAG AA contrast in both modes.
   deploy.", and the command and its input are in the places of the call and the body. All of a command of two lines is in
   view beside the buttons at 320 × 568, unless its target and its user have long names or its input is not shown: the
   buttons then follow the call. That of a signature on a commit says there "Warden signs this commit. It does not check
-  what the commit changes.", under the badge "Can sign one commit", and has all of the commit in the place of the call, on
+  what the commit changes, and the signature is valid in any repository.", under the badge "Can sign one commit", and has all of the commit in the place of the call, on
   one line with each line feed as `\u{a}`. Each must show without scrolling on every
   screen. A size of a KiB or more is shown in that unit, or in MiB, with the exact bytes beside it. History says of an
   answered push that Git answered, and not that the push is completed. Then the permissions with how warden

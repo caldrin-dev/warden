@@ -38,7 +38,8 @@ All notable changes to this project are recorded here. The format follows
   commit](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#signing-a-commit) with the commit signing key
   that agents use too, if its project has an entry of the kind `commit`. You approve each signature once, and see the whole
   commit and the fingerprint of the key. The broker checks that it is one commit, and not what it changes. A signature is
-  valid in any repository and cannot be taken back. A commit that is not shown needs the passkey. An app has as many
+  valid in any repository and cannot be taken back, and the page says the first of these before anything else. A commit
+  that is not shown needs the passkey, and one in another encoding than UTF-8 is refused. An app has as many
   signatures in 24 hours as `WARDEN_COMMIT_SIGNING_MAX_PER_DAY` says. The new audit entry `launch_commit_signed` has the
   SHA-256 of the commit and the fingerprint of the key, and is written before the launcher gets the signature.
 - A launcher can [fetch with

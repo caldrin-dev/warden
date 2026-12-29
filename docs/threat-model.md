@@ -217,7 +217,9 @@ else, whether the app is honest, mistaken or compromised:
 - A [signature on a commit](launchers.md#signing-a-commit) is by the commit signing key of the broker, the one that signs for
   [agents](#commit-signing) and delegates too: whoever verifies it cannot tell for whom it was made. The project has to be
   enrolled to sign commits, and the owner approves each signature, once. The broker signs only a commit object, by the
-  strict rules for agents, and only the one that the owner was asked about, with the key that the owner was shown. Only
+  strict rules for agents, and only the one that the owner was asked about, with the key that the owner was shown. A
+  commit whose `encoding` header names anything but UTF-8 is refused for a launcher, when it is asked for or, if it was not
+  shown, when its bytes come: git would show another text than the owner read. Only
   the key is compared, not the name and the email address of the signer. **The broker does not know what the commit
   changes**, and the page says so. The author, the committer and the message are the launcher's words. **The signature is
   valid in any repository**, as a commit names none: the repository on the page is what the launcher asked for, and bounds

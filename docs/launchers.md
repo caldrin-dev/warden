@@ -33,7 +33,7 @@ API, one request of a [git fetch](#fetching-with-git) or a [git push](#pushing-w
   for the calls of agents: `Completed`, or what GitHub or the service answered instead; for a command, `The command ended
   with exit code 3`; for a signature, `Warden signed the commit`; `Not sent: …`, `The command never started: …` or `The
   commit was not signed: …`; or that the outcome is
-  unknown.
+  unknown. The launcher is told the same of a call that was not sent, and also that it can ask again.
 
 The launcher can withdraw its call, and a call also ends [in other ways](#watching-and-withdrawing-a-call). Removing the
 app, or its role `launcher`, cancels all its calls that wait. The end of one launch leaves a call whose stored
@@ -389,8 +389,8 @@ the permissions it has **Access**, `ssh deploy@build-host`, and the **Address**,
 a command over SSH](#running-a-command-over-ssh) says more.
 
 A signature has **Commit** in the place of the call: the whole commit object. Above it the page says "Warden signs this
-commit. It does not check what the commit changes.", under the badge `Can sign one commit`. In place of the permissions it
-has **Access**, `commit signature`, and the **Signing key**, by the fingerprint in warden's own configuration. [Signing a
+commit. It does not check what the commit changes, and the signature is valid in any repository.", under the badge `Can
+sign one commit`. In place of the permissions it has **Access**, `commit signature`, and the **Signing key**, by the fingerprint in warden's own configuration. [Signing a
 commit](#signing-a-commit) says more.
 
 **Approving allows this one call, this one command or this one signature, once.** There is no duration, and warden has no rule for the calls of launchers.
@@ -765,9 +765,15 @@ and no base64. For a small one, whose SHA-256 is also the `digest`, the `call` i
 - A commit object has 1 byte to 256 KiB.
 - Warden signs only a commit as git writes one, by [the rules for agents](agent-protocol.md#commit-signing-grants-kindcommit_signing).
   A tag, the manifest of a release, a commit that has a signature already and anything else get `400` `invalid`.
+- **Only commits in UTF-8.** Git shows a commit in the encoding that its `encoding` header names, so it could show another
+  text than the page did. A commit with such a header gets `400` `invalid`, unless the header says `UTF-8` or `utf8`, in
+  any case. This is a rule for launchers only: agents and delegates can have such commits signed. Leave
+  `i18n.commitEncoding` as git has it.
+- A merge of a signed tag has that tag in its `mergetag` header. It is part of what is signed, and shown with the rest.
 - `text` can be left out, and has to be for a commit that has more than 8,192 bytes or that [could hide
   something](proxy-operation.md#when-a-body-is-shown-as-text). The page then has its size and its SHA-256, and only the
-  passkey can approve it. Warden checks such a commit when it gets the bytes, and signs nothing that is no commit.
+  passkey can approve it. Warden checks such a commit when it gets the bytes, its encoding too, and signs nothing that is
+  no commit.
 - Without a commit signing key, or with one that warden cannot use, asking gets `400` `not_configured`. You are not asked
   then, and also not for a project without the entry.
 

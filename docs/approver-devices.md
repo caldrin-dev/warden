@@ -136,7 +136,7 @@ change with any version.
 | `warning` | A danger, or something that approving ends. |
 | `permissions`, `beyond the default` | For GitHub tokens: what they can do, and which of it is not in your default. For a launcher's call of GitHub: the permissions that it needs. |
 | `credential`, `address` | For a launcher's call to a service: the service whose credential warden adds, and the scheme and host that warden sends the call to. Both are from the broker's own configuration. For a launcher's command over SSH, `address` is the host and the port that warden connects to. A `detail` says that the command can go on running after its connection is closed. |
-| `signing key` | For a launcher's signature on a commit: the fingerprint of the key that signs, from the broker's own configuration. A `detail` says that warden does not check what the commit changes. |
+| `signing key` | For a launcher's signature on a commit: the fingerprint of the key that signs, from the broker's own configuration. A `detail` says that warden does not check what the commit changes, and that the signature is valid in any repository. |
 | `then` | For a deployment: the call that follows the first one. |
 | `the agent gets back` | What the agent reads of the answer to a call. |
 | `detail` | Anything else that matters to the decision. |

@@ -818,7 +818,12 @@ A sixth is for a call to a service. The stored call has no `repository_id`, and 
 request](../fuzz/seeds/proxy_operation/create_call_api) also has the query, the headers and the body, and that of the
 scope is `2697044d8fe4d1b9a8362eb31cd6012c77d837ebdd247d800780e1d2d5623302`.
 
-The last is for a command over SSH. The stored call has no `repository_id`, and its action has the `target` and the
+A seventh is for a command over SSH. The stored call has no `repository_id`, and its action has the `target` and the
 `user` with the kind `ssh`. The `call` of [this request](../fuzz/seeds/proxy_operation/create_call_ssh) also has the
 `command` and its `stdin`, and that of the scope is
 `624337e24e9d3758a6d7b658003cdeb7d8a4a9d2fc2ccc8357813dbf8941e417`.
+
+The last is for a signature on a commit. The stored call has no `repository_id`, and its action is `{"kind":"commit"}`.
+The `call` of [this request](../fuzz/seeds/proxy_operation/create_call_commit) has the commit `object`, whose `sha256` is
+also the `digest`, as the bytes are the commit itself. That of the scope is
+`4a588eeeb8bccfdf50acf9ac6728186516ea2f1e6b0eeace6a89a6233960102d`.
