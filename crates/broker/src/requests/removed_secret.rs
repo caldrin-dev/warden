@@ -7,7 +7,9 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 
+use sqlx::postgres::PgRow;
 use sqlx::{PgConnection, Row as _};
+use warden_broker_proto::launch::call::CallAction;
 use warden_broker_proto::{Access, CreateRequest, GrantAccess, GrantView, Id};
 
 use super::automatic::{RuleScope, RuleTarget, end_rule};
@@ -15,6 +17,10 @@ use super::grants::{revoke_request_of, revoked_entry};
 use super::{RequestError, over_by, parse, stored_view};
 use crate::audit::AuditEvent;
 use crate::delegate::{intent::Intent, limit_names};
+use crate::launcher::enrolment::MayAsk;
+
+#[cfg(test)]
+mod tests;
 
 /// Who the grant of a removed entry is revoked by.
 const REMOVED: &str = "catalog entry removed";
@@ -30,8 +36,13 @@ fn named(access: &Access) -> Option<&str> {
         Access::CommitSigning {}
         | Access::GithubToken(_)
         | Access::Release { .. }
-        | Access::TrustedApp(_)
-        | Access::Call(_) => None,
+        | Access::TrustedApp(_) => None,
+        Access::Call(call) => match call.action {
+            CallAction::Github { .. }
+            | CallAction::Fetch {}
+            | CallAction::PushRefs {}
+            | CallAction::Push { .. } => None,
+        },
     }
 }
 
@@ -77,18 +88,29 @@ pub(crate) enum StillNamed {
         agent: String,
         name: String,
     },
-    /// A row that may name any of `names`.
+    /// A permission in the enrolment of a trusted app.
+    App {
+        app: String,
+        name: String,
+    },
+    /// A row that may name any of `names`. `way_out` says what ends it.
     Unreadable {
         what: &'static str,
         id: String,
         names: String,
+        way_out: String,
     },
 }
 
 impl StillNamed {
-    fn unreadable(what: &'static str, id: String, names: &str) -> Self {
+    fn unreadable(what: &'static str, id: String, names: &str, way_out: String) -> Self {
         let names = names.to_owned();
-        Self::Unreadable { what, id, names }
+        Self::Unreadable {
+            what,
+            id,
+            names,
+            way_out,
+        }
     }
 }
 
@@ -130,9 +152,22 @@ impl fmt::Display for StillNamed {
                 shown(agent),
                 shown(name)
             ),
-            Self::Unreadable { what, id, names } => write!(
+            Self::App { app, name } => write!(
                 f,
-                "{what} {} cannot be read, so it is not known whether it names {names}",
+                "the trusted app {0} is enrolled to ask for calls with \"{1}\". Run \
+                 `warden-server launcher configure {0}` with a list that does not name it, or with \
+                 [] if its role has ended",
+                shown(app),
+                shown(name)
+            ),
+            Self::Unreadable {
+                what,
+                id,
+                names,
+                way_out,
+            } => write!(
+                f,
+                "{what} {} cannot be read, so it is not known whether it names {names}. {way_out}",
                 shown(id)
             ),
         }
@@ -161,7 +196,22 @@ pub(crate) enum EndedWhat {
 /// What was read of a table: the rows that name a removed entry, and those that cannot be read.
 struct Found<T> {
     named: Vec<T>,
-    unreadable: Vec<String>,
+    unreadable: Vec<Damaged>,
+}
+
+/// A row that cannot be read, of `agent`.
+struct Damaged {
+    id: String,
+    agent: String,
+}
+
+impl Damaged {
+    fn of(row: &PgRow) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            id: row.try_get("id")?,
+            agent: row.try_get("agent")?,
+        })
+    }
 }
 
 impl<T> Found<T> {
@@ -188,7 +238,7 @@ struct NamedGrant {
 }
 
 /// The current version of each rule that is not deleted. One of a revoked agent that cannot
-/// be read gives nothing again, so it is left alone.
+/// be read, or ended by its ID, gives nothing again, so it is left alone.
 async fn rules(
     conn: &mut PgConnection,
     names: &BTreeSet<&str>,
@@ -210,7 +260,7 @@ async fn rules(
             .and_then(|stored| RuleScope::decode(&stored).ok());
         let Some(scope) = scope else {
             if !is_revoked {
-                found.unreadable.push(row.try_get("id")?);
+                found.unreadable.push(Damaged::of(&row)?);
             }
             continue;
         };
@@ -225,7 +275,8 @@ async fn rules(
                 name: name.to_owned(),
             }),
             // It cannot be ended, so it is refused like one that cannot be read.
-            Err(_) => found.unreadable.push(row.try_get("id")?),
+            Err(_) if !is_revoked => found.unreadable.push(Damaged::of(&row)?),
+            Err(_) => {}
         }
     }
     Ok(found)
@@ -247,7 +298,7 @@ async fn grants(
     let mut found = Found::new();
     for row in rows {
         let Ok(view) = stored_view(row.try_get("view")?) else {
-            found.unreadable.push(row.try_get("id")?);
+            found.unreadable.push(Damaged::of(&row)?);
             continue;
         };
         if let Some(name) = named_by_grant(&view).filter(|name| names.contains(name)) {
@@ -262,32 +313,54 @@ async fn grants(
     Ok(found)
 }
 
-/// All that names one of `names` and keeps it from being removed, and all that cannot be read.
+/// The rules and grants that name a removed entry, all of them read, for [`end_access_to`].
+pub(crate) struct ToEnd {
+    rules: Vec<NamedRule>,
+    grants: Vec<NamedGrant>,
+}
+
+/// The rules and live grants that name one of `names`, or all that keeps these from being
+/// removed: what else names one, and what cannot be read. `conn` holds the write lock.
 ///
 /// # Errors
 /// Storage failures.
-pub(crate) async fn in_the_way(
+pub(crate) async fn what_names(
     conn: &mut PgConnection,
     names: &BTreeSet<&str>,
     now: i64,
-) -> Result<Vec<StillNamed>, RequestError> {
+) -> Result<Result<ToEnd, Vec<StillNamed>>, RequestError> {
     let all = names
         .iter()
         .map(|name| format!("\"{}\"", name.escape_debug()))
         .collect::<Vec<_>>()
         .join(" or ");
-    let mut held: Vec<_> = rules(&mut *conn, names)
-        .await?
-        .unreadable
-        .into_iter()
-        .map(|id| StillNamed::unreadable("the saved rule", id, &all))
+    let rules = rules(&mut *conn, names).await?;
+    let grants = grants(&mut *conn, names, now).await?;
+    let damaged_rules = rules.unreadable.into_iter();
+    let damaged_grants = grants.unreadable.into_iter();
+    let mut held: Vec<_> = damaged_rules
+        .map(|row| ("the saved rule", row))
+        .chain(damaged_grants.map(|row| ("the grant", row)))
+        .map(|(what, Damaged { id, agent })| {
+            let agent = agent.escape_debug();
+            let way_out = format!(
+                "End it on the Access page while the broker runs, or run `warden-server agent \
+                 revoke {agent}`, which ends all else that {agent} has"
+            );
+            StillNamed::unreadable(what, id, &all, way_out)
+        })
         .collect();
-    let damaged = grants(&mut *conn, names, now).await?.unreadable;
-    let damaged = damaged.into_iter();
-    held.extend(damaged.map(|id| StillNamed::unreadable("the grant", id, &all)));
     held.extend(waiting(&mut *conn, names, now, &all).await?);
-    held.extend(set_offline(conn, names, &all).await?);
-    Ok(held)
+    held.extend(set_offline(&mut *conn, names, &all).await?);
+    held.extend(enrolled(conn, names, &all).await?);
+    Ok(if held.is_empty() {
+        Ok(ToEnd {
+            rules: rules.named,
+            grants: grants.named,
+        })
+    } else {
+        Err(held)
+    })
 }
 
 /// The requests that wait, of agents and of native controllers, that name one of `names`.
@@ -307,7 +380,13 @@ async fn waiting(
     .await?;
     for (id, body) in rows {
         let Ok(request) = serde_json::from_str::<CreateRequest>(&body) else {
-            held.push(StillNamed::unreadable("the waiting request", id, all));
+            let way_out = "Let it expire, then run this again".to_owned();
+            held.push(StillNamed::unreadable(
+                "the waiting request",
+                id,
+                all,
+                way_out,
+            ));
             continue;
         };
         if let Some(name) = named(&request.access).filter(|name| names.contains(name)) {
@@ -329,7 +408,11 @@ async fn waiting(
         let Some(intent) = Intent::parse(envelope.as_bytes()) else {
             let id = format!("{nonce} of {delegate}");
             let what = "the request of a native controller";
-            held.push(StillNamed::unreadable(what, id, all));
+            let way_out = format!(
+                "Let it expire, or run `warden-server delegate revoke {}`",
+                delegate.escape_debug()
+            );
+            held.push(StillNamed::unreadable(what, id, all, way_out));
             continue;
         };
         if let Some(name) = intent.action.named().filter(|name| names.contains(name)) {
@@ -359,7 +442,10 @@ async fn set_offline(
     for (delegate, policy) in rows {
         let Some(limited) = limit_names(&policy) else {
             let what = "the limits of the delegate";
-            held.push(StillNamed::unreadable(what, delegate, all));
+            let way_out = "Replace them with `warden-server delegate configure`, or revoke the \
+                           delegate"
+                .to_owned();
+            held.push(StillNamed::unreadable(what, delegate, all, way_out));
             continue;
         };
         let limited: BTreeSet<_> = limited.into_iter().collect();
@@ -400,24 +486,59 @@ async fn set_offline(
     Ok(held)
 }
 
-/// End the saved rules and the live grants that name one of `names`, in `conn`, which holds
-/// the write lock. Gives what ends, and its audit entries.
-///
-/// # Errors
-/// Storage failures, and a rule or a grant that cannot be read, which [`in_the_way`] tells.
-pub(crate) async fn end_access_to(
+/// What the trusted apps are enrolled to ask for that names one of `names`. Also of an app
+/// without the role `launcher`: its rows count again once it has the role again. A removed app
+/// gets nothing again, so its rows are left alone.
+async fn enrolled(
     conn: &mut PgConnection,
     names: &BTreeSet<&str>,
+    all: &str,
+) -> Result<Vec<StillNamed>, sqlx::Error> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT a.name, p.permission
+         FROM proxy_launcher_policy p JOIN trusted_apps a ON a.id = p.launcher_app
+         WHERE a.removed_at IS NULL ORDER BY a.name, p.revision",
+    )
+    .fetch_all(conn)
+    .await?;
+    let (mut naming, mut damaged) = (BTreeSet::new(), BTreeSet::new());
+    for (app, permission) in rows {
+        let Ok(may_ask) = serde_json::from_str::<MayAsk>(&permission) else {
+            damaged.insert(app);
+            continue;
+        };
+        if let Some(name) = may_ask.named().filter(|name| names.contains(name)) {
+            naming.insert((app, name.to_owned()));
+        }
+    }
+    let naming = naming.into_iter();
+    let mut held: Vec<_> = naming
+        .map(|(app, name)| StillNamed::App { app, name })
+        .collect();
+    held.extend(damaged.into_iter().map(|app| {
+        let way_out = format!(
+            "Replace it with `warden-server launcher configure {}`, or with [] if its role has \
+             ended",
+            app.escape_debug()
+        );
+        StillNamed::unreadable("the enrolment of the trusted app", app, all, way_out)
+    }));
+    Ok(held)
+}
+
+/// End what [`what_names`] found at `now`, in the same transaction on `conn`, which holds the
+/// write lock. Gives what ends, and its audit entries.
+///
+/// # Errors
+/// Storage failures.
+pub(crate) async fn end_access_to(
+    conn: &mut PgConnection,
+    ToEnd { rules, grants }: ToEnd,
     now: i64,
 ) -> Result<(Vec<Ended>, Vec<AuditEvent>), RequestError> {
-    let rules = rules(&mut *conn, names).await?;
-    let grants = grants(&mut *conn, names, now).await?;
-    if !rules.unreadable.is_empty() || !grants.unreadable.is_empty() {
-        return Err(RequestError::Corrupt("a rule or a grant".to_owned()));
-    }
     let (mut ended, mut events) = (Vec::new(), Vec::new());
     // The grants first, so that each says why it ended.
-    for grant in grants.named {
+    for grant in grants {
         let revoked = sqlx::query(
             "UPDATE grants SET revoked_at = $1, revoked_by = $2
              WHERE id = $3 AND revoked_at IS NULL RETURNING id, request_id",
@@ -442,7 +563,7 @@ pub(crate) async fn end_access_to(
     // A rule also ends what it gave, which can be a grant that does not name the entry. The
     // grants that are gone after it are the ones it ended.
     let mut live = live_grants(&mut *conn, now).await?;
-    for rule in rules.named {
+    for rule in rules {
         let (stopped, _) = end_rule(&mut *conn, &rule.id, "deleted", None, now).await?;
         events.extend(stopped);
         let still = live_grants(&mut *conn, now).await?;

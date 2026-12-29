@@ -77,7 +77,7 @@ pub struct EntriesWritten {
 pub struct StoredEntries(Vec<i64>);
 
 impl StoredEntries {
-    /// Whether the log took them all, so that none waits.
+    /// Whether no entry was stored.
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()

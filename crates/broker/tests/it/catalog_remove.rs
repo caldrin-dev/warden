@@ -2,13 +2,15 @@
 
 use std::collections::BTreeSet;
 use std::process::Output;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
+use warden_broker::testkit::{audit_entries, break_audit_log};
 use wiremock::matchers::path;
 use wiremock::{Mock, ResponseTemplate};
 
 use crate::common::pinned_deployment::{Deployment, SECRET, item, nomad, revision, rsa, said};
+
+mod refused;
 
 /// 2100-01-01 00:00:00 UTC.
 const LATER: i64 = 4_102_444_800;
@@ -62,6 +64,22 @@ fn api_grant(secret: &str) -> Value {
         "kind": "api", "secret": secret, "origin": "https://api.example.com",
         "methods": ["GET"], "path_prefix": "/", "header": "Authorization", "digest": "d",
     })
+}
+
+fn relay_grant(target: &str) -> Value {
+    json!({
+        "kind": "relay", "target": target, "user": "deploy", "relay_host": "relay.example",
+        "relay_port": 22, "relay_host_key": "k", "digest": "d",
+    })
+}
+
+fn operation_rule(target: &str) -> Value {
+    scope(&json!({"operation": {
+        "target": target, "project": id('9'), "repository": "org/repo", "place": {},
+        "permission": {"action": {"nomad": "list_jobs"}}, "logs": false,
+        "destination": "0".repeat(64), "origin": "https://cluster.example:4646",
+        "policy_revision": 1,
+    }}))
 }
 
 fn scope(target: &Value) -> Value {
@@ -153,6 +171,10 @@ async fn approved(deployment: &Deployment) -> BTreeSet<(String, String)> {
         ("automatic_rules", "id"),
         ("automatic_rule_versions", "rule_id"),
         ("automatic_decisions", "request_id"),
+        ("native_requests", "nonce"),
+        ("delegate_limits", "delegate"),
+        ("device_reads", "agent"),
+        ("proxy_launcher_policy", "revision::text"),
     ] {
         let sql = format!("SELECT t.{key}, to_jsonb(t)::text FROM {table} t");
         let found: Vec<(String, String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
@@ -177,14 +199,18 @@ async fn count(deployment: &Deployment, sql: &'static str) -> i64 {
 
 /// What the removal of `home-api` ends, and what it leaves.
 struct Saved {
-    ended_rules: [String; 3],
-    ended_grants: [String; 3],
+    ended_rules: [String; 4],
+    /// Those that name it.
+    ended_grants: [String; 4],
+    /// Ends with its rule.
+    certificate: String,
     kept: [String; 4],
 }
 
 /// Rules and grants for `home-api` and for what stays.
 async fn approve_both(deployment: &Deployment) -> Saved {
-    let [enabled, paused, other, github, calls, shell] = ['1', '2', '3', '4', '5', '6'].map(id);
+    let [enabled, paused, other, github, calls, shell, called] =
+        ['1', '2', '3', '4', '5', '6', '7'].map(id);
     for (rule, state, secret) in [
         (&enabled, "enabled", "home-api"),
         (&paused, "paused", "home-api"),
@@ -198,13 +224,10 @@ async fn approve_both(deployment: &Deployment) -> Saved {
         "expires_at": null,
     });
     add_rule(deployment, &github, "enabled", &legacy.to_string()).await;
-    let operation = scope(&json!({"operation": {
-        "target": "manager", "project": id('9'), "repository": "org/repo", "place": {},
-        "permission": {"action": {"nomad": "list_jobs"}}, "logs": false,
-        "destination": "0".repeat(64), "origin": "https://cluster.example:4646",
-        "policy_revision": 1,
-    }}));
-    add_rule(deployment, &calls, "enabled", &operation.to_string()).await;
+    for (rule, target) in [(&calls, "manager"), (&called, "home-api")] {
+        let scope = operation_rule(target).to_string();
+        add_rule(deployment, rule, "enabled", &scope).await;
+    }
     // In another role: an SSH certificate grant does not name its target, and ends with its
     // rule.
     let ssh = scope(&json!({"exact": {
@@ -214,11 +237,16 @@ async fn approve_both(deployment: &Deployment) -> Saved {
     }}));
     add_rule(deployment, &shell, "needs_review", &ssh.to_string()).await;
 
-    let [ruled, by_hand, unrelated, certificate] = ['a', 'b', 'c', 'd'].map(id);
+    let [ruled, by_hand, unrelated, certificate, later, relayed] =
+        ['a', 'b', 'c', 'd', 'f', '0'].map(id);
     add_grant(deployment, &ruled, &api_grant("home-api")).await;
     decided_by(deployment, &ruled, &enabled).await;
     add_grant(deployment, &by_hand, &api_grant("home-api")).await;
     add_grant(deployment, &unrelated, &api_grant("lab-api")).await;
+    add_grant(deployment, &later, &api_grant("home-api")).await;
+    let starts = format!("UPDATE grants SET not_before = {LATER} - 60 WHERE id = '{later}'");
+    run_sql(deployment, starts).await;
+    add_grant(deployment, &relayed, &relay_grant("home-api")).await;
     let certified = json!({
         "kind": "ssh", "certificate": "c", "host": "h", "port": 22, "user": "deploy",
         "host_keys": [],
@@ -226,20 +254,54 @@ async fn approve_both(deployment: &Deployment) -> Saved {
     add_grant(deployment, &certificate, &certified).await;
     decided_by(deployment, &certificate, &shell).await;
     Saved {
-        ended_rules: [enabled, paused, shell],
-        ended_grants: [ruled, by_hand, certificate],
+        ended_rules: [enabled, paused, shell, called],
+        ended_grants: [ruled, by_hand, later, relayed],
+        certificate,
         kept: [other, github, calls, unrelated],
     }
 }
 
+/// What may name a secret, and names only `lab-api`, or `home-api` where it gives nothing again.
+async fn add_what_is_unrelated(deployment: &Deployment) {
+    let asked = body(&json!({"kind": "api", "secret": "lab-api"}));
+    add_request(deployment, "unrelated", "pending", &asked).await;
+    let (envelope, expires) = refused::envelope("lab-api");
+    let limit = refused::api_limit("lab-api").to_string();
+    for row in [
+        refused::native_request("controller", &envelope, expires),
+        refused::limits("limited", &limit),
+        "INSERT INTO device_reads(agent,secret,url)
+             VALUES('agent','lab-api','https://api.example.com/');
+         INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
+             VALUES('agent','f','p','org/repo','lab-api','https://api.example.com')"
+            .to_owned(),
+        refused::trusted_app("desk-app", "NULL"),
+        refused::may_ask(
+            "desk-app",
+            r#"{"kind":"api","service":"lab-api","method":"GET","prefix":"/"}"#,
+        ),
+        refused::may_ask("desk-app", r#"{"kind":"commit"}"#),
+        refused::trusted_app("old-app", "1"),
+        refused::may_ask("old-app", &refused::asks_for_home_api()),
+        refused::may_ask("old-app", "garbled"),
+    ] {
+        run_sql(deployment, row).await;
+    }
+}
+
+/// Run as the schema owner, which is no superuser: it may write all that a removal writes, and
+/// the audit log.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_api_secret_goes_and_only_what_names_it_ends() {
     let mut deployment = two_secrets().await;
     let saved = approve_both(&deployment).await;
-    let [enabled, paused, shell] = &saved.ended_rules;
-    let [ruled, by_hand, certificate] = &saved.ended_grants;
+    add_what_is_unrelated(&deployment).await;
+    deployment.give_to_an_owner().await;
+    let [enabled, paused, shell, called] = &saved.ended_rules;
+    let [ruled, by_hand, later, relayed] = &saved.ended_grants;
+    let certificate = &saved.certificate;
     let before = approved(&deployment).await;
-    let recorded = count(&deployment, "SELECT count(*) FROM audit_entries").await;
+    let recorded = audit_entries(&deployment.database.pool).await.len();
 
     let preview = remove(&deployment, &[]);
     let next = revision(&preview);
@@ -252,8 +314,11 @@ async fn an_api_secret_goes_and_only_what_names_it_ends() {
         format!("ends the saved rule {enabled} of agent (enabled)"),
         format!("ends the saved rule {paused} of agent (paused)"),
         format!("ends the saved rule {shell} of agent (needs review)"),
+        format!("ends the saved rule {called} of agent (enabled)"),
         format!("ends the grant {ruled} {until}"),
         format!("ends the grant {by_hand} {until}"),
+        format!("ends the grant {later} {until}"),
+        format!("ends the grant {relayed} {until}"),
         format!("ends the grant {certificate} {until}"),
         "rolled back 4 catalog entries".to_owned(),
     ] {
@@ -280,6 +345,7 @@ async fn an_api_secret_goes_and_only_what_names_it_ends() {
     let ended: BTreeSet<_> = saved
         .ended_grants
         .iter()
+        .chain([certificate])
         .flat_map(|grant| {
             let request = request_of(grant);
             [format!("grants {grant}"), format!("requests {request}")]
@@ -288,13 +354,8 @@ async fn an_api_secret_goes_and_only_what_names_it_ends() {
         .collect();
     assert_eq!(changed, ended, "{}", said(&committed));
     let deleted = "SELECT count(*) FROM automatic_rules WHERE state = 'deleted'";
-    assert_eq!(count(&deployment, deleted).await, 3);
-    let revoked = "SELECT count(*) FROM grants WHERE revoked_at IS NOT NULL";
-    assert_eq!(count(&deployment, revoked).await, 3);
-    // Every ending is on record.
-    assert_eq!(count(&deployment, waiting).await, 0);
-    let written = count(&deployment, "SELECT count(*) FROM audit_entries").await;
-    assert!(written >= recorded + 6, "{recorded} {written}");
+    assert_eq!(count(&deployment, deleted).await, 4);
+    assert_on_record(&deployment, &saved, recorded).await;
     let ledger: (String, String, Vec<String>) = sqlx::query_as(
         "SELECT previous, revision, changed FROM warden_catalog.changes ORDER BY id DESC LIMIT 1",
     )
@@ -308,24 +369,72 @@ async fn an_api_secret_goes_and_only_what_names_it_ends() {
     assert!(verified.status.success(), "{}", said(&verified));
 }
 
+/// Every ending is on record after the first `recorded` entries, once and as what it was, and
+/// each grant says what ended it.
+async fn assert_on_record(deployment: &Deployment, saved: &Saved, recorded: usize) {
+    let mut by: Vec<(String, String)> =
+        sqlx::query_as("SELECT id, revoked_by FROM grants WHERE revoked_at IS NOT NULL")
+            .fetch_all(&deployment.database.pool)
+            .await
+            .unwrap();
+    by.sort();
+    let named = saved.ended_grants.iter();
+    let mut expected: Vec<_> = named
+        .map(|grant| (grant.clone(), "catalog entry removed".to_owned()))
+        .collect();
+    let stopped = "automatic approval rule stopped".to_owned();
+    expected.push((saved.certificate.clone(), stopped));
+    expected.sort();
+    assert_eq!(by, expected);
+    let waiting = "SELECT count(*) FROM unwritten_audit";
+    assert_eq!(count(deployment, waiting).await, 0);
+    let mut written: Vec<_> = audit_entries(&deployment.database.pool).await[recorded..]
+        .iter()
+        .map(|entry| entry["event"].to_string())
+        .collect();
+    written.sort();
+    let revoked = expected.iter().map(|(grant, by)| {
+        json!({"type": "grant_revoked", "grant_id": grant, "by": by}).to_string()
+    });
+    let mut events: Vec<_> = saved
+        .ended_rules
+        .iter()
+        .map(|rule| {
+            json!({
+                "type": "automatic_rule_stopped", "rule_id": rule, "revision": 1,
+                "deleted": true, "needs_review": false,
+            })
+            .to_string()
+        })
+        .chain(revoked)
+        .collect();
+    events.sort();
+    assert_eq!(written, events);
+}
+
+/// Have Connect answer that the item `item` is gone, or archived.
+async fn withdraw(deployment: &Deployment, item: &str, is_archived: bool) {
+    let answer = if is_archived {
+        let mut archived = deployment.items[item].clone();
+        archived["state"] = json!("ARCHIVED");
+        ResponseTemplate::new(200).set_body_json(archived)
+    } else {
+        ResponseTemplate::new(404)
+    };
+    Mock::given(path(format!("/v1/vaults/vault1/items/{item}")))
+        .respond_with(answer)
+        .with_priority(1)
+        .mount(&deployment.server)
+        .await;
+}
+
 /// A broker does not start while the item of a pinned entry is archived or deleted, so
 /// removing that entry is the way out (warden-ripo.17).
 #[tokio::test(flavor = "multi_thread")]
 async fn an_archived_or_deleted_item_can_be_removed() {
     for is_archived in [false, true] {
         let mut deployment = two_secrets().await;
-        let answer = if is_archived {
-            let mut archived = deployment.items["api1"].clone();
-            archived["state"] = json!("ARCHIVED");
-            ResponseTemplate::new(200).set_body_json(archived)
-        } else {
-            ResponseTemplate::new(404)
-        };
-        Mock::given(path("/v1/vaults/vault1/items/api1"))
-            .respond_with(answer)
-            .with_priority(1)
-            .mount(&deployment.server)
-            .await;
+        withdraw(&deployment, "api1", is_archived).await;
         let broken = deployment.run(&["stage-catalog", "--verify", &deployment.pin]);
         assert!(!broken.status.success(), "{}", said(&broken));
 
@@ -337,143 +446,54 @@ async fn an_archived_or_deleted_item_can_be_removed() {
     }
 }
 
-/// An envelope of a native controller, for a call with the secret `home-api`.
-fn envelope() -> (String, i64) {
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-    let issued = i64::try_from(now.as_secs()).unwrap() - 10;
-    let uuid = |last: u8| format!("00000000-0000-4000-8000-00000000000{last}");
-    let envelope = json!({
-        "version": 1, "session": uuid(2), "generation": uuid(3), "provider": "claude",
-        "project": PROJECT, "nonce": uuid(4), "issued": issued, "expires": issued + 300,
-        "repository": "org/repo",
-        "action": {"kind": "api", "secret": "home-api", "method": "GET", "path": "/x"},
-        "digest": "0".repeat(64),
-    });
-    (envelope.to_string(), issued + 300)
-}
-
-fn native_request(delegate: &str, envelope: &str, expires: i64) -> String {
-    format!(
-        "INSERT INTO delegates(name,digest,created) VALUES('{delegate}','{delegate}',1);
-         INSERT INTO native_requests(delegate,nonce,generation,revision,envelope,fingerprint,
-             destination,created,expires,state,changed)
-             VALUES('{delegate}','n','g',1,'{envelope}','f','d',1,{expires},'approved',1)"
-    )
-}
-
-fn limits(delegate: &str, policy: &str) -> String {
-    format!(
-        "INSERT INTO delegates(name,digest,created) VALUES('{delegate}','{delegate}',1);
-         INSERT INTO delegate_limits(delegate,policy,revision) VALUES('{delegate}','{policy}',1)"
-    )
-}
-
-/// Each row of `cases` refuses the removal, with its words, until the statement that follows
-/// has ended what it gives.
-async fn refused_until(deployment: &Deployment, cases: Vec<(String, &str, &str)>) {
-    for (row, why, end) in cases {
-        run_sql(deployment, row).await;
-        assert_refused(&remove(deployment, &["--commit"]), why);
-        assert_eq!(deployment.pinned().await, deployment.pin);
-        run_sql(deployment, end.to_owned()).await;
-        revision(&remove(deployment, &[]));
+#[tokio::test(flavor = "multi_thread")]
+async fn two_dead_secrets_go_together_and_not_one_alone() {
+    let mut deployment = two_secrets().await;
+    for (rule, secret) in [(id('1'), "home-api"), (id('2'), "lab-api")] {
+        let scope = api_rule(secret).to_string();
+        add_rule(&deployment, &rule, "enabled", &scope).await;
     }
+    withdraw(&deployment, "api1", true).await;
+    withdraw(&deployment, "api2", true).await;
+    let unusable = "the catalog without the removed entries cannot be used";
+    assert_refused(&remove(&deployment, &["--commit"]), unusable);
+    assert_eq!(deployment.pinned().await, deployment.pin);
+
+    let both = remove(&deployment, &["--item", "api2", "--commit"]);
+    let text = said(&both);
+    for part in [
+        "removes the API secret \"home-api\"",
+        "removes the API secret \"lab-api\"",
+        "staged 3 catalog entries",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    deployment.pin = revision(&both);
+    let rules = "SELECT count(*) FROM automatic_rules WHERE state <> 'deleted'";
+    assert_eq!(count(&deployment, rules).await, 0);
+    let verified = deployment.run(&["stage-catalog", "--verify", &deployment.pin]);
+    assert!(verified.status.success(), "{}", said(&verified));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn what_still_names_it_refuses_the_removal() {
+async fn a_removal_stands_when_the_audit_log_takes_no_entry() {
     let deployment = two_secrets().await;
-    let asked = body(&json!({"kind": "api", "secret": "home-api"}));
-    add_request(&deployment, "waiting", "pending", &asked).await;
-    assert_refused(
-        &remove(&deployment, &["--commit"]),
-        "the request waiting waits",
-    );
-    run_sql(&deployment, "UPDATE requests SET expires_at = 1".to_owned()).await;
-    revision(&remove(&deployment, &[]));
+    let rule = api_rule("home-api").to_string();
+    add_rule(&deployment, &id('1'), "enabled", &rule).await;
+    break_audit_log(&deployment.database.pool).await;
 
-    let (envelope, expires) = envelope();
-    let limit = json!([{
-        "project": PROJECT, "repository": "org/repo",
-        "permission": {"kind": "api", "secret": "home-api", "method": "GET", "prefix": "/"},
-    }]);
-    let cases = vec![
-        (
-            native_request("controller", &envelope, expires),
-            "a request of the native controller controller",
-            "UPDATE native_requests SET state = 'consumed'",
-        ),
-        (
-            limits("limited", &limit.to_string()),
-            "the limits of the delegate limited",
-            "UPDATE delegates SET revoked = 1 WHERE name = 'limited'",
-        ),
-        (
-            "INSERT INTO agents(name,key_hash,created_at) VALUES('phone','p',1);
-             INSERT INTO device_reads(agent,secret,url)
-                 VALUES('phone','home-api','https://api.example.com/')"
-                .to_owned(),
-            "the device phone may read with \"home-api\"",
-            "UPDATE agents SET revoked_at = 1 WHERE name = 'phone'",
-        ),
-        (
-            "INSERT INTO proxy_launcher_policy(agent,fingerprint,project,repository,target,origin)
-                 VALUES('agent','f','p','org/repo','home-api','https://api.example.com')"
-                .to_owned(),
-            "a launcher row of the agent agent",
-            "DELETE FROM proxy_launcher_policy",
-        ),
-    ];
-    refused_until(&deployment, cases).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_row_that_cannot_be_read_refuses_the_removal() {
-    let deployment = two_secrets().await;
-    let cases = vec![
-        (
-            "INSERT INTO agents(name,key_hash,created_at) VALUES('gone','g',1);
-             INSERT INTO automatic_rules(id,agent,repository,extras,revision,state,generation)
-                 VALUES('damaged','gone','r','[]',1,'paused',1);
-             INSERT INTO automatic_rule_versions(rule_id,revision,scope,passkey_id,created_at)
-                 VALUES('damaged',1,'{}','key',1)"
-                .to_owned(),
-            "the saved rule damaged cannot be read",
-            // A rule of a revoked agent gives nothing again.
-            "UPDATE agents SET revoked_at = 1 WHERE name = 'gone'",
-        ),
-        (
-            format!(
-                "INSERT INTO requests(id,agent,fingerprint,dedupe_key,body,approval_token_hash,
-                     status,created_at,expires_at)
-                     VALUES('used','agent','f','d','{{}}','t','approved',1,{LATER});
-                 INSERT INTO grants(id,request_id,agent,window_secs,not_before,not_after,view)
-                     VALUES('broken','used','agent',60,1,{LATER},'{{}}')"
-            ),
-            "the grant broken cannot be read",
-            "UPDATE grants SET not_after = 1",
-        ),
-        (
-            format!(
-                "INSERT INTO requests(id,agent,fingerprint,dedupe_key,body,approval_token_hash,
-                     status,created_at,expires_at)
-                     VALUES('garbled','agent','f','g','{{}}','g','pending',1,{LATER})"
-            ),
-            "the waiting request garbled cannot be read",
-            "UPDATE requests SET expires_at = 1",
-        ),
-        (
-            native_request("controller", "{}", LATER),
-            "the request of a native controller n of controller cannot be read",
-            "UPDATE native_requests SET state = 'consumed'",
-        ),
-        (
-            limits("limited", "x"),
-            "the limits of the delegate limited cannot be read",
-            "UPDATE delegates SET revoked = 1 WHERE name = 'limited'",
-        ),
-    ];
-    refused_until(&deployment, cases).await;
+    let output = remove(&deployment, &["--commit"]);
+    let text = said(&output);
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    assert!(text.contains("NOT in the audit log"), "{text}");
+    assert!(text.contains("automatic_rule_stopped"), "{text}");
+    let pinned = deployment.pinned().await;
+    assert_ne!(pinned, deployment.pin);
+    assert!(text.contains(&format!("revision {pinned}\n")), "{text}");
+    let deleted = "SELECT count(*) FROM automatic_rules WHERE state = 'deleted'";
+    assert_eq!(count(&deployment, deleted).await, 1);
+    let waiting = "SELECT count(*) FROM unwritten_audit";
+    assert_eq!(count(&deployment, waiting).await, 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -505,35 +525,4 @@ async fn a_later_entry_with_the_name_gives_nothing_old() {
     assert_eq!(count(&deployment, rules).await, 0);
     let grants = "SELECT count(*) FROM grants WHERE revoked_at IS NULL";
     assert_eq!(count(&deployment, grants).await, 0);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_removal_is_of_the_approved_catalog_of_a_stopped_broker() {
-    let mut deployment = two_secrets().await;
-    let schema = deployment.setting.split_once(':').unwrap().0.to_owned();
-    let mut broker = deployment.database.pool.begin().await.unwrap();
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,1))")
-        .bind(schema)
-        .execute(&mut *broker)
-        .await
-        .unwrap();
-    assert_refused(&remove(&deployment, &["--commit"]), "stop it first");
-    broker.rollback().await.unwrap();
-
-    let approved = deployment.pin.clone();
-    let unknown = "0".repeat(64);
-    let args = ["stage-catalog", "--remove", &unknown, "--item", "api1"];
-    let other = deployment.run(&args);
-    let why = "removal requires the configured catalog revision";
-    assert!(!other.status.success() && said(&other).contains(why));
-    deployment.pin = unknown;
-    assert_refused(&remove(&deployment, &["--commit"]), "another revision");
-    deployment.pin = approved;
-
-    deployment
-        .database
-        .change("UPDATE broker_identity SET catalog = NULL")
-        .await;
-    let never = "start it once with this WARDEN_CATALOG_REVISION";
-    assert_refused(&remove(&deployment, &["--commit"]), never);
 }

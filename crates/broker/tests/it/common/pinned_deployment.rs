@@ -6,6 +6,7 @@ use std::process::Output;
 
 use rcgen::{CertificateParams, KeyPair, PKCS_RSA_SHA256};
 use serde_json::{Value, json};
+use warden_broker_proto::Id;
 use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -121,6 +122,8 @@ pub(crate) struct Deployment {
     pub(crate) items: BTreeMap<String, Value>,
     /// The cluster's signing key.
     pub(crate) cluster_key: String,
+    /// The role that runs the server's commands, if it is not that of the tests.
+    owner: Option<String>,
     folder: tempfile::TempDir,
 }
 
@@ -159,6 +162,7 @@ impl Deployment {
             document: json!({"version": 1, "entries": {}}),
             items: BTreeMap::new(),
             cluster_key,
+            owner: None,
             folder: tempfile::tempdir().unwrap(),
         };
         for item in &items {
@@ -191,6 +195,37 @@ impl Deployment {
         made
     }
 
+    /// Make a role that is no superuser the owner of both schemas and all in them, as the
+    /// documents have it, and run the server's commands as that role from now on.
+    pub(crate) async fn give_to_an_owner(&mut self) {
+        let owner = format!("owner_{}", Id::random());
+        let give = format!(
+            "CREATE ROLE {owner} LOGIN;
+             DO $$ DECLARE made record; BEGIN
+                 FOR made IN SELECT nspname AS name FROM pg_namespace
+                     WHERE nspname IN (current_schema(), 'warden_catalog') LOOP
+                     EXECUTE format('ALTER SCHEMA %I OWNER TO {owner}', made.name);
+                 END LOOP;
+                 FOR made IN SELECT c.oid::regclass AS name FROM pg_class c
+                     JOIN pg_namespace n ON n.oid = c.relnamespace
+                     WHERE n.nspname IN (current_schema(), 'warden_catalog')
+                         AND c.relkind IN ('r', 'v') LOOP
+                     EXECUTE format('ALTER TABLE %s OWNER TO {owner}', made.name);
+                 END LOOP;
+                 FOR made IN SELECT p.oid::regprocedure AS name FROM pg_proc p
+                     JOIN pg_namespace n ON n.oid = p.pronamespace
+                     WHERE n.nspname IN (current_schema(), 'warden_catalog') LOOP
+                     EXECUTE format('ALTER FUNCTION %s OWNER TO {owner}', made.name);
+                 END LOOP;
+             END $$"
+        );
+        sqlx::raw_sql(sqlx::AssertSqlSafe(give))
+            .execute(&self.database.pool)
+            .await
+            .unwrap();
+        self.owner = Some(owner);
+    }
+
     /// Have Connect hold `item`, which its list does not name.
     pub(crate) async fn hold(&self, item: &Value) {
         let at = format!("/v1/vaults/vault1/items/{}", item["id"].as_str().unwrap());
@@ -207,6 +242,9 @@ impl Deployment {
             ("WARDEN_OP_CONNECT_TOKEN", TOKEN),
             ("WARDEN_DEPLOYMENT", &self.setting),
         ];
+        if let Some(owner) = &self.owner {
+            settings.push(("PGUSER", owner));
+        }
         if !self.pin.is_empty() {
             settings.push(("WARDEN_CATALOG_REVISION", &self.pin));
         }

@@ -13,12 +13,16 @@ use super::edit::{Refused, locked, record};
 use super::extend::{policy_line, shown};
 use super::{API_TAG, Catalog, Entry, OnePasswordConnect};
 use crate::approval::pages::utc_parts;
-use crate::requests::removed_secret::{Ended, EndedWhat, end_access_to, in_the_way};
-use crate::requests::{Clock as _, StoredEntries, SystemClock, lock_writes, store_ending};
+use crate::audit::AuditError;
+use crate::requests::removed_secret::{Ended, EndedWhat, end_access_to, what_names};
+use crate::requests::{StoredEntries, lock_writes, store_ending};
 use crate::store::missing_migration;
 
 /// What every refusal starts with.
 const REFUSED: &str = "catalog removal refused, nothing was changed";
+
+/// Why the write lock could not be had in time.
+const IN_USE: &str = "a broker or another command is writing to this database: stop it first";
 
 fn refuse<T>(why: impl Into<String>) -> Result<T, Refused> {
     Err(Refused(why.into()))
@@ -52,10 +56,15 @@ fn without(old: &Catalog, items: &[String]) -> Result<(Catalog, BTreeMap<String,
                 .filter(|(_, entry)| entry.kind == API_TAG)
                 .map(|(id, entry)| format!("\"{}\" ({id})", entry.name.escape_debug()))
                 .collect();
-            return refuse(format!(
-                "no entry has the item ID \"{given}\". The API secrets of this catalog are: {}",
-                secrets.join(", ")
-            ));
+            let there = if secrets.is_empty() {
+                "This catalog has no API secret".to_owned()
+            } else {
+                format!(
+                    "The API secrets of this catalog are: {}",
+                    secrets.join(", ")
+                )
+            };
+            return refuse(format!("no entry has the item ID \"{given}\". {there}"));
         };
         if removed.insert(id.clone(), entry.clone()).is_some() {
             return refuse(format!("the item ID \"{given}\" is given twice"));
@@ -159,26 +168,34 @@ impl OnePasswordConnect {
             if let Some(missing) = missing_migration(pool).await? {
                 return Err(Refused(missing.to_string()).into());
             }
-            let Some(now) = SystemClock.usable_now() else {
-                return Err(Refused("the server's clock is wrong".into()).into());
-            };
             let mut tx = pool.begin().await?;
             // Every writer takes this lock before it takes one of a table.
-            lock_writes(&mut tx).await?;
+            lock_writes(&mut tx)
+                .await
+                .map_err(|e| match AuditError::from(e) {
+                    AuditError::LockTimeout => Refused(IN_USE.into()).into(),
+                    other => anyhow!(other),
+                })?;
+            // The database's time, as for a replacement: that of this host decides nothing. It is
+            // when the transaction began, so nothing that is still live counts as over.
+            let now: i64 = sqlx::query_scalar(
+                "SELECT floor(extract(epoch FROM transaction_timestamp()))::bigint",
+            )
+            .fetch_one(&mut *tx)
+            .await?;
             let old = locked(&mut tx, pin).await?;
             sqlx::raw_sql(
                 "LOCK TABLE automatic_rule_versions, proxy_launcher_policy, delegates,
-                delegate_limits, unwritten_audit IN SHARE ROW EXCLUSIVE MODE",
+                delegate_limits, trusted_apps, unwritten_audit IN SHARE ROW EXCLUSIVE MODE",
             )
             .execute(&mut *tx)
             .await?;
             let (next, removed) = without(&old, items)?;
             let names: BTreeSet<&str> = removed.values().map(|e| e.name.as_str()).collect();
-            let held = in_the_way(&mut tx, &names, now).await?;
-            if !held.is_empty() {
+            let to_end = what_names(&mut tx, &names, now).await?.map_err(|held| {
                 let held: Vec<_> = held.iter().map(ToString::to_string).collect();
-                return Err(Refused(held.join("\n")).into());
-            }
+                Refused(held.join("\n"))
+            })?;
             let (count, digest) = (next.0.len(), next.digest()?);
             self.catalog = Some(Box::new(next));
             self.validate_catalog().await.map_err(|e| {
@@ -186,7 +203,7 @@ impl OnePasswordConnect {
                     "the catalog without the removed entries cannot be used: {e}"
                 ))
             })?;
-            let (ended, events) = end_access_to(&mut tx, &names, now).await?;
+            let (ended, events) = end_access_to(&mut tx, to_end, now).await?;
             let entries = store_ending(&mut tx, &events, now).await?;
             let updated = sqlx::query("UPDATE broker_identity SET catalog=$1 WHERE catalog=$2")
                 .bind(&digest)
@@ -316,6 +333,9 @@ mod tests {
             refused.contains("has the name of \"Home-API\""),
             "{refused}"
         );
+        let none = catalog(&[("i1", "warden:nomad", "manager")]);
+        let refused = remove(&none, &["i9"]).unwrap_err();
+        assert!(refused.contains("has no API secret"), "{refused}");
         let last = catalog(&[("i1", API_TAG, "home-api")]);
         let refused = remove(&last, &["i1"]).unwrap_err();
         assert!(refused.contains("would be empty"), "{refused}");

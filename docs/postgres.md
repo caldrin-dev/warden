@@ -170,7 +170,7 @@ the log was cut or changed since: follow
 After 0009, the database refuses every release up to 0.35.0. Such a release looks for version 1
 on each new connection, and without it finds none of warden's tables: its server and its commands
 stop with `relation "broker_identity" does not exist` and change nothing. One that still runs
-keeps the connections it has, so stop it first. `stage-catalog` without `--replace`, `--extend` or `--remove`
+keeps the connections it has, so stop it first. `stage-catalog` without `--replace` or `--extend`
 uses only the catalog's own schema, so it is not refused. To go back, restore the backup of
 PostgreSQL that you made before the upgrade into a new database, as
 [Going back](upgrading.md#going-back-to-0350) says.
@@ -216,8 +216,8 @@ all, and only once. A `statement_timeout` or `lock_timeout` of the role or the d
 it off: it has no limit of its own but 30 seconds for each lock.
 
 After 0010, the database refuses 0.36.0 and earlier: 0.36.0 looks for version 1 or 2 on each new
-connection. As after 0009, the `stage-catalog` of an earlier release is not refused without `--replace`,
-`--extend` or `--remove` if `WARDEN_DEPLOYMENT` is not set, because it then checks no deployment. It uses only the
+connection. As after 0009, the `stage-catalog` of an earlier release is not refused without `--replace`
+or `--extend` if `WARDEN_DEPLOYMENT` is not set, because it then checks no deployment. It uses only the
 catalog's own schema. To go back, follow [Going back to 0.36.0](upgrading.md#going-back-to-0360).
 
 Without 0010:
@@ -765,12 +765,24 @@ with it, then changes nothing:
     `warden-server agent revoke DEVICE`**, which ends all that the device has, and its name cannot be used
     again.
   - a row of the [trusted launchers](#trusted-launchers) with the name as its target: remove the row.
-  - a rule, grant, request or limit that cannot be read, because it may name the secret.
+  - a [trusted app](trusted-apps.md#what-a-launcher-may-ask-for) that is enrolled to ask for calls with the
+    name, as a secret or as an SSH target, also if its role `launcher` has ended: run
+    `warden-server launcher configure APP` with a list that does not name it. Once the role has ended,
+    only `[]` is accepted. The rows of a removed app do not count.
+  - a rule, grant, request, limit or enrolment that cannot be read, because it may name the secret. The
+    refusal says what ends each. For a rule or a grant that is `warden-server agent revoke AGENT`, which ends
+    all that the agent has, or its button on Access while the broker still runs. An unreadable rule of an
+    agent that is revoked already gives nothing again, so it does not count.
 - **Refuses the removal** also if an entry that stays has the same name in any case, if nothing would be
   left in the catalog, or if the catalog cannot be used without the entry, for instance because another
   item is archived too. Give several `--item` to remove several dead secrets at once.
 
-The broker must have started at least once, as for `--extend`. In order:
+Whether a grant or a request is over goes by the database's clock, as for `--replace`.
+
+Run it as the schema owner, as for every change of the catalog. The service role may only read the catalog.
+The schema owner made the tables of both schemas, so it may write to all that a removal changes, and to the
+audit log. The database needs every migration, and the broker must have started at least once, as for
+`--extend`. In order:
 
 1. Stop the broker and back up the database.
 2. Preview, with `WARDEN_CATALOG_REVISION` set to the old digest.
