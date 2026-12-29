@@ -1,5 +1,16 @@
 # Security assessment
 
+**2026-12-29, release 0.40.0: launchers get access.** Reviewed the changes since 0.39.0. The entries
+below, down to the one for release 0.39.0, are part of this release. A trusted app with the role `launcher`
+can now ask for GitHub calls, git fetches and git pushes, and have each sent once after the owner approves
+it. That holds also for an app that was enrolled on 0.39.0. An installation without such an app gets no new
+way to access from this. The operator can also take API secrets out of a pinned catalog. No rating changes.
+
+The upgrade needs migration 0021 with the broker stopped. It takes the state version from 12 to 13, so
+0.39.0 refuses the migrated database, and the new broker refuses one without it. Going back means restoring
+the backup, which undoes what was ended since: see the [upgrade
+guide](upgrading.md#upgrading-from-0390).
+
 **2026-12-29, removing API secrets from a pinned catalog.** The offline catalog operator has a third change,
 `stage-catalog --remove`, beside `--replace` and `--extend`. It takes API secrets out while the broker is stopped,
 ends the saved rules and live grants that name them and records each ending in the audit log. It refuses while
