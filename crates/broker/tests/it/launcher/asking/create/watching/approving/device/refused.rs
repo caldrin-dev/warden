@@ -64,6 +64,43 @@ async fn a_device_does_not_approve_a_call_that_changed_since_it_was_shown() {
     }
 }
 
+/// What changed is final, so its answer has a code that says so. While the backend is out the
+/// answer has none, as for any other request, and the call can still be approved after that.
+#[tokio::test]
+async fn an_outage_is_no_final_answer_to_a_device() {
+    let broker = TestBroker::new().await;
+    let (screen, phone, _, launch) = with_phone(&broker).await;
+    let (_, request, _) = rung(&broker, &launch).await;
+    let display = display_line(&shown(&show(&broker, &screen, &request).await));
+    let asked = json!({"device": phone.id, "request": request, "window": "none",
+                       "scope": "once", "display": display});
+    let answers = async || {
+        [
+            ("display", show(&broker, &screen, &request).await),
+            ("challenge", challenge(&broker, &screen, &asked).await),
+        ]
+    };
+    broker.backend.set_github_app_outage(Some("out of reach"));
+    for (route, answer) in answers().await {
+        let status = answer.status;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{route}");
+        assert_eq!(answer.json().get("code"), None, "{route}: {}", answer.body);
+        assert!(!answer.body.contains("out of reach"), "{}", answer.body);
+    }
+    broker.backend.set_github_app_outage(None);
+    broker.backend.set_github_app(None);
+    for (_, answer) in answers().await {
+        refused(&answer, StatusCode::CONFLICT, "not_approvable");
+        assert_eq!(answer.json()["error"], OTHER_APP);
+    }
+    let github = warden_broker::testkit::github_app_key().0;
+    broker.backend.set_github_app(Some(github));
+    let begun = begin(&broker, &screen, &phone, (&request, "none")).await;
+    let answer = decide(&broker, &screen, &phone, &begun).await;
+    let (outcome, _) = receipt(&phone, &begun, &answer);
+    assert_eq!(line(&outcome, "outcome"), "approved", "{outcome}");
+}
+
 /// After everything was checked, while the approval waits to be stored.
 #[tokio::test]
 async fn what_changes_right_before_a_devices_approval_is_stored_is_found() {
