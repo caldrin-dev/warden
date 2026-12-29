@@ -247,7 +247,8 @@ say it:
 
 `by` is `owner`, `agent`, `caller timeout`, `launch closed`, `launch not renewed`, `agent
 revoked`, `broker restarted`, `automatic approval rule stopped`, `agent key changed` or, for
-`never-sent`, `login refused`. A single call whose approval
+`never-sent`, `login refused`. For the call of a [launcher](launchers.md#watching-and-withdrawing-a-call)
+it can also be `approver removed` or, for `never-sent`, `not prepared`. A single call whose approval
 was used never reads as revoked, whatever stopped it. One whose time is over ended by that, and
 nothing that happens later changes its record, except that the owner can still revoke one that was
 not sent while its launch is open. When a deployment is revoked, each step that was under way or allowed has an entry of

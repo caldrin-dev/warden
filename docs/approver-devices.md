@@ -485,7 +485,8 @@ not remove the approver devices that it enrolled.
 
 **Removing a phone ends neither the rules it saved nor the access it approved for agents. End those on Access.** An
 agent's operation that it approved can still be used until its time is over. Only the [call of a
-launcher](launchers.md#using-a-call) that it approved is refused from then on, unless it was sent already.
+launcher](launchers.md#using-a-call) that it approved ends with it, unless it was sent already: **History** and the
+audit log say `approver removed`. Removing the app that enrolled the phone does not end such a call.
 **Approver devices** lists the rules that still approve requests, also for a phone that was removed, and
 the command prints them. Stop each under Saved rules on **Access**, and revoke there the access that is
 still live.

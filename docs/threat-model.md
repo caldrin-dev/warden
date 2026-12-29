@@ -158,8 +158,11 @@ minutes. Its launch ending, a revocation on Access, the launcher's own cancel or
 restart while the broker's clock is unusable leaves it, as nothing says then whether it was over before: it still
 allows that one call, until its 5 minutes are over. Changing the enrolment or the GitHub App does not end the
 approval, but the use reads both again and then sends nothing. Removing the approver device or passkey that approved
-ends the approval of a launcher's call: the broker reads that in the transaction that spends it and before each
-request to GitHub. It does not end what the same device or passkey approved for agents, which the owner revokes on
+ends the approval of a launcher's call in the transaction of the removal, with the cause `approver removed`, so an app
+that works with whoever stole the device cannot hide that by withdrawing the call. The broker also reads whether the
+approver is still there in the transaction that spends the approval and before each request to GitHub. Removing the
+approval screen app of the device, or its role, removes no device, and so leaves the approval for the rest of its 5
+minutes. Removing the device or passkey does not end what the same device or passkey approved for agents, which the owner revokes on
 Access.
 
 Two things stay open. A token that the broker got for a use is not revoked afterwards: it is only in the broker's

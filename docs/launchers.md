@@ -377,7 +377,9 @@ launcher withdraws it, if the launch ends (closed, not renewed, the role gone or
 restarts. Changing the enrolment or the GitHub App does not end it on **Access**, but [using
 it](#using-a-call) checks both again and then sends nothing. **Removing the approver device or the passkey that
 approved a call ends the approval**, also while warden prepares the call. That is stricter than for [what a device
-approved for agents](approver-devices.md#listing-and-removing), which lasts until you end it.
+approved for agents](approver-devices.md#listing-and-removing), which lasts until you end it. Removing the approval
+screen app through which a device approved, or its role, does not end the approval: the device stays enrolled. Remove the
+device too, or revoke the call on **Access**.
 
 ### Using a call
 
@@ -492,7 +494,7 @@ credential with `401` `unauthorized`.
 | `{"never_sent":{"status":null}}` | `not prepared` | Its approval was used, and the call was never sent: one of warden's checks refused it, or warden could not prepare it |
 | `expired` | `not sent in time` | You approved it, and it was not sent before `use_before` |
 | `revoked` | `owner` | You approved it, and revoked it on **Access** |
-| `revoked` | `approver removed` | You approved it, and then the device or passkey that approved it was removed. Once `use_before` is over it is `expired` |
+| `revoked` | `approver removed` | You approved it, and then the device or passkey that approved it was removed before it was sent. Nothing that happens later changes that |
 | `revoked` | `launch closed`, `launch not renewed`, `broker restarted` | You approved it, and then its launch ended or warden restarted |
 | `cancelled` | `agent` | You approved it, and the launcher withdrew it before it was sent |
 | `expired` | `no answer` | Nobody answered in time: by the end of the time that any request waits, or of the lease as it was when the app asked, whichever is sooner |
@@ -515,6 +517,7 @@ answer to a use that is under way when something ends it is `502` `uncertain`.
 | The broker restarts | `409` `not_approved`; `cancelled`, `broker restarted` | `409` `ended`; `revoked`, `broker restarted` | No answer, then `409` `conflict`; `uncertain` |
 | You deny it, or revoke it on **Access** | `409` `not_approved`; `denied`, `owner` | `409` `ended`; `revoked`, `owner` | `409` `conflict`; `uncertain` |
 | The approver device or passkey that approved it is removed | Does not apply | `409` `ended`; `revoked`, `approver removed` | `409` `conflict`; `uncertain` |
+| The approval screen app of the device that approved it is removed, or its role | Does not apply | Nothing changes: it can be used until `use_before` | Nothing changes |
 | The project is taken out of the enrolment | `403` `not_enrolled`; still `pending`, and you cannot approve it | `403` `not_enrolled`; still `approved` | `403` `not_enrolled`; `uncertain` |
 | A call of another app with its nonce is approved | `409` `not_approved`; `cancelled`, `nonce used` | Does not happen | Does not happen |
 

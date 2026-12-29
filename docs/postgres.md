@@ -505,8 +505,9 @@ often a trusted app with the role `launcher` uses its approved calls. It adds th
 - `exit_status`: the exit status of a command, whose `http_status` says only that it was answered.
 
 It also lets `ended_by` be `not prepared`, for a spent call that one of warden's checks stopped before it was sent,
-and that of a cancelled request be `nonce used`, for a launcher's call that waited while another call with its nonce was
-approved.
+and `approver removed`, for an approved call of a launcher whose approver device or passkey was removed before it was
+sent. That of a cancelled request can be `nonce used`, for a launcher's call that waited while another call with its
+nonce was approved. The database refuses the last two for what an agent asked for.
 
 Every operation that is there keeps its row as it is, with all three null: no earlier use is counted. So do
 those of agents and delegates from here on, whose limits are counted elsewhere. The index

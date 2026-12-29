@@ -223,8 +223,8 @@ enabled ones in priority order in `WARDEN_NOTIFY`.
    because its launcher says that the tool hung up, is `cancelled` too, and its page and
    the history say "Caller timeout". The column `ended_by` of `requests` has the cause of
    every end without an approval, and the API gives it as `ended`. An end that the broker
-   makes for a caller timeout, a launch or a restart is audited as `request_ended`, with
-   `by`. Another agent's or an unknown request is a 404, a
+   makes for a caller timeout, a launch, a restart or a nonce that another call of a launcher
+   used is audited as `request_ended`, with `by`. Another agent's or an unknown request is a 404, a
    request that is no longer pending (decided, cancelled or past its expiry) a
    409.
 6. **Grant.** A grant record with `not_before/not_after` is created. The CLI,
