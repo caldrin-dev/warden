@@ -203,7 +203,7 @@ struct Saved {
     /// Those that name it.
     ended_grants: [String; 4],
     /// Ends with its rule.
-    certificate: String,
+    issued: String,
     kept: [String; 4],
 }
 
@@ -237,7 +237,7 @@ async fn approve_both(deployment: &Deployment) -> Saved {
     }}));
     add_rule(deployment, &shell, "needs_review", &ssh.to_string()).await;
 
-    let [ruled, by_hand, unrelated, certificate, later, relayed] =
+    let [ruled, by_hand, unrelated, issued, later, relayed] =
         ['a', 'b', 'c', 'd', 'f', '0'].map(id);
     add_grant(deployment, &ruled, &api_grant("home-api")).await;
     decided_by(deployment, &ruled, &enabled).await;
@@ -251,12 +251,12 @@ async fn approve_both(deployment: &Deployment) -> Saved {
         "kind": "ssh", "certificate": "c", "host": "h", "port": 22, "user": "deploy",
         "host_keys": [],
     });
-    add_grant(deployment, &certificate, &certified).await;
-    decided_by(deployment, &certificate, &shell).await;
+    add_grant(deployment, &issued, &certified).await;
+    decided_by(deployment, &issued, &shell).await;
     Saved {
         ended_rules: [enabled, paused, shell, called],
         ended_grants: [ruled, by_hand, later, relayed],
-        certificate,
+        issued,
         kept: [other, github, calls, unrelated],
     }
 }
@@ -299,7 +299,7 @@ async fn an_api_secret_goes_and_only_what_names_it_ends() {
     deployment.give_to_an_owner().await;
     let [enabled, paused, shell, called] = &saved.ended_rules;
     let [ruled, by_hand, later, relayed] = &saved.ended_grants;
-    let certificate = &saved.certificate;
+    let issued = &saved.issued;
     let before = approved(&deployment).await;
     let recorded = audit_entries(&deployment.database.pool).await.len();
 
@@ -319,7 +319,7 @@ async fn an_api_secret_goes_and_only_what_names_it_ends() {
         format!("ends the grant {by_hand} {until}"),
         format!("ends the grant {later} {until}"),
         format!("ends the grant {relayed} {until}"),
-        format!("ends the grant {certificate} {until}"),
+        format!("ends the grant {issued} {until}"),
         "rolled back 4 catalog entries".to_owned(),
     ] {
         assert!(text.contains(&part), "{part}: {text}");
@@ -345,7 +345,7 @@ async fn an_api_secret_goes_and_only_what_names_it_ends() {
     let ended: BTreeSet<_> = saved
         .ended_grants
         .iter()
-        .chain([certificate])
+        .chain([issued])
         .flat_map(|grant| {
             let request = request_of(grant);
             [format!("grants {grant}"), format!("requests {request}")]
@@ -383,7 +383,7 @@ async fn assert_on_record(deployment: &Deployment, saved: &Saved, recorded: usiz
         .map(|grant| (grant.clone(), "catalog entry removed".to_owned()))
         .collect();
     let stopped = "automatic approval rule stopped".to_owned();
-    expected.push((saved.certificate.clone(), stopped));
+    expected.push((saved.issued.clone(), stopped));
     expected.sort();
     assert_eq!(by, expected);
     let waiting = "SELECT count(*) FROM unwritten_audit";
