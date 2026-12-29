@@ -18,14 +18,14 @@ const NONCE_USED: &str = "another call has the nonce of this one and was approve
                           be: the app has to ask again with a new nonce";
 
 /// A call that waits, and the prompt for it that the owner signed.
-struct Signed {
-    operation: Id,
-    request: RequestId,
+pub(super) struct Signed {
+    pub(super) operation: Id,
+    pub(super) request: RequestId,
     link: String,
     prompt: (Value, webauthn_rs::prelude::PublicKeyCredential),
 }
 
-async fn signed(broker: &TestBroker, launch: &TestLaunch) -> Signed {
+pub(super) async fn signed(broker: &TestBroker, launch: &TestLaunch) -> Signed {
     let (operation, request, link) = rung(broker, launch).await;
     let begin = broker.begin_approval(&link, Window::M15).await;
     Signed {
@@ -37,7 +37,7 @@ async fn signed(broker: &TestBroker, launch: &TestLaunch) -> Signed {
 }
 
 impl Signed {
-    async fn finish(&self, broker: &TestBroker) -> TestResponse {
+    pub(super) async fn finish(&self, broker: &TestBroker) -> TestResponse {
         let (ceremony, credential) = &self.prompt;
         broker
             .finish_approval(&self.link, ceremony, credential)

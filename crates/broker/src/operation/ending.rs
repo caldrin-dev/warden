@@ -533,3 +533,42 @@ impl Ledger<'_> {
         Ok(stopped.len())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::requests::Clock as _;
+    use crate::testkit::{TestBroker, TestLauncher};
+
+    /// The route looks for the call by its launch before, and this does so again, in the
+    /// transaction that stops it.
+    #[tokio::test]
+    async fn only_its_own_launch_gives_up_an_approved_call() {
+        let broker = TestBroker::new().await;
+        let entries = json!([{"project": Id::random(), "repository": "example/service",
+                              "permission": {"kind": "commit"}}]);
+        let launcher = TestLauncher::new(&broker, "desk-app", &entries).await;
+        let launch = launcher.register(&Id::random()).await;
+        let sibling = launcher.register(&Id::random()).await;
+        let other = TestLauncher::new(&broker, "other-app", &entries).await;
+        let asked = launcher.ask_call(&launch, "GET", "/user", "metadata:read");
+        let asked = asked.await.unwrap();
+        launcher.approve_call(&asked).await;
+
+        let app = Principal::Launcher(launcher.id().await);
+        let other = Principal::Launcher(other.id().await);
+        let mut tx = begin(&broker.state().pool).await.unwrap();
+        for (what, who, generation, is_stopped) in [
+            ("another launch", &app, &sibling.generation, false),
+            ("another app", &other, &launch.generation, false),
+            ("its own", &app, &launch.generation, true),
+            ("once more", &app, &launch.generation, false),
+        ] {
+            let of = (who, generation);
+            let stopped = stop_unsent_call(&mut tx, &asked.request, of, broker.clock.now());
+            assert_eq!(stopped.await.unwrap().is_some(), is_stopped, "{what}");
+        }
+    }
+}

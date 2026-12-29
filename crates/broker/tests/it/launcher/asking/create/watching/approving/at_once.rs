@@ -1,9 +1,11 @@
-//! An app that asks again for its call just when the owner decides it.
+//! An app that gives up its call, or asks for it again, just when the owner decides it.
 
 use sqlx::{Postgres, Transaction};
 use warden_broker::store;
 use warden_broker::testkit::service_role;
 
+use super::super::super::super::super::in_line;
+use super::changed::signed;
 use super::*;
 
 /// A broker whose login is no administrator, but the role that the documents give it.
@@ -72,6 +74,53 @@ impl HungReads {
             }
         })
         .await;
+    }
+}
+
+/// How the ledger has its only call: whether anything can still come of it.
+async fn is_usable(broker: &TestBroker) -> Option<bool> {
+    sqlx::query_scalar("SELECT phase = 'approved' AND NOT stopped FROM proxy_operations")
+        .fetch_optional(&broker.state().pool)
+        .await
+        .unwrap()
+}
+
+/// The app gives up a call that it was told waits, while the approval of the owner waits to be
+/// stored. Whichever is first, an app that is told "cancelled" has nothing that can be sent.
+#[tokio::test]
+async fn a_cancel_and_an_approval_at_once_leave_nothing_to_send() {
+    for is_cancel_first in [true, false] {
+        let broker = TestBroker::new().await;
+        let (_, launch) = with_calls(&broker, "desk-app").await;
+        let signed = signed(&broker, &launch).await;
+        let cancel = name_call(&broker, &launch, CANCEL, &signed.operation);
+        let finish = signed.finish(&broker);
+        let (cancel, finish) = if is_cancel_first {
+            in_line(&broker, cancel, finish).await
+        } else {
+            let (finish, cancel) = in_line(&broker, finish, cancel).await;
+            (cancel, finish)
+        };
+        assert_eq!(cancel.status, StatusCode::OK, "{}", cancel.body);
+        let mut reason = "the launcher withdrew it".to_owned();
+        if is_cancel_first {
+            assert_eq!(finish.status, StatusCode::CONFLICT, "{}", finish.body);
+            let why = "Cancelled by the launcher.";
+            assert!(finish.body.contains(why), "{}", finish.body);
+            assert_eq!(is_usable(&broker).await, None);
+            assert_eq!(approvals(&broker).await, Vec::<Value>::new());
+        } else {
+            assert_eq!(finish.status, StatusCode::OK, "{}", finish.body);
+            reason.push_str(" after it was approved");
+            assert_eq!(is_usable(&broker).await, Some(false));
+            assert_eq!(approvals(&broker).await.len(), 1);
+        }
+        let expected = json!({"status": "cancelled", "request": signed.request,
+                              "ended": {"by": "agent", "reason": reason}});
+        assert_eq!(cancel.json(), expected);
+        let told = told(&broker, &launch, &signed.operation).await;
+        assert_eq!(told, expected);
+        assert!(!broker.holds_calls());
     }
 }
 

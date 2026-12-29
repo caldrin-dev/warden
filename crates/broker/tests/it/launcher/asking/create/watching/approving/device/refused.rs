@@ -101,7 +101,35 @@ async fn an_outage_is_no_final_answer_to_a_device() {
     assert_eq!(line(&outcome, "outcome"), "approved", "{outcome}");
 }
 
-/// After everything was checked, while the approval waits to be stored.
+/// That a device's approval is refused with `why` if `change` is made after everything was checked,
+/// while the approval waits to be stored.
+async fn is_found_before_it_is_stored(what: &str, change: &'static str, why: &str) {
+    let broker = TestBroker::new().await;
+    let (screen, phone, _, launch) = with_phone(&broker).await;
+    let (_, request, _) = rung(&broker, &launch).await;
+    let begun = begin(&broker, &screen, &phone, (&request, "none")).await;
+    let decision = decide(&broker, &screen, &phone, &begun);
+    let answer = overtaken(&broker, decision, async |lock| {
+        let changed = sqlx::query(change).execute(lock).await.unwrap();
+        assert_ne!(changed.rows_affected(), 0, "{what}");
+    });
+    assert_refused_with(&phone, &begun, &answer.await, why);
+    nothing_decided(&broker, what).await;
+}
+
+#[tokio::test]
+async fn a_launch_that_closes_right_before_a_devices_approval_is_stored_is_found() {
+    let close = "INSERT INTO proxy_closed (principal, generation)
+                 SELECT principal, generation FROM proxy_launches";
+    is_found_before_it_is_stored("closed", close, LAUNCH_OVER).await;
+}
+
+#[tokio::test]
+async fn a_role_that_ends_right_before_a_devices_approval_is_stored_is_found() {
+    let end = "UPDATE trusted_app_roles SET removed_at = 1 WHERE role = 'launcher'";
+    is_found_before_it_is_stored("no launcher", end, LAUNCH_OVER).await;
+}
+
 #[tokio::test]
 async fn what_changes_right_before_a_devices_approval_is_stored_is_found() {
     for (what, change, why) in [
@@ -109,17 +137,6 @@ async fn what_changes_right_before_a_devices_approval_is_stored_is_found() {
             "withdrawn",
             "DELETE FROM proxy_launcher_policy",
             NOT_ENROLLED,
-        ),
-        (
-            "closed",
-            "INSERT INTO proxy_closed (principal, generation)
-             SELECT principal, generation FROM proxy_launches",
-            LAUNCH_OVER,
-        ),
-        (
-            "no launcher",
-            "UPDATE trusted_app_roles SET removed_at = 1 WHERE role = 'launcher'",
-            LAUNCH_OVER,
         ),
         (
             "no approval screen",
@@ -138,17 +155,7 @@ async fn what_changes_right_before_a_devices_approval_is_stored_is_found() {
             "already decided",
         ),
     ] {
-        let broker = TestBroker::new().await;
-        let (screen, phone, _, launch) = with_phone(&broker).await;
-        let (_, request, _) = rung(&broker, &launch).await;
-        let begun = begin(&broker, &screen, &phone, (&request, "none")).await;
-        let decision = decide(&broker, &screen, &phone, &begun);
-        let answer = overtaken(&broker, decision, async |lock| {
-            let changed = sqlx::query(change).execute(lock).await.unwrap();
-            assert_ne!(changed.rows_affected(), 0, "{what}");
-        });
-        assert_refused_with(&phone, &begun, &answer.await, why);
-        nothing_decided(&broker, what).await;
+        is_found_before_it_is_stored(what, change, why).await;
     }
 }
 
