@@ -11,16 +11,17 @@ use warden_broker_proto::launch::call::CallAccess;
 use warden_broker_proto::{Access, CreateRequest, Id};
 
 use super::call::is_used;
+use super::launches::ended_events;
 use super::operation::slot;
 use super::transition::detached;
-use super::{LinkHash, RequestError, Requests, WriteTx, commit_recorded};
+use super::{LinkHash, RequestError, Requests, WriteTx, commit_recorded, parse};
 use crate::AppState;
 use crate::api::launch::AppCall;
 use crate::approver::Proof;
 use crate::launcher::call::Bound;
 use crate::launcher::enrolment;
 use crate::launcher::lookups::in_time;
-use crate::operation::{Ledger, Origin, approved_event, live_app_lease, principal};
+use crate::operation::{EndedBy, Ledger, Origin, approved_event, live_app_lease, principal};
 use crate::policy::{GithubTokenPolicy, PolicyError};
 
 /// What the owner is told of a call whose launch is not live.
@@ -144,6 +145,26 @@ async fn approve_row(
     }
 }
 
+/// Cancel in `tx`, at `now`, the calls of other apps that wait by `nonce`, which a call that was
+/// approved in `tx` has: the ledger takes no second one. Returns them. One whose time is over is left
+/// to expire.
+async fn end_overtaken(tx: &mut WriteTx, nonce: &Id, now: i64) -> Result<Vec<Id>, RequestError> {
+    let rows = sqlx::query(
+        "UPDATE requests SET status = 'cancelled', ended_by = $1, decided_at = $2
+         WHERE status = 'pending' AND call_nonce = $3 AND expires_at > $2 RETURNING id",
+    )
+    .bind(EndedBy::NonceUsed.as_str())
+    .bind(now)
+    .bind(nonce.as_str())
+    .fetch_all(&mut **tx)
+    .await?;
+    // Nobody waits for a request whose id is damaged.
+    Ok(rows
+        .iter()
+        .filter_map(|row| parse(row, "id").ok())
+        .collect())
+}
+
 impl Requests {
     /// Refuse the call `held`, which its request stores as `access`, if it could not be approved
     /// now. [`Self::approve_call`] asks the same again.
@@ -170,6 +191,8 @@ impl Requests {
     /// gives one, so none reaches it. That an approver device decided about this request, and
     /// showed all of the call, is for the caller to check.
     ///
+    /// The same commit cancels the calls of other apps that wait by the nonce of this one.
+    ///
     /// The broker does not hold the call after that: whoever sends it hands over its bytes, and the
     /// ledger has what they must be.
     ///
@@ -189,7 +212,7 @@ impl Requests {
         let github = github_app(&state, access).await?;
         detached(&self.background, async move {
             let _change = this.recorded_change.lock().await;
-            let (mut tx, enrolled, events) = proof
+            let (mut tx, enrolled, mut events) = proof
                 .begin_recorded((&this.audit, &this.pool), &*this.clock, |approver| {
                     vec![approved_event(&held.op, &id, approver)]
                 })
@@ -207,8 +230,12 @@ impl Requests {
             Ledger::new(&state)
                 .approve_call_in(&mut tx, &held.op, origin, enrolled.approver())
                 .await?;
+            let overtaken = end_overtaken(&mut tx, &held.op.scope().nonce, now).await?;
+            events.extend(ended_events(&overtaken, EndedBy::NonceUsed.as_str()));
             commit_recorded(&this.audit, tx, events).await?;
-            this.publish_ended(&id);
+            for ended in overtaken.iter().chain([&id]) {
+                this.publish_ended(ended);
+            }
             Ok(())
         })
         .await

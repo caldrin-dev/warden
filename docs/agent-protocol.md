@@ -1377,6 +1377,7 @@ brokers of 0.36.0 and earlier.
 | `login refused` | Only for an operation: its approval was used, and warden could not log in to the provider or set the call up, so it was never sent. The name stays when the provider gave no refusal. |
 | `not prepared` | Only for the call of a launcher: its approval was used, and one of warden's checks refused the call, or warden could not prepare it, so it was never sent. |
 | `approver removed` | Only for the call of a launcher: the approver device or passkey that approved it was removed before it was sent. |
+| `nonce used` | Only for the call of a launcher: another call with its nonce was approved while it waited for the owner. |
 | `no repositories named` | A request of an earlier version for a GitHub token that named no repositories. |
 
 An [operation of `warden launch`](#launcher-operations) that still waits is also `cancelled`

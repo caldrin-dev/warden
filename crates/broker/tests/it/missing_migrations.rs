@@ -41,7 +41,18 @@ const LAUNCH_CALL_USES: &str = include_str!("../../postgres/0021_launch_call_use
 /// What 0021 changed but for the version. Its constraint and its index go with their columns.
 macro_rules! undo_launch_call_uses {
     () => {
-        "ALTER TABLE proxy_operations DROP COLUMN budget, DROP COLUMN used_at, \
+        "ALTER TABLE requests DROP CONSTRAINT requests_ended_by_check, \
+             ADD CONSTRAINT requests_ended_by_check CHECK (CASE status \
+                 WHEN 'denied' THEN ended_by IS NOT NULL AND ended_by = 'owner' \
+                 WHEN 'cancelled' THEN ended_by IS NOT NULL AND ended_by IN \
+                     ('agent','launch closed','launch not renewed','broker restarted', \
+                      'caller timeout') \
+                 WHEN 'expired' THEN ended_by IS NOT NULL \
+                     AND ended_by IN ('no answer','no repositories named') \
+                 WHEN 'revoked' THEN ended_by IS NULL OR ended_by = 'agent revoked' \
+                 WHEN 'error' THEN ended_by IS NULL OR ended_by = 'not notified' \
+                 ELSE ended_by IS NULL END); \
+         ALTER TABLE proxy_operations DROP COLUMN budget, DROP COLUMN used_at, \
              DROP COLUMN exit_status, DROP CONSTRAINT proxy_operations_ended, \
              DROP CONSTRAINT proxy_operations_ended_by_check, \
              ADD CONSTRAINT proxy_operations_ended_by_check CHECK (ended_by IN ('owner','agent', \

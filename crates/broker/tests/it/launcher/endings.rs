@@ -11,9 +11,9 @@ use warden_broker::requests::{Clock as _, remove_app};
 use warden_broker::testkit::{TestBroker, TestLaunch, TestLauncher};
 use warden_broker_proto::Id;
 
-use super::StatusCode;
 use super::github::approver::{Approver, approved_on};
 use super::github::held::{holds_the_call, owner_revokes, until_called};
+use super::{StatusCode, overtaken};
 
 use super::github::{approve, at_github, calls, issue, launcher, told, use_call, wait_for_owner};
 use super::launches::{LEASE, REGISTER, refused};
@@ -424,6 +424,63 @@ async fn a_waiting_call_that_cannot_be_read_ends_with_its_app() {
         assert_eq!(entries.len(), 1, "{cause:?}: {entries:?}");
         assert_eq!(entries[0]["by"], "launch closed", "{cause:?}");
     }
+}
+
+/// Two calls can wait by one nonce, and the ledger takes one. The approval of that one ends the other,
+/// in the same transaction.
+#[tokio::test]
+async fn a_waiting_call_ends_once_another_call_with_its_nonce_is_approved() {
+    let (broker, upstream) = at_github(10).await;
+    let (_, launch) = launcher(&broker, APP, &["issues:write"]).await;
+    let (_, other) = launcher(&broker, "other-app", &["issues:write"]).await;
+    let first = launch.asking(&broker, &issue("a new one")).await;
+    let mut second = other.asking(&broker, &issue("a new one")).await;
+    second.nonce = first.nonce.clone();
+    let (approved, link) = wait_for_owner(&broker, &launch, &first).await;
+    let (operation, lost) = wait_for_owner(&broker, &other, &second).await;
+    approve(&broker, &link).await;
+
+    let named = (&other, &operation);
+    let by = Some("nonce used");
+    let ended = ("cancelled", by);
+    is_left(&broker, named, left(NOT_APPROVED, Some(ended), ended)).await;
+    assert!(!broker.holds_calls());
+    let entries = broker.audit_events("request_ended").await;
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0]["by"], "nonce used");
+    let page = broker.get(&format!("/approve/{lost}")).await.body;
+    assert!(
+        page.contains("Another call with its nonce was approved"),
+        "{page}"
+    );
+    has_every_place(&broker, &other).await;
+    assert_eq!(
+        told(&broker, &launch, &approved).await["status"],
+        "approved"
+    );
+    assert!(upstream.received().is_empty());
+}
+
+/// That approval found no call to end yet, so the other one is not stored after it.
+#[tokio::test]
+async fn a_call_whose_nonce_is_used_while_it_is_asked_for_never_waits() {
+    let (broker, _) = at_github(10).await;
+    let (_, launch) = launcher(&broker, APP, &["issues:write"]).await;
+    let (_, other) = launcher(&broker, "other-app", &["issues:write"]).await;
+    let first = launch.asking(&broker, &issue("a new one")).await;
+    let (_, link) = wait_for_owner(&broker, &launch, &first).await;
+    approve(&broker, &link).await;
+    let asked = other.asking(&broker, &issue("a new one")).await;
+    let body = json!(asked);
+    let create = other.post(&broker, "/v1/launch/create", &body);
+    let answer = overtaken(&broker, create, async |conn| {
+        let used = sqlx::query("UPDATE proxy_operations SET nonce = $1");
+        used.bind(asked.nonce.as_str()).execute(conn).await.unwrap();
+    })
+    .await;
+    refused(&answer, StatusCode::CONFLICT, "conflict");
+    assert!(!broker.holds_calls());
+    has_every_place(&broker, &other).await;
 }
 
 async fn sweep(broker: &TestBroker) -> usize {

@@ -200,7 +200,7 @@ impl Requests {
         match row.try_get::<&str, _>("status").map_err(get)? {
             // One that is not held was never handed out: the database did not confirm it.
             "pending" if !is_held => Err(NotAsked::Over("was not handed out".to_owned())),
-            "pending" if row.try_get("is_overtaken").map_err(get)? => {
+            "pending" | "cancelled" if row.try_get("is_overtaken").map_err(get)? => {
                 let why = "cannot be approved, as another call with it was";
                 Err(NotAsked::Over(why.to_owned()))
             }

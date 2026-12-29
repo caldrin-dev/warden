@@ -37,6 +37,9 @@ pub(crate) enum EndedBy {
     /// Its agent got another key, which stopped the automatic approval rule behind it. Never
     /// ends a request that waits.
     KeyChanged,
+    /// Another call by the same nonce was approved, and the ledger takes each nonce once. Only ends a
+    /// request of a trusted app.
+    NonceUsed,
     /// The owner did not answer in time.
     NoAnswer,
     /// The owner could not be told of the request.
@@ -57,7 +60,7 @@ pub(crate) enum EndedBy {
 
 impl EndedBy {
     /// Each of them. [`Self::of`] finds only what is here.
-    pub(crate) const ALL: [Self; 16] = [
+    pub(crate) const ALL: [Self; 17] = [
         Self::Owner,
         Self::Agent,
         Self::LaunchClosed,
@@ -67,6 +70,7 @@ impl EndedBy {
         Self::CallerTimeout,
         Self::Rule,
         Self::KeyChanged,
+        Self::NonceUsed,
         Self::NoAnswer,
         Self::NotNotified,
         Self::NoRepositories,
@@ -94,6 +98,7 @@ impl EndedBy {
             Self::CallerTimeout => "caller timeout",
             Self::Rule => "automatic approval rule stopped",
             Self::KeyChanged => "agent key changed",
+            Self::NonceUsed => "nonce used",
             Self::NoAnswer => "no answer",
             Self::NotNotified => "not notified",
             Self::NoRepositories => "no repositories named",

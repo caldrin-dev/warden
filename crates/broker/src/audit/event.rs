@@ -285,7 +285,8 @@ pub enum AuditEvent {
         /// Request id.
         id: Id,
         /// What ended it, in the words of `requests.ended_by`: `caller timeout` if no client
-        /// waited for it any more, `launch closed`, `launch not renewed` or `broker restarted`.
+        /// waited for it any more, `launch closed`, `launch not renewed`, `broker restarted`
+        /// or `nonce used`.
         by: String,
     },
     /// The owner opened a pending request from the pending screen: it has a new

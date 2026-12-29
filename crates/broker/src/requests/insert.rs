@@ -6,6 +6,7 @@ use warden_broker_proto::{
     Access, AgentName, CreateRequest, CreatedResponse, Fingerprint, Id, TargetName, fingerprint,
 };
 
+use super::call::is_used;
 use super::call_limits::Admitted;
 use super::github_permissions::{self, StoredPermissions};
 use super::github_scope::{Resolution, resolution_event};
@@ -313,6 +314,15 @@ impl Requests {
                 admitted.check(&mut tx, of, now).await?;
             }
             expires_at = expires_at.min(call.waits_until);
+        }
+        if let Some(by) = app
+            && is_used(&mut *tx, by.nonce).await?
+        {
+            // By a call that was approved since the app was answered that nobody had used it. That
+            // approval ended the calls it found, and none may come after.
+            return Err(RequestError::Rejected(
+                "another call with its nonce was approved".to_owned(),
+            ));
         }
         let row = NewRow {
             id: &id,

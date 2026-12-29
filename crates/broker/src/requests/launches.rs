@@ -385,7 +385,7 @@ pub(super) struct OfApp {
 }
 
 /// The audit entries for the requests `ids`, which `by` ended while they waited.
-fn ended_events(ids: &[Id], by: &str) -> impl Iterator<Item = AuditEvent> {
+pub(super) fn ended_events(ids: &[Id], by: &str) -> impl Iterator<Item = AuditEvent> {
     ids.iter().map(move |id| AuditEvent::RequestEnded {
         id: id.clone(),
         by: by.to_owned(),

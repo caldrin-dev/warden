@@ -311,7 +311,7 @@ sends 8 together gets `429` for most of them. It sends each again, with the same
 | `403` `not_enrolled` | Nothing is enrolled for the project any more. This comes before the body is read, so also for a nonce that was used before |
 | `404` `not_found` | The generation is not the one of the credential |
 | `409` `conflict` | The nonce names another call of the app, also one of another launch, or a call of anybody else that was approved. Ask with a new one |
-| `409` `decided` | The call with this nonce does not wait any more, and has no approval that can be sent. Or it waits, but another call with the same nonce was approved, so nobody can approve it. Ask again with a new one |
+| `409` `decided` | The call with this nonce does not wait any more, and has no approval that can be sent. So it is too once another call with the same nonce was approved, as nobody can approve this one then. Ask again with a new one |
 | `410` `launch_over` | The launch ended, or the app is no launcher any more |
 | `429` `busy` | A limit below is reached, which `error` names |
 | `503` `unavailable` | Nothing was stored, also while warden's clock is unusable or the secret backend fails or takes longer than 20 seconds. Ask again |
@@ -370,7 +370,7 @@ shown needs the passkey. You can deny any call on this page or on Pending.
 At the moment of the approval, warden checks again that the request still waits, that the launch is live and its app
 still holds the role `launcher`, that the project's enrolment is the one that covered the call, that the GitHub
 App that would make it is the same, and that no approved call has its nonce. If not, nothing is approved and the page
-says why.
+says why. The approval cancels a call of another app that waits by the same nonce, as warden approves each nonce once.
 
 An approval lasts 5 minutes: the launcher is told `use_before`. It ends sooner if you revoke it on **Access**, if the
 launcher withdraws it, if the launch ends (closed, not renewed, the role gone or the app removed) or if the broker
@@ -500,6 +500,7 @@ credential with `401` `unauthorized`.
 | `cancelled` | `caller timeout` | The launcher asked where the call stands, and then not for two minutes |
 | `cancelled` | `launch closed`, `launch not renewed` | Its launch ended |
 | `cancelled` | `broker restarted` | Warden restarted, and does not hold the call any more. The launch goes on, so ask again with a new nonce |
+| `cancelled` | `nonce used` | A call of another app with the same nonce was approved, so this one could not be. Ask again with a new nonce |
 | `cancelled` | `not notified` | Warden could not notify you |
 
 **A launcher that wants an answer keeps asking.** Once it has asked for the first time, the call ends two minutes after

@@ -49,6 +49,17 @@ BEGIN
             AND (ended_by IS DISTINCT FROM 'login refused' OR phase = 'revoked')
             AND (ended_by IS DISTINCT FROM 'not prepared' OR phase = 'revoked')
             AND (login_status IS NULL OR ended_by IS NOT DISTINCT FROM 'login refused'));
+    -- `nonce used` cancels the waiting call of a trusted app once another call by its nonce was
+    -- approved. The rest is as 0010 has it.
+    ALTER TABLE requests DROP CONSTRAINT requests_ended_by_check;
+    ALTER TABLE requests ADD CONSTRAINT requests_ended_by_check CHECK (CASE status
+        WHEN 'denied' THEN ended_by IS NOT NULL AND ended_by = 'owner'
+        WHEN 'cancelled' THEN ended_by IS NOT NULL AND ended_by IN
+            ('agent','launch closed','launch not renewed','broker restarted','caller timeout','nonce used')
+        WHEN 'expired' THEN ended_by IS NOT NULL AND ended_by IN ('no answer','no repositories named')
+        WHEN 'revoked' THEN ended_by IS NULL OR ended_by = 'agent revoked'
+        WHEN 'error' THEN ended_by IS NULL OR ended_by = 'not notified'
+        ELSE ended_by IS NULL END);
     CREATE INDEX proxy_operations_budget ON proxy_operations (principal, budget, used_at) WHERE budget IS NOT NULL;
 
     -- An earlier broker would count no use and send past the limits, so it must not run on this
