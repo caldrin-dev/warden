@@ -97,7 +97,7 @@ pub(super) fn answers(broker: &TestBroker, upstream: &HttpsUpstream, answer: Scr
 
 /// A stream that git holds back in its middle.
 pub(super) struct Held {
-    gate: Gate,
+    pub(super) gate: Gate,
     /// Opens once git is done with it, or its connection was closed.
     pub(super) done: Gate,
     /// Holds back the end after the rest. It is `gate`, unless git never ends.
