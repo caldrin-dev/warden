@@ -9,8 +9,8 @@ It can also [read a waiting request](approver-devices.md#getting-a-statement) wh
 everything that a call of `warden launch` sends, [deny it](approver-devices.md#denying), and carry [the signed
 decision](approver-devices.md#sending-a-decision) of an approver device that it enrolled. It cannot approve anything itself.
 The role `launcher` lets an app register, renew and close launches of the projects that you
-[enrolled for it](#what-a-launcher-may-ask-for). It can ask for no access yet: the broker [already knows a call](launchers.md#calls) of such an app among the requests, but no route
-creates one. See [Launchers](launchers.md). You [see and remove the
+[enrolled for it](#what-a-launcher-may-ask-for), and ask you for [calls](launchers.md#asking-for-a-call) of GitHub
+within that list. You can deny such a call, and nobody can approve one yet, so it gets no access. See [Launchers](launchers.md). You [see and remove the
 apps](#seeing-and-removing-apps) on a page of their own.
 
 ## Roles
@@ -131,8 +131,8 @@ for every app:
 
 The operator of the server enrols what an app with the role `launcher` may ask for: a list of projects, with
 the permissions of each. This is its enrolment. A launch of a project that is not on the list is refused.
-**For now warden only stores the permissions**: no call with which a launcher asks for something exists yet.
-**Once a launcher can ask for something, a call outside the list will be refused without asking you.** An entry gives no access by itself.
+**A call outside the list is refused without asking you.** An entry gives no access by itself: a call inside it waits for
+your answer. For now a launcher can ask only for calls of GitHub, the kind `github`, and nobody can approve one yet.
 
 Only this command changes it, on the server and as the schema owner. No page and no API call does. It reads
 the whole list from standard input, and puts it in place of the one before:

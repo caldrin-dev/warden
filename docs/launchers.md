@@ -4,8 +4,8 @@ A launcher is a [trusted app](trusted-apps.md) with the role `launcher`: a progr
 says which session and project a call comes from. Warden will believe it about that, and about nothing else.
 It approves nothing and makes no rule.
 
-**For now a launcher gets no access.** It can [ask you for a call](#asking-for-a-call), and you cannot approve one
-yet. Warden stores what each launcher may ask for, and a launcher can register a launch only for a project on
+**For now a launcher gets no access.** It can [ask you for a call](#asking-for-a-call), [watch and withdraw
+it](#watching-and-withdrawing-a-call), and you cannot approve one yet. Warden stores what each launcher may ask for, and a launcher can register a launch only for a project on
 that list. This page is about the list, the enrolment, and about [launches](#launches).
 
 It is not about [`warden launch`](agent-usage.md#standalone-launcher), which an agent uses with [policies of its
@@ -51,8 +51,7 @@ name, and `app_id` is its ID.
    ```
 
 The role says for how long you trust the app, and the enrolment what it may ask for. Neither gives access.
-Once a launcher can ask for something, a call outside its enrolment will be refused without asking you. One
-inside it will still need your approval or a rule.
+A call outside its enrolment is refused without asking you. One inside it waits for your answer.
 
 ## The enrolment
 
@@ -146,8 +145,9 @@ It fails for a controller that is unknown or revoked: what you revoked is not ha
 ## Launches
 
 A launch is one run of one session: the app tells warden "this is session X of project Y, run by this tool",
-and gets a credential for it. **A launch gives no access.** Today its credential renews and closes it, and
-has warden [describe a call](#describing-a-call). No call of a launch asks for anything yet, so none is judged.
+and gets a credential for it. **A launch gives no access.** Its credential renews and closes it, and has warden
+[describe a call](#describing-a-call), [ask you for it](#asking-for-a-call), and [say what became of
+it](#watching-and-withdrawing-a-call).
 
 [The agent protocol](agent-protocol.md#launches-of-a-trusted-app) has the fields, the answers and the errors.
 
@@ -230,8 +230,8 @@ too. So three more limits hold, with the same answer, before anything is read:
 The answer to the registration holds the credential, `wdl_` and 43 more characters.
 
 - **It is shown once.** Warden stores only its SHA-256 digest, and cannot give it back.
-- **Keep it like a password.** Whoever holds it acts as that launch. Today that means renewing and closing it,
-  and having calls described. Once a launch can ask for something, whoever holds it will make that launch's calls.
+- **Keep it like a password.** Whoever holds it acts as that launch: they renew and close it, have calls described,
+  ask you for calls in its name, and watch and withdraw those.
 - It is of one launch. It opens no other launch and no other call of warden.
 - If it is lost, also because the answer never arrived, let the lease run out and register a new generation.
 
@@ -286,6 +286,7 @@ the body.
 | Status and code | Why |
 | --- | --- |
 | `400` `invalid` | The body is not a call as warden describes it, is longer than 64 KiB, or has the ID of something else as its nonce |
+| `400` `not_configured` | Warden has no [GitHub App](github-app.md) to make the call with. Asking again changes nothing |
 | `403` `denied` | Warden does not take this call, or its permissions or its body are not what warden finds |
 | `404` `not_found` | The generation is not the one of the credential |
 | `409` `conflict` | The nonce names another call of the app, also one of another launch |
@@ -300,6 +301,44 @@ refused calls as `calls_refused`: the first in a minute, and the count of the re
 
 If the body has only its size and SHA-256, the permissions of a call of GraphQL are those that the app states: the
 broker does not have the bytes yet.
+
+### Watching and withdrawing a call
+
+`POST /v1/launch/status` says where a call stands, and `POST /v1/launch/cancel` withdraws one that waits. Both take the
+credential, the `generation` of the launch and the ID of the `operation` that `create` gave, and answer alike:
+
+```text
+{"generation":"22222222222222222222222222222222","operation":"33333333333333333333333333333333","wait":30}
+
+{"status":"cancelled","request":"44444444444444444444444444444444",
+ "ended":{"by":"agent","reason":"the launcher withdrew it"}}
+```
+
+With `wait`, 0 to 30 seconds, `status` answers once something changes or the time is over. Without it, it answers at once.
+`cancel` ignores it. 16 calls of one app can wait at a time; one more gets `429` `busy`, and counts as listening.
+
+| `status` | `ended.by` | What happened |
+| --- | --- | --- |
+| `pending` | | It waits for you |
+| `denied` | `owner` | You denied it |
+| `expired` | `no answer` | Nobody answered in time. The time ends with the lease as it was when the app asked |
+| `cancelled` | `agent` | The launcher withdrew it. The word is that of the agents' requests |
+| `cancelled` | `caller timeout` | The launcher asked where the call stands, and then not for two minutes |
+| `cancelled` | `launch closed`, `launch not renewed` | Its launch ended |
+| `cancelled` | `broker restarted` | Warden restarted, and does not hold the call any more. The launch goes on, so ask again with a new nonce |
+| `cancelled` | `not notified` | Warden could not notify you |
+
+**A launcher that wants an answer keeps asking.** Once it has asked for the first time, the call ends two minutes after
+the last `status`, also if that waited. One that it never asked about waits until it expires.
+
+- Withdrawing the same call again gives the same answer. One that you decided stays as it is.
+- A call that ended gives its place back, for the limits of 8 and 128 that wait. You cannot answer it any more.
+- **Both work after the launch ended**, so that the launcher learns what became of its calls, and also when the project is
+  not enrolled any more. An app without the role gets `410` `launch_over` from `status`. Withdrawing works without the role
+  too, and when warden's clock or audit log is unusable.
+- `404` `not_found` is the one answer for a call of another launch, of another app or of an agent, and for one that never
+  was.
+- `503` `unconfirmed` from `cancel` means that the call may have been withdrawn: `status` says so.
 
 ### The lease
 

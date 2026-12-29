@@ -418,6 +418,22 @@ async fn a_call_that_failed_can_be_asked_for_again() {
     until_rung(&broker, before.rung + 1).await;
 }
 
+/// No call can be made then, and asking again changes nothing, so the app is not told to.
+#[tokio::test]
+async fn a_broker_without_a_github_app_says_so() {
+    let broker = TestBroker::new().await;
+    let (_, launch) = with_calls(&broker, "desk-app").await;
+    let before = left(&broker).await;
+    broker.backend.set_github_app(None);
+    let answer = create_new(&broker, &launch).await;
+    refused(&answer, StatusCode::BAD_REQUEST, "not_configured");
+    let said = warden_broker_proto::github_token::NOT_CONFIGURED;
+    assert_eq!(answer.json()["error"], said);
+    assert_eq!(requests(&broker).await, before.requests);
+    assert_eq!(broker.capture.rung().len(), before.rung);
+    assert!(!broker.holds_calls());
+}
+
 /// The owner is not shown in which form GitHub answers, so the app cannot choose it.
 #[tokio::test]
 async fn a_call_for_another_answer_than_json_is_not_described() {

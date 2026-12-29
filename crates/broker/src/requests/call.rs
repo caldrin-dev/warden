@@ -22,6 +22,7 @@ use crate::launcher::enrolment::{self, Enrolled};
 use crate::launcher::words::summary;
 use crate::notify::doorbell;
 use crate::operation::principal;
+use crate::policy::PolicyError;
 use warden_broker_proto::launch::LIVE_SECS;
 
 /// Why there is no answer to an app that asks for a call.
@@ -33,6 +34,9 @@ pub(crate) enum NotAsked {
     /// Its nonce names this very call, which does not wait any more.
     #[error("the call with this nonce {0}: to ask again, use a new nonce")]
     Over(String),
+    /// The broker has no GitHub App to make it with.
+    #[error("{}", warden_broker_proto::github_token::NOT_CONFIGURED)]
+    NotConfigured,
     #[error(transparent)]
     Failed(#[from] RequestError),
 }
@@ -107,8 +111,8 @@ impl Requests {
         };
         let again = Named::new(&asked)?;
         let failure = match self.ask_for_call(state, launch, row, asked, named).await {
-            Ok(waiting) => return Ok(waiting),
-            Err(e) => e,
+            Err(NotAsked::Failed(e)) => e,
+            done => return done,
         };
         // The same call may have been asked for at the same time, and this one was then refused for
         // its nonce or for the place that the other took.
@@ -180,7 +184,7 @@ impl Requests {
         row: &Enrolled,
         asked: CreateCall,
         named: Named,
-    ) -> Result<Decided, RequestError> {
+    ) -> Result<Decided, NotAsked> {
         let app = launch.app();
         let now = self.clock.usable_now();
         let now = now.ok_or(RequestError::Internal("no clock for a call"))?;
@@ -189,7 +193,14 @@ impl Requests {
         let admitted = self
             .admit_call((&app.id, launch.generation()), row.revision)
             .await?;
-        let github = self.backend.github_app(asked.repository.owner()).await?;
+        let github = self
+            .backend
+            .github_app(asked.repository.owner())
+            .await
+            .map_err(|e| match e {
+                PolicyError::NoGithubApp => NotAsked::NotConfigured,
+                e => RequestError::from(e).into(),
+            })?;
         let access = CallAccess {
             app: app.id.clone(),
             project: launch.project().clone(),
@@ -248,7 +259,7 @@ impl Requests {
         };
         let this = self.clone();
         // Insert and ring as one detached unit, as for any other request.
-        detached(&self.background, async move { this.store_call(new).await }).await
+        Ok(detached(&self.background, async move { this.store_call(new).await }).await?)
     }
 
     async fn store_call(&self, new: NewCall) -> Result<Decided, RequestError> {

@@ -705,7 +705,7 @@ can close its own launch after policy removal while still enrolled.
 #### Launches of a trusted app
 
 A [trusted app](launchers.md#launches) with the role `launcher` registers launches of its own. A launch gives no
-access, and no call of a launch is judged or made yet, only [described](#describing-a-call). Bodies are JSON with `Content-Type: application/json`.
+access. A call of it can be [described](#describing-a-call), asked for, watched and withdrawn, and nobody can approve one yet. Bodies are JSON with `Content-Type: application/json`.
 Unlike on other routes, an unknown field is refused. The launch protocol of these routes is `3`. The
 `launch_protocol` of [`/v1/info`](#get-v1info) is that of `warden launch`, and says nothing about them.
 
@@ -716,6 +716,11 @@ Unlike on other routes, an unknown field is refused. The launch protocol of thes
 | `POST /v1/launch/close` | The launch's credential, or the app signing as itself | `{"generation":"…"}` | 204 |
 | `POST /v1/launch/describe` | The launch's credential | [A call](#describing-a-call) | 200 with its description |
 | `POST /v1/launch/create` | The launch's credential | That description, `generation` and `nonce` | 200 with [what became of it](launchers.md#asking-for-a-call) |
+| `POST /v1/launch/status` | The launch's credential | `{"generation":"…","operation":"…","wait":30}`, `wait` optional | 200 with [where the call stands](launchers.md#watching-and-withdrawing-a-call), after a change or `wait` seconds |
+| `POST /v1/launch/cancel` | The launch's credential | As for `status` | The same, once the call is withdrawn |
+
+`create`, `status` and `cancel` have the errors that [Launchers](launchers.md#asking-for-a-call) lists. An agent that calls
+them has [other bodies and answers](#launcher-operations).
 
 The body of a registration has all of these fields:
 
@@ -821,14 +826,14 @@ refused if the audit log cannot take the entry.
 #### Describing a call
 
 `POST /v1/launch/describe`, with the credential of an app's launch, says what a call of GitHub's API does and which
-permissions it needs. Nobody can ask for the call yet. The body is the call, a JSON object of at most 2 MiB:
+permissions it needs. That is what [asks for the call](launchers.md#asking-for-a-call). The body is the call, a JSON object of at most 2 MiB:
 
 | Field | | |
 |---|---|---|
 | `repository` | required | `owner/name`, in lower case |
 | `method`, `path` | required | The path is below `/repos/<repository>`, or `/graphql` for a `POST`. |
 | `query` | optional | Without the question mark, only for a `GET` |
-| `accept` | optional | A media type of GitHub for JSON, or for a `GET` one for a diff, a patch or a raw file |
+| `accept` | optional | A media type of GitHub for JSON. Any other is refused with 400 `media_type` |
 | `body_b64` | optional | The JSON body, in standard base64 |
 
 An unknown field, or one that is there twice, is refused. The `Content-Type` is not looked at. For the example in

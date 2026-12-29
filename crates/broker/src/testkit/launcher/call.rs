@@ -1,5 +1,6 @@
-//! Calls that a [`TestLauncher`] asks for. The broker describes one, but no route takes one yet, so
-//! these are stored as one would store them.
+//! Calls that a [`TestLauncher`] asks for: through the routes, by what [`TestLaunch::asking`] gives,
+//! or stored as the route stores them, for any launch, path and right, and without the owner being
+//! notified.
 
 use axum::http::StatusCode;
 use base64::Engine as _;

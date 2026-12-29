@@ -213,6 +213,8 @@ fn not_told(e: RequestError) -> Refused {
 fn not_asked(e: NotAsked) -> Refused {
     let why = e.to_string();
     match e {
+        // As an agent is told that asks for a GitHub token. Asking again changes nothing.
+        NotAsked::NotConfigured => Refused::Coded(StatusCode::BAD_REQUEST, "not_configured", why),
         NotAsked::Conflict => Refused::Coded(StatusCode::CONFLICT, "conflict", why),
         NotAsked::Over(_) => Refused::Coded(StatusCode::CONFLICT, "decided", why),
         NotAsked::Failed(RequestError::CallLimited(_)) => {
