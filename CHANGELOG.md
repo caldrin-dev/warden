@@ -45,6 +45,10 @@ you have.
   signatures in 24 hours as `WARDEN_COMMIT_SIGNING_MAX_PER_DAY` says. The new audit entry `launch_commit_signed` has the
   SHA-256 of the commit and the fingerprint of the key, and is written before the launcher gets the signature.
 
+### Changed
+
+- The project page moved to [warden.caldrin.dev](https://warden.caldrin.dev/). The old address redirects to it.
+
 ## [0.40.0] - 2026-12-29
 
 **Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0021, with the

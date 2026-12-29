@@ -69,7 +69,6 @@ The paths that carry a rule:
 | `crates/hook` | the pure detection library behind `warden hook check`: no I/O |
 | `crates/demo` | the source-only local demo, excluded from images and release archives (`docs/demo.md`) |
 | `plugins/warden` | the Claude Code plugin: two hooks that run `warden hook`, no logic of its own; its version equals the workspace's |
-| `site/` | the landing page on GitHub Pages: static HTML and CSS, no scripts, no external resources. It names no version and leaves setup commands to the README, so a release does not touch it |
 | `fuzz` | its own workspace, on its own nightly: `fuzz/AGENTS.md` |
 | `scripts/` | CI guards, UI check tools and release signing: each script documents its usage |
 
@@ -215,9 +214,8 @@ of untrusted input, or when a fuzz run fails. Also from outside `fuzz/`:
 - When behaviour changes, update the docs in the same pull request: the
   README, `docs/configuration.md`, `docs/deployment.md`,
   `docs/agent-usage.md`, `docs/agent-protocol.md`, `docs/building.md`,
-  `docs/upgrading.md`, `docs/interfaces.md`, `docs/threat-model.md`,
-  `docs/assurance-case.md` and `site/index.html` must stay consistent with the
-  code. A change that moves a risk also updates `docs/security-assessment.md`
+  `docs/upgrading.md`, `docs/interfaces.md`, `docs/threat-model.md` and
+  `docs/assurance-case.md` must stay consistent with the code. A change that moves a risk also updates `docs/security-assessment.md`
   and its date.
 - **Approval UI pages** follow `docs/design-language.md`. Render and
   screenshot them with `scripts/screenshot-pages.sh <out-dir>` at the sizes
