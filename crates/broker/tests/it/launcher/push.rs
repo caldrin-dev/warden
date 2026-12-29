@@ -270,6 +270,17 @@ async fn a_push_goes_to_the_described_branch_only() {
         let asked = with(&pushing(&launch, &bytes), field, value);
         is_not_taken(field, &broker, &upstream, &launch, (&asked, &bytes)).await;
     }
+    let reference = format!("refs/heads/{BRANCH}");
+    for (what, update) in [
+        ("another branch sent", (OLD, NEW, "refs/heads/topic/b")),
+        ("another old commit sent", (other.as_str(), NEW, &reference)),
+        ("a new branch sent", (ZERO, NEW, &reference)),
+        ("another new commit sent", (OLD, &other, &reference)),
+    ] {
+        let sent = commands(&[update], CAPABILITIES);
+        let asked = pushing(&launch, &sent);
+        is_not_taken(what, &broker, &upstream, &launch, (&asked, &sent)).await;
+    }
     // Nor do other bytes than those that were described make it, or those of another kind.
     let fetch = b"rpc\n0014command=ls-refs\n00010000".as_slice();
     let mut longer = bytes.clone();
