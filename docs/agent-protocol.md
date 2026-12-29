@@ -646,6 +646,7 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
 | `POST /v1/launch/renew` | Only for the credential of an [app's launch](#launches-of-a-trusted-app): renew its lease. |
 | `POST /v1/launch/close` | Permanently retire this identity's launch generation. Also for an [app's launch](#launches-of-a-trusted-app). |
 | `POST /v1/launch/describe` | Only for the credential of an [app's launch](#launches-of-a-trusted-app): [what a call of GitHub does](#describing-a-call), read from its bytes. |
+| `POST /v1/launch/check` | Only for a [trusted app](#launches-of-a-trusted-app) that is a launcher: [which calls a rule would approve now](launchers.md#calls-that-never-ask-you). |
 | `POST /v1/launch/use/{operation}` | Only for the credential of an [app's launch](#launches-of-a-trusted-app): [send the call that the owner approved](launchers.md#using-a-call), once. |
 | `POST /v1/requests[?partial=1]` | Ask for access. |
 | `GET /v1/requests` | The agent's own pending requests. |
@@ -719,6 +720,7 @@ refused. The launch protocol of these routes is `3`. The
 | `POST /v1/launch/close` | The launch's credential, or the app signing as itself | `{"generation":"…"}` | 204 |
 | `POST /v1/launch/describe` | The launch's credential | [A call](#describing-a-call) | 200 with its description |
 | `POST /v1/launch/create` | The launch's credential | That description, or [a git fetch](launchers.md#fetching-with-git) or [push](launchers.md#pushing-with-git), [a call to a service](launchers.md#calling-a-service), [a command over SSH](launchers.md#running-a-command-over-ssh) or [a commit to sign](launchers.md#signing-a-commit), with `generation` and `nonce` | 200 with [what became of it](launchers.md#asking-for-a-call) |
+| `POST /v1/launch/check` | The app, signing as itself | [`project`, `repository`, `calls`](launchers.md#calls-that-never-ask-you), and `session`, optional. At most 64 KiB | 200 with a list, one entry for each call |
 | `POST /v1/launch/status` | The launch's credential | `{"generation":"…","operation":"…","wait":30}`, `wait` optional | 200 with [where the call stands](launchers.md#watching-and-withdrawing-a-call), after a change or `wait` seconds |
 | `POST /v1/launch/cancel` | The launch's credential | As for `status` | The same, once the call is withdrawn |
 | `POST /v1/launch/use/{operation}` | The launch's credential | The exact bytes of the approved call, as `application/octet-stream`, at most 2 MiB, or 16 MiB for a git fetch or push and 256 KiB for a commit | 200 with the `status` of GitHub or of the service, `headers`, `body_b64` and `redactions`, for a command over SSH with its exit code as `status`, `stdout_b64` and `stderr_b64`, for a commit with its `signature`, the ID of the signed `commit` and the `public_key`, or, for a git fetch or push, [git's answer as a stream](launchers.md#fetching-with-git), for which the request has to be HTTP/1.1 or later |
@@ -727,8 +729,10 @@ refused. The launch protocol of these routes is `3`. The
 `not_sent` that nothing was sent, also as the service could not be connected to. After `429` `busy` the approval can still be used. The table of
 errors below is not for it.
 
-`create` answers `waiting`, `refused`, or, for a nonce whose call was approved and can still be sent, `approved` with
-`use_before`. `status` and `cancel` answer [a status](launchers.md#watching-and-withdrawing-a-call); `approved` has
+`create` answers `waiting`, `refused`, or, for a call that a rule approves and for a nonce whose call was approved and
+can still be sent, `approved` with `use_before`. It takes the optional field `without_rule`, `ask` or `refuse`: with
+`refuse` it [never answers `waiting`](launchers.md#calls-that-never-ask-you). `status` and
+`cancel` answer [a status](launchers.md#watching-and-withdrawing-a-call); `approved` has
 `use_before`.
 
 `create`, `status` and `cancel` have the errors that [Launchers](launchers.md#asking-for-a-call) lists. An agent that calls
@@ -817,11 +821,11 @@ its own launches, also of a project that is not enrolled any more.
 |---|---|---|
 | 400 | `invalid` | The body is missing or not JSON, has a missing, unknown or wrong field, or lacks its `Content-Type`. For a renewal, or a close, status or cancel with the credential, also a body over 16 KiB. |
 | 401 | `unauthorized` | The credential is missing, unknown, malformed or repeated, or a call with the credential has a query. |
-| 403 | `not_enrolled` | Register, renew, describe, create: nothing is enrolled for the project. |
+| 403 | `not_enrolled` | Register, renew, describe, create, check: nothing is enrolled for the project. |
 | 404 | `not_found` | Close: the app has no such launch, or it is not the credential's own. |
 | 409 | `conflict` | The generation was registered before, or the session has another project or provider. |
 | 410 | `launch_over` | Renew, describe, create: the launch was closed, its lease is over, or the app is no launcher. Register a new one. Status: the app is no launcher. |
-| 429 | `busy` | Register: a limit is reached, which `error` names. Close a launch first, or try again later. There is no `Retry-After`. |
+| 429 | `busy` | Register, check: a limit is reached, which `error` names. Close a launch first, or try again later. There is no `Retry-After`. |
 | 503 | `unavailable` | Nothing changed: the database or the audit log failed, the enrolment cannot be read, or the clock was set back to before the launch began. For a registration, also a secret backend that does not answer within 20 seconds or fails as said under the registration, or an enrolment that changed meanwhile: the same generation can be registered again. For a renewal, describe, create and status, also an unusable clock. Try again. |
 | 503 | `unconfirmed` | The change may have been made. After a registration, use a new generation. A renewal or a close can be sent again. |
 

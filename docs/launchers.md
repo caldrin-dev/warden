@@ -306,6 +306,8 @@ push](#pushing-with-git) are asked for without describing them first. The answer
 - `approved`, only for a nonce that was used before, once [you approved](#deciding-a-call) its call and while that
   can still be sent: the IDs of the request and the operation, and `use_before`.
 - `refused`, with the reason `not_enrolled`: the project may not ask for this call. Nobody is notified.
+- `refused`, with the reason `no_rule`, only for a launcher that [never asks you](#calls-that-never-ask-you): no rule
+  approves the call. Nobody is notified.
 
 The notification's title names the app, the repository, the method and the path, a long one shortened. Under it
 are `project (from the launcher)` and `session (from the launcher)`. It has no query and no body. The title has no
@@ -345,7 +347,8 @@ The limits, each with `429` `busy`:
 
 Only calls of the app count, and none of an agent. The audit log has calls refused for the enrolment or a limit, other
 than that of the bodies, as `calls_refused`: the first in a minute, and the count of the rest, in the fields
-`not_enrolled`, `waiting` (the 8 of a launch), `room` (the calls that warden holds for the app), `lookups` and `rate`.
+`not_enrolled`, `waiting` (the 8 of a launch), `room` (the calls that warden holds for the app), `lookups` and `rate`,
+and in `no_rule` those of a launcher that [never asks you](#calls-that-never-ask-you).
 Bytes [handed over](#using-a-call) that do not make the approved call are counted the same way, apart from those, as
 `mismatched`: the first in a minute also goes to the server's log, with the app and the operation.
 
@@ -483,6 +486,68 @@ further call until 00:00 UTC, and are told so once that day. The [other limits](
 The one on [lookups](#registering) comes first: 1,024 in 15 minutes for all sessions of an app together. So one session
 that calls in a loop under a rule can use them up, and then warden refuses the calls of every session of the app until
 lookups are older than 15 minutes.
+
+### Calls that never ask you
+
+A launcher that runs with nobody at the screen, such as a nightly job, gains nothing from a call that waits: it only
+runs into its own time limit. Such a launcher adds `"without_rule":"refuse"` to a call that it [asks
+for](#asking-for-a-call). A [rule](#always-approving-a-kind-of-call) that you saved then approves the call as always. If
+none does, the answer is `refused` with the reason `no_rule`, at once:
+
+- You are not asked, and the call is not on **Pending**.
+- It takes no place among the calls that wait, and does not count as a new call of the app.
+- Its nonce stays free, so the same call can be asked for again with it once there is a rule.
+
+It is also `no_rule` if the rule is stopped while warden prepares the call, if the rule then needs review, and if its
+calls of the day are used up, which you are told once that day as for any rule. Without the field, or with `"ask"`, you
+are asked. Any other value is refused with `400` `invalid`. The field is a part of the call that the nonce names: the same
+nonce with another value is a `409` `conflict`. The audit log counts these refusals in `calls_refused`, in the field
+`no_rule`, which is left out when there are none.
+
+**To find out ahead**, before a job starts, the launcher sends `POST /v1/launch/check`, signed by its own key as for a
+[registration](#registering). It needs no launch:
+
+```json
+{"project":"0123456789abcdef0123456789abcdef",
+ "session":"11111111111111111111111111111111",
+ "repository":"example/service",
+ "calls":[{"kind":"github","method":"POST","path":"/repos/example/service/issues","right":"issues:write"},
+          {"kind":"push","branch":"topic/fix"},
+          {"kind":"commit"}]}
+```
+
+`calls` has 1 to 20 calls, each with only what it does: `github` with `method`, `path` and `right`, `fetch`, `push_refs`,
+`push` with `branch`, `api` with `service`, `method` and `path`, `ssh` with `target` and `user`, or `commit`. `session` can
+be left out. Then no rule for one session covers a call. The answer has one entry for each call, in the same order:
+
+```json
+[{"covered":true,"rule":"77777777777777777777777777777777"},
+ {"covered":false,"reason":"no_rule"},
+ {"covered":false,"reason":"not_enrolled"}]
+```
+
+| Entry | What asking for the call now would give |
+|---|---|
+| `covered` with a `rule` | That rule approves it. |
+| `no_rule` | You are asked, or it is refused if the launcher says so. |
+| `not_enrolled` | It is refused: the project may not ask for it. |
+| `covered` is `false`, without a `reason` | An error that no rule changes: warden takes no such call, or does not have the service, SSH target, GitHub App or signing key for it. Asking for the call says which. |
+
+**A check promises nothing.** You can stop a rule, or its calls of the day can be used up, before the call is asked for.
+Each call is looked at by itself, so 20 can be `covered` by a rule that has one call left today. A check also knows only
+what a call does: the service can still refuse its query, headers or body, and the bytes of a GraphQL call can need other
+permissions. So send `without_rule` with the call itself too.
+
+A check asks nobody, stores nothing, writes no audit entry, takes no call from a rule and stops none. It does count
+against the [lookups](#registering) of the app: one for each call that a rule covers, as warden then reads where the call
+goes, just as when the call is asked for. So a launcher that checks all the time has fewer left for its calls.
+
+| Status and code | Why |
+| --- | --- |
+| `400` `invalid` | Not such a body, or none or more than 20 calls |
+| `403` `not_enrolled` | Nothing is enrolled for this launcher in the project. A project of another launcher gets the same answer as one that does not exist |
+| `429` `busy` | The app has no lookup left, or 2 of the app or 4 of all apps are under way |
+| `503` `unavailable` | The secret backend or the database failed, or the whole check took longer than 20 seconds. Nothing is said of any call |
 
 ### Using a call
 

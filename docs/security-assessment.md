@@ -1,5 +1,13 @@
 # Security assessment
 
+**2026-12-29, a launcher can check ahead what a rule covers.** `POST /v1/launch/check` says of up to 20 calls whether a rule
+of this app would approve them now, and `without_rule` on `POST /v1/launch/create` has a call refused when none does. Both
+decide with the code that decides on a call, so a check says no more than asking would: the ID of a rule of the same app,
+and the same `403` for a project of another app as for one that does not exist. It changes no rule, takes no use of one and
+stores nothing. Its reads of the secret backend count among the lookups of the app. New point: a check writes no audit
+entry and rings nobody, so a stolen launcher key can look for what the rules of its app allow without being noticed. A
+call that a rule approves rings nobody either, but it is in the audit log. No rating changes.
+
 **2026-12-29, a rule can approve the calls of a launcher.** The owner can save an automatic approval rule with the
 approval of a launcher's call. **This is the first time that a launcher gets access without the owner being asked.** A rule
 covers one permission: GitHub rights at their exact level, fetching, pushing to the prefixes enrolled at that time, one

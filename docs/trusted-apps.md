@@ -115,7 +115,8 @@ An app is not an agent. Every other call of the agent API that asks who is calli
 agent with the same. Those under `/v1/approver/` are for an approval screen, and
 [have a document of their own](approver-devices.md#enrolling): an app that does not hold that role now gets
 `403 {"error":"forbidden"}`. A launcher also calls `/v1/launch/register` and `/v1/launch/close`, which agents
-use for [launches of their own](agent-protocol.md#trusted-launcher-registration), and the credential of its
+use for [launches of their own](agent-protocol.md#trusted-launcher-registration), and
+[`/v1/launch/check`](launchers.md#calls-that-never-ask-you), which is only for launchers. The credential of its
 launch calls [`/v1/launch/renew`, `close`, `describe`, `create`, `status` and
 `cancel`](agent-protocol.md#launches-of-a-trusted-app). The call below is
 for every app:
