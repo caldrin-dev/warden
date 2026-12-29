@@ -16,9 +16,9 @@ use zeroize::Zeroizing;
 use crate::issuer::Issuer;
 
 use super::{
-    ApiSecretPolicy, CaKey, CommitSigner, CommitSigningKey, GithubAppKey, GithubPermissionPolicy,
-    LoginSecret, PolicyError, RelayCredential, ReleaseAppKey, ReleaseSigningKey, SecretBackend,
-    SecretValue, SshTarget, not_a_relay_target,
+    ApiSecretPolicy, CaKey, CommitSigner, CommitSigningKey, CommitSigningPolicy, GithubAppKey,
+    GithubPermissionPolicy, LoginSecret, PolicyError, RelayCredential, ReleaseAppKey,
+    ReleaseSigningKey, SecretBackend, SecretValue, SshTarget, not_a_relay_target,
 };
 
 const TARGET_TAG: &str = "warden:ssh-target";
@@ -687,7 +687,9 @@ impl SecretBackend for OnePasswordConnect {
         Ok(self.keys_for_a_commit(true).await?.compared())
     }
 
-    async fn commit_signer(&self) -> Result<CommitSigner, PolicyError> {
+    async fn commit_signer_with_policy(
+        &self,
+    ) -> Result<(CommitSigningPolicy, Result<CommitSigner, PolicyError>), PolicyError> {
         self.read_commit_signer().await
     }
 

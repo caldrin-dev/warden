@@ -17,26 +17,42 @@ pub(super) async fn policy(state: &AppState) -> Result<Option<CommitSigningPolic
     let key = state.backend.commit_signing_key_of_its_own().await;
     match key.and_then(|key| key.policy()) {
         Ok(policy) => Ok(Some(policy)),
-        Err(PolicyError::NoCommitSigningKey) => Ok(None),
-        Err(e @ PolicyError::CommitSigningKey(_)) => {
-            // It says what is wrong with the item, and nothing of the key.
-            tracing::warn!(error = %e, "no commit is signed for a launcher");
-            Ok(None)
-        }
-        Err(e) => Err(e),
+        Err(e) => no_key(e).map(|()| None),
     }
 }
 
-/// The name and the email address for whom that key signs, as a commit has them, if its item says so.
+/// That there is no key that warden can sign with, if `e` says that.
+///
+/// # Errors
+/// `e`, if it says anything else.
+fn no_key(e: PolicyError) -> Result<(), PolicyError> {
+    match e {
+        PolicyError::NoCommitSigningKey => Ok(()),
+        PolicyError::CommitSigningKey(_) => {
+            // It says what is wrong with the item, and nothing of the key.
+            tracing::warn!(error = %e, "no commit is signed for a launcher");
+            Ok(())
+        }
+        e => Err(e),
+    }
+}
+
+/// That key, and the name and the email address for whom it signs, as a commit has them, if its
+/// item says so. Both are of one reading of the item.
 ///
 /// # Errors
 /// Those of the backend.
-pub(super) async fn signer(state: &AppState) -> Result<Option<String>, PolicyError> {
-    match state.backend.commit_signer().await {
-        Ok(CommitSigner { name, email, .. }) => Ok(Some(format!("{name} <{email}>"))),
-        // The registration of a launch logs why.
-        Err(PolicyError::NoCommitSigningKey | PolicyError::CommitSigningKey(_)) => Ok(None),
-        Err(e) => Err(e),
+pub(super) async fn policy_and_signer(
+    state: &AppState,
+) -> Result<Option<(CommitSigningPolicy, Option<String>)>, PolicyError> {
+    match state.backend.commit_signer_with_policy().await {
+        Ok((policy, signer)) => {
+            // The registration of a launch logs why there is none.
+            let named = signer.ok();
+            let named = named.map(|CommitSigner { name, email, .. }| format!("{name} <{email}>"));
+            Ok(Some((policy, named)))
+        }
+        Err(e) => no_key(e).map(|()| None),
     }
 }
 

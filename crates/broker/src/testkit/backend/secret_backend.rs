@@ -7,9 +7,10 @@ use warden_broker_proto::{SecretName, TargetName};
 
 use super::{CaState, FakeBackend};
 use crate::policy::{
-    ApiSecretPolicy, CaKey, CommitSigner, CommitSigningKey, GithubAppKey, GithubPermissionPolicy,
-    PolicyError, RelayCredential, ReleaseAppKey, ReleaseSigningKey, SecretBackend, SecretValue,
-    SshMode, SshTarget, TailscaleTarget, check_distinct, not_a_relay_target,
+    ApiSecretPolicy, CaKey, CommitSigner, CommitSigningKey, CommitSigningPolicy, GithubAppKey,
+    GithubPermissionPolicy, PolicyError, RelayCredential, ReleaseAppKey, ReleaseSigningKey,
+    SecretBackend, SecretValue, SshMode, SshTarget, TailscaleTarget, check_distinct,
+    not_a_relay_target,
 };
 
 #[async_trait]
@@ -275,7 +276,9 @@ impl SecretBackend for FakeBackend {
         CommitSigningKey::new(key.ok_or(PolicyError::NoCommitSigningKey)?)
     }
 
-    async fn commit_signer(&self) -> Result<CommitSigner, PolicyError> {
+    async fn commit_signer_with_policy(
+        &self,
+    ) -> Result<(CommitSigningPolicy, Result<CommitSigner, PolicyError>), PolicyError> {
         let policy = self.commit_signing_key_of_its_own().await?.policy()?;
         let tagger = self
             .commit_tagger
@@ -283,7 +286,8 @@ impl SecretBackend for FakeBackend {
             .map_err(|_| PolicyError::Unavailable("fake backend lock poisoned".to_owned()))?
             .clone();
         let missing = "item \"commit-signing\": field \"tagger_name\" is missing or empty";
-        CommitSigner::new(policy, tagger.ok_or_else(|| missing.to_owned()))
+        let signer = CommitSigner::new(policy.clone(), tagger.ok_or_else(|| missing.to_owned()));
+        Ok((policy, signer))
     }
 
     async fn api_secret(&self, name: &SecretName) -> Result<ApiSecretPolicy, PolicyError> {

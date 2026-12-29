@@ -131,10 +131,8 @@ pub(crate) async fn destination_to_ask(
             })
         }
         Call::Commit { .. } => {
-            let reading =
-                async { Ok((commit::policy(state).await?, commit::signer(state).await?)) };
-            let (policy, signer) = in_time(reading).await?;
-            let policy = policy.ok_or(NoDestination::NoKey)?;
+            let found = in_time(commit::policy_and_signer(state)).await?;
+            let (policy, signer) = found.ok_or(NoDestination::NoKey)?;
             Ok(Destination {
                 digest: destination(api, &call.action(), &policy.destination_digest()),
                 address: Some(policy.key_fingerprint),

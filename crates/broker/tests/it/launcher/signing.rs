@@ -332,6 +332,21 @@ async fn the_owner_is_told_that_the_committer_is_not_the_signer() {
     }
 }
 
+/// The key and whom it signs for are of one reading of its item, so that a change cannot pair the
+/// one with the other's.
+#[tokio::test]
+async fn asking_reads_the_signing_key_once() {
+    let broker = TestBroker::new().await;
+    let (_launcher, launch) = signer(&broker).await;
+    broker
+        .backend
+        .set_commit_tagger("Release Bot", "bot@example.com");
+    let before = broker.backend.commit_signing_reads();
+    let (asked, _) = a_commit(&launch);
+    wait_for_owner(&broker, &launch, &asked).await;
+    assert_eq!(broker.backend.commit_signing_reads() - before, 1);
+}
+
 /// The page and what refreshes it say the same of one that is approved.
 #[tokio::test]
 async fn access_does_not_say_that_a_signature_is_sent() {
