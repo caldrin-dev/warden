@@ -1,5 +1,6 @@
 //! A call of a service that the broker has a credential for: what of it can be asked for, and what
-//! its bytes make. The rules for what may be sent are those of [`proxy::check`], as for every caller.
+//! its bytes make. The rules for what may be sent are those of [`check`](crate::proxy::check), as for
+//! every caller.
 
 use warden_broker_proto::SecretName;
 use warden_broker_proto::launch::call::{Call, Shown};
