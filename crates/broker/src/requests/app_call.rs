@@ -60,7 +60,14 @@ impl Requests {
     ) -> Result<Destination, RequestError> {
         match access {
             Access::Call(call) => Ok(Destination::Call(self.app_call_of(id, call)?)),
-            _ => self.destination(agent, access).await,
+            Access::Ssh { .. }
+            | Access::Api { .. }
+            | Access::CommitSigning {}
+            | Access::GithubToken(_)
+            | Access::Release { .. }
+            | Access::Operation(_)
+            | Access::Permission(_)
+            | Access::TrustedApp(_) => self.destination(agent, access).await,
         }
     }
 }

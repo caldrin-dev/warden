@@ -163,6 +163,9 @@ call's bytes and of the shown parts. It never stores the query or the body, whic
 request waits. That SHA-256 has no salt, so whoever sees it can confirm a guess of the bytes. While the call waits,
 its query and its body pass through the approval page and, on an approver device, through the approval screen app,
 which can read them. The device verifies the broker's signature over what it shows, so the app cannot change it.
+The audit entry of a decision on a device, `device_decision`, keeps the message that the device signed. That has the
+SHA-256 of the whole text that it showed, the query and the body included, and no salt either. So whoever reads the
+audit log can confirm a guess of a short body for as long as the log is kept, as for the requests of agents.
 
 What the launcher wrote, which is the labels of the project and of the session, the method, path, query and body,
 stands only under labels that end in `(from the launcher)`, with line breaks, invisible and direction-changing

@@ -50,7 +50,13 @@ impl Eligibility {
         match view.destination {
             Destination::TrustedApp(_) => return Self::PasskeyOnly,
             Destination::Call(_) => return Self::AppCall,
-            _ => {}
+            Destination::Ssh(_)
+            | Destination::Api(_)
+            | Destination::CommitSigning(_)
+            | Destination::GithubToken(_)
+            | Destination::Release(_)
+            | Destination::Operation(_)
+            | Destination::Permission(_) => {}
         }
         // A renewal without a part of the default is a part too.
         let whole = view.api.is_none()

@@ -250,7 +250,8 @@ pub(in crate::api) async fn cancel(State(state): State<AppState>, request: Reque
     }
 }
 
-/// Withdraw a call that the launch asked for, if it waits, and tell its app where it stands. This
+/// Withdraw a call that the launch asked for, if it waits or if it was approved and not sent, and
+/// tell its app where it stands. This
 /// only ends something, so it works as closing the launch does: without a usable clock, the audit
 /// log, the enrolment or the role, and once the launch is over.
 async fn cancel_by_launch(

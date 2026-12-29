@@ -200,8 +200,8 @@ Reading a statement decides nothing and changes nothing.
 
 These are `{"error","code"}`. Any other refusal has only `error`, [as for an enrolment](#errors), and
 `503` without a `code` while the broker cannot read its policy, which includes a target that was removed from it, or
-the GitHub App that would make a launcher's call, or while GitHub does not answer. The request still waits then. A call whose bytes the
-broker no longer holds is a `400`.
+the GitHub App that would make a launcher's call, or while GitHub does not answer. The request still waits then. A
+call whose bytes the broker no longer holds is a `400`.
 
 ## Getting a challenge
 
@@ -291,9 +291,9 @@ A malformed body is a `400` without a `code`, and uses up nothing.
 
 A failure in steps 5 to 7 is a `200` with a signed `outcome: refused`, and nothing was approved. The
 request was decided, withdrawn or expired, the policy or the destination changed, the broker could not read
-them just then, or only the passkey can approve it. A destination can change while the text stays the same, as with a new host key of a server: the
-decision holds the earlier `destination`, so it is refused too. If the request still waits, get the
-statement again.
+them just then, or only the passkey can approve it. A destination can change while the text stays the
+same, as with a new host key of a server: the decision holds the earlier `destination`, so it is refused
+too. If the request still waits, get the statement again.
 
 **`503` or `500` without a `code` can mean that the broker does not know** what became of the approval, such
 as when the database did not confirm the commit. There is no receipt then. The approver device says that the

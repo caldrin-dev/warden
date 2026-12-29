@@ -106,6 +106,29 @@ enum Asker {
 }
 
 impl Asker {
+    /// Whoever asks for `access`.
+    const fn of(access: &Access) -> Self {
+        match access {
+            Access::Call(_) => Self::Launcher,
+            Access::Ssh { .. }
+            | Access::Api { .. }
+            | Access::CommitSigning {}
+            | Access::GithubToken(_)
+            | Access::Release { .. }
+            | Access::Operation(_)
+            | Access::Permission(_)
+            | Access::TrustedApp(_) => Self::Agent,
+        }
+    }
+
+    /// What names the goal of its request.
+    const fn goal(self) -> &'static str {
+        match self {
+            Self::Agent => "reason",
+            Self::Launcher => launcher::words::GOAL,
+        }
+    }
+
     /// What the label of a line of its words ends in.
     const fn mark(self) -> &'static str {
         match self {
@@ -232,9 +255,10 @@ impl Lines {
 /// whoever asks for one checks that first.
 pub(crate) fn display(view: &PendingView) -> Result<Display, NoDisplay> {
     let request = &view.request;
-    let mut lines = match &request.access {
-        Access::Call(_) => Lines::of_launcher(),
-        _ => Lines::default(),
+    let asker = Asker::of(&request.access);
+    let mut lines = Lines {
+        asker,
+        ..Lines::default()
     };
     let asks = words::asks(&request.access, false);
     lines.say("title", format!("{} asks{asks}", view.agent));
@@ -281,11 +305,7 @@ pub(crate) fn display(view: &PendingView) -> Result<Display, NoDisplay> {
         ) => return Err(NoDisplay::Inconsistent),
     }
     lines.say("for", asked_for(view));
-    let goal = match &request.access {
-        Access::Call(_) => launcher::words::GOAL,
-        _ => "reason",
-    };
-    lines.quote(goal, request.goal.as_str());
+    lines.quote(asker.goal(), request.goal.as_str());
     if let Some(session) = &request.session {
         lines.quote("session", session.to_string());
     }
