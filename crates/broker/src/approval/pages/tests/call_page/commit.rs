@@ -13,11 +13,16 @@ pub(super) const FINGERPRINT: &str = "SHA256:example/of+a+fingerprint";
 pub(super) const SIGNS: &str = "<span>Warden signs this commit. It does not check what the commit \
                                 changes.</span></div>";
 
-/// A commit object with `message`, as git writes it.
-fn object(message: &str) -> String {
-    let (tree, parent) = ("1a".repeat(20), "2b".repeat(20));
+/// A commit object with `message` that follows `parents`, as git writes it.
+fn follows(parents: &[&str], message: &str) -> String {
+    let tree = "1a".repeat(20);
+    let parents: String = parents.iter().map(|id| format!("parent {id}\n")).collect();
     let who = "Builder <builder@example.com> 1800000000 +0000";
-    format!("tree {tree}\nparent {parent}\nauthor {who}\ncommitter {who}\n\n{message}\n")
+    format!("tree {tree}\n{parents}author {who}\ncommitter {who}\n\n{message}\n")
+}
+
+fn object(message: &str) -> String {
+    follows(&[&"2b".repeat(20)], message)
 }
 
 fn commit(message: &str) -> Call {
@@ -35,20 +40,38 @@ fn unshown() -> Call {
     }
 }
 
-fn longest() -> Call {
-    commit(&"Explain why the build was broken. ".repeat(200))
+/// One whose message has many lines and paragraphs.
+fn long() -> Call {
+    let paragraph = "The build was red since the runner lost its cache.\n\
+                     Restore the cache first, and only then start the tests.\n\
+                     - keep the old cache for a day\n\
+                     - remove what no branch uses\n\n";
+    commit(&["Fix the build\n\n", &paragraph.repeat(30)].concat())
+}
+
+fn merge() -> Call {
+    let parents = [&*"2b".repeat(20), &"3c".repeat(20)];
+    Call::Commit {
+        object: Shown::of(follows(&parents, "Merge branch 'topic/cache'").as_bytes()),
+    }
 }
 
 /// The commits that an approver device can show.
-pub(super) fn calls() -> [Call; 2] {
-    [commit("Fix the build"), commit("Fix <b>the</b> build")]
+pub(super) fn calls() -> [Call; 4] {
+    [
+        commit("Fix the build"),
+        commit("Fix <b>the</b> build"),
+        long(),
+        merge(),
+    ]
 }
 
 pub(super) fn pages() -> Vec<(&'static str, Html)> {
     let of = |call| page_of(&view(call));
     vec![
         ("approve-app-call-commit", of(commit("Fix the build"))),
-        ("approve-app-call-commit-long", of(longest())),
+        ("approve-app-call-commit-long", of(long())),
+        ("approve-app-call-commit-merge", of(merge())),
         ("approve-app-call-commit-unshown", of(unshown())),
         (
             "pending-app-call-commit-held",

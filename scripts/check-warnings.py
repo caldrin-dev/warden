@@ -26,6 +26,11 @@ long one. In large text the command may be further down, if the buttons are too,
 it found no such page of a command without input, of one whose input is shown
 or of one whose input is not.
 
+The page of a signature on a commit shows without scrolling its title, the badge that says that it can
+sign one commit, the line under it that says that nobody checks what the commit changes, and the first
+line of the commit. In large text the commit may be further down, if the buttons are too, after it. The
+run fails if it found no such page of a commit, of a merge or of a commit that is not shown.
+
 Where the buttons of the page of a launcher's call are pinned, their panel cuts no first line as the
 page opens: a labelled part of the call that shows at all shows the whole first line of its label and
 of its value. The run fails if it found no such page to check. Agents' pinned pages are not held to
@@ -73,7 +78,7 @@ TOO_WIDE = """() => {
 UNSAID = """() => {
   const end = document.querySelector('#approval > .col > .receipt-row');
   const button = document.getElementById('approve');
-  if (!end || !button || !/(Call|Command) \\(from the launcher\\)/.test(document.body.innerText)) return null;
+  if (!end || !button || !/(Call|Command|Commit) \\(from the launcher\\)/.test(document.body.innerText)) return null;
   const box = (node) => node.getBoundingClientRect();
   const shows = (node) => node !== null && node.checkVisibility();
   const panel = document.getElementById('approval').lastElementChild;
@@ -216,6 +221,54 @@ COMMAND = """(large) => {
 COMMAND_KINDS = ("without input", "with its input shown", "with its input not shown")
 
 
+# Which commit the page of a signature is of, and what is wrong with what it shows as it opens, or null on
+# any other page. What the page is of is warden's own word for the access. In view are all of the title, the
+# badge and the line right under it, and the first line of the commit, which in large text may start lower
+# if the buttons come after it. Of a commit that is not shown, a warning says so instead.
+COMMIT = """(large) => {
+  if (!document.getElementById('approve')) return null;
+  const access = [...document.querySelectorAll('#approval > .col > .field.tight code')];
+  if (!access.some((node) => node.innerText.trim() === 'commit signature')) return null;
+  const part = [...document.querySelectorAll('#approval > .col > .reason')]
+    .find((node) => node.firstElementChild.textContent === 'Commit (from the launcher)');
+  const commit = part?.querySelector('.request-bytes');
+  const parents = commit?.innerText.split('author ')[0].match(/parent [0-9a-f]+/g) ?? [];
+  const kind = !commit ? 'not shown' : parents.length > 1 ? 'of a merge' : 'shown';
+  const wrong = [];
+  const title = document.querySelector('#approval h1');
+  const badge = document.querySelector('#approval .badge');
+  const line = document.querySelector('.badge.modify + .unseen');
+  if (!part) wrong.push('no part of it is the commit');
+  if (!/^Allow \\S+ to sign one commit for \\S+\\?$/.test(title?.textContent.trim() ?? '')) wrong.push('the title does not say that it signs one commit');
+  if (badge?.innerText.trim() !== 'Can sign one commit') wrong.push('the badge does not say that it can sign one commit');
+  if (line?.innerText.trim() !== 'Warden signs this commit. It does not check what the commit changes.') wrong.push('nothing right under the badge says that the changes are not checked');
+  const inView = (box) => [0, 0.5, 1].every((y) => {
+    const at = document.elementFromPoint(box.left + Math.min(box.width * 0.1, 10), box.top + 1 + (box.height - 2) * y);
+    return at !== null && document.getElementById('approval').firstElementChild.contains(at);
+  });
+  const lines = (node) => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    return [...range.getClientRects()].filter((rect) => rect.width && rect.height);
+  };
+  for (const [what, node] of [['title', title], ['badge', badge], ['line under the badge', line]]) {
+    if (!node || !lines(node).length || !lines(node).every(inView)) wrong.push(`the ${what} is out of sight`);
+  }
+  if (commit) {
+    const all = lines(commit.querySelector('.said').firstChild);
+    const button = document.getElementById('approve').getBoundingClientRect();
+    const passed = large && button.top > innerHeight && button.top > all.at(-1).bottom;
+    if (!inView(all[0]) && !passed) wrong.push('the start of the commit is out of sight');
+  } else if (!/size and the hash of this commit/.test(document.querySelector('#approval .danger-note')?.innerText ?? '')) {
+    wrong.push('no warning says that the commit is not shown');
+  }
+  return { kind, wrong };
+}"""
+
+# What `COMMIT` has to find at least one page of.
+COMMIT_KINDS = ("shown", "of a merge", "not shown")
+
+
 # The parts of the call of which the pinned panel hides a first line although something of them shows
 # above it, or null on a page without a pinned panel. A part is its label and then its value.
 CUT = """() => {
@@ -272,6 +325,7 @@ def main():
     of_git = dict.fromkeys(GIT_KINDS, 0)
     of_service = dict.fromkeys(SERVICE_KINDS, 0)
     of_command = dict.fromkeys(COMMAND_KINDS, 0)
+    of_commit = dict.fromkeys(COMMIT_KINDS, 0)
     with sync_playwright() as p:
         # Only Playwright's own headless shell, never an installed Chrome.
         browser = p.chromium.launch()
@@ -305,6 +359,10 @@ def main():
                             if command is not None:
                                 of_command[command["kind"]] += 1
                                 unseen += command["wrong"]
+                            commit = page.evaluate(COMMIT, text == "large")
+                            if commit is not None:
+                                of_commit[commit["kind"]] += 1
+                                unseen += commit["wrong"]
                             # Only a launcher's call: see above why agents' pages are not held to this yet.
                             cut = page.evaluate(CUT) if unsaid is not None else None
                             pinned += cut is not None
@@ -328,13 +386,17 @@ def main():
     for kind, found in of_command.items():
         if not found:
             print(f"FAILED: found no page of a launcher's command {kind} to check")
+    for kind, found in of_commit.items():
+        if not found:
+            print(f"FAILED: found no page of a signature on a commit {kind} to check")
     if not pinned:
         print("FAILED: found no page of a launcher's call with a pinned panel to check")
     print(f"{checked} checked, {failed} failed, {launcher_calls} of them of a launcher's call ({pinned} of those "
           f"with a pinned panel), of git: " + ", ".join(f"{found} {kind}" for kind, found in of_git.items())
           + ", of a service: " + ", ".join(f"{found} {kind}" for kind, found in of_service.items())
-          + ", of a command: " + ", ".join(f"{found} {kind}" for kind, found in of_command.items()))
-    kinds = [*of_git.values(), *of_service.values(), *of_command.values()]
+          + ", of a command: " + ", ".join(f"{found} {kind}" for kind, found in of_command.items())
+          + ", of a commit: " + ", ".join(f"{found} {kind}" for kind, found in of_commit.items()))
+    kinds = [*of_git.values(), *of_service.values(), *of_command.values(), *of_commit.values()]
     all_found = checked and launcher_calls and pinned and all(kinds)
     return 1 if failed or not all_found else 0
 

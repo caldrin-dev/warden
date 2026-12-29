@@ -474,10 +474,13 @@ fn a_long_call_scrolls_beside_its_decision() {
         found += usize::from(is_call);
         let what = if name.starts_with("approve-app-call-ssh") {
             "Command (from the launcher)<"
-        } else if ["approve-app-call-commit", "approve-app-call-commit-long"].contains(&name) {
-            "Commit (from the launcher)<"
         } else {
-            "Call (from the launcher)<"
+            match name {
+                "approve-app-call-commit"
+                | "approve-app-call-commit-long"
+                | "approve-app-call-commit-merge" => "Commit (from the launcher)<",
+                _ => "Call (from the launcher)<",
+            }
         };
         // Right after the badge, but for the line that some have between them.
         let after = match name {
@@ -486,6 +489,7 @@ fn a_long_call_scrolls_beside_its_decision() {
             | "approve-app-call-ssh-unshown" => ssh::RUNS,
             "approve-app-call-commit"
             | "approve-app-call-commit-long"
+            | "approve-app-call-commit-merge"
             | "approve-app-call-commit-unshown" => commit::SIGNS,
             "approve-app-call-ssh-long" => {
                 " as the user deploy_deploy_deploy_deploy_depl.</span></div>"
@@ -499,7 +503,7 @@ fn a_long_call_scrolls_beside_its_decision() {
         let said = [after, said, what].concat();
         assert_eq!(page.contains(&said), is_call, "{name}: {page}");
     }
-    assert_eq!(found, 24);
+    assert_eq!(found, 25);
     let (_, watched) = SCRIPT.split_once("const WARNINGS = ").unwrap();
     let (watched, _) = watched.split_once(';').unwrap();
     assert!(watched.contains(".call-length"), "{watched}");
