@@ -6,6 +6,13 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+**Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0022, then start the new
+version. Follow [the upgrade
+steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0400) in order. The new
+broker does not start without the migration, which takes the state version from 13 to 14, and 0.40.0 refuses the
+database once it is applied. It lets an automatic rule be for the calls of a trusted app, and changes no rule that
+you have.
+
 ### Added
 
 - A launcher can [call a

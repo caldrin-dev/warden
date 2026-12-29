@@ -23,6 +23,7 @@ mod catalog;
 mod launch_call_uses;
 mod launch_calls;
 mod launcher_enrolment;
+mod launcher_rules;
 mod one_approval_path;
 mod request_sets;
 
@@ -38,9 +39,26 @@ const ENROLMENT: &str = include_str!("../../postgres/0018_launcher_enrolment.sql
 const APP_LAUNCHES: &str = include_str!("../../postgres/0019_app_launches.sql");
 const LAUNCH_CALLS: &str = include_str!("../../postgres/0020_launch_calls.sql");
 const LAUNCH_CALL_USES: &str = include_str!("../../postgres/0021_launch_call_uses.sql");
-/// What 0021 changed but for the version. Its constraint and its index go with their columns.
+const LAUNCHER_RULES: &str = include_str!("../../postgres/0022_launcher_rules.sql");
+/// What 0022 changed but for the version. Its other constraints and its index go with their columns.
+macro_rules! undo_launcher_rules {
+    () => {
+        "DROP VIEW current_automatic_rules; \
+         ALTER TABLE automatic_rules DROP COLUMN agent_ref, DROP COLUMN launcher_app, \
+             ADD CONSTRAINT automatic_rules_agent_fkey FOREIGN KEY (agent) REFERENCES agents(name); \
+         CREATE VIEW current_automatic_rules AS \
+             SELECT r.id, r.agent, r.repository, r.extras, r.revision, r.state, r.generation, \
+                 r.file_limit, v.scope FROM automatic_rules r \
+             LEFT JOIN automatic_rule_versions v ON v.rule_id = r.id AND v.revision = r.revision; "
+    };
+}
+use undo_launcher_rules;
+/// What 0021 changed but for the version, and 0022. Its constraint and its index go with their
+/// columns.
 macro_rules! undo_launch_call_uses {
     () => {
+        concat!(
+            undo_launcher_rules!(),
         "ALTER TABLE requests DROP CONSTRAINT requests_ended_by_check, \
              ADD CONSTRAINT requests_ended_by_check CHECK (CASE status \
                  WHEN 'denied' THEN ended_by IS NOT NULL AND ended_by = 'owner' \
@@ -63,6 +81,7 @@ macro_rules! undo_launch_call_uses {
                  stopped = (ended_by IS NOT NULL) AND (stopped OR phase <> 'revoked') \
                  AND (ended_by IS DISTINCT FROM 'login refused' OR phase = 'revoked') \
                  AND (login_status IS NULL OR ended_by IS NOT DISTINCT FROM 'login refused')); "
+        )
     };
 }
 use undo_launch_call_uses;
@@ -134,7 +153,7 @@ macro_rules! undo_by_device {
     };
 }
 use undo_by_device;
-/// What 0017 to 0021 changed, which came after, goes too.
+/// What 0017 to 0022 changed, which came after, goes too.
 const UNDO_DEVICES: &str = concat!(
     undo_by_device!(),
     "DROP TABLE approver_devices; \
@@ -143,7 +162,7 @@ const UNDO_DEVICES: &str = concat!(
      ALTER TABLE broker_identity \
          ADD CONSTRAINT broker_identity_version_check CHECK (version = 7)"
 );
-/// What 0016 to 0021 changed, which came after, goes too.
+/// What 0016 to 0022 changed, which came after, goes too.
 const UNDO_CHILDREN: &str = concat!(
     undo_by_device!(),
     "DROP TABLE approver_devices, tailscale_children; \
@@ -326,6 +345,8 @@ impl Server {
             "\"Upgrading from 0.38.0\" in docs/upgrading.md"
         } else if file.starts_with("0021") {
             "\"Upgrading from 0.39.0\" in docs/upgrading.md"
+        } else if file.starts_with("0022") {
+            "\"Upgrading from 0.40.0\" in docs/upgrading.md"
         } else {
             "docs/postgres.md"
         };
@@ -357,6 +378,7 @@ impl Server {
         });
         let said = refused.to_string();
         let number = match migration {
+            LAUNCHER_RULES => "0022",
             LAUNCH_CALL_USES => "0021",
             LAUNCH_CALLS => "0020",
             APP_LAUNCHES => "0019",
@@ -502,6 +524,7 @@ fn without_0009_a_change_that_gives_access_names_it_and_works_once_it_is_applied
     server.change(APP_LAUNCHES);
     server.change(LAUNCH_CALLS);
     server.change(LAUNCH_CALL_USES);
+    server.change(LAUNCHER_RULES);
     server.succeeds(&["agent", "add", "other"]);
 }
 
