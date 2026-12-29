@@ -465,7 +465,7 @@ followed, and counts as no answer. **Warden stores no answer**: an app that lose
 | `429` `busy` | A limit, which `error` names: try again later | Can still be used |
 | `503` `unavailable` | Warden could not check: the backend, the database or its clock. Try again | Can still be used |
 | `503` `unconfirmed` | **Nothing was sent**, but the database did not say whether the approval was spent: the status says so | Unknown |
-| `502` `not_sent` | **The call was never sent**: something failed after the approval was spent and before the call went out. `error` says whether GitHub refused the token, or one of warden's checks refused the call or warden could not prepare it. A service that changed after the approval was spent is such a check. For a command: warden could not log in to the target, or the target changed before the command started | Spent |
+| `502` `not_sent` | **The call was never sent**: something failed after the approval was spent and before the call went out. `error` says whether GitHub refused the token, or one of warden's checks refused the call or warden could not prepare it. A service that changed after the approval was spent is such a check. For a call to a service also: warden could not connect to it, as its name was not found, nothing listened or its certificate was not trusted. For a command: warden could not log in to the target, or the target changed before the command started | Spent |
 | `502` `uncertain` | **Nobody knows whether the call was carried out** | Spent |
 
 The limits, beside [those on reading the backend](#registering):
@@ -473,7 +473,7 @@ The limits, beside [those on reading the backend](#registering):
 - **60 uses of one app in an hour** for GitHub and git, over all its launches: the limit on GitHub tokens of one agent, counted for each
   app by itself. A use counts from the moment the approval is spent, also if the call was not sent then.
 - **4 calls of one app being sent**, and 8 of all apps, counted from when warden reads the bytes until it has
-  answered. A request of git counts until warden handed its last byte to the connection, or it was cut. So two apps with 4
+  answered. A command counts only until it starts. A request of git counts until warden handed its last byte to the connection, or it was cut. So two apps with 4
   slow requests of git each take all 8 places, and every other app gets `429` `busy` for its calls, those of GitHub's API too,
   until one ends: after 5 minutes at the latest.
 - **Calls to services have limits of their own**: as many a day as [one API grant of an agent](configuration.md)
@@ -481,9 +481,11 @@ The limits, beside [those on reading the backend](#registering):
   (`WARDEN_PROXY_MAX_CALLS_PER_AGENT`), out of the places for the API calls of everybody. They also count among the 4 and
   8 above.
 - **So have commands over SSH**: as many a day as [one relay grant of an agent](configuration.md)
-  (`WARDEN_RELAY_MAX_SESSIONS_PER_DAY`), counted for each app. A running command takes one of the places for relayed
-  sessions (`WARDEN_RELAY_MAX_SESSIONS`), which the sessions of agents take too, and one launch has at most 4 of them. It
-  also counts among the 4 and 8 above until it ends, so 4 long commands of one app leave no place for its other calls.
+  (`WARDEN_RELAY_MAX_SESSIONS_PER_DAY`), counted for each app.
+- **2 commands of one app running at once**, over all its launches, and 4 of all apps, until they end or warden closes
+  their connection. They have these places for themselves, so long commands never keep an app from its other calls.
+  Each also takes one of the places for relayed sessions (`WARDEN_RELAY_MAX_SESSIONS`), which the sessions of agents
+  take too, so a command can find no place although fewer than 4 run.
 - **16 MiB of git requests of one app**, and 32 MiB of all, until git has answered them. A request counts with the
   length that it declares, and with 16 MiB if it declares none.
 
@@ -637,7 +639,9 @@ SHA-256 of the exact bytes:
 - A path with an empty segment, `.` or `..`, also when it is written with `%2e`, is refused with `400` `invalid`.
 - What the policy of the service or the proxy does not take is refused with `403` `denied`. A launcher can set the headers
   that an agent can: not the one that carries the credential, and none that frames, routes or overrides the request, such
-  as `host`, `x-forwarded-for` or `x-http-method-override`. A name that warden has no service by gets `400` `not_configured`. You are not asked in either case.
+  as `host`, `x-forwarded-for` or `x-http-method-override`. It can set any other, such as `cookie`, an `authorization`
+  that is not the header of the credential, or one by which a service lets a caller act as someone else. The page shows
+  each with its whole value, so look at them: what a service does with such a header, warden does not know. A name that warden has no service by gets `400` `not_configured`. You are not asked in either case.
 - `text` can be left out of a body. Its page then has the size and the SHA-256, and only the passkey can approve it.
 
 **What you approve.** The page names the service, the method and the path, says whether the method can modify anything, and
@@ -649,7 +653,9 @@ and an approved one is not sent.
 
 Warden adds the credential, follows no redirect, and takes the credential out of the answer. The answer has the fields of
 [one to an agent](agent-protocol.md). Any answer of the service ends the call as `completed`, and **History** has its
-status. After `uncertain` the call may have been carried out: look at the service, and do not send it again.
+status. If warden could not connect to the service, the answer is `502` `not_sent`: nothing left warden, and the launcher can
+ask again. Once there was a connection, a call without a whole answer is `uncertain`. It may have been carried out: look at
+the service, and do not send it again.
 
 These calls count for the daily limit of API calls, not for the hourly one of GitHub calls. A launcher that used it up, or
 that has too many of them under way, gets `429` `busy` and keeps the approval.
@@ -692,8 +698,9 @@ the launcher asked, you cannot approve the command, and an approved one does not
 
 Warden logs in for this one command, with a key or a password that it holds or with a certificate that it makes for a new
 key, and only to a host with one of the enrolled host keys. **The app never gets the login.** A certificate is valid until
-the approval ends. It names the app by `ctl-` and the first 24 hex digits of the SHA-256 of `launcher:` and the app's ID,
-and it has the ID of the operation as its grant ID, so that the log of the target leads to the entry in warden's.
+the approval ends. Its key ID, which the log of the target has, is `warden:ctl-<24 hex digits>:<operation>`. To find
+the app, take the SHA-256 of the text `launcher:<app ID>` for each app and compare its first 24 hex digits. The last part is
+the ID of the operation, by which the audit log has the command as `proxy_operation`.
 
 The answer comes once the command ended, with all of its output:
 
@@ -712,11 +719,16 @@ takes nothing out of it: a command can print any secret that its user can read.
 | The connection was lost, the command was ended by a signal, it wrote more than 4 MiB in all to its output and its errors, or one of [these](#watching-and-withdrawing-a-call) ended the call | `502` `uncertain`: it may have run | `uncertain` |
 
 Warden answers `uncertain` too when something ends the call while it logs in, though the command did not start then. **After
-`uncertain`, never run it again by yourself**: look at the target first. Revoking a running command closes its connection.
-What it did stays done, and what it started can go on: many programs do not stop when their connection closes. A command has to
-end before `use_before`, 5 minutes after the approval, or warden cuts it.
+`uncertain`, never run it again by yourself**: look at the target first. **Ending a running command only closes its
+connection**, whatever ends it: you revoke it, the launch ends, or it wrote too much. Warden sends it no signal, so the command
+itself can go on running on the target, and so can what it started. What it did stays done. To stop it, stop it on the
+target.
 
-A launcher that used up its commands for the day, or that finds no free place, gets `429` `busy` and keeps the approval.
+**A command has at most 5 minutes, counted from the approval** and not from its start: one that starts 4 minutes after the
+approval has 1 minute. At `use_before` warden closes its connection, and the answer is `uncertain`.
+
+A launcher that used up its commands for the day, that has 2 running, or that finds no free place, gets `429` `busy` and
+keeps the approval.
 
 ### Watching and withdrawing a call
 
@@ -743,7 +755,7 @@ credential with `401` `unauthorized`.
 | `denied` | `owner` | You denied it, or an [approval screen](approver-devices.md#denying) did |
 | `completed` | | [It was used](#using-a-call), and GitHub or the service answered, whatever its status, or the command ended, whatever its exit code |
 | `uncertain` | | Its approval was used, and no answer is on record: the call is being sent, or nobody knows what became of it |
-| `{"never_sent":{"status":422}}` | `login refused` | Its approval was used, and the call was never sent, as warden got no token from GitHub or could not log in to the SSH target. The number is that of GitHub's refusal, or `null` |
+| `{"never_sent":{"status":422}}` | `login refused` | Its approval was used, and the call was never sent, as warden got no token from GitHub, could not connect to the service or could not log in to the SSH target. The number is that of GitHub's refusal, or `null` |
 | `{"never_sent":{"status":null}}` | `not prepared` | Its approval was used, and the call was never sent: one of warden's checks refused it, or warden could not prepare it |
 | `expired` | `not sent in time` | You approved it, and it was not sent before `use_before` |
 | `revoked` | `owner` | You approved it, and revoked it on **Access** |

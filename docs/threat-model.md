@@ -193,7 +193,8 @@ else, whether the app is honest, mistaken or compromised:
   handed over, and with the credential right before the call is sent. Whether the call can modify anything is
   told by its method, and the page says that warden does not know what the service does with one that only reads. The
   app sets the same headers as an agent can: not the one of the credential, and none that frames, routes or overrides the
-  request. It gets the service's answer with the credential
+  request. It can set others that matter to a service, such as `cookie`, a second `authorization`, or one that makes the
+  caller act as someone else. The page shows each one whole, and the owner judges it. It gets the service's answer with the credential
   [taken out](agent-protocol.md) as for an agent: a service that sends it back in a form that warden does not know could
   give it to the app. A body that the launcher gave only as size and SHA-256 is its claim, which the page says in red,
   and only the passkey approves it. Such calls have a daily limit for each app and take a place among the API calls of
@@ -208,7 +209,10 @@ else, whether the app is honest, mistaken or compromised:
   the page says in red, and only the passkey approves it: for a shell that reads its input, that is the command. The app
   never gets the login. A certificate is made for a key of this one use, ends with the approval, and names the app by a hash
   and the operation as its grant ID. The app gets the output, from which warden takes nothing out: it can hold any
-  secret that the user can read. Ending the call closes the connection, and does not stop what the command started. A user
+  secret that the user can read. Ending the call only closes the connection: warden sends no signal, so the command itself can go on running on the
+  target, with what it started. The page, Access and the message after a revocation say so. An app has 2 commands running
+  at once and all apps have 4, apart from the places of their other calls, and each takes a place among the relayed sessions
+  of agents. These are counted by app and launch, so a launch whose ID is that of a grant takes none of its places. A user
   that can become `root` on the target, such as with `sudo`, makes its commands as strong as those of `root`: enrol one that cannot.
 - A [git fetch](launchers.md#fetching-with-git) is approved without its content, and the page says so. Its bytes are
   bound by their SHA-256 and checked to only read before the approval is spent, so it can read all of the one repository

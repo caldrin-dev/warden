@@ -11,9 +11,10 @@ spent, before it logs in and right before the command starts. A certificate for 
 names the app by a hash and the operation as its grant ID, so that the target's log leads to the audit log, which has the
 exit status and never the command. New points: an input that the launcher gave only as size and SHA-256 is its claim, in
 red, and needs the passkey, as it can decide what the command does; the app gets the output, and with it any secret that
-the user can read there; ending a call closes the connection but does not undo anything, nor stop what the command left
-running; and a command whose end the broker did not see is never run again. The daily limit is counted for each app, and
-the places are shared with the relayed sessions of agents. No rating changes.
+the user can read there; ending a call only closes the connection: it undoes nothing, and the command itself can go on
+running on the target, as the approval page, **Access** and the message after a revocation say; and a command whose end the broker did not see is never run again. The daily limit is counted for each app. An app has 2
+commands running at once and all apps have 4, so that at the default of 16 the agents keep 12 relayed sessions, and running
+commands take no room from the other calls of apps. No rating changes.
 
 **2026-12-29, a launcher can call a service.** `POST /v1/launch/create` takes a call to one of the API secrets of the
 backend, by its name. **This is the first time that a launcher can use a credential that is not GitHub's.** The project
@@ -26,7 +27,8 @@ the calls of agents. New points: what the call does is known by its method alone
 something at a service that lets a read do that, and the page says so; a body that the launcher gave only as size and
 SHA-256 is its claim, in red, and needs the passkey; a service that sends the credential back in a form that the broker
 does not know could give it to the app, as to an agent; a call that is cut may have been carried out, and is never sent
-again. The daily limit is counted for each app, and the places are shared with the API calls of agents. No rating changes.
+again, so one that broke off is said not to have been sent only if there was no connection to the service; and the app can set
+headers that a service may obey, such as `cookie` or one to act as someone else, which the page shows whole. The daily limit is counted for each app, and the places are shared with the API calls of agents. No rating changes.
 
 **2026-12-29, a launcher can push with git.** `POST /v1/launch/create` takes two more kinds of call: the list of branches
 before a push, and a push of one branch. **This is the first time that a launcher can push commits**, to

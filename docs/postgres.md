@@ -502,7 +502,8 @@ often a trusted app with the role `launcher` uses its approved calls. It adds th
 
 - `budget`: the limit that the use counts for, `github`, `api`, `ssh` or `commit`.
 - `used_at`: when the approval was spent. `changed` moves on when the call is answered or stopped.
-- `exit_status`: the exit status of a command, whose `http_status` says only that it was answered.
+- `exit_status`: the exit status of a command. **Its `http_status` is always 200 and means nothing**: no target gave it, and
+  the column is there because every answered operation needs one. Read `exit_status` first. Warden shows the other to nobody.
 
 It also lets `ended_by` be `not prepared`, for a spent call that one of warden's checks stopped before it was sent,
 and `approver removed`, for an approved call of a launcher whose approver device or passkey was removed before it was

@@ -723,7 +723,8 @@ refused. The launch protocol of these routes is `3`. The
 | `POST /v1/launch/cancel` | The launch's credential | As for `status` | The same, once the call is withdrawn |
 | `POST /v1/launch/use/{operation}` | The launch's credential | The exact bytes of the approved call, as `application/octet-stream`, at most 2 MiB, or 16 MiB for a git fetch or push | 200 with the `status` of GitHub or of the service, `headers`, `body_b64` and `redactions`, for a command over SSH with its exit code as `status`, `stdout_b64` and `stderr_b64`, or, for a git fetch or push, [git's answer as a stream](launchers.md#fetching-with-git), for which the request has to be HTTP/1.1 or later |
 
-`use` has [its own codes](launchers.md#using-a-call), of which `502` `uncertain` says never to send the call again. The table of
+`use` has [its own codes](launchers.md#using-a-call), of which `502` `uncertain` says never to send the call again, and `502`
+`not_sent` that nothing was sent, also as the service could not be connected to. After `429` `busy` the approval can still be used. The table of
 errors below is not for it.
 
 `create` answers `waiting`, `refused`, or, for a nonce whose call was approved and can still be sent, `approved` with

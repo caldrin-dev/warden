@@ -26,13 +26,14 @@ All notable changes to this project are recorded here. The format follows
   service](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#calling-a-service) by the name of its API
   secret, if its project has an entry of the kind `api` for the method and the path. You approve each call once, with its
   query, headers and body, and see the address that the broker sends it to. The broker adds the credential and takes it
-  out of the answer. A body that the launcher does not show needs the passkey.
+  out of the answer. If the service cannot be connected to, the launcher is told that nothing was sent. A body that the launcher does not show needs the passkey.
 - A launcher can have the broker [run one command over
   SSH](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#running-a-command-over-ssh), if its project has an entry of the kind `ssh` for the target
   and the user. You approve each command once, with all of it, its input and the address that the broker connects to. The
   broker logs in for this command alone, and the launcher gets its output and its exit status. An input that the launcher
   does not show, or a command that is too long for an approver device, needs the passkey. History has the target, the
-  user and the exit code, never the command. The audit entry `proxy_operation` has the new field `exit_status`.
+  user and the exit code, never the command. An app has 2 commands running at once, and all apps 4. Revoking one that runs
+  only closes its connection: it can go on running on the target. The audit entry `proxy_operation` has the new field `exit_status`.
 - A launcher can [fetch with
   git](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#fetching-with-git), if its project has an entry
   of the kind `fetch`. You approve each request of a fetch once. The page says that what it asks git for is not shown, and
