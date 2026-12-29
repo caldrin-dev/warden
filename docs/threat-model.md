@@ -195,10 +195,14 @@ else, whether the app is honest, mistaken or compromised:
   SHA-256. The broker derives all of these from the bytes before the approval is spent, and refuses a second update, a
   tag, a deletion and a push option. The page and an approver device say that the content of the commits is not shown,
   and **warden does not read them**: an app can push any content to the branch that was
-  approved. Workflow files need a permission of GitHub that the token does not have. The branch has to have an enrolled prefix. It cannot be the default branch, or one
-  that GitHub protects or has a rule for: the broker asks GitHub before it sends the pack. Someone who changes
+  approved. It can also remove commits from it: the broker does not check that the new commit follows the old one, and the
+  page and the device say so. To change a workflow file needs a permission of GitHub that the token does not have. But a push
+  starts the workflows that are there and run `on: push`, and these run what the pushed commits contain, such as scripts,
+  with their own secrets. The branch has to have an enrolled prefix. It cannot be the default branch, or one
+  that GitHub protects or has a rule for: the broker asks GitHub before it sends the pack. For a branch that the push
+  creates it finds only the rules, and not a branch protection whose pattern the new name matches. Someone who changes
   that at GitHub right then is not noticed. The old commit goes with the push, so GitHub refuses one for a branch
-  that moved. The pack is sent once. What cuts a push under way does not undo it, so the app and the owner are told that the
+  that moved. Git says inside its answer whether it took the push. The broker does not read that, and **History** says so. The pack is sent once. What cuts a push under way does not undo it, so the app and the owner are told that the
   branch may have been updated.
 - The list of branches before a push only reads, but GitHub gives it only to a token with `contents:write`. The broker holds
   that token for this one request, and sends nothing else with it.

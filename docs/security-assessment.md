@@ -1,12 +1,13 @@
 # Security assessment
 
 **2026-12-29, a launcher can push with git.** `POST /v1/launch/create` takes two more kinds of call: the list of branches
-before a push, and a push of one branch. **This is the first time that a launcher can write to a repository's code**, to
+before a push, and a push of one branch. **This is the first time that a launcher can push commits**, to
 branches with an enrolled prefix and after an approval for each push. The owner approves the branch, the old and the new
 commit and the size and SHA-256 of the pack, and is told that the content of the commits is not shown. The broker derives
 all of this from the bytes before it spends the approval, and asks GitHub, before it sends the pack, that the branch
 is not the default one, not protected, has no rule and is still at the old commit. New points: a person can approve commits that they did
-not look at, and an approver device is enough for that; the list of branches uses a token that may write, for
+not look at, and an approver device is enough for that; a push can remove commits from its branch, and starts the
+repository's workflows for a push, which run what it contains; the list of branches uses a token that may write, for
 one request that only reads; a push that is cut may have been done, and is never sent again. The limits on
 places, room and time are those of a fetch. No rating changes.
 

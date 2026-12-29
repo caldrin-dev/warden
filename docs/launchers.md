@@ -546,29 +546,39 @@ these do:
   buttons.
 - `old` is the commit that the branch is at, or 40 zeros to create the branch, and `new` the one that it goes to.
 - `pack` has the size and the SHA-256 of the pack alone: the part of the bytes from `PACK` on, from 32 bytes. All of the
-  bytes are at most 16 MiB, as for the pushes of agents.
+  bytes are at most 16 MiB, as for the pushes of agents. So a pack that leaves no room for the command before it is
+  refused here too.
 
 A push that git could not make so is refused with `400` `invalid`: one that deletes a branch or leaves it where it is, or
 one to `main`, `master`, `trunk`, `production`, `release`, `releases`, `stable` or a branch below these. A branch
 outside the enrolled prefixes is `refused` with `not_enrolled`. You are not asked in either case.
 
-**What you approve.** The list of branches only reads, and its page says that the push itself needs its own approval.
+**What you approve.** The list of branches and tags only reads, and its page says that the push itself needs its own approval.
 GitHub gives this list only to a token that may write, so its permission is `contents:write`. Warden uses the token for
 that one request, and the launcher never gets it. The page of a push says that it can modify that one branch, and **that
 what its commits contain is not shown**. Further down it has the old and the new commit and the size and SHA-256 of the
 pack, as the launcher gave them. An approver device shows the same, and is enough for the approval, because warden checks
 all of it before it sends anything. Look at the commits where you see the session's work: warden does not read them.
 
+**A push that moves a branch can also remove commits from it.** Warden does not check that the new commit follows the old
+one: whether git was told to force the push is not in its bytes. The page and an approver device say so.
+
+**A push can start workflows.** Those of the repository that run `on: push` run what the pushed commits contain, such as
+scripts and tests, with the secrets of these workflows.
+
 **What warden checks.** Before it spends the approval, that the bytes update exactly this branch between these commits, with
 this pack, and nothing else: no second update, no tag, no deletion and no push option. Anything else is `400` `invalid`,
 and the approval can still be used. After it is spent and before the pack is sent, warden asks GitHub about the branch. It
 sends nothing, and answers `502` `not_sent`, if the branch is the default one, is protected or has a rule, is not at `old`
-any more, or exists although `old` is 40 zeros. The branch can still change between that and the push. GitHub
-compares `old` again itself, and refuses the push then.
+any more, or exists although `old` is 40 zeros. Of a branch that does not exist yet it only sees the rules: GitHub says
+whether a branch is protected once there is one, so a branch protection with a pattern such as `topic/*` is not noticed. The
+branch can still change between that and the push. GitHub compares `old` again itself, and refuses the push then.
 
 **Git's answer to both is passed on as it comes**, as for a fetch, and [only one that ends normally is
 whole](#fetching-with-git). So both need HTTP/1.1 or later too, and an older version gets `505` `http_version`. A push that
-git refused is `completed` as well, as git says so in an answer with `200`: read that answer.
+git refused is `completed` as well, as git says so in an answer with `200`: read that answer. Warden does not, so
+**History** says "Git answered. Warden does not read whether it took the push: look at the branch." That git answered
+proves nothing about the branch.
 
 **A push is sent at most once.** After `uncertain`, or an answer that was cut, **the branch may have been updated**:
 what ends a push that is being sent does not take it back. Do not send it again: look at the branch at GitHub, and ask
