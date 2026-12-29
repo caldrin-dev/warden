@@ -94,7 +94,7 @@ async fn hides(removal: Cause, later: Later) {
         ENDED
     };
     let ended = ("revoked", NO_APPROVER);
-    is_left(&broker, named, left(used, Some(ended), ended)).await;
+    is_left(Kind::Issue, &broker, named, left(used, Some(ended), ended)).await;
     let history = broker.get("/history").await.body;
     assert_eq!(
         history.matches("· approver removed</span>").count(),

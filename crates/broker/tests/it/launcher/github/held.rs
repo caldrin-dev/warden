@@ -38,16 +38,17 @@ async fn uncertain(broker: &TestBroker, launch: &TestLaunch, operation: &Id) {
     refused(&again, StatusCode::CONFLICT, "conflict");
 }
 
-/// On Access, where the call is listed for as long as it runs.
+/// On Access, where the call is listed for as long as it runs. Returns what the owner is told.
 pub(in crate::launcher) async fn owner_revokes(
     broker: &TestBroker,
     launch: &TestLaunch,
     operation: &Id,
-) {
+) -> String {
     let status = told(broker, launch, operation).await;
     let path = format!("/requests/{}/revoke", status["request"].as_str().unwrap());
     let answer = broker.post_json(&path, &json!({})).await;
     assert!(answer.status.is_success(), "{}", answer.body);
+    answer.json()["message"].as_str().unwrap().to_owned()
 }
 
 #[tokio::test]
@@ -71,7 +72,11 @@ async fn an_owner_who_revokes_a_call_under_way_is_not_told_that_it_was_not_sent(
             } else {
                 until_called(&upstream).await;
             }
-            owner_revokes(&broker, &launch, &operation).await;
+            let said = owner_revokes(&broker, &launch, &operation).await;
+            assert_eq!(
+                said,
+                "Revoked. What was already sent may still take effect."
+            );
             gate.open();
         };
         let using = use_call(&broker, &launch, &operation, &payload);

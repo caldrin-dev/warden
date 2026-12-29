@@ -2,7 +2,7 @@ use super::{approve, github::Setup, intent, use_once};
 use serde_json::json;
 use warden_broker::testkit::upstream::Scripted;
 
-pub(super) fn push(branch: &str) -> Vec<u8> {
+pub(crate) fn push(branch: &str) -> Vec<u8> {
     update(branch, &"0".repeat(40))
 }
 

@@ -109,6 +109,46 @@ fn a_call_that_only_reads_shows_its_query_and_has_no_body() {
     );
 }
 
+/// The owner approves the request of git without its content, and is told that.
+#[test]
+fn a_fetch_says_that_what_it_asks_for_is_not_shown() {
+    let fetch = Call::Fetch {};
+    assert_lines(
+        &fetch,
+        &[
+            ("can", "Read-only"),
+            (
+                "detail",
+                "What it asks git for is not shown. Warden checks that it only reads.",
+            ),
+            ("permissions", "contents:read"),
+            (
+                "detail",
+                "This is one request of a git fetch: for the list of branches and tags, or for \
+                 commits and files. A whole fetch takes several.",
+            ),
+            (
+                "detail",
+                "What this request asks git for is not shown here. It can be anything in this \
+                 repository. Warden checks that the request only reads before it is sent.",
+            ),
+        ],
+        &[("call (from the launcher)", "git fetch")],
+    );
+    let access = stored(&fetch);
+    assert!(!super::hides_body(&fetch));
+    assert_eq!(modifies(&access, Some(&fetch)), None);
+    assert_eq!(modifies(&access, None), None);
+    assert_eq!(summary(&access), "git fetch of example/service");
+    let over = kept(&access).into_string();
+    assert!(over.contains("What it asked git for is not kept."));
+    let waits = waiting(&access, Some(&fetch)).into_string();
+    for page in [over, waits] {
+        assert!(page.contains("git fetch") && page.contains("contents:read"));
+        assert!(!page.contains("query") && !page.contains("body"), "{page}");
+    }
+}
+
 /// The permission comes from the route. What the body says is not known.
 #[test]
 fn a_body_that_was_not_given_is_a_claim() {

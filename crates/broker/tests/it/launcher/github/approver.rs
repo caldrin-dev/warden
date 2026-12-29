@@ -40,9 +40,19 @@ pub(in crate::launcher) async fn approved_on(
     broker: &TestBroker,
     launch: &TestLaunch,
 ) -> (Id, Approver) {
-    let payload = issue("a new one");
+    let asked = launch.asking(broker, &issue("a new one")).await;
+    approved_call_on(kind, broker, launch, &asked).await
+}
+
+/// The operation of `asked`, which the owner approved on `kind`.
+pub(in crate::launcher) async fn approved_call_on(
+    kind: &str,
+    broker: &TestBroker,
+    launch: &TestLaunch,
+    asked: &CreateCall,
+) -> (Id, Approver) {
     if kind == "a passkey" {
-        let operation = approved(broker, launch, &payload).await;
+        let operation = approved_as(broker, launch, asked).await;
         let mut enrolled = passkeys::list(&broker.state().pool).await.unwrap();
         assert_eq!(enrolled.len(), 1);
         return (operation, Approver::Passkey(enrolled.remove(0).id));
@@ -50,8 +60,7 @@ pub(in crate::launcher) async fn approved_on(
 
     let screen = screen(broker, AGENT).await;
     let phone = Phone::enrol(broker, &screen).await;
-    let asked = launch.asking(broker, &payload).await;
-    let (operation, _) = wait_for_owner(broker, launch, &asked).await;
+    let (operation, _) = wait_for_owner(broker, launch, asked).await;
     let status = told(broker, launch, &operation).await;
     let request: Id = serde_json::from_value(status["request"].clone()).unwrap();
     let begun = begin(broker, &screen, &phone, (&request, "none")).await;

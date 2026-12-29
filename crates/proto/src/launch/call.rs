@@ -269,6 +269,9 @@ pub enum Call {
         right: String,
         body: Shown,
     },
+    /// One request of a git fetch. What it asks git for is not shown, only that it can change
+    /// nothing. The approval is still of its exact bytes, by [`CreateCall::digest`].
+    Fetch {},
 }
 
 impl Call {
@@ -292,6 +295,7 @@ impl Call {
                 check_right(right)?;
                 body.check()
             }
+            Self::Fetch {} => Ok(()),
         }
     }
 
@@ -309,6 +313,7 @@ impl Call {
                 path: path.clone(),
                 right: right.clone(),
             },
+            Self::Fetch {} => CallAction::Fetch {},
         }
     }
 }
@@ -326,6 +331,7 @@ pub enum CallAction {
         #[serde(deserialize_with = "right")]
         right: String,
     },
+    Fetch {},
 }
 
 impl CallAction {
@@ -333,7 +339,16 @@ impl CallAction {
     #[must_use]
     pub const fn provider_name(&self) -> &'static str {
         match self {
-            Self::Github { .. } => "GitHub",
+            Self::Github { .. } | Self::Fetch {} => "GitHub",
+        }
+    }
+
+    /// The GitHub permissions that it needs, such as `contents:read,issues:write`.
+    #[must_use]
+    pub fn rights(&self) -> &str {
+        match self {
+            Self::Github { right, .. } => right,
+            Self::Fetch {} => "contents:read",
         }
     }
 }

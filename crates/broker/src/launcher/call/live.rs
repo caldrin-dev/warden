@@ -25,8 +25,7 @@ pub(crate) async fn destination_now(
     repository: &RepoName,
     action: &CallAction,
 ) -> Result<Option<Digest>, PolicyError> {
-    let CallAction::Github { right, .. } = action;
-    let github = app_for(state, repository, right).await?;
+    let github = app_for(state, repository, action.rights()).await?;
     Ok(github.map(|(github, _)| {
         let github = github.policy().destination_digest();
         destination(state.github.base(), &github)

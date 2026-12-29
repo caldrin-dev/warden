@@ -267,10 +267,31 @@ give agents `https://warden-api.example.ts.net` as the server URL.
 Behaviour to know:
 
 - **Blocking requests.** On a reverse proxy in front of the API, allow
-  305 seconds for the upstream response on `POST /v1/launch/use` only.
+  305 seconds for the upstream response on `POST /v1/launch/use` and
+  `POST /v1/launch/use/{operation}` only.
   This covers the five-minute operation limit and leaves room for the
   [launcher deadline](agent-protocol.md#launcher-operations). Preserve
-  the normal authentication checks and disable automatic retries.
+  the normal authentication checks and disable automatic retries: an
+  approval is worth one use, so a second request is refused and hides
+  what became of the first.
+- **Git fetches of trusted apps.** The answer of `POST
+  /v1/launch/use/{operation}` can be [a stream of
+  git](launchers.md#fetching-with-git), so a reverse proxy in front of the
+  API also needs, for that path:
+  - **HTTP/1.1 to warden.** In HTTP/1.1 a cut answer lacks its last chunk.
+    In HTTP/1.0 it looks like a whole one, so warden refuses a fetch over
+    it with `505` `http_version`. Some proxies use HTTP/1.0 unless told
+    otherwise.
+  - **No buffering of the response.** A proxy that collects the answer first
+    takes the bytes in the place of the app: warden then counts as handed
+    over what the app never got, and the app waits for all of it.
+  - **A cut answer passed on as an abort.** When warden ends a fetch before
+    its last byte, the proxy has to break off its own answer too. A proxy
+    that completes it hands the app part of an answer as a whole one.
+  - **A request body of up to 16 MiB.**
+  - **The 305 seconds also as the longest silence.** Warden holds back up to
+    about 128 KiB of the answer to search it for its token, so the signs of
+    life that git sends while it prepares an answer do not reach the proxy.
 - **Headers.** Serve forwards `Tailscale-User-Login` to warden for user
   devices (a tagged device has no user login, so none is sent). Serve
   removes any `Tailscale-*` identity header that a client sends itself.

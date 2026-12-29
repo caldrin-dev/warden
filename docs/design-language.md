@@ -176,7 +176,9 @@ WCAG AA contrast in both modes.
   query), a `.danger-note` when the launcher gave only the size and hash of the body, the session, the project and
   the body. The warning of a GraphQL call names the permissions that are only claimed, and says that warden has not
   checked the repository yet. The call and the body are `code.request-bytes`, read left to right. Of a body that is not
-  shown, only the size and the hash are code, and the words around them are a `.detail`. Then the permissions with how warden
+  shown, only the size and the hash are code, and the words around them are a `.detail`. The page of a git fetch
+  says right under its badge, above everything that can be out of sight, "What it asks git for is not shown. Warden
+  checks that it only reads." (`.unseen`). It must show without scrolling on every screen. Then the permissions with how warden
   knows them, which have the bar too when they are only the launcher's claim: a GraphQL call with a hidden body.
   Then **Approves** "One call", and Technical details with the digests and IDs. The decision panel has no duration
   and no rule, only the fingerprint, Deny, Approve once and why there is no rule. The line "There is more of
@@ -187,7 +189,8 @@ WCAG AA contrast in both modes.
   leaves it there. The
   panel is not unpinned for the length of the names alone, only when the script finds that a warning, that line or
   the first line of the call would be out of sight. The line then adds "Deny and Approve once are at the end." Where
-  less than a line of a part would show above the panel, that part starts under it. Access and History, and Pending
+  a part would show above the panel without the whole first line of its label and of its value, that part starts
+  under it. Access and History, and Pending
   for a call that warden does not hold, say "May modify: not known without the body" of every GraphQL call, and
   "Permissions (not confirmed here, as Warden does not keep the body)": what is stored does not say whether warden
   could read its body. The session has its bar and its heading on Pending, Access and in the cell of History too.
@@ -286,7 +289,7 @@ WCAG AA contrast in both modes.
   this kind of rule and what warden cannot end, such as a GitHub token that is already issued. The
   answer after pausing or removing says the same. Approved launcher operations come before the grants,
   each saying whether it was sent, with Revoke and the sentence that what was already sent may
-  still take effect.
+  still take effect. A git fetch only reads, so its sentence is that the launcher keeps what it already got.
 - **History**. Keep the agent, time, access, goal and outcome on each card. A call of a trusted app has the app's
   name in the place of the agent, with "Trusted app" above the time. Under the outcome, one muted line
   says what the owner approved with, the passkey or a phone and its app, or which app sent a denial. Such a denial has
@@ -340,8 +343,10 @@ it is decoration, and never animates in a way that delays the decision
 
 A warning is never under the decision panel, nor below the screen while the buttons are on it: the
 owner has to pass it on the way to them. `warden.js` measures this as the page opens and when its
-width changes, so it also holds for large text. `scripts/check-warnings.py` checks it, and that the page of a
-launcher's call says when a part of it is out of sight.
+width changes, so it also holds for large text. `scripts/check-warnings.py` checks it, that the page of a
+launcher's call says when a part of it is out of sight and that its pinned panel cuts no first line of a part, and that
+the page of a git fetch opens with the line that its content is not shown in view. Agents' pinned pages are not yet
+held to the rule on first lines.
 
 After a decision, replace the countdown and controls with the broker's
 confirmation and a link to Pending. A one-time approval shows the grant

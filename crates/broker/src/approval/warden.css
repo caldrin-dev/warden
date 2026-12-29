@@ -390,6 +390,12 @@ main.split>.col:last-child{position:sticky;bottom:0;margin:auto -20px -28px;
 /* Every character as wide as another, so that their number says how many lines they take. */
 .target bdi{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
 .call-length[hidden]{display:none}
+/* That the content of a call is not shown, and that there is more below: close together, so that the
+   call is in view under both at 320 x 568. */
+@media (max-height:700px){
+.split .unseen,.split .unseen+.call-length{line-height:1.3}
+.split .unseen+.call-length{margin-top:-5px}
+}
 /* Names too long for that: the decision follows everything else, and nothing is under it. */
 main.split.unpinned{display:flex;max-width:600px;min-height:0}
 main.split.unpinned>.col:last-child{position:static;max-height:none}

@@ -93,7 +93,7 @@ async fn history_says_how_each_call_ended() {
 }
 
 async fn is_in_history(cause: Cause, state: State, (words, revoked_by): Said) {
-    let scene = Box::pin(brought(cause, state)).await;
+    let scene = Box::pin(brought(Kind::Issue, cause, state)).await;
     let history = scene.broker.get("/history?agent=launch-app").await.body;
     assert_eq!(history.matches(words).count(), 1, "{history}");
     let revoked: Vec<_> = history.matches("<span>Revoked ").collect();
@@ -149,6 +149,7 @@ async fn access_lists_an_approved_call_and_ends_it() {
     owner_revokes(&broker, &launch, &operation).await;
     let ended = ("revoked", OWNER);
     is_left(
+        Kind::Issue,
         &broker,
         (&launch, &operation),
         left(ENDED, Some(ended), ended),

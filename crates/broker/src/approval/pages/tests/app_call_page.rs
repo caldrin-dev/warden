@@ -46,6 +46,13 @@ fn graphql() -> CallAccess {
     call("example/service", "/graphql", "issues:write", "service")
 }
 
+fn fetch() -> CallAccess {
+    CallAccess {
+        action: CallAction::Fetch {},
+        ..short()
+    }
+}
+
 /// The longest names of a repository, and a path of 512 bytes.
 fn long() -> CallAccess {
     let owner = "example-".repeat(5);
@@ -190,6 +197,11 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
             history(&[past(graphql(), goal(WHY), "approved", None)], &hosts),
         ),
         ("grants-app-call", access(short(), goal(WHY))),
+        ("grants-app-call-fetch", access(fetch(), goal(WHY))),
+        (
+            "history-app-call-fetch",
+            history(&[past(fetch(), goal(WHY), "approved", None)], &hosts),
+        ),
         ("grants-app-call-long", access(long(), long_goal())),
         ("history-app-call-waiting", of(0)),
         ("history-app-call-approved", of(1)),
@@ -297,11 +309,37 @@ fn a_graphql_call_that_is_not_held_has_permissions_that_nothing_confirms() {
         assert_eq!(html.contains(read), !claims, "{name}: {html}");
         assert_eq!(
             html.contains("Can modify: issues"),
-            !claims && call != "-long",
+            !claims && call != "-long" && call != "-fetch",
             "{name}: {html}"
         );
     }
     assert_eq!(found, 3);
+}
+
+/// Its request keeps no more than that, and it cannot have changed anything.
+#[test]
+fn a_fetch_only_reads_on_access_and_in_history() {
+    let on_access = access(fetch(), goal(WHY)).into_string();
+    let entry = past(fetch(), goal(WHY), "approved", None);
+    let in_history = history(&[entry], &LinkHosts::default()).into_string();
+    for (what, html) in [("access", &on_access), ("history", &in_history)] {
+        for said in [
+            "<code><bdi>git fetch</bdi></code>",
+            "Read-only",
+            "contents:read",
+            "What it asked git for is not kept.",
+        ] {
+            assert!(html.contains(said), "{what}: {said}: {html}");
+        }
+        for wrong in ["Can modify", "its body", "may still take effect"] {
+            assert!(!html.contains(wrong), "{what}: {wrong}: {html}");
+        }
+    }
+    let ends = "Revoke ends the fetch, also while git answers. The launcher keeps what it already \
+                got of the answer.";
+    assert!(on_access.contains(ends), "{on_access}");
+    let other = access(short(), goal(WHY)).into_string();
+    assert!(!other.contains(ends) && other.contains("may still take effect"));
 }
 
 /// What the launcher calls its session does not stand as a sentence of warden's.

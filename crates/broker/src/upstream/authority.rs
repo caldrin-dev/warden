@@ -14,7 +14,7 @@ use warden_broker_proto::{AgentName, Id, github_permissions::PermissionSet, rele
 
 mod launch;
 use launch::LaunchUse;
-pub(crate) use launch::send_github;
+pub(crate) use launch::{send_fetch, send_github};
 
 /// Who one upstream call is sent for. An adapter shared between authorities never asks
 /// which: it reads the facts and calls [`Use::before_send`] or [`Use::before_checked_send`]

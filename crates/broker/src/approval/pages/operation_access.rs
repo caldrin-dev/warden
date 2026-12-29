@@ -15,9 +15,13 @@ pub(in crate::approval) const fn state_words(state: OperationState) -> &'static 
     }
 }
 
+/// What revoking a call does, unless its kind has words of its own.
+pub(super) const REVOKES: &str =
+    "Revoke stops what is not sent yet. What was already sent may still take effect.";
+
 /// How far the call of request `id` is, refreshed by `warden.js` from `GET /grants/live`,
 /// and what revoking it does.
-pub(super) fn live_area(id: &Id, state: OperationState) -> Html {
+pub(super) fn live_area(id: &Id, state: OperationState, revokes: &str) -> Html {
     let class = match state {
         OperationState::Ready => "detail",
         OperationState::Running => "live",
@@ -25,7 +29,7 @@ pub(super) fn live_area(id: &Id, state: OperationState) -> Html {
     html! {
         div.live-area data-request=(id) data-kind="operation" {
             p class=(class) { (state_words(state)) }
-            p.detail { "Revoke stops what is not sent yet. What was already sent may still take effect." }
+            p.detail { (revokes) }
         }
     }
 }
@@ -45,7 +49,7 @@ pub(super) fn end(live_until: i64, now: i64) -> Html {
 pub(super) fn card(call: &ActiveOperation, now: i64) -> Html {
     let id = &call.request;
     let (who, named) = (format!("agent-{id}"), format!("request-{id}"));
-    let (deployment, target, access, details) = match &call.access {
+    let (deployment, target, access, details, revokes) = match &call.access {
         ApprovedCall::Launch(stored) => (
             stored.deployment,
             stored.target.as_str(),
@@ -54,12 +58,14 @@ pub(super) fn card(call: &ActiveOperation, now: i64) -> Html {
                 (operation_details::access(stored))
             },
             operation_details::whole_path(stored),
+            REVOKES,
         ),
         ApprovedCall::App(stored) => (
             false,
             stored.repository.as_str(),
             html! { (app_call::warning(stored, None))(app_call::access(stored)) },
             words::kept(stored),
+            words::revoking(stored).unwrap_or(REVOKES),
         ),
     };
     html! {
@@ -80,7 +86,7 @@ pub(super) fn card(call: &ActiveOperation, now: i64) -> Html {
                     span.detail { bdi.said { (call.goal) } }
                 }
             }
-            (live_area(id, call.state))
+            (live_area(id, call.state, revokes))
             div.grant-actions {
                 details.disclosure {
                     summary { "Details" }

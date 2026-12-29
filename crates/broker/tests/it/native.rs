@@ -18,7 +18,7 @@ use warden_broker_proto::DelegateName;
 const CREATE: &str = "/v1/delegate/native";
 mod aws;
 mod catalogue;
-mod git;
+pub(crate) mod git;
 pub(crate) mod github;
 mod lookups;
 pub(crate) mod nomad;

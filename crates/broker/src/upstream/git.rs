@@ -6,14 +6,21 @@ use crate::{
     github_app::InstallationToken,
     github_http::{self, Payload},
 };
-use axum::body::Bytes;
+use axum::{
+    body::{Body, Bytes},
+    response::Response,
+};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use http::{Method, header};
 use secrecy::ExposeSecret as _;
 use serde_json::Value;
+use std::io;
 use tokio::sync::mpsc;
+use tokio_stream::{StreamExt as _, wrappers::ReceiverStream};
 use zeroize::Zeroizing;
 
+/// Asks which branches and tags there are.
+const ADVERTISE: &[u8] = b"advertise";
 const MAX_RESULT: usize = 512 * 1024 * 1024;
 const CHUNK: usize = 128 * 1024;
 const ZERO: &str = "0000000000000000000000000000000000000000";
@@ -232,21 +239,31 @@ pub(crate) struct Stream {
 
 async fn authorize(grant: &Use<'_>, data: &[u8], read: bool) -> Result<InstallationToken, Failure> {
     let mut change = None;
-    if data != b"advertise" {
-        let bytes = data.strip_prefix(b"rpc\n").ok_or(Failure::Invalid)?;
-        if read {
-            fetch(bytes)?;
-        } else {
-            let update = push(bytes)?;
-            grant.writable(update.branch).await?;
-            change = Some(update);
-        }
+    if read {
+        check_fetch(data)?;
+    } else if data != ADVERTISE {
+        let update = push(packets(data)?)?;
+        grant.writable(update.branch).await?;
+        change = Some(update);
     }
     let token = github::mint(grant).await?;
     if let Some(change) = change {
         unprotected(grant, &token, &change).await?;
     }
     Ok(token)
+}
+
+fn packets(data: &[u8]) -> Result<&[u8], Failure> {
+    data.strip_prefix(b"rpc\n").ok_or(Failure::Invalid)
+}
+
+/// Refuse `data` unless it is a request that only reads.
+pub(crate) fn check_fetch(data: &[u8]) -> Result<(), Failure> {
+    if data == ADVERTISE {
+        Ok(())
+    } else {
+        fetch(packets(data)?)
+    }
 }
 
 pub(crate) enum Direction {
@@ -267,7 +284,7 @@ pub(crate) async fn open(
         Direction::Push => (false, "git-receive-pack"),
     };
     let repo = grant.repository();
-    let advertise = data.as_ref() == b"advertise";
+    let advertise = data == ADVERTISE;
     let token = authorize(grant, &data, read).await?;
     let api = &grant.state().github;
     let client = api.client().map_err(|_| Failure::Unavailable)?;
@@ -350,6 +367,38 @@ pub(crate) enum Frame {
     Interrupted,
 }
 type Sender = mpsc::Sender<Frame>;
+
+/// The answer that gives out `frames` as they come, each if `is_live` then. Its body has an end only
+/// at [`Frame::Complete`]. Without one it ends in an error, so that what was cut off never looks
+/// like a whole answer.
+pub(crate) fn response<F>(
+    media: &str,
+    frames: mpsc::Receiver<Frame>,
+    is_live: impl Fn() -> F + Send + 'static,
+) -> Response
+where
+    F: Future<Output = bool> + Send + 'static,
+{
+    let stream = ReceiverStream::new(frames)
+        .chain(tokio_stream::once(Frame::Interrupted))
+        .then(move |frame| {
+            let is_live = is_live();
+            async move {
+                let is_live = is_live.await;
+                match frame {
+                    Frame::Data(bytes) if is_live => Some(Ok(bytes)),
+                    Frame::Complete if is_live => None,
+                    _ => Some(Err(io::Error::other("stream stopped"))),
+                }
+            }
+        })
+        .map_while(std::convert::identity);
+    let mut response = Response::new(Body::from_stream(stream));
+    if let Ok(value) = header::HeaderValue::from_str(media) {
+        response.headers_mut().insert(header::CONTENT_TYPE, value);
+    }
+    response
+}
 
 impl Stream {
     /// Unix seconds. Nothing of the answer may be given out from then on.

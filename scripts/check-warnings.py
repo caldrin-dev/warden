@@ -10,7 +10,14 @@ The page of a launcher's call says that there is more to read when, and only whe
 is out of sight beside that button. It also says so when the buttons come after the call, and where
 they are. It never shows only the first pixels of a part. The run fails if it found no such page to check.
 
-Nor is that page wider than the screen.
+Nor is that page wider than the screen. The page of a git fetch says between its badge and the call that
+its content is not shown, in view without scrolling on every one of these screens.
+
+Where the buttons of the page of a launcher's call are pinned, their panel cuts no first line as the
+page opens: a labelled part of the call that shows at all shows the whole first line of its label and
+of its value. The run fails if it found no such page to check. Agents' pinned pages are not held to
+this yet: theirs have no line that says there is more below, so moving a part under the panel would
+hide it with nothing to say so, and how they should look is still to be designed.
 """
 
 import re
@@ -76,6 +83,54 @@ UNSAID = """() => {
 }"""
 
 
+# What is wrong with where the page of a git fetch says that its content is not shown, or null on any
+# other page. It is between the badge and the call, and all of it is in view as the page opens.
+UNSHOWN = """() => {
+  const isFetch = [...document.querySelectorAll('#approval .request-bytes')].some((call) => call.innerText.trim() === 'git fetch');
+  if (!isFetch || !document.getElementById('approve')) return null;
+  const line = document.querySelector('.badge.readonly + .unseen');
+  if (!line || !line.innerText.includes('is not shown') || !line.nextElementSibling.matches('.call-length')) {
+    return ['nothing right under the badge says that the content is not shown'];
+  }
+  const box = line.getBoundingClientRect();
+  const shows = [0, 0.5, 1].every((y) => {
+    const at = document.elementFromPoint(box.left + box.width * 0.1, box.top + 1 + (box.height - 2) * y);
+    return at !== null && line.contains(at);
+  });
+  return shows ? [] : ['that the content is not shown is out of sight'];
+}"""
+
+
+# The parts of the call of which the pinned panel hides a first line although something of them shows
+# above it, or null on a page without a pinned panel. A part is its label and then its value.
+CUT = """() => {
+  const approval = document.getElementById('approval');
+  const panel = approval?.lastElementChild;
+  if (!panel || getComputedStyle(panel).position !== 'sticky' || getComputedStyle(panel).bottom !== '0px') return null;
+  const fold = panel.getBoundingClientRect().top;
+  // Where the first line of the text of `node` ends.
+  const firstLine = (node) => {
+    const texts = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    const lines = [];
+    while (texts.nextNode()) {
+      if (!texts.currentNode.textContent.trim()) continue;
+      const range = document.createRange();
+      range.selectNodeContents(texts.currentNode);
+      lines.push(...[...range.getClientRects()].filter((rect) => rect.width && rect.height));
+    }
+    if (!lines.length) return 0;
+    const first = lines.reduce((a, b) => (b.top < a.top ? b : a));
+    return Math.max(...lines.filter((rect) => rect.top < first.top + first.height / 2).map((rect) => rect.bottom));
+  };
+  const parts = [...approval.firstElementChild.children].filter((part) =>
+    part.matches('.field, .danger-note, .receipt-row') && part.checkVisibility());
+  return parts.filter((part) => part.getBoundingClientRect().top < fold
+      && [...(part.matches('.receipt-row') ? [part] : [...part.children].slice(0, 2))]
+        .some((node) => node.checkVisibility() && firstLine(node) > fold + 0.5))
+    .map((part) => ['a first line is cut', part.innerText]);
+}"""
+
+
 class Quiet(SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -98,7 +153,7 @@ def main():
                    if re.search(r'id="(approve|enable-rule)"', page.read_text()))
     server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=pages))
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    failed, checked, launcher_calls = 0, 0, 0
+    failed, checked, launcher_calls, fetches, pinned = 0, 0, 0, 0, 0
     with sync_playwright() as p:
         # Only Playwright's own headless shell, never an installed Chrome.
         browser = p.chromium.launch()
@@ -120,6 +175,13 @@ def main():
                             unseen = page.evaluate(UNSEEN)
                             if unsaid is not None:
                                 unseen += unsaid + page.evaluate(TOO_WIDE)
+                            unshown = page.evaluate(UNSHOWN)
+                            fetches += unshown is not None
+                            unseen += unshown or []
+                            # Only a launcher's call: see above why agents' pages are not held to this yet.
+                            cut = page.evaluate(CUT) if unsaid is not None else None
+                            pinned += cut is not None
+                            unseen += cut or []
                             checked += 1
                             if unseen:
                                 failed += 1
@@ -130,8 +192,13 @@ def main():
             server.shutdown()
     if not launcher_calls:
         print("FAILED: found no page of a launcher's call to check")
-    print(f"{checked} checked, {failed} failed, {launcher_calls} of them of a launcher's call")
-    return 1 if failed or not checked or not launcher_calls else 0
+    if not fetches:
+        print("FAILED: found no page of a launcher's git fetch to check")
+    if not pinned:
+        print("FAILED: found no page of a launcher's call with a pinned panel to check")
+    print(f"{checked} checked, {failed} failed, {launcher_calls} of them of a launcher's call ({pinned} of those "
+          f"with a pinned panel), {fetches} of a git fetch")
+    return 1 if failed or not checked or not launcher_calls or not fetches or not pinned else 0
 
 
 if __name__ == "__main__":

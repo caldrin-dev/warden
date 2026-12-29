@@ -22,6 +22,13 @@ All notable changes to this project are recorded here. The format follows
   its page, and the text on an approver device, show what warden read and, apart from it, what the launcher wrote. Approve
   it once, with the passkey or, if the device can show all of it, on an approver device. The approval lasts 5 minutes, and
   the launcher is told `use_before`.
+- A launcher can [fetch with
+  git](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#fetching-with-git), if its project has an entry
+  of the kind `fetch`. You approve each request of a fetch once. The page says that what it asks git for is not shown, and
+  the broker checks that it only reads. Git's answer is passed on as it comes. An answer that was cut, such as by a
+  revocation, breaks off with an error and never looks complete. That needs HTTP/1.1, so a fetch over an older version
+  is refused with `505` `http_version` and keeps its approval. A reverse proxy in front of the API [needs settings for
+  it](https://github.com/caldrin-dev/warden/blob/main/docs/deployment.md#publish-the-services).
 - A launcher can [have an approved call
   sent](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#using-a-call), once, with
   `POST /v1/launch/use/{operation}` and the exact bytes of the call. The broker reads the whole call from the bytes,

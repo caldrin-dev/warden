@@ -89,21 +89,25 @@ fn read(bytes: &[u8]) -> Result<(github::Call, Call), NotDescribed> {
 /// of any bytes. So nobody is asked about a call that is not taken, is of another repository or
 /// names other permissions than it needs.
 ///
-/// A call whose body is known is described again. If only the size and hash of the body are known,
-/// the route says the permissions. Those of a GraphQL call are in its body, so then they are the
+/// A call of GitHub's API whose body is known is described again. If only the size and hash of the
+/// body are known, the route says the permissions. Those of a GraphQL call are in its body, so then they are the
 /// word of the app, until it hands over the bytes.
 ///
 /// # Errors
 /// [`Failure::Denied`], or [`Failure::Invalid`] for a body that no call has.
 pub(crate) fn check(repository: &RepoName, call: &Call) -> Result<(), NotDescribed> {
     call.check().map_err(|_| Failure::Invalid)?;
-    let Call::Github {
-        method,
-        path,
-        query,
-        right,
-        body,
-    } = call;
+    let (method, path, query, right, body) = match call {
+        Call::Github {
+            method,
+            path,
+            query,
+            right,
+            body,
+        } => (method, path, query, right, body),
+        // Nothing of a fetch is described. Its bytes are read once they are handed over.
+        Call::Fetch {} => return Ok(()),
+    };
     let is_taken = if body.bytes == 0 || body.text.is_some() {
         let sent = body.text.as_deref().unwrap_or_default();
         let payload = json!({
@@ -165,7 +169,12 @@ impl Bound {
 
     /// As [`Self::new`], for a `destination` that is known.
     pub(crate) fn at(destination: Digest, enrolled: &Enrolled, action: &CallAction) -> Self {
-        let output = json!(["warden-launcher-github-output-v1", github_http::JSON]);
+        let output = match action {
+            CallAction::Github { .. } => {
+                json!(["warden-launcher-github-output-v1", github_http::JSON])
+            }
+            CallAction::Fetch {} => json!(["warden-launcher-git-output-v1", "git-upload-pack"]),
+        };
         Self {
             destination,
             authority: authority(enrolled, action),
@@ -188,10 +197,14 @@ pub(crate) fn destination(api: &Url, app: &str) -> Digest {
 
 /// [`Bound::authority`] alone, which needs nothing of the backend.
 pub(crate) fn authority(enrolled: &Enrolled, action: &CallAction) -> Digest {
-    let CallAction::Github { right, .. } = action;
+    let asked = match action {
+        CallAction::Github { right, .. } => right,
+        // No list of permissions, each of which has a colon.
+        CallAction::Fetch {} => "fetch",
+    };
     let parts = json!([
         "warden-launcher-github-authority-v1",
-        right,
+        asked,
         enrolled.repository,
         enrolled.repository_id,
         enrolled.revision,

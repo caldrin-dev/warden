@@ -10,12 +10,16 @@ use sqlx::Row as _;
 use warden_broker::requests::{Clock as _, remove_app};
 use warden_broker::testkit::{HttpsUpstream, TestBroker, TestLaunch, TestLauncher};
 use warden_broker_proto::Id;
+use warden_broker_proto::launch::call::CreateCall;
 
-use super::github::approver::{Approver, approved_on};
+use super::git::{ADVERTISE, fetcher, fetching};
+use super::github::approver::{Approver, approved_call_on};
 use super::github::held::{holds_the_call, owner_revokes, until_called};
 use super::{StatusCode, overtaken};
 
-use super::github::{approve, at_github, calls, issue, launcher, told, use_call, wait_for_owner};
+use super::github::{
+    approve, at_github, calls, hand_over, issue, launcher, told, use_call, wait_for_owner,
+};
 use super::launches::{LEASE, REGISTER, refused};
 
 mod approver;
@@ -26,14 +30,14 @@ mod told;
 use approver::end_approver;
 
 /// An app that is not the one of an approver device.
-const APP: &str = "launch-app";
+pub(super) const APP: &str = "launch-app";
 
 /// Calls of one launch that may wait at once.
 const WAITING: usize = 8;
 
 /// What ends a call, or takes away what it rests on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Cause {
+pub(super) enum Cause {
     Cancelled,
     LaunchClosed,
     /// Its app did not renew the lease, and the sweep came.
@@ -77,7 +81,7 @@ struct Left {
 }
 
 /// Who can ask for another call.
-enum Next {
+pub(super) enum Next {
     TheSame,
     /// Another launch of the app, which registers one. The launch of the call is over, so it can ask
     /// for nothing: whether the call gave its place back shows only in what the broker holds.
@@ -249,7 +253,7 @@ fn said(panic: &(dyn Any + Send)) -> &str {
 }
 
 /// That each of `cells`, which has a name, holds. One that fails hides no other.
-async fn each_holds<F: Future<Output = ()>>(cells: Vec<(String, F)>) {
+pub(super) async fn each_holds<F: Future<Output = ()>>(cells: Vec<(String, F)>) {
     let mut failed = Vec::new();
     for (name, cell) in cells {
         if let Err(panic) = AssertUnwindSafe(cell).catch_unwind().await {
@@ -265,25 +269,30 @@ async fn everything_that_ends_an_agents_call_ends_an_apps_call() {
     let mut cells = Vec::new();
     for (cause, states) in MATRIX {
         for (state, left) in states {
-            cells.push((
-                format!("{cause:?}, {state:?}"),
-                Box::pin(ends(cause, *state, *left)),
-            ));
+            for kind in [Kind::Issue, Kind::Fetch] {
+                if kind == Kind::Fetch && *state == State::Sent {
+                    continue;
+                }
+                cells.push((
+                    format!("{kind:?}, {cause:?}, {state:?}"),
+                    Box::pin(ends(kind, cause, *state, *left)),
+                ));
+            }
         }
     }
     each_holds(cells).await;
 }
 
 /// Have `cause` happen to a call in `state`, and check that `left` is left of it.
-async fn ends(cause: Cause, state: State, left: Left) {
+async fn ends(kind: Kind, cause: Cause, state: State, left: Left) {
     let Scene {
         broker,
         upstream,
         launch,
         operation,
         next,
-    } = Box::pin(brought(cause, state)).await;
-    is_left(&broker, (&launch, &operation), left).await;
+    } = Box::pin(brought(kind, cause, state)).await;
+    is_left(kind, &broker, (&launch, &operation), left).await;
     // Nothing more, and before a use not even a credential was asked for.
     if state == State::Sent {
         assert_eq!(calls(&upstream).len(), 1);
@@ -309,16 +318,37 @@ struct Scene {
     next: Next,
 }
 
-/// A broker on which `cause` happened to a call in `state`.
-async fn brought(cause: Cause, state: State) -> Scene {
+/// Which call it happens to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Issue,
+    /// Its answer is a stream, so its state [`State::Sent`] is in `launcher::git::cut`, with what a
+    /// later use and the status answer after each ending.
+    Fetch,
+}
+
+/// The call of `kind` that `launch` asks for.
+async fn asking(kind: Kind, broker: &TestBroker, launch: &TestLaunch) -> CreateCall {
+    match kind {
+        Kind::Issue => launch.asking(broker, &issue("a new one")).await,
+        Kind::Fetch => fetching(launch, ADVERTISE),
+    }
+}
+
+/// A broker on which `cause` happened to a call of `kind` in `state`.
+async fn brought(kind: Kind, cause: Cause, state: State) -> Scene {
     let (mut broker, upstream) = at_github(10).await;
-    let (launcher, launch) = launcher(&broker, APP, &["issues:write"]).await;
+    let (launcher, launch) = match kind {
+        Kind::Issue => launcher(&broker, APP, &["issues:write"]).await,
+        Kind::Fetch => fetcher(&broker, APP).await,
+    };
     if cause == Cause::LaunchLapsed {
         // So that the approval outlives the lease.
         broker.clock.advance(LEASE - 1);
     }
     let payload = issue("a new one");
-    let (operation, approver) = asked_until(state, cause, &broker, &launch).await;
+    let asked = asking(kind, &broker, &launch).await;
+    let (operation, approver) = call_until(state, cause, &broker, &launch, &asked).await;
     let gate = (state == State::Sent).then(|| holds_the_call(&broker, &upstream));
     let named = (&launch, &operation);
     let next = if cause == Cause::BrokerRestarted {
@@ -366,17 +396,28 @@ async fn asked_until(
     broker: &TestBroker,
     launch: &TestLaunch,
 ) -> (Id, Option<Approver>) {
+    let asked = asking(Kind::Issue, broker, launch).await;
+    call_until(state, cause, broker, launch, &asked).await
+}
+
+/// As [`asked_until`], for the call `asked`.
+async fn call_until(
+    state: State,
+    cause: Cause,
+    broker: &TestBroker,
+    launch: &TestLaunch,
+    asked: &CreateCall,
+) -> (Id, Option<Approver>) {
     let kind = match cause {
         Cause::DeviceRemoved | Cause::DeviceRemovedByCommand => Some("a device"),
         Cause::PasskeyRemoved => Some("a passkey"),
         _ => None,
     };
     if let Some(kind) = kind {
-        let (operation, approver) = approved_on(kind, broker, launch).await;
+        let (operation, approver) = approved_call_on(kind, broker, launch, asked).await;
         return (operation, Some(approver));
     }
-    let asked = launch.asking(broker, &issue("a new one")).await;
-    let (operation, link) = wait_for_owner(broker, launch, &asked).await;
+    let (operation, link) = wait_for_owner(broker, launch, asked).await;
     if state != State::Waiting {
         approve(broker, &link).await;
     }
@@ -385,7 +426,7 @@ async fn asked_until(
 
 /// Have `cause` happen to the call that is named by its launch and its operation. Returns who can
 /// ask after that.
-async fn happen(
+pub(super) async fn happen(
     cause: Cause,
     launcher: &TestLauncher<'_>,
     broker: &TestBroker,
@@ -514,7 +555,13 @@ async fn a_waiting_call_ends_once_another_call_with_its_nonce_is_approved() {
     let named = (&other, &operation);
     let by = Some("nonce used");
     let ended = ("cancelled", by);
-    is_left(&broker, named, left(NOT_APPROVED, Some(ended), ended)).await;
+    is_left(
+        Kind::Issue,
+        &broker,
+        named,
+        left(NOT_APPROVED, Some(ended), ended),
+    )
+    .await;
     assert!(!broker.holds_calls());
     let entries = broker.audit_events("request_ended").await;
     assert_eq!(entries.len(), 1, "{entries:?}");
@@ -568,9 +615,18 @@ async fn registers_nothing(launcher: &TestLauncher<'_>, status: StatusCode) -> N
 
 /// That `left` is left of the call that is named by its launch and its operation, also after a use
 /// was tried.
-async fn is_left(broker: &TestBroker, (launch, operation): (&TestLaunch, &Id), left: Left) {
+async fn is_left(
+    kind: Kind,
+    broker: &TestBroker,
+    (launch, operation): (&TestLaunch, &Id),
+    left: Left,
+) {
+    let bytes = match kind {
+        Kind::Issue => issue("a new one").to_string().into_bytes(),
+        Kind::Fetch => ADVERTISE.to_vec(),
+    };
     for _ in 0..2 {
-        let answer = use_call(broker, launch, operation, &issue("a new one")).await;
+        let answer = hand_over(broker, launch, operation.as_str(), bytes.clone()).await;
         let (status, code) = left.used;
         refused(&answer, StatusCode::from_u16(status).unwrap(), code);
         if let Some((status, by)) = left.told {

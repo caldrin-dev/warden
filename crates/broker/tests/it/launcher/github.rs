@@ -2,7 +2,7 @@
 //! that the broker mints for it and keeps.
 
 use axum::body::Body;
-use axum::http::header;
+use axum::http::{Request, header};
 use serde_json::{Value, json};
 use sqlx::Row as _;
 
@@ -105,7 +105,11 @@ pub(super) async fn approve(broker: &TestBroker, link: &str) {
 }
 
 /// The operation of `asked`, which the owner approved.
-async fn approved_as(broker: &TestBroker, launch: &TestLaunch, asked: &CreateCall) -> Id {
+pub(super) async fn approved_as(
+    broker: &TestBroker,
+    launch: &TestLaunch,
+    asked: &CreateCall,
+) -> Id {
     let (operation, link) = wait_for_owner(broker, launch, asked).await;
     approve(broker, &link).await;
     assert_eq!(told(broker, launch, &operation).await["status"], "approved");
@@ -128,18 +132,24 @@ pub(super) async fn told(broker: &TestBroker, launch: &TestLaunch, operation: &I
 }
 
 /// Hand over exactly `bytes` as those of `operation`, by `launch`.
-async fn hand_over(
+pub(super) async fn hand_over(
     broker: &TestBroker,
     launch: &TestLaunch,
     operation: &str,
     bytes: Vec<u8>,
 ) -> TestResponse {
+    let request = handing_over(launch, operation, Body::from(bytes));
+    broker.api_send(request).await
+}
+
+/// What hands over `bytes` as those of `operation`, by `launch`.
+pub(super) fn handing_over(launch: &TestLaunch, operation: &str, bytes: Body) -> Request<Body> {
     let path = format!("/v1/launch/use/{operation}");
     let mut request = launch.call("POST", &path, &json!({}));
     let octets = "application/octet-stream".parse().unwrap();
     request.headers_mut().insert(header::CONTENT_TYPE, octets);
-    *request.body_mut() = Body::from(bytes);
-    broker.api_send(request).await
+    *request.body_mut() = bytes;
+    request
 }
 
 pub(super) async fn use_call(
@@ -157,7 +167,7 @@ pub(super) fn mints(broker: &TestBroker, upstream: &HttpsUpstream, permissions: 
     upstream.script_github_token(minted(broker, permissions));
 }
 
-fn minted(broker: &TestBroker, permissions: &[(&str, &str)]) -> Scripted {
+pub(super) fn minted(broker: &TestBroker, permissions: &[(&str, &str)]) -> Scripted {
     let ends = broker.clock.now() + 3_600;
     token_answer(MINTED, ends, &[(1001, REPOSITORY)], permissions, "selected")
 }

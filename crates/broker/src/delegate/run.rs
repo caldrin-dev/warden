@@ -9,15 +9,10 @@ use super::{
 use crate::audit::{AuditEvent, NativeCommitSigned};
 use crate::upstream::{GithubNeed, Use, api, aws, git, github, nomad, sign, ssh};
 use crate::{AppState, github_app::MintError, load::BodyReservation};
-use axum::{
-    body::{Body, Bytes},
-    response::Response,
-};
-use http::header;
+use axum::{body::Bytes, response::Response};
 use serde_json::{Value, json};
-use std::{io, time::Duration};
+use std::time::Duration;
 use tokio::sync::mpsc;
-use tokio_stream::{StreamExt as _, wrappers::ReceiverStream};
 use warden_broker_proto::{AgentName, DelegateName, Id};
 
 pub(super) enum Reply {
@@ -268,33 +263,17 @@ impl git::Stream {
         });
         // Only an audited completion frame permits EOF. A failed or canceled
         // producer closes the channel, even if the queue is full.
-        let stream = ReceiverStream::new(receiver)
-            .chain(tokio_stream::once(git::Frame::Interrupted))
-            .then(move |frame| {
-                let target = delivery.clone();
-                async move {
-                    let (state, delegate, entry) = target.as_ref();
-                    let own = DelegateUse {
-                        state,
-                        delegate,
-                        entry,
-                    };
-                    let error = || Some(Err(io::Error::other("stream stopped")));
-                    if own.live().await.is_err() || state.clock.now() >= expires {
-                        return error();
-                    }
-                    match frame {
-                        git::Frame::Data(bytes) => Some(Ok(bytes)),
-                        git::Frame::Interrupted => error(),
-                        git::Frame::Complete => None,
-                    }
-                }
-            })
-            .map_while(std::convert::identity);
-        let mut response = Response::new(Body::from_stream(stream));
-        if let Ok(value) = header::HeaderValue::from_str(&media) {
-            response.headers_mut().insert(header::CONTENT_TYPE, value);
-        }
-        response
+        git::response(&media, receiver, move || {
+            let target = delivery.clone();
+            async move {
+                let (state, delegate, entry) = target.as_ref();
+                let own = DelegateUse {
+                    state,
+                    delegate,
+                    entry,
+                };
+                own.live().await.is_ok() && state.clock.now() < expires
+            }
+        })
     }
 }

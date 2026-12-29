@@ -7,7 +7,7 @@ use warden_broker_proto::operation::Digest;
 use super::read;
 use crate::api::PROXY_BODY_LIMIT;
 use crate::upstream::failure::Failure;
-use crate::upstream::github;
+use crate::upstream::{git, github};
 
 #[cfg(test)]
 mod tests;
@@ -47,8 +47,11 @@ pub(crate) fn verify(
         return Err(Failure::Invalid);
     }
     let mut without_text = with_text.clone();
-    let Call::Github { body, .. } = &mut without_text;
-    body.text = None;
+    match &mut without_text {
+        Call::Github { body, .. } => body.text = None,
+        // `read` makes none, and it has no text.
+        Call::Fetch {} => {}
+    }
     let found = [with_text, without_text].into_iter().find_map(|shown| {
         let commitment = access.live_commitment(&shown, bytes).ok()?;
         (approved == Some(&commitment)).then_some((shown, commitment))
@@ -59,4 +62,22 @@ pub(crate) fn verify(
         shown,
         commitment,
     })
+}
+
+/// As [`verify`], for a fetch: what the live scope has of it, if `bytes` are those that the owner
+/// approved. The owner was told that they only read, and only here is that checked.
+///
+/// # Errors
+/// As for [`verify`].
+pub(crate) fn verify_fetch(
+    access: &CallAccess,
+    approved: Option<&Digest>,
+    bytes: &[u8],
+) -> Result<Digest, Failure> {
+    git::check_fetch(bytes).map_err(|_| Failure::Invalid)?;
+    let commitment = access.live_commitment(&Call::Fetch {}, bytes);
+    commitment
+        .ok()
+        .filter(|commitment| approved == Some(commitment))
+        .ok_or(Failure::Invalid)
 }

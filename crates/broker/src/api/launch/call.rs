@@ -28,7 +28,9 @@ use crate::load::{AppBodies, AppBody, AppLookups, LaunchWaits, WaitSlots};
 use crate::requests::{NamedCall, NotAsked, RequestError};
 use crate::upstream::failure::Failure;
 
+mod git;
 mod using;
+pub(in crate::api) use git::git_bodies;
 pub(in crate::api) use using::{use_call, used_bodies};
 
 /// The longest payload that is described, as for a delegate.
@@ -115,15 +117,21 @@ impl Told {
         request: Request,
         limit: usize,
     ) -> Result<(Bytes, AppBody), Refused> {
-        let room = bodies.try_reserve(&launch.app().name, limit);
-        let room = room.ok_or_else(|| {
-            let why = "too many bodies of this launcher, or of all, are being read: try again in a \
-                       moment";
-            Refused::Coded(StatusCode::TOO_MANY_REQUESTS, "busy", why.to_owned())
-        })?;
+        let room = reserve(bodies, launch, limit)?;
         let read = read_body(request, limit).await;
         Ok((read.map_err(|failure| self.refused(&failure))?, room))
     }
+}
+
+/// Room in `bodies` for `bytes` of `launch`.
+fn reserve(bodies: &AppBodies, launch: &AppLaunch, bytes: usize) -> Result<AppBody, Refused> {
+    bodies
+        .try_reserve(&launch.app().name, bytes)
+        .ok_or_else(|| {
+            let why = "too many bodies of this launcher, or of all, are being read: try again in a \
+                       moment";
+            Refused::Coded(StatusCode::TOO_MANY_REQUESTS, "busy", why.to_owned())
+        })
 }
 
 /// `POST /v1/launch/describe`, by the credential: the call that the body makes, read as for a

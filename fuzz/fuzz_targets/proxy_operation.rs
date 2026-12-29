@@ -64,8 +64,9 @@ fn call(data: &[u8]) {
         return;
     };
     asked.call.check().unwrap();
-    let Call::Github { body, .. } = &asked.call;
-    if let Some(text) = &body.text {
+    if let Call::Github { body, .. } = &asked.call
+        && let Some(text) = &body.text
+    {
         assert!(Shown::of(text.as_bytes()) == *body);
     }
     let stored = CallAccess {
