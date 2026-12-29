@@ -69,8 +69,8 @@ pub(crate) struct Destination {
     /// What [`destination`] gives, to which the approval is bound.
     pub(crate) digest: Digest,
     /// The scheme and the host of a service, the host and the port of an SSH target, or the
-    /// fingerprint of the key that signs, by the policy that `digest` is of. The page of a call of GitHub names no address: it is the same for every
-    /// one.
+    /// fingerprint of the key that signs, by the policy that `digest` is of. The page of a call of
+    /// GitHub names no address: it is the same for every one.
     pub(crate) address: Option<String>,
 }
 

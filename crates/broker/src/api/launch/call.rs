@@ -90,7 +90,8 @@ const PAYLOAD: Told = Told {
 const DESCRIPTION: Told = Told {
     invalid: "this is not a call as warden describes it (the branch of a push has at most 120 \
               characters, a command at most 32 KiB of text in which each character shows as \
-              itself, and a commit object 1 byte to 256 KiB), or longer than 64 KiB, or it did not arrive in 15 seconds",
+              itself, and a commit object 1 byte to 256 KiB), or longer than 64 KiB, or it did \
+              not arrive in 15 seconds",
     denied: "warden describes no call like this: have the bytes of the call described, and ask \
              for that",
     busy: BEING_READ,

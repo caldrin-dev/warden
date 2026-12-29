@@ -604,7 +604,8 @@ impl Told {
 }
 
 /// What is told of `call`, which its request stores as `access` and which goes to `address`, if it
-/// has one, or is signed with the key that `address` is the fingerprint of. `goal` is that of its request, by which the launcher names its session.
+/// has one, or is signed with the key that `address` is the fingerprint of. `goal` is that of its
+/// request, by which the launcher names its session.
 pub(crate) fn told(call: &Call, address: Option<&str>, access: &CallAccess, goal: &Goal) -> Told {
     let (method, path, query, right, body) = match call {
         Call::Github {
