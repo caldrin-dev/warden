@@ -324,8 +324,12 @@ impl Tally for Refused {
 /// An app, as the entries for its refusals name it.
 type Named = (Id, AppName);
 
-/// The limiter of the entries for refused calls of apps.
-pub(super) type CallRefusals = Arc<Throttle<Named, Refused>>;
+/// The limiters of the entries for what apps were refused: of the calls that they asked for, and
+/// of bytes that they handed over for an approved one.
+pub(super) struct CallRefusals {
+    asked: Arc<Throttle<Named, Refused>>,
+    handed_over: Arc<Throttle<Named, Refused>>,
+}
 
 fn entry((app_id, app): Named, refused: Refused) -> AuditEvent {
     AuditEvent::CallsRefused(CallsRefused {
@@ -340,14 +344,18 @@ fn entry((app_id, app): Named, refused: Refused) -> AuditEvent {
     })
 }
 
-/// A [`CallRefusals`] whose counts are written with those of `throttles`.
-pub(super) fn refusals(throttles: &AuditThrottles) -> CallRefusals {
+/// [`CallRefusals`] whose counts are written with those of `throttles`.
+pub(super) fn refusals(throttles: &AuditThrottles) -> Arc<CallRefusals> {
     let one_a_minute = Allowance {
         per_key: 1,
         overall: None,
     };
     let what = "a refused call of a trusted app";
-    throttles.throttle(what, one_a_minute, Summary::PerKey(entry))
+    let limiter = || throttles.throttle(what, one_a_minute, Summary::PerKey(entry));
+    Arc::new(CallRefusals {
+        asked: limiter(),
+        handed_over: limiter(),
+    })
 }
 
 impl Requests {
@@ -381,7 +389,8 @@ impl Requests {
         let named = (app.id.clone(), app.name.clone());
         let event = entry(named.clone(), Refused::MISMATCHED);
         let now = self.clock.now();
-        self.mismatched_calls
+        self.call_refusals
+            .handed_over
             .record(&self.audit, &named, now, Refused::MISMATCHED, event)
             .await
     }
@@ -393,6 +402,7 @@ impl Requests {
         let now = self.clock.now();
         let is_written = self
             .call_refusals
+            .asked
             .record(&self.audit, &named, now, refused, event)
             .await;
         // As often as the entries, so that refused calls cannot fill the server's log either.
