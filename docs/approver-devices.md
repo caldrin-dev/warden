@@ -140,7 +140,7 @@ change with any version.
 | `detail` | Anything else that matters to the decision. |
 | `for` | How long, or how often, the asker wants the access. |
 | `reason`, `session`, `link`, `job`, `name`, `log`, `call`, `effects`, `sends`, `working directory`, each followed by ` (from the agent)` | What the agent wrote, or a sentence around it. `sends` has a line for each header and for the body of a call. |
-| `project`, `session`, `call`, `body`, in this order, each followed by ` (from the launcher)` | What the [launcher](launchers.md#deciding-a-call) wrote in a call of its own. |
+| `call`, `session`, `project`, `body`, in this order, each followed by ` (from the launcher)` | What the [launcher](launchers.md#deciding-a-call) wrote in a call of its own. |
 | `fingerprint` | The request's fingerprint, as words and as in the statement. Always the last line. |
 
 - **No value can end its line, hide a character or leave a wide gap.** These are written as `\u{…}`, with
@@ -165,7 +165,9 @@ change with any version.
   wrote has another. `title`, `can`, `permissions`, `detail` and `for` are the broker's. `for` is `One call`. A body
   is shown as the JSON that the broker wrote when it read the call, so its backslashes stay as they are. A call
   with a body that has only a size and a hash is not shown at all: it [needs the passkey](#getting-a-statement).
-  The approval page has the same values under the same labels, with the call first.
+  The approval page has the same values under the same labels, and those of the launcher in the same order. Warden's
+  own lines do not all stand where they do here: the page has the `warning` right after the call, and the permissions
+  that warden read, with their `detail` lines, after the body.
 - The text has no time that passes, so it is the same bytes until the request or its destination
   changes. For GitHub tokens it also changes with the grants of the agent that approving would end.
   It does not name the agent's other grants, which approving leaves as they are.

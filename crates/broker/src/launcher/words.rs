@@ -238,7 +238,8 @@ impl Told {
         for detail in details {
             out.say("detail", detail);
         }
-        for line in [project, session, call] {
+        // In the order of the approval page: the device signs over its text.
+        for line in [call, session, project] {
             out.push_quoted(line);
         }
         if let Some(Body::Shown(line) | Body::Hidden(line)) = body {

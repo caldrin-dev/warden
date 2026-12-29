@@ -47,7 +47,8 @@ fn of(call: &Call) -> [Vec<(String, String)>; 2] {
     out.parts()
 }
 
-/// `quoted` are the lines of the launcher after those of its project and its session.
+/// `quoted` are the lines of the launcher without those of its session and its project, which come
+/// right after the first, that of the call.
 #[track_caller]
 fn assert_lines(call: &Call, said: &[(&str, &str)], quoted: &[(&str, &str)]) {
     let owned = |lines: &[(&str, &str)]| -> Vec<(String, String)> {
@@ -56,11 +57,13 @@ fn assert_lines(call: &Call, said: &[(&str, &str)], quoted: &[(&str, &str)]) {
             .map(|(label, value)| ((*label).to_owned(), (*value).to_owned()))
             .collect()
     };
-    let first = [
-        ("project (from the launcher)", "service"),
+    let labels = [
         ("session (from the launcher)", "fix the build"),
+        ("project (from the launcher)", "service"),
     ];
-    assert_eq!(of(call), [owned(said), owned(&[&first, quoted].concat())]);
+    let (first, rest) = quoted.split_first().unwrap();
+    let quoted = [&[*first], labels.as_slice(), rest].concat();
+    assert_eq!(of(call), [owned(said), owned(&quoted)]);
 }
 
 #[test]

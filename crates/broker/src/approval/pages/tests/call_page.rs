@@ -265,6 +265,27 @@ fn the_page_and_an_approver_device_have_the_same_lines() {
     }
 }
 
+/// The device signs over its text, so what the launcher wrote comes in the order in which the page
+/// shows it, also where the permissions are one of its claims.
+#[test]
+fn the_page_and_an_approver_device_have_the_launchers_lines_in_one_order() {
+    let body = || Shown::of(BODY.as_bytes());
+    let claimed = github("POST", "/graphql", "", "issues:write", hidden(b"nine byte"));
+    for call in [issue(body()), issue(hidden(b"nine byte")), claimed] {
+        let view = view(call);
+        let [_, quoted] = lines_of(&view);
+        let page = page_of(&view).into_string();
+        let mut rest = page.as_str();
+        for (label, _) in quoted {
+            let part = heading(&label);
+            let Some((_, after)) = rest.split_once(&part) else {
+                panic!("{part} is not next: {rest}");
+            };
+            rest = after;
+        }
+    }
+}
+
 /// It names what the owner is to approve, by the digest that commits to all that is shown.
 #[test]
 fn the_page_is_bound_to_the_operation() {
