@@ -12,6 +12,10 @@ they are. It never shows only the first pixels of a part. The run fails if it fo
 
 Nor is that page wider than the screen. The page of a git fetch says between its badge and the call that
 its content is not shown, in view without scrolling on every one of these screens.
+
+Where the buttons of an approval page are pinned, their panel cuts no first line as the page opens: a
+labelled part of the call that shows at all shows the whole first line of its label and of its value.
+The run fails if it found no such page to check.
 """
 
 import re
@@ -95,6 +99,36 @@ UNSHOWN = """() => {
 }"""
 
 
+# The parts of the call of which the pinned panel hides a first line although something of them shows
+# above it, or null on a page without a pinned panel. A part is its label and then its value.
+CUT = """() => {
+  const approval = document.getElementById('approval');
+  const panel = approval?.lastElementChild;
+  if (!panel || getComputedStyle(panel).position !== 'sticky' || getComputedStyle(panel).bottom !== '0px') return null;
+  const fold = panel.getBoundingClientRect().top;
+  // Where the first line of the text of `node` ends.
+  const firstLine = (node) => {
+    const texts = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    const lines = [];
+    while (texts.nextNode()) {
+      if (!texts.currentNode.textContent.trim()) continue;
+      const range = document.createRange();
+      range.selectNodeContents(texts.currentNode);
+      lines.push(...[...range.getClientRects()].filter((rect) => rect.width && rect.height));
+    }
+    if (!lines.length) return 0;
+    const first = lines.reduce((a, b) => (b.top < a.top ? b : a));
+    return Math.max(...lines.filter((rect) => rect.top < first.top + first.height / 2).map((rect) => rect.bottom));
+  };
+  const parts = [...approval.firstElementChild.children].filter((part) =>
+    part.matches('.field, .danger-note, .receipt-row') && part.checkVisibility());
+  return parts.filter((part) => part.getBoundingClientRect().top < fold
+      && [...(part.matches('.receipt-row') ? [part] : [...part.children].slice(0, 2))]
+        .some((node) => node.checkVisibility() && firstLine(node) > fold + 0.5))
+    .map((part) => ['a first line is cut', part.innerText]);
+}"""
+
+
 class Quiet(SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -117,7 +151,7 @@ def main():
                    if re.search(r'id="(approve|enable-rule)"', page.read_text()))
     server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=pages))
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    failed, checked, launcher_calls, fetches = 0, 0, 0, 0
+    failed, checked, launcher_calls, fetches, pinned = 0, 0, 0, 0, 0
     with sync_playwright() as p:
         # Only Playwright's own headless shell, never an installed Chrome.
         browser = p.chromium.launch()
@@ -142,6 +176,9 @@ def main():
                             unshown = page.evaluate(UNSHOWN)
                             fetches += unshown is not None
                             unseen += unshown or []
+                            cut = page.evaluate(CUT)
+                            pinned += cut is not None
+                            unseen += cut or []
                             checked += 1
                             if unseen:
                                 failed += 1
@@ -154,8 +191,11 @@ def main():
         print("FAILED: found no page of a launcher's call to check")
     if not fetches:
         print("FAILED: found no page of a launcher's git fetch to check")
-    print(f"{checked} checked, {failed} failed, {launcher_calls} of them of a launcher's call, {fetches} of a git fetch")
-    return 1 if failed or not checked or not launcher_calls or not fetches else 0
+    if not pinned:
+        print("FAILED: found no page with a pinned panel to check")
+    print(f"{checked} checked, {failed} failed, {launcher_calls} of them of a launcher's call, {fetches} of a git fetch, "
+          f"{pinned} with a pinned panel")
+    return 1 if failed or not checked or not launcher_calls or not fetches or not pinned else 0
 
 
 if __name__ == "__main__":

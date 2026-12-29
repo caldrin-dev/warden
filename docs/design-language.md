@@ -189,7 +189,8 @@ WCAG AA contrast in both modes.
   leaves it there. The
   panel is not unpinned for the length of the names alone, only when the script finds that a warning, that line or
   the first line of the call would be out of sight. The line then adds "Deny and Approve once are at the end." Where
-  less than a line of a part would show above the panel, that part starts under it. Access and History, and Pending
+  a part would show above the panel without the whole first line of its label and of its value, that part starts
+  under it. Access and History, and Pending
   for a call that warden does not hold, say "May modify: not known without the body" of every GraphQL call, and
   "Permissions (not confirmed here, as Warden does not keep the body)": what is stored does not say whether warden
   could read its body. The session has its bar and its heading on Pending, Access and in the cell of History too.

@@ -137,6 +137,22 @@
   /** The height of a line of a call with the space around it. */
   const A_LINE = 30;
 
+  /** Where on the page the first line of the text of `node` ends, or 0 if it shows none. */
+  const firstLineEnd = (node) => {
+    const texts = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    const range = document.createRange();
+    const lines = [];
+    while (texts.nextNode()) {
+      if (!texts.currentNode.textContent.trim()) continue;
+      range.selectNodeContents(texts.currentNode);
+      lines.push(...[...range.getClientRects()].filter((line) => line.width && line.height));
+    }
+    if (!lines.length) return 0;
+    const first = lines.reduce((top, line) => (line.top < top.top ? line : top));
+    const beside = lines.filter((line) => line.top < first.top + first.height / 2);
+    return Math.max(...beside.map((line) => line.bottom)) + window.scrollY;
+  };
+
   /** Lets the decision follow the rest of the page if a warning would be out of sight while the
    *  buttons are not: under the pinned panel, or below the screen beside it. It then has to be
    *  passed on the way to them, whatever the size of the screen and of the text. Says so on the page
@@ -174,10 +190,12 @@
       approval.classList.toggle('unpinned', hidden);
       if (!notice) return;
       notice.querySelector('.at-end').hidden = !hidden;
-      // A part of which only the edge would show starts under the panel.
+      // A part of which the first line of the label or of the value would not be whole starts under
+      // the panel.
       const cut = parts.find((part) => at(part, 'bottom') > fold);
       const seen = cut ? fold - at(cut, 'top') : 0;
-      if (!hidden && seen > 0 && seen < A_LINE) {
+      const whole = () => [...cut.children].slice(0, 2).every((node) => firstLineEnd(node) <= fold);
+      if (!hidden && seen > 0 && !whole()) {
         cut.style.marginTop = `${parseFloat(window.getComputedStyle(cut).marginTop) + seen + 1}px`;
       }
     };
