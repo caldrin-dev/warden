@@ -89,6 +89,8 @@ async fn what_is_ended_by_an_unusable_clock_stays_ended() {
         (Cause::Revoked, ENDED, OWNER),
         (Cause::LaunchClosed, OVER, CLOSED),
         (Cause::AppRemovedByCommand, OVER, CLOSED),
+        (Cause::DeviceRemoved, ENDED, NO_APPROVER),
+        (Cause::DeviceRemovedByCommand, ENDED, NO_APPROVER),
     ] {
         for is_restarted in [false, true] {
             let cell = Box::pin(stays_ended(cause, used, by, is_restarted));
@@ -107,11 +109,17 @@ async fn stays_ended(
 ) {
     let (mut broker, upstream) = at_github(10).await;
     let (_, launch) = launcher(&broker, APP, &["issues:write"]).await;
-    let (operation, _) = asked_until(State::Approved, cause, &broker, &launch).await;
+    let (operation, approver) = asked_until(State::Approved, cause, &broker, &launch).await;
     let request = told(&broker, &launch, &operation).await["request"].clone();
     let now = broker.clock.now();
     broker.clock.set(FAR_FUTURE);
-    end_at_wrong_time(cause, &broker, (&launch, &operation), &request).await;
+    end_at_wrong_time(cause, &broker, (&launch, &operation), &request, approver).await;
+    // A removed approver is on record at once. What status and History work out from the device
+    // that is gone would say the same of a row that was left approved.
+    if matches!(cause, Cause::DeviceRemoved | Cause::DeviceRemovedByCommand) {
+        let (state, stored_by) = stored(&broker, &operation).await;
+        assert_eq!((state.as_str(), stored_by.as_deref()), ("revoked", by));
+    }
     broker.clock.set(now);
     if is_restarted {
         broker = broker.restart().await;
@@ -137,6 +145,7 @@ async fn end_at_wrong_time(
     broker: &TestBroker,
     (launch, operation): (&TestLaunch, &Id),
     request: &serde_json::Value,
+    approver: Option<Approver>,
 ) {
     let named = json!({"generation": launch.generation, "operation": operation});
     let answer = match cause {
@@ -148,6 +157,10 @@ async fn end_at_wrong_time(
         Cause::Revoked => {
             let path = format!("/requests/{}/revoke", request.as_str().unwrap());
             broker.post_json(&path, &json!({})).await
+        }
+        Cause::DeviceRemoved | Cause::DeviceRemovedByCommand => {
+            end_approver(cause, broker, approver).await;
+            return;
         }
         _ => {
             let (name, now) = (APP.parse().unwrap(), broker.clock.now());
