@@ -172,6 +172,59 @@ fn what_could_not_be_described_cannot_be_asked_for() {
     assert!(check(&service(), &read).is_err(), "a read with a body");
 }
 
+/// `call` as an app writes it that says `field` is `value`, with a body it does not show.
+fn claimed(call: &Call, field: &str, value: Value) -> Call {
+    let mut claimed = serde_json::to_value(call).unwrap();
+    claimed["body"].as_object_mut().unwrap().remove("text");
+    match field {
+        "bytes" => claimed["body"][field] = value,
+        _ => claimed[field] = value,
+    }
+    serde_json::from_value(claimed).unwrap()
+}
+
+/// Nobody is asked about a body that could never be handed over.
+#[test]
+fn a_body_that_is_not_shown_has_a_size_that_can_be_sent() {
+    let rest = described(&creating(r#"{"title":"t"}"#)).unwrap();
+    let graph = claimed(&rest, "path", json!("/graphql"));
+    for (call, most) in [(rest, 256 * 1024), (graph, 1536 * 1024)] {
+        let sized = |bytes: u64| check(&service(), &claimed(&call, "bytes", json!(bytes)));
+        assert!(sized(most).is_ok(), "{most}");
+        for more in [most + 1, u64::MAX] {
+            let refused = sized(more);
+            assert!(
+                matches!(refused, Err(NotDescribed::Failed(Failure::Denied))),
+                "{more}"
+            );
+        }
+    }
+}
+
+/// The right of a GraphQL call is in its body. While that is not known, a false one is the word of
+/// the app: only the bytes show it, before the call is sent. A route has one right, so there a false
+/// one is refused at once.
+#[test]
+fn a_false_right_shows_once_the_body_is_known() {
+    let read = json!({
+        "query": "query{repository(owner:\"example\",name:\"service\"){issues(first:5){nodes{title}}}}",
+    });
+    let mut payload = creating(&read.to_string());
+    payload["path"] = json!("/graphql");
+    let honest = described(&payload).unwrap();
+    let hidden = claimed(&honest, "right", json!("contents:write"));
+    assert!(check(&service(), &hidden).is_ok());
+    // What the bytes say is not what was asked for.
+    assert!(described(&payload).unwrap() != hidden);
+    let mut shown = serde_json::to_value(&honest).unwrap();
+    shown["right"] = json!("contents:write");
+    let shown: Call = serde_json::from_value(shown).unwrap();
+    assert!(check(&service(), &shown).is_err());
+    let rest = described(&creating(r#"{"title":"t"}"#)).unwrap();
+    let rest = claimed(&rest, "right", json!("contents:write"));
+    assert!(check(&service(), &rest).is_err());
+}
+
 #[test]
 fn what_is_not_classified_has_no_description() {
     let mut payload = creating(r#"{"title":"t"}"#);

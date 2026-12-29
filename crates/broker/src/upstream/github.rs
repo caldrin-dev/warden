@@ -20,6 +20,8 @@ use zeroize::Zeroizing;
 mod graph;
 pub(super) mod rest;
 
+pub(crate) use self::rest::MAX_BODY as MAX_REST_BODY;
+
 #[cfg(feature = "fuzzing")]
 pub(crate) fn graph_right(data: &[u8]) -> Option<String> {
     let repo = RepoName::try_from("example/service".to_owned()).ok()?;

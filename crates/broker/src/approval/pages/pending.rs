@@ -122,7 +122,7 @@ fn card(entry: &PendingEntry, hosts: &LinkHosts, now: i64) -> Html {
                 @if let Access::Operation(call) = &entry.request.access {
                     (operation_details::whole_path(call))
                 } @else if let Access::Call(call) = &entry.request.access {
-                    (crate::launcher::words::kept(call))
+                    (crate::launcher::words::waiting(call))
                 }
                 (stated_fields(&entry.request, hosts))
                 @if let Some(destination) = &entry.destination {

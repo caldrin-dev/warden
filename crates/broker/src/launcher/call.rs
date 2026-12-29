@@ -9,6 +9,7 @@ use warden_broker_proto::operation::Digest;
 use warden_broker_proto::release::RepoName;
 
 use super::enrolment::Enrolled;
+use crate::api::PROXY_BODY_LIMIT;
 use crate::delegate::intent::Action;
 use crate::github_http;
 use crate::policy::GithubTokenPolicy;
@@ -17,6 +18,9 @@ use crate::upstream::github;
 
 #[cfg(test)]
 mod tests;
+
+/// The most bytes of a body that a payload has room for, as base64.
+const MAX_BODY: usize = PROXY_BODY_LIMIT / 4 * 3;
 
 /// Why the broker does not describe a call.
 #[derive(Debug)]
@@ -104,17 +108,19 @@ pub(crate) fn check(repository: &RepoName, call: &Call) -> Result<(), NotDescrib
         let (of, described) = describe(payload.to_string().as_bytes())?;
         of == *repository && described == *call
     } else {
-        let is_known = if path == "/graphql" {
-            method == "POST"
+        let (is_known, most) = if path == "/graphql" {
+            (method == "POST", MAX_BODY)
         } else {
-            github::right_to_write(repository, method, path) == Some(right.as_str())
+            let needed = github::right_to_write(repository, method, path);
+            (needed == Some(right.as_str()), github::MAX_REST_BODY)
         };
+        let fits = usize::try_from(body.bytes).is_ok_and(|bytes| bytes <= most);
         let action = Action::Github {
             method: method.clone(),
             path: path.clone(),
             right: right.clone(),
         };
-        is_known && query.is_empty() && action.valid(repository)
+        is_known && fits && query.is_empty() && action.valid(repository)
     };
     if is_taken {
         Ok(())

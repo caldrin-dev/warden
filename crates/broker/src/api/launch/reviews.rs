@@ -337,16 +337,20 @@ impl Reviews {
         self.lock().get(id)?.apps().cloned()
     }
 
-    /// The launches of apps whose calls are held.
-    pub(crate) fn app_launches(&self) -> Vec<(Principal, Id)> {
-        let held = self.lock();
-        let calls = held.values().filter_map(Kind::apps);
-        calls
-            .map(|call| {
-                let scope = call.op.scope();
-                (scope.principal.clone(), scope.generation.clone())
-            })
-            .collect()
+    /// The launches of apps whose calls are held, each the ID of its app and its generation, with
+    /// the requests of those calls.
+    pub(crate) fn app_launches(&self) -> HashMap<(Id, Id), Vec<Id>> {
+        let mut launches: HashMap<_, Vec<Id>> = HashMap::new();
+        for (request, held) in self.lock().iter() {
+            let scope = held.apps().map(|call| call.op.scope());
+            if let Some(scope) = scope
+                && let Principal::Launcher(app) = &scope.principal
+            {
+                let launch = (app.clone(), scope.generation.clone());
+                launches.entry(launch).or_default().push(request.clone());
+            }
+        }
+        launches
     }
 
     /// Room for a call of `agent` with `size` bytes.

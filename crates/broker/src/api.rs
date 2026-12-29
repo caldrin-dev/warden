@@ -55,7 +55,7 @@ const MANIFEST_BODY_LIMIT: usize = MAX_MANIFEST_BYTES * 2;
 
 /// Largest accepted body of a proxied call: a 1 MiB request body, base64
 /// encoded inside JSON with its headers.
-const PROXY_BODY_LIMIT: usize = 2 * 1024 * 1024;
+pub(crate) const PROXY_BODY_LIMIT: usize = 2 * 1024 * 1024;
 
 /// What the agent is told when the secret's policy no longer matches its
 /// grant (or the secret is gone).

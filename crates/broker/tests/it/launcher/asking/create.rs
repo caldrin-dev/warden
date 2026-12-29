@@ -11,6 +11,7 @@ use super::super::{AGENT, delayed};
 use super::*;
 
 mod at_once;
+
 mod watching;
 
 const CREATE: &str = "/v1/launch/create";
@@ -140,9 +141,20 @@ async fn a_described_call_waits_and_rings_once() {
     assert_eq!(access["session"], json!(launch.session));
     assert_eq!(access["generation"], json!(launch.generation));
 
+    let fingerprint: String = sqlx::query_scalar("SELECT fingerprint FROM requests WHERE id = $1")
+        .bind(request.as_str())
+        .fetch_one(&broker.state().pool)
+        .await
+        .unwrap();
+    assert_eq!(first.json()["fingerprint"], json!(fingerprint));
+
     let entries = audited(&broker).await;
     let created = &entries.last().unwrap()["event"];
     assert_eq!(created["type"], "request_created");
+    let of_app = entries.iter().map(|entry| &entry["event"]);
+    let of_app =
+        of_app.filter(|event| event["type"] == "request_created" && event["agent"] == "desk-app");
+    assert_eq!(of_app.count(), 1);
     assert_eq!(created["id"], json!(request));
     assert_eq!(created["agent"], "desk-app");
     assert_eq!(created["app_id"], json!(id));
@@ -260,10 +272,11 @@ async fn one_launch_cannot_use_up_the_places() {
     broker.add_agent(AGENT).await;
     let (launcher, launch) = with_calls(&broker, "desk-app").await;
     let second = launcher.register(&Id::random()).await;
+    let rung = broker.capture.rung().len();
     for _ in 0..WAITING {
         waiting(&create_new(&broker, &launch).await);
     }
-    until_rung(&broker, broker.capture.rung().len().max(WAITING)).await;
+    until_rung(&broker, rung + WAITING).await;
     let (stored, reads) = (requests(&broker).await, broker.backend.github_app_reads());
     for _ in 0..2 {
         let answer = create_new(&broker, &launch).await;

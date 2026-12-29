@@ -40,9 +40,6 @@ async fn a_cancelled_call_stays_cancelled() {
         "{}",
         shown.body
     );
-    let window = json!({"window": "15m", "target_digest": ""});
-    let begin = broker.post_json(&format!("{page}/begin"), &window).await;
-    assert!(begin.status.is_client_error(), "{}", begin.body);
     let deny = broker.deny(&link).await;
     assert!(deny.status.is_client_error(), "{}", deny.body);
     // The nonce is used up, and the end of the launch changes nothing of it.

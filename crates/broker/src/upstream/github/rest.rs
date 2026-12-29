@@ -212,6 +212,9 @@ fn query_valid(q: &str) -> bool {
     })
 }
 
+/// The most bytes of a body.
+pub(crate) const MAX_BODY: usize = 256 * 1024;
+
 pub(super) fn classify(
     repo: &RepoName,
     method: &str,
@@ -223,7 +226,7 @@ pub(super) fn classify(
     if method == "GET" && body.is_empty() && query_valid(query) {
         return Ok((read(&pieces).ok_or(Failure::Denied)?, Payload::Empty));
     }
-    if !query.is_empty() || body.len() > 256 * 1024 {
+    if !query.is_empty() || body.len() > MAX_BODY {
         return Err(Failure::Denied);
     }
     let v: Value = serde_json::from_slice(body).map_err(|_| Failure::Invalid)?;

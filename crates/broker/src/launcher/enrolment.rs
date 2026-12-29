@@ -1,6 +1,6 @@
 //! What a launcher may ask for: a list of projects and the permissions of each. A launch can be
-//! registered only for a project that is in it. Once a launcher can ask for something, a call
-//! outside the list will be refused without asking the owner. An entry is a permission of the
+//! registered only for a project that is in it, and a call outside the list is refused without
+//! asking the owner. An entry is a permission of the
 //! project, never of one session. Only the operator of the host replaces it. No route does.
 
 use std::collections::{HashMap, HashSet};
