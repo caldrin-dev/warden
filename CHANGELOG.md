@@ -8,6 +8,10 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
+- `warden-server stage-catalog --remove OLD_DIGEST --item ITEM_ID` [takes an API secret out of a pinned
+  catalog](https://github.com/caldrin-dev/warden/blob/main/docs/postgres.md#removing-from-a-pinned-catalog). The
+  rules and grants for other entries stay, and those that name the removed secret end. It works also when the
+  1Password item is archived or deleted, with which the broker does not start.
 - A launcher can have the broker [describe a GitHub
   call](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#describing-a-call) from its exact bytes, with
   `POST /v1/launch/describe` and the credential of a launch: the method, path, query and body that would be sent, and the

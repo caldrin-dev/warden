@@ -458,6 +458,9 @@ catalog revision in every broker job before starting the service.
    revoking does not recall it, so read
    [what that means](threat-model.md#github-tokens) first.
 
+With a pinned catalog, remove an entry before you archive or delete its item, or the broker does not start
+the next time: see [Removing from a pinned catalog](postgres.md#removing-from-a-pinned-catalog).
+
 ### Publish the issuer's files
 
 Only for a service that trusts [warden's own issuer](1password-items.md#issuer). It

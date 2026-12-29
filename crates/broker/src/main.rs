@@ -25,7 +25,9 @@ use warden_broker::{doctor, health, server_cli};
 use warden_broker_proto::output::{self, eprintln, print, println};
 use warden_broker_proto::{AgentName, AppName, AppRole, Id};
 
-// Under `main/`, so that the binary's module is not mistaken for one of the library's.
+// Under `main/`, so that the binary's modules are not mistaken for some of the library's.
+#[path = "main/catalog.rs"]
+mod catalog;
 #[path = "main/startup.rs"]
 mod startup;
 
@@ -45,27 +47,7 @@ enum Command {
     /// Initialize PostgreSQL and print the setting that names the new deployment.
     InitDatabase,
     /// Validate shared Connect items and stage a PostgreSQL policy catalog.
-    StageCatalog {
-        /// Verify a staged revision using only its bound credential IDs.
-        #[arg(long, conflicts_with_all = ["commit", "from"])]
-        verify: Option<String>,
-        /// Export the verified metadata only to a new private JSON file.
-        #[arg(long, requires = "verify")]
-        export: Option<PathBuf>,
-        /// Read a complete versioned catalog instead of discovering legacy tags.
-        #[arg(long)]
-        from: Option<PathBuf>,
-        /// Replace an existing deployment's policy only at this approved digest.
-        #[arg(long, requires = "from")]
-        replace: Option<String>,
-        /// Add Nomad management targets, the issuer or Tailscale targets to the catalog approved
-        /// at this digest. Grants and rules stay.
-        #[arg(long, requires = "from", conflicts_with = "replace")]
-        extend: Option<String>,
-        /// Commit the verified catalog. The default rolls the import back.
-        #[arg(long)]
-        commit: bool,
-    },
+    StageCatalog(catalog::StageCatalog),
     /// Run the agent API and approval UI.
     Serve,
     /// Print a new SSH host key for the relay on stdout, to store as the secret file
@@ -306,86 +288,11 @@ fn main() -> Result<ExitCode> {
     Ok(ExitCode::from(output::exit_code(ended?)))
 }
 
-async fn catalog_command(
-    commit: bool,
-    verify: Option<String>,
-    export: Option<PathBuf>,
-    from: Option<PathBuf>,
-    replace: Option<String>,
-    extend: Option<String>,
-) -> Result<u8> {
-    use warden_broker::config::CatalogConfig;
-    use warden_broker::policy::OnePasswordConnect;
-    let config = CatalogConfig::from_env()?;
-    // First: nothing is written to or said of a catalog beside another deployment.
-    let beside = match &config.deployment {
-        Some(deployment) => server_cli::open_if_there(deployment).await?,
-        None => None,
-    };
-    let settings = config.connect;
-    let client = OnePasswordConnect::new(settings.url, settings.token, settings.vault)?;
-    if let Some(revision) = verify {
-        let checked = client.with_catalog(&revision).await?;
-        if let Some(path) = export {
-            checked.export_catalog(path).await?;
-        }
-        println!("verified catalog and credential bindings");
-        return Ok(0);
-    }
-    let (count, digest) = if let Some(file) = from {
-        if let Some(pin) = replace.as_ref().or(extend.as_ref()) {
-            // A change is of the catalog that a deployment is approved for.
-            let pool = match beside {
-                Some(pool) => pool,
-                None => store::open_existing(&deployment()?).await?,
-            };
-            if extend.is_some() {
-                anyhow::ensure!(
-                    settings.revision.as_ref() == Some(pin),
-                    "extension requires the configured catalog revision"
-                );
-                let (count, digest, added) =
-                    client.extend_catalog(file, &pool, pin, commit).await?;
-                for addition in added {
-                    println!("{addition}");
-                }
-                println!("Every other entry, grant, rule and pending request stays as it is.");
-                (count, digest)
-            } else {
-                client
-                    .import_catalog(file, Some((pool, pin.clone())), commit)
-                    .await?
-            }
-        } else {
-            client.import_catalog(file, None, commit).await?
-        }
-    } else {
-        client.stage_catalog(commit).await?
-    };
-    let action = if commit {
-        "staged"
-    } else {
-        "verified and rolled back"
-    };
-    println!("{action} {count} catalog entries");
-    println!("revision {digest}");
-    Ok(0)
-}
-
 /// Runs `command` and gives the code to exit with.
 async fn run(command: Command) -> Result<u8> {
     match command {
         Command::InitDatabase => server_cli::init_database().await?,
-        Command::StageCatalog {
-            commit,
-            verify,
-            export,
-            from,
-            replace,
-            extend,
-        } => {
-            return catalog_command(commit, verify, export, from, replace, extend).await;
-        }
+        Command::StageCatalog(args) => return catalog::run(args).await,
         Command::Agent(command) => agent(command).await?,
         Command::Delegate(command) => {
             let deployment = deployment()?;

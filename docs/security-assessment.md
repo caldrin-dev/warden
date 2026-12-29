@@ -1,5 +1,12 @@
 # Security assessment
 
+**2026-12-29, removing API secrets from a pinned catalog.** The offline catalog operator has a third change,
+`stage-catalog --remove`, beside `--replace` and `--extend`. It takes API secrets out while the broker is stopped,
+ends the saved rules and live grants that name them and records each ending in the audit log. It refuses while
+anything else in force names one, or while a row that could name one cannot be read. It only ends access: it adds
+no entry and changes none. The removed items are never read. See [the threat
+model](threat-model.md#removing-from-the-catalog). No rating changes.
+
 **2026-12-29, a launcher can push with git.** `POST /v1/launch/create` takes two more kinds of call: the list of branches
 before a push, and a push of one branch. **This is the first time that a launcher can push commits**, to
 branches with an enrolled prefix and after an approval for each push. The owner approves the branch, the old and the new

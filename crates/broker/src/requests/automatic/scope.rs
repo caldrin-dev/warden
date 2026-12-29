@@ -452,7 +452,7 @@ struct LegacyScope {
 }
 
 impl RuleScope {
-    pub(super) fn decode(stored: &str) -> Result<Self, RequestError> {
+    pub(in crate::requests) fn decode(stored: &str) -> Result<Self, RequestError> {
         if let Ok(scope) = serde_json::from_str(stored) {
             return Ok(scope);
         }

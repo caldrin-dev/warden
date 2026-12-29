@@ -9,8 +9,10 @@ use zeroize::Zeroizing;
 
 mod edit;
 mod extend;
+mod remove;
 #[cfg(test)]
 mod tests;
+pub use remove::Removal;
 
 use super::{
     API_TAG, CA_TAG, COMMIT_SIGNING_TAG, GITHUB_APP_TAG, ItemSummary, ItemUrl, OnePasswordConnect,
