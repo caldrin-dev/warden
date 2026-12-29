@@ -166,6 +166,28 @@ async fn the_owner_is_told_what_is_not_shown_of_a_call() {
     assert!(page.contains(over), "{page}");
 }
 
+/// The broker holds the call itself, so what the backend cannot say of the request before it does
+/// not matter.
+#[tokio::test]
+async fn a_held_call_is_listed_as_held_while_the_backend_is_out() {
+    let broker = TestBroker::new().await;
+    broker.add_agent(AGENT).await;
+    let ask = TestBroker::pi_request("Check disks", Window::M15);
+    let (first, _) = broker.create_request(AGENT, ask).await;
+    // An agent's request waits for longer than a call, and what ends first is listed first.
+    broker.clock.advance(20 * 60);
+    let (_, launch) = with_calls(&broker, "launch-app").await;
+    let (_, request, link) = held(&broker, &launch).await;
+    broker.backend.set_target_outage(Some("out of reach"));
+    let page = broker.get("/pending").await.body;
+    let place = |id: &RequestId| page.find(id.as_str()).unwrap();
+    assert!(place(&first.id) < place(&request), "{page}");
+    assert!(page.contains("Review opens its page, with its query"));
+    assert!(!page.contains("The broker does not hold this call"));
+    let answer = broker.approve(&link, Window::M15).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+}
+
 /// Whoever shows more than the one credential could be anyone of them.
 #[tokio::test]
 async fn a_credential_beside_another_is_none() {

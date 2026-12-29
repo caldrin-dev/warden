@@ -188,7 +188,8 @@ impl Requests {
                 list.unreadable.push(UnreadableRequest::of(row));
                 continue;
             };
-            if !backend_out {
+            // The call of an app is held here, so it needs no backend.
+            if !backend_out || matches!(entry.request.access, Access::Call(_)) {
                 match once
                     .destination_of(&entry.id, &entry.agent, &entry.request.access)
                     .await
