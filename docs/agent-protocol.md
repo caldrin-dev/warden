@@ -715,6 +715,7 @@ Unlike on other routes, an unknown field is refused. The launch protocol of thes
 | `POST /v1/launch/renew` | The launch's credential | `{}` | 200 `{"end_before":…}` |
 | `POST /v1/launch/close` | The launch's credential, or the app signing as itself | `{"generation":"…"}` | 204 |
 | `POST /v1/launch/describe` | The launch's credential | [A call](#describing-a-call) | 200 with its description |
+| `POST /v1/launch/create` | The launch's credential | That description, `generation` and `nonce` | 200 with [what became of it](launchers.md#asking-for-a-call) |
 
 The body of a registration has all of these fields:
 
@@ -1102,8 +1103,8 @@ permissions](#post-v1permissionsrequest) that names one is refused whole with
 `400 ask for a trusted app on its own`. Approving gives no grant. A `400` before the owner is asked if the
 proof is wrong, or the name or the key is taken: the message says which.
 
-The kind `call` is not an agent's to ask for. It is [one call of a trusted app](launchers.md#calls), and no
-route creates one yet. Here and at `POST /v1/permissions/request` it is refused with `400` and `a call is asked
+The kind `call` is not an agent's to ask for. It is [one call of a trusted app](launchers.md#calls), and nobody
+can approve one yet. Here and at `POST /v1/permissions/request` it is refused with `400` and `a call is asked
 for by a trusted app, for its launch`. `POST /v1/permissions/check` answers `200` with `impossible` and that
 reason. No agent sees such a call in any answer.
 

@@ -147,7 +147,7 @@ an app register, renew and close launches of its own, for the projects that the 
 access.
 
 The broker can store one **call** of such an app among the requests: a method, path and permissions on one
-repository, for one launch. **No route creates one yet.** The owner sees it on Pending, Access and History
+repository, for one launch. **Nobody can approve one yet.** The owner sees it on Pending, Access and History
 under the app's name, and can deny it. It cannot be approved yet, as nothing holds the bytes that would be sent.
 Access lists an approved one, to revoke it, but nothing can approve one yet. It is no agent's: no agent can list,
 read or withdraw it, also not one with the app's name. Its entry `request_created` in the audit log has the

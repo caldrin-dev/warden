@@ -1,7 +1,7 @@
 # Security assessment
 
 **2026-12-28, a launcher's call among the requests.** The broker can store, list and name one call that a
-trusted app with the role `launcher` asks for. **No route creates one yet, so no access follows from it in this
+trusted app with the role `launcher` asks for. **Nobody can approve one yet, so no access follows from it in this
 version**, and it could not be approved: the broker holds no bytes to send. Its request is the app's and no
 agent's: the database keeps the app's ID where an agent's name stands, in a form that no agent can have, so no
 agent can read, withdraw or use it, also not one with the app's name. The database refuses a call without an

@@ -4,18 +4,17 @@ A launcher is a [trusted app](trusted-apps.md) with the role `launcher`: a progr
 says which session and project a call comes from. Warden will believe it about that, and about nothing else.
 It approves nothing and makes no rule.
 
-**For now a launcher can ask for no access.** Warden stores what each one may ask for, and a launcher can
-register a launch only for a project on that list. This page is about the list, the enrolment, and about
-[launches](#launches).
+**For now a launcher gets no access.** It can [ask you for a call](#asking-for-a-call), and you cannot approve one
+yet. Warden stores what each launcher may ask for, and a launcher can register a launch only for a project on
+that list. This page is about the list, the enrolment, and about [launches](#launches).
 
 It is not about [`warden launch`](agent-usage.md#standalone-launcher), which an agent uses with [policies of its
 own](postgres.md#trusted-launchers).
 
 ## Calls
 
-A **call** is one action that a launcher will ask warden to make for a launch, the first kind a call of
-GitHub's API. **No route creates one yet.** The broker already stores it as a request, and shows it wherever
-it shows requests:
+A **call** is one action that a launcher asks warden to make for a launch, the first kind a call of GitHub's
+API. **Nobody can approve one yet.** The broker stores it as a request, and shows it wherever it shows requests:
 
 - **Pending**, while it waits: the app and the repository, the method and path, whether it can modify
   anything, and the app's reason. You can deny it. You cannot approve it yet: its approval page is titled
@@ -246,10 +245,10 @@ Authorization: WardenLaunch wdl_<the rest of the credential>
 
 Before an app can ask for a call, it has to say what the call does, in the very words that warden will show you.
 It gets them from warden: `POST /v1/launch/describe`, with the credential and the exact bytes of the call, answers
-with the repository, the call and the SHA-256 of the bytes. The app keeps the bytes. **Nobody can ask for the call
-yet.**
+with the repository, the call and the SHA-256 of the bytes. The app keeps the bytes, and [asks for the
+call](#asking-for-a-call) with the answer.
 
-```json
+```text
 {"repository":"example/service","method":"POST","path":"/repos/example/service/issues",
  "body_b64":"eyJ0aXRsZSI6Ik5pZ2h0bHkgYnVpbGQgZmFpbGVkIn0="}
 ```
@@ -263,12 +262,44 @@ yet.**
   A GraphQL query is written anew too.
 - A body that is longer than 8,192 bytes, or that [could hide
   something](proxy-operation.md#when-a-body-is-shown-as-text), has only its size and its SHA-256.
-- **The description does not have the `accept` of the call.** It says only in which form GitHub answers a `GET`: as JSON,
-  as a diff or patch, or the raw file.
+- **GitHub answers as JSON only.** You would not be shown an `accept` that asks for a diff, a patch or a raw file, so a
+  call with one is refused with `400` and the code `media_type`. Leave `accept` out.
 - It changes nothing: it asks nobody, reads nothing from 1Password, and leaves no request and no entry in the audit log.
   It does not say whether the project is enrolled for the call either.
 
 [The agent protocol](agent-protocol.md#describing-a-call) has the fields, the limits and the errors.
+
+### Asking for a call
+
+`POST /v1/launch/create`, with the credential, takes that answer and two more fields: the `generation` of the launch,
+and a `nonce`, a new random ID that names the call. The answer has `status`:
+
+- `waiting`: you are notified, once. It has the IDs of the request and the operation, the request's fingerprint, and
+  `expires_at`. That is when a request ends that nobody answers, or the end of the lease as it was then, if that is
+  sooner.
+- `refused`, with the reason `not_enrolled`: the project may not ask for this call. Nobody is notified.
+
+**A nonce is worth one call.** The same call with the same nonce gets the same answer while it waits, and notifies nobody
+again. The project, the labels and the ID of the repository that you are shown are the broker's own, and not in
+the body.
+
+| Status and code | Why |
+| --- | --- |
+| `400` `invalid` | The body is not a call as warden describes it, is longer than 64 KiB, or has the ID of something else as its nonce |
+| `403` `denied` | Warden does not take this call, or its permissions or its body are not what warden finds |
+| `404` `not_found` | The generation is not the one of the credential |
+| `409` `conflict` | The nonce names another call of the app, also one of another launch |
+| `409` `decided` | The call with this nonce does not wait any more. Ask again with a new one |
+| `410` `launch_over` | The launch ended |
+| `429` `busy` | 8 calls of the launch wait already, or 128 of the app or 8 MiB of them, or the app asked for 128 in the last minute |
+| `503` `unavailable` | Nothing was stored. Ask again |
+| `503` `unconfirmed` | The database did not say whether the call was stored. Ask again with a new nonce |
+
+Only calls of the app count, and none of an agent. A call that failed counts for the minute too. The audit log has
+refused calls as `calls_refused`: the first in a minute, and the count of the rest.
+
+If the body has only its size and SHA-256, the permissions of a call of GraphQL are those that the app states: the
+broker does not have the bytes yet.
 
 ### The lease
 
