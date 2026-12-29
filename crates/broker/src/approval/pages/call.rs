@@ -82,6 +82,7 @@ pub(super) fn request(access: &CallAccess, held: &AppCall, goal: &Goal) -> Html 
         // The badge says it.
         can: _,
         warning,
+        unseen,
         permissions: needed,
         details,
         project,
@@ -91,6 +92,7 @@ pub(super) fn request(access: &CallAccess, held: &AppCall, goal: &Goal) -> Html 
     } = told(held.call(), access, goal);
     html! {
         (app_call::warning(access, Some(held.call())))
+        @if let Some(unseen) = unseen { div.field.target.unseen { span { (unseen) } } }
         (more_below())
         (sent(&call))
         @if let Some(warning) = &warning { (danger(warning)) }

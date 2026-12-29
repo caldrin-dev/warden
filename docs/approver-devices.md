@@ -167,7 +167,8 @@ change with any version.
   with a body that has only a size and a hash is not shown at all: it [needs the passkey](#getting-a-statement).
   The approval page has the same values under the same labels, and those of the launcher in the same order. Warden's
   own lines do not all stand where they do here: the page has the `warning` right after the call, and the permissions
-  that warden read, with their `detail` lines, after the body. The text has the label of the project and not its ID.
+  that warden read, with their `detail` lines, after the body. For a git fetch the first `detail`, right after `can`,
+  says that what it asks for is not shown, as the page does under its badge. The text has the label of the project and not its ID.
   Under **Technical details** the page also has the ID of the project, the digest of the operation, the SHA-256 of
   the bytes of the call, and the IDs of the session and of the launch.
 - The text has no time that passes, so it is the same bytes until the request or its destination

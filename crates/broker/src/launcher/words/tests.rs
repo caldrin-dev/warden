@@ -117,6 +117,10 @@ fn a_fetch_says_that_what_it_asks_for_is_not_shown() {
         &fetch,
         &[
             ("can", "Read-only"),
+            (
+                "detail",
+                "What it asks git for is not shown. Warden checks that it only reads.",
+            ),
             ("permissions", "contents:read"),
             (
                 "detail",

@@ -316,6 +316,32 @@ fn a_graphql_call_that_is_not_held_has_permissions_that_nothing_confirms() {
     assert_eq!(found, 3);
 }
 
+/// Its request keeps no more than that, and it cannot have changed anything.
+#[test]
+fn a_fetch_only_reads_on_access_and_in_history() {
+    let on_access = access(fetch(), goal(WHY)).into_string();
+    let entry = past(fetch(), goal(WHY), "approved", None);
+    let in_history = history(&[entry], &LinkHosts::default()).into_string();
+    for (what, html) in [("access", &on_access), ("history", &in_history)] {
+        for said in [
+            "<code><bdi>git fetch</bdi></code>",
+            "Read-only",
+            "contents:read",
+            "What it asked git for is not kept.",
+        ] {
+            assert!(html.contains(said), "{what}: {said}: {html}");
+        }
+        for wrong in ["Can modify", "its body", "may still take effect"] {
+            assert!(!html.contains(wrong), "{what}: {wrong}: {html}");
+        }
+    }
+    let ends = "Revoke ends the fetch, also while git answers. The launcher keeps what it already \
+                got of the answer.";
+    assert!(on_access.contains(ends), "{on_access}");
+    let other = access(short(), goal(WHY)).into_string();
+    assert!(!other.contains(ends) && other.contains("may still take effect"));
+}
+
 /// What the launcher calls its session does not stand as a sentence of warden's.
 #[test]
 fn every_page_says_that_the_session_is_from_the_launcher() {

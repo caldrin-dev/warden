@@ -176,7 +176,9 @@ WCAG AA contrast in both modes.
   query), a `.danger-note` when the launcher gave only the size and hash of the body, the session, the project and
   the body. The warning of a GraphQL call names the permissions that are only claimed, and says that warden has not
   checked the repository yet. The call and the body are `code.request-bytes`, read left to right. Of a body that is not
-  shown, only the size and the hash are code, and the words around them are a `.detail`. Then the permissions with how warden
+  shown, only the size and the hash are code, and the words around them are a `.detail`. The page of a git fetch
+  says right under its badge, above everything that can be out of sight, "What it asks git for is not shown. Warden
+  checks that it only reads." (`.unseen`). It must show without scrolling on every screen. Then the permissions with how warden
   knows them, which have the bar too when they are only the launcher's claim: a GraphQL call with a hidden body.
   Then **Approves** "One call", and Technical details with the digests and IDs. The decision panel has no duration
   and no rule, only the fingerprint, Deny, Approve once and why there is no rule. The line "There is more of
@@ -286,7 +288,7 @@ WCAG AA contrast in both modes.
   this kind of rule and what warden cannot end, such as a GitHub token that is already issued. The
   answer after pausing or removing says the same. Approved launcher operations come before the grants,
   each saying whether it was sent, with Revoke and the sentence that what was already sent may
-  still take effect.
+  still take effect. A git fetch only reads, so its sentence is that the launcher keeps what it already got.
 - **History**. Keep the agent, time, access, goal and outcome on each card. A call of a trusted app has the app's
   name in the place of the agent, with "Trusted app" above the time. Under the outcome, one muted line
   says what the owner approved with, the passkey or a phone and its app, or which app sent a denial. Such a denial has
@@ -340,8 +342,9 @@ it is decoration, and never animates in a way that delays the decision
 
 A warning is never under the decision panel, nor below the screen while the buttons are on it: the
 owner has to pass it on the way to them. `warden.js` measures this as the page opens and when its
-width changes, so it also holds for large text. `scripts/check-warnings.py` checks it, and that the page of a
-launcher's call says when a part of it is out of sight.
+width changes, so it also holds for large text. `scripts/check-warnings.py` checks it, that the page of a
+launcher's call says when a part of it is out of sight, and that the page of a git fetch opens with the line that its
+content is not shown in view.
 
 After a decision, replace the countdown and controls with the broker's
 confirmation and a link to Pending. A one-time approval shows the grant

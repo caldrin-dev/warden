@@ -67,6 +67,18 @@ pub(crate) fn kept(access: &CallAccess) -> Html {
     details(access, None, rest)
 }
 
+/// What revoking the approved call does, if that is not what it does to a call that can change
+/// something.
+pub(crate) fn revoking(access: &CallAccess) -> Option<&'static str> {
+    match access.action {
+        CallAction::Github { .. } => None,
+        CallAction::Fetch {} => Some(
+            "Revoke ends the fetch, also while git answers. The launcher keeps what it already got \
+             of the answer.",
+        ),
+    }
+}
+
 /// As [`kept`], for a call that waits. `held` is the call, unless the broker lost it.
 pub(crate) fn waiting(access: &CallAccess, held: Option<&Call>) -> Html {
     let rest = match held {
@@ -300,6 +312,9 @@ pub(crate) struct Told {
     pub(crate) can: String,
     /// What only the launcher says of it.
     pub(crate) warning: Option<Warning>,
+    /// What the owner has to know before anything else of a call whose content is on no page. An
+    /// approval page has it in view beside its buttons.
+    pub(crate) unseen: Option<&'static str>,
     pub(crate) permissions: Permissions,
     /// How warden knows the permissions, and what it does not know.
     pub(crate) details: Vec<&'static str>,
@@ -316,6 +331,7 @@ impl Told {
         let Self {
             can,
             warning,
+            unseen,
             permissions,
             details,
             project,
@@ -324,6 +340,9 @@ impl Told {
             body,
         } = self;
         out.say("can", can);
+        if let Some(unseen) = unseen {
+            out.say("detail", unseen);
+        }
         if let Some(warning) = warning {
             out.say("warning", warning.text());
         }
@@ -382,6 +401,7 @@ pub(crate) fn told(call: &Call, access: &CallAccess, goal: &Goal) -> Told {
     Told {
         can,
         warning,
+        unseen: None,
         permissions,
         details,
         project: project(access),
@@ -390,6 +410,9 @@ pub(crate) fn told(call: &Call, access: &CallAccess, goal: &Goal) -> Told {
         body: body_of(body),
     }
 }
+
+/// Of a fetch, in short. It is two lines on the smallest phone, where no more fits above the call.
+const FETCH_UNSEEN: &str = "What it asks git for is not shown. Warden checks that it only reads.";
 
 /// Of a fetch. What it asks git for is no part of what the owner approves, and this says so.
 const FETCH_DETAILS: [&str; 2] = [
@@ -403,6 +426,7 @@ fn told_fetch(access: &CallAccess, goal: &Goal) -> Told {
     Told {
         can: READ_ONLY.to_owned(),
         warning: None,
+        unseen: Some(FETCH_UNSEEN),
         permissions: Permissions::Read(Line::said(PERMISSIONS, &listed(access))),
         details: FETCH_DETAILS.to_vec(),
         project: project(access),

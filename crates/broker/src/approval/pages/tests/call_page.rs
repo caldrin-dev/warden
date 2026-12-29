@@ -379,7 +379,7 @@ fn the_page_has_its_lines_in_their_order() {
 /// finds that there is not. The panel stays pinned whatever the length of the call.
 #[test]
 fn a_long_call_scrolls_beside_its_decision() {
-    let said = "</strong><div class=\"field target call-length\"><strong>There is more of this call \
+    let said = "<div class=\"field target call-length\"><strong>There is more of this call \
                 below. Scroll to read it.</strong><span class=\"at-end\" hidden>Deny and Approve \
                 once are at the end.</span></div><div class=\"field reason\"><span>Call (from the \
                 launcher)<";
@@ -389,7 +389,14 @@ fn a_long_call_scrolls_beside_its_decision() {
         assert!(!page.contains("unpinned"), "{name}");
         let is_call = name.starts_with("approve-");
         found += usize::from(is_call);
-        assert_eq!(page.contains(said), is_call, "{name}: {page}");
+        // Right after the badge, but for the line that a fetch has between them.
+        let after = if name.contains("fetch") {
+            FETCH_UNSEEN
+        } else {
+            "</strong>"
+        };
+        let said = [after, said].concat();
+        assert_eq!(page.contains(&said), is_call, "{name}: {page}");
     }
     assert_eq!(found, 9);
     let (_, watched) = SCRIPT.split_once("const WARNINGS = ").unwrap();
@@ -397,6 +404,50 @@ fn a_long_call_scrolls_beside_its_decision() {
     assert!(watched.contains(".call-length"), "{watched}");
     let measured = "notice.hidden = at(parts.at(-1), 'bottom') <= fold;";
     assert!(SCRIPT.contains(measured));
+}
+
+/// What the page of a fetch says right under its badge, above all that can be out of sight.
+const FETCH_UNSEEN: &str = " Read-only</strong><div class=\"field target unseen\"><span>What it \
+                            asks git for is not shown. Warden checks that it only \
+                            reads.</span></div>";
+
+/// Its owner approves it without its content, on the page and on Pending.
+#[test]
+fn the_pages_of_a_fetch_say_what_it_can_read_and_that_the_rest_is_not_shown() {
+    let view = view(Call::Fetch {});
+    let page = page_of(&view).into_string();
+    let card = waiting(view).into_string();
+    let first = "Read-only</strong>";
+    for (what, html, said) in [
+        ("page", &page, FETCH_UNSEEN),
+        (
+            "page",
+            &page,
+            "What this request asks git for is not shown here. It can be anything in this \
+             repository.",
+        ),
+        ("page", &page, "A whole fetch takes several."),
+        (
+            "page",
+            &page,
+            "<bdo class=\"said\" dir=\"ltr\">git fetch</bdo>",
+        ),
+        ("card", &card, first),
+        ("card", &card, "<code><bdi>git fetch</bdi></code>"),
+        (
+            "card",
+            &card,
+            "Review opens its page, which says what Warden knows of it.",
+        ),
+        ("card", &card, "contents:read"),
+    ] {
+        assert!(html.contains(said), "{what}: {said}: {html}");
+    }
+    for (what, html) in [("page", &page), ("card", &card)] {
+        for wrong in ["Can modify", "Body", "its body", "query"] {
+            assert!(!html.contains(wrong), "{what}: {wrong}: {html}");
+        }
+    }
 }
 
 /// What only the launcher says is in the warning, which is in view beside the buttons.

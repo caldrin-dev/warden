@@ -10,7 +10,8 @@ The page of a launcher's call says that there is more to read when, and only whe
 is out of sight beside that button. It also says so when the buttons come after the call, and where
 they are. It never shows only the first pixels of a part. The run fails if it found no such page to check.
 
-Nor is that page wider than the screen.
+Nor is that page wider than the screen. The page of a git fetch says between its badge and the call that
+its content is not shown, in view without scrolling on every one of these screens.
 """
 
 import re
@@ -76,6 +77,24 @@ UNSAID = """() => {
 }"""
 
 
+# What is wrong with where the page of a git fetch says that its content is not shown, or null on any
+# other page. It is between the badge and the call, and all of it is in view as the page opens.
+UNSHOWN = """() => {
+  const isFetch = [...document.querySelectorAll('#approval .request-bytes')].some((call) => call.innerText.trim() === 'git fetch');
+  if (!isFetch || !document.getElementById('approve')) return null;
+  const line = document.querySelector('.badge.readonly + .unseen');
+  if (!line || !line.innerText.includes('is not shown') || !line.nextElementSibling.matches('.call-length')) {
+    return ['nothing right under the badge says that the content is not shown'];
+  }
+  const box = line.getBoundingClientRect();
+  const shows = [0, 0.5, 1].every((y) => {
+    const at = document.elementFromPoint(box.left + box.width * 0.1, box.top + 1 + (box.height - 2) * y);
+    return at !== null && line.contains(at);
+  });
+  return shows ? [] : ['that the content is not shown is out of sight'];
+}"""
+
+
 class Quiet(SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -98,7 +117,7 @@ def main():
                    if re.search(r'id="(approve|enable-rule)"', page.read_text()))
     server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=pages))
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    failed, checked, launcher_calls = 0, 0, 0
+    failed, checked, launcher_calls, fetches = 0, 0, 0, 0
     with sync_playwright() as p:
         # Only Playwright's own headless shell, never an installed Chrome.
         browser = p.chromium.launch()
@@ -120,6 +139,9 @@ def main():
                             unseen = page.evaluate(UNSEEN)
                             if unsaid is not None:
                                 unseen += unsaid + page.evaluate(TOO_WIDE)
+                            unshown = page.evaluate(UNSHOWN)
+                            fetches += unshown is not None
+                            unseen += unshown or []
                             checked += 1
                             if unseen:
                                 failed += 1
@@ -130,8 +152,10 @@ def main():
             server.shutdown()
     if not launcher_calls:
         print("FAILED: found no page of a launcher's call to check")
-    print(f"{checked} checked, {failed} failed, {launcher_calls} of them of a launcher's call")
-    return 1 if failed or not checked or not launcher_calls else 0
+    if not fetches:
+        print("FAILED: found no page of a launcher's git fetch to check")
+    print(f"{checked} checked, {failed} failed, {launcher_calls} of them of a launcher's call, {fetches} of a git fetch")
+    return 1 if failed or not checked or not launcher_calls or not fetches else 0
 
 
 if __name__ == "__main__":
