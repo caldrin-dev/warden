@@ -19,7 +19,7 @@ const CREATE: &str = "/v1/delegate/native";
 mod aws;
 mod catalogue;
 mod git;
-mod github;
+pub(crate) mod github;
 mod lookups;
 pub(crate) mod nomad;
 mod permissions;

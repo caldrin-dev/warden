@@ -1,13 +1,35 @@
 //! Bytes that make another call than the one that was described.
 
 use serde_json::{Value, json};
-use warden_broker_proto::operation::Digest;
+use warden_broker_proto::Id;
+use warden_broker_proto::release::RepoName;
 
 use super::super::describe;
 use super::*;
 use crate::testkit::github_payload;
 
 const ISSUES: &str = "/repos/example/service/issues";
+
+/// Hand over `bytes` for the call that an app described as `claimed` on `repository`, with their
+/// true hash, and that the owner approved like that.
+fn verify(claimed: &Call, repository: &RepoName, bytes: &[u8]) -> Result<Verified, Failure> {
+    let access = CallAccess {
+        app: Id::random(),
+        project: Id::random(),
+        project_label: "service".parse().unwrap(),
+        repository: repository.clone(),
+        repository_id: Some(1001),
+        session: Id::random(),
+        generation: Id::random(),
+        action: claimed.action(),
+        digest: Digest::of(bytes),
+    };
+    let approved = access.commitment(claimed).unwrap();
+    assert!(super::verify(&access, None, bytes).is_err());
+    let verified = super::verify(&access, Some(&approved), bytes)?;
+    assert_eq!(verified.commitment, approved);
+    Ok(verified)
+}
 
 fn service() -> RepoName {
     "example/service".parse().unwrap()

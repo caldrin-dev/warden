@@ -150,7 +150,9 @@ fn of<'a>(broker: &'a TestBroker, delegate: &'a DelegateName, entry: &'a Entry) 
 
 /// [`Use::before_checked_send`] of an adapter that sends to the approved destination.
 async fn before_checked_send(grant: &Use<'_>, step: Step) -> Result<(), Failure> {
-    let Use::Delegate(own) = grant;
+    let Use::Delegate(own) = grant else {
+        unreachable!()
+    };
     let compared = grant.same_destination(&own.entry.destination)?;
     grant.before_checked_send(step, &compared).await
 }

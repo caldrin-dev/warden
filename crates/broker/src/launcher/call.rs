@@ -2,7 +2,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use serde_json::{Value, json};
+use serde_json::json;
 use url::Url;
 use warden_broker_proto::launch::call::{Call, CallAction, Shown};
 use warden_broker_proto::operation::Digest;
@@ -18,8 +18,6 @@ use crate::upstream::github;
 
 #[cfg(test)]
 mod tests;
-// No route takes the bytes of an approved call yet, so only tests hand some over.
-#[cfg(any(test, feature = "testkit"))]
 pub(crate) mod verify;
 
 /// The most bytes of a body that a payload has room for, as base64.
@@ -157,21 +155,34 @@ impl Bound {
         enrolled: &Enrolled,
         action: &CallAction,
     ) -> Self {
-        let digest = |parts: Value| Digest::of(parts.to_string().as_bytes());
+        Self::at(
+            destination(api, &app.destination_digest()),
+            enrolled,
+            action,
+        )
+    }
+
+    /// As [`Self::new`], for a `destination` that is known.
+    pub(crate) fn at(destination: Digest, enrolled: &Enrolled, action: &CallAction) -> Self {
+        let output = json!(["warden-launcher-github-output-v1", github_http::JSON]);
         Self {
-            destination: digest(json!([
-                "warden-launcher-github-destination-v1",
-                api.as_str(),
-                github_http::API_VERSION,
-                app.destination_digest(),
-            ])),
+            destination,
             authority: authority(enrolled, action),
-            output: digest(json!([
-                "warden-launcher-github-output-v1",
-                github_http::JSON,
-            ])),
+            output: Digest::of(output.to_string().as_bytes()),
         }
     }
+}
+
+/// [`Bound::destination`] alone: GitHub's API at `api`, as the App whose policy has the
+/// [`destination_digest`](GithubTokenPolicy::destination_digest) `app`.
+pub(crate) fn destination(api: &Url, app: &str) -> Digest {
+    let parts = json!([
+        "warden-launcher-github-destination-v1",
+        api.as_str(),
+        github_http::API_VERSION,
+        app,
+    ]);
+    Digest::of(parts.to_string().as_bytes())
 }
 
 /// [`Bound::authority`] alone, which needs nothing of the backend.

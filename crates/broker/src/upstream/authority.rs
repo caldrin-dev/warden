@@ -12,11 +12,17 @@ use crate::{
 };
 use warden_broker_proto::{AgentName, Id, github_permissions::PermissionSet, release::RepoName};
 
+mod launch;
+use launch::LaunchUse;
+pub(crate) use launch::send_github;
+
 /// Who one upstream call is sent for. An adapter shared between authorities never asks
 /// which: it reads the facts and calls [`Use::before_send`] or [`Use::before_checked_send`]
 /// immediately before each request that carries a credential.
 pub(crate) enum Use<'a> {
     Delegate(DelegateUse<'a>),
+    /// A trusted app, by one of its launches.
+    Launch(LaunchUse<'a>),
 }
 
 /// What is about to be sent.
@@ -43,21 +49,24 @@ impl Use<'_> {
     pub(crate) fn state(&self) -> &AppState {
         match self {
             Self::Delegate(own) => own.state,
+            Self::Launch(own) => own.state(),
         }
     }
 
     pub(crate) fn repository(&self) -> &RepoName {
         match self {
             Self::Delegate(own) => &own.entry.intent.repository,
+            Self::Launch(own) => own.repository(),
         }
     }
 
     /// Refuse unless `digest` is that of the App, item or target that was approved.
     pub(crate) fn same_destination(&self, digest: &str) -> Result<Compared<'_>, Failure> {
-        let approved = match self {
-            Self::Delegate(own) => &own.entry.destination,
+        let is_approved = match self {
+            Self::Delegate(own) => digest == own.entry.destination,
+            Self::Launch(own) => own.is_destination(digest),
         };
-        if digest != approved {
+        if !is_approved {
             return Err(Failure::Denied);
         }
         Ok(Compared(PhantomData))
@@ -65,10 +74,11 @@ impl Use<'_> {
 
     /// Refuse unless `digest` is that of the payload that was approved.
     pub(crate) fn same_payload(&self, digest: &str) -> Result<(), Failure> {
-        let approved = match self {
-            Self::Delegate(own) => &own.entry.intent.digest,
+        let is_approved = match self {
+            Self::Delegate(own) => digest == own.entry.intent.digest,
+            Self::Launch(own) => own.is_payload(digest),
         };
-        if digest != approved {
+        if !is_approved {
             return Err(Failure::Denied);
         }
         Ok(())
@@ -77,6 +87,7 @@ impl Use<'_> {
     pub(crate) fn deadline(&self) -> tokio::time::Instant {
         match self {
             Self::Delegate(own) => own.entry.deadline,
+            Self::Launch(own) => own.deadline(),
         }
     }
 
@@ -84,6 +95,7 @@ impl Use<'_> {
     pub(crate) fn expires(&self) -> i64 {
         match self {
             Self::Delegate(own) => own.entry.intent.expires,
+            Self::Launch(own) => own.expires(),
         }
     }
 
@@ -95,6 +107,7 @@ impl Use<'_> {
             Self::Delegate(own) => {
                 own.entry.intent.action == *action && own.entry.intent.repository == *repository
             }
+            Self::Launch(own) => own.approves(repository, action),
         }
     }
 
@@ -102,6 +115,8 @@ impl Use<'_> {
     pub(crate) fn certificate_id(&self) -> Result<(AgentName, Id), Failure> {
         match self {
             Self::Delegate(own) => own.certificate_id(),
+            // No call of a launch is one of SSH.
+            Self::Launch(_) => Err(Failure::Denied),
         }
     }
 
@@ -109,6 +124,7 @@ impl Use<'_> {
     pub(crate) async fn github(&self) -> Result<GithubNeed, Failure> {
         match self {
             Self::Delegate(own) => own.github().await,
+            Self::Launch(own) => own.github().await,
         }
     }
 
@@ -116,6 +132,7 @@ impl Use<'_> {
     pub(crate) fn mint_failed(&self, error: &MintError) {
         match self {
             Self::Delegate(own) => own.mint_failed(error),
+            Self::Launch(own) => own.mint_failed(error),
         }
     }
 
@@ -123,6 +140,8 @@ impl Use<'_> {
     pub(crate) async fn writable(&self, branch: &str) -> Result<(), Failure> {
         match self {
             Self::Delegate(own) => own.writable(branch).await,
+            // No call of a launch is a push.
+            Self::Launch(_) => Err(Failure::Denied),
         }
     }
 
@@ -130,6 +149,7 @@ impl Use<'_> {
     pub(crate) async fn live(&self) -> Result<(), Failure> {
         match self {
             Self::Delegate(own) => own.live().await,
+            Self::Launch(own) => own.live().await,
         }
     }
 
@@ -137,6 +157,7 @@ impl Use<'_> {
     pub(crate) async fn before_send(&self, step: Step) -> Result<(), Failure> {
         match (self, step) {
             (Self::Delegate(own), Step::Before | Step::Call) => own.before_send().await,
+            (Self::Launch(own), step) => own.before_send(step).await,
         }
     }
 
@@ -149,6 +170,7 @@ impl Use<'_> {
     ) -> Result<(), Failure> {
         match (self, step) {
             (Self::Delegate(own), Step::Before | Step::Call) => own.live().await,
+            (Self::Launch(own), step) => own.before_checked_send(step).await,
         }
     }
 }

@@ -42,15 +42,15 @@ impl<'a> Guard<'a> {
         self.check_live().await
     }
 
-    pub(super) fn state(&self) -> &'a crate::AppState {
+    pub(crate) fn state(&self) -> &'a crate::AppState {
         self.ledger.0
     }
 
-    pub(super) async fn check_live(&self) -> Result<(), Error> {
+    pub(crate) async fn check_live(&self) -> Result<(), Error> {
         self.check_before(self.scope().dispatch_before).await
     }
 
-    pub(super) async fn check_active(&self) -> Result<(), Error> {
+    pub(crate) async fn check_active(&self) -> Result<(), Error> {
         self.check_before(self.live_until).await
     }
 

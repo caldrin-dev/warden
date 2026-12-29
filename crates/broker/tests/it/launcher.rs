@@ -9,6 +9,7 @@ use warden_broker_proto::{AppRole, Window};
 
 mod asking;
 mod enrolment;
+mod github;
 mod kinds;
 mod launches;
 mod ledger;

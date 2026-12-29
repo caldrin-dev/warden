@@ -3,10 +3,12 @@
 //! rights are all required. The token never travels to a controller.
 use super::{Failure, Use, authority::Step};
 use crate::{
+    AppState,
     delegate::intent::Action,
     github_app::{self, InstallationToken, MintError},
     github_http::{self, Payload},
     launcher::enrolment,
+    policy::{GithubAppKey, GithubPermissionPolicy, PolicyError},
     proxy,
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -14,7 +16,7 @@ use http::{HeaderMap, Method};
 use secrecy::ExposeSecret as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use warden_broker_proto::release::RepoName;
+use warden_broker_proto::{github_permissions::PermissionSet, release::RepoName};
 use zeroize::Zeroizing;
 
 mod graph;
@@ -189,6 +191,27 @@ pub(crate) fn classify(wire: Wire) -> Result<Call, Failure> {
         payload,
         binding,
     })
+}
+
+/// The App of `repository` with exactly the permissions `rights`, if its item permits each of them
+/// and none is sensitive. Whether the installation holds them is for GitHub to say when the token
+/// is minted.
+///
+/// # Errors
+/// Those of the backend.
+pub(crate) async fn app_for(
+    state: &AppState,
+    repository: &RepoName,
+    rights: &str,
+) -> Result<Option<(GithubAppKey, PermissionSet)>, PolicyError> {
+    let Ok(wanted) = PermissionSet::parse(rights) else {
+        return Ok(None);
+    };
+    let allowed = |limits: &GithubPermissionPolicy| {
+        limits.permits_all(&wanted) && wanted.sensitive().next().is_none()
+    };
+    let app = state.backend.github_app_if(repository.owner(), &allowed);
+    Ok(app.await?.map(|app| (app, wanted)))
 }
 
 pub(super) async fn mint(grant: &Use<'_>) -> Result<InstallationToken, Failure> {

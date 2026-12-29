@@ -143,6 +143,11 @@ impl AppLaunch {
         &self.launch.generation
     }
 
+    /// As [`AnyLaunch::call`].
+    pub(super) fn call(&self, operation: Id) -> NamedCall {
+        self.launch.call(operation)
+    }
+
     /// The session that it is of.
     pub(crate) const fn session(&self) -> &Id {
         &self.labels.session

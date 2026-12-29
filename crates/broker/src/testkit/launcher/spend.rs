@@ -1,5 +1,5 @@
-//! A [`TestLauncher`] that hands over the bytes of a call, as far as the ledger is concerned: no
-//! route takes them yet, so this makes of them what one has to.
+//! A [`TestLauncher`] that hands over the bytes of a call, as far as the ledger is concerned: this
+//! makes of them what the route does, and nothing is sent.
 
 use serde_json::Value;
 use warden_broker_proto::launch::call::Call;
@@ -71,8 +71,9 @@ impl TestLauncher<'_> {
         };
 
         let bytes = payload.to_string().into_bytes();
-        let verified = verify(claimed, &access.repository, &bytes);
+        let verified = verify(&access, op.scope().call.as_ref(), &bytes);
         let verified = verified.map_err(|_| "another call").expect("the call");
+        assert!(verified.shown == *claimed, "not as it was described");
         let mut conn = state.pool.acquire().await.expect("a connection");
         let project: Id = self.project.parse().expect("the project");
         let enrolment = enrolment::read(&mut conn, &app, &project).await;
@@ -83,7 +84,7 @@ impl TestLauncher<'_> {
         let github = state.backend.github_app(row.repository.owner()).await;
         let policy = github.expect("the GitHub App").policy();
         let bound = Bound::new(state.github.base(), &policy, row, &action);
-        let call = access.live_commitment(&verified.shown, &bytes);
+        let call = verified.commitment;
         let live = Scope {
             audience: state.audience.clone(),
             principal: Principal::Launcher(app),
@@ -93,7 +94,7 @@ impl TestLauncher<'_> {
             repository: row.repository.clone(),
             target: None,
             provider: None,
-            call: Some(call.expect("what the owner was shown")),
+            call: Some(call),
             destination: bound.destination,
             authority: bound.authority,
             deployment: None,

@@ -21,9 +21,9 @@ use warden_broker_proto::DelegateName;
 use wiremock::MockServer;
 
 const CLASSIFY: &str = "/v1/delegate/classify";
-const TOKEN: &str = "fixture-token-5127";
+pub(crate) const TOKEN: &str = "fixture-token-5127";
 
-fn api_of(upstream: &HttpsUpstream) -> GithubApi {
+pub(crate) fn api_of(upstream: &HttpsUpstream) -> GithubApi {
     GithubApi::pinned(
         upstream.origin().parse().unwrap(),
         upstream.origin().parse().unwrap(),

@@ -1,8 +1,8 @@
 //! Whether the bytes that an app hands over make the call that the owner approved. Only here are
 //! the parts checked that the app claimed while the broker did not have them.
 
-use warden_broker_proto::launch::call::Call;
-use warden_broker_proto::release::RepoName;
+use warden_broker_proto::launch::call::{Call, CallAccess};
+use warden_broker_proto::operation::Digest;
 
 use super::read;
 use crate::api::PROXY_BODY_LIMIT;
@@ -12,39 +12,51 @@ use crate::upstream::github;
 #[cfg(test)]
 mod tests;
 
-/// A call whose bytes make exactly what was described.
+/// A call whose bytes make exactly what the owner was shown.
 pub(crate) struct Verified {
     /// What is sent, as it was read from the bytes.
     pub(crate) call: github::Call,
-    /// What the bytes say of the call, in the form in which it was described: without the text of
-    /// the body if that was left out. The live scope commits to this.
+    /// What the bytes say of the call, in the form in which it was shown: without the text of the
+    /// body if that was left out.
     pub(crate) shown: Call,
+    /// What the live scope has of the call: [`CallAccess::live_commitment`] to `shown`.
+    pub(crate) commitment: Digest,
 }
 
-/// The call that `bytes` make, if it is `claimed` on `repository`. All of it is derived again, with
-/// the permissions that it needs, and must equal `claimed` field for field. A body that was
-/// described by its size and its hash alone must have both.
+/// The call that `bytes` make, if it is the one that its request stores as `access` and that the
+/// owner was shown: `approved` is the commitment to that, which the approved scope has.
+///
+/// The broker keeps no description of an approved call. So all of it is derived again from the
+/// bytes, with the permissions that it needs, and must give that commitment. An app may have left
+/// out the text of the body, and the owner then saw its size and its hash. So both forms are tried,
+/// and both have the size and the hash of the real body.
 ///
 /// # Errors
 /// [`Failure::Invalid`] for any difference, for bytes that make no call that is taken, and for more
 /// than are ever described. It does not say which.
 pub(crate) fn verify(
-    claimed: &Call,
-    repository: &RepoName,
+    access: &CallAccess,
+    approved: Option<&Digest>,
     bytes: &[u8],
 ) -> Result<Verified, Failure> {
     if bytes.len() > PROXY_BODY_LIMIT {
         return Err(Failure::Invalid);
     }
-    let (call, mut shown) = read(bytes).map_err(|_| Failure::Invalid)?;
-    let Call::Github { body: given, .. } = claimed;
-    let Call::Github { body, .. } = &mut shown;
-    if given.text.is_none() {
-        body.text = None;
+    let (call, with_text) = read(bytes).map_err(|_| Failure::Invalid)?;
+    if *call.repository() != access.repository {
+        return Err(Failure::Invalid);
     }
-    if call.repository() == repository && shown == *claimed {
-        Ok(Verified { call, shown })
-    } else {
-        Err(Failure::Invalid)
-    }
+    let mut without_text = with_text.clone();
+    let Call::Github { body, .. } = &mut without_text;
+    body.text = None;
+    let found = [with_text, without_text].into_iter().find_map(|shown| {
+        let commitment = access.live_commitment(&shown, bytes).ok()?;
+        (approved == Some(&commitment)).then_some((shown, commitment))
+    });
+    let (shown, commitment) = found.ok_or(Failure::Invalid)?;
+    Ok(Verified {
+        call,
+        shown,
+        commitment,
+    })
 }
