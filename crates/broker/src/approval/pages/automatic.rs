@@ -513,7 +513,7 @@ fn replacing(destination: &Destination, replaced: &RuleTarget) -> Html {
 
 /// What saving a rule with the approval of a request does to the one for `replaced`. That of an agent
 /// is replaced so only while it needs review, and that of an app whatever its state is.
-const fn replaces(replaced: &RuleTarget) -> &'static str {
+pub(super) const fn replaces(replaced: &RuleTarget) -> &'static str {
     match replaced {
         RuleTarget::Installation { .. }
         | RuleTarget::Github(_)
@@ -528,7 +528,7 @@ const fn replaces(replaced: &RuleTarget) -> &'static str {
 
 /// Every GitHub permission that `scopes` name. A rule that allows all names none: its
 /// first sentence says that it includes administration.
-fn named_permissions(scopes: &[RuleScope]) -> PermissionSet {
+pub(super) fn named_permissions(scopes: &[RuleScope]) -> PermissionSet {
     scopes
         .iter()
         .filter_map(|scope| match &scope.target {
@@ -579,7 +579,7 @@ fn wider_reach(replaced: &RuleScope, scopes: &[RuleScope]) -> Html {
 }
 
 /// The fields for the limits of a new rule, or of the one with `scope`.
-fn limits(scope: Option<&RuleScope>) -> Html {
+pub(super) fn limits(scope: Option<&RuleScope>) -> Html {
     let cap = scope.map_or(Window::M15, |scope| scope.cap);
     let expires_at = scope.and_then(|scope| scope.expires_at);
     html! {
@@ -609,7 +609,7 @@ fn limits(scope: Option<&RuleScope>) -> Html {
     }
 }
 
-fn duration(scope: &RuleScope) -> Html {
+pub(super) fn duration(scope: &RuleScope) -> Html {
     html! {
         p.detail {
             @if !scope.target.is_for_calls() {
@@ -623,7 +623,7 @@ fn duration(scope: &RuleScope) -> Html {
     }
 }
 
-fn identity(scope: &RuleScope) -> Html {
+pub(super) fn identity(scope: &RuleScope) -> Html {
     html! {
         @if let RuleTarget::Exact(exact) = &scope.target
             && let ExactDetails::Ssh { host, port, .. } = &exact.details {

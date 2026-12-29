@@ -110,7 +110,8 @@ async fn a_rule_stays_in_the_account_of_its_call() {
         assert_eq!(states, ["enabled"; 4], "{reach}");
         let page = broker.get("/automatic").await.body;
         for account in ["example", "example-org"] {
-            let said = format!("for the repositories of {account} on GitHub");
+            let ends = if reach == "project" { " in" } else { "," };
+            let said = format!("any repository of the GitHub account {account}{ends}");
             assert!(page.contains(&said), "{page}");
         }
     }

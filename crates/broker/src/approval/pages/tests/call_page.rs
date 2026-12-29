@@ -22,6 +22,7 @@ use crate::requests::automatic::Eligibility;
 
 mod commit;
 mod git;
+mod rule;
 mod service;
 mod ssh;
 
@@ -237,6 +238,7 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
     pages.extend(service::pages());
     pages.extend(ssh::pages());
     pages.extend(commit::pages());
+    pages.extend(rule::pages());
     pages
 }
 

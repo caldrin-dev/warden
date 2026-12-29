@@ -355,6 +355,12 @@ async fn render_review(state: &AppState, input: ReviewInput) -> Response {
         Ok(json) => json,
         Err(e) => return internal_page("automatic approval review", &e),
     };
+    if let Some((approval, view)) = input.approval.as_ref().zip(reviewed.pending.as_ref())
+        && let Some(of_call) = pages::call_rule::ForCall::of(&reviewed.plan, view)
+    {
+        let page = of_call.review(&approval.token, &reviewed.digest, &json);
+        return page.into_response();
+    }
     let approval = input
         .approval
         .as_ref()

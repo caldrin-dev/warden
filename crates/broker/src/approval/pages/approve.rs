@@ -88,6 +88,12 @@ pub(super) fn technical_details(view: &PendingView) -> Html {
     let heading = of_app.map_or("Technical details", |(access, _)| {
         call::details_heading(access)
     });
+    details_under(heading, view)
+}
+
+/// [`technical_details`] with another `heading`.
+pub(super) fn details_under(heading: &str, view: &PendingView) -> Html {
+    let of_app = app_call_in(view);
     html! {
         details.disclosure {
             summary { (heading) }

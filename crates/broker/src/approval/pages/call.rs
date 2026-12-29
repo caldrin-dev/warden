@@ -13,8 +13,9 @@ use super::{app_call, icon, warning_icon};
 use crate::api::launch::AppCall;
 use crate::approver::display::Line;
 use crate::launcher::words::{
-    Block, Body, Commit, Message, Permissions, Told, Warning, extent, told,
+    Block, Body, Commit, Message, Permissions, Told, Warning, extent, project, told,
 };
+use crate::requests::automatic::ReachKind;
 
 /// A name that the launcher gave.
 fn named(line: &Line) -> Html {
@@ -175,6 +176,30 @@ fn told_of(access: &CallAccess, held: &AppCall, goal: &Goal) -> Told {
 /// All that is asked for with the call `held`, which its request stores as `access`. `goal` is that
 /// of the request.
 pub(super) fn request(access: &CallAccess, held: &AppCall, goal: &Goal) -> Html {
+    parts(access, held, goal, None)
+}
+
+/// As [`request`], on the review of a rule that reaches as far as `reach`: without what the review
+/// names beside that, and without a word on what is below, as its buttons follow all of the call.
+pub(super) fn in_review(
+    access: &CallAccess,
+    held: &AppCall,
+    goal: &Goal,
+    reach: ReachKind,
+) -> Html {
+    parts(access, held, goal, Some(reach))
+}
+
+/// What the launcher calls the sessions that a rule with this `reach` is for, if it is not for all.
+pub(super) fn whose(access: &CallAccess, goal: &Goal, reach: ReachKind) -> Html {
+    match reach {
+        ReachKind::Session => app_call::session(goal),
+        ReachKind::Repository | ReachKind::Project => named(&project(access)),
+        ReachKind::AllSessions => html! {},
+    }
+}
+
+fn parts(access: &CallAccess, held: &AppCall, goal: &Goal, review: Option<ReachKind>) -> Html {
     let Told {
         // The badge says it.
         can: _,
@@ -191,18 +216,23 @@ pub(super) fn request(access: &CallAccess, held: &AppCall, goal: &Goal) -> Html 
         headers,
         body,
     } = told_of(access, held, goal);
+    let (names_session, names_project) = match review {
+        None | Some(ReachKind::AllSessions) => (true, true),
+        Some(ReachKind::Session) => (false, true),
+        Some(ReachKind::Repository | ReachKind::Project) => (true, false),
+    };
     html! {
         (app_call::warning(access, Some(held.call())))
         @if let Some(unseen) = unseen { div.field.target.unseen { span { (unseen) } } }
         @if let Some(said) = commit.as_ref().and_then(|commit| commit.not_signer.as_ref()) {
             p.warning.not-signer { (said) }
         }
-        (more_below(access))
+        @if review.is_none() { (more_below(access)) }
         @if let Some(call) = &call { (sent(call)) }
         @if let Some(commit) = &commit { (commit_to_read(commit)) }
         @if let Some(warning) = &warning { (danger(warning)) }
-        (named(&session))
-        (named(&project))
+        @if names_session { (named(&session)) }
+        @if names_project { (named(&project)) }
         @for line in commits.iter().chain(&headers) { (sent(line)) }
         @match &body {
             Some(Body::Shown(line)) => (sent(line)),

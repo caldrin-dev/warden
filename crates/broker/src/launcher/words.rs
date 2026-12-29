@@ -25,7 +25,10 @@ pub(crate) use outcome::{
     CALL_NOT_PREPARED, READY_UNREAD, UNANSWERED_CALL, Unanswered, and_ask_again, has_status,
     not_prepared, not_sent, nothing, unanswered, uncertain,
 };
-pub(crate) use rule::{NO_RULE_UNSHOWN, SAVED_WITH_A_CALL, rule_lets};
+pub(crate) use rule::{
+    NO_RULE_UNSHOWN, RuleNote, SAVED_WITH_A_CALL, approves_now, reach_name, rule_does, rule_lets,
+    rule_limits, rule_note,
+};
 
 #[cfg(test)]
 mod tests;
@@ -317,7 +320,7 @@ fn listed(access: &CallAccess) -> String {
     rights.replace(',', ", ")
 }
 
-fn project(access: &CallAccess) -> Line {
+pub(crate) fn project(access: &CallAccess) -> Line {
     Line::from_launcher(PROJECT, access.project_label.as_str())
 }
 

@@ -157,7 +157,7 @@ impl CallReach {
         }
     }
 
-    const fn kind(&self) -> ReachKind {
+    pub(crate) const fn kind(&self) -> ReachKind {
         match self {
             Self::Session { .. } => ReachKind::Session,
             Self::Repository { .. } => ReachKind::Repository,
@@ -179,6 +179,16 @@ fn account_of(call: &CallAccess) -> Option<String> {
 }
 
 impl ReachKind {
+    /// Its name in the address of the review and in what the owner's browser sends.
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Session => "session",
+            Self::Repository => "repository",
+            Self::Project => "project",
+            Self::AllSessions => "all_sessions",
+        }
+    }
+
     /// Whether it is within one repository of one project. Such a rule is for what that was enrolled
     /// for when the owner saved it, and a wider one for wherever its permission is enrolled.
     const fn is_in_one_repository(self) -> bool {
