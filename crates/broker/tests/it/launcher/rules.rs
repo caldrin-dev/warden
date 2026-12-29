@@ -15,7 +15,7 @@ use super::StatusCode;
 use super::git::cut::ends_in_error;
 use super::git::{ADVERTISE, Held, START, answers, fetch, fetcher, fetching, started};
 use super::github::{
-    ISSUES, REPOSITORY, approve, at_github, issue, launcher, may, mints, told, use_call,
+    ISSUES, REPOSITORY, approve, at_github, hand_over, issue, launcher, may, mints, told, use_call,
 };
 use super::launches::{OTHER_PROJECT, PROJECT, refused};
 use super::push::{is_not_enrolled, listing, may_push, pack, pusher, pushing};
@@ -23,6 +23,8 @@ use super::services::{may_call, reading, serves};
 use super::signing::a_commit;
 use super::ssh::{a_command, command_asker, may_run};
 use crate::common::saved_rule::save;
+
+mod race;
 
 const APP: &str = "desk-app";
 const DAY: i64 = 86_400;
@@ -77,16 +79,30 @@ async fn passed(broker: &TestBroker, launch: &TestLaunch, asked: &CreateCall) ->
 
 /// Have the owner approve `asked`, and with that save a rule for it that reaches as far as `reach`.
 async fn always(broker: &TestBroker, launch: &TestLaunch, asked: &CreateCall, reach: &str) {
+    always_until(broker, launch, asked, (reach, None)).await;
+}
+
+/// What saves a rule of the app `name` with the approval of the call behind `link`.
+fn saving(name: &str, link: &str, reach: &str, expires_at: Option<i64>) -> Value {
+    json!({
+        "rule": {"agent": name, "repositories": [], "extras": null, "cap": "15m",
+                 "expires_at": expires_at, "replace": null, "reach": reach},
+        "approval": {"token": link, "window": "15m"},
+    })
+}
+
+/// As [`always`], for a rule that ends at `expires_at`. Returns the operation, which the owner
+/// approved.
+async fn always_until(
+    broker: &TestBroker,
+    launch: &TestLaunch,
+    asked: &CreateCall,
+    (reach, expires_at): (&str, Option<i64>),
+) -> Id {
     let Decided::Waiting { operation, .. } = ask(broker, launch, asked).await else {
         panic!("it does not wait");
     };
     let link = CapturingNotifier::token(broker.capture.rung().last().unwrap());
-    let input = json!({
-        "rule": {"agent": APP, "repositories": [], "extras": null, "cap": "15m",
-                 "expires_at": null, "replace": null, "reach": reach},
-        "approval": {"token": link, "window": "15m"},
-    });
-    let mut input = input;
     let name: String = sqlx::query_scalar(
         "SELECT a.name FROM trusted_apps a JOIN proxy_launches l ON l.launcher_app = a.id
          WHERE l.generation = $1",
@@ -95,13 +111,24 @@ async fn always(broker: &TestBroker, launch: &TestLaunch, asked: &CreateCall, re
     .fetch_one(&broker.state().pool)
     .await
     .unwrap();
-    input["rule"]["agent"] = json!(name);
-    let path = format!("/approve/{link}/automatic?reach={reach}");
+    let input = saving(&name, &link, reach, expires_at);
+    let end = expires_at.map_or_else(String::new, |end| format!("&expires_at={end}"));
+    let path = format!("/approve/{link}/automatic?reach={reach}{end}");
     let review = save(broker, &path, &input).await;
     assert!(review.body.contains(&name), "{}", review.body);
     let status = told(broker, launch, &operation).await;
     assert_eq!(status["status"], "approved");
     assert!(status["rule"].is_null(), "the owner approved this one");
+    operation
+}
+
+/// The one rule.
+async fn the_rule(broker: &TestBroker) -> Id {
+    let rule: String = sqlx::query_scalar("SELECT id FROM automatic_rules")
+        .fetch_one(&broker.state().pool)
+        .await
+        .unwrap();
+    rule.parse().unwrap()
 }
 
 /// `asked` as another call, with `fields` of what it does changed.
