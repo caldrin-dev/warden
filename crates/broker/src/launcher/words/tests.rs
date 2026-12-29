@@ -7,6 +7,7 @@ use super::{kept, modifies, notice, summary, told, waiting};
 use crate::approver::display::Lines;
 
 mod service;
+mod ssh;
 
 const IN_CALL: &str = "Warden read the permissions from the whole call, which is shown here.";
 

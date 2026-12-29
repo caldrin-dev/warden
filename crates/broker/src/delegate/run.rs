@@ -183,7 +183,9 @@ pub(super) async fn run(
                 path,
             } => nomad::api(&own, target, rights, method, path, &bytes).await,
             Action::Commit {} => own.commit(bytes).await,
-            Action::Ssh { target, user } => ssh::execute(&grant, target, user, &bytes).await,
+            Action::Ssh { target, user } => {
+                ssh::execute(&grant, target, user, ssh::Command::read(&bytes)?).await
+            }
             Action::Api {
                 secret,
                 method,

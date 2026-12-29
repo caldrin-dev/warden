@@ -8,12 +8,14 @@ use warden_broker_proto::launch::call::{Call, CallAccess, CallAction, Shown};
 use warden_broker_proto::operation::{Digest, method_line};
 use warden_broker_proto::{is_read_only, modifying_methods};
 
+use crate::approval::words::SSH_MODIFIES;
 use crate::approver::display::{Line, Lines, READ_ONLY, launchers_heading, modify, plain};
 use crate::requests::NOT_HELD;
 use crate::requests::call_outcome::COMPLETED;
 use crate::upstream::git::is_no_commit;
 
 mod service;
+mod ssh;
 
 #[cfg(test)]
 mod tests;
@@ -23,6 +25,9 @@ const PERMISSIONS: &str = "permissions";
 const PROJECT: &str = "project";
 const CALL: &str = "call";
 const BODY: &str = "body";
+
+/// Where a call goes that is not one to GitHub. No launcher says it.
+const ADDRESS: &str = "address";
 
 /// What names the goal of a request that a launcher made: by it the owner tells the session that the
 /// call is for.
@@ -44,7 +49,8 @@ pub(crate) const fn answered(access: &CallAccess) -> &'static str {
         CallAction::Github { .. }
         | CallAction::Fetch {}
         | CallAction::PushRefs {}
-        | CallAction::Api { .. } => COMPLETED,
+        | CallAction::Api { .. }
+        | CallAction::Ssh { .. } => COMPLETED,
         CallAction::Push { .. } => {
             "Git answered. Warden does not read whether it took the push: look at the branch."
         }
@@ -64,6 +70,7 @@ pub(crate) fn subject(access: &CallAccess) -> String {
         CallAction::PushRefs {} => format!("{PUSH_REFS} to"),
         CallAction::Push { .. } => format!("{PUSH} to"),
         CallAction::Api { service, .. } => format!("{service} call for"),
+        CallAction::Ssh { target, user } => format!("SSH command on {target} as {user} for"),
     };
     format!("{what} {}", access.repository)
 }
@@ -81,6 +88,7 @@ pub(crate) fn short_line(access: &CallAccess) -> String {
             method,
             path,
         } => plain(&format!("{service}: {}", method_line(method, path))),
+        CallAction::Ssh { .. } => whole_line(access),
     }
 }
 
@@ -88,7 +96,7 @@ pub(crate) fn short_line(access: &CallAccess) -> String {
 pub(crate) fn summary(access: &CallAccess) -> String {
     match &access.action {
         CallAction::Github { .. } => format!("{}: {}", subject(access), short_line(access)),
-        CallAction::Fetch {} | CallAction::PushRefs {} => subject(access),
+        CallAction::Fetch {} | CallAction::PushRefs {} | CallAction::Ssh { .. } => subject(access),
         CallAction::Push { branch } => {
             format!(
                 "{}, {}",
@@ -111,6 +119,7 @@ pub(crate) fn kept(access: &CallAccess) -> Html {
         CallAction::PushRefs {} => "The list is not kept.",
         CallAction::Push { .. } => "Its commits and the size of its pack are not kept.",
         CallAction::Api { .. } => "Its query, its headers and its body are not kept.",
+        CallAction::Ssh { .. } => "Its command and its input are not kept.",
     };
     details(access, None, rest)
 }
@@ -123,6 +132,7 @@ pub(crate) fn revoking(access: &CallAccess) -> Option<&'static str> {
             "Revoke stops the call if it is not sent yet. One that was sent may still be carried \
              out by the service.",
         ),
+        CallAction::Ssh { .. } => Some(ssh::REVOKING),
         CallAction::Fetch {} => Some(
             "Revoke ends the fetch, also while git answers. The launcher keeps what it already got \
              of the answer.",
@@ -146,6 +156,7 @@ pub(crate) fn revoked(access: &CallAccess) -> Option<&'static str> {
         CallAction::Api { .. } => {
             Some("Revoked. If the call was already sent, the service may have carried it out.")
         }
+        CallAction::Ssh { .. } => Some(ssh::REVOKED),
         CallAction::Fetch {} => Some(
             "Revoked. The fetch is ended. The launcher keeps what it already got of the answer.",
         ),
@@ -165,10 +176,15 @@ pub(crate) fn waiting(access: &CallAccess, held: Option<&Call>) -> Html {
         Some(Call::Fetch {} | Call::PushRefs {}) => FETCH_ON_ITS_PAGE,
         Some(Call::Push { .. }) => PUSH_ON_ITS_PAGE,
         Some(Call::Api { .. }) => SERVICE_ON_ITS_PAGE,
+        Some(Call::Ssh { .. }) => COMMAND_ON_ITS_PAGE,
         None => NOT_HELD,
     };
     details(access, held, rest)
 }
+
+/// As [`ON_ITS_PAGE`], for a command over SSH.
+const COMMAND_ON_ITS_PAGE: &str = "Review opens its page, with all of the command and what the \
+                                   launcher gave of its input.";
 
 /// As [`ON_ITS_PAGE`], for a call to a service.
 const SERVICE_ON_ITS_PAGE: &str = "Review opens its page, with its query, its headers and what the \
@@ -217,6 +233,7 @@ fn whole_line(access: &CallAccess) -> String {
             method,
             path,
         } => format!("{service}: {method} {path}"),
+        CallAction::Ssh { target, user } => format!("ssh {user}@{target}"),
     }
 }
 
@@ -241,6 +258,7 @@ fn permissions(access: &CallAccess, held: Option<&Call>) -> Permissions {
         CallAction::Api { service, .. } => {
             Permissions::Read(Line::said(service::CREDENTIAL, service.as_str()))
         }
+        CallAction::Ssh { .. } => Permissions::Read(Line::said(ssh::ACCESS, &whole_line(access))),
     }
 }
 
@@ -254,11 +272,17 @@ fn project(access: &CallAccess) -> Line {
     Line::from_launcher(PROJECT, access.project_label.as_str())
 }
 
-/// Whether the launcher gave only the size and the hash of the body of `call`.
+/// Whether the launcher gave only the size and the hash of `body`, which is not empty.
+fn is_hidden(body: &Shown) -> bool {
+    body.bytes != 0 && body.text.is_none()
+}
+
+/// Whether the launcher gave only the size and the hash of the body of `call`, or of the input of a
+/// command.
 pub(crate) fn hides_body(call: &Call) -> bool {
     match call {
-        Call::Github { body, .. } | Call::Api { body, .. } => {
-            body.bytes != 0 && body.text.is_none()
+        Call::Github { body, .. } | Call::Api { body, .. } | Call::Ssh { stdin: body, .. } => {
+            is_hidden(body)
         }
         // Warden checks all that the owner approves of a push, and says that the commits are not
         // shown.
@@ -313,6 +337,8 @@ fn modified(access: &CallAccess, held: Option<&Call>) -> Option<String> {
             let changing = modifying_methods(std::slice::from_ref(method));
             return (!changing.is_empty()).then(|| changing.join(", "));
         }
+        // As for the SSH access of an agent: a command can do anything.
+        CallAction::Ssh { .. } => return Some(SSH_MODIFIES.to_owned()),
     };
     let written: Vec<_> = right
         .split(',')
@@ -422,11 +448,11 @@ impl Unshown {
     }
 }
 
-/// What is told of `body`, a text of which `line` makes a line.
-fn body_of(body: &Shown, line: fn(&str, &str) -> Line) -> Option<Body> {
+/// What is told of `body`, which the launcher calls `what`, and a text of which `line` makes a line.
+fn body_of(what: &'static str, body: &Shown, line: fn(&str, &str) -> Line) -> Option<Body> {
     match &body.text {
-        Some(text) if !text.is_empty() => Some(Body::Shown(line(BODY, text))),
-        None if body.bytes != 0 => Some(Body::Hidden(Unshown::of(BODY, body))),
+        Some(text) if !text.is_empty() => Some(Body::Shown(line(what, text))),
+        None if body.bytes != 0 => Some(Body::Hidden(Unshown::of(what, body))),
         _ => None,
     }
 }
@@ -455,23 +481,25 @@ pub(crate) struct Told {
     pub(crate) can: String,
     /// What only the launcher says of it.
     pub(crate) warning: Option<Warning>,
-    /// What the owner has to know before anything else of a request of git: that its content is on no
-    /// page, or that it is not the push itself. An approval page has it in view beside its buttons.
-    pub(crate) unseen: Option<&'static str>,
+    /// What the owner has to know before anything else. Of a request of git: that its content is on no
+    /// page, or that it is not the push itself. Of a command: where and as whom it runs. An approval
+    /// page has it in view beside its buttons.
+    pub(crate) unseen: Option<String>,
     pub(crate) permissions: Permissions,
-    /// The scheme and the host of a service, which warden read in its own configuration.
+    /// The scheme and the host of a service, or the host and the port of an SSH target, which warden
+    /// read in its own configuration.
     pub(crate) address: Option<Line>,
     /// How warden knows the permissions, and what it does not know.
     pub(crate) details: Vec<&'static str>,
     pub(crate) project: Line,
     pub(crate) session: Line,
-    /// The method, the path and the query, or what is asked of git.
+    /// The method, the path and the query, or what is asked of git, or all of a command.
     pub(crate) call: Line,
     /// Between which commits a push moves its branch.
     pub(crate) commits: Vec<Line>,
     /// Each header that a service gets from the launcher.
     pub(crate) headers: Vec<Line>,
-    /// The body, or the pack of a push.
+    /// The body, the pack of a push or the input of a command.
     pub(crate) body: Option<Body>,
 }
 
@@ -543,6 +571,12 @@ pub(crate) fn told(call: &Call, address: Option<&str>, access: &CallAccess, goal
             body,
             ..
         } => return service::told(call, address, access, goal, (query, headers, body)),
+        Call::Ssh {
+            target,
+            user,
+            command,
+            stdin,
+        } => return ssh::told((target, user), address, access, goal, (command, stdin)),
         Call::Push { old, new, pack, .. } => {
             let (old, details): (_, &[_]) = if is_no_commit(old) {
                 (NO_COMMIT, &[PUSH_CREATES, PUSH_CHECKED])
@@ -589,7 +623,7 @@ pub(crate) fn told(call: &Call, address: Option<&str>, access: &CallAccess, goal
         call: Line::from_launcher(CALL, &format!("{method} {path}{mark}{query}")),
         commits: Vec::new(),
         headers: Vec::new(),
-        body: body_of(body, Line::json_from_launcher),
+        body: body_of(BODY, body, Line::json_from_launcher),
     }
 }
 
@@ -654,7 +688,7 @@ fn told_git(
     Told {
         can: modifies(access, None).unwrap_or_else(|| READ_ONLY.to_owned()),
         warning: None,
-        unseen: Some(unseen),
+        unseen: Some(unseen.to_owned()),
         permissions: Permissions::Read(Line::said(PERMISSIONS, &listed(access))),
         address: None,
         details: details.to_vec(),

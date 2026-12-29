@@ -45,6 +45,10 @@ pub struct ProxyOperation {
     /// if it gave one. Left out otherwise, and by brokers from before operations were requests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http_status: Option<u16>,
+    /// The exit status of a command that a trusted app had run over SSH, in place of `http_status`
+    /// for the outcome `completed`. Left out otherwise, and by brokers from before such commands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_status: Option<u32>,
 }
 
 /// The fields of [`super::AuditEvent::NativeOperation`].

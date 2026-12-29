@@ -345,6 +345,17 @@ impl Enrolment {
                 | MayAsk::Ssh { .. }
                 | MayAsk::Commit {} => false,
             }),
+            CallAction::Ssh {
+                target: on,
+                user: login,
+            } => first(&|may| match may {
+                MayAsk::Ssh { target, user } => target == on && user == login,
+                MayAsk::Github { .. }
+                | MayAsk::Fetch {}
+                | MayAsk::Push { .. }
+                | MayAsk::Api { .. }
+                | MayAsk::Commit {} => false,
+            }),
         };
         row.ok_or(NotEnrolled::Permission)
     }

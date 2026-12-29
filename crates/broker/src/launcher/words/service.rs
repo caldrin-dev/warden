@@ -5,8 +5,8 @@ use warden_broker_proto::Goal;
 use warden_broker_proto::launch::call::{Call, CallAccess, Shown};
 
 use super::{
-    CALL, Line, NO_BODY, READ_ONLY, SESSION, Told, Warning, body_of, hides_body, modifies,
-    permissions, project, whole_line,
+    ADDRESS, BODY, CALL, Line, NO_BODY, READ_ONLY, SESSION, Told, Warning, body_of, hides_body,
+    modifies, permissions, project, whole_line,
 };
 
 /// What a service gets with a call that no launcher gives.
@@ -14,9 +14,6 @@ pub(super) const CREDENTIAL: &str = "credential";
 
 /// What one header of the call is called.
 const HEADER: &str = "header";
-
-/// Where the call goes. No launcher says it.
-const ADDRESS: &str = "address";
 
 const SENT: &str = "Warden sends the call once, only to this address, which its own configuration \
                     has for the service, with its credential for the service. The launcher never \
@@ -65,6 +62,6 @@ pub(super) fn told(
         commits: Vec::new(),
         headers: headers.iter().map(header).collect(),
         // As the launcher wrote it: nothing says that it is JSON.
-        body: body_of(body, Line::from_launcher),
+        body: body_of(BODY, body, Line::from_launcher),
     }
 }

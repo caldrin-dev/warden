@@ -4,7 +4,7 @@
 use warden_broker_proto::SecretName;
 use warden_broker_proto::launch::call::{Call, Shown};
 
-use super::MAX_BODY;
+use super::{MAX_BODY, is_sized};
 use crate::AppState;
 use crate::launcher::enrolment;
 use crate::policy::{ApiSecretPolicy, PolicyError};
@@ -31,12 +31,8 @@ pub(super) async fn policy(
 /// Whether bytes can make a call to `path` with this `body`, as far as that can be told without the
 /// policy of its service.
 pub(super) fn is_possible(path: &str, body: &Shown) -> bool {
-    let has_size = if body.bytes == 0 {
-        *body == Shown::of(b"")
-    } else {
-        usize::try_from(body.bytes).is_ok_and(|bytes| bytes <= MAX_BODY)
-    };
-    has_size && enrolment::path(path)
+    let fits = usize::try_from(body.bytes).is_ok_and(|bytes| bytes <= MAX_BODY);
+    fits && is_sized(body) && enrolment::path(path)
 }
 
 /// Refuse a call that would not be sent once it is approved: its method, its path, its query and its

@@ -30,6 +30,7 @@ use crate::upstream::failure::Failure;
 
 mod git;
 mod service;
+mod ssh;
 mod using;
 pub(in crate::api) use git::git_bodies;
 pub(in crate::api) use using::{use_call, used_bodies};
@@ -80,7 +81,8 @@ const PAYLOAD: Told = Told {
 /// Of the description of one that is asked for.
 const DESCRIPTION: Told = Told {
     invalid: "this is not a call as warden describes it (the branch of a push has at most 120 \
-              characters), or longer than 64 KiB, or it did not arrive in 15 seconds",
+              characters, and a command at most 32 KiB of text in which each character shows as \
+              itself), or longer than 64 KiB, or it did not arrive in 15 seconds",
     denied: "warden describes no call like this: have the bytes of the call described, and ask \
              for that",
 };
@@ -115,6 +117,12 @@ impl Told {
             NotDescribed::Service => {
                 let why = "a call to a service has a path without an empty or a dot segment, and \
                            at most 1.5 MiB of body, whose size and SHA-256 are its own";
+                invalid(why.to_owned())
+            }
+            NotDescribed::Command => {
+                let why = "a command and its input, whose size and SHA-256 are its own, fit \
+                           into 2 MiB together as the JSON that is handed over, in which the input \
+                           is base64";
                 invalid(why.to_owned())
             }
             NotDescribed::Failed(failure) => self.refused(failure),
@@ -321,7 +329,7 @@ fn not_asked(e: NotAsked) -> Refused {
     let why = e.to_string();
     match e {
         // As an agent is told that asks for a GitHub token. Asking again changes nothing.
-        NotAsked::NotConfigured | NotAsked::NoService => {
+        NotAsked::NotConfigured | NotAsked::NoService | NotAsked::NoTarget => {
             Refused::Coded(StatusCode::BAD_REQUEST, "not_configured", why)
         }
         NotAsked::NotTaken(_) => Refused::Coded(StatusCode::FORBIDDEN, "denied", why),

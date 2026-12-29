@@ -9,6 +9,7 @@ use super::*;
 use crate::testkit::github_payload;
 
 mod service;
+mod ssh;
 
 const ISSUES: &str = "/repos/example/service/issues";
 

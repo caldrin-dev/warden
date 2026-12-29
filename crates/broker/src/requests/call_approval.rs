@@ -46,6 +46,10 @@ const fn other_destination(action: &CallAction) -> &'static str {
             "the service that this call goes to, or what it takes, changed since the app asked for \
              it, so nothing was approved"
         }
+        CallAction::Ssh { .. } => {
+            "the target that this command runs on, or who can log in there, changed since the app \
+             asked for it, so nothing was approved"
+        }
     }
 }
 
@@ -67,9 +71,12 @@ async fn destination_of(
     match destination_to_ask(state, &access.repository, held.call()).await {
         Ok(destination) => Ok(destination.digest),
         Err(NoDestination::Failed(e)) => Err(e.into()),
-        Err(NoDestination::NoApp | NoDestination::NoService | NoDestination::Refused(_)) => {
-            Err(refused(other_destination(&access.action)))
-        }
+        Err(
+            NoDestination::NoApp
+            | NoDestination::NoService
+            | NoDestination::NoTarget
+            | NoDestination::Refused(_),
+        ) => Err(refused(other_destination(&access.action))),
     }
 }
 

@@ -22,6 +22,7 @@ use crate::requests::automatic::Eligibility;
 
 mod git;
 mod service;
+mod ssh;
 
 use git::{FETCH_UNSEEN, OLD, PUSH_REFS_ONLY, PUSH_UNSEEN, long_branch, push};
 
@@ -80,7 +81,11 @@ fn view_of(call: Call, repository: &str, label: SessionLabel, why: Goal) -> Pend
         end_before: NOW + 240,
     };
     let op = Operation::bind_bytes(&scope, &access.digest, NOW).unwrap();
-    let address = matches!(call, Call::Api { .. }).then(|| service::ADDRESS.to_owned());
+    let address = match call {
+        Call::Api { .. } => Some(service::ADDRESS.to_owned()),
+        Call::Ssh { .. } => Some(ssh::ADDRESS.to_owned()),
+        Call::Github { .. } | Call::Fetch {} | Call::PushRefs {} | Call::Push { .. } => None,
+    };
     let capacity = Reviews::default().reserve_app(&access.app, NOW, 1).unwrap();
     let held = Arc::new(AppCall::new(op, call, address, NOW + 240, capacity));
     let request = CreateRequest {
@@ -295,6 +300,7 @@ fn the_page_and_an_approver_device_have_the_same_lines() {
     views.push(view(github("POST", "/graphql", "", right, mutation)));
     views.push(longest());
     views.extend(service::calls().map(view));
+    views.extend(ssh::calls().map(view));
     views.push(view(Call::Fetch {}));
     views.push(view(Call::PushRefs {}));
     views.push(view(push("topic/a", OLD)));
@@ -313,15 +319,16 @@ fn the_page_and_an_approver_device_have_the_same_lines() {
         };
         let fingerprint = format!("{} ({})", view.fingerprint.words(), view.fingerprint);
         let to = match access.action {
-            CallAction::Api { .. } => "status-api for",
+            CallAction::Api { .. } => "send one call to status-api for",
+            CallAction::Ssh { .. } => "run one command on build-host for",
             CallAction::Github { .. }
             | CallAction::Fetch {}
             | CallAction::PushRefs {}
-            | CallAction::Push { .. } => "GitHub on",
+            | CallAction::Push { .. } => "send one call to GitHub on",
         };
         let expected = format!(
-            "warden-display-v1\ntitle: desk-app asks to send one call to {to} {}\n{}for: One \
-             call\n{}fingerprint: {fingerprint}\n",
+            "warden-display-v1\ntitle: desk-app asks to {to} {}\n{}for: One call\n{}fingerprint: \
+                         {fingerprint}\n",
             access.repository,
             written(&said),
             written(&quoted),

@@ -52,11 +52,17 @@ pub(crate) fn asks(access: &Access, is_unmerged: bool) -> Asks<'_> {
             };
             (before, Some(call.target.as_str()), ["", ""])
         }
-        Access::Call(call) => (
-            " to send one call to ",
-            Some(call.repository.as_str()),
-            ["", ""],
-        ),
+        Access::Call(call) => {
+            let before = match call.action {
+                CallAction::Github { .. }
+                | CallAction::Fetch {}
+                | CallAction::PushRefs {}
+                | CallAction::Push { .. }
+                | CallAction::Api { .. } => " to send one call to ",
+                CallAction::Ssh { .. } => " to run one command on ",
+            };
+            (before, Some(call.repository.as_str()), ["", ""])
+        }
         Access::TrustedApp(asked) => (
             " to have ",
             Some(asked.app.as_str()),
@@ -70,7 +76,7 @@ pub(crate) fn asks(access: &Access, is_unmerged: bool) -> Asks<'_> {
                 | CallAction::Fetch {}
                 | CallAction::PushRefs {}
                 | CallAction::Push { .. } => " on ",
-                CallAction::Api { .. } => " for ",
+                CallAction::Api { .. } | CallAction::Ssh { .. } => " for ",
             };
             [call.action.provider_name(), relation]
         }
@@ -85,10 +91,16 @@ pub(crate) fn asks(access: &Access, is_unmerged: bool) -> Asks<'_> {
 
 /// `ssh user@target (host:port)`: an account and the address it is reached at.
 pub(crate) fn ssh_line(user: &UnixUser, target: &str, host: &str, port: u16) -> String {
+    format!("ssh {user}@{target} ({})", host_and_port(host, port))
+}
+
+/// Where an SSH target is reached. An IPv6 address has brackets, as its colons are not that of the
+/// port.
+pub(crate) fn host_and_port(host: &str, port: u16) -> String {
     if host.contains(':') {
-        format!("ssh {user}@{target} ([{host}]:{port})")
+        format!("[{host}]:{port}")
     } else {
-        format!("ssh {user}@{target} ({host}:{port})")
+        format!("{host}:{port}")
     }
 }
 

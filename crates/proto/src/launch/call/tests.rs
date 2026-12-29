@@ -15,11 +15,13 @@ const CREATE_PUSH_REFS: &str =
 const CREATE_PUSH: &str =
     include_str!("../../../../../fuzz/seeds/proxy_operation/create_call_push");
 const CREATE_API: &str = include_str!("../../../../../fuzz/seeds/proxy_operation/create_call_api");
+const CREATE_SSH: &str = include_str!("../../../../../fuzz/seeds/proxy_operation/create_call_ssh");
 const ACCESS: &str = include_str!("../../../../../fuzz/seeds/proxy_operation/call_access");
 const ENVELOPE: &str = include_str!("../../../../../fuzz/seeds/proxy_operation/call");
 
 mod git;
 mod service;
+mod ssh;
 
 fn parsed<T: serde::de::DeserializeOwned>(text: &str) -> T {
     serde_json::from_str(text).unwrap()

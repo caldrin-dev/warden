@@ -10,10 +10,11 @@ use std::time::Duration;
 use axum::body::Bytes;
 use serde_json::Value;
 use tokio::sync::mpsc;
-use warden_broker_proto::Id;
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::launch::call::{CallAccess, CallAction};
+use warden_broker_proto::operation::Digest;
 use warden_broker_proto::release::RepoName;
+use warden_broker_proto::{AgentName, Id};
 
 use super::{Check, Failure, GithubNeed, Step, Use};
 use crate::AppState;
@@ -24,7 +25,7 @@ use crate::launcher::lookups::in_time;
 use crate::launcher::{call, enrolment};
 use crate::operation::{Answer, Error, Guard, Sent};
 use crate::policy::GithubAppKey;
-use crate::upstream::{api, git, github};
+use crate::upstream::{api, git, github, ssh};
 
 /// One spent approval of a launch's call.
 pub(crate) struct LaunchUse<'a> {
@@ -119,7 +120,8 @@ pub(crate) async fn send_service(
             CallAction::Github { .. }
             | CallAction::Fetch {}
             | CallAction::PushRefs {}
-            | CallAction::Push { .. } => return Err(Failure::Denied),
+            | CallAction::Push { .. }
+            | CallAction::Ssh { .. } => return Err(Failure::Denied),
         };
         let action = Action::Api {
             secret: secret.clone(),
@@ -133,6 +135,60 @@ pub(crate) async fn send_service(
     };
     let result = exchange.await.and_then(HttpAnswer::of);
     progress.sent(result)
+}
+
+/// What a command that ran leaves: its exit status, its output and its errors.
+pub(crate) struct CommandAnswer {
+    exit: u32,
+    pub(crate) answer: Value,
+}
+
+impl Answer for CommandAnswer {
+    /// Says only that the command ended, whatever its exit status is.
+    fn http_status(&self) -> u16 {
+        200
+    }
+
+    fn exit_status(&self) -> Option<u32> {
+        Some(self.exit)
+    }
+}
+
+/// Run `command` once, for the approval that `guard` watches and whose request stores `access`,
+/// which says the target and the user.
+pub(crate) async fn send_command(
+    guard: Guard<'_>,
+    access: Arc<CallAccess>,
+    command: ssh::Command,
+) -> Sent<CommandAnswer> {
+    let progress = Arc::new(Progress::default());
+    let grant = Use::Launch(LaunchUse {
+        guard,
+        access: access.clone(),
+        progress: progress.clone(),
+    });
+    let exchange = async {
+        let (target, user) = match &access.action {
+            CallAction::Ssh { target, user } => (target, user),
+            CallAction::Github { .. }
+            | CallAction::Fetch {}
+            | CallAction::PushRefs {}
+            | CallAction::Push { .. }
+            | CallAction::Api { .. } => return Err(Failure::Denied),
+        };
+        let action = Action::Ssh {
+            target: target.clone(),
+            user: user.clone(),
+        };
+        if !grant.approves(grant.repository(), &action) {
+            return Err(Failure::Denied);
+        }
+        let answer = ssh::execute(&grant, target, user, command).await?;
+        let exit = answer["status"].as_u64().and_then(|s| s.try_into().ok());
+        let exit = exit.ok_or(Failure::Unavailable)?;
+        Ok(CommandAnswer { exit, answer })
+    };
+    progress.sent(exchange.await)
 }
 
 /// Send the request of git that `data` makes once, for the approval that `guard` watches and whose
@@ -151,7 +207,7 @@ pub(crate) async fn send_git(
 ) -> Sent<u16> {
     let progress = Arc::new(Progress::default());
     let service = match &access.action {
-        CallAction::Github { .. } | CallAction::Api { .. } => None,
+        CallAction::Github { .. } | CallAction::Api { .. } | CallAction::Ssh { .. } => None,
         CallAction::Fetch {} => Some((git::Direction::Fetch, Action::Fetch {})),
         CallAction::PushRefs {} | CallAction::Push { .. } => {
             Some((git::Direction::Push, Action::Push {}))
@@ -238,6 +294,10 @@ impl LaunchUse<'_> {
                 method: method.clone(),
                 path: path.clone(),
             },
+            CallAction::Ssh { target, user } => Action::Ssh {
+                target: target.clone(),
+                user: user.clone(),
+            },
         };
         *repository == self.access.repository
             && *repository == *self.repository()
@@ -265,7 +325,8 @@ impl LaunchUse<'_> {
             | CallAction::PushRefs {}
             | CallAction::Fetch {}
             | CallAction::Github { .. }
-            | CallAction::Api { .. } => Err(Failure::Denied),
+            | CallAction::Api { .. }
+            | CallAction::Ssh { .. } => Err(Failure::Denied),
         }
     }
 
@@ -318,6 +379,21 @@ impl LaunchUse<'_> {
                 "what a launcher's call names is not in the approved repository"
             ),
         }
+    }
+
+    /// The app by a name of its own, as `ctl-` is of a controller, and the operation.
+    pub(super) fn certificate_id(&self) -> Result<(AgentName, Id), Failure> {
+        let (app, operation) = self.names();
+        let app = Digest::of(format!("launcher:{app}").as_bytes());
+        let agent = AgentName::try_from(format!("ctl-{}", &app.as_str()[..24]));
+        Ok((agent.map_err(|_| Failure::Invalid)?, operation.clone()))
+    }
+
+    /// `error` says nothing that the target sent.
+    pub(super) fn login_failed(&self, error: &impl std::fmt::Display) {
+        self.progress.login.get_or_init(|| None);
+        let (app, operation) = self.names();
+        tracing::warn!(%app, %operation, %error, "logging in for a launcher's command failed");
     }
 
     /// The app and the operation.

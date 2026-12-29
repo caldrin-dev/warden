@@ -4,9 +4,10 @@
 use warden_broker_proto::launch::call::{Call, CallAccess, CallAction, Shown};
 use warden_broker_proto::operation::Digest;
 
-use super::{read, service};
+use super::{read, service, ssh};
 use crate::api::PROXY_BODY_LIMIT;
 use crate::upstream::failure::Failure;
+use crate::upstream::ssh::Command;
 use crate::upstream::{api, git, github};
 
 #[cfg(test)]
@@ -71,10 +72,36 @@ pub(crate) fn verify_service(
         CallAction::Github { .. }
         | CallAction::Fetch {}
         | CallAction::PushRefs {}
-        | CallAction::Push { .. } => return Err(Failure::Invalid),
+        | CallAction::Push { .. }
+        | CallAction::Ssh { .. } => return Err(Failure::Invalid),
     };
     let (call, with_text) = service::read(named, bytes)?;
     was_shown(call, with_text, (access, approved, bytes))
+}
+
+/// As [`verify`], for a command: the bytes say all of it and its input. The target and the user are
+/// what is stored, to which the approval commits too.
+///
+/// # Errors
+/// As for [`verify`].
+pub(crate) fn verify_command(
+    access: &CallAccess,
+    approved: Option<&Digest>,
+    bytes: &[u8],
+) -> Result<Verified<Command>, Failure> {
+    if bytes.len() > PROXY_BODY_LIMIT {
+        return Err(Failure::Invalid);
+    }
+    let account = match &access.action {
+        CallAction::Ssh { target, user } => (target, user),
+        CallAction::Github { .. }
+        | CallAction::Fetch {}
+        | CallAction::PushRefs {}
+        | CallAction::Push { .. }
+        | CallAction::Api { .. } => return Err(Failure::Invalid),
+    };
+    let (command, with_text) = ssh::read(account, bytes)?;
+    was_shown(command, with_text, (access, approved, bytes))
 }
 
 /// `call`, which `bytes` make, if the owner was shown `with_text` or the same without the text of
@@ -86,7 +113,9 @@ fn was_shown<C>(
 ) -> Result<Verified<C>, Failure> {
     let mut without_text = with_text.clone();
     match &mut without_text {
-        Call::Github { body, .. } | Call::Api { body, .. } => body.text = None,
+        Call::Github { body, .. } | Call::Api { body, .. } | Call::Ssh { stdin: body, .. } => {
+            body.text = None;
+        }
         // They have no text.
         Call::Fetch {} | Call::PushRefs {} | Call::Push { .. } => {}
     }
@@ -114,7 +143,9 @@ pub(crate) fn verify_git(
     bytes: &[u8],
 ) -> Result<Digest, Failure> {
     let derived = match &access.action {
-        CallAction::Github { .. } | CallAction::Api { .. } => return Err(Failure::Invalid),
+        CallAction::Github { .. } | CallAction::Api { .. } | CallAction::Ssh { .. } => {
+            return Err(Failure::Invalid);
+        }
         CallAction::Fetch {} => {
             git::check_fetch(bytes).map_err(|_| Failure::Invalid)?;
             Call::Fetch {}

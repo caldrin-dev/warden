@@ -74,6 +74,12 @@ fn commitment(access: &CallAccess) -> Digest {
             headers: Vec::new(),
             body: Shown::of(b""),
         },
+        CallAction::Ssh { target, user } => Call::Ssh {
+            target,
+            user,
+            command: "uptime".to_owned(),
+            stdin: Shown::of(b""),
+        },
     };
     access.commitment(&shown).expect("a call")
 }

@@ -13,7 +13,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::Status;
 use crate::{
-    Ended, Fingerprint, Id, ParseError, SecretName, SessionLabel,
+    Ended, Fingerprint, Id, ParseError, SecretName, SessionLabel, TargetName, UnixUser,
     free_text::shows_exactly,
     github_permissions::Permission,
     operation::{Digest, frame},
@@ -141,6 +141,8 @@ const QUERY_MAX: usize = 4096;
 const HEADERS_MAX: usize = 100;
 /// Most bytes of their names and values together, as of a text that is shown.
 const HEADERS_MAX_BYTES: usize = Shown::MAX;
+/// Longest command, in bytes.
+const COMMAND_MAX: usize = 32 * 1024;
 /// Longest list of rights of a call, in bytes.
 const RIGHTS_MAX: usize = 1024;
 /// Longest name of a branch, in bytes.
@@ -207,6 +209,13 @@ pub fn is_headers(headers: &[(String, String)]) -> bool {
                 && value.bytes().all(|b| b == b' ' || b.is_ascii_graphic())
                 && value.trim_matches(' ') == value
         })
+}
+
+/// Whether `command` can be the one of a call over SSH. It is shown whole or not at all, so each of
+/// its characters shows as itself, as in the text of a [`Shown`].
+#[must_use]
+pub fn is_command(command: &str) -> bool {
+    command.len() <= COMMAND_MAX && !command.trim().is_empty() && shows_exactly(command)
 }
 
 /// Whether `rights` are GitHub permissions with a comma between them, sorted and each once. Each
@@ -302,6 +311,14 @@ fn check_headers(headers: &[(String, String)]) -> Result<(), ParseError> {
     )
 }
 
+fn check_command(command: &str) -> Result<(), ParseError> {
+    check(
+        is_command(command),
+        "command must be at most 32 KiB of text that is not blank and in which each character \
+         shows as itself",
+    )
+}
+
 fn check_right(right: &str) -> Result<(), ParseError> {
     check(
         is_rights(right),
@@ -359,6 +376,10 @@ fn headers<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<(String, String)>,
     let headers = Vec::deserialize(input)?;
     check_headers(&headers).map_err(de::Error::custom)?;
     Ok(headers)
+}
+
+fn command<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    read(input, check_command)
 }
 
 fn right<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
@@ -446,6 +467,16 @@ pub enum Call {
         headers: Vec<(String, String)>,
         body: Shown,
     },
+    /// One command on an SSH target, by the login that the broker has for it.
+    Ssh {
+        target: TargetName,
+        user: UnixUser,
+        /// All of it, as it is what runs.
+        #[serde(deserialize_with = "command")]
+        command: String,
+        /// What the command gets as its standard input.
+        stdin: Shown,
+    },
 }
 
 impl Call {
@@ -496,6 +527,10 @@ impl Call {
                 check_headers(headers)?;
                 body.check()
             }
+            Self::Ssh { command, stdin, .. } => {
+                check_command(command)?;
+                stdin.check()
+            }
         }
     }
 
@@ -527,6 +562,10 @@ impl Call {
                 service: service.clone(),
                 method: method.clone(),
                 path: path.clone(),
+            },
+            Self::Ssh { target, user, .. } => CallAction::Ssh {
+                target: target.clone(),
+                user: user.clone(),
             },
         }
     }
@@ -560,6 +599,10 @@ pub enum CallAction {
         #[serde(deserialize_with = "path")]
         path: String,
     },
+    Ssh {
+        target: TargetName,
+        user: UnixUser,
+    },
 }
 
 impl CallAction {
@@ -571,6 +614,7 @@ impl CallAction {
                 "GitHub"
             }
             Self::Api { service, .. } => service.as_str(),
+            Self::Ssh { target, .. } => target.as_str(),
         }
     }
 
@@ -583,7 +627,7 @@ impl CallAction {
             Self::Fetch {} => Some("contents:read"),
             // GitHub gives the list of a push only to whoever may write.
             Self::PushRefs {} | Self::Push { .. } => Some("contents:write"),
-            Self::Api { .. } => None,
+            Self::Api { .. } | Self::Ssh { .. } => None,
         }
     }
 }

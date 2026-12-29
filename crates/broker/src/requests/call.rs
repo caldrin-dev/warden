@@ -44,6 +44,12 @@ pub(crate) enum NotAsked {
         "warden has no service of this name that a launcher can call: asking again does not help"
     )]
     NoService,
+    /// The broker has no SSH target of that name, or none where it can log in as that user.
+    #[error(
+        "warden has no SSH target of this name where it can log in as this user: asking again does \
+         not help"
+    )]
+    NoTarget,
     /// The service does not take the call, whoever approves it.
     #[error("{0}")]
     NotTaken(Refusal),
@@ -269,6 +275,7 @@ impl Requests {
         let destination = destination.map_err(|why| match why {
             NoDestination::NoApp => NotAsked::NotConfigured,
             NoDestination::NoService => NotAsked::NoService,
+            NoDestination::NoTarget => NotAsked::NoTarget,
             NoDestination::Refused(why) => NotAsked::NotTaken(why),
             NoDestination::Failed(e) => RequestError::from(e).into(),
         })?;

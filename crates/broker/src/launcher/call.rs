@@ -17,6 +17,7 @@ use crate::upstream::{git, github};
 pub(crate) mod destination;
 pub(crate) mod live;
 mod service;
+mod ssh;
 #[cfg(test)]
 mod tests;
 pub(crate) mod verify;
@@ -34,7 +35,14 @@ pub(crate) enum NotDescribed {
     Push,
     /// It is a call to a service that no bytes make which are sent.
     Service,
+    /// It is a command that no bytes make which are taken.
+    Command,
     Failed(Failure),
+}
+
+/// Whether `body` can be of so many bytes: its hash is that of none if it says that it has none.
+fn is_sized(body: &Shown) -> bool {
+    body.bytes != 0 || *body == Shown::of(b"")
 }
 
 impl From<Failure> for NotDescribed {
@@ -135,6 +143,13 @@ pub(crate) fn check(repository: &RepoName, call: &Call) -> Result<(), NotDescrib
                 Err(NotDescribed::Service)
             };
         }
+        Call::Ssh { command, stdin, .. } => {
+            return if ssh::is_possible(command, stdin) {
+                Ok(())
+            } else {
+                Err(NotDescribed::Command)
+            };
+        }
     };
     let is_taken = if body.bytes == 0 || body.text.is_some() {
         let sent = body.text.as_deref().unwrap_or_default();
@@ -193,6 +208,9 @@ impl Bound {
             }
             // The answer as the proxy gives it, without the credential.
             CallAction::Api { .. } => json!(["warden-launcher-service-output-v1", "redacted"]),
+            CallAction::Ssh { .. } => {
+                json!(["warden-launcher-ssh-output-v1", "status, stdout and stderr"])
+            }
         };
         Self {
             destination,
@@ -208,6 +226,8 @@ pub(crate) fn authority(enrolled: &Enrolled, action: &CallAction) -> Digest {
         CallAction::Github { right, .. } => right,
         // The method and the prefix are those of the revision, and the path is in the call.
         CallAction::Api { .. } => "api",
+        // The target and the user are those of the revision.
+        CallAction::Ssh { .. } => "ssh",
         // No list of permissions, each of which has a colon.
         CallAction::Fetch {} => "fetch",
         CallAction::PushRefs {} => "push_refs",

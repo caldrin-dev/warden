@@ -18,6 +18,7 @@ use warden_broker_proto::{Id, launch::LIVE_SECS};
 use super::super::auth::{launch_over, usable_now};
 use super::git::{GitBodies, use_git};
 use super::service::use_service;
+use super::ssh::use_command;
 use super::{
     AppBodies, AppLaunch, AppLookups, AppState, DESCRIBE_LIMIT, Digest, Extension, Json, NamedCall,
     Refused, Request, Response, State, StatusCode, Told, no_call, not_now, not_told, unavailable,
@@ -96,15 +97,15 @@ fn not_spent(why: Unspent) -> Refused {
         Unspent::Changed => (
             StatusCode::CONFLICT,
             "changed",
-            "the GitHub App or the service of this call, or what it permits, is not what it was \
-             when the call was asked for, so nothing was sent"
+            "the GitHub App, the service or the SSH target of this call, or what it permits, is \
+             not what it was when the call was asked for, so nothing was sent"
                 .to_owned(),
         ),
         Unspent::Busy => (
             StatusCode::TOO_MANY_REQUESTS,
             "busy",
-            "this launcher used as many calls of GitHub as it may in an hour, or of services in a \
-             day: the approval can still be used while it lasts"
+            "this launcher used as many calls of GitHub as it may in an hour, or of services or \
+             commands in a day: the approval can still be used while it lasts"
                 .to_owned(),
         ),
     };
@@ -160,6 +161,11 @@ const fn unknown(action: &CallAction) -> &'static str {
             "warden does not know what became of this call: it may have been carried out. Never \
              send it again: look at the service first"
         }
+        CallAction::Ssh { .. } => {
+            "warden does not know what became of this command, or it gave more than 4 MiB of output: \
+             it may have run, and what it started may go on. Never send it again: look at the \
+             target first"
+        }
     }
 }
 
@@ -171,6 +177,7 @@ const fn budget(action: &CallAction) -> Budget {
         | CallAction::PushRefs {}
         | CallAction::Push { .. } => Budget::Github,
         CallAction::Api { .. } => Budget::Api,
+        CallAction::Ssh { .. } => Budget::Ssh,
     }
 }
 
@@ -286,6 +293,10 @@ pub(in crate::api) async fn use_call(
         }
         CallAction::Api { .. } => {
             let answer = use_service(&state, &approved, &bodies, &lookups, request).await?;
+            Ok(Json(answer).into_response())
+        }
+        CallAction::Ssh { .. } => {
+            let answer = use_command(&state, &approved, &bodies, &lookups, request).await?;
             Ok(Json(answer).into_response())
         }
     }

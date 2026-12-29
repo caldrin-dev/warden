@@ -17,6 +17,7 @@ use super::github::approver::{Approver, approved_call_on};
 use super::github::held::{holds_the_call, owner_revokes, until_called};
 use super::push::{listing, pack, pusher, pushing};
 use super::services::{may_call, reading, serves};
+use super::ssh::{a_command, command_asker};
 use super::{StatusCode, overtaken};
 
 use super::github::{
@@ -277,6 +278,7 @@ async fn everything_that_ends_an_agents_call_ends_an_apps_call() {
                 Kind::PushRefs,
                 Kind::Push,
                 Kind::Service,
+                Kind::Ssh,
             ] {
                 if kind != Kind::Issue && *state == State::Sent {
                     continue;
@@ -339,6 +341,8 @@ pub(super) enum Kind {
     Push,
     /// Its state [`State::Sent`] is in `launcher::services`.
     Service,
+    /// Its state [`State::Sent`] is in `launcher::ssh::cut`.
+    Ssh,
 }
 
 /// The call of `kind` that `launch` asks for.
@@ -349,6 +353,7 @@ async fn asking(kind: Kind, broker: &TestBroker, launch: &TestLaunch) -> CreateC
         Kind::PushRefs => listing(launch),
         Kind::Push => pushing(launch, &pack()),
         Kind::Service => reading(launch).0,
+        Kind::Ssh => a_command(launch).0,
     }
 }
 
@@ -375,6 +380,7 @@ async fn brought(kind: Kind, cause: Cause, state: State) -> Scene {
         Kind::Fetch => fetcher(&broker, APP).await,
         Kind::PushRefs | Kind::Push => pusher(&broker, APP).await,
         Kind::Service => service_reader(&broker, &upstream).await,
+        Kind::Ssh => command_asker(&broker).await,
     };
     if cause == Cause::LaunchLapsed {
         // So that the approval outlives the lease.
@@ -660,6 +666,7 @@ async fn is_left(
         Kind::Fetch | Kind::PushRefs => ADVERTISE.to_vec(),
         Kind::Push => pack(),
         Kind::Service => reading(launch).1,
+        Kind::Ssh => a_command(launch).1,
     };
     for _ in 0..2 {
         let answer = hand_over(broker, launch, operation.as_str(), bytes.clone()).await;

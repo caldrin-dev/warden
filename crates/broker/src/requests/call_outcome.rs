@@ -65,6 +65,8 @@ pub(crate) enum Sent {
     NotPrepared,
     /// The provider answered with this HTTP status.
     Answered(u16),
+    /// It is a command, which ended with this exit status.
+    Exited(i64),
 }
 
 impl Sent {
@@ -141,12 +143,15 @@ impl CallOutcome {
         Ok(Some(Self {
             missing: row.try_get("missing")?,
             token_until: token_until.filter(|until| *until > now),
-            sent: Sent::of(
-                phase,
-                row.try_get("http_status")?,
-                row.try_get("call_ended_by")?,
-                row.try_get("login_status")?,
-            )?,
+            sent: match row.try_get("exit_status")? {
+                Some(status) => Sent::Exited(status),
+                None => Sent::of(
+                    phase,
+                    row.try_get("http_status")?,
+                    row.try_get("call_ended_by")?,
+                    row.try_get("login_status")?,
+                )?,
+            },
             over: row.try_get("call_over")?,
             restarted: row.try_get("restarted")?,
             registration,
@@ -208,6 +213,10 @@ impl CallOutcome {
                 ),
                 None => (call.not_sent)(status),
             },
+            // No step of a deployment is a command.
+            (Sent::Exited(status), _) | (_, Sent::Exited(status)) => {
+                format!("The command ended with exit code {status}")
+            }
             // No step of a deployment ends so.
             (Sent::NotPrepared, _) | (_, Sent::NotPrepared) => NOT_PREPARED.to_owned(),
             (_, Sent::Refused(status)) => format!("Registration: {}", not_sent(provider, status)),
