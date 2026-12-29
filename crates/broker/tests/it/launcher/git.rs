@@ -202,7 +202,7 @@ async fn a_fetch_streams_and_completes() {
 
 /// What the app did not take yet can still be cut off, also once git has sent all of it.
 #[tokio::test]
-async fn a_fetch_completes_only_once_its_last_byte_was_taken() {
+async fn a_fetch_completes_only_once_its_last_byte_was_handed_over() {
     for is_revoked in [false, true] {
         let (broker, upstream) = at_github(10).await;
         let (_, launch) = fetcher(&broker, "desk-app").await;
@@ -217,8 +217,11 @@ async fn a_fetch_completes_only_once_its_last_byte_was_taken() {
         assert_eq!(status["status"], "uncertain");
         let body = response.into_body();
         let ends = if is_revoked {
-            owner_revokes(&broker, &launch, &operation).await;
-
+            let said = owner_revokes(&broker, &launch, &operation).await;
+            assert_eq!(
+                said,
+                "Revoked. The fetch is ended. The launcher keeps what it already got of the answer."
+            );
             assert!(body.collect().await.is_err());
             "uncertain"
         } else {

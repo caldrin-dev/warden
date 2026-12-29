@@ -202,6 +202,15 @@ impl Requests {
         Ok(calls)
     }
 
+    /// What a trusted app asked for with request `id`. `None` if no app did, or if that cannot be
+    /// read.
+    pub(crate) async fn app_call_access(&self, id: &Id) -> Option<Box<CallAccess>> {
+        match self.access_of(id).await {
+            Ok(Access::Call(access)) => Some(access),
+            _ => None,
+        }
+    }
+
     /// End the approved call of request `id` now, and the steps that a deployment has left,
     /// whatever state the audit log is in. What was already sent may still take effect.
     /// Returns whether there was something to end.

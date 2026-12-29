@@ -137,7 +137,7 @@ impl Requests {
     }
 
     /// What request `id` asked for, as stored.
-    async fn access_of(&self, id: &Id) -> Result<Access, RequestError> {
+    pub(super) async fn access_of(&self, id: &Id) -> Result<Access, RequestError> {
         let body: String = sqlx::query_scalar("SELECT body FROM requests WHERE id = $1")
             .bind(id.as_str())
             .fetch_one(&self.pool)

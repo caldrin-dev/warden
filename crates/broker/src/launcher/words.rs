@@ -79,6 +79,17 @@ pub(crate) fn revoking(access: &CallAccess) -> Option<&'static str> {
     }
 }
 
+/// What the owner is told once the approved call is revoked, if that is not what is said of a call
+/// that can change something.
+pub(crate) fn revoked(access: &CallAccess) -> Option<&'static str> {
+    match access.action {
+        CallAction::Github { .. } => None,
+        CallAction::Fetch {} => Some(
+            "Revoked. The fetch is ended. The launcher keeps what it already got of the answer.",
+        ),
+    }
+}
+
 /// As [`kept`], for a call that waits. `held` is the call, unless the broker lost it.
 pub(crate) fn waiting(access: &CallAccess, held: Option<&Call>) -> Html {
     let rest = match held {
