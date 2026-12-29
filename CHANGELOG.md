@@ -28,7 +28,8 @@ All notable changes to this project are recorded here. The format follows
   refuses any difference from what you approved, and sends it with a GitHub token for that repository and those
   permissions, which the app never gets. One app can use 60 approvals in an hour. An answer of `502` `uncertain` says
   that nobody knows whether the call was carried out: never send it again by yourself. **History** says what became of
-  each.
+  each. Removing the approver device or passkey that approved such a call ends the approval. What it approved for agents
+  still lasts until you end it.
 
 ### Changed
 

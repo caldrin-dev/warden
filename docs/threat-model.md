@@ -156,8 +156,14 @@ Approving reads again, in the transaction that approves, the launch and the app'
 App. The approval is one row of the ledger, bound to the operation whose digest the owner saw, and good for 5
 minutes. Its launch ending, a revocation on Access, the launcher's own cancel or a broker restart ends it sooner.
 Changing the enrolment or the GitHub App does not end the approval, but the use reads both again and then sends
-nothing. Removing the approver device that approved ends neither: as for what a device approved for agents, the owner
-revokes it on Access.
+nothing. Removing the approver device or passkey that approved ends the approval of a launcher's call: the broker reads
+that in the transaction that spends it and before each request to GitHub. It does not end what the same device or
+passkey approved for agents, which the owner revokes on Access.
+
+Two things stay open. A token that the broker got for a use is not revoked afterwards: it is only in the broker's
+memory, and GitHub accepts it for up to an hour. And once an approval is spent, reading the secret backend is not
+counted with the launcher's other reads. What bounds it is at most 4 reads for one use, of at most 20 seconds each, 4
+uses at once of one app and 8 of all, and 60 uses of one app in an hour.
 
 **What a launcher can make the broker send** is the call that the owner approved, once, within 5 minutes, and nothing
 else, whether the app is honest, mistaken or compromised:

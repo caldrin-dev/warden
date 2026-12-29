@@ -1375,6 +1375,8 @@ brokers of 0.36.0 and earlier.
 | `agent key changed` | Only for an operation: the agent got a new key, which stopped the rule behind the approval. It never ends an operation that still waits for the owner. |
 | `not sent in time` | Only for an operation: it was approved, and not sent within five minutes, or before the rule that approved it reached its end date. |
 | `login refused` | Only for an operation: its approval was used, and warden could not log in to the provider or set the call up, so it was never sent. The name stays when the provider gave no refusal. |
+| `not prepared` | Only for the call of a launcher: its approval was used, and one of warden's checks refused the call, or warden could not prepare it, so it was never sent. |
+| `approver removed` | Only for the call of a launcher: the approver device or passkey that approved it was removed before it was sent. |
 | `no repositories named` | A request of an earlier version for a GitHub token that named no repositories. |
 
 An [operation of `warden launch`](#launcher-operations) that still waits is also `cancelled`

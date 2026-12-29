@@ -373,9 +373,9 @@ says why.
 An approval lasts 5 minutes: the launcher is told `use_before`. It ends sooner if you revoke it on **Access**, if the
 launcher withdraws it, if the launch ends (closed, not renewed, the role gone or the app removed) or if the broker
 restarts. Changing the enrolment or the GitHub App does not end it on **Access**, but [using
-it](#using-a-call) checks both again and then sends nothing. **Removing the approver device that approved a call does
-not end the approval**, as for [what it approved for agents](approver-devices.md#listing-and-removing): revoke it on
-**Access**.
+it](#using-a-call) checks both again and then sends nothing. **Removing the approver device or the passkey that
+approved a call ends the approval**, also while warden prepares the call. That is stricter than for [what a device
+approved for agents](approver-devices.md#listing-and-removing), which lasts until you end it.
 
 ### Using a call
 
@@ -396,7 +396,7 @@ Warden checks, in this order, and sends nothing if one of these fails:
 4. The GitHub App that makes the call, and where it goes, are those of the approval, and it still permits the
    permissions. Warden reads them from the backend.
 5. In the transaction that spends the approval: the launch and the role again, that the approval is unused, not
-   revoked or withdrawn and in time, that the project's enrolment still covers the call as when you were asked, and
+   revoked or withdrawn and in time, that the device or passkey that gave it was not removed, that the project's enrolment still covers the call as when you were asked, and
    that the app has not used its limit.
 
 The enrolment is compared by the entry that covers the call. Withdrawing it refuses the use, also if you add the same
@@ -429,14 +429,14 @@ followed, and counts as no answer. **Warden stores no answer**: an app that lose
 | `409` `not_approved` | You have not approved it: it waits, or was denied or ended before an approval | |
 | `403` `not_enrolled` | What the project may ask for changed since the approval | Kept, and of no use for this call |
 | `409` `changed` | The GitHub App is another one, gone, or permits less than the call needs | Can still be used, if the App is restored in time |
-| `409` `ended` | The approval was revoked, withdrawn or ended otherwise | Gone |
+| `409` `ended` | The approval was revoked, withdrawn or ended otherwise, or the device or passkey that gave it was removed | Gone |
 | `409` `conflict` | It was used before: [the status](#watching-and-withdrawing-a-call) says what became of the call | Spent |
 | `410` `expired` | `use_before` is over | Gone |
 | `410` `launch_over` | The launch ended, or the app is no launcher any more | Gone |
 | `429` `busy` | A limit, which `error` names: try again later | Can still be used |
 | `503` `unavailable` | Warden could not check: the backend, the database or its clock. Try again | Can still be used |
 | `503` `unconfirmed` | **Nothing was sent**, but the database did not say whether the approval was spent: the status says so | Unknown |
-| `502` `not_sent` | **The call was never sent**: something failed after the approval was spent and before the call went out, such as GitHub refusing the token | Spent |
+| `502` `not_sent` | **The call was never sent**: something failed after the approval was spent and before the call went out. `error` says whether GitHub refused the token, or one of warden's checks refused the call or warden could not prepare it | Spent |
 | `502` `uncertain` | **Nobody knows whether the call was carried out** | Spent |
 
 The limits, beside [those on reading the backend](#registering):
@@ -485,9 +485,11 @@ credential with `401` `unauthorized`.
 | `denied` | `owner` | You denied it, or an [approval screen](approver-devices.md#denying) did |
 | `completed` | | [It was used](#using-a-call), and GitHub answered, whatever its status |
 | `uncertain` | | Its approval was used, and no answer is on record: the call is being sent, or nobody knows what became of it |
-| `{"never_sent":{"status":422}}` | | Its approval was used, and the call was never sent. The number is that of GitHub's refusal of the token, or `null` |
+| `{"never_sent":{"status":422}}` | `login refused` | Its approval was used, and the call was never sent, as warden got no token from GitHub. The number is that of GitHub's refusal, or `null` |
+| `{"never_sent":{"status":null}}` | `not prepared` | Its approval was used, and the call was never sent: one of warden's checks refused it, or warden could not prepare it |
 | `expired` | `not sent in time` | You approved it, and it was not sent before `use_before` |
 | `revoked` | `owner` | You approved it, and revoked it on **Access** |
+| `revoked` | `approver removed` | You approved it, and then the device or passkey that approved it was removed. Once `use_before` is over it is `expired` |
 | `revoked` | `launch closed`, `launch not renewed`, `broker restarted` | You approved it, and then its launch ended or warden restarted |
 | `cancelled` | `agent` | You approved it, and the launcher withdrew it before it was sent |
 | `expired` | `no answer` | Nobody answered in time: by the end of the time that any request waits, or of the lease as it was when the app asked, whichever is sooner |

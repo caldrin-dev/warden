@@ -723,7 +723,7 @@ has it then. `Ledger::consume_bytes` reads the launch, the role, the ledger row,
 write transaction that marks the row `consumed`, so an approval is spent once. The ledger's `used_at` and `budget`
 count the use. While the call is sent, the broker checks the launch, the role, the enrolment and the row several times a
 second and before each request to GitHub, and compares the GitHub App before each request. The row then becomes
-`completed`, with the HTTP status, or `revoked` with `ended_by` of `login refused` if the call was never sent. It stays
+`completed`, with the HTTP status, or `revoked` with `ended_by` of `login refused`, or `not prepared` for a launcher's call, if the call was never sent. It stays
 `consumed` if nobody knows what became of it. [Using a call](launchers.md#using-a-call) says what the app is told.
 
 #### When a body is shown as text

@@ -8,26 +8,27 @@ repository and exactly the approved permissions, and never gives it to the app. 
 whatever the call reads, goes to the app; the backend is read a few times after the approval is spent, bounded by 60
 uses of one app an hour, 20 seconds a read and the approval's 5 minutes, not by the app's lookup limit; a use whose
 outcome nobody knows is said to be so, but nothing stops an app from asking for the same call again, which the owner
-then has to judge. Removing the approver device that approved a call does not end an unused approval, as for agents.
+then has to judge. Removing the approver device or passkey that approved a launcher's call ends an unused approval,
+which it does not do for agents.
 [What a launcher can make the broker send](threat-model.md#actors-and-trust) says what bounds it. No rating
 changes.
 
 **2026-12-28, the uses of a launcher's call.** The database can now keep when an approved call of a launcher was used
 and for which limit, and the broker can spend such an approval, once, for the exact bytes that the launcher will hand
 over. In the transaction that spends it, the broker reads again the launch, the app's role, what the project may ask for
-and the limit, which is that of an agent, counted for each app. A refusal leaves the approval as it is. **No route does
-this yet, so an approval still gives no access in this version.** The state version rises to 13, by migration 0021, and
+and the limit, which is that of an agent, counted for each app. A refusal leaves the approval as it is. The route
+that does this came after, in the entry above. The state version rises to 13, by migration 0021, and
 going back means restoring the backup. No rating changes.
 
 **2026-12-28, the owner decides a launcher's call.** The call of a trusted app with the role `launcher` can now be
 approved: with the passkey on its page, or on an approver device for a call whose body the device can show in full. It is
 one call, once: no window and no rule, good for 5 minutes, and sooner over when its launch ends, the owner revokes it, the
 launcher withdraws it or the broker restarts. The transaction that approves reads again the launch, the app's role, the
-enrolment and the GitHub App. **No route sends an approved call, so an approval gives no access in this version.** New
+enrolment and the GitHub App. What sends an approved call came after, in the entries above. New
 points: the query and a shown body now pass through the approval page and the approval screen app, which can read them; a
 body that the launcher gave only as size and hash is its claim until the call is sent, and for a GraphQL call so are the
-permissions, which History and Access show as claimed for every GraphQL call; withdrawing an enrolment or removing an approver device does not end an
-approval already given, and sending will have to check both. What the launcher wrote stands only under labels ending in
+permissions, which History and Access show as claimed for every GraphQL call; withdrawing an enrolment leaves an
+approval already given on Access, but nothing is sent for it, and removing the approver device ends it. What the launcher wrote stands only under labels ending in
 `(from the launcher)`. An enrolled approver device's key now approves this kind too. Tested in the
 broker's tests with a software passkey and device; no phone's app has been tested. See [the threat
 model](threat-model.md#actors-and-trust). No rating changes.

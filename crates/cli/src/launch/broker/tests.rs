@@ -121,7 +121,7 @@ async fn polled(polls: Vec<Scripted>) -> (Result<(), String>, usize) {
         // One that answers with a status answers about this operation.
         if let Ok(status) = String::from_utf8(poll.body.clone())
             && poll.status == 200
-            && !poll.cut
+            && poll.breaks.is_none()
         {
             let mut entry = created.clone();
             // What follows a bar is what ended it, and why.

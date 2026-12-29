@@ -37,6 +37,8 @@ const USE_LIMIT: usize = DESCRIBE_LIMIT;
 const USED_AT_ONCE: usize = 8 * USE_LIMIT;
 
 /// The room for payloads until their calls are answered: one app has four of its own at a time.
+/// Each takes the room of the longest, however short it is, as this is also what limits how many
+/// calls are sent at once, and so how often the backend is read for them.
 pub(in crate::api) fn used_bodies() -> AppBodies {
     AppBodies::new(USED_AT_ONCE, 4 * USE_LIMIT)
 }
@@ -84,7 +86,8 @@ fn not_spent(why: Unspent) -> Refused {
         Unspent::NotEnrolled => (
             StatusCode::FORBIDDEN,
             "not_enrolled",
-            "what the project may ask for changed since this call was approved, so nothing was sent"
+            "what the project may ask for changed since this call was approved, so nothing was sent \
+                         and nothing will be: to ask again, use a new nonce"
                 .to_owned(),
         ),
         // The bytes were found to make the call before.
@@ -143,12 +146,16 @@ async fn approved(state: &AppState, named: &NamedCall) -> Result<(Operation, Cal
     let (op, access) = found
         .map_err(not_told)?
         .ok_or_else(|| not_spent(Unspent::NotApproved))?;
-    let why = match Ledger::new(state).status(&op).await {
-        Ok(Some(Status::Approved)) => return Ok((op, access)),
-        Ok(Some(Status::Expired)) => Unspent::Late,
-        Ok(Some(Status::Revoked)) => Unspent::Ended,
-        Ok(Some(Status::Uncertain | Status::Completed | Status::NeverSent(_))) => Unspent::Used,
-        Ok(None) | Err(_) => return Err(not_now()),
+    let status = Ledger::new(state).status(&op).await.map_err(|e| {
+        tracing::error!(error = %e, "where a launcher's call stands was not read");
+        not_now()
+    })?;
+    let why = match status {
+        Some(Status::Approved) => return Ok((op, access)),
+        Some(Status::Expired) => Unspent::Late,
+        Some(Status::Revoked) => Unspent::Ended,
+        Some(Status::Uncertain | Status::Completed | Status::NeverSent(_)) => Unspent::Used,
+        None => return Err(not_now()),
     };
     Err(not_spent(why))
 }
@@ -226,9 +233,11 @@ async fn current_destination(
     app: &Id,
     access: &CallAccess,
 ) -> Result<Digest, Refused> {
-    let lookup = lookups
-        .begin(app, usable_now(state)?)
-        .map_err(|full| Refused::Coded(StatusCode::TOO_MANY_REQUESTS, "busy", full.to_string()))?;
+    let lookup = lookups.begin(app, usable_now(state)?).map_err(|full| {
+        let why =
+            format!("nothing was sent, and the approval can still be used while it lasts: {full}");
+        Refused::Coded(StatusCode::TOO_MANY_REQUESTS, "busy", why)
+    })?;
     let CallAction::Github { right, .. } = &access.action;
     let github = in_time(app_for(state, &access.repository, right)).await;
     drop(lookup);
