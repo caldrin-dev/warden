@@ -15,6 +15,13 @@ you have.
 
 ### Added
 
+- You can [always approve a kind of
+  call](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#always-approving-a-kind-of-call) of a launcher: a
+  rule, saved with your passkey when you approve such a call, for this session, this repository, this project or all sessions. A
+  rule for a push stays in its repository. Warden then approves the calls that the rule covers without asking you, and you do not see
+  them: a rule for SSH covers any command, and one for a service any query, headers and body. No rule can be saved with a call of which a
+  part is not shown to you. A rule never goes beyond what the project is enrolled for, and approves as many calls a day as
+  `WARDEN_LAUNCH_MAX_CALLS_PER_DAY` says. After that you are asked.
 - A launcher can [call a
   service](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#calling-a-service) by the name of its API
   secret, if its project has an entry of the kind `api` for the method and the path. You approve each call once, with its

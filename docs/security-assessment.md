@@ -1,5 +1,20 @@
 # Security assessment
 
+**2026-12-29, a rule can approve the calls of a launcher.** The owner can save an automatic approval rule with the
+approval of a launcher's call. **This is the first time that a launcher gets access without the owner being asked.** A rule
+covers one permission: GitHub rights at their exact level, fetching, pushing to the prefixes enrolled at that time, one
+method and path of a service, one user on one SSH target, or signing commits. It reaches one session, one repository, one
+project or all sessions of the app, and a push no further than its repository. Reviewed: what a rule matches, that the
+launch, the role, the enrolment, the destination and the rule are read again in the transaction that approves, that each
+approval is for one call and used once, that the passkey signs one reach and one end, and that a forged form can save
+neither a reach that is not on offer nor a rule from a call of which a part was not shown. That last check was missing
+from the route until this change, before any release had it. New points: nobody sees a call that a rule approves, and the
+broker keeps only its digest; a rule for SSH is any command of that user, and one for signing is any commit; the session,
+the project and, except on GitHub, the repository are the launcher's word, so a stolen launcher key can use every rule of
+its app; a wide rule also covers what is enrolled later; the end of the role only suspends a rule, and removing a passkey
+ends none that it saved; and one looping session can use up the lookups of its app for 15 minutes. The daily limit is
+counted for each rule. No rating changes.
+
 **2026-12-29, a launcher can have a commit signed.** `POST /v1/launch/create` takes one commit object, for the commit
 signing key of the broker. **This is the first time that a launcher can use a key that signs.** These bound it: the project
 has to be enrolled to sign commits; the owner approves each signature, once, and reads first the message, the author and

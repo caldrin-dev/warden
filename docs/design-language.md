@@ -205,7 +205,7 @@ WCAG AA contrast in both modes.
   answered push that Git answered, and not that the push is completed. Then the permissions with how warden
   knows them, which have the bar too when they are only the launcher's claim: a GraphQL call with a hidden body.
   Then **Approves** "One call", "One command" or "One signature", and Technical details with the digests and IDs. The decision panel has no duration
-  and no rule, only the fingerprint, Deny, Approve once and why there is no rule. The line "There is more of
+  and no rule, only the fingerprint, Deny, Approve once and what warden says of rules. The line "There is more of
   this call below. Scroll to read it." (`.call-length`) is right above the call. The page decides whether it shows
   when it is opened and when its width changes, not when only its height does: it shows then if, and only if, any
   part of the call, down to its permissions, is out of sight beside the buttons. The server puts the line on every
@@ -288,6 +288,13 @@ WCAG AA contrast in both modes.
   Read-only badge that it only reads. It has no cap to choose. A new version of a saved
   rule lists each old and new value that differs in a card of its own. Where the old
   value was not kept, the card says so and shows the current one under "… now".
+- **A rule for a launcher's calls**. The title is the question, in plain words: "Let … without asking
+  you?" Right under it is what the owner will not see: muted for what only reads, `.warning` for what
+  changes something, `.danger-note` where nothing bounds it. Then one sentence says what the rule
+  covers, the same one wherever the rule is shown, with the launcher's label for the session or
+  the project marked as its word, the end, and the reaches on offer. Each reach is a review of its own, as the passkey
+  signs one. Under it, "You also approve this call now" and the call as its own page shows it, with
+  its warnings. IDs, digests and what the rule does not cover are in closed Details.
 - **Without JavaScript**. A page that needs the script to decide or change anything says so in a
   line on `--soft` under the header. Everything that would then do nothing is hidden, not disabled:
   buttons, choices, durations, and the forms and links to add or edit a rule. What is asked, granted

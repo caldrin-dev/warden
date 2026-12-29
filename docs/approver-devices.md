@@ -210,7 +210,8 @@ so any that trusts the receipt key can use it.
 - `windows` has the longest that the approval can give, which is what the agent asked for or the
   shorter limit of the provider. Before it come those of `15m`, `1h`, `4h` and `1d` that are shorter. For
   a call through `warden launch` and for a launcher's call it is `none`: each is made once, and no rule can be
-  saved with its approval.
+  saved with its approval on a device. A [rule for a launcher's
+  calls](launchers.md#always-approving-a-kind-of-call) needs the passkey, on the approval page.
 - `scopes` is `once`.
 
 Reading a statement decides nothing and changes nothing.
