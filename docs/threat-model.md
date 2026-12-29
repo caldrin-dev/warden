@@ -162,8 +162,11 @@ passkey approved for agents, which the owner revokes on Access.
 
 Two things stay open. A token that the broker got for a use is not revoked afterwards: it is only in the broker's
 memory, and GitHub accepts it for up to an hour. And once an approval is spent, reading the secret backend is not
-counted with the launcher's other reads. What bounds it is at most 4 reads for one use, of at most 20 seconds each, 4
-uses at once of one app and 8 of all, and 60 uses of one app in an hour.
+counted with the launcher's other reads. A use reads the GitHub App once before it spends the approval, which counts
+among the app's [lookups](#actors-and-trust), and at most 3 times after it, which do not: for the token, before GitHub
+is asked about an object that the call names by its ID, and before the call. What bounds those is 20 seconds for each
+read, the approval's 5 minutes, 4 uses at once of one app and 8 of all, and 60 uses of one app in an hour, counted in
+the database by the app, so that a new launch or a restart does not reset it.
 
 **What a launcher can make the broker send** is the call that the owner approved, once, within 5 minutes, and nothing
 else, whether the app is honest, mistaken or compromised:
@@ -185,11 +188,6 @@ else, whether the app is honest, mistaken or compromised:
 
 What it cannot bound: the effects at GitHub of the call that was approved. Revoking, ending the launch or withdrawing
 the enrolment cuts a call under way, and does not undo it.
-
-The reads of the secret backend before the approval is spent count among the app's [lookups](#actors-and-trust). Those
-after it, a few for each use, do not. What bounds them is the limit of 60 uses of one app in an hour, 20 seconds for
-each read and the approval's 5 minutes. The limit is counted in the database, by the app, so a new launch or a restart
-does not reset it.
 
 What warden stores of a call is on the request and its ledger row: the repository and its ID, method, path,
 permissions, the project and its label, the app, session and launch, the session's label and the SHA-256 of the

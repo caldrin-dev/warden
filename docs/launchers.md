@@ -452,8 +452,9 @@ The limits, beside [those on reading the backend](#registering):
 
 - **`uncertain`: never send the call again by yourself**, neither with this approval nor by asking for a new one. It
   may have been carried out. Look at GitHub first, and ask again only if it was not. Warden answers `uncertain` when
-  no answer came, the answer was a redirect or too large, or the launch, the enrolment or the approval's 5 minutes
-  ended while the call was under way, also if GitHub had answered by then.
+  no answer came, the answer was a redirect or too large, or one of these happened while the call was under way, also
+  if GitHub had answered by then: the launch, the enrolment or the approval's 5 minutes ended, you revoked the call on
+  Access, the approver device or passkey that approved it was removed, or the broker restarted.
 - **The same holds if the launcher gets no answer from warden at all**, such as after a timeout or a lost connection.
   Ask for [the status](#watching-and-withdrawing-a-call). `uncertain` there says that the call is being sent or that
   nobody knows. Closing the connection does not undo anything.
