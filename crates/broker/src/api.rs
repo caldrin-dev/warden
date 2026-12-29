@@ -29,7 +29,7 @@ use warden_broker_proto::release::MAX_MANIFEST_BYTES;
 
 use crate::AppState;
 use crate::identity::{AuthRejection, AuthedAgent, refuse_funnel, require_usable_clock};
-use crate::load::{ApiLoad, AppLookups, BodyBudget, WaitSlots};
+use crate::load::{ApiLoad, AppLookups, LaunchWaits, WaitSlots};
 use crate::proxy::CallEnd;
 use crate::requests::{BACKEND_UNAVAILABLE, CLOCK_WRONG, KnownKinds, RequestError};
 use crate::signed;
@@ -56,12 +56,6 @@ const MANIFEST_BODY_LIMIT: usize = MAX_MANIFEST_BYTES * 2;
 /// Largest accepted body of a proxied call: a 1 MiB request body, base64
 /// encoded inside JSON with its headers.
 const PROXY_BODY_LIMIT: usize = 2 * 1024 * 1024;
-
-/// The bytes of payloads that are described at once, as of those that delegates have classified.
-const DESCRIBED_AT_ONCE: usize = 8 * 1024 * 1024;
-
-/// The bytes of what apps say of the calls that they ask for at once.
-const ASKED_AT_ONCE: usize = 8 * 1024 * 1024;
 
 /// What the agent is told when the secret's policy no longer matches its
 /// grant (or the secret is gone).
@@ -193,15 +187,16 @@ fn launch_routes(
         .route("/v1/launch/close", ending(post(launch::close), BODY_LIMIT))
         .route(
             "/v1/launch/describe",
-            // As for a renewal. The route reads its body itself, within this budget.
+            // As for a renewal. The route reads its body itself, within this room.
             ending(post(launch::call::describe), PROXY_BODY_LIMIT)
-                .layer(Extension(BodyBudget::new(DESCRIBED_AT_ONCE))),
+                .layer(Extension(launch::call::described_bodies())),
         )
         .route(
             "/v1/launch/create",
-            // An app's body is read within this budget, once its credential is checked.
-            agent(post(launch::call::create), PROXY_BODY_LIMIT)
-                .layer(Extension(BodyBudget::new(ASKED_AT_ONCE))),
+            // An app's body is read within this room, once its credential is checked. The route
+            // checks the clock itself, to tell an app of it with a code.
+            ending(post(launch::call::create), PROXY_BODY_LIMIT)
+                .layer(Extension(launch::call::asked_bodies())),
         )
         .route(
             "/v1/launch/deploy",
@@ -209,7 +204,8 @@ fn launch_routes(
         )
         .route(
             "/v1/launch/status",
-            agent(post(launch::call::status), BODY_LIMIT).layer(Extension(waits.clone())),
+            // As for asking for a call.
+            ending(post(launch::call::status), BODY_LIMIT).layer(Extension(waits.clone())),
         )
         .route(
             "/v1/launch/stream/{digest}",
@@ -228,6 +224,7 @@ fn launch_routes(
             agent(post(launch::execute), PROXY_BODY_LIMIT),
         )
         .layer(Extension(lookups))
+        .layer(Extension(LaunchWaits::default()))
 }
 
 /// All of them need the clock, also the removal: without it, nothing says which roles have ended.

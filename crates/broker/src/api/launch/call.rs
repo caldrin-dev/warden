@@ -1,11 +1,12 @@
 //! What a trusted app asks for by one of its launches: a call that the broker makes. The broker
 //! describes it from its bytes, and then asks the owner about what it described. Nobody can approve
-//! one yet, so none is made.
+//! one yet.
 
 use std::time::Duration;
 
+use axum::body::Bytes;
 use axum::extract::{Request, State};
-use axum::handler::Handler as _;
+use axum::handler::Handler;
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::{Extension, Json};
@@ -20,14 +21,34 @@ use super::{is_by_launch, operation};
 use crate::AppState;
 use crate::api::PROXY_BODY_LIMIT;
 use crate::api::coded::{CodedJson, Refused, invalid};
-use crate::delegate::api::body;
+use crate::delegate::api::read_body;
+use crate::identity::clock_wrong;
 use crate::launcher::call::{self, NotDescribed};
-use crate::load::{AppLookups, BodyBudget, WaitSlots};
+use crate::load::{AppBodies, AppBody, AppLookups, LaunchWaits, WaitSlots};
 use crate::requests::{NamedCall, NotAsked, RequestError};
 use crate::upstream::failure::Failure;
 
+/// The longest payload that is described, as for a delegate.
+const DESCRIBE_LIMIT: usize = PROXY_BODY_LIMIT;
+
 /// The longest description of a call that is asked for: a body is shown up to 8 KiB.
 const CREATE_LIMIT: usize = 64 * 1024;
+
+/// The bytes of payloads that are described at once, as of those that delegates have classified.
+const DESCRIBED_AT_ONCE: usize = 8 * 1024 * 1024;
+
+/// The bytes of descriptions that are asked for at once.
+const ASKED_AT_ONCE: usize = 8 * 1024 * 1024;
+
+/// The room for payloads to describe: one app has two of its own at a time.
+pub(in crate::api) fn described_bodies() -> AppBodies {
+    AppBodies::new(DESCRIBED_AT_ONCE, 2 * DESCRIBE_LIMIT)
+}
+
+/// The room for descriptions that are asked for: one app has 16 of its own at a time.
+pub(in crate::api) fn asked_bodies() -> AppBodies {
+    AppBodies::new(ASKED_AT_ONCE, 16 * CREATE_LIMIT)
+}
 
 /// A call as its app must describe it to ask for it.
 #[derive(Serialize)]
@@ -38,46 +59,81 @@ pub(in crate::api) struct Described {
     digest: Digest,
 }
 
-/// Why a payload was not described: the status is that of a delegate's, and the reason its code.
-fn refused(failure: &Failure) -> Refused {
-    match failure {
-        Failure::Invalid => invalid(
-            "the payload is not a call of GitHub in the form that warden reads, or too large"
-                .to_owned(),
-        ),
-        Failure::Denied => {
-            let why = "warden does not classify this call, so nobody can approve it";
-            Refused::Coded(StatusCode::FORBIDDEN, "denied", why.to_owned())
-        }
-        Failure::Busy => {
-            let why = "too many payloads are being read: try again in a moment";
-            Refused::Coded(StatusCode::TOO_MANY_REQUESTS, "busy", why.to_owned())
-        }
-        _ => not_now(),
-    }
+/// What an app is told of a body that is not taken.
+struct Told {
+    invalid: &'static str,
+    denied: &'static str,
 }
 
-/// Why a call was not described, or not taken as it is described.
-fn not_described(e: &NotDescribed) -> Refused {
-    match e {
-        NotDescribed::MediaType => {
-            let why = "warden asks GitHub for JSON only: leave out `accept`";
-            Refused::Coded(StatusCode::BAD_REQUEST, "media_type", why.to_owned())
+/// Of the bytes of a call.
+const PAYLOAD: Told = Told {
+    invalid: "the payload is not a call of GitHub in the form that warden reads, or too large",
+    denied: "warden does not classify this call, so nobody can approve it",
+};
+
+/// Of the description of one that is asked for.
+const DESCRIPTION: Told = Told {
+    invalid: "this is not a call as warden describes it, or longer than 64 KiB, or it did not \
+              arrive in 15 seconds",
+    denied: "warden describes no call like this: have the bytes of the call described, and ask \
+             for that",
+};
+
+impl Told {
+    /// The answer to a body that is refused by `failure`: the status is that of a delegate's, and
+    /// the reason its code.
+    fn refused(&self, failure: &Failure) -> Refused {
+        match failure {
+            Failure::Invalid => invalid(self.invalid.to_owned()),
+            Failure::Denied => {
+                Refused::Coded(StatusCode::FORBIDDEN, "denied", self.denied.to_owned())
+            }
+            _ => not_now(),
         }
-        NotDescribed::Failed(failure) => refused(failure),
+    }
+
+    /// The answer to a call that is not described, or not as the app says.
+    fn not_described(&self, e: &NotDescribed) -> Refused {
+        match e {
+            NotDescribed::MediaType => {
+                let why = "warden asks GitHub for JSON only: leave out `accept`";
+                Refused::Coded(StatusCode::BAD_REQUEST, "media_type", why.to_owned())
+            }
+            NotDescribed::Failed(failure) => self.refused(failure),
+        }
+    }
+
+    /// The body of `request` by `launch`, of at most `limit` bytes that `bodies` have room for. The
+    /// room is held until the [`AppBody`] is dropped.
+    async fn body(
+        &self,
+        bodies: &AppBodies,
+        launch: &AppLaunch,
+        request: Request,
+        limit: usize,
+    ) -> Result<(Bytes, AppBody), Refused> {
+        let room = bodies.try_reserve(&launch.app().name, limit);
+        let room = room.ok_or_else(|| {
+            let why = "too many bodies of this launcher, or of all, are being read: try again in a \
+                       moment";
+            Refused::Coded(StatusCode::TOO_MANY_REQUESTS, "busy", why.to_owned())
+        })?;
+        let read = read_body(request, limit).await;
+        Ok((read.map_err(|failure| self.refused(&failure))?, room))
     }
 }
 
 /// `POST /v1/launch/describe`, by the credential: the call that the body makes, read as for a
 /// delegate. It stores nothing, asks nobody and gives nothing, so the launch need not be confirmed.
 pub(in crate::api) async fn describe(
-    _: AppLaunch,
-    Extension(room): Extension<BodyBudget>,
+    launch: AppLaunch,
+    Extension(bodies): Extension<AppBodies>,
     request: Request,
 ) -> Result<Json<Described>, Refused> {
-    let read = body(&room, request, PROXY_BODY_LIMIT).await;
-    let (bytes, _held) = read.map_err(|failure| refused(&failure))?;
-    let (repository, call) = call::describe(&bytes).map_err(|e| not_described(&e))?;
+    let read = PAYLOAD.body(&bodies, &launch, request, DESCRIBE_LIMIT);
+    let (bytes, _room) = read.await?;
+    let described = call::describe(&bytes);
+    let (repository, call) = described.map_err(|e| PAYLOAD.not_described(&e))?;
     Ok(Json(Described {
         repository,
         call,
@@ -85,12 +141,25 @@ pub(in crate::api) async fn describe(
     }))
 }
 
+/// Answer `request` as `handler` does for an agent, if the clock is usable. An app is told of the
+/// clock by its extractors, with a code.
+async fn by_agent<T>(
+    handler: impl Handler<T, AppState>,
+    request: Request,
+    state: AppState,
+) -> Response {
+    if state.clock.usable_now().is_none() {
+        return clock_wrong();
+    }
+    handler.call(request, state).await
+}
+
 /// `POST /v1/launch/create`: by the credential of an app's launch, or by an agent.
 pub(in crate::api) async fn create(State(state): State<AppState>, request: Request) -> Response {
     if is_by_launch(&request) {
         create_by_launch.call(request, state).await
     } else {
-        operation::create.call(request, state).await
+        by_agent(operation::create, request, state).await
     }
 }
 
@@ -99,15 +168,15 @@ pub(in crate::api) async fn create(State(state): State<AppState>, request: Reque
 async fn create_by_launch(
     State(state): State<AppState>,
     launch: AppLaunch,
-    Extension(room): Extension<BodyBudget>,
+    Extension(bodies): Extension<AppBodies>,
     Extension(lookups): Extension<AppLookups>,
     request: Request,
 ) -> Result<Json<Decided>, Refused> {
-    let read = body(&room, request, CREATE_LIMIT).await;
-    let (bytes, _held) = read.map_err(|failure| refused(&failure))?;
+    let read = DESCRIPTION.body(&bodies, &launch, request, CREATE_LIMIT);
+    let (bytes, _room) = read.await?;
     // What serde says can have a part of the call in it.
-    let asked: CreateCall = serde_json::from_slice(&bytes)
-        .map_err(|_| invalid("this is not a call as warden describes it".to_owned()))?;
+    let asked: CreateCall =
+        serde_json::from_slice(&bytes).map_err(|_| DESCRIPTION.refused(&Failure::Invalid))?;
     if asked.generation != *launch.generation() {
         let why = "no such launch".to_owned();
         return Err(Refused::Coded(StatusCode::NOT_FOUND, "not_found", why));
@@ -116,7 +185,7 @@ async fn create_by_launch(
         let why = "the nonce must be random, and not the ID of something else";
         return Err(invalid(why.to_owned()));
     }
-    call::check(&asked.repository, &asked.call).map_err(|e| not_described(&e))?;
+    call::check(&asked.repository, &asked.call).map_err(|e| DESCRIPTION.not_described(&e))?;
     match state
         .requests
         .create_call(&state, &launch, &lookups, asked)
@@ -138,7 +207,7 @@ pub(in crate::api) async fn status(State(state): State<AppState>, request: Reque
     if is_by_launch(&request) {
         status_by_launch.call(request, state).await
     } else {
-        operation::status.call(request, state).await
+        by_agent(operation::status, request, state).await
     }
 }
 
@@ -147,6 +216,7 @@ pub(in crate::api) async fn status(State(state): State<AppState>, request: Reque
 async fn status_by_launch(
     State(state): State<AppState>,
     Extension(waits): Extension<WaitSlots>,
+    Extension(of_launches): Extension<LaunchWaits>,
     KnownLaunch(launch): KnownLaunch,
     CodedJson(asked): CodedJson<CallReference>,
 ) -> Result<Json<CallStatus>, Refused> {
@@ -155,13 +225,15 @@ async fn status_by_launch(
     let requests = &state.requests;
     let request = requests.request_of_call(&call).await.map_err(not_told)?;
     // Only one that may wait holds a place, as for the requests of an agent.
-    let _slot = if wait.is_zero() {
+    let _places = if wait.is_zero() {
         None
     } else {
+        let of_launch = of_launches.try_acquire(&call.app, &call.generation);
         // No agent can have the name of an app.
-        Some(waits.try_acquire(&launch.name().signer()).ok_or_else(|| {
+        let of_app = waits.try_acquire(&launch.name().signer());
+        Some(of_launch.zip(of_app).ok_or_else(|| {
             requests.refused_wait(&request);
-            let why = "too many status calls of this launcher wait: try again";
+            let why = "too many status calls of this launch or launcher wait: try again";
             Refused::Coded(StatusCode::TOO_MANY_REQUESTS, "busy", why.to_owned())
         })?)
     };

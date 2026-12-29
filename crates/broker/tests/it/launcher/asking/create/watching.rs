@@ -1,6 +1,8 @@
 //! What a launcher learns of a call that it asked for, and who else learns nothing of it.
 
-use warden_broker::load::MAX_WAITS_PER_AGENT;
+use futures_util::StreamExt as _;
+use futures_util::stream::FuturesUnordered;
+use warden_broker::load::{MAX_WAITS_PER_AGENT, MAX_WAITS_PER_LAUNCH};
 use warden_broker::testkit::CapturingNotifier;
 
 use super::*;
@@ -199,6 +201,58 @@ async fn an_app_can_have_so_many_status_calls_wait() {
         told(&broker, &launch, &operation).await["status"],
         "pending"
     );
+}
+
+/// One launch leaves places to the others of its app.
+#[tokio::test]
+async fn a_launch_can_have_so_many_status_calls_wait() {
+    let broker = TestBroker::new().await;
+    let (launcher, launch) = with_calls(&broker, "desk-app").await;
+    let sibling = launcher.register(&Id::random()).await;
+    let (operation, _, _) = waiting(&create_new(&broker, &launch).await);
+    let (of_sibling, request, link) = rung(&broker, &sibling).await;
+    let _still = StillClock::new();
+    let mut answers: FuturesUnordered<_> = (0..=MAX_WAITS_PER_LAUNCH)
+        .map(|_| waited(&broker, &launch, &operation, 30))
+        .collect();
+    let answer = within_hang("a refused status call", answers.next()).await;
+    refused(&answer.unwrap(), StatusCode::TOO_MANY_REQUESTS, "busy");
+    // The others still wait.
+    let deny = async {
+        until_heard(&broker, &request).await;
+        assert_eq!(broker.deny(&link).await.status, StatusCode::OK);
+    };
+    let (answer, ()) = tokio::join!(waited(&broker, &sibling, &of_sibling, 30), deny);
+    assert_eq!(answer.json()["status"], "denied", "{}", answer.body);
+    assert_eq!(answers.len(), MAX_WAITS_PER_LAUNCH);
+}
+
+/// An app is told so with a code, as of all else. An agent is told as on every other route.
+#[tokio::test]
+async fn an_unusable_clock_has_a_code_for_apps() {
+    let broker = TestBroker::new().await;
+    let bearer = broker.add_agent(AGENT).await;
+    let (_, launch) = with_calls(&broker, "desk-app").await;
+    let (operation, _, _) = waiting(&create_new(&broker, &launch).await);
+    let asked = launch.asking(&broker, &issue("a title")).await;
+    let before = left(&broker).await;
+    let now = broker.clock.now();
+    broker.clock.set(i64::MAX / 2);
+    for answer in [
+        create(&broker, &launch, &asked).await,
+        name_call(&broker, &launch, STATUS, &operation).await,
+    ] {
+        refused(&answer, StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+    }
+    for path in [CREATE, STATUS] {
+        let answer = broker.api_post_json(&bearer, path, &json!({})).await;
+        assert_eq!(answer.status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        assert_eq!(answer.json().get("code"), None, "{path}");
+        assert!(answer.body.contains("clock"), "{path}: {}", answer.body);
+    }
+    broker.clock.set(now);
+    assert_eq!(requests(&broker).await, before.requests);
+    waiting(&create(&broker, &launch, &asked).await);
 }
 
 /// Whoever may not see a call is not told whether there is one.

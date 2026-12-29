@@ -1,7 +1,14 @@
 //! Calls that are asked for at once: what they have the secret backend read, and what one app leaves
 //! to the others.
 
+use std::convert::Infallible;
+use std::sync::Arc;
+
+use axum::body::Bytes;
+use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
+use futures_util::{FutureExt as _, StreamExt as _, stream};
+use tokio::sync::Notify;
 use warden_broker::load::{LOOKUPS_PER_APP, RECENT_LOOKUPS};
 
 use super::*;
@@ -152,6 +159,88 @@ async fn a_call_is_not_stored_once_its_enrolment_was_withdrawn() {
         waiting(&create(&broker, &launch, &asked).await);
         until_rung(&broker, before.rung + 1).await;
         close_calls(&broker, &launch).await;
+    }
+}
+
+/// Post a body to `path` that is never sent to its end. Returns once it is read, with the answer to
+/// come.
+async fn unfinished<'a>(
+    broker: &'a TestBroker,
+    launch: &TestLaunch,
+    path: &str,
+) -> BoxFuture<'a, TestResponse> {
+    let is_read = Arc::new(Notify::new());
+    let told = Arc::clone(&is_read);
+    let endless = stream::once(async move { told.notify_one() })
+        .flat_map(|()| stream::pending::<Result<Bytes, Infallible>>());
+    let mut request = launch.call("POST", path, &json!({}));
+    *request.body_mut() = Body::from_stream(endless);
+    let mut answer = broker.api_send(request).boxed();
+    within_hang("a body being read", async {
+        tokio::select! {
+            answer = &mut answer => panic!("it was answered: {}", answer.body),
+            () = is_read.notified() => {}
+        }
+    })
+    .await;
+    answer
+}
+
+/// Bodies that are never sent to their end hold only so much memory, and only that of their app.
+#[tokio::test]
+async fn unfinished_bodies_of_one_app_leave_room_to_others() {
+    let broker = TestBroker::new().await;
+    let (_, launch) = with_calls(&broker, "desk-app").await;
+    let (_, other) = with_calls(&broker, "other-app").await;
+    let (_, third) = with_calls(&broker, "third-app").await;
+    let payload = issue("a title");
+    let mine = json!(launch.asking(&broker, &payload).await);
+    let others = json!(other.asking(&broker, &payload).await);
+    for (path, share, mine, others) in [
+        (DESCRIBE, 2, &payload, &payload),
+        (CREATE, 16, &mine, &others),
+    ] {
+        let mut reading = Vec::new();
+        for _ in 0..share {
+            reading.push(unfinished(&broker, &launch, path).await);
+        }
+        let answer = launch.post(&broker, path, mine).await;
+        refused(&answer, StatusCode::TOO_MANY_REQUESTS, "busy");
+        let answer = other.post(&broker, path, others).await;
+        assert_eq!(answer.status, StatusCode::OK, "{path}: {}", answer.body);
+        // Whoever gives up makes room.
+        reading.pop();
+        let answer = launch.post(&broker, path, mine).await;
+        assert_eq!(answer.status, StatusCode::OK, "{path}: {}", answer.body);
+    }
+
+    // All of them together have a limit too.
+    let mut reading = Vec::new();
+    for launch in [&launch, &launch, &other, &other] {
+        reading.push(unfinished(&broker, launch, DESCRIBE).await);
+    }
+    let answer = third.describe(&broker, &payload).await;
+    refused(&answer, StatusCode::TOO_MANY_REQUESTS, "busy");
+    reading.pop();
+    let answer = third.describe(&broker, &payload).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+}
+
+#[tokio::test]
+async fn a_description_that_is_not_taken_is_not_called_a_payload() {
+    let broker = TestBroker::new().await;
+    let (_, launch) = with_calls(&broker, "desk-app").await;
+    let long = json!({"nonce": "n".repeat(64 * 1024)});
+    let mut changed = json!(launch.asking(&broker, &issue("a title")).await);
+    changed["call"]["right"] = json!("issues:read");
+    for (body, status, code) in [
+        (long, StatusCode::BAD_REQUEST, "invalid"),
+        (changed, StatusCode::FORBIDDEN, "denied"),
+    ] {
+        let answer = launch.post(&broker, CREATE, &body).await;
+        refused(&answer, status, code);
+        assert!(answer.body.contains("describe"), "{}", answer.body);
+        assert!(!answer.body.contains("payload"), "{}", answer.body);
     }
 }
 

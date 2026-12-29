@@ -1,14 +1,11 @@
 //! How a launcher asks for a call: the broker first describes it from the bytes that make it.
 
-use std::convert::Infallible;
-use std::sync::Arc;
-
-use axum::body::{Body, Bytes};
+use axum::body::Body;
 use axum::http::{Request, header};
-use futures_util::{FutureExt as _, StreamExt as _, stream};
+
 use serde_json::{Value, json};
 use ssh_key::Algorithm;
-use tokio::sync::Notify;
+
 use warden_broker::requests::{Clock as _, remove_app};
 use warden_broker::testkit::wait::within_hang;
 use warden_broker::testkit::{
@@ -168,36 +165,6 @@ async fn a_payload_has_a_limit() {
     body.push(' ');
     let answer = describe_raw(&broker, &launch, body.into()).await;
     refused(&answer, StatusCode::BAD_REQUEST, "invalid");
-}
-
-/// Payloads that are never sent to their end hold only so much memory.
-#[tokio::test]
-async fn payloads_that_are_read_at_once_have_a_limit() {
-    let broker = TestBroker::new().await;
-    let (_, launch) = with_launch(&broker).await;
-    let mut reading = Vec::new();
-    for _ in 0..4 {
-        let is_read = Arc::new(Notify::new());
-        let told = Arc::clone(&is_read);
-        let endless = stream::once(async move { told.notify_one() })
-            .flat_map(|()| stream::pending::<Result<Bytes, Infallible>>());
-        let mut answer = describe_raw(&broker, &launch, Body::from_stream(endless)).boxed();
-        within_hang("a payload being read", async {
-            tokio::select! {
-                answer = &mut answer => panic!("it was answered: {}", answer.body),
-                () = is_read.notified() => {}
-            }
-        })
-        .await;
-        reading.push(answer);
-    }
-    let payload = github_payload("GET", ISSUES, "", "");
-    let answer = launch.describe(&broker, &payload).await;
-    refused(&answer, StatusCode::TOO_MANY_REQUESTS, "busy");
-    // Whoever gives up makes room.
-    reading.pop();
-    let answer = launch.describe(&broker, &payload).await;
-    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
 }
 
 /// The answer is what `create` takes, also of a body that has no text to show.

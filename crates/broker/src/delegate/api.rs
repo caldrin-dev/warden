@@ -51,20 +51,24 @@ pub fn routes(state: &AppState) -> Router<AppState> {
 
 /// The body of `request`, of at most `limit` bytes that `budget` has room for, within 15 seconds.
 /// The room is held until the reservation is dropped.
-pub(crate) async fn body(
+async fn body(
     budget: &BodyBudget,
     request: Request,
     limit: usize,
 ) -> Result<(Bytes, BodyReservation), Failure> {
     let permit = budget.try_reserve(limit).ok_or(Failure::Busy)?;
-    let bytes = tokio::time::timeout(
+    Ok((read_body(request, limit).await?, permit))
+}
+
+/// The body of `request`, of at most `limit` bytes, within 15 seconds. The caller has room for it.
+pub(crate) async fn read_body(request: Request, limit: usize) -> Result<Bytes, Failure> {
+    tokio::time::timeout(
         Duration::from_secs(15),
         axum::body::to_bytes(request.into_body(), limit),
     )
     .await
     .map_err(|_| Failure::Invalid)?
-    .map_err(|_| Failure::Invalid)?;
-    Ok((bytes, permit))
+    .map_err(|_| Failure::Invalid)
 }
 
 /// Only typed controller envelopes are visible. No ordinary agent requests
