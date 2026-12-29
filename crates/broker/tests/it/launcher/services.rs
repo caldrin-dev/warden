@@ -3,19 +3,20 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
+use warden_broker::proxy::ProxyLimits;
 use warden_broker::testkit::upstream::{Gate, Scripted};
-use warden_broker::testkit::{HttpsUpstream, TestBroker, TestLaunch, TestLauncher};
+use warden_broker::testkit::{FakeBackend, HttpsUpstream, TestBroker, TestLaunch, TestLauncher};
 use warden_broker_proto::Id;
-use warden_broker_proto::launch::LIVE_SECS;
 use warden_broker_proto::launch::call::CreateCall;
 use warden_broker_proto::operation::Digest;
 
-use super::StatusCode;
-use super::endings::{APP, Cause, Kind, each_holds, happen, is_left_sent};
-use super::github::approver::approved_call_on;
+use super::endings::APP;
 use super::github::held::until_called;
 use super::github::{REPOSITORY, approved_as, hand_over, told, wait_for_owner};
 use super::launches::{PROJECT, refused};
+use super::{StatusCode, overtaken};
+
+mod cut;
 
 const SERVICE: &str = "status-api";
 const CREDENTIAL: &str = "canary-4f1d7c";
@@ -284,54 +285,105 @@ async fn a_day_has_its_uses_of_services() {
     assert_eq!(upstream.received().len(), 1);
 }
 
-/// What ends a call that the service has and did not answer. `None` is the end of its 5 minutes.
-const CUTS: [Option<Cause>; 6] = [
-    Some(Cause::LaunchClosed),
-    Some(Cause::Revoked),
-    Some(Cause::AppRemoved),
-    Some(Cause::Withdrawn),
-    Some(Cause::DeviceRemoved),
-    None,
-];
-
+/// The owner is not asked about a call that nothing could send. One that stands for the API of a
+/// provider has a credential for other calls only.
 #[tokio::test]
-async fn a_service_call_cut_in_the_middle_is_uncertain() {
-    let cells = CUTS.map(|cut| (format!("{cut:?}"), Box::pin(is_cut(cut))));
-    each_holds(cells.into()).await;
+async fn a_service_that_warden_does_not_have_asks_nobody() {
+    let broker = TestBroker::new().await;
+    let (_launcher, launch) = reader(&broker).await;
+    let before = broker.capture.rung().len();
+    for is_provider in [false, true] {
+        if is_provider {
+            let mut policy = FakeBackend::example_provider_offer();
+            policy.name = SERVICE.parse().unwrap();
+            broker.backend.set_api_secret(policy, CREDENTIAL);
+        }
+        let (asked, _) = plain(&launch, "GET", STATUS);
+        let answer = launch.post(&broker, "/v1/launch/create", &asked).await;
+        refused(&answer, StatusCode::BAD_REQUEST, "not_configured");
+        assert_eq!(
+            answer.json()["error"],
+            "warden has no service of this name that a launcher can call: asking again does not help"
+        );
+    }
+    assert_eq!(broker.capture.rung().len(), before);
+    assert!(!broker.holds_calls());
 }
 
-async fn is_cut(cut: Option<Cause>) {
+/// The service is another one once the approval is being spent, after the last look at it that leaves
+/// the approval as it is. Nothing but the look right before the call is left to find that.
+#[tokio::test]
+async fn a_service_that_changes_while_its_call_is_spent_gets_nothing() {
+    for what in ["another address", "another way to send it", "gone"] {
+        let (upstream, other) = (HttpsUpstream::start().await, HttpsUpstream::start().await);
+        let broker = TestBroker::new().await;
+        serves(&broker, &upstream);
+        let (_launcher, launch) = reader(&broker).await;
+        let (operation, bytes) = approved_reading(&broker, &launch).await;
+        let using = hand_over(&broker, &launch, operation.as_str(), bytes.clone());
+        let answer = overtaken(&broker, using, async |_| match what {
+            "another address" => serves(&broker, &other),
+            "gone" => broker.backend.remove_api_secret(SERVICE),
+            _ => {
+                let mut policy = upstream.policy(SERVICE);
+                // The call is below this one too.
+                policy.path_prefix = "/v1/status".to_owned();
+                broker.backend.set_api_secret(policy, CREDENTIAL);
+            }
+        })
+        .await;
+        refused(&answer, StatusCode::BAD_GATEWAY, "not_sent");
+        assert!(upstream.received().is_empty(), "{what}");
+        assert!(other.received().is_empty(), "{what}");
+
+        let status = told(&broker, &launch, &operation).await;
+        let never = json!({"never_sent": {"status": null}});
+        assert_eq!(status["status"], never, "{what}");
+        // Its approval was used all the same.
+        let again = hand_over(&broker, &launch, operation.as_str(), bytes).await;
+        refused(&again, StatusCode::CONFLICT, "conflict");
+    }
+}
+
+/// The places are those of the calls that the proxy sends for everybody, and each app has its own.
+#[tokio::test]
+async fn an_app_without_a_free_place_keeps_its_approval() {
     let upstream = HttpsUpstream::start().await;
-    let broker = TestBroker::new().await;
-    serves(&broker, &upstream);
-    let (launcher, launch) = reader(&broker).await;
-    let approver = match cut {
-        Some(Cause::DeviceRemoved) => "a device",
-        _ => "a passkey",
+    let one = ProxyLimits {
+        max_calls_per_agent: 1,
+        ..ProxyLimits::default()
     };
-    let (asked, bytes) = reading(&launch);
-    let (operation, approver) = approved_call_on(approver, &broker, &launch, &asked).await;
-    let named = (&launch, &operation);
+    let broker = TestBroker::with_proxy_limits(one).await;
+    serves(&broker, &upstream);
+    let (_launcher, launch) = reader(&broker).await;
+    let entries = may_call(&[("GET", "/v1/status")]);
+    let neighbour = TestLauncher::new(&broker, "other-app", &entries).await;
+    let neighbours = neighbour.register(&Id::random()).await;
+    let (first, bytes) = approved_reading(&broker, &launch).await;
+    let (second, _) = approved_reading(&broker, &launch).await;
+    let (other, _) = approved_reading(&broker, &neighbours).await;
     let gate = Gate::new();
     upstream.script_route(STATUS, Scripted::with_body(200, "up").held_by(&gate));
-    let change = async {
-        until_called(&upstream).await;
-        if let Some(cause) = cut {
-            happen(cause, &launcher, &broker, named, Some(approver)).await;
-        } else {
-            broker.clock.advance(LIVE_SECS);
-        }
+    let using = |operation: &Id| {
+        let (operation, bytes) = (operation.clone(), bytes.clone());
+        let (broker, launch) = (&broker, &launch);
+        async move { hand_over(broker, launch, operation.as_str(), bytes).await }
     };
-    // The answer comes once the broker is done with the call.
-    let using = hand_over(&broker, &launch, operation.as_str(), bytes);
-    let (answer, ()) = tokio::join!(using, change);
-    refused(&answer, StatusCode::BAD_GATEWAY, "uncertain");
-    gate.open();
-    // The end of the 5 minutes leaves of a spent approval what the loss of its approver does.
-    let cause = cut.unwrap_or(Cause::PasskeyRemoved);
-    is_left_sent(Kind::Service, &broker, named, cause).await;
-    assert_eq!(upstream.received().len(), 1);
-    let entries = broker.audit_events("proxy_operation").await;
-    let has = |what: &str| entries.iter().any(|entry| entry["outcome"] == what);
-    assert!(has("consumed") && !has("completed"), "{entries:?}");
+    let meanwhile = async {
+        until_called(&upstream).await;
+        let answer = using(&second).await;
+        refused(&answer, StatusCode::TOO_MANY_REQUESTS, "busy");
+        let why = answer.json()["error"].as_str().unwrap().to_owned();
+        assert!(why.contains("the approval can still be used"), "{why}");
+        assert_eq!(told(&broker, &launch, &second).await["status"], "approved");
+        assert_eq!(upstream.received().len(), 1);
+        let answer = hand_over(&broker, &neighbours, other.as_str(), bytes.clone()).await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+        gate.open();
+    };
+    let (answer, ()) = tokio::join!(using(&first), meanwhile);
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let answer = using(&second).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert_eq!(upstream.received().len(), 3);
 }

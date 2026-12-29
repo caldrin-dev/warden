@@ -21,6 +21,7 @@ use crate::notify::doorbell;
 use crate::requests::automatic::Eligibility;
 
 mod git;
+mod service;
 
 use git::{FETCH_UNSEEN, OLD, PUSH_REFS_ONLY, PUSH_UNSEEN, long_branch, push};
 
