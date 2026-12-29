@@ -142,7 +142,9 @@ change with any version.
 | `detail` | Anything else that matters to the decision. |
 | `for` | How long, or how often, the asker wants the access. |
 | `reason`, `session`, `link`, `job`, `name`, `log`, `call`, `effects`, `sends`, `working directory`, each followed by ` (from the agent)` | What the agent wrote, or a sentence around it. `sends` has a line for each header and for the body of a call. |
-| `call`, `command` or `commit`, `session`, `project`, `old commit`, `new commit`, `header`, `pack`, `body` or `input`, in this order, each followed by ` (from the launcher)` | What the [launcher](launchers.md#deciding-a-call) wrote in a call of its own. `header` has a line for each header of a call to a service. `command` has all of a command over SSH, and `input` what it reads. `commit` has all of a commit object, with its line feeds as `\u{a}`. |
+| `call` or `command`, `session`, `project`, `old commit`, `new commit`, `header`, `pack`, `body` or `input`, in this order, each followed by ` (from the launcher)` | What the [launcher](launchers.md#deciding-a-call) wrote in a call of its own. `header` has a line for each header of a call to a service. `command` has all of a command over SSH, and `input` what it reads. |
+| `message`, `author`, `committer`, `session`, `project`, `tree`, `parent`, `author date`, `committer date`, `encoding`, `mergetag`, `commit`, in this order, each followed by ` (from the launcher)` | A signature on a commit. `message` has a line for each line of the message that is not blank, and an item of a list begins with `- `. `committer` is there only if it is not the author, `parent` once for each, and the two after the dates only if the commit has them. `commit` has all of the commit object, with its line feeds as `\u{a}`. |
+| `message` | `No message`, in the broker's words, if the message of a commit is blank. |
 | `fingerprint` | The request's fingerprint, as words and as in the statement. Always the last line. |
 
 - **No value can end its line, hide a character or leave a wide gap.** These are written as `\u{…}`, with
@@ -152,6 +154,9 @@ change with any version.
     - every space other than the plain one, U+0020, and a plain space that follows another or that
       begins or ends a value, as `\u{20}`. A header or a body without a value ends at its colon;
     - a backslash, as `\u{5c}`, so a `\u{…}` always stands for one character.
+- **A `message` line of a commit is to be read.** Each gap in it is one plain space, and a backslash stays as it is: a
+  commit with a character that would have to be written as `\u{…}` there is not shown at all. So a `\u{…}` in that line is
+  what the launcher wrote. The `commit` line has every gap and line feed.
 - **A `sends` line has another form for its bytes.** In a header or a body, a quote, a backslash and each
   byte that is not printable ASCII have a backslash before them or in their place, such as `\\`, `\n` or
   `\xe2`. On top of that, spaces are written as in every other value. There `\\u{20}` is what the agent
@@ -178,7 +183,10 @@ change with any version.
   that warden read, with their `detail` lines, after the body. For a git fetch the first `detail`, right after `can`,
   says that what it asks for is not shown, as the page does under its badge. For a git push it says that of the commits, and
   `can` names the branch. The two commits and the pack, by its size and hash, come after the project. The text has the label of the project and not its ID.
-  Under **Technical details** the page also has the ID of the project, the digest of the operation, the SHA-256 of
+  For a commit, `detail` lines right after the first one say that it is a merge or the first of a history, and that its committer is
+  not the one for whom the key signs. Its page has `access`, `signing key`, the other `detail` lines and the launcher's lines
+  after `project` only under **Details**.
+  Under **Technical details**, or **Details** for a commit, the page also has the ID of the project, the digest of the operation, the SHA-256 of
   the bytes of the call, and the IDs of the session and of the launch.
 - The text has no time that passes, so it is the same bytes until the request or its destination
   changes. For GitHub tokens it also changes with the grants of the agent that approving would end.

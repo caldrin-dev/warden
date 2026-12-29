@@ -388,9 +388,10 @@ A command over SSH has **Command** in the place of the call, and **Input** in th
 the permissions it has **Access**, `ssh deploy@build-host`, and the **Address**, both from warden's own words. [Running
 a command over SSH](#running-a-command-over-ssh) says more.
 
-A signature has **Commit** in the place of the call: the whole commit object. Above it the page says "Warden signs this
-commit. It does not check what the commit changes, and the signature is valid in any repository.", under the badge `Can
-sign one commit`. In place of the permissions it has **Access**, `commit signature`, and the **Signing key**, by the fingerprint in warden's own configuration. [Signing a
+A signature has the **Message** and the **Author** of the commit in the place of the call. Above them the page says "Warden
+signs this commit. It does not check what the commit changes, and the signature is valid in any repository.", under the
+badge `Can sign one commit`. Everything else about the commit is under **Details**, which you open with a tap: also the
+**Access**, `commit signature`, and the **Signing key**, by the fingerprint in warden's own configuration. [Signing a
 commit](#signing-a-commit) says more.
 
 **Approving allows this one call, this one command or this one signature, once.** There is no duration, and warden has no rule for the calls of launchers.
@@ -777,10 +778,25 @@ and no base64. For a small one, whose SHA-256 is also the `digest`, the `call` i
 - Without a commit signing key, or with one that warden cannot use, asking gets `400` `not_configured`. You are not asked
   then, and also not for a project without the entry.
 
-**What you approve.** The page has all of the commit that the launcher gave, on one line in which each line feed is
-written as `\u{a}`, and the fingerprint of the key. An approver device shows the same lines. It can approve a commit that is shown
-whole, without the passkey. One that is not shown, or is [too long for it](approver-devices.md#getting-a-statement),
-needs the passkey.
+**What you approve.** Warden reads the page from the exact text that it will sign, and from nothing else that the launcher says:
+
+- **Message**: its first line, and then its paragraphs and lists. A line that starts with `- ` or `* ` is an item of a
+  list, and indented lines right under it belong to it. Everything else is shown as the characters that it is, links and HTML
+  too. A blank message is shown as "No message".
+- **Author**, and **Committer** if that is another name or address.
+- In warden's words: "Merges 2 commits" for a merge, "The first commit of a history" for a commit without a parent, and "The
+  committer is not …, for whom Warden's key signs." if the committer is not the one that the [commit signing
+  item](1password-items.md#commit-signing-key) names. The last one is a remark: warden signs the commit all the same. If the
+  item names nobody, warden cannot compare and says nothing.
+- **Details**, closed until you open it: the fingerprint of the key, what a signature means, the tree and the parents, both dates,
+  any other header, and all of the commit on one line in which each line feed is written as `\u{a}`.
+
+The message to read does not show how many blank lines are between two paragraphs, nor how wide a gap or an indent is, nor
+spaces at the end of a line. The commit under **Details** does.
+
+An approver device shows the same lines, and can approve a commit that is shown, without the passkey. One that is not
+shown, or is [too long for it](approver-devices.md#getting-a-statement), needs the passkey. The text for a device has the
+message twice, to read and in the whole commit, so a message of more than about 5 KiB can be too long.
 
 Warden checks that the bytes are one commit and nothing else, that they are the commit that you were shown, and that the
 key is the one that you were shown. It does **not** check:
@@ -817,7 +833,8 @@ One that it has stays valid, and so it does if you remove the app or the entry. 
 from wherever it is trusted ends that, for every signature by the key.
 
 Warden reads the key when the launcher asks, when you approve and when the approval is used, and once more to sign. Each time it also reads the SSH CA
-key and every release signing key, as the key must be none of them. For the [limit on lookups](#registering), asking and
+key and every release signing key, as the key must be none of them. When the launcher asks, warden reads these a second time, for
+the name and the email address of the signer. For the [limit on lookups](#registering), asking and
 using count as one each, however many keys are read, and the read to sign does not count.
 
 ### Watching and withdrawing a call

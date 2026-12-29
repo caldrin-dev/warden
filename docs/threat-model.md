@@ -220,7 +220,9 @@ else, whether the app is honest, mistaken or compromised:
   strict rules for agents, and only the one that the owner was asked about, with the key that the owner was shown. A
   commit whose `encoding` header names anything but UTF-8 is refused for a launcher, when it is asked for or, if it was not
   shown, when its bytes come: git would show another text than the owner read. Only
-  the key is compared, not the name and the email address of the signer. **The broker does not know what the commit
+  the key is compared again later, not the name and the email address of the signer: the page says if the committer is another
+  one than these were when the launcher asked. The page shows the message and the author to read, taken from the exact bytes that are
+  signed, and all of the bytes under **Details**. **The broker does not know what the commit
   changes**, and the page says so. The author, the committer and the message are the launcher's words. **The signature is
   valid in any repository**, as a commit names none: the repository on the page is what the launcher asked for, and bounds
   nothing. A commit that the launcher gave only as size and SHA-256 needs the passkey, and the page says in red that its
