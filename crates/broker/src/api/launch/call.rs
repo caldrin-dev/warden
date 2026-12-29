@@ -1,6 +1,6 @@
 //! What a trusted app asks for by one of its launches: a call that the broker makes. The broker
-//! describes it from its bytes, and then asks the owner about what it described. Nobody can approve
-//! one yet.
+//! describes it from its bytes, and then asks the owner about what it described. Nothing sends an
+//! approved call yet.
 
 use std::time::Duration;
 

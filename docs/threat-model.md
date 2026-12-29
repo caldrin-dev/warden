@@ -147,10 +147,34 @@ an app register, renew and close launches of its own, for the projects that the 
 access.
 
 The broker can store one **call** of such an app among the requests: a method, path and permissions on one
-repository, for one launch. **Nobody can approve one yet.** The owner sees it on Pending, Access and History
-under the app's name, and can deny it. It cannot be approved yet, as nothing holds the bytes that would be sent.
-Access lists an approved one, to revoke it, but nothing can approve one yet. It is no agent's: no agent can list,
-read or withdraw it, also not one with the app's name. Its entry `request_created` in the audit log has the
+repository, for one launch. The owner sees it on Pending, Access and History
+under the app's name, and can [approve or deny it](launchers.md#deciding-a-call) once, with the passkey or, for a call
+that a device can show in full, an approver device. **No route sends an approved one yet, so it gives no access.** It
+is no agent's: no agent can list, read or withdraw it, also not one with the app's name, and no rule approves one.
+
+Approving reads again, in the transaction that approves, the launch and the app's role, the enrolment and the GitHub
+App. The approval is one row of the ledger, bound to the operation whose digest the owner saw, and good for 5
+minutes. Its launch ending, a revocation on Access, the launcher's own cancel or a broker restart ends it sooner.
+Changing the enrolment or removing the approver device that approved does not, so sending has to check both again.
+
+What warden stores of a call is on the request and its ledger row: the repository and its ID, method, path,
+permissions, the project and its label, the app, session and launch, the session's label and the SHA-256 of the
+call's bytes and of the shown parts. It never stores the query or the body, which it holds only in memory while the
+request waits. That SHA-256 has no salt, so whoever sees it can confirm a guess of the bytes. While the call waits,
+its query and its body pass through the approval page and, on an approver device, through the approval screen app,
+which can read them. The device verifies the broker's signature over what it shows, so the app cannot change it.
+
+What the launcher wrote, which is the labels of the project and of the session, the method, path, query and body,
+stands only under labels that end in `(from the launcher)`, with line breaks, invisible and direction-changing
+characters and wide gaps written as `\u{…}`, so none of it can pass for a line of the broker's. The broker's own
+lines hold the repository, the permissions that it classified and names whose form it checked. It cannot check what a
+body does that the launcher gave only as its size and SHA-256: the page says that this is the launcher's claim, and
+warden has to check it against the bytes when the call is sent. For a GraphQL call with such a body that claim is
+also the permissions. **History** and **Access** do not mark them as claimed. Only the passkey approves such a call.
+For a GraphQL call that changes, or may change, something that it names by an ID, warden has not checked that this is
+in the repository when the owner approves.
+
+Its entry `request_created` in the audit log has the
 app's **name** in the field `agent` and its **ID** in the field `app_id`, which no entry of an agent's request
 has. A name is never of both an agent and an app, also after a revocation or a removal. A removed app's name can
 go to another app, and then the ID tells whose request it was. Removing an app cancels its waiting calls, except
@@ -179,7 +203,7 @@ that the app is not enrolled for. For a project that may sign commits it also ha
 public key of the commit signer, which every signed commit shows too. The answer never has a secret. The secret backend
 reads each item whole and gives warden's code for launches only these public parts: it derives the public key
 from the private one and wipes that before it answers. With a stolen key, someone can ask the owner for
-calls of such a launch. No saved rule answers one, and nobody can approve one yet. The launcher and whatever holds a credential must keep
+calls of such a launch. No saved rule answers one, only the owner approves one, and nothing sends one yet. The launcher and whatever holds a credential must keep
 it as a password.
 
 With such a credential, or a stolen key, someone can also have the owner notified. One app can have 128 new calls
@@ -376,7 +400,7 @@ to the broker. Restrict changes to cluster administrators.
 | Agent (for example an AI coding agent on the owner's workstation) | Semi-trusted: well-intentioned but may be prompt-injected. Bounded by its stated goal, the approved window, and the targets and users the vault allows. It can request access and use what was granted, never approve it. |
 | warden server | Trusted. Holds a read-only 1Password Connect token in memory, and for short times what it reads with it: the SSH CA private key, from the read at an approval until the certificate is signed, the commit signing key while it signs (the release signing keys are read then too, to check that they are different keys, and dropped; a launcher's registration of a project that may sign commits reads and drops all of these keys too, for the public half, and any registration reads and drops the API secret values and relay credentials of the items that its project is enrolled for), the GitHub App's private key while it mints a token (every agents' App key is also read at each release request, approval check and step, to compare with the release App's, and dropped), API secrets during a call, and relay login credentials (see below). Answering an agent's question about a repository, it also reads the GitHub App's private key to mint a token it drops, and the release signing items, keys included, and where one names the repository, every release App key and every agents' App key to compare them; and for a `GET /v1/offers` it holds no recent answer to, it reads every target and API secret item, so every API secret value and relay credential is read and dropped unused. Compromise of the server is compromise of everything it brokers, so it is hardened accordingly. |
 | 1Password Connect | Trusted secret backend. Reachable only from warden, on its own network, and unable to reach warden's listeners. |
-| Notifiers (Home Assistant Companion, ntfy, push providers) | Untrusted doorbells. They receive the goal text, the session label the agent stated, agent, target and a link to the approval page, and nothing else. They cannot approve anything. Which channels are used is fixed at startup from a compile-time set (`WARDEN_NOTIFY`); agents cannot influence it. |
+| Notifiers (Home Assistant Companion, ntfy, push providers) | Untrusted doorbells. They receive the goal text, the session label the agent stated, agent, target and a link to the approval page, and nothing else. For a launcher's call that is the app, the repository, method and path, and the labels of the project and the session, but never the query or the body. They cannot approve anything. Which channels are used is fixed at startup from a compile-time set (`WARDEN_NOTIFY`); agents cannot influence it. |
 | Tailscale | Transport and network-level identity. The tailnet policy is the outer access control. |
 
 ## Anti-goals

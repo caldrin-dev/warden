@@ -118,7 +118,7 @@ broker soon cancels its waiting requests, with the cause `launch not renewed`, r
 approved calls and cuts those in progress. A lease that is over cannot be renewed.
 
 A [trusted app](trusted-apps.md) with the role `launcher` can register launches too. Such a launch can ask for a
-[call](#the-call-of-a-trusted-app), which nobody can approve yet, and not for an operation of the kind that this
+[call](#the-call-of-a-trusted-app), which you can approve and nothing sends yet, and not for an operation of the kind that this
 page describes. It has a lease, which ends it in the same way, and it is live only while the app
 is trusted and holds the role. When the app or its role is removed, or the role's time is over, nothing of the
 launch is sent any more. The broker soon closes it for good, with the cause `launch closed`, or `launch not
@@ -647,13 +647,17 @@ Its operation digest is
 
 ### The call of a trusted app
 
-An app can [ask for such a call](launchers.md#asking-for-a-call), and nobody can approve or send one yet. This is its
+An app can [ask for such a call](launchers.md#asking-for-a-call), you can [approve or deny
+it](launchers.md#deciding-a-call), and nothing sends one yet. An approval writes one row of the ledger: the operation
+below, the app's ID, the launch, the revision of the enrolment, the passkey or the approver device that gave it, and
+the time until which it may be sent, at most 5 minutes later. This is its
 [wire form](../crates/proto/src/launch/call.rs). The broker
 [stores and lists it](launchers.md#calls) as a request, and [describes
 it](agent-protocol.md#describing-a-call) from its bytes.
 
-The app first describes the call and names the SHA-256 of the bytes that make it. It hands
-over the bytes once the call is approved. Three hashes hold them together:
+The app first describes the call and names the SHA-256 of the bytes that make it. It will
+hand over the bytes once the call is approved; no route takes them yet. Three hashes hold
+them together:
 
 | Hash | Covers |
 |---|---|

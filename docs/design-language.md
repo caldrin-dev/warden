@@ -165,8 +165,16 @@ WCAG AA contrast in both modes.
   Technical details with the headers and body. The decision panel holds only the fingerprint and
   the buttons, which leaves room for the target at 320 × 568. Pending and Access repeat the note,
   and say so when they shorten a long path: the whole path is in the details. History says the same words without red, as nothing is decided
-  there. A chip on Access says "One call" or "One deployment". When a
-  rule stands behind it, a second chip says "Auto-approved", or "Rule linked" when the owner saved
+  there. A chip on Access says "One call" or "One deployment".
+- **A launcher's call**: a call that a trusted app asks for. The same note and `.target` (the service and
+  repository), then warden's own lines: permissions, a `.danger-note` when the launcher gave only the size and
+  hash of the body, and how warden knows the permissions. What the launcher wrote follows, each value under a
+  heading that ends "(from the launcher)": project, call and body (`code.request-bytes`, read left to right),
+  and the session as the reason. Permissions of a GraphQL call with a hidden body are such a value too. Then
+  **Asks for** "One call". Technical details holds the digests and IDs. The decision has no duration and no
+  rule, only Deny, Approve once and why there is no rule, and it always follows everything else
+  (`.unpinned`). The line "This call has N characters. Scroll to read all of it." is as above. When a
+  rule stands behind a launcher operation, a second chip says "Auto-approved", or "Rule linked" when the owner saved
   the rule with this approval, and a link leads to that version of the rule. A grant has the same
   chip and link. Below 360 px the fingerprint is
   13 px, so that any five words take two lines.

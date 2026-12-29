@@ -138,8 +138,9 @@ change with any version.
 | `then` | For a deployment: the call that follows the first one. |
 | `the agent gets back` | What the agent reads of the answer to a call. |
 | `detail` | Anything else that matters to the decision. |
-| `for` | How long, or how often, the agent asks to have the access. |
+| `for` | How long, or how often, the asker wants the access. |
 | `reason`, `session`, `link`, `job`, `name`, `log`, `call`, `effects`, `sends`, `working directory`, each followed by ` (from the agent)` | What the agent wrote, or a sentence around it. `sends` has a line for each header and for the body of a call. |
+| `project`, `call`, `body`, `permissions`, `session`, each followed by ` (from the launcher)` | What the [launcher](launchers.md#deciding-a-call) wrote in a call of its own. |
 | `fingerprint` | The request's fingerprint, as words and as in the statement. Always the last line. |
 
 - **No value can end its line, hide a character or leave a wide gap.** These are written as `\u{…}`, with
@@ -160,6 +161,11 @@ change with any version.
   hold only names whose form the broker checked, such as the agent's, a target, a repository, a
   namespace, HTTP methods or a path prefix. Where the broker's own sentence is about something that the
   agent named freely, such as a job, it says `(named below)`.
+- **A launcher's call** has the labels that end in ` (from the launcher)` instead, and no line that the launcher
+  wrote has another. `title`, `access`, `can`, `warning`, `detail`, `for` and, unless the call is a GraphQL call
+  that hides its body, `permissions` are the broker's. `for` is `One call`. A body is shown as the JSON that the
+  broker wrote when it read the call, so its backslashes stay as they are. A call with a body that has only a size and a hash is not shown at all: it
+  [needs the passkey](#getting-a-statement).
 - The text has no time that passes, so it is the same bytes until the request or its destination
   changes. For GitHub tokens it also changes with the grants of the agent that approving would end.
   It does not name the agent's other grants, which approving leaves as they are.
@@ -179,15 +185,16 @@ so any that trusts the receipt key can use it.
 
 - `windows` has the longest that the approval can give, which is what the agent asked for or the
   shorter limit of the provider. Before it come those of `15m`, `1h`, `4h` and `1d` that are shorter. For
-  a call through `warden launch` it is `none`.
+  a call through `warden launch` and for a launcher's call it is `none`: each is made once, and no rule can be
+  saved with its approval.
 - `scopes` is `once`.
 
 Reading a statement decides nothing and changes nothing.
 
 | `code` | Status | Meaning |
 |---|---|---|
-| `needs_passkey` | 409 | Only the passkey can approve this request, on the approval page: a release, trusting an app, a sensitive GitHub permission, a permission that would enable again a rule that was paused or needs review, or a text over 16 KiB. |
-| `not_approvable` | 409 | The approval page would not approve it whole either (of a GitHub request it can approve a part): the policy no longer allows it, GitHub did not confirm every repository that it names, the GitHub App's installation lacks a permission that it asks for, or the launch of the call ran out or changed. This comes before `needs_passkey`. |
+| `needs_passkey` | 409 | Only the passkey can approve this request, on the approval page: a release, trusting an app, a sensitive GitHub permission, a permission that would enable again a rule that was paused or needs review, a launcher's call with a body that the device cannot show (over 8,192 bytes, or one that [could hide something](proxy-operation.md#when-a-body-is-shown-as-text)), or a text over 16 KiB. It can still be [denied](#denying). |
+| `not_approvable` | 409 | The approval page would not approve it whole either (of a GitHub request it can approve a part): the policy no longer allows it, GitHub did not confirm every repository that it names, the GitHub App's installation lacks a permission that it asks for, or the launch of the call ran out or changed. For a launcher's call, also what its project may ask for, or the GitHub App that would make it, changed. This comes before `needs_passkey`. |
 | `not_found` | 404 | No such request is waiting. It was decided, withdrawn or expired, or never existed. |
 | `unavailable` | 503 | The broker has no [receipt key](#the-receipt-key), so approver devices are off. |
 
@@ -266,7 +273,7 @@ The broker checks in this order, and stops at the first that fails:
 4. The signature is the approver device's, over the message that the broker makes.
 5. The request still waits, and all that the approval page checks still holds. A new link for the owner
    does not matter.
-6. The text to show is still the one that was signed.
+6. The text to show is still the one that was signed, and its window and scope are still offered.
 7. It approves, in one commit with the audit entries. The commit fails if the approver device was removed
    until then, or its app is no approval screen any more.
 
