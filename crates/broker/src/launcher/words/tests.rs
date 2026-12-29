@@ -174,28 +174,36 @@ fn a_push_says_which_branch_it_changes_and_that_its_commits_are_not_shown() {
         (
             old.as_str(),
             old.as_str(),
-            "Warden sends the push once, and only if the branch is still at the old commit, GitHub \
-             has no protection or rule for it, and it is not the default branch.",
+            [
+                "Warden sends the push once, and only if the branch is still at the old commit, \
+                 GitHub has no protection or rule for it, and it is not the default branch.",
+                "It can also remove commits from the branch: Warden does not check that the new \
+                 commit follows the old one.",
+            ]
+            .as_slice(),
         ),
         (
             "0000000000000000000000000000000000000000",
             "none, as the push creates the branch",
-            "Warden sends the push once, and only if the branch does not exist yet, GitHub has no \
-             rule for it, and it is not the default branch.",
+            &[
+                "Warden sends the push once, and only if the branch does not exist yet, GitHub has \
+                 no rule for it, and it is not the default branch.",
+            ],
         ),
     ] {
+        let mut said = vec![
+            ("can", "Can modify: branch topic/a"),
+            (
+                "detail",
+                "This is a git push. What its commits contain is not shown.",
+            ),
+            ("permissions", "contents:write"),
+        ];
+        said.extend(when.iter().map(|when| ("detail", *when)));
+        said.push(("detail", checked));
         assert_lines(
             &push(from),
-            &[
-                ("can", "Can modify: branch topic/a"),
-                (
-                    "detail",
-                    "This is a git push. What its commits contain is not shown.",
-                ),
-                ("permissions", "contents:write"),
-                ("detail", when),
-                ("detail", checked),
-            ],
+            &said,
             &[
                 ("call (from the launcher)", "git push topic/a"),
                 ("old commit (from the launcher)", shown),
@@ -233,7 +241,8 @@ fn the_list_for_a_push_says_that_the_push_is_another_call() {
             ("can", "Read-only"),
             (
                 "detail",
-                "It only lists the branches. The push itself needs its own approval.",
+                "It only lists the branches and tags, which GitHub gives for a push only to a token \
+                 that may write. The push itself needs its own approval.",
             ),
             ("permissions", "contents:write"),
             (
@@ -243,8 +252,8 @@ fn the_list_for_a_push_says_that_the_push_is_another_call() {
             ),
             (
                 "detail",
-                "GitHub gives this list only to a token that may write. Warden uses the token for \
-                 this request alone, and the launcher never gets it.",
+                "Warden uses the token that may write for this request alone, and the launcher \
+                 never gets it.",
             ),
         ],
         &[(
@@ -259,6 +268,27 @@ fn the_list_for_a_push_says_that_the_push_is_another_call() {
         summary(&access),
         "list of branches for a git push to example/service"
     );
+}
+
+/// The exact bytes are always there, as a unit has only one decimal, which is cut and not rounded.
+#[test]
+fn a_size_can_be_read_and_is_exact() {
+    for (bytes, said) in [
+        (0, "0 bytes"),
+        (1, "1 byte"),
+        (1023, "1023 bytes"),
+        (1024, "1 KiB (1024 bytes)"),
+        (1536, "1.5 KiB (1536 bytes)"),
+        (1_048_575, "1023.9 KiB (1048575 bytes)"),
+        (1_048_576, "1 MiB (1048576 bytes)"),
+        (16_777_216, "16 MiB (16777216 bytes)"),
+        (
+            u64::MAX,
+            "17592186044415.9 MiB (18446744073709551615 bytes)",
+        ),
+    ] {
+        assert_eq!(super::size(bytes), said);
+    }
 }
 
 /// The permission comes from the route. What the body says is not known.

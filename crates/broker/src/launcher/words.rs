@@ -10,6 +10,7 @@ use warden_broker_proto::operation::{Digest, method_line};
 
 use crate::approver::display::{Line, Lines, READ_ONLY, launchers_heading, modify, plain};
 use crate::requests::NOT_HELD;
+use crate::requests::call_outcome::COMPLETED;
 use crate::upstream::git::is_none;
 
 #[cfg(test)]
@@ -33,6 +34,17 @@ const PUSH_REFS: &str = "list of branches for a git push";
 
 /// What a push is called, before the name of its branch.
 const PUSH: &str = "git push";
+
+/// What History says of a call that was answered with success. Git says only inside its answer to a
+/// push whether it took it.
+pub(crate) const fn answered(access: &CallAccess) -> &'static str {
+    match access.action {
+        CallAction::Github { .. } | CallAction::Fetch {} | CallAction::PushRefs {} => COMPLETED,
+        CallAction::Push { .. } => {
+            "Git answered. Warden does not read whether it took the push: look at the branch."
+        }
+    }
+}
 
 /// The heading of the goal of a launcher's request, on every page.
 pub(crate) fn session_heading() -> String {
@@ -307,6 +319,25 @@ pub(crate) enum Body {
     Hidden(Unshown),
 }
 
+/// A size that a person can read, with the exact one beside it. Its decimal is cut, not rounded, so
+/// that it never names the next unit.
+fn size(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = 1024 * KIB;
+    let (unit, name) = match bytes {
+        1 => return "1 byte".to_owned(),
+        ..KIB => return format!("{bytes} bytes"),
+        KIB..MIB => (KIB, "KiB"),
+        MIB.. => (MIB, "MiB"),
+    };
+    let (whole, tenths) = (bytes / unit, bytes % unit * 10 / unit);
+    if tenths == 0 {
+        format!("{whole} {name} ({bytes} bytes)")
+    } else {
+        format!("{whole}.{tenths} {name} ({bytes} bytes)")
+    }
+}
+
 /// The size and the hash of a body, with warden's words between them.
 pub(crate) struct Unshown {
     /// What the launcher calls it.
@@ -320,10 +351,9 @@ impl Unshown {
     const HASH: &str = "SHA-256";
 
     fn of(what: &'static str, shown: &Shown) -> Self {
-        let unit = if shown.bytes == 1 { "byte" } else { "bytes" };
         Self {
             what,
-            size: format!("{} {unit}", shown.bytes),
+            size: size(shown.bytes),
             sha256: shown.sha256.clone(),
         }
     }
@@ -446,22 +476,21 @@ pub(crate) fn told(call: &Call, access: &CallAccess, goal: &Goal) -> Told {
             right,
             body,
         } => (method, path, query, right, body),
-        Call::Fetch {} => return told_git(access, goal, FETCH_UNSEEN, FETCH_DETAILS),
-        Call::PushRefs {} => return told_git(access, goal, PUSH_REFS_ONLY, PUSH_REFS_DETAILS),
+        Call::Fetch {} => return told_git(access, goal, FETCH_UNSEEN, &FETCH_DETAILS),
+        Call::PushRefs {} => return told_git(access, goal, PUSH_REFS_ONLY, &PUSH_REFS_DETAILS),
         Call::Push { old, new, pack, .. } => {
-            let moves = if is_none(old) {
-                PUSH_CREATES
+            let (old, details): (_, &[_]) = if is_none(old) {
+                (NO_COMMIT, &[PUSH_CREATES, PUSH_CHECKED])
             } else {
-                PUSH_MOVES
+                (old, &[PUSH_MOVES, PUSH_REMOVES, PUSH_CHECKED])
             };
-            let old = if is_none(old) { NO_COMMIT } else { old };
             return Told {
                 commits: vec![
                     Line::from_launcher(OLD_COMMIT, old),
                     Line::from_launcher(NEW_COMMIT, new),
                 ],
                 body: Some(Body::Hidden(Unshown::of(PACK, pack))),
-                ..told_git(access, goal, PUSH_UNSEEN, [moves, PUSH_CHECKED])
+                ..told_git(access, goal, PUSH_UNSEEN, details)
             };
         }
     };
@@ -517,18 +546,24 @@ const PUSH_MOVES: &str = "Warden sends the push once, and only if the branch is 
                           commit, GitHub has no protection or rule for it, and it is not the \
                           default branch.";
 
+/// What a push that moves a branch can do beside adding to it. Whether git was told to force it is
+/// not in its bytes.
+const PUSH_REMOVES: &str = "It can also remove commits from the branch: Warden does not check that \
+                            the new commit follows the old one.";
+
 /// When one that creates a branch is sent.
 const PUSH_CREATES: &str = "Warden sends the push once, and only if the branch does not exist yet, \
                             GitHub has no rule for it, and it is not the default branch.";
 
 /// Of the request for the branches, in short.
-const PUSH_REFS_ONLY: &str = "It only lists the branches. The push itself needs its own approval.";
+const PUSH_REFS_ONLY: &str = "It only lists the branches and tags, which GitHub gives for a push \
+                              only to a token that may write. The push itself needs its own \
+                              approval.";
 
 const PUSH_REFS_DETAILS: [&str; 2] = [
     "This is the first request of a git push: for the list of branches and tags. It changes \
      nothing.",
-    "GitHub gives this list only to a token that may write. Warden uses the token for this request \
-     alone, and the launcher never gets it.",
+    "Warden uses the token that may write for this request alone, and the launcher never gets it.",
 ];
 
 /// Of a fetch, in short. It is two lines on the smallest phone, where no more fits above the call.
@@ -547,7 +582,7 @@ fn told_git(
     access: &CallAccess,
     goal: &Goal,
     unseen: &'static str,
-    details: [&'static str; 2],
+    details: &[&'static str],
 ) -> Told {
     Told {
         can: modifies(access, None).unwrap_or_else(|| READ_ONLY.to_owned()),

@@ -203,10 +203,14 @@ async fn a_device_is_not_offered_what_it_cannot_show() {
         assert_eq!(stored(&broker).await, 0, "{what}");
 
         let page = broker.get(&format!("/approve/{link}")).await.body;
+        let size = match sent.bytes {
+            8193 => "8 KiB (8193 bytes)".to_owned(),
+            bytes => format!("{bytes} bytes"),
+        };
         let unshown = format!(
-            "<code>{} bytes</code> that this page cannot show, with the <span \
+            "<code>{size}</code> that this page cannot show, with the <span \
              class=\"nowrap\">SHA-256</span> <code>{}</code>",
-            sent.bytes, sent.sha256
+            sent.sha256
         );
         assert!(page.contains(&unshown), "{what}: {page}");
         approve(&broker, &link).await;

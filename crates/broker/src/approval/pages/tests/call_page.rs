@@ -518,8 +518,13 @@ const PUSH_UNSEEN: &str = " Can modify: branch topic/a</strong><div class=\"fiel
                            unseen\"><span>This is a git push. What its commits contain is not \
                            shown.</span></div>";
 const PUSH_REFS_ONLY: &str = " Read-only</strong><div class=\"field target unseen\"><span>It only \
-                              lists the branches. The push itself needs its own \
+                              lists the branches and tags, which GitHub gives for a push only to a \
+                              token that may write. The push itself needs its own \
                               approval.</span></div>";
+
+/// Of a push that moves a branch. One that creates it has nothing to remove.
+const REMOVES: &str = "It can also remove commits from the branch: Warden does not check that the \
+                       new commit follows the old one.";
 
 /// It changes the branch that its badge names, and its owner approves it without its commits.
 #[test]
@@ -537,8 +542,9 @@ fn the_pages_of_a_push_say_which_branch_changes_and_that_the_commits_are_not_sho
         ("page", &page, "<span>Old commit (from the launcher)</span>"),
         ("page", &page, "<span>New commit (from the launcher)</span>"),
         ("page", &page, "<span>Pack (from the launcher)</span>"),
-        ("page", &page, "<code>1048576 bytes</code>"),
+        ("page", &page, "<code>1 MiB (1048576 bytes)</code>"),
         ("page", &page, OLD),
+        ("page", &page, REMOVES),
         ("card", &card, "Can modify: branch topic/a"),
         ("card", &card, "<code><bdi>git push topic/a</bdi></code>"),
         (
@@ -551,7 +557,10 @@ fn the_pages_of_a_push_say_which_branch_changes_and_that_the_commits_are_not_sho
     }
     let refs = page_of(&self::view(Call::PushRefs {})).into_string();
     assert!(refs.contains(PUSH_REFS_ONLY), "{refs}");
+    let creates = page_of(&self::view(push("topic/a", &"0".repeat(40)))).into_string();
     for (what, html, wrong) in [
+        ("creates", &creates, REMOVES),
+        ("refs", &refs, REMOVES),
         ("page", &page, "Read-only"),
         ("card", &card, "Read-only"),
         ("refs", &refs, "Can modify"),
@@ -617,7 +626,7 @@ fn the_page_approves_one_call_and_no_rule() {
 fn an_unshown_body_is_said_in_words_and_never_reads_only() {
     let digest = Digest::of(&[b'x'; 9_000]);
     let size = format!(
-        "<div class=\"detail\"><code>9000 bytes</code> that this page cannot show, with the <span \
+        "<div class=\"detail\"><code>8.7 KiB (9000 bytes)</code> that this page cannot show, with the <span \
          class=\"nowrap\">SHA-256</span> <code>{digest}</code></div>"
     );
     for (path, right, can) in [

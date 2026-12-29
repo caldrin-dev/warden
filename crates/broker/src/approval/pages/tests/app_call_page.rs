@@ -138,7 +138,12 @@ fn past(access: CallAccess, goal: Goal, status: &str, ended: Option<EndedBy>) ->
 
 /// An approved call whose approval was used, after which nothing more can happen to it.
 fn used(sent: Sent) -> HistoryEntry {
-    let mut entry = past(short(), goal(WHY), "approved", None);
+    used_by(short(), sent)
+}
+
+/// As [`used`], for the call `access`.
+fn used_by(access: CallAccess, sent: Sent) -> HistoryEntry {
+    let mut entry = past(access, goal(WHY), "approved", None);
     entry.details.call = Some(CallOutcome {
         sent,
         ..operation_fixtures::ANSWERED
@@ -226,7 +231,7 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
         ("grants-app-call-push", access(push(), goal(WHY))),
         (
             "history-app-call-push",
-            history(&[past(push(), goal(WHY), "approved", None)], &hosts),
+            history(&[used_by(push(), Sent::Answered(200))], &hosts),
         ),
         ("grants-app-call-long", access(long(), long_goal())),
         ("history-app-call-waiting", of(0)),
@@ -399,6 +404,28 @@ fn a_push_names_its_branch_on_access_and_in_history() {
     let revokes = "Revoke stops the push if it is not sent yet. One that was sent may still update \
                    the branch.";
     assert!(on_access.contains(revokes), "{on_access}");
+}
+
+/// Git says inside its answer whether it took a push, and warden does not read that. So History does
+/// not say that the push was made.
+#[test]
+fn history_does_not_say_that_git_took_a_push() {
+    let of = |call: CallAccess, sent| {
+        history(&[used_by(call, sent)], &LinkHosts::default()).into_string()
+    };
+    let answered = "<span>Git answered. Warden does not read whether it took the push: look at the \
+                    branch.</span>";
+    let pushed = of(push(), Sent::Answered(200));
+    assert!(pushed.contains(answered), "{pushed}");
+    assert!(!pushed.contains("Completed"), "{pushed}");
+    // One that nobody answered is told as before, and so is every other call.
+    let unknown = of(push(), Sent::Unanswered);
+    assert!(unknown.contains("Call outcome unknown"), "{unknown}");
+    for call in [short(), fetch(), push_refs()] {
+        let html = of(call, Sent::Answered(200));
+        assert!(html.contains("<span>Completed</span>"), "{html}");
+        assert!(!html.contains("Git answered"), "{html}");
+    }
 }
 
 /// What the launcher calls its session does not stand as a sentence of warden's.
