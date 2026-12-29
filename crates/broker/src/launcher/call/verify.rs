@@ -90,13 +90,11 @@ pub(crate) fn verify_git(
         // Its branch is compared with the stored one below, with all else that was shown.
         CallAction::Push { .. } => {
             let change = git::change_of(bytes).map_err(|_| Failure::Invalid)?;
-            let mut pack = Shown::of(change.pack);
-            pack.text = None;
             Call::Push {
                 branch: change.branch.to_owned(),
                 old: change.old.to_owned(),
                 new: change.new.to_owned(),
-                pack,
+                pack: Shown::unshown(change.pack),
             }
         }
     };

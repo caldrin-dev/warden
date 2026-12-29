@@ -20,6 +20,10 @@ use crate::launcher::words::{summary, told};
 use crate::notify::doorbell;
 use crate::requests::automatic::Eligibility;
 
+mod git;
+
+use git::{FETCH_UNSEEN, OLD, PUSH_REFS_ONLY, PUSH_UNSEEN, long_branch, push};
+
 const ISSUES: &str = "/repos/example/service/issues";
 const BODY: &str =
     r#"{"body":"It says \"no route\".\nSeen twice.","title":"The nightly build fails"}"#;
@@ -37,13 +41,6 @@ fn github(method: &str, path: &str, query: &str, right: &str, body: Shown) -> Ca
 
 fn issue(body: Shown) -> Call {
     github("POST", ISSUES, "", "issues:write", body)
-}
-
-/// A body of which the launcher gave the size and the hash.
-fn hidden(bytes: &[u8]) -> Shown {
-    let mut body = Shown::of(bytes);
-    body.text = None;
-    body
 }
 
 /// What the approval page shows of `call` on `repository`, for the project `label` and because of
@@ -97,23 +94,6 @@ fn view_of(call: Call, repository: &str, label: SessionLabel, why: Goal) -> Pend
 fn view(call: Call) -> PendingView {
     let label = "service".parse().unwrap();
     view_of(call, "example/service", label, goal("Fix the build"))
-}
-
-const OLD: &str = "3f786850e387550fdab836ed7e6dc881de23001b";
-
-/// A push that moves `branch` from the commit `old`.
-fn push(branch: &str, old: &str) -> Call {
-    Call::Push {
-        branch: branch.to_owned(),
-        old: old.to_owned(),
-        new: "89e6c98d92887913cadf06b2adb97f26cde4849b".to_owned(),
-        pack: hidden(&vec![0; 1_048_576]),
-    }
-}
-
-/// The longest name of a branch.
-fn long_branch() -> String {
-    "topic/long-branch-name-".repeat(6)[..120].to_owned()
 }
 
 /// The longest names, a path of 512 bytes and a body of 8 KiB.
@@ -213,7 +193,7 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
         ),
         (
             "approve-app-call-unshown",
-            page_of(&view(issue(hidden(&[b'x'; 9_000])))),
+            page_of(&view(issue(Shown::unshown(&[b'x'; 9_000])))),
         ),
         (
             "approve-app-call-graphql",
@@ -221,7 +201,7 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
         ),
         (
             "approve-app-call-graphql-unshown",
-            page_of(&view(graphql(hidden(&[b'x'; 9_000])))),
+            page_of(&view(graphql(Shown::unshown(&[b'x'; 9_000])))),
         ),
         (
             "approve-app-call-graphql-unshown-long-right",
@@ -230,7 +210,7 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
                 "/graphql",
                 "",
                 "repository_custom_properties:write,secret_scanning_alerts:write",
-                hidden(&[b'x'; 9_000]),
+                Shown::unshown(&[b'x'; 9_000]),
             ))),
         ),
         ("approve-app-call-long", page_of(&longest())),
@@ -241,7 +221,7 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
         ),
         (
             "pending-app-call-graphql-unshown",
-            waiting(view(graphql(hidden(&[b'x'; 9_000])))),
+            waiting(view(graphql(Shown::unshown(&[b'x'; 9_000])))),
         ),
     ]
 }
@@ -349,10 +329,16 @@ fn the_page_and_an_approver_device_have_the_same_lines() {
 #[test]
 fn the_page_and_an_approver_device_have_the_launchers_lines_in_one_order() {
     let body = || Shown::of(BODY.as_bytes());
-    let claimed = github("POST", "/graphql", "", "issues:write", hidden(b"nine byte"));
+    let claimed = github(
+        "POST",
+        "/graphql",
+        "",
+        "issues:write",
+        Shown::unshown(b"nine byte"),
+    );
     for call in [
         issue(body()),
-        issue(hidden(b"nine byte")),
+        issue(Shown::unshown(b"nine byte")),
         claimed,
         push("topic/a", OLD),
     ] {
@@ -400,11 +386,21 @@ fn the_page_is_bound_to_the_operation() {
 /// What the call is comes first, and what only warden's technical details need comes last.
 #[test]
 fn the_page_has_its_lines_in_their_order() {
-    let hidden_mutation = github("POST", "/graphql", "", "issues:write", hidden(b"nine byte"));
+    let hidden_mutation = github(
+        "POST",
+        "/graphql",
+        "",
+        "issues:write",
+        Shown::unshown(b"nine byte"),
+    );
     let (warning, claimed) = ("class=\"danger-note\"", "Permissions (from the launcher)");
     for (call, warning, permissions) in [
         (issue(Shown::of(BODY.as_bytes())), None, ">Permissions<"),
-        (issue(hidden(b"nine byte")), Some(warning), ">Permissions<"),
+        (
+            issue(Shown::unshown(b"nine byte")),
+            Some(warning),
+            ">Permissions<",
+        ),
         (hidden_mutation, Some(warning), claimed),
     ] {
         let page = page_of(&view(call)).into_string();
@@ -469,112 +465,11 @@ fn a_long_call_scrolls_beside_its_decision() {
     assert!(SCRIPT.contains(measured));
 }
 
-/// What the page of a fetch says right under its badge, above all that can be out of sight.
-const FETCH_UNSEEN: &str = " Read-only</strong><div class=\"field target unseen\"><span>What it \
-                            asks git for is not shown. Warden checks that it only \
-                            reads.</span></div>";
-
-/// Its owner approves it without its content, on the page and on Pending.
-#[test]
-fn the_pages_of_a_fetch_say_what_it_can_read_and_that_the_rest_is_not_shown() {
-    let view = view(Call::Fetch {});
-    let page = page_of(&view).into_string();
-    let card = waiting(view).into_string();
-    let first = "Read-only</strong>";
-    for (what, html, said) in [
-        ("page", &page, FETCH_UNSEEN),
-        (
-            "page",
-            &page,
-            "What this request asks git for is not shown here. It can be anything in this \
-             repository.",
-        ),
-        ("page", &page, "A whole fetch takes several."),
-        (
-            "page",
-            &page,
-            "<bdo class=\"said\" dir=\"ltr\">git fetch</bdo>",
-        ),
-        ("card", &card, first),
-        ("card", &card, "<code><bdi>git fetch</bdi></code>"),
-        (
-            "card",
-            &card,
-            "Review opens its page, which says what Warden knows of it.",
-        ),
-        ("card", &card, "contents:read"),
-    ] {
-        assert!(html.contains(said), "{what}: {said}: {html}");
-    }
-    for (what, html) in [("page", &page), ("card", &card)] {
-        for wrong in ["Can modify", "Body", "its body", "query"] {
-            assert!(!html.contains(wrong), "{what}: {wrong}: {html}");
-        }
-    }
-}
-
-/// Right under their badges, as for a fetch.
-const PUSH_UNSEEN: &str = " Can modify: branch topic/a</strong><div class=\"field target \
-                           unseen\"><span>This is a git push. What its commits contain is not \
-                           shown.</span></div>";
-const PUSH_REFS_ONLY: &str = " Read-only</strong><div class=\"field target unseen\"><span>It only \
-                              lists the branches and tags, which GitHub gives for a push only to a \
-                              token that may write. The push itself needs its own \
-                              approval.</span></div>";
-
-/// Of a push that moves a branch. One that creates it has nothing to remove.
-const REMOVES: &str = "It can also remove commits from the branch: Warden does not check that the \
-                       new commit follows the old one.";
-
-/// It changes the branch that its badge names, and its owner approves it without its commits.
-#[test]
-fn the_pages_of_a_push_say_which_branch_changes_and_that_the_commits_are_not_shown() {
-    let view = view(push("topic/a", OLD));
-    let page = page_of(&view).into_string();
-    let card = waiting(view).into_string();
-    for (what, html, said) in [
-        ("page", &page, PUSH_UNSEEN),
-        (
-            "page",
-            &page,
-            "<bdo class=\"said\" dir=\"ltr\">git push topic/a</bdo>",
-        ),
-        ("page", &page, "<span>Old commit (from the launcher)</span>"),
-        ("page", &page, "<span>New commit (from the launcher)</span>"),
-        ("page", &page, "<span>Pack (from the launcher)</span>"),
-        ("page", &page, "<code>1 MiB (1048576 bytes)</code>"),
-        ("page", &page, OLD),
-        ("page", &page, REMOVES),
-        ("card", &card, "Can modify: branch topic/a"),
-        ("card", &card, "<code><bdi>git push topic/a</bdi></code>"),
-        (
-            "card",
-            &card,
-            "Review opens its page, with its commits and the size of its pack.",
-        ),
-    ] {
-        assert!(html.contains(said), "{what}: {said}: {html}");
-    }
-    let refs = page_of(&self::view(Call::PushRefs {})).into_string();
-    assert!(refs.contains(PUSH_REFS_ONLY), "{refs}");
-    let creates = page_of(&self::view(push("topic/a", &"0".repeat(40)))).into_string();
-    for (what, html, wrong) in [
-        ("creates", &creates, REMOVES),
-        ("refs", &refs, REMOVES),
-        ("page", &page, "Read-only"),
-        ("card", &card, "Read-only"),
-        ("refs", &refs, "Can modify"),
-        ("refs", &refs, "is not shown"),
-    ] {
-        assert!(!html.contains(wrong), "{what}: {wrong}: {html}");
-    }
-}
-
 /// What only the launcher says is in the warning, which is in view beside the buttons.
 #[test]
 fn the_warning_of_a_hidden_body_names_what_is_claimed() {
     let right = "issues:write,pull_requests:read";
-    let call = github("POST", "/graphql", "", right, hidden(b"nine byte"));
+    let call = github("POST", "/graphql", "", right, Shown::unshown(b"nine byte"));
     let page = page_of(&view(call)).into_string();
     let (_, warning) = page.split_once("<p class=\"danger-note\">").unwrap();
     let (warning, _) = warning.split_once("</p>").unwrap();
@@ -586,7 +481,7 @@ fn the_warning_of_a_hidden_body_names_what_is_claimed() {
     ] {
         assert!(warning.contains(said), "{said}: {warning}");
     }
-    let page = page_of(&view(issue(hidden(b"nine byte")))).into_string();
+    let page = page_of(&view(issue(Shown::unshown(b"nine byte")))).into_string();
     assert!(page.contains("What the body does is the launcher’s claim."));
 }
 
@@ -634,7 +529,13 @@ fn an_unshown_body_is_said_in_words_and_never_reads_only() {
         ("/graphql", "issues:read", "Can modify: unverified scope"),
         ("/graphql", "issues:write", "Can modify: unverified scope"),
     ] {
-        let view = view(github("POST", path, "", right, hidden(&[b'x'; 9_000])));
+        let view = view(github(
+            "POST",
+            path,
+            "",
+            right,
+            Shown::unshown(&[b'x'; 9_000]),
+        ));
         let page = page_of(&view).into_string();
         let card = waiting(view.clone()).into_string();
         for (what, html) in [("page", &page), ("card", &card)] {

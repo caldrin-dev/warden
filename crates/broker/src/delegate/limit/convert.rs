@@ -8,7 +8,7 @@ use sqlx::PgPool;
 use warden_broker_proto::{DelegateName, Id};
 
 use super::{Permission, Scope, parse};
-use crate::launcher::enrolment::{Entry, MayAsk};
+use crate::launcher::enrolment::{Entry, MayAsk, check_given};
 
 /// An entry of a ceiling that a launcher's list does not take over.
 #[derive(Debug)]
@@ -122,6 +122,7 @@ fn entry(scope: &Scope) -> Result<Entry, &'static str> {
         permission,
     };
     entry.check()?;
+    check_given(&entry.permission)?;
     // Last: a sensitive permission is always for one launch, and could not be enrolled without it.
     if scope.session.is_some() || scope.generation.is_some() {
         return Err("it is for one session, and a launcher is enrolled for the whole project");

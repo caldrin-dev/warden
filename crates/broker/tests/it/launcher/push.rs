@@ -307,7 +307,7 @@ async fn a_push_goes_to_the_described_branch_only() {
 #[tokio::test]
 async fn a_push_outside_the_prefixes_or_to_a_protected_branch_is_refused() {
     let (broker, upstream) = at_github(20).await;
-    let launcher = TestLauncher::new(&broker, "desk-app", &may_push(&["topic/", "release/"])).await;
+    let launcher = TestLauncher::new(&broker, "desk-app", &may_push(&["topic/"])).await;
     let launch = launcher.register(&Id::random()).await;
     let bytes = pack();
     let asked = pushing(&launch, &bytes);
@@ -332,6 +332,14 @@ async fn a_push_outside_the_prefixes_or_to_a_protected_branch_is_refused() {
         let said = answer.json()["error"].to_string();
         assert!(said.contains("one branch"), "{field}, {value}: {said}");
     }
+    // What an app describes has a shorter name than what git and an agent take.
+    let long = format!("{BRANCH}{}", "a".repeat(121 - BRANCH.len()));
+    let mut body = json!(asked);
+    body["call"]["branch"] = json!(long);
+    let answer = launch.post(&broker, "/v1/launch/create", &body).await;
+    refused(&answer, StatusCode::BAD_REQUEST, "invalid");
+    let said = answer.json()["error"].to_string();
+    assert!(said.contains("at most 120 characters"), "{said}");
     assert_eq!(broker.capture.rung().len(), before);
 
     let heads = |name: &str| format!("refs/heads/{name}");

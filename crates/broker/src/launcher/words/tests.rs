@@ -18,13 +18,6 @@ fn github(method: &str, path: &str, query: &str, right: &str, body: Shown) -> Ca
     }
 }
 
-/// A body of which the launcher gave the size and the hash.
-fn hidden(bytes: &[u8]) -> Shown {
-    let mut body = Shown::of(bytes);
-    body.text = None;
-    body
-}
-
 fn stored(call: &Call) -> CallAccess {
     let id = |n: u8| format!("{n:032x}").parse().unwrap();
     CallAccess {
@@ -154,7 +147,7 @@ fn push(old: &str) -> Call {
         branch: "topic/a".to_owned(),
         old: old.to_owned(),
         new: "a".repeat(40),
-        pack: hidden(b"PACK"),
+        pack: Shown::unshown(b"PACK"),
     }
 }
 
@@ -294,7 +287,7 @@ fn a_size_can_be_read_and_is_exact() {
 /// The permission comes from the route. What the body says is not known.
 #[test]
 fn a_body_that_was_not_given_is_a_claim() {
-    let body = hidden(b"nine byte");
+    let body = Shown::unshown(b"nine byte");
     let claimed = format!(
         "9 bytes that this page cannot show, with the SHA-256 {}",
         body.sha256
@@ -334,7 +327,7 @@ fn a_body_that_was_not_given_is_a_claim() {
 #[test]
 fn a_graphql_call_without_its_body_claims_its_permission() {
     for right in ["issues:write", "issues:read"] {
-        let body = hidden(b"x");
+        let body = Shown::unshown(b"x");
         let warning = format!(
             "The launcher did not give the body. What the call does, and that it needs {right}, is \
              the launcher’s claim. Warden has not checked yet that this is in the repository above. \
@@ -406,10 +399,20 @@ fn nothing_confirms_the_permission_of_a_stored_graphql_call() {
     for (path, body, held, (heading, can)) in [
         ("/graphql", Shown::of(text), false, lost),
         ("/graphql", Shown::of(text), true, read),
-        ("/graphql", hidden(text), false, lost),
-        ("/graphql", hidden(text), true, claimed),
-        ("/repos/example/service/issues", hidden(text), false, read),
-        ("/repos/example/service/issues", hidden(text), true, read),
+        ("/graphql", Shown::unshown(text), false, lost),
+        ("/graphql", Shown::unshown(text), true, claimed),
+        (
+            "/repos/example/service/issues",
+            Shown::unshown(text),
+            false,
+            read,
+        ),
+        (
+            "/repos/example/service/issues",
+            Shown::unshown(text),
+            true,
+            read,
+        ),
     ] {
         let call = github("POST", path, "", "issues:write", body);
         let (access, held) = (stored(&call), held.then_some(&call));

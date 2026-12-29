@@ -60,11 +60,7 @@ fn commitment(access: &CallAccess) -> Digest {
             branch,
             old: "b".repeat(40),
             new: "a".repeat(40),
-            pack: {
-                let mut pack = Shown::of(b"PACK");
-                pack.text = None;
-                pack
-            },
+            pack: Shown::unshown(b"PACK"),
         },
     };
     access.commitment(&shown).expect("a call")

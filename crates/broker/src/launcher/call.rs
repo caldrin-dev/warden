@@ -119,7 +119,7 @@ pub(crate) fn check(repository: &RepoName, call: &Call) -> Result<(), NotDescrib
             pack,
         } => {
             let fits = usize::try_from(pack.bytes)
-                .is_ok_and(|bytes| (git::MIN_PACK..=git::MAX_REQUEST).contains(&bytes));
+                .is_ok_and(|bytes| (git::MIN_PACK..=git::max_pack(branch)).contains(&bytes));
             return if fits && git::is_change(old, new, branch) {
                 Ok(())
             } else {

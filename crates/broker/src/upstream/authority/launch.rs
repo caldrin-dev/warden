@@ -199,13 +199,11 @@ impl LaunchUse<'_> {
         in_time(reading).await?.ok_or(Failure::Denied)
     }
 
-    /// Whether `branch` is the one of the approved push, and the project may still push to it by the
-    /// entry that the owner was asked by.
-    pub(super) async fn writable(&self, branch: &str) -> Result<(), Failure> {
+    /// Whether `branch` is the one of the approved push. That the project may still push to it is
+    /// read by [`Self::github`], before anything is sent.
+    pub(super) fn writable(&self, branch: &str) -> Result<(), Failure> {
         match &self.access.action {
-            CallAction::Push { branch: approved } if approved == branch => {
-                self.enrolled_id().await.map(drop)
-            }
+            CallAction::Push { branch: approved } if approved == branch => Ok(()),
             CallAction::Push { .. }
             | CallAction::PushRefs {}
             | CallAction::Fetch {}

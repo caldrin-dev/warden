@@ -11,7 +11,7 @@ use sha2::{Digest as _, Sha256};
 use sqlx::{PgConnection, PgPool};
 use warden_broker_proto::github_permissions::{Level, Permission};
 pub(crate) use warden_broker_proto::launch::call::is_method as method;
-use warden_broker_proto::launch::call::{CallAction, is_path};
+use warden_broker_proto::launch::call::{CallAction, is_path, is_pushed_branch};
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{AppName, AppRole, Id, SecretName, TargetName, UnixUser};
 
@@ -20,6 +20,7 @@ use crate::identity::is_held;
 use crate::policy::check_path_prefix;
 use crate::requests::revocation::{commit_ending, end_access};
 use crate::requests::{Clock, RequestError, StoredEntries, begin, begin_recorded, commit_recorded};
+use crate::upstream::git::is_reserved;
 
 #[cfg(test)]
 mod tests;
@@ -69,7 +70,7 @@ impl MayAsk {
             Self::Push { prefix } => (
                 branch_prefix(prefix),
                 "prefix must be the start of a branch name that ends in / and does not start with \
-                 it, such as topic/: at most 160 bytes, with only ASCII letters, digits, - and _ \
+                 it, such as topic/: at most 119 bytes, with only ASCII letters, digits, - and _ \
                  in each segment",
             ),
             Self::Api {
@@ -129,6 +130,26 @@ impl Entry {
     }
 }
 
+/// Refuse the prefix of a push that no branch has which a launcher can push to. [`Entry::check`]
+/// takes one, as it also reads what is stored: such a row lets nobody push, and refusing it there
+/// would end all that its project may ask for.
+pub(crate) fn check_given(permission: &MayAsk) -> Result<(), &'static str> {
+    let MayAsk::Push { prefix } = permission else {
+        return Ok(());
+    };
+    // The prefix ends in `/`, so if any branch has it, this one does.
+    let shortest = format!("{prefix}a");
+    if is_pushed_branch(&shortest) && !is_reserved(&shortest) {
+        Ok(())
+    } else {
+        Err(
+            "a launcher can push to no branch with this prefix: it must be at most 119 bytes, not \
+             start with -, and not be main/, master/, trunk/, production/, release/, releases/ or \
+             stable/, or below one of these",
+        )
+    }
+}
+
 /// The entries of `input`, all of them valid and none of them twice.
 fn parse(input: &[u8]) -> Result<Vec<Entry>> {
     ensure!(
@@ -144,6 +165,9 @@ fn parse(input: &[u8]) -> Result<Vec<Entry>> {
         )
     })?;
     check(&entries)?;
+    for (number, entry) in (1..).zip(&entries) {
+        check_given(&entry.permission).map_err(|why| anyhow!("entry {number}: {why}"))?;
+    }
     Ok(entries)
 }
 

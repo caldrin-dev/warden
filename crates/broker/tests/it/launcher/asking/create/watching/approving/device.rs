@@ -180,8 +180,8 @@ async fn a_device_approves_a_call_once() {
 #[tokio::test]
 async fn a_device_is_not_offered_what_it_cannot_show() {
     let long = vec![b'x'; Shown::MAX + 1];
-    let mut left_out = Shown::of(br#"{"title":"a new one"}"#);
-    left_out.text = None;
+    let left_out = Shown::unshown(br#"{"title":"a new one"}"#);
+
     for (what, sent) in [
         ("over 8 KiB", Shown::of(&long)),
         ("not UTF-8", Shown::of(b"{\"title\":\"\xff\"}")),

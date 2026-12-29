@@ -158,7 +158,7 @@ impl Use<'_> {
     pub(crate) async fn writable(&self, branch: &str) -> Result<(), Failure> {
         match self {
             Self::Delegate(own) => own.writable(branch).await,
-            Self::Launch(own) => own.writable(branch).await,
+            Self::Launch(own) => own.writable(branch),
         }
     }
 

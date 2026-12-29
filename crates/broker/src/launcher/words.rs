@@ -11,7 +11,7 @@ use warden_broker_proto::operation::{Digest, method_line};
 use crate::approver::display::{Line, Lines, READ_ONLY, launchers_heading, modify, plain};
 use crate::requests::NOT_HELD;
 use crate::requests::call_outcome::COMPLETED;
-use crate::upstream::git::is_none;
+use crate::upstream::git::is_no_commit;
 
 #[cfg(test)]
 mod tests;
@@ -479,7 +479,7 @@ pub(crate) fn told(call: &Call, access: &CallAccess, goal: &Goal) -> Told {
         Call::Fetch {} => return told_git(access, goal, FETCH_UNSEEN, &FETCH_DETAILS),
         Call::PushRefs {} => return told_git(access, goal, PUSH_REFS_ONLY, &PUSH_REFS_DETAILS),
         Call::Push { old, new, pack, .. } => {
-            let (old, details): (_, &[_]) = if is_none(old) {
+            let (old, details): (_, &[_]) = if is_no_commit(old) {
                 (NO_COMMIT, &[PUSH_CREATES, PUSH_CHECKED])
             } else {
                 (old, &[PUSH_MOVES, PUSH_REMOVES, PUSH_CHECKED])

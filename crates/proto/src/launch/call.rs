@@ -48,7 +48,7 @@ const fn invalid(reason: &'static str) -> ParseError {
 /// It also forces left-to-right order: right-to-left letters are in the text as they are, and
 /// can reorder the digits and punctuation beside them without any control character.
 ///
-/// [`Self::of`] alone makes one. One that is read has the text of its size and hash, or none.
+/// [`Self::of`] alone makes one with a text. One that is read has the text of its size and hash, or none.
 /// Without a text nothing about it is checked. The size can be false, and an app can leave out a
 /// text that could be shown. So the broker compares it with [`Self::of`] the real bytes before
 /// anyone is asked.
@@ -75,10 +75,19 @@ impl Shown {
             .flatten()
             .filter(|text| shows_exactly(text));
         Self {
+            text: text.map(str::to_owned),
+            ..Self::unshown(bytes)
+        }
+    }
+
+    /// `bytes` by their size and hash alone, also if their text could be shown.
+    #[must_use]
+    pub fn unshown(bytes: &[u8]) -> Self {
+        Self {
             // No platform has a longer slice than a u64 counts.
             bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
             sha256: Digest::of(bytes),
-            text: text.map(str::to_owned),
+            text: None,
         }
     }
 
@@ -202,6 +211,12 @@ pub fn is_branch(branch: &str) -> bool {
         })
 }
 
+/// Whether the push that an app describes can be to `branch`, as far as its form says.
+#[must_use]
+pub fn is_pushed_branch(branch: &str) -> bool {
+    branch.len() <= PUSHED_MAX && is_branch(branch)
+}
+
 /// Whether `id` has the form of the ID of a commit, 40 lower-case hexadecimal characters. That of
 /// no commit, 40 zeros, has it too.
 #[must_use]
@@ -249,7 +264,7 @@ fn check_right(right: &str) -> Result<(), ParseError> {
 
 fn check_branch(branch: &str) -> Result<(), ParseError> {
     check(
-        branch.len() <= PUSHED_MAX && is_branch(branch),
+        is_pushed_branch(branch),
         "branch must be the name of a branch: at most 120 ASCII letters, digits or ._-/, and one \
              that git takes",
     )

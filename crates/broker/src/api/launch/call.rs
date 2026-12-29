@@ -78,15 +78,16 @@ const PAYLOAD: Told = Told {
 
 /// Of the description of one that is asked for.
 const DESCRIPTION: Told = Told {
-    invalid: "this is not a call as warden describes it, or longer than 64 KiB, or it did not \
-              arrive in 15 seconds",
+    invalid: "this is not a call as warden describes it (the branch of a push has at most 120 \
+              characters), or longer than 64 KiB, or it did not arrive in 15 seconds",
     denied: "warden describes no call like this: have the bytes of the call described, and ask \
              for that",
 };
 
 /// Of the description of a push that nobody can approve.
-const NOT_PUSHED: &str = "a push creates or moves one branch to another commit, with a pack of 32 \
-                          bytes to 16 MiB. It deletes none, and warden takes none to main, master, \
+const NOT_PUSHED: &str = "a push creates or moves one branch to another commit, with a pack of at \
+                          least 32 bytes that fits into 16 MiB together with the command before \
+                          it. It deletes none, and warden takes none to main, master, \
                           trunk, production, release, releases or stable, or below these";
 
 impl Told {

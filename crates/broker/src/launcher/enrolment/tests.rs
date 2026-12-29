@@ -97,6 +97,39 @@ fn a_push_needs_a_row_whose_prefix_the_branch_has() {
     assert_eq!(covered(CallAction::PushRefs {}), Ok(3));
 }
 
+/// No branch that a launcher can push to has such a prefix, so it would let the project ask for
+/// nothing. A row that was stored before this was refused takes nothing from the others of its app.
+#[test]
+fn a_prefix_that_no_pushed_branch_can_have_is_refused_when_it_is_given() {
+    let project = "a".repeat(32);
+    let given = |prefix: &str| {
+        let list = serde_json::json!([{
+            "project": project, "repository": SERVICE, "repository_id": 1001,
+            "permission": {"kind": "push", "prefix": prefix},
+        }]);
+        super::parse(list.to_string().as_bytes())
+    };
+    let of_length = |bytes: usize| format!("{}/", "a".repeat(bytes - 1));
+    for prefix in ["topic/", "HEAD/", "mainly/", "topic/main/", &of_length(119)] {
+        assert!(given(prefix).is_ok(), "{prefix}");
+    }
+    for prefix in [
+        "main/",
+        "Main/",
+        "release/",
+        "stable/a/",
+        "-topic/",
+        &of_length(120),
+        &of_length(160),
+    ] {
+        let why = given(prefix).err().unwrap().to_string();
+        assert!(why.contains("at most 119 bytes"), "{prefix}: {why}");
+        let permission = format!(r#"{{"kind":"push","prefix":"{prefix}"}}"#);
+        let row = (project.clone(), SERVICE.to_owned(), Some(1001), permission);
+        assert!(super::entries(vec![row]).is_ok(), "{prefix}");
+    }
+}
+
 #[test]
 fn a_row_is_of_one_repository() {
     let enrolled = enrolment(vec![

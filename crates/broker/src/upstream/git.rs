@@ -98,20 +98,29 @@ pub(crate) fn is_change(old: &str, new: &str, branch: &str) -> bool {
         && new != ZERO
         && new != old
         && github::rest::branch(branch)
-        && !matches!(
-            branch
-                .split('/')
-                .next()
-                .unwrap_or("")
-                .to_ascii_lowercase()
-                .as_str(),
-            "main" | "master" | "trunk" | "production" | "release" | "releases" | "stable"
-        )
+        && !is_reserved(branch)
+}
+
+/// Whether `branch` is one that commonly is protected, or below one: nobody can push to it.
+pub(crate) fn is_reserved(branch: &str) -> bool {
+    let first = branch.split('/').next().unwrap_or("");
+    matches!(
+        first.to_ascii_lowercase().as_str(),
+        "main" | "master" | "trunk" | "production" | "release" | "releases" | "stable"
+    )
+}
+
+/// The longest pack that a push to `branch` has room for in [`MAX_REQUEST`], behind the shortest
+/// command that is taken for it.
+pub(crate) fn max_pack(branch: &str) -> usize {
+    // Four characters each are its length and the packet that ends the commands.
+    let command = format!("rpc\n00000000{ZERO} {ZERO} refs/heads/{branch}\0");
+    MAX_REQUEST.saturating_sub(command.len())
 }
 
 /// Whether a commit is the one before a branch exists.
-pub(crate) fn is_none(commit: &str) -> bool {
-    commit == ZERO
+pub(crate) fn is_no_commit(id: &str) -> bool {
+    id == ZERO
 }
 
 #[cfg(feature = "fuzzing")]
