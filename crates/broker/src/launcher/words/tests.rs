@@ -149,6 +149,118 @@ fn a_fetch_says_that_what_it_asks_for_is_not_shown() {
     }
 }
 
+fn push(old: &str) -> Call {
+    Call::Push {
+        branch: "topic/a".to_owned(),
+        old: old.to_owned(),
+        new: "a".repeat(40),
+        pack: hidden(b"PACK"),
+    }
+}
+
+/// The owner sees which branch goes from where to where, and that the commits are not shown. That is
+/// no reason to ask for the passkey, as warden checks all that is told.
+#[test]
+fn a_push_says_which_branch_it_changes_and_that_its_commits_are_not_shown() {
+    let (old, new) = ("b".repeat(40), "a".repeat(40));
+    let pack = format!(
+        "4 bytes that this page cannot show, with the SHA-256 {}",
+        Digest::of(b"PACK")
+    );
+    let checked = "Before it is sent, Warden checks that the push changes only this branch, between \
+                   these two commits, and that its pack has this size and SHA-256. Warden does not \
+                   read the commits.";
+    for (from, shown, when) in [
+        (
+            old.as_str(),
+            old.as_str(),
+            "Warden sends the push once, and only if the branch is still at the old commit, GitHub \
+             has no protection or rule for it, and it is not the default branch.",
+        ),
+        (
+            "0000000000000000000000000000000000000000",
+            "none, as the push creates the branch",
+            "Warden sends the push once, and only if the branch does not exist yet, GitHub has no \
+             rule for it, and it is not the default branch.",
+        ),
+    ] {
+        assert_lines(
+            &push(from),
+            &[
+                ("can", "Can modify: branch topic/a"),
+                (
+                    "detail",
+                    "This is a git push. What its commits contain is not shown.",
+                ),
+                ("permissions", "contents:write"),
+                ("detail", when),
+                ("detail", checked),
+            ],
+            &[
+                ("call (from the launcher)", "git push topic/a"),
+                ("old commit (from the launcher)", shown),
+                ("new commit (from the launcher)", &new),
+                ("pack (from the launcher)", &pack),
+            ],
+        );
+    }
+    let call = push(&old);
+    let access = stored(&call);
+    assert!(!super::hides_body(&call));
+    let can = Some("Can modify: branch topic/a".to_owned());
+    assert_eq!(modifies(&access, Some(&call)), can);
+    assert_eq!(modifies(&access, None), can);
+    assert_eq!(
+        summary(&access),
+        "git push to example/service, branch topic/a"
+    );
+    let over = kept(&access).into_string();
+    assert!(over.contains("Its commits and the size of its pack are not kept."));
+    let waits = waiting(&access, Some(&call)).into_string();
+    for page in [over, waits] {
+        assert!(page.contains("git push topic/a") && page.contains("contents:write"));
+        assert!(!page.contains("query") && !page.contains("body"), "{page}");
+    }
+}
+
+/// It reads, by a permission to write, and is not the push.
+#[test]
+fn the_list_for_a_push_says_that_the_push_is_another_call() {
+    let call = Call::PushRefs {};
+    assert_lines(
+        &call,
+        &[
+            ("can", "Read-only"),
+            (
+                "detail",
+                "It only lists the branches. The push itself needs its own approval.",
+            ),
+            ("permissions", "contents:write"),
+            (
+                "detail",
+                "This is the first request of a git push: for the list of branches and tags. It \
+                 changes nothing.",
+            ),
+            (
+                "detail",
+                "GitHub gives this list only to a token that may write. Warden uses the token for \
+                 this request alone, and the launcher never gets it.",
+            ),
+        ],
+        &[(
+            "call (from the launcher)",
+            "list of branches for a git push",
+        )],
+    );
+    let access = stored(&call);
+    assert!(!super::hides_body(&call));
+    assert_eq!(modifies(&access, None), None);
+    assert_eq!(
+        summary(&access),
+        "list of branches for a git push to example/service"
+    );
+}
+
 /// The permission comes from the route. What the body says is not known.
 #[test]
 fn a_body_that_was_not_given_is_a_claim() {

@@ -288,20 +288,22 @@ impl Enrolment {
         if of_it.clone().next().is_none() {
             return Err(NotEnrolled::Repository);
         }
-        let row_of = |needed: &str| {
-            of_it
-                .clone()
-                .find(|e| matches!(&e.may_ask, MayAsk::Github { right } if right == needed))
-        };
+        let first = |lets: &dyn Fn(&MayAsk) -> bool| of_it.clone().find(|e| lets(&e.may_ask));
         let row = match action {
             CallAction::Github { right, .. } => {
+                let row_of = |needed: &str| {
+                    first(&|may| matches!(may, MayAsk::Github { right } if right == needed))
+                };
                 let rows: Option<Vec<_>> = right.split(',').map(row_of).collect();
                 rows.and_then(|rows| rows.into_iter().max_by_key(|row| row.revision))
             }
-            // Not by the permission to read the contents, which is for calls of the API.
-            CallAction::Fetch {} => of_it
-                .clone()
-                .find(|e| matches!(e.may_ask, MayAsk::Fetch {})),
+            // These are not by a permission on the contents, which is for calls of the API.
+            CallAction::Fetch {} => first(&|may| matches!(may, MayAsk::Fetch {})),
+            CallAction::PushRefs {} => first(&|may| matches!(may, MayAsk::Push { .. })),
+            // A prefix ends in `/`, so it is of whole segments.
+            CallAction::Push { branch } => first(
+                &|may| matches!(may, MayAsk::Push { prefix } if branch.starts_with(prefix.as_str())),
+            ),
         };
         row.ok_or(NotEnrolled::Permission)
     }

@@ -84,6 +84,11 @@ const DESCRIPTION: Told = Told {
              for that",
 };
 
+/// Of the description of a push that nobody can approve.
+const NOT_PUSHED: &str = "a push creates or moves one branch to another commit, with a pack of 32 \
+                          bytes to 16 MiB. It deletes none, and warden takes none to main, master, \
+                          trunk, production, release, releases or stable, or below these";
+
 impl Told {
     /// The answer to a body that is refused by `failure`: the status is that of a delegate's, and
     /// the reason its code.
@@ -104,6 +109,7 @@ impl Told {
                 let why = "warden asks GitHub for JSON only: leave out `accept`";
                 Refused::Coded(StatusCode::BAD_REQUEST, "media_type", why.to_owned())
             }
+            NotDescribed::Push => invalid(NOT_PUSHED.to_owned()),
             NotDescribed::Failed(failure) => self.refused(failure),
         }
     }

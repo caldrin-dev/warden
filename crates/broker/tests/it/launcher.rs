@@ -16,6 +16,7 @@ mod kinds;
 mod launches;
 mod ledger;
 mod lookups;
+mod push;
 
 /// The agent that asks to trust an app.
 const AGENT: &str = "build-agent";

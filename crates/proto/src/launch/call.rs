@@ -130,10 +130,15 @@ const PATH_MAX: usize = 512;
 const QUERY_MAX: usize = 4096;
 /// Longest list of rights of a call, in bytes.
 const RIGHTS_MAX: usize = 1024;
+/// Longest name of a branch, in bytes.
+const BRANCH_MAX: usize = 240;
 /// Longest that an answer about a call is held back, in seconds.
 const WAIT_MAX: u8 = 30;
+/// Longest name of the branch of a push that an app describes, in bytes: with a longer one an
+/// approval page has no room beside its buttons to say that the commits are not shown.
+const PUSHED_MAX: usize = 120;
 
-// The broker's own checks of a call start with the four that follow, and add their stricter rules.
+// The broker's own checks of a call start with those that follow, and add their stricter rules.
 
 /// Whether a call of GitHub's API can have this method.
 #[must_use]
@@ -177,6 +182,36 @@ pub fn is_rights(rights: &str) -> bool {
         })
 }
 
+/// Whether `branch` has the form of the name of a branch, without `refs/heads/`. The push that an
+/// app describes has a shorter one, and the broker takes none that starts as a main or a release
+/// branch does.
+#[must_use]
+pub fn is_branch(branch: &str) -> bool {
+    branch.len() <= BRANCH_MAX
+        && !branch.ends_with('.')
+        && !branch.contains("..")
+        && !branch.eq_ignore_ascii_case("HEAD")
+        && !branch.starts_with('-')
+        && branch.split('/').all(|part| {
+            !part.is_empty()
+                && !part.starts_with('.')
+                && !part.to_ascii_lowercase().ends_with(".lock")
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        })
+}
+
+/// Whether `id` has the form of the ID of a commit, 40 lower-case hexadecimal characters. That of
+/// no commit, 40 zeros, has it too.
+#[must_use]
+pub fn is_commit(id: &str) -> bool {
+    id.len() == 40
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
 /// The error if a part does not hold says `why`, without the part.
 const fn check(holds: bool, why: &'static str) -> Result<(), ParseError> {
     if holds { Ok(()) } else { Err(invalid(why)) }
@@ -212,6 +247,25 @@ fn check_right(right: &str) -> Result<(), ParseError> {
     )
 }
 
+fn check_branch(branch: &str) -> Result<(), ParseError> {
+    check(
+        branch.len() <= PUSHED_MAX && is_branch(branch),
+        "branch must be the name of a branch: at most 120 ASCII letters, digits or ._-/, and one \
+             that git takes",
+    )
+}
+
+fn check_commit(id: &str) -> Result<(), ParseError> {
+    check(
+        is_commit(id),
+        "old and new must be 40 lower-case hexadecimal characters",
+    )
+}
+
+fn check_pack(pack: &Shown) -> Result<(), ParseError> {
+    check(pack.text.is_none(), "a pack has no text")
+}
+
 /// Reads a string that passes `check`.
 fn read<'de, D: Deserializer<'de>>(
     input: D,
@@ -236,6 +290,20 @@ fn query<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
 
 fn right<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
     read(input, check_right)
+}
+
+fn branch<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    read(input, check_branch)
+}
+
+fn commit<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    read(input, check_commit)
+}
+
+fn pack<'de, D: Deserializer<'de>>(input: D) -> Result<Shown, D::Error> {
+    let pack = Shown::deserialize(input)?;
+    check_pack(&pack).map_err(de::Error::custom)?;
+    Ok(pack)
 }
 
 fn wait<'de, D: Deserializer<'de>>(input: D) -> Result<u8, D::Error> {
@@ -272,6 +340,23 @@ pub enum Call {
     /// One request of a git fetch. What it asks git for is not shown, only that it can change
     /// nothing. The approval is still of its exact bytes, by [`CreateCall::digest`].
     Fetch {},
+    /// The list of branches and tags that git gives to whoever is about to push. Its bytes are also
+    /// those that ask for the list of a fetch, so only this says which of the two was approved.
+    PushRefs {},
+    /// One update of one branch by a git push. What the commits hold is not shown.
+    Push {
+        /// Without `refs/heads/`.
+        #[serde(deserialize_with = "branch")]
+        branch: String,
+        /// The commit that the branch is at. It is 40 zeros for a branch that the push creates.
+        #[serde(deserialize_with = "commit")]
+        old: String,
+        #[serde(deserialize_with = "commit")]
+        new: String,
+        /// The commits and files as git packs them. It never has a text.
+        #[serde(deserialize_with = "pack")]
+        pack: Shown,
+    },
 }
 
 impl Call {
@@ -279,7 +364,8 @@ impl Call {
     /// and read again.
     ///
     /// # Errors
-    /// If a part does not have its form, or the body has a text that is not that of its bytes.
+    /// If a part does not have its form, the body has a text that is not that of its bytes, or a pack
+    /// has one.
     pub fn check(&self) -> Result<(), ParseError> {
         match self {
             Self::Github {
@@ -295,7 +381,18 @@ impl Call {
                 check_right(right)?;
                 body.check()
             }
-            Self::Fetch {} => Ok(()),
+            Self::Fetch {} | Self::PushRefs {} => Ok(()),
+            Self::Push {
+                branch,
+                old,
+                new,
+                pack,
+            } => {
+                check_branch(branch)?;
+                check_commit(old)?;
+                check_commit(new)?;
+                check_pack(pack)
+            }
         }
     }
 
@@ -314,6 +411,10 @@ impl Call {
                 right: right.clone(),
             },
             Self::Fetch {} => CallAction::Fetch {},
+            Self::PushRefs {} => CallAction::PushRefs {},
+            Self::Push { branch, .. } => CallAction::Push {
+                branch: branch.clone(),
+            },
         }
     }
 }
@@ -332,6 +433,12 @@ pub enum CallAction {
         right: String,
     },
     Fetch {},
+    PushRefs {},
+    Push {
+        /// Without `refs/heads/`.
+        #[serde(deserialize_with = "branch")]
+        branch: String,
+    },
 }
 
 impl CallAction {
@@ -339,7 +446,9 @@ impl CallAction {
     #[must_use]
     pub const fn provider_name(&self) -> &'static str {
         match self {
-            Self::Github { .. } | Self::Fetch {} => "GitHub",
+            Self::Github { .. } | Self::Fetch {} | Self::PushRefs {} | Self::Push { .. } => {
+                "GitHub"
+            }
         }
     }
 
@@ -349,6 +458,8 @@ impl CallAction {
         match self {
             Self::Github { right, .. } => right,
             Self::Fetch {} => "contents:read",
+            // GitHub gives the list of a push only to whoever may write.
+            Self::PushRefs {} | Self::Push { .. } => "contents:write",
         }
     }
 }

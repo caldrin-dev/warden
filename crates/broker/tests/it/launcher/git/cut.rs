@@ -138,7 +138,7 @@ async fn is_cut(cut: Cut) {
 }
 
 /// That `body` ends in an error, and gives nothing of git's rest before that.
-async fn ends_in_error(mut body: Body) {
+pub(in crate::launcher) async fn ends_in_error(mut body: Body) {
     loop {
         match body.frame().await {
             Some(Ok(frame)) => {

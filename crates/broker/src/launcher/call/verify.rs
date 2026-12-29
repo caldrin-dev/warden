@@ -1,7 +1,7 @@
 //! Whether the bytes that an app hands over make the call that the owner approved. Only here are
 //! the parts checked that the app claimed while the broker did not have them.
 
-use warden_broker_proto::launch::call::{Call, CallAccess};
+use warden_broker_proto::launch::call::{Call, CallAccess, CallAction, Shown};
 use warden_broker_proto::operation::Digest;
 
 use super::read;
@@ -49,8 +49,8 @@ pub(crate) fn verify(
     let mut without_text = with_text.clone();
     match &mut without_text {
         Call::Github { body, .. } => body.text = None,
-        // `read` makes none, and it has no text.
-        Call::Fetch {} => {}
+        // `read` makes none, and they have no text.
+        Call::Fetch {} | Call::PushRefs {} | Call::Push { .. } => {}
     }
     let found = [with_text, without_text].into_iter().find_map(|shown| {
         let commitment = access.live_commitment(&shown, bytes).ok()?;
@@ -64,18 +64,43 @@ pub(crate) fn verify(
     })
 }
 
-/// As [`verify`], for a fetch: what the live scope has of it, if `bytes` are those that the owner
-/// approved. The owner was told that they only read, and only here is that checked.
+/// As [`verify`], for a request of git: what the live scope has of it, if `bytes` are those that the
+/// owner approved. The owner was told that a fetch only reads, and to which branch a push goes with
+/// which commits, and only here is that checked.
 ///
 /// # Errors
 /// As for [`verify`].
-pub(crate) fn verify_fetch(
+pub(crate) fn verify_git(
     access: &CallAccess,
     approved: Option<&Digest>,
     bytes: &[u8],
 ) -> Result<Digest, Failure> {
-    git::check_fetch(bytes).map_err(|_| Failure::Invalid)?;
-    let commitment = access.live_commitment(&Call::Fetch {}, bytes);
+    let derived = match &access.action {
+        CallAction::Github { .. } => return Err(Failure::Invalid),
+        CallAction::Fetch {} => {
+            git::check_fetch(bytes).map_err(|_| Failure::Invalid)?;
+            Call::Fetch {}
+        }
+        CallAction::PushRefs {} => {
+            if !git::is_advertise(bytes) {
+                return Err(Failure::Invalid);
+            }
+            Call::PushRefs {}
+        }
+        // Its branch is compared with the stored one below, with all else that was shown.
+        CallAction::Push { .. } => {
+            let change = git::change_of(bytes).map_err(|_| Failure::Invalid)?;
+            let mut pack = Shown::of(change.pack);
+            pack.text = None;
+            Call::Push {
+                branch: change.branch.to_owned(),
+                old: change.old.to_owned(),
+                new: change.new.to_owned(),
+                pack,
+            }
+        }
+    };
+    let commitment = access.live_commitment(&derived, bytes);
     commitment
         .ok()
         .filter(|commitment| approved == Some(commitment))

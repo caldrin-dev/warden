@@ -61,6 +61,42 @@ fn a_call_needs_a_row_of_its_right_and_level() {
     }
 }
 
+/// The first row that has the branch stands for it, so another one that also has it does not change
+/// what the owner was asked by.
+#[test]
+fn a_push_needs_a_row_whose_prefix_the_branch_has() {
+    let prefix = |prefix: &str| MayAsk::Push {
+        prefix: prefix.to_owned(),
+    };
+    let enrolled = enrolment(vec![
+        (SERVICE, MayAsk::Fetch {}),
+        (SERVICE, github("contents:write")),
+        (SERVICE, prefix("fix/a/")),
+        (SERVICE, prefix("topic/")),
+        (SERVICE, prefix("topic/a/")),
+    ]);
+    let covered = |action: CallAction| {
+        let row = enrolled.covers(&repository(SERVICE), &action);
+        row.map(|row| row.revision)
+    };
+    for (branch, revision) in [
+        ("topic/a", Ok(4)),
+        ("topic/a/b", Ok(4)),
+        ("fix/a/b", Ok(3)),
+        ("fix/a", Err(NotEnrolled::Permission)),
+        ("fix/ab", Err(NotEnrolled::Permission)),
+        ("topicx/a", Err(NotEnrolled::Permission)),
+        ("Topic/a", Err(NotEnrolled::Permission)),
+        ("other/topic/a", Err(NotEnrolled::Permission)),
+    ] {
+        let push = CallAction::Push {
+            branch: branch.to_owned(),
+        };
+        assert_eq!(covered(push), revision, "{branch}");
+    }
+    assert_eq!(covered(CallAction::PushRefs {}), Ok(3));
+}
+
 #[test]
 fn a_row_is_of_one_repository() {
     let enrolled = enrolment(vec![

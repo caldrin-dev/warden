@@ -91,13 +91,14 @@ pub(crate) async fn send_github(
     progress.sent(result)
 }
 
-/// Send the fetch that `data` makes once, for the approval that `guard` watches and whose request
-/// stores `access`, and pass git's answer on to `frames` as it comes. `began` is called once git
-/// answered, before the first frame.
+/// Send the request of git that `data` makes once, for the approval that `guard` watches and whose
+/// request stores `access`, and pass git's answer on to `frames` as it comes. `began` is called once
+/// git answered, before the first frame. Which service of git gets it is what was approved, as the
+/// bytes that ask for the branches are the same for both.
 ///
 /// This ends once the last frame was taken, or whoever takes them is gone: what is still to be
 /// taken can be withheld. Its answer has the status of git's.
-pub(crate) async fn send_fetch(
+pub(crate) async fn send_git(
     guard: Guard<'_>,
     access: Arc<CallAccess>,
     data: Bytes,
@@ -105,16 +106,24 @@ pub(crate) async fn send_fetch(
     frames: &mpsc::Sender<git::Frame>,
 ) -> Sent<u16> {
     let progress = Arc::new(Progress::default());
+    let service = match &access.action {
+        CallAction::Github { .. } => None,
+        CallAction::Fetch {} => Some((git::Direction::Fetch, Action::Fetch {})),
+        CallAction::PushRefs {} | CallAction::Push { .. } => {
+            Some((git::Direction::Push, Action::Push {}))
+        }
+    };
     let grant = Use::Launch(LaunchUse {
         guard,
         access,
         progress: progress.clone(),
     });
-    let fetch = async {
-        if !grant.approves(grant.repository(), &Action::Fetch {}) {
+    let exchange = async {
+        let (direction, action) = service.ok_or(Failure::Denied)?;
+        if !grant.approves(grant.repository(), &action) {
             return Err(Failure::Denied);
         }
-        let stream = git::open(&grant, data, git::Direction::Fetch).await?;
+        let stream = git::open(&grant, data, direction).await?;
         began(&stream);
         stream.pump(&grant, frames).await?;
         let all_taken = frames.reserve_many(frames.max_capacity()).await;
@@ -128,7 +137,7 @@ pub(crate) async fn send_fetch(
             progress.is_unknown.store(true, Ordering::SeqCst);
             Err(Failure::Unavailable)
         }
-        result = fetch => result,
+        result = exchange => result,
     };
     progress.sent(result)
 }
@@ -172,6 +181,8 @@ impl LaunchUse<'_> {
                 right: right.clone(),
             },
             CallAction::Fetch {} => Action::Fetch {},
+            // Neither says to which branch: `writable` does.
+            CallAction::PushRefs {} | CallAction::Push { .. } => Action::Push {},
         };
         *repository == self.access.repository
             && *repository == *self.repository()
@@ -188,8 +199,22 @@ impl LaunchUse<'_> {
         in_time(reading).await?.ok_or(Failure::Denied)
     }
 
-    /// The ID of the repository comes from the enrolment, if that is still the approved one.
-    pub(super) async fn github(&self) -> Result<GithubNeed, Failure> {
+    /// Whether `branch` is the one of the approved push, and the project may still push to it by the
+    /// entry that the owner was asked by.
+    pub(super) async fn writable(&self, branch: &str) -> Result<(), Failure> {
+        match &self.access.action {
+            CallAction::Push { branch: approved } if approved == branch => {
+                self.enrolled_id().await.map(drop)
+            }
+            CallAction::Push { .. }
+            | CallAction::PushRefs {}
+            | CallAction::Fetch {}
+            | CallAction::Github { .. } => Err(Failure::Denied),
+        }
+    }
+
+    /// The ID of the repository, from the enrolment, if that is still the approved one.
+    async fn enrolled_id(&self) -> Result<u64, Failure> {
         let access = &self.access;
         let mut conn = self.state().pool.acquire().await?;
         let enrolment = enrolment::read(&mut conn, &access.app, &access.project).await?;
@@ -199,7 +224,11 @@ impl LaunchUse<'_> {
             .and_then(|enrolment| enrolment.covers(&access.repository, &access.action).ok())
             .filter(|row| call::authority(row, &access.action) == self.guard.scope().authority)
             .ok_or(Failure::Denied)?;
-        let repository_id = row.repository_id.ok_or(Failure::Denied)?;
+        row.repository_id.ok_or(Failure::Denied)
+    }
+
+    pub(super) async fn github(&self) -> Result<GithubNeed, Failure> {
+        let repository_id = self.enrolled_id().await?;
         let (app, rights) = self.app().await?;
         Ok(GithubNeed {
             repository_id,

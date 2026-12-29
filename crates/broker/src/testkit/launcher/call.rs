@@ -55,6 +55,17 @@ fn commitment(access: &CallAccess) -> Digest {
             body: Shown::of(b""),
         },
         CallAction::Fetch {} => Call::Fetch {},
+        CallAction::PushRefs {} => Call::PushRefs {},
+        CallAction::Push { branch } => Call::Push {
+            branch,
+            old: "b".repeat(40),
+            new: "a".repeat(40),
+            pack: {
+                let mut pack = Shown::of(b"PACK");
+                pack.text = None;
+                pack
+            },
+        },
     };
     access.commitment(&shown).expect("a call")
 }
