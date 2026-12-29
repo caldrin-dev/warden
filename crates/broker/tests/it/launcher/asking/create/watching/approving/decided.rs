@@ -154,6 +154,30 @@ async fn an_app_gives_up_its_approved_call() {
     assert_eq!(ends(&broker).await, [(json!("revoked"), json!("agent"))]);
 }
 
+/// The owner finds the approval on Access, and takes it back there.
+#[tokio::test]
+async fn the_owner_revokes_an_approved_call() {
+    let broker = TestBroker::new().await;
+    let (_, launch) = with_calls(&broker, "desk-app").await;
+    let (operation, request) = approved(&broker, &launch).await;
+    let revoke = format!("/requests/{request}/revoke");
+    let access = broker.get("/grants").await;
+    assert_eq!(access.status, StatusCode::OK, "{}", access.body);
+    assert!(access.body.contains("desk-app"), "{}", access.body);
+    assert!(access.body.contains(request.as_str()), "{}", access.body);
+    let answer = broker.post_json(&revoke, &json!({})).await;
+    assert!(answer.status.is_success(), "{}", answer.body);
+
+    let told = told(&broker, &launch, &operation).await;
+    assert_eq!(told["status"], "revoked");
+    assert_eq!(told["ended"]["by"], "owner");
+    assert_eq!(told["use_before"], Value::Null);
+    assert_eq!(ends(&broker).await, [(json!("revoked"), json!("owner"))]);
+    let history = broker.get("/history").await.body;
+    let label = "Session (from the launcher)";
+    assert!(history.contains(label), "{history}");
+}
+
 #[tokio::test]
 async fn the_end_of_its_launch_ends_an_approved_call() {
     for (what, by) in [
