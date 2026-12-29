@@ -35,7 +35,7 @@ fn permissions(permissions: &Permissions, details: &[&str]) -> Html {
         @if let Permissions::Claimed(line) = permissions { (sent(line)) }
         div.field.tight {
             @if let Permissions::Read(line) = permissions {
-                span { (line.heading()) }
+                strong { (line.heading()) }
                 code { bdi { (line.value) } }
             }
             @for detail in details { span.detail { (detail) } }

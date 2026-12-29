@@ -21,7 +21,7 @@ LARGE = 1.5
 # The names of the warnings that are out of sight although a button that approves is not.
 UNSEEN = """() => {
   const WARNINGS = '.danger-note, .badge.modify, .sensitive-line, .sensitive-note[role="note"], .replaces, '
-    + '.app-key, .app-standing';
+    + '.app-key, .app-standing, .call-length';
   const seen = (node, points) => {
     const box = node.getBoundingClientRect();
     return points.every(([x, y]) => {

@@ -129,9 +129,10 @@
 
   /** What an approval page warns of. The sensitive line of a GitHub token stands for the note
    *  with the details, which follows its list. The key of an app and what warden knows of the app
-   *  are what the owner has to check, so they must be in view like a warning. */
+   *  are what the owner has to check, so they must be in view like a warning. So must the line that
+   *  says how long the call of an app is, as it says that there is more to read. */
   const WARNINGS = '.danger-note, .badge.modify, .sensitive-line, .sensitive-note[role="note"], .replaces, '
-    + '.app-key, .app-standing';
+    + '.app-key, .app-standing, .call-length';
 
   /** Lets the decision follow the rest of the page if a warning would be out of sight while the
    *  buttons are not: under the pinned panel, or below the screen beside it. It then has to be

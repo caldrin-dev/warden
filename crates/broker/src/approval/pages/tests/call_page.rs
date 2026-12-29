@@ -9,6 +9,7 @@ use warden_broker_proto::operation::{Digest, Operation, Principal, Scope};
 use warden_broker_proto::signing::Audience;
 use warden_broker_proto::{Access, CreateRequest, Goal, SessionLabel, Window, is_hidden_char};
 
+use super::super::super::SCRIPT;
 use super::super::{approve, pending as pending_page};
 use super::{Destination, LinkHosts, NOW, PendingEntry, PendingView, agent, goal, id, pending};
 use crate::api::launch::{AppCall, Reviews};
@@ -289,6 +290,65 @@ fn the_page_is_bound_to_the_operation() {
         page.contains(&format!("{of_bytes}<code>{}</code>", access.digest)),
         "{page}"
     );
+}
+
+/// What the call is comes first, and what only warden's technical details need comes last.
+#[test]
+fn the_page_has_its_lines_in_their_order() {
+    let hidden_mutation = github("POST", "/graphql", "", "issues:write", hidden(b"nine byte"));
+    let (warning, claimed) = ("class=\"danger-note\"", "Permissions (from the launcher)");
+    for (call, warning, permissions) in [
+        (issue(Shown::of(BODY.as_bytes())), None, ">Permissions<"),
+        (issue(hidden(b"nine byte")), Some(warning), ">Permissions<"),
+        (hidden_mutation, Some(warning), claimed),
+    ] {
+        let page = page_of(&view(call)).into_string();
+        let order = [
+            "<h1>",
+            "class=\"badge modify\"",
+            ">Call (from the launcher)<",
+        ]
+        .into_iter()
+        .chain(warning)
+        .chain([
+            ">Session (from the launcher)<",
+            ">Project (from the launcher)<",
+            ">Body (from the launcher)<",
+            permissions,
+            ">Approves<",
+            ">Technical details<",
+            ">Project ID<",
+            "class=\"fingerprint\"",
+            "id=\"approve\"",
+        ]);
+        let mut rest = page.as_str();
+        for part in order {
+            let Some((_, after)) = rest.split_once(part) else {
+                panic!("{part} is not next: {rest}");
+            };
+            rest = after;
+        }
+    }
+}
+
+/// The panel stays pinned whatever the length of the call, which the page says where the script
+/// keeps it in view. The size and the hash of a hidden body are no part of what is sent.
+#[test]
+fn a_long_call_scrolls_beside_its_decision() {
+    let line = |length: usize| format!("This call has {length} characters. Scroll to read all");
+    let sent = "POST ".len() + ISSUES.len();
+    let page = page_of(&view(issue(Shown::of(BODY.as_bytes())))).into_string();
+    let said = line(sent + BODY.chars().count());
+    let boxed = format!("<div class=\"field target call-length\"><strong>{said}");
+    assert!(page.contains(&boxed), "{said}: {page}");
+    let page = page_of(&view(issue(hidden(BODY.as_bytes())))).into_string();
+    assert!(!page.contains("Scroll to read"), "{page}");
+    for (name, page) in pages() {
+        assert!(!page.into_string().contains("unpinned"), "{name}");
+    }
+    let (_, watched) = SCRIPT.split_once("const WARNINGS = ").unwrap();
+    let (watched, _) = watched.split_once(';').unwrap();
+    assert!(watched.contains(".call-length"), "{watched}");
 }
 
 #[test]

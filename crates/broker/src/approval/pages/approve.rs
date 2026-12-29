@@ -153,9 +153,8 @@ pub(in crate::approval) fn for_identity(
     let of_app = app_call_in(view);
     let is_single =
         is_app || of_app.is_some() || call.is_some_and(|(access, _)| !access.deployment);
-    // The body of an app's call is mostly longer than what a pinned panel leaves in view.
-    let unpins = of_app.is_some()
-        || call.is_some_and(|(access, review)| operation_details::unpins(access, review));
+    // For the call of an app, the script looks whether its names leave room above the panel.
+    let unpins = call.is_some_and(|(access, review)| operation_details::unpins(access, review));
     let content = html! {
         main.split.unpinned[unpins]
             #approval data-target=(view.destination_digest()) data-keep=[choose::keep(view)]
