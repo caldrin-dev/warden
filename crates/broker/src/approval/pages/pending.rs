@@ -8,13 +8,14 @@ use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::{Access, Id};
 
 use super::{
-    Chip, Nav, REASON_OF_APP, can_modify_badge, clock, commit_signing, destination_access,
-    empty_icon, end_state_parts, fingerprint_forms, github_token, icon, is_of_app, key_icon,
-    layout, modify_line, operation_details, release, server_clock, stated_fields, trusted_app,
-    unreadable, window_words,
+    Chip, Nav, app_call, can_modify_badge, clock, commit_signing, destination_access, empty_icon,
+    end_state_parts, fingerprint_forms, github_token, icon, is_of_app, key_icon, layout,
+    modify_line, operation_details, release, server_clock, stated_fields, trusted_app, unreadable,
+    window_words,
 };
 use crate::approval::api_scope;
 use crate::approval::words::ONE_CALL;
+use crate::launcher::words::{session_heading, summary as call_summary, waiting};
 use crate::operation::permission::{Permission, summary, summary_ahead};
 use crate::requests::{Destination, LinkHosts, PendingEntry, PendingList, PendingSet, is_unusable};
 
@@ -29,7 +30,7 @@ fn subject(access: &Access) -> String {
             repository, tag, ..
         } => format!("release {tag} of {repository}"),
         Access::Operation(call) => summary(call),
-        Access::Call(call) => crate::launcher::words::summary(call),
+        Access::Call(call) => call_summary(call),
         Access::Permission(permission) => summary_ahead(permission),
         Access::TrustedApp(asked) => asked.summary(),
     }
@@ -51,7 +52,13 @@ fn access(entry: &PendingEntry, now: i64) -> Html {
         div.field.tight {
             @match &entry.destination {
                 Some(destination) => (destination_access(&entry.agent, &entry.request, destination, None, now)),
-                None => (stored_access(entry)),
+                None => @if let Access::Call(call) = &entry.request.access {
+                    // It names no policy, and its request says what it can do.
+                    (app_call::warning(call, None))
+                    (app_call::access(call))
+                } @else {
+                    (stored_access(entry))
+                },
             }
         }
     }
@@ -122,7 +129,11 @@ fn card(entry: &PendingEntry, hosts: &LinkHosts, now: i64) -> Html {
                 @if let Access::Operation(call) = &entry.request.access {
                     (operation_details::whole_path(call))
                 } @else if let Access::Call(call) = &entry.request.access {
-                    (crate::launcher::words::waiting(call))
+                    @let held = match &entry.destination {
+                        Some(Destination::Call(held)) => Some(held.call()),
+                        _ => None,
+                    };
+                    (waiting(call, held))
                 }
                 (stated_fields(&entry.request, hosts))
                 @if let Some(destination) = &entry.destination {
@@ -151,7 +162,7 @@ fn reason(entry: &PendingEntry) -> Html {
         div.field.reason {
             span {
                 @if is_of_app(&entry.request.access) {
-                    (REASON_OF_APP)
+                    (session_heading())
                 } @else {
                     "Agent’s reason"
                 }
@@ -212,6 +223,13 @@ fn marks(entry: &PendingEntry, permissions: Option<&PermissionSet>) -> Html {
         (Destination::Operation(_), _) => {
             if let Access::Operation(call) = &entry.request.access {
                 operation_details::stored_warning(call)
+            } else {
+                html! {}
+            }
+        }
+        (Destination::Call(held), _) => {
+            if let Access::Call(call) = &entry.request.access {
+                app_call::warning(call, Some(held.call()))
             } else {
                 html! {}
             }

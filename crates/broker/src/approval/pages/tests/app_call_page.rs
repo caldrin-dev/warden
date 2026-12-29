@@ -7,10 +7,11 @@ use warden_broker_proto::{Access, CreateRequest, Goal, Window};
 
 use super::super::{history, not_held, pending};
 use super::{
-    Destination, HistoryEntry, LinkHosts, NOW, PendingEntry, agent, fingerprint, goal,
-    history_entries, id, long_goal, operation_fixtures,
+    HistoryEntry, LinkHosts, NOW, PendingEntry, agent, fingerprint, goal, history_entries, id,
+    long_goal, operation_fixtures,
 };
 use crate::operation::EndedBy;
+use crate::requests::NOT_HELD;
 use crate::requests::history::Details;
 use crate::requests::{ActiveOperation, ActiveOperations, ApprovedCall, Ended, OperationState};
 
@@ -40,6 +41,10 @@ fn short() -> CallAccess {
     call("example/service", path, "issues:write", "service")
 }
 
+fn graphql() -> CallAccess {
+    call("example/service", "/graphql", "issues:write", "service")
+}
+
 /// The longest names of a repository, and a path of 512 bytes.
 fn long() -> CallAccess {
     let owner = "example-".repeat(5);
@@ -67,7 +72,7 @@ fn waiting(access: CallAccess, goal: Goal) -> PendingEntry {
         id: id(1),
         agent: agent(APP),
         fingerprint: fingerprint(1),
-        destination: Some(Destination::Operation(access.digest.clone())),
+        destination: None,
         request: request(access, goal),
         expires_at: NOW + 240,
     }
@@ -134,6 +139,15 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
             "pending-app-call-long",
             pending(&[waiting(long(), long_goal())], &hosts, NOW),
         ),
+        (
+            "pending-app-call-graphql",
+            pending(&[waiting(graphql(), goal(WHY))], &hosts, NOW),
+        ),
+        ("grants-app-call-graphql", access(graphql(), goal(WHY))),
+        (
+            "history-app-call-graphql",
+            history(&[past(graphql(), goal(WHY), "approved", None)], &hosts),
+        ),
         ("grants-app-call", access(short(), goal(WHY))),
         ("grants-app-call-long", access(long(), long_goal())),
         ("history-app-call-waiting", of(0)),
@@ -145,19 +159,13 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
             "history-app-call-long",
             history(&[past(long(), long_goal(), "approved", None)], &hosts),
         ),
-        (
-            "approve-app-call-not-held",
-            not_held(
-                "The broker does not hold this call, so it cannot be approved. The app can ask \
-                 again.",
-            ),
-        ),
+        ("approve-app-call-not-held", not_held(NOT_HELD)),
     ]
 }
 
 /// The header of the table says "Agent" and "Goal", as most rows are of agents.
 #[test]
-fn history_says_that_a_call_is_of_an_app_and_whose_reason_it_has() {
+fn history_says_that_a_call_is_of_an_app_and_of_which_session() {
     let mut entries = history_entries();
     let of_agents = history(&entries, &LinkHosts::default()).into_string();
     entries.push(past(short(), goal(WHY), "denied", None));
@@ -165,7 +173,7 @@ fn history_says_that_a_call_is_of_an_app_and_whose_reason_it_has() {
     let row = html.rsplit("<tr>").next().unwrap();
     for said in [
         r#"<td class="who" data-label="Trusted app"><bdi>desk-app</bdi><span class="detail">Trusted app<br>"#,
-        r#"<td data-label="Reason (from the launcher)">"#,
+        r#"<td><div class="field reason"><span>Session (from the launcher)</span><bdi class="said">"#,
     ] {
         assert!(row.contains(said), "{said}: {row}");
         assert_eq!(html.matches(said).count(), 1, "{said}: {html}");
@@ -174,6 +182,58 @@ fn history_says_that_a_call_is_of_an_app_and_whose_reason_it_has() {
     for label in ["Agent", "Goal"] {
         let label = format!(r#"data-label="{label}""#);
         assert!(!row.contains(&label), "{label}: {row}");
+    }
+}
+
+/// Only the body of a GraphQL call shows which permissions it needs, and none of these pages has
+/// it. They do not know whether the owner was shown it.
+#[test]
+fn a_graphql_call_that_is_not_held_has_permissions_that_nothing_confirms() {
+    let mut found = 0;
+    for (name, page) in pages() {
+        let Some((_, call)) = name.split_once("-app-call") else {
+            continue;
+        };
+        let html = page.into_string();
+        // The refusal shows no call.
+        if call == "-not-held" {
+            continue;
+        }
+        let claims = call == "-graphql";
+        found += usize::from(claims);
+        let said = [
+            "May modify: not known without the body",
+            "<div>Permissions (not confirmed here, as Warden does not keep the body) <code>",
+        ];
+        assert!(!html.contains("Permissions (from the launcher)"), "{html}");
+        for said in said {
+            assert_eq!(html.contains(said), claims, "{name}: {said}: {html}");
+        }
+        let read = "<div>Permissions <code>";
+        assert_eq!(html.contains(read), !claims, "{name}: {html}");
+        assert_eq!(
+            html.contains("Can modify: issues"),
+            !claims && call != "-long",
+            "{name}: {html}"
+        );
+    }
+    assert_eq!(found, 3);
+}
+
+/// What the launcher calls its session does not stand as a sentence of warden's.
+#[test]
+fn every_page_says_that_the_session_is_from_the_launcher() {
+    for page in [
+        pending(&[waiting(short(), goal(WHY))], &LinkHosts::default(), NOW),
+        access(short(), goal(WHY)),
+        history(
+            &[past(short(), goal(WHY), "approved", None)],
+            &LinkHosts::default(),
+        ),
+    ] {
+        let html = page.into_string();
+        let family = r#"<div class="field reason"><span>Session (from the launcher)</span>"#;
+        assert_eq!(html.matches(family).count(), 1, "{html}");
     }
 }
 

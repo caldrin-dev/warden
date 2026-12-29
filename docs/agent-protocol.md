@@ -705,7 +705,8 @@ can close its own launch after policy removal while still enrolled.
 #### Launches of a trusted app
 
 A [trusted app](launchers.md#launches) with the role `launcher` registers launches of its own. A launch gives no
-access. A call of it can be [described](#describing-a-call), asked for, watched and withdrawn, and nobody can approve one yet. Bodies are JSON with `Content-Type: application/json`.
+access. A call of it can be [described](#describing-a-call), asked for, watched and withdrawn. The owner can [approve or deny
+it](launchers.md#deciding-a-call), and nothing sends an approved one yet. Bodies are JSON with `Content-Type: application/json`.
 Unlike on other routes, an unknown field is refused. The launch protocol of these routes is `3`. The
 `launch_protocol` of [`/v1/info`](#get-v1info) is that of `warden launch`, and says nothing about them.
 
@@ -718,6 +719,10 @@ Unlike on other routes, an unknown field is refused. The launch protocol of thes
 | `POST /v1/launch/create` | The launch's credential | That description, `generation` and `nonce` | 200 with [what became of it](launchers.md#asking-for-a-call) |
 | `POST /v1/launch/status` | The launch's credential | `{"generation":"…","operation":"…","wait":30}`, `wait` optional | 200 with [where the call stands](launchers.md#watching-and-withdrawing-a-call), after a change or `wait` seconds |
 | `POST /v1/launch/cancel` | The launch's credential | As for `status` | The same, once the call is withdrawn |
+
+`create` answers `waiting`, `refused`, or, for a nonce whose call was approved and can still be sent, `approved` with
+`use_before`. `status` and `cancel` answer [a status](launchers.md#watching-and-withdrawing-a-call); `approved` has
+`use_before`.
 
 `create`, `status` and `cancel` have the errors that [Launchers](launchers.md#asking-for-a-call) lists. An agent that calls
 them has [other bodies and answers](#launcher-operations).
@@ -1110,8 +1115,8 @@ permissions](#post-v1permissionsrequest) that names one is refused whole with
 `400 ask for a trusted app on its own`. Approving gives no grant. A `400` before the owner is asked if the
 proof is wrong, or the name or the key is taken: the message says which.
 
-The kind `call` is not an agent's to ask for. It is [one call of a trusted app](launchers.md#calls), and nobody
-can approve one yet. Here and at `POST /v1/permissions/request` it is refused with `400` and `a call is asked
+The kind `call` is not an agent's to ask for. It is [one call of a trusted app](launchers.md#calls), for its launch.
+Here and at `POST /v1/permissions/request` it is refused with `400` and `a call is asked
 for by a trusted app, for its launch`. `POST /v1/permissions/check` answers `200` with `impossible` and that
 reason. No agent sees such a call in any answer.
 

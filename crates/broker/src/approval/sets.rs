@@ -18,6 +18,7 @@ use super::{
     no_page, pages, passkey_error, permission, release, request_error,
 };
 use crate::AppState;
+use crate::relay::RelayEndpoint;
 use crate::requests::automatic::{REVIEWED_RULE_CHANGED, RulePlan};
 use crate::requests::{
     Chosen, Destination, Extent, Gives, LinkHash, NotPending, PendingView, RequestError, Requests,
@@ -178,13 +179,22 @@ async fn plan_for(requests: &Requests, view: &PendingView) -> Result<RulePlan, R
     requests.prepare_rule(&input, Some(view)).await
 }
 
+/// Whether `view` can be approved in a set: what its policy allows now. Never the call of a
+/// trusted app, which has no set. Its own page is the one way to approve it.
+pub(super) fn check(view: &PendingView, relay: Option<&RelayEndpoint>) -> Result<(), String> {
+    if matches!(view.destination, Destination::Call(_)) {
+        return Err("a launcher's call is approved on its own page".to_owned());
+    }
+    check_policy(view, relay)
+}
+
 /// What the page offers for `entry`. A rule that cannot be made does not keep the owner from
 /// deciding the request.
 async fn offer(requests: &Requests, entry: &SetEntry) -> Result<Offer, RequestError> {
     let Ok(view) = &entry.view else {
         return Ok(Err(String::new()));
     };
-    if check_policy(view, requests.relay()).is_err() {
+    if check(view, requests.relay()).is_err() {
         return Ok(Err(String::new()));
     }
     match plan_for(requests, view).await {
@@ -238,7 +248,7 @@ pub(super) async fn page(State(state): State<AppState>, Path(token): Path<String
 /// Why `entry` can only be left out.
 fn refusal(state: &AppState, entry: &SetEntry) -> Option<String> {
     match &entry.view {
-        Ok(view) => check_policy(view, state.requests.relay()).err(),
+        Ok(view) => check(view, state.requests.relay()).err(),
         Err(why) => Some(why.clone()),
     }
 }
@@ -341,7 +351,7 @@ async fn approve(
     rule: Option<&str>,
 ) -> Result<Approved, RequestError> {
     let view = entry.view.map_err(RequestError::Rejected)?;
-    check_policy(&view, requests.relay()).map_err(RequestError::Rejected)?;
+    check(&view, requests.relay()).map_err(RequestError::Rejected)?;
     check_window(&view, window)?;
     let plan;
     if let Some(shown) = rule {

@@ -129,33 +129,64 @@
 
   /** What an approval page warns of. The sensitive line of a GitHub token stands for the note
    *  with the details, which follows its list. The key of an app and what warden knows of the app
-   *  are what the owner has to check, so they must be in view like a warning. */
+   *  are what the owner has to check, so they must be in view like a warning. So must the line that
+   *  says that a part of the call of an app is out of sight. */
   const WARNINGS = '.danger-note, .badge.modify, .sensitive-line, .sensitive-note[role="note"], .replaces, '
-    + '.app-key, .app-standing';
+    + '.app-key, .app-standing, .call-length';
+
+  /** The height of a line of a call with the space around it. */
+  const A_LINE = 30;
 
   /** Lets the decision follow the rest of the page if a warning would be out of sight while the
    *  buttons are not: under the pinned panel, or below the screen beside it. It then has to be
-   *  passed on the way to them, whatever the size of the screen and of the text. Returns what
-   *  pins the panel again, for the receipt. */
+   *  passed on the way to them, whatever the size of the screen and of the text. Says so on the page
+   *  of an app's call if any part of that is out of sight. Returns what pins the panel again, for
+   *  the receipt. */
   const keepWarningsInView = (approval) => {
     // The server knows already that what this page names is too long for a pinned panel.
     if (approval.classList.contains('unpinned')) return () => {};
     const panel = approval.lastElementChild;
+    // The page of the call of an app says that there is more below, above the parts of the call.
+    const notice = approval.querySelector('.call-length');
+    const parts = [];
+    for (let part = notice?.nextElementSibling; part?.matches('.field, .danger-note'); part = part.nextElementSibling) {
+      parts.push(part);
+    }
+    const at = (node, edge) => node.getBoundingClientRect()[edge] + window.scrollY;
+    const uncut = () => { for (const part of parts) part.style.marginTop = ''; };
     let width = null;
     const look = () => {
       // A phone also changes its height, while it scrolls: the page must not move then.
       if (window.innerWidth === width || !document.getElementById('approve')) return;
       width = window.innerWidth;
       approval.classList.remove('unpinned');
+      uncut();
       const pinnedBelow = window.getComputedStyle(panel).bottom === '0px';
-      const fold = window.innerHeight - (pinnedBelow ? panel.offsetHeight : 0);
+      const fold = window.innerHeight - (pinnedBelow ? panel.getBoundingClientRect().height : 0);
+      if (notice) {
+        notice.hidden = true;
+        notice.hidden = at(parts.at(-1), 'bottom') <= fold;
+      }
       const hidden = [...approval.querySelectorAll(WARNINGS)].some((warning) =>
-        warning.getBoundingClientRect().bottom + window.scrollY > fold);
+        !warning.hidden && at(warning, 'bottom') > fold)
+        // Nor is there anything to decide on before the first line of the call.
+        || (notice && at(parts[0].lastElementChild, 'top') + A_LINE > fold);
       approval.classList.toggle('unpinned', hidden);
+      if (!notice) return;
+      notice.querySelector('.at-end').hidden = !hidden;
+      // A part of which only the edge would show starts under the panel.
+      const cut = parts.find((part) => at(part, 'bottom') > fold);
+      const seen = cut ? fold - at(cut, 'top') : 0;
+      if (!hidden && seen > 0 && seen < A_LINE) {
+        cut.style.marginTop = `${parseFloat(window.getComputedStyle(cut).marginTop) + seen + 1}px`;
+      }
     };
     look();
     window.addEventListener('resize', look);
-    return () => approval.classList.remove('unpinned');
+    return () => {
+      approval.classList.remove('unpinned');
+      uncut();
+    };
   };
 
   const setupApproval = () => {
@@ -208,6 +239,7 @@
       // What approving would allow, or change for an app: that is settled now.
       approval.querySelector('.receipt-row')?.remove();
       approval.querySelector('.app-standing')?.remove();
+      approval.querySelector('.call-length')?.remove();
       return status;
     };
 

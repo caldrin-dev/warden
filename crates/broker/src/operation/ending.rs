@@ -274,6 +274,33 @@ pub(crate) async fn stop_agent(
     Ok(stopped_events(&stopped, by)?)
 }
 
+/// Stop in `tx`, at `now`, the approved call that the launch `generation` of `who` asked for with
+/// `request` and gives up, if it was not sent. Returns the audit entry for that.
+///
+/// # Errors
+/// Storage failures.
+pub(crate) async fn stop_unsent_call(
+    tx: &mut Tx,
+    request: &Id,
+    (who, generation): (&Principal, &Id),
+    now: i64,
+) -> Result<Option<AuditEvent>, RequestError> {
+    let by = EndedBy::Agent;
+    let stopped = sqlx::query(stop_those!(
+        "phase='approved' AND request_id=$4 AND principal=$5 AND generation=$6"
+    ))
+    .bind(now)
+    .bind(over_by(now))
+    .bind(by.as_str())
+    .bind(request.as_str())
+    .bind(principal(who))
+    .bind(generation.as_str())
+    .fetch_optional(&mut **tx)
+    .await?;
+    let event = stopped.map(|row| stopped_event(&row, by)).transpose()?;
+    Ok(event)
+}
+
 /// Stop, in the transaction of `conn`, what the rule `rule` approved: calls that were not
 /// sent, those that run, and the steps that its deployments have left. Returns the entries.
 ///
@@ -504,5 +531,44 @@ impl Ledger<'_> {
         let events = stopped_events(&stopped, by)?;
         commit_ending(&log, tx, events, now).await?;
         Ok(stopped.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::requests::Clock as _;
+    use crate::testkit::{TestBroker, TestLauncher};
+
+    /// The route looks for the call by its launch before, and this does so again, in the
+    /// transaction that stops it.
+    #[tokio::test]
+    async fn only_its_own_launch_gives_up_an_approved_call() {
+        let broker = TestBroker::new().await;
+        let entries = json!([{"project": Id::random(), "repository": "example/service",
+                              "permission": {"kind": "commit"}}]);
+        let launcher = TestLauncher::new(&broker, "desk-app", &entries).await;
+        let launch = launcher.register(&Id::random()).await;
+        let sibling = launcher.register(&Id::random()).await;
+        let other = TestLauncher::new(&broker, "other-app", &entries).await;
+        let asked = launcher.ask_call(&launch, "GET", "/user", "metadata:read");
+        let asked = asked.await.unwrap();
+        launcher.approve_call(&asked).await;
+
+        let app = Principal::Launcher(launcher.id().await);
+        let other = Principal::Launcher(other.id().await);
+        let mut tx = begin(&broker.state().pool).await.unwrap();
+        for (what, who, generation, is_stopped) in [
+            ("another launch", &app, &sibling.generation, false),
+            ("another app", &other, &launch.generation, false),
+            ("its own", &app, &launch.generation, true),
+            ("once more", &app, &launch.generation, false),
+        ] {
+            let of = (who, generation);
+            let stopped = stop_unsent_call(&mut tx, &asked.request, of, broker.clock.now());
+            assert_eq!(stopped.await.unwrap().is_some(), is_stopped, "{what}");
+        }
     }
 }

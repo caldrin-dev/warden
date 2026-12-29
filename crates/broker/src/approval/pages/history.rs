@@ -8,9 +8,8 @@ use super::end_states::end_state_parts;
 use super::format::secs_label;
 use super::server_clock::{timestamp, warning};
 use super::stated::stated_lines;
-use super::{
-    Chip, Nav, REASON_OF_APP, empty_icon, fingerprint_forms, is_of_app, layout, utc_parts,
-};
+use super::{Chip, Nav, empty_icon, fingerprint_forms, is_of_app, layout, utc_parts};
+use crate::launcher::words::{kept, subject};
 use crate::operation::EndedBy;
 use crate::operation::permission::summary_ahead;
 use crate::policy::methods_label;
@@ -100,8 +99,11 @@ pub(in crate::approval) fn filtered(
                                 }
                             }
                             td data-label="Access" { (access(&entry.request.access)) }
-                            td data-label=(if by_app { REASON_OF_APP } else { "Goal" }) {
-                                bdi.said { (entry.request.goal) }
+                            @if by_app {
+                                // The header says "Goal", so the cell says itself what it has.
+                                td { (super::app_call::session(&entry.request.goal)) }
+                            } @else {
+                                td data-label="Goal" { bdi.said { (entry.request.goal) } }
                             }
                             td data-label="Status" { (decision(entry, is_unusable(now))) }
                             td data-label="Details" {
@@ -113,7 +115,7 @@ pub(in crate::approval) fn filtered(
                                         (super::operation_details::whole_path(call))
                                         div { (super::operation_details::extent(call)) }
                                     } @else if let Access::Call(call) = &entry.request.access {
-                                        (crate::launcher::words::kept(call))
+                                        (kept(call))
                                     } @else {
                                         div { "Asked " (entry.request.window) }
                                     }
@@ -214,7 +216,7 @@ fn access(access: &Access) -> Html {
             Access::Permission(permission) => { code { bdi { (summary_ahead(permission)) } } }
             Access::TrustedApp(asked) => { span { bdi { (asked.summary()) } } }
             Access::Call(call) => {
-                span { (call.action.provider_name()) " call on " bdi { (call.repository) } }
+                span { bdi { (subject(call)) } }
                 (super::app_call::access(call))
                 (super::app_call::past_warning(call))
             }

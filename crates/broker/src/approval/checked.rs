@@ -5,15 +5,17 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use warden_broker_proto::approver::UnixSeconds;
-use warden_broker_proto::{Fingerprint, Id, Window};
+use warden_broker_proto::launch::call::CallAccess;
+use warden_broker_proto::{Access, Fingerprint, Id, Window};
 
 use super::decision::{call_ended, check_policy};
 
 use super::refusal::{Refusal, not_approved, undecidable};
 use super::{DESTINATION_CHANGED, grant, permission, release, trusted_app};
 use crate::AppState;
-use crate::api::launch::Review;
+use crate::api::launch::{AppCall, Review};
 use crate::approver::Proof;
+use crate::approver::challenge::Chosen;
 use crate::approver::display::display;
 use crate::requests::automatic::RulePlan;
 use crate::requests::{Choice, Destination, Extent, LinkHash, PendingView, RequestError};
@@ -50,20 +52,27 @@ pub(crate) struct Checked {
 }
 
 impl Checked {
-    /// Refuse it unless `shown`, the SHA-256 of the text that an approver device showed, is that
-    /// of the text it would show now: what the owner read is then what this approves.
+    /// Refuse it unless the text that an approver device showed is the one it would show now, and
+    /// the window and the scope of `chosen` are offered with that: what the owner read is then
+    /// what this approves.
     ///
     /// # Errors
     /// The refusal, which for a request without such a text is that only the passkey approves it.
-    pub(crate) fn shows(&self, shown: &[u8; 32]) -> Result<(), Refusal> {
+    pub(crate) fn shows(&self, chosen: &Chosen) -> Result<(), Refusal> {
         let now = display(&self.view).map_err(|_| Refusal::from(&RequestError::PasskeyOnly))?;
-        if now.sha256() == *shown {
-            return Ok(());
+        if now.sha256() != chosen.display_sha256 {
+            return Err(Refusal::new(
+                StatusCode::CONFLICT,
+                "the request reads differently now, so nothing was approved: show it again",
+            ));
         }
-        Err(Refusal::new(
-            StatusCode::CONFLICT,
-            "the request reads differently now, so nothing was approved: show it again",
-        ))
+        if !now.windows.contains(&chosen.window) || !now.scopes.contains(&chosen.scope) {
+            return Err(Refusal::new(
+                StatusCode::CONFLICT,
+                "the request does not offer what was chosen, so nothing was approved: show it again",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -189,6 +198,10 @@ pub(crate) async fn record(
             }
             Proof::Device(_) => Err(RequestError::PasskeyOnly),
         }
+    } else if let (Access::Call(access), Destination::Call(held)) =
+        (&view.request.access, &view.destination)
+    {
+        record_app_call(state, (&link, &view.id), held.clone(), access, proof).await
     } else {
         let grant = grant::build_grant(state, &view, binding.window, now).await?;
         let grant_id = grant.grant_id.clone();
@@ -220,6 +233,27 @@ pub(crate) async fn record(
     }
 }
 
+/// Approve `held`, the one call that a trusted app asks for with the request `id` behind `link`.
+async fn record_app_call(
+    state: &AppState,
+    (link, id): (&LinkHash, &Id),
+    held: Arc<AppCall>,
+    access: &CallAccess,
+    proof: Proof,
+) -> Result<Recorded, RequestError> {
+    state
+        .requests
+        .approve_call(state, (link, id), held, access, proof)
+        .await?;
+    tracing::info!(request = %id, "the call of an app approved");
+    Ok(Recorded {
+        message: ONE_CALL.to_owned(),
+        gave: Gave::Call,
+    })
+}
+
+const ONE_CALL: &str = "Approved for one call.";
+
 /// Approve the one call of the request `id` behind `link`.
 async fn record_call(
     state: &AppState,
@@ -231,7 +265,7 @@ async fn record_call(
     let message = if review.deployment() {
         "Approved for one deployment."
     } else {
-        "Approved for one call."
+        ONE_CALL
     };
     state
         .requests

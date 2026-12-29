@@ -42,6 +42,8 @@ pub(crate) fn check_policy(
         | (Access::CommitSigning {}, Destination::CommitSigning(_))
         // The transaction that approves it checks its name, its key and its proof.
         | (Access::TrustedApp(_), Destination::TrustedApp(_))
+        // What lets its app ask is read in `call_ended`, and in the transaction that approves it.
+        | (Access::Call(_), Destination::Call(_))
         | (Access::Release { .. }, Destination::Release(_)) => Ok(()),
         _ => Err("the request does not match its policy kind".to_owned()),
     }
@@ -120,7 +122,8 @@ pub(super) async fn approve_begin(
             "window exceeds the requested provider access",
         );
     }
-    if view.operation.is_some() && window != view.request.window {
+    let is_call = view.operation.is_some() || matches!(view.destination, Destination::Call(_));
+    if is_call && window != view.request.window {
         return json_error(StatusCode::BAD_REQUEST, "a call has no window");
     }
     if let Err(message) = check_policy(&view, state.requests.relay()) {
@@ -205,6 +208,15 @@ fn told_approved(recorded: Recorded) -> Response {
 /// The refusal of a call whose launch ended, or whose policy or destination changed. `None`
 /// if it can still be sent, and for the other kinds.
 pub(crate) async fn call_ended(state: &AppState, view: &PendingView) -> Option<Refusal> {
+    if let (Access::Call(access), Destination::Call(held)) =
+        (&view.request.access, &view.destination)
+    {
+        let checked = state.requests.check_call(state, held, access).await;
+        return checked.err().map(|e| match e {
+            RequestError::Rejected(why) => Refusal::new(StatusCode::CONFLICT, why),
+            e => Refusal::from(&e),
+        });
+    }
     let review = view.operation.as_ref()?;
     if review.live(state).await.is_some() {
         return None;

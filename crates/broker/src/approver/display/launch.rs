@@ -7,7 +7,7 @@ use warden_broker_proto::AgentName;
 use warden_broker_proto::operation::{OperationAccess, Provider};
 use warden_broker_proto::permissions::OperationPermission;
 
-use super::{Form, Lines, NAMED_BELOW, NeedsPasskey, push_visible};
+use super::{Lines, NAMED_BELOW, NeedsPasskey, plain};
 use crate::api::launch::Review;
 use crate::approval::pages::utc_parts;
 use crate::approval::words;
@@ -119,9 +119,7 @@ const NAMED_AT_THE_END: &str = "(named at the end)";
 /// the end of a line of warden's words it cannot read as one of them.
 fn quoted(name: &str) -> String {
     let short: String = name.chars().take(NAME_LIMIT).collect();
-    let mut shown = String::new();
-    push_visible(&mut shown, &short, Form::Plain);
-    let shown = shown.replace('"', "\\u{22}");
+    let shown = plain(&short).replace('"', "\\u{22}");
     let cut = if short.len() < name.len() { "…" } else { "" };
     format!(". Name from the agent: \"{shown}{cut}\"")
 }

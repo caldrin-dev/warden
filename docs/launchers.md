@@ -4,9 +4,10 @@ A launcher is a [trusted app](trusted-apps.md) with the role `launcher`: a progr
 says which session and project a call comes from. Warden will believe it about that, and about nothing else.
 It approves nothing and makes no rule.
 
-**For now a launcher gets no access.** It can [ask you for a call](#asking-for-a-call), [watch and withdraw
-it](#watching-and-withdrawing-a-call), but you cannot approve one yet. Warden stores what each launcher may ask for, and a launcher can register a launch only for a project on
-that list. This page is about the list, the enrolment, and about [launches](#launches).
+**Nothing sends a launcher's call yet, so a launcher gets no access.** It can [ask you for a
+call](#asking-for-a-call), and [watch and withdraw it](#watching-and-withdrawing-a-call). You can [approve or deny
+it](#deciding-a-call). Warden stores what each launcher may ask for, and a launcher can register a launch only for
+a project on that list. This page is about the list, the enrolment, about [launches](#launches) and about calls.
 
 It is not about [`warden launch`](agent-usage.md#standalone-launcher), which an agent uses with [policies of its
 own](postgres.md#trusted-launchers).
@@ -14,15 +15,15 @@ own](postgres.md#trusted-launchers).
 ## Calls
 
 A **call** is one action that a launcher asks warden to make for a launch, the first kind a call of GitHub's
-API. **Nobody can approve one yet.** The broker stores it as a request, and shows it wherever it shows requests:
+API. The broker stores it as a request, and shows it wherever it shows requests:
 
-- **Pending**, while it waits: the app and the repository, the method and path, whether it can modify
-  anything, and the app's reason. You can deny it. You cannot approve it yet: its approval page is titled
-  "Cannot approve this call" and says that the broker does not hold it.
-- **Access**, for an approved one that can still do something: you can revoke it there. Nothing can approve one
-  yet.
+- **Pending**, while it waits: the app, whether the call can modify anything, the method and path, and the session
+  label that the launcher gave. **Review** opens [the page of the call](#deciding-a-call), and you can deny it there
+  or on Pending.
+- **Access**, for an approved one that can still do something: you can revoke it there.
 - **History**, afterwards, and filtered by the app's name. "Trusted app" stands with that name. It shows the
-  repository, method, path, permissions and project label. The query and the body are not kept.
+  repository, method, path, permissions and project label, and whether you approved with the passkey or a phone.
+  The query and the body are not kept.
 
 The launcher can withdraw its call, and a call also ends [in other ways](#watching-and-withdrawing-a-call). Removing the
 app cancels its calls that wait. One whose stored request is too damaged to say its launch stays on
@@ -282,10 +283,16 @@ and a `nonce`, a new random ID that names the call. The answer has `status`:
 - `waiting`: you are notified, once. It has the IDs of the request and the operation, the request's fingerprint, and
   `expires_at`. That is when a request ends that nobody answers, or the end of the lease as it was then, if that is
   sooner.
+- `approved`, only for a nonce that was used before, once [you approved](#deciding-a-call) its call and while that
+  can still be sent: the IDs of the request and the operation, and `use_before`.
 - `refused`, with the reason `not_enrolled`: the project may not ask for this call. Nobody is notified.
 
-**A nonce is worth one call.** The same call with the same nonce gets the same answer while it waits, and notifies nobody
-again. The project, the labels and the ID of the repository that you are shown are the broker's own, and not in
+The notification's title names the app, the repository, the method and the path, a long one shortened. Under it
+are `project (from the launcher)` and `session (from the launcher)`. It has no query and no body. The title has no
+room for such a label, so warden writes line breaks and hidden characters of the path in it as `\u{…}`.
+
+**A nonce is worth one call.** The same call with the same nonce gets the same answer while it waits or while its
+approval can still be sent, and notifies nobody again. The project, the labels and the ID of the repository that you are shown are the broker's own, and not in
 the body. The project's enrolment must cover each right of the call exactly: `issues:write` does not cover
 `issues:read`.
 
@@ -300,8 +307,8 @@ sends 8 together gets `429` for most of them. It sends each again, with the same
 | `403` `denied` | Warden does not take this call, its permissions or its body are not what warden finds, or a body that is not shown is larger than can be sent |
 | `403` `not_enrolled` | Nothing is enrolled for the project any more. This comes before the body is read, so also for a nonce that was used before |
 | `404` `not_found` | The generation is not the one of the credential |
-| `409` `conflict` | The nonce names another call of the app, also one of another launch |
-| `409` `decided` | The call with this nonce does not wait any more. Ask again with a new one |
+| `409` `conflict` | The nonce names another call of the app, also one of another launch, or a call of anybody else that was approved. Ask with a new one |
+| `409` `decided` | The call with this nonce does not wait any more, and has no approval that can be sent. Or it waits, but another call with the same nonce was approved, so nobody can approve it. Ask again with a new one |
 | `410` `launch_over` | The launch ended, or the app is no launcher any more |
 | `429` `busy` | A limit below is reached, which `error` names |
 | `503` `unavailable` | Nothing was stored, also while warden's clock is unusable or the secret backend fails or takes longer than 20 seconds. Ask again |
@@ -324,9 +331,51 @@ If the body has only its size and SHA-256, the broker does not have the bytes ye
 until they arrive: the fields of a REST call are not checked, and the permissions of a GraphQL call are those that
 the app states. Such a body is at most 256 KiB for a REST call and 1.5 MiB for GraphQL.
 
+### Deciding a call
+
+The notification and **Pending** lead to the page of the call. It says who asks and for which repository, and
+whether the call can modify anything. Then comes what the launcher wrote, each beside a bar and under a label that
+ends in `(from the launcher)`: the call with its method, path and query, the label of the session, the label of the
+project and the body. After that come the permissions that the call needs, and how warden knows them. The
+fingerprint and the buttons stay in view while you read a long call. If any part of the call is out of sight beside
+them when the page is opened or its width changes, a line above the call says "There is more of this call below.
+Scroll to read it." A change of only the height leaves the line as it was. On a screen that has no room for them
+beside a warning or the start of the call they come last, and that line says so. Warden writes line breaks, invisible
+characters, controls that change the direction of text and wide gaps in the launcher's words as `\u{…}`, so they
+cannot stand as lines of warden's own.
+
+The body is shown as warden wrote it when it [described the call](#describing-a-call). Of a body that is not shown,
+the page has only its size and SHA-256. It says that what the body does is the launcher's claim, which warden has to
+check before the call is sent. For a GraphQL call that hides its body, the permissions are the launcher's claim too,
+under **Permissions (from the launcher)**, and the call can modify an "unverified scope". The warning in red names
+these permissions, and says that warden has not checked yet that what the call does is in the repository. The page
+says that also of a GraphQL call with its body that changes something, as the body names what it changes by an ID.
+
+Warden does not keep the query and the body. So **Access** and **History**, and **Pending** for a call that warden
+does not hold any more, say of every GraphQL call "May modify: not known without the body", and list its permissions
+as **not confirmed here**. That does not say whether you were shown the body. The permissions of any other call come
+from its method and its path.
+
+**Approving allows this one call, once.** There is no duration, and warden has no rule for the calls of launchers.
+Approve with the passkey on this page, or, for a call that it can [show in
+full](approver-devices.md#the-text-an-approver-device-shows), on an approver device. A call with a body that is not
+shown needs the passkey. You can deny any call on this page or on Pending.
+
+At the moment of the approval, warden checks again that the request still waits, that the launch is live and its app
+still holds the role `launcher`, that the project's enrolment is the one that covered the call, that the GitHub
+App that would make it is the same, and that no approved call has its nonce. If not, nothing is approved and the page
+says why.
+
+**Nothing sends an approved call yet, so an approval gives no access.** An approval lasts 5 minutes: the launcher is
+told `use_before`. It ends sooner if you revoke it on **Access**, if the launcher withdraws it, if the launch ends
+(closed, not renewed, the role gone or the app removed) or if the broker restarts. Changing the enrolment, or
+removing the approver device that approved it, does not end an approval already given. Sending will have to check
+again before the call goes out.
+
 ### Watching and withdrawing a call
 
-`POST /v1/launch/status` says where a call stands, and `POST /v1/launch/cancel` withdraws one that waits. Both take the
+`POST /v1/launch/status` says where a call stands, and `POST /v1/launch/cancel` withdraws one that waits, or one that
+you approved and that was not sent. Both take the
 credential, the `generation` of the launch and the ID of the `operation` that `create` gave, and answer alike:
 
 ```text
@@ -344,7 +393,12 @@ credential with `401` `unauthorized`.
 | `status` | `ended.by` | What happened |
 | --- | --- | --- |
 | `pending` | | It waits for you |
-| `denied` | `owner` | You denied it |
+| `approved` | | [You approved it](#deciding-a-call). The answer has `use_before`, in Unix seconds |
+| `denied` | `owner` | You denied it, or an [approval screen](approver-devices.md#denying) did |
+| `expired` | `not sent in time` | You approved it, and it was not sent before `use_before` |
+| `revoked` | `owner` | You approved it, and revoked it on **Access** |
+| `revoked` | `launch closed`, `launch not renewed`, `broker restarted` | You approved it, and then its launch ended or warden restarted |
+| `cancelled` | `agent` | You approved it, and the launcher withdrew it before it was sent |
 | `expired` | `no answer` | Nobody answered in time: by the end of the time that any request waits, or of the lease as it was when the app asked, whichever is sooner |
 | `cancelled` | `agent` | The launcher withdrew it. The word is that of the agents' requests |
 | `cancelled` | `caller timeout` | The launcher asked where the call stands, and then not for two minutes |
@@ -355,7 +409,8 @@ credential with `401` `unauthorized`.
 **A launcher that wants an answer keeps asking.** Once it has asked for the first time, the call ends two minutes after
 the last `status`, also if that waited. One that it never asked about waits until it expires.
 
-- Withdrawing the same call again gives the same answer. One that you decided stays as it is.
+- Withdrawing the same call again gives the same answer. One that you denied, or whose approval is over, stays as
+  it is.
 - A call that ended gives its place back, for the limits of 8 and 128 that wait. You cannot answer it any more.
 - **Both work after the launch ended**, so that the launcher learns what became of its calls, and also when the project is
   not enrolled any more. An app without the role gets `410` `launch_over` from `status`. Withdrawing works without the role

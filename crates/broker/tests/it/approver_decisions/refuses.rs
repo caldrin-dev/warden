@@ -217,9 +217,19 @@ async fn forced(
     (request, window): (&Id, Window),
     look: impl Fn(),
 ) -> (Begun, TestResponse) {
-    look();
-    let display: [u8; 32] = phone.key.nonce;
     let window = DecidedWindow::For(window);
+    forced_with(broker, app, phone, (request, window, phone.key.nonce), look).await
+}
+
+/// As [`forced`], for a `window` that can be none and the SHA-256 `display` of what `phone` showed.
+pub(crate) async fn forced_with(
+    broker: &TestBroker,
+    app: &TrustedAppKey,
+    phone: &Phone,
+    (request, window, display): (&Id, DecidedWindow, [u8; 32]),
+    look: impl Fn(),
+) -> (Begun, TestResponse) {
+    look();
     let given = broker
         .force_challenge(&phone.id, request, window, display)
         .await;
@@ -242,6 +252,22 @@ async fn forced(
     look();
     let answer = decide(broker, app, phone, &begun).await;
     (begun, answer)
+}
+
+/// That a new device of `app` cannot approve `request`, also when it was given a challenge for it,
+/// because of `why`.
+pub(crate) async fn refused_by_device(
+    broker: &TestBroker,
+    app: &TrustedAppKey,
+    request: &Id,
+    why: &str,
+) {
+    let phone = Phone::enrol(broker, app).await;
+    let before = (given(broker).await, entries(broker).await);
+    let request = (request, Window::M15);
+    let (begun, answer) = forced(broker, app, &phone, request, || ()).await;
+    assert_refused_with(&phone, &begun, &answer, why);
+    assert_eq!((given(broker).await, entries(broker).await), before);
 }
 
 const ONLY_PASSKEY: &str = "only with your passkey";

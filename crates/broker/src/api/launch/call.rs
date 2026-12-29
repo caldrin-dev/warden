@@ -1,6 +1,6 @@
 //! What a trusted app asks for by one of its launches: a call that the broker makes. The broker
-//! describes it from its bytes, and then asks the owner about what it described. Nobody can approve
-//! one yet.
+//! describes it from its bytes, and then asks the owner about what it described. Nothing sends an
+//! approved call yet.
 
 use std::time::Duration;
 
@@ -250,9 +250,9 @@ pub(in crate::api) async fn cancel(State(state): State<AppState>, request: Reque
     }
 }
 
-/// Withdraw a call that the launch asked for, if it waits, and tell its app where it stands. This
-/// only ends something, so it works as closing the launch does: without a usable clock, the audit
-/// log, the enrolment or the role, and once the launch is over.
+/// Withdraw a call that the launch asked for, if it waits or if it was approved and not sent, and
+/// tell its app where it stands. This only ends something, so it works as closing the launch does:
+/// without a usable clock, the audit log, the enrolment or the role, and once the launch is over.
 async fn cancel_by_launch(
     State(state): State<AppState>,
     launch: AnyLaunch,

@@ -11,6 +11,7 @@ use maud::{DOCTYPE, Html, html};
 use warden_broker_proto::{Access, AgentName, ApiGrant, CreateRequest, Fingerprint, GrantAccess};
 
 use super::words;
+use crate::approver::display::modify;
 use crate::operation::permission::summary;
 use crate::policy::{ApiScope, ApiSecretPolicy, SshMode, methods_label};
 use crate::requests::{ActiveGrant, Destination, GithubPending};
@@ -18,6 +19,7 @@ use crate::requests::{ActiveGrant, Destination, GithubPending};
 mod app_call;
 mod approve;
 pub(super) mod apps;
+mod call;
 pub(super) mod choose;
 mod commit_signing;
 pub(super) mod devices;
@@ -69,9 +71,6 @@ use self::stated::stated_fields;
 const fn is_of_app(access: &Access) -> bool {
     matches!(access, Access::Call(_))
 }
-
-/// What names the reason of a trusted app.
-const REASON_OF_APP: &str = "Reason (from the launcher)";
 
 /// The page of the header navigation a page is, marked `aria-current`.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -237,7 +236,12 @@ fn read_only_badge() -> Html {
 
 /// The badge for access that can change things upstream through `what`.
 fn can_modify_badge(what: &str) -> Html {
-    html! { strong.badge.modify { (icon(14, "2.4", &warning_icon())) " Can modify: " (what) } }
+    modify_badge(&modify(what))
+}
+
+/// The badge that says in the words of `said` that access can change something.
+fn modify_badge(said: &str) -> Html {
+    html! { strong.badge.modify { (icon(14, "2.4", &warning_icon())) " " (said) } }
 }
 
 /// A warning triangle.
@@ -281,6 +285,7 @@ fn connection_details(request: &CreateRequest, destination: &Destination) -> Htm
             Destination::CommitSigning(_)
             | Destination::Release(_)
             | Destination::Operation(_)
+            | Destination::Call(_)
             | Destination::TrustedApp(_) => {},
         }
     }
@@ -332,8 +337,11 @@ fn destination_access(
             @if let Access::Operation(call) = &request.access {
                 (operation_details::stored_warning(call))
                 (operation_details::access(call))
-            } @else if let Access::Call(call) = &request.access {
-                (app_call::warning(call))
+            }
+        },
+        Destination::Call(held) => html! {
+            @if let Access::Call(call) = &request.access {
+                (app_call::warning(call, Some(held.call())))
                 (app_call::access(call))
             }
         },

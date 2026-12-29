@@ -170,6 +170,27 @@ WCAG AA contrast in both modes.
   the rule with this approval, and a link leads to that version of the rule. A grant has the same
   chip and link. Below 360 px the fingerprint is
   13 px, so that any five words take two lines.
+- **A launcher's call**: a call that a trusted app asks for, with the layout of a launcher operation. Every value
+  that the launcher wrote has the bar of a reason (`.reason`) and a heading that ends "(from the launcher)", so that
+  they look like one family; warden's own lines have no bar. From the top: the badge, the call (method, path and
+  query), a `.danger-note` when the launcher gave only the size and hash of the body, the session, the project and
+  the body. The warning of a GraphQL call names the permissions that are only claimed, and says that warden has not
+  checked the repository yet. The call and the body are `code.request-bytes`, read left to right. Of a body that is not
+  shown, only the size and the hash are code, and the words around them are a `.detail`. Then the permissions with how warden
+  knows them, which have the bar too when they are only the launcher's claim: a GraphQL call with a hidden body.
+  Then **Approves** "One call", and Technical details with the digests and IDs. The decision panel has no duration
+  and no rule, only the fingerprint, Deny, Approve once and why there is no rule. The line "There is more of
+  this call below. Scroll to read it." (`.call-length`) is right above the call. The page decides whether it shows
+  when it is opened and when its width changes, not when only its height does: it shows then if, and only if, any
+  part of the call, down to its permissions, is out of sight beside the buttons. The server puts the line on every
+  page and the script takes it away once it has measured that all of the call is in view, so a script that fails
+  leaves it there. The
+  panel is not unpinned for the length of the names alone, only when the script finds that a warning, that line or
+  the first line of the call would be out of sight. The line then adds "Deny and Approve once are at the end." Where
+  less than a line of a part would show above the panel, that part starts under it. Access and History, and Pending
+  for a call that warden does not hold, say "May modify: not known without the body" of every GraphQL call, and
+  "Permissions (not confirmed here, as Warden does not keep the body)": what is stored does not say whether warden
+  could read its body. The session has its bar and its heading on Pending, Access and in the cell of History too.
 - **Unmerged code**: the same note, with the heading "This code was not merged into the
   default branch", above the line that names the release, because the agent chooses the tag and
   a long one would push the note off a phone's screen. It is on the request, on a rule for it and on its grant. The request's question also asks "to release unmerged code", so that a small
@@ -319,7 +340,8 @@ it is decoration, and never animates in a way that delays the decision
 
 A warning is never under the decision panel, nor below the screen while the buttons are on it: the
 owner has to pass it on the way to them. `warden.js` measures this as the page opens and when its
-width changes, so it also holds for large text. `scripts/check-warnings.py` checks it.
+width changes, so it also holds for large text. `scripts/check-warnings.py` checks it, and that the page of a
+launcher's call says when a part of it is out of sight.
 
 After a decision, replace the countdown and controls with the broker's
 confirmation and a link to Pending. A one-time approval shows the grant

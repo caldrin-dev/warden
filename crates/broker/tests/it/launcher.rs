@@ -1,6 +1,8 @@
 //! Trusted apps with the role `launcher`.
 
 use axum::http::StatusCode;
+use sqlx::PgConnection;
+use tokio::sync::Notify;
 use warden_broker::testkit::wait::within_hang;
 use warden_broker::testkit::{TestBroker, TrustedAppKey, hold_write_lock};
 use warden_broker_proto::{AppRole, Window};
@@ -40,27 +42,65 @@ async fn open_means_not_closed(broker: &TestBroker) {
 
 /// What `call` gives if it waits for the write lock while `secs` pass on the broker's clock.
 async fn delayed<T>(broker: &TestBroker, secs: i64, call: impl Future<Output = T>) -> T {
-    let mut lock = hold_write_lock(&broker.state().pool).await;
+    overtaken(broker, call, async |_| broker.clock.advance(secs)).await
+}
+
+/// What `call` gives if it waits for the write lock while the operator of the host makes `change`,
+/// which is committed before `call` goes on.
+async fn overtaken<T>(
+    broker: &TestBroker,
+    call: impl Future<Output = T>,
+    change: impl AsyncFnOnce(&mut PgConnection),
+) -> T {
+    let mut lock = hold_write_lock(broker.operator()).await;
     let passing = async {
-        within_hang("a call waiting for the write lock", async {
-            let waiting = "SELECT EXISTS (SELECT 1 FROM pg_locks held JOIN pg_locks waits
-                               USING (locktype, database, classid, objid, objsubid)
-                           WHERE held.pid = pg_backend_pid() AND held.granted
-                               AND NOT waits.granted)";
-            while !sqlx::query_scalar::<_, bool>(waiting)
-                .fetch_one(&mut *lock)
-                .await
-                .unwrap()
-            {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await;
-        broker.clock.advance(secs);
+        until_waiting(&mut lock, 1).await;
+        change(&mut lock).await;
         lock.commit().await.unwrap();
     };
     let (done, ()) = tokio::join!(call, passing);
     done
+}
+
+/// Return once `count` calls wait for the write lock, which the transaction of `lock` has.
+async fn until_waiting(lock: &mut PgConnection, count: i64) {
+    let waiting = "SELECT count(*) FROM pg_locks held JOIN pg_locks waits
+                       USING (locktype, database, classid, objid, objsubid)
+                   WHERE held.pid = pg_backend_pid() AND held.granted AND NOT waits.granted";
+    within_hang("calls waiting for the write lock", async {
+        while sqlx::query_scalar::<_, i64>(waiting)
+            .fetch_one(&mut *lock)
+            .await
+            .unwrap()
+            < count
+        {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+}
+
+/// What `first` and `second` give if both have to wait for the write lock, and `first` was there
+/// first: the database gives it to them in that order.
+async fn in_line<A, B>(
+    broker: &TestBroker,
+    first: impl Future<Output = A>,
+    second: impl Future<Output = B>,
+) -> (A, B) {
+    let mut lock = hold_write_lock(broker.operator()).await;
+    let first_waits = Notify::new();
+    let after_it = async {
+        first_waits.notified().await;
+        second.await
+    };
+    let passing = async {
+        until_waiting(&mut lock, 1).await;
+        first_waits.notify_one();
+        until_waiting(&mut lock, 2).await;
+        lock.commit().await.unwrap();
+    };
+    let (first, second, ()) = tokio::join!(first, after_it, passing);
+    (first, second)
 }
 
 /// Trust `app` as `role` for an hour.

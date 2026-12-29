@@ -2,15 +2,16 @@
 //! each of its permissions.
 
 use maud::{Html, html};
+use warden_broker_proto::launch::call::CallAccess;
 use warden_broker_proto::operation::OperationAccess;
 use warden_broker_proto::{Access, AgentName, CreateRequest, Window};
 
 use super::words;
 use super::{
-    choose, destination_access, github_token, icon, layout, operation_details, release,
+    call, choose, destination_access, github_token, icon, layout, operation_details, release,
     stated_fields, trusted_app, window_words,
 };
-use crate::api::launch::Review;
+use crate::api::launch::{AppCall, Review};
 use crate::requests::automatic::{ENROLL_COMMAND, Eligibility};
 use crate::requests::{Destination, LinkHosts, PendingView};
 
@@ -64,6 +65,14 @@ fn call_in(view: &PendingView) -> Option<(&OperationAccess, &Review)> {
     }
 }
 
+/// The call of a trusted app that `view` is for, if it is for one.
+fn app_call_in(view: &PendingView) -> Option<(&CallAccess, &AppCall)> {
+    match (&view.request.access, &view.destination) {
+        (Access::Call(access), Destination::Call(held)) => Some((access, held)),
+        _ => None,
+    }
+}
+
 /// Why `agent` says it needs what `request` asks for.
 pub(super) fn reason(agent: &AgentName, request: &CreateRequest) -> Html {
     html! {
@@ -80,6 +89,7 @@ pub(super) fn technical_details(view: &PendingView) -> Html {
             summary { "Technical details" }
             (super::connection_details(&view.request, &view.destination))
             @if let Some((_, review)) = call_in(view) { (operation_details::details(review)) }
+            @if let Some((access, held)) = app_call_in(view) { (call::details(access, held)) }
             span.fp-hex { "In hex " code { (view.fingerprint) } }
         }
     }
@@ -140,9 +150,13 @@ pub(in crate::approval) fn for_identity(
     // the apps either. data-request is what the script asks about, to say here how the request
     // ended.
     let is_app = matches!(view.destination, Destination::TrustedApp(_));
-    let is_single = is_app || call.is_some_and(|(access, _)| !access.deployment);
+    let of_app = app_call_in(view);
+    let is_single =
+        is_app || of_app.is_some() || call.is_some_and(|(access, _)| !access.deployment);
+    // For the call of an app, the script looks whether its names leave room above the panel.
+    let unpins = call.is_some_and(|(access, review)| operation_details::unpins(access, review));
     let content = html! {
-        main.split.unpinned[call.is_some_and(|(access, review)| operation_details::unpins(access, review))]
+        main.split.unpinned[unpins]
             #approval data-target=(view.destination_digest()) data-keep=[choose::keep(view)]
             data-request=(view.id) data-single=[is_single.then_some("yes")] {
             div.col {
@@ -157,6 +171,9 @@ pub(in crate::approval) fn for_identity(
                     (operation_details::request(access, review, &reason))
                     // Not in the decision panel, which would then cover the call on a small phone.
                     (technical_details(view))
+                } @else if let Some((access, held)) = of_app {
+                    (call::request(access, held, &view.request.goal))
+                    (technical_details(view))
                 } @else {
                     (access_asked(view, now))
                     (choose::on_approval(view, token))
@@ -170,17 +187,17 @@ pub(in crate::approval) fn for_identity(
             div.col {
                 @if let Some(message) = &not_approvable {
                     (message)
-                } @else if call.is_some() {
+                } @else if call.is_some() || of_app.is_some() {
                     // The script sends the window of the request, which says nothing here.
                     input #grant-window type="hidden" value=(view.request.window);
                 } @else {
                     (window_picker(view, view.request.window, ""))
                 }
                 section.fp {
-                    span { "Fingerprint · match with the agent" }
+                    span { "Fingerprint · match with the " (if of_app.is_some() { "app" } else { "agent" }) }
                     code.fingerprint { (view.fingerprint.words()) }
                 }
-                @if call.is_none() { (technical_details(view)) }
+                @if call.is_none() && of_app.is_none() { (technical_details(view)) }
                 div.actions {
                     div.btns {
                         button.btn.deny #deny type="button" { "Deny" }

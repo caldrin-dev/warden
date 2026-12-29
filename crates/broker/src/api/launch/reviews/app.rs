@@ -1,6 +1,8 @@
 //! The calls of trusted apps that are held, in rooms apart from that of the agents' calls: neither
 //! can use up the place of the other.
 
+use std::fmt;
+
 use tokio::sync::OwnedSemaphorePermit;
 use warden_broker_proto::Id;
 use warden_broker_proto::launch::call::{Call, CallAccess};
@@ -38,7 +40,7 @@ impl AppRoom {
 
 /// One call that a trusted app asks for, as the owner is to be shown it. The broker does not have
 /// the bytes that make it: the app keeps them, and hands them over once the call is approved.
-pub(crate) struct AppCall {
+pub struct AppCall {
     /// The latest its request can wait for the owner.
     pub(crate) waits_until: i64,
     pub(crate) op: Operation,
@@ -46,7 +48,21 @@ pub(crate) struct AppCall {
     _capacity: AppCapacity,
 }
 
+/// Shows nothing of the call: it can hold secrets.
+impl fmt::Debug for AppCall {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AppCall")
+            .field("digest", &self.op.digest())
+            .finish_non_exhaustive()
+    }
+}
+
 impl AppCall {
+    /// All that a person is shown of it.
+    pub(crate) const fn call(&self) -> &Call {
+        &self.call
+    }
+
     pub(crate) const fn new(
         op: Operation,
         call: Call,

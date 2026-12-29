@@ -17,6 +17,7 @@ use warden_broker_proto::{
 
 use crate::approval::pages::window_words;
 use crate::approval::{api_scope, words};
+use crate::launcher;
 use crate::policy::{ApiSecretPolicy, SshMode, SshTarget, methods_label};
 use crate::requests::{Destination, PendingView};
 
@@ -29,7 +30,7 @@ pub(crate) use self::launch::rule_in_words;
 const TEXT_MAX: usize = 16 * 1024;
 
 /// What access that cannot change anything is called.
-const READ_ONLY: &str = "Read-only";
+pub(crate) const READ_ONLY: &str = "Read-only";
 
 /// What stands in warden's words for a name that the agent gave, which has its own line.
 const NAMED_BELOW: &str = "(named below)";
@@ -62,6 +63,9 @@ pub(crate) enum NeedsPasskey {
     /// The owner paused the rule for the same calls, or warden stopped it for a review.
     #[error("a rule that was stopped is enabled again only with the passkey")]
     StoppedRule,
+    /// The launcher gave only the size and the hash of what the call sends.
+    #[error("this call has bytes that an approver device cannot show")]
+    NotShown,
     #[error("this request is too long to show whole on an approver device")]
     TooLong,
 }
@@ -93,9 +97,94 @@ pub(crate) enum NoDisplay {
     Inconsistent,
 }
 
-/// The lines of a text: those with warden's words, and after them those with the agent's.
+/// Who asks, whose words stand only under a label that says so.
+#[derive(Clone, Copy, Default)]
+enum Asker {
+    #[default]
+    Agent,
+    Launcher,
+}
+
+impl Asker {
+    /// Whoever asks for `access`.
+    const fn of(access: &Access) -> Self {
+        match access {
+            Access::Call(_) => Self::Launcher,
+            Access::Ssh { .. }
+            | Access::Api { .. }
+            | Access::CommitSigning {}
+            | Access::GithubToken(_)
+            | Access::Release { .. }
+            | Access::Operation(_)
+            | Access::Permission(_)
+            | Access::TrustedApp(_) => Self::Agent,
+        }
+    }
+
+    /// The label of a line with `what` it wrote.
+    fn label(self, what: &str) -> String {
+        match self {
+            Self::Agent => format!("{what} (from the agent)"),
+            Self::Launcher => format!("{what} (from the launcher)"),
+        }
+    }
+}
+
+/// One line of a text, for a page that sets its label and its value apart. The value has every
+/// character that does not show as itself written out.
+pub(crate) struct Line {
+    pub(crate) label: String,
+    pub(crate) value: String,
+}
+
+impl Line {
+    fn new(label: String, value: &str, form: Form) -> Self {
+        let value = visible(value, form);
+        Self { label, value }
+    }
+
+    /// A line of warden's.
+    pub(crate) fn said(label: &str, value: &str) -> Self {
+        Self::new(label.to_owned(), value, Form::Plain)
+    }
+
+    /// A line of `what` a launcher wrote, under a label that says so.
+    pub(crate) fn from_launcher(what: &str, value: &str) -> Self {
+        Self::new(Asker::Launcher.label(what), value, Form::Plain)
+    }
+
+    /// As [`Self::from_launcher`], for `json` that warden wrote: its escapes stay as they are.
+    pub(crate) fn json_from_launcher(what: &str, json: &str) -> Self {
+        Self::new(Asker::Launcher.label(what), json, Form::Escaped)
+    }
+
+    /// The label as a page has it, with a capital letter.
+    pub(crate) fn heading(&self) -> String {
+        heading(&self.label)
+    }
+}
+
+fn heading(label: &str) -> String {
+    let mut rest = label.chars();
+    let first = rest.next().map(|first| first.to_ascii_uppercase());
+    first.into_iter().chain(rest).collect()
+}
+
+/// The label of `what` a launcher wrote, as a page has it.
+pub(crate) fn launchers_heading(what: &str) -> String {
+    heading(&Asker::Launcher.label(what))
+}
+
+/// `text` on one line, with every character that does not show as itself written out.
+pub(crate) fn plain(text: &str) -> String {
+    visible(text, Form::Plain)
+}
+
+/// The lines of a text: those with warden's words, and after them those with the words of whoever
+/// asks.
 #[derive(Default)]
-struct Lines {
+pub(crate) struct Lines {
+    asker: Asker,
     warden: String,
     agent: String,
 }
@@ -104,8 +193,9 @@ struct Lines {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Form {
     Plain,
-    /// Bytes that `escape_ascii` wrote out: a backslash there is already unambiguous.
-    AsciiEscaped,
+    /// Bytes that `escape_ascii` wrote out, or JSON: a backslash there is already unambiguous, as
+    /// neither has a `\u{…}`.
+    Escaped,
 }
 
 /// Whether `c` draws nothing or only a gap where it stands, between `before` and `after`. A gap of
@@ -123,7 +213,8 @@ fn is_blank(c: char, before: Option<char>, after: Option<char>) -> bool {
 
 /// `text` on one line, with every character that does not show as itself written out, and every
 /// gap that is wider than one space.
-fn push_visible(line: &mut String, text: &str, form: Form) {
+fn visible(text: &str, form: Form) -> String {
+    let mut line = String::with_capacity(text.len());
     let mut before = None;
     let mut rest = text.chars().peekable();
     while let Some(c) = rest.next() {
@@ -134,34 +225,56 @@ fn push_visible(line: &mut String, text: &str, form: Form) {
         }
         before = Some(c);
     }
+    line
 }
 
-fn push_line(lines: &mut String, label: &str, value: &str, form: Form) {
-    lines.push_str(label);
+fn push_line(lines: &mut String, line: &Line) {
+    lines.push_str(&line.label);
     lines.push_str(": ");
-    push_visible(lines, value, form);
+    lines.push_str(&line.value);
     lines.push('\n');
 }
 
 impl Lines {
-    /// A line of warden's.
-    fn say(&mut self, label: &'static str, value: impl AsRef<str>) {
-        push_line(&mut self.warden, label, value.as_ref(), Form::Plain);
+    /// The label and the value of each line, those of warden's and those of the asker's.
+    #[cfg(test)]
+    pub(crate) fn parts(&self) -> [Vec<(String, String)>; 2] {
+        [&self.warden, &self.agent].map(|text| {
+            let lines = text.lines().map(|line| line.split_once(": ").unwrap());
+            lines
+                .map(|(label, value)| (label.to_owned(), value.to_owned()))
+                .collect()
+        })
     }
 
-    /// A line of what the agent wrote.
-    fn quote(&mut self, what: &'static str, value: impl AsRef<str>) {
+    /// A line of warden's.
+    pub(crate) fn say(&mut self, label: &'static str, value: impl AsRef<str>) {
+        self.push_said(&Line::said(label, value.as_ref()));
+    }
+
+    /// As [`Self::say`], for a line that a page has too.
+    pub(crate) fn push_said(&mut self, line: &Line) {
+        push_line(&mut self.warden, line);
+    }
+
+    /// A line of what a launcher wrote, which a page has too.
+    pub(crate) fn push_quoted(&mut self, line: &Line) {
+        push_line(&mut self.agent, line);
+    }
+
+    /// A line of what the asker wrote.
+    pub(crate) fn quote(&mut self, what: &'static str, value: impl AsRef<str>) {
         self.quote_as(Form::Plain, what, value.as_ref());
     }
 
-    /// A line of bytes of the agent, `escaped` by `escape_ascii`, which leaves the plain spaces.
-    fn quote_escaped(&mut self, what: &'static str, escaped: &str) {
-        self.quote_as(Form::AsciiEscaped, what, escaped);
+    /// A line of what the asker wrote, `escaped` by `escape_ascii`, which leaves the plain spaces,
+    /// or as JSON.
+    pub(crate) fn quote_escaped(&mut self, what: &'static str, escaped: &str) {
+        self.quote_as(Form::Escaped, what, escaped);
     }
 
     fn quote_as(&mut self, form: Form, what: &'static str, value: &str) {
-        let label = format!("{what} (from the agent)");
-        push_line(&mut self.agent, &label, value, form);
+        self.push_quoted(&Line::new(self.asker.label(what), value, form));
     }
 
     /// What the access can do, which `danger` says the worst of, if it does not only read.
@@ -183,7 +296,11 @@ impl Lines {
 /// whoever asks for one checks that first.
 pub(crate) fn display(view: &PendingView) -> Result<Display, NoDisplay> {
     let request = &view.request;
-    let mut lines = Lines::default();
+    let asker = Asker::of(&request.access);
+    let mut lines = Lines {
+        asker,
+        ..Lines::default()
+    };
     let asks = words::asks(&request.access, false);
     lines.say("title", format!("{} asks{asks}", view.agent));
     match (&request.access, &view.destination) {
@@ -208,6 +325,12 @@ pub(crate) fn display(view: &PendingView) -> Result<Display, NoDisplay> {
         (Access::Permission(wanted), Destination::Permission(terms)) => {
             launch::ahead(&mut lines, &view.agent, wanted, terms)?;
         }
+        (Access::Call(access), Destination::Call(held)) => {
+            if launcher::words::hides_body(held.call()) {
+                return Err(NeedsPasskey::NotShown.into());
+            }
+            launcher::words::told(held.call(), access, &request.goal).write(&mut lines);
+        }
         (Access::Release { .. }, _) => return Err(NeedsPasskey::Release.into()),
         (Access::TrustedApp(_), _) => return Err(NeedsPasskey::TrustedApp.into()),
         // A destination is chosen from the request's own access, so these do not happen.
@@ -223,7 +346,11 @@ pub(crate) fn display(view: &PendingView) -> Result<Display, NoDisplay> {
         ) => return Err(NoDisplay::Inconsistent),
     }
     lines.say("for", asked_for(view));
-    lines.quote("reason", request.goal.as_str());
+    match asker {
+        Asker::Agent => lines.quote("reason", request.goal.as_str()),
+        // The lines of its call have it, beside the project.
+        Asker::Launcher => {}
+    }
     if let Some(session) = &request.session {
         lines.quote("session", session.to_string());
     }
@@ -233,7 +360,7 @@ pub(crate) fn display(view: &PendingView) -> Result<Display, NoDisplay> {
     let mut text = format!("warden-display-v1\n{}{}", lines.warden, lines.agent);
     let fingerprint = &view.fingerprint;
     let forms = format!("{} ({fingerprint})", fingerprint.words());
-    push_line(&mut text, "fingerprint", &forms, Form::Plain);
+    push_line(&mut text, &Line::said("fingerprint", &forms));
     if text.len() > TEXT_MAX {
         return Err(NeedsPasskey::TooLong.into());
     }
@@ -290,7 +417,7 @@ fn ssh(lines: &mut Lines, user: &UnixUser, target: &str, policy: &SshTarget) {
     }
 }
 
-fn modify(what: &str) -> String {
+pub(crate) fn modify(what: &str) -> String {
     format!("Can modify: {what}")
 }
 

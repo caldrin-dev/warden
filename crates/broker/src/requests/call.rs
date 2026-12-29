@@ -2,7 +2,7 @@
 //! call by a nonce, so that asking again for the same one asks nobody twice.
 //!
 //! All that the request says of the launch, its project and its labels is what the broker stored
-//! when the app registered it. No rule approves such a call: it always waits.
+//! when the app registered it. No rule approves such a call: only the owner does.
 
 use sqlx::Row as _;
 use warden_broker_proto::launch::call::{CallAccess, CreateCall, Decided, RefusedCall};
@@ -23,14 +23,14 @@ use crate::launcher::lookups::in_time;
 use crate::launcher::words::summary;
 use crate::load::AppLookups;
 use crate::notify::doorbell;
-use crate::operation::principal;
+use crate::operation::{Status, principal, status_of_request};
 use crate::policy::PolicyError;
 use warden_broker_proto::launch::LIVE_SECS;
 
 /// Why there is no answer to an app that asks for a call.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum NotAsked {
-    /// Its nonce names another call of the app.
+    /// Its nonce names another call of the app, or one of anybody that was approved.
     #[error("this nonce names another call: use a new one")]
     Conflict,
     /// Its nonce names this very call, which does not wait any more.
@@ -77,6 +77,18 @@ struct NewCall {
 /// Whether the database did not say that it stored what it was given, which it may have.
 fn is_unconfirmed(e: &RequestError) -> bool {
     matches!(e, RequestError::Audit(cause) if AuditError::is_unconfirmed(cause))
+}
+
+/// Whether the ledger has a call with `nonce`, whoever asked for it. It takes no second one, so no
+/// other call by that nonce can be approved.
+pub(super) async fn is_used(
+    db: impl sqlx::PgExecutor<'_>,
+    nonce: &Id,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM proxy_operations WHERE nonce = $1)")
+        .bind(nonce.as_str())
+        .fetch_one(db)
+        .await
 }
 
 impl Requests {
@@ -138,8 +150,13 @@ impl Requests {
     async fn asked_before(&self, app: &Id, named: &Named) -> Result<Option<Decided>, NotAsked> {
         let read = async || {
             sqlx::query(
-                "SELECT id, dedupe_key, fingerprint, status, expires_at, call_description \
-                 FROM requests WHERE launcher_app = $1 AND call_nonce = $2",
+                "SELECT r.id, r.dedupe_key, r.fingerprint, r.status, r.expires_at, \
+                        r.call_description, o.live_until, \
+                        EXISTS (SELECT 1 FROM proxy_operations other \
+                                WHERE other.nonce = r.call_nonce \
+                                  AND other.request_id IS DISTINCT FROM r.id) AS is_overtaken \
+                 FROM requests r LEFT JOIN proxy_operations o ON o.request_id = r.id \
+                 WHERE r.launcher_app = $1 AND r.call_nonce = $2",
             )
             .bind(app.as_str())
             .bind(named.nonce.as_str())
@@ -148,8 +165,13 @@ impl Requests {
             .map_err(RequestError::from)
         };
         let get = |e: sqlx::Error| NotAsked::Failed(e.into());
-        let Some(mut row) = read().await? else {
-            return Ok(None);
+        let mut row = match read().await? {
+            Some(row) => row,
+            None if is_used(&self.pool, &named.nonce).await.map_err(get)? => {
+                // By a call of the app only if that was asked for and approved in between.
+                read().await?.ok_or(NotAsked::Conflict)?
+            }
+            None => return Ok(None),
         };
         let request: Id = parse(&row, "id")?;
         let expires_at: i64 = row.try_get("expires_at").map_err(get)?;
@@ -157,26 +179,49 @@ impl Requests {
             self.expire_due(Scope::Request(request.clone())).await?;
             row = read().await?.ok_or(RequestError::NotFound)?;
         }
+        // Looked at once: a call that is dropped after this was held when its app asked.
+        let is_held = self.reviews.app_call(&request).is_some();
+        // The broker drops the call right after what decided it was stored, which can be since the
+        // row was read.
+        if row.try_get::<&str, _>("status").map_err(get)? == "pending" && !is_held {
+            row = read().await?.ok_or(RequestError::NotFound)?;
+        }
         if row.try_get::<&str, _>("call_description").map_err(get)? != named.description.as_str() {
             return Err(NotAsked::Conflict);
         }
+        let operation = || {
+            let key: &str = row.try_get("dedupe_key").map_err(get)?;
+            let operation = key.rsplit('|').next().unwrap_or_default();
+            operation.parse().map_err(|_| {
+                let what = "the slot of a call names no operation".to_owned();
+                NotAsked::from(RequestError::Corrupt(what))
+            })
+        };
         match row.try_get::<&str, _>("status").map_err(get)? {
             // One that is not held was never handed out: the database did not confirm it.
-            "pending" if self.reviews.app_call(&request).is_none() => {
-                Err(NotAsked::Over("was not handed out".to_owned()))
+            "pending" if !is_held => Err(NotAsked::Over("was not handed out".to_owned())),
+            "pending" if row.try_get("is_overtaken").map_err(get)? => {
+                let why = "cannot be approved, as another call with it was";
+                Err(NotAsked::Over(why.to_owned()))
             }
-            "pending" => {
-                let key: &str = row.try_get("dedupe_key").map_err(get)?;
-                let operation = key.rsplit('|').next().unwrap_or_default();
-                let operation = operation.parse().map_err(|_| {
-                    RequestError::Corrupt("the slot of a call names no operation".to_owned())
-                })?;
-                Ok(Some(Decided::Waiting {
-                    operation,
-                    fingerprint: parse(&row, "fingerprint")?,
-                    expires_at,
-                    request,
-                }))
+            "pending" => Ok(Some(Decided::Waiting {
+                operation: operation()?,
+                fingerprint: parse(&row, "fingerprint")?,
+                expires_at,
+                request,
+            })),
+            "approved" => {
+                let status = status_of_request(&self.pool, &*self.clock, &request).await;
+                let use_before: Option<i64> = row.try_get("live_until").map_err(get)?;
+                match (status.map_err(RequestError::from)?, use_before) {
+                    (Some(Status::Approved), Some(use_before)) => Ok(Some(Decided::Approved {
+                        operation: operation()?,
+                        request,
+                        rule: None,
+                        use_before,
+                    })),
+                    _ => Err(NotAsked::Over("cannot be sent any more".to_owned())),
+                }
             }
             status => Err(NotAsked::Over(format!("does not wait any more ({status})"))),
         }

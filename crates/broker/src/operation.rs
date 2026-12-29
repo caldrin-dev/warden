@@ -26,6 +26,7 @@ use warden_broker_proto::{
 mod by_rule;
 mod dispatch;
 mod ending;
+mod live;
 mod names;
 pub mod nomad;
 pub mod permission;
@@ -34,6 +35,10 @@ pub(crate) use by_rule::approved_by_rule;
 pub use dispatch::{Answer, Dispatch, Guard, Reply, Sent};
 pub(crate) use ending::{
     EndedBy, ending_of, keeps_causes, stop_agent, stop_launch, stop_of_changed_key, stop_of_rule,
+    stop_unsent_call,
+};
+pub(crate) use live::{
+    is_closed, is_launcher, is_over, lease_over, live_app_lease, role_over, steps_left,
 };
 
 type Tx = crate::requests::WriteTx;
@@ -162,107 +167,6 @@ impl From<Error> for RequestError {
 #[derive(Clone, Copy)]
 pub struct Ledger<'a>(&'a AppState);
 
-/// SQL for whether the lease of the launch `$generation` of `$principal` is over at `$now`.
-/// Nothing of such a launch is sent, and it cannot be renewed. Agents and trusted apps have
-/// launches, and no delegate has one.
-macro_rules! lease_over {
-    ($principal:literal, $generation:literal, $now:literal) => {
-        concat!(
-            "EXISTS (SELECT 1 FROM proxy_launches l WHERE l.principal = ",
-            $principal,
-            " AND l.generation = ",
-            $generation,
-            " AND l.confirmed_before <= ",
-            $now,
-            ")"
-        )
-    };
-}
-pub(crate) use lease_over;
-
-/// SQL for whether the launch that the row `$row` names by `principal` and `generation` was ended
-/// for good. Nothing of it is sent, whatever its lease says.
-macro_rules! is_closed {
-    ($row:literal) => {
-        concat!(
-            "EXISTS (SELECT 1 FROM proxy_closed c WHERE (c.principal, c.generation) = (",
-            $row,
-            ".principal, ",
-            $row,
-            ".generation))"
-        )
-    };
-}
-pub(crate) use is_closed;
-
-/// SQL for whether the trusted app with the ID `$app` is a launcher at `$now`: it was not removed,
-/// and it holds the role. Without that it has no live launch. As [`is_held`] has it.
-macro_rules! is_launcher {
-    ($app:literal, $now:literal) => {
-        concat!(
-            "EXISTS (SELECT 1 FROM trusted_apps app JOIN trusted_app_roles held ON held.app_id = app.id
-                     WHERE app.id = ",
-            $app,
-            " AND app.removed_at IS NULL AND held.role = 'launcher'
-                       AND held.removed_at IS NULL AND held.ends_at > ",
-            $now,
-            ")"
-        )
-    };
-}
-pub(crate) use is_launcher;
-
-/// SQL for whether the row `o` of `proxy_operations` is of a trusted app that is no launcher at
-/// `$now`.
-macro_rules! role_over {
-    ($now:literal) => {
-        concat!(
-            "(starts_with(o.principal, 'launcher:') AND NOT ",
-            $crate::operation::is_launcher!("substr(o.principal, 10)", $now),
-            ")"
-        )
-    };
-}
-pub(crate) use role_over;
-
-/// SQL for whether the answered row `o` of `proxy_operations` is a deployment that can still
-/// take steps. The provider accepted its plan, and its registration was neither refused nor
-/// left unsent: no other step follows such a one, so that one is then the only step.
-macro_rules! steps_left {
-    () => {
-        "(o.deployment AND o.http_status = 200 AND NOT
-           (SELECT count(*) = 1 AND count(*) FILTER (
-                WHERE c.http_status <> 200 OR c.ended_by = 'login refused') = 1
-            FROM proxy_operations c WHERE c.parent = o.operation))"
-    };
-}
-pub(crate) use steps_left;
-
-/// SQL for whether nothing more can happen at `$now` by the approval in the row `o` of
-/// `proxy_operations`: it was answered and has no steps left, it was ended, its time is over,
-/// or its launch, its agent or the role of its app is. The ledger, Access and History all go by
-/// this. What is left of the name of a delegate or an app without six characters is no agent's.
-macro_rules! is_over {
-    ($now:literal) => {
-        concat!(
-            "(o.stopped OR (o.phase = 'completed' AND NOT ",
-            $crate::operation::steps_left!(),
-            ") OR o.live_until <= ",
-            $now,
-            " OR ",
-            $crate::operation::is_closed!("o"),
-            " OR EXISTS (SELECT 1 FROM agents a
-                         WHERE a.name = substr(o.principal, 7) AND a.revoked_at IS NOT NULL)
-              OR ",
-            $crate::operation::lease_over!("o.principal", "o.generation", $now),
-            " OR ",
-            $crate::operation::role_over!($now),
-            ")"
-        )
-    };
-}
-pub(crate) use is_over;
-
 /// How the tables of operations name `who`.
 pub(crate) fn principal(who: &Principal) -> String {
     match who {
@@ -284,34 +188,6 @@ async fn revision(db: &mut PgConnection, who: &Principal, now: i64) -> Result<i6
         Principal::Launcher(app) => is_held(db, app, AppRole::Launcher, now).await?.then_some(0),
     };
     value.ok_or(Error::Refused)
-}
-
-/// When the lease of the launch `generation` of the trusted app `app` ends, if the launch is live at
-/// `now`: it is in the records, began, was not closed, its lease goes on, and the app is a
-/// launcher. Whatever gives something by an app's launch asks this in its own write transaction, as
-/// the end of the launch or of the role then waits for it. An unusable `now` gives `None`.
-///
-/// # Errors
-/// Storage failures.
-pub(crate) async fn live_app_lease(
-    db: &mut PgConnection,
-    app: &Id,
-    generation: &Id,
-    now: i64,
-) -> Result<Option<i64>, sqlx::Error> {
-    sqlx::query_scalar(concat!(
-        "SELECT l.confirmed_before FROM proxy_launches l
-         WHERE l.principal = 'launcher:' || $1 AND l.generation = $2
-             AND l.started <= $3 AND l.confirmed_before > $3 AND NOT ",
-        is_closed!("l"),
-        " AND ",
-        is_launcher!("$1", "$3"),
-    ))
-    .bind(app.as_str())
-    .bind(generation.as_str())
-    .bind(now)
-    .fetch_optional(db)
-    .await
 }
 
 fn event(op: &Operation, outcome: &str, approver: Option<&Approver>) -> AuditEvent {
@@ -428,6 +304,9 @@ async fn status_of(
 pub(crate) enum Origin<'a> {
     /// The owner approved this request.
     Request(&'a Id),
+    /// The owner approved this request of a trusted app, whose project may ask for the call by the
+    /// enrolment with this revision. The caller found both in the transaction of the row.
+    Call { request: &'a Id, revision: i64 },
     /// It is a step of this approved deployment.
     Deployment(&'a Id),
 }
@@ -486,9 +365,11 @@ impl<'a> Ledger<'a> {
         if !is_live {
             return Err(Error::Refused);
         }
-        let (request, parent) = match origin {
-            Origin::Request(id) => (Some(id.as_str()), None),
-            Origin::Deployment(id) => (None, Some(id.as_str())),
+        let (request, parent, rev) = match origin {
+            Origin::Request(id) => (Some(id.as_str()), None, rev),
+            // [`Ledger::check`] knows no revision of an app, so it refuses to send such a row.
+            Origin::Call { request, revision } => (Some(request.as_str()), None, revision),
+            Origin::Deployment(id) => (None, Some(id.as_str()), rev),
         };
         let inserted = sqlx::query(concat!(
             "INSERT INTO proxy_operations (operation,nonce,principal,generation,revision,envelope,
@@ -546,6 +427,23 @@ impl<'a> Ledger<'a> {
         self.insert_approved(tx, &review.op, origin, approver, live_until)
             .await?;
         Ok(live_until)
+    }
+
+    /// As [`Ledger::approve_in`], for the call `op` that a trusted app asks for by `origin`.
+    ///
+    /// # Errors
+    /// Those of [`Ledger::insert_approved`].
+    pub(crate) async fn approve_call_in(
+        self,
+        tx: &mut Tx,
+        op: &Operation,
+        origin: Origin<'_>,
+        approver: &Approver,
+    ) -> Result<(), Error> {
+        let live_until = self.now()?.saturating_add(LIVE_SECS);
+        let live_until = live_until.min(op.scope().end_before);
+        self.insert_approved(tx, op, origin, approver, live_until)
+            .await
     }
 
     /// What became of this exact operation since it was approved, or `None` if it was not.

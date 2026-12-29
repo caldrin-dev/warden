@@ -18,7 +18,7 @@ use super::{ApiJson, Failure};
 use crate::AppState;
 use crate::approval::{Refusal, call_ended, check_policy};
 use crate::approver::challenge::{ApproverError, Chosen};
-use crate::approver::display::{Display, NoDisplay, display};
+use crate::approver::display::{Display, NeedsPasskey, NoDisplay, display};
 use crate::approver::enrolment::{EnrolmentError, Progress, label_shown};
 use crate::approver::{self, ReceiptKey, store};
 use crate::identity::{ApprovalScreen, WithRole};
@@ -257,13 +257,20 @@ async fn described(state: &AppState, id: &Id) -> Result<(PendingView, Display), 
     };
     check_policy(&view, state.requests.relay()).map_err(not_approvable)?;
     if let Some(ended) = call_ended(state, &view).await {
-        return Err(not_approvable(ended.message));
+        // Only what changed is final. While the backend is out, the same call can still be approved
+        // later.
+        return Err(if ended.status == StatusCode::CONFLICT {
+            not_approvable(ended.message)
+        } else {
+            ended.into()
+        });
     }
+    let needs_passkey = |why: NeedsPasskey| {
+        let why = format!("{why}: open the request on the approval page");
+        Refused::Coded(StatusCode::CONFLICT, "needs_passkey", why)
+    };
     let shown = display(&view).map_err(|why| match why {
-        NoDisplay::NeedsPasskey(why) => {
-            let why = format!("{why}: open the request on the approval page");
-            Refused::Coded(StatusCode::CONFLICT, "needs_passkey", why)
-        }
+        NoDisplay::NeedsPasskey(why) => needs_passkey(why),
         NoDisplay::Inconsistent => {
             RequestError::Internal("a request does not match what it is for").into()
         }

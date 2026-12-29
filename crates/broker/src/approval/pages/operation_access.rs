@@ -58,7 +58,7 @@ pub(super) fn card(call: &ActiveOperation, now: i64) -> Html {
         ApprovedCall::App(stored) => (
             false,
             stored.repository.as_str(),
-            html! { (app_call::warning(stored)) (app_call::access(stored)) },
+            html! { (app_call::warning(stored, None))(app_call::access(stored)) },
             words::kept(stored),
         ),
     };
@@ -74,7 +74,11 @@ pub(super) fn card(call: &ActiveOperation, now: i64) -> Html {
             div.field.tight {
                 span.who #(who) { bdi { (call.agent) } " → " bdi { (target) } }
                 (access)
-                span.detail { bdi.said { (call.goal) } }
+                @if matches!(call.access, ApprovedCall::App(_)) {
+                    (app_call::session(&call.goal))
+                } @else {
+                    span.detail { bdi.said { (call.goal) } }
+                }
             }
             (live_area(id, call.state))
             div.grant-actions {

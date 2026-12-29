@@ -7,10 +7,10 @@
 use std::time::Duration;
 
 use sqlx::Row as _;
-use warden_broker_proto::Id;
 use warden_broker_proto::launch;
 use warden_broker_proto::launch::call::CallStatus;
 use warden_broker_proto::operation::Principal;
+use warden_broker_proto::{Ended, Id};
 
 use super::grants::access_field;
 use super::operation::{slot, status_unless_approved};
@@ -18,7 +18,7 @@ use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
 use super::{ActingApp, MAX_PENDING_SECS, RequestError, Requests, Scope, begin, over_by, parse};
 use crate::audit::{AuditEvent, Log};
-use crate::operation::{EndedBy, principal, status_of_request};
+use crate::operation::{EndedBy, principal, status_of_request, stop_unsent_call};
 
 /// The request for the operation in slot `$3`, by the launch `$2` of the app `$1`. No call is older
 /// than its launch, which keeps the lookup short. `$4` allows for a clock set back.
@@ -110,8 +110,8 @@ impl Requests {
         self.told_app(call, found).await
     }
 
-    /// Withdraw `call`, which `app` names, if it waits for the owner. Does nothing to one that was
-    /// decided or ended.
+    /// Withdraw `call`, which `app` names, if it waits for the owner, or if it was approved and not
+    /// sent. Does nothing to one that was denied, sent or ended.
     ///
     /// # Errors
     /// Those of [`Self::request_of_call`].
@@ -121,21 +121,22 @@ impl Requests {
         app: ActingApp,
     ) -> Result<(), RequestError> {
         let found = self.find_call(call).await?;
-        if found.status != "pending" {
+        if !matches!(found.status.as_str(), "pending" | "approved") {
             return Ok(());
         }
-        let this = self.clone();
+        let (this, launch) = (self.clone(), call.generation.clone());
         detached(&self.background, async move {
-            let change = |log| this.withdraw_call_once(log, &app, &found.request);
+            let change = |log| this.withdraw_call_once(log, (&app, &launch), &found.request);
             end_access(&this.audit, change).await
         })
         .await
     }
 
+    /// The owner can approve the call until the transaction has the write lock, so it ends either.
     async fn withdraw_call_once(
         &self,
         log: Log,
-        app: &ActingApp,
+        (app, launch): (&ActingApp, &Id),
         request: &Id,
     ) -> Result<(), RequestError> {
         let now = self.clock.now();
@@ -151,13 +152,18 @@ impl Requests {
         .bind(over_by(now))
         .execute(&mut *tx)
         .await?;
-        if cancelled.rows_affected() == 0 {
-            return Ok(());
-        }
-        let event = AuditEvent::RequestCancelled {
-            id: request.clone(),
-            agent: app.name.signer(),
-            app_id: Some(app.id.clone()),
+        let event = if cancelled.rows_affected() == 1 {
+            AuditEvent::RequestCancelled {
+                id: request.clone(),
+                agent: app.name.signer(),
+                app_id: Some(app.id.clone()),
+            }
+        } else {
+            let of = (&Principal::Launcher(app.id.clone()), launch);
+            let Some(stopped) = stop_unsent_call(&mut tx, request, of, now).await? else {
+                return Ok(());
+            };
+            stopped
         };
         let entries = commit_ending(&log, tx, vec![event], now).await?;
         self.settle_entries(&entries).await;
@@ -178,6 +184,13 @@ impl Requests {
                 .ok_or_else(|| corrupt("unknown state of a request"))?
         };
         let ended = self.ending_told_app(&call.app, &found.request).await?;
+        // An app that withdrew its call is told so, whether the owner had answered or not.
+        let withdrew = |ended: &Ended| ended.by == EndedBy::Agent.as_str();
+        let status = if status == launch::Status::Revoked && ended.as_ref().is_some_and(withdrew) {
+            launch::Status::Cancelled
+        } else {
+            status
+        };
         Ok(CallStatus {
             status,
             request: found.request,

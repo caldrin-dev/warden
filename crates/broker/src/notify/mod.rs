@@ -12,7 +12,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use url::Url;
 use warden_broker_proto::github_permissions::PermissionSet;
-use warden_broker_proto::{AgentName, CreateRequest};
+use warden_broker_proto::{Access, AgentName, CreateRequest};
 
 mod channels;
 mod ha;
@@ -229,9 +229,10 @@ pub fn doorbell(agent: &AgentName, subject: &str, req: &CreateRequest, url: Url)
     let goal = truncate_goal(req.goal.as_str());
     Doorbell {
         title: format!("warden: {agent} wants {subject}"),
-        message: match &req.session {
-            Some(session) => format!("Session stated by the agent: {session}\n{goal}"),
-            None => goal,
+        message: match (&req.access, &req.session) {
+            (Access::Call(call), _) => crate::launcher::words::notice(call, &goal),
+            (_, Some(session)) => format!("Session stated by the agent: {session}\n{goal}"),
+            (_, None) => goal,
         },
         url,
     }

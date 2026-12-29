@@ -13,11 +13,15 @@ All notable changes to this project are recorded here. The format follows
   `POST /v1/launch/describe` and the credential of a launch: the method, path, query and body that would be sent, and the
   permissions that the broker finds it needs. It stores nothing and asks nobody.
 - A launcher can [ask for such a call](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#asking-for-a-call)
-  with `POST /v1/launch/create`. It waits for the owner, who is notified once and cannot approve it yet. One launch can
+  with `POST /v1/launch/create`. It waits for the owner, who is notified once. One launch can
   have 8 calls that wait, and one app can ask for 128 in a minute. `POST /v1/launch/status` and `/v1/launch/cancel` [say
   where the call stands and withdraw it](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#watching-and-withdrawing-a-call).
   It ends with its launch, and two minutes after the launcher stops asking. The audit entry `request_cancelled` has the
   new field `app_id` for the call of an app.
+- You can [approve or deny a launcher's call](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#deciding-a-call):
+  its page, and the text on an approver device, show what warden read and, apart from it, what the launcher wrote. Approve
+  it once, with the passkey or, if the device can show all of it, on an approver device. The approval lasts 5 minutes, and
+  the launcher is told `use_before`. **Nothing sends an approved call yet, so it gives no access.**
 
 ### Fixed
 
