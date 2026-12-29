@@ -47,8 +47,10 @@ pub(crate) fn verify(
         return Err(Failure::Invalid);
     }
     let mut without_text = with_text.clone();
-    if let Call::Github { body, .. } = &mut without_text {
-        body.text = None;
+    match &mut without_text {
+        Call::Github { body, .. } => body.text = None,
+        // `read` makes none, and it has no text.
+        Call::Fetch {} => {}
     }
     let found = [with_text, without_text].into_iter().find_map(|shown| {
         let commitment = access.live_commitment(&shown, bytes).ok()?;

@@ -97,16 +97,16 @@ fn read(bytes: &[u8]) -> Result<(github::Call, Call), NotDescribed> {
 /// [`Failure::Denied`], or [`Failure::Invalid`] for a body that no call has.
 pub(crate) fn check(repository: &RepoName, call: &Call) -> Result<(), NotDescribed> {
     call.check().map_err(|_| Failure::Invalid)?;
-    let Call::Github {
-        method,
-        path,
-        query,
-        right,
-        body,
-    } = call
-    else {
+    let (method, path, query, right, body) = match call {
+        Call::Github {
+            method,
+            path,
+            query,
+            right,
+            body,
+        } => (method, path, query, right, body),
         // Nothing of a fetch is described. Its bytes are read once they are handed over.
-        return Ok(());
+        Call::Fetch {} => return Ok(()),
     };
     let is_taken = if body.bytes == 0 || body.text.is_some() {
         let sent = body.text.as_deref().unwrap_or_default();

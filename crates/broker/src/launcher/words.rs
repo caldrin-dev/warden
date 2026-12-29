@@ -178,9 +178,10 @@ pub(crate) fn modifies(access: &CallAccess, held: Option<&Call>) -> Option<Strin
 }
 
 fn modified(access: &CallAccess, held: Option<&Call>) -> Option<String> {
-    let CallAction::Github { method, right, .. } = &access.action else {
+    let (method, right) = match &access.action {
+        CallAction::Github { method, right, .. } => (method, right),
         // No byte of a fetch that could do more is sent.
-        return None;
+        CallAction::Fetch {} => return None,
     };
     let written: Vec<_> = right
         .split(',')
@@ -350,15 +351,15 @@ impl Told {
 /// What is told of `call`, which its request stores as `access`. `goal` is that of its request, by
 /// which the launcher names its session.
 pub(crate) fn told(call: &Call, access: &CallAccess, goal: &Goal) -> Told {
-    let Call::Github {
-        method,
-        path,
-        query,
-        right,
-        body,
-    } = call
-    else {
-        return told_fetch(access, goal);
+    let (method, path, query, right, body) = match call {
+        Call::Github {
+            method,
+            path,
+            query,
+            right,
+            body,
+        } => (method, path, query, right, body),
+        Call::Fetch {} => return told_fetch(access, goal),
     };
     let can = modifies(access, Some(call)).unwrap_or_else(|| READ_ONLY.to_owned());
     let mut details = Vec::new();
