@@ -258,10 +258,11 @@ The `approved` entry of a call that a rule approved has `rule_id` and `revision`
 `passkey_id`. So has the `deployment-approved` entry of each step of a deployment that a rule
 approved.
 
-While the server's clock is wrong, only the owner's **Revoke**, the end of a rule and the agent's
-cancellation change the record of an approved operation. The end of its launch, the revocation of
-its agent and a restart still stop it, but the record does not say so, as nobody can tell then
-which operations had ended by themselves.
+While the server's clock is wrong, only the owner's **Revoke**, the end of a rule, the agent's
+cancellation and, for the call of a launcher, the removal of the approver device that approved it
+change the record of an approved operation. The end of its launch, the revocation of its agent and
+a restart still stop it, but the record does not say so, as nobody can tell then which operations
+had ended by themselves.
 
 ### Nomad blocking reads
 

@@ -494,7 +494,7 @@ credential with `401` `unauthorized`.
 | `{"never_sent":{"status":null}}` | `not prepared` | Its approval was used, and the call was never sent: one of warden's checks refused it, or warden could not prepare it |
 | `expired` | `not sent in time` | You approved it, and it was not sent before `use_before` |
 | `revoked` | `owner` | You approved it, and revoked it on **Access** |
-| `revoked` | `approver removed` | You approved it, and then the device or passkey that approved it was removed before it was sent. Nothing that happens later changes that |
+| `revoked` | `approver removed` | You approved it, and then the device or passkey that approved it was removed before it was sent. Nothing that happens later changes that, unless warden's clock ran ahead at the removal, past `use_before`, and is set back later: the removal recorded nothing for the call then, so it can end otherwise, though it is still never sent |
 | `revoked` | `launch closed`, `launch not renewed`, `broker restarted` | You approved it, and then its launch ended or warden restarted |
 | `cancelled` | `agent` | You approved it, and the launcher withdrew it before it was sent |
 | `expired` | `no answer` | Nobody answered in time: by the end of the time that any request waits, or of the lease as it was when the app asked, whichever is sooner |
