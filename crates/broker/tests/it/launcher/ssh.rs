@@ -274,13 +274,14 @@ async fn a_command_is_shown_whole_and_only_it_runs() {
     }
     approve(&broker, &link).await;
 
-    let mut for_another = json!({"command": command, "stdin_b64": STANDARD.encode("canary-input")});
-    for_another["user"] = json!("admin");
+    let mut with_a_user = json!({"command": command, "stdin_b64": STANDARD.encode("canary-input")});
+    // The bytes say nothing of who runs them: that is in what was approved.
+    with_a_user["user"] = json!("admin");
     for other in [
         payload("cat; printf diagnostic >&2; exit 4", "canary-input"),
         payload(command, "canary-inpux"),
         payload(command, ""),
-        for_another.to_string().into_bytes(),
+        with_a_user.to_string().into_bytes(),
     ] {
         let answer = hand_over(&broker, &launch, operation.as_str(), other).await;
         refused(&answer, StatusCode::BAD_REQUEST, "invalid");
