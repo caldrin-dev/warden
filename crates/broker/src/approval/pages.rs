@@ -71,9 +71,6 @@ const fn is_of_app(access: &Access) -> bool {
     matches!(access, Access::Call(_))
 }
 
-/// What names the reason of a trusted app.
-const REASON_OF_APP: &str = "Reason (from the launcher)";
-
 /// The page of the header navigation a page is, marked `aria-current`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Nav {

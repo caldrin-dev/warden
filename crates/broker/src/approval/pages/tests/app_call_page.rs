@@ -157,7 +157,7 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
 
 /// The header of the table says "Agent" and "Goal", as most rows are of agents.
 #[test]
-fn history_says_that_a_call_is_of_an_app_and_whose_reason_it_has() {
+fn history_says_that_a_call_is_of_an_app_and_of_which_session() {
     let mut entries = history_entries();
     let of_agents = history(&entries, &LinkHosts::default()).into_string();
     entries.push(past(short(), goal(WHY), "denied", None));
@@ -165,7 +165,7 @@ fn history_says_that_a_call_is_of_an_app_and_whose_reason_it_has() {
     let row = html.rsplit("<tr>").next().unwrap();
     for said in [
         r#"<td class="who" data-label="Trusted app"><bdi>desk-app</bdi><span class="detail">Trusted app<br>"#,
-        r#"<td data-label="Reason (from the launcher)">"#,
+        r#"<td data-label="Session (from the launcher)">"#,
     ] {
         assert!(row.contains(said), "{said}: {row}");
         assert_eq!(html.matches(said).count(), 1, "{said}: {html}");

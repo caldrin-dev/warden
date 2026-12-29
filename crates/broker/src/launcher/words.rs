@@ -14,6 +14,13 @@ use crate::requests::NOT_HELD;
 #[cfg(test)]
 mod tests;
 
+/// What names the goal of a request that a launcher made: by it the owner tells the session that the
+/// call is for. A line of a text has it before the mark of the launcher.
+pub(crate) const GOAL: &str = "session";
+
+/// As [`GOAL`], for the lists.
+pub(crate) const GOAL_LABEL: &str = "Session (from the launcher)";
+
 /// The call in one line, for lists and notifications. A long path is shortened, and it says so.
 pub(crate) fn summary(access: &CallAccess) -> String {
     let CallAction::Github { method, path, .. } = &access.action;
@@ -198,13 +205,13 @@ fn project(access: &CallAccess, out: &mut Lines) {
     out.quote("project", access.project_label.as_str());
 }
 
-/// What the launcher says of itself, for the notification of a call: `reason` is the start of the
-/// reason that its request has. A notification leaves warden, so the query and the body are not in
+/// What the launcher says of itself, for the notification of a call: `goal` is the start of the goal
+/// that its request has. A notification leaves warden, so the query and the body are not in
 /// it.
-pub(crate) fn notice(access: &CallAccess, reason: &str) -> String {
+pub(crate) fn notice(access: &CallAccess, goal: &str) -> String {
     let mut lines = Lines::of_launcher();
     project(access, &mut lines);
-    lines.quote("reason", reason);
+    lines.quote(GOAL, goal);
     let said: Vec<_> = lines
         .quoted()
         .map(|(label, value)| format!("{label}: {value}"))
@@ -212,10 +219,10 @@ pub(crate) fn notice(access: &CallAccess, reason: &str) -> String {
     said.join("\n")
 }
 
-/// The lines of `call` and of the reason that its request has, as the approval page shows them.
-pub(crate) fn page_lines(call: &Call, access: &CallAccess, reason: &Goal) -> Lines {
+/// The lines of `call` and of the goal that its request has, as the approval page shows them.
+pub(crate) fn page_lines(call: &Call, access: &CallAccess, goal: &Goal) -> Lines {
     let mut out = Lines::of_launcher();
     lines(call, access, &mut out);
-    out.quote("reason", reason.as_str());
+    out.quote(GOAL, goal.as_str());
     out
 }

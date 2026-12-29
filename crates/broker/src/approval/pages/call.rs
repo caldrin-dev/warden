@@ -10,7 +10,7 @@ use super::operation_details::{SEEN_WHOLE, asked};
 use super::words::ONE_CALL;
 use super::{app_call, icon, warning_icon};
 use crate::api::launch::AppCall;
-use crate::launcher::words::page_lines;
+use crate::launcher::words::{GOAL, page_lines};
 
 /// A label of a line, as the pages write one.
 fn heading(label: &str) -> Html {
@@ -36,7 +36,7 @@ fn said(label: &str, value: &str) -> Html {
 fn quoted(label: &str, value: &str) -> Html {
     let (what, _) = label.split_once(' ').unwrap_or((label, ""));
     match what {
-        "reason" => html! { div.field.reason { (heading(label)) bdi.said { (value) } } },
+        GOAL => html! { div.field.reason { (heading(label)) bdi.said { (value) } } },
         "project" => html! { div.field.tight { (heading(label)) bdi.said { (value) } } },
         _ => html! {
             div.field.tight {

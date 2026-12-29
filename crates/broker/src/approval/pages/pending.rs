@@ -8,13 +8,14 @@ use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::{Access, Id};
 
 use super::{
-    Chip, Nav, REASON_OF_APP, app_call, can_modify_badge, clock, commit_signing,
-    destination_access, empty_icon, end_state_parts, fingerprint_forms, github_token, icon,
-    is_of_app, key_icon, layout, modify_line, operation_details, release, server_clock,
-    stated_fields, trusted_app, unreadable, window_words,
+    Chip, Nav, app_call, can_modify_badge, clock, commit_signing, destination_access, empty_icon,
+    end_state_parts, fingerprint_forms, github_token, icon, is_of_app, key_icon, layout,
+    modify_line, operation_details, release, server_clock, stated_fields, trusted_app, unreadable,
+    window_words,
 };
 use crate::approval::api_scope;
 use crate::approval::words::ONE_CALL;
+use crate::launcher::words::GOAL_LABEL;
 use crate::operation::permission::{Permission, summary, summary_ahead};
 use crate::requests::{Destination, LinkHosts, PendingEntry, PendingList, PendingSet, is_unusable};
 
@@ -161,7 +162,7 @@ fn reason(entry: &PendingEntry) -> Html {
         div.field.reason {
             span {
                 @if is_of_app(&entry.request.access) {
-                    (REASON_OF_APP)
+                    (GOAL_LABEL)
                 } @else {
                     "Agent’s reason"
                 }

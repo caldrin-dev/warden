@@ -8,9 +8,8 @@ use super::end_states::end_state_parts;
 use super::format::secs_label;
 use super::server_clock::{timestamp, warning};
 use super::stated::stated_lines;
-use super::{
-    Chip, Nav, REASON_OF_APP, empty_icon, fingerprint_forms, is_of_app, layout, utc_parts,
-};
+use super::{Chip, Nav, empty_icon, fingerprint_forms, is_of_app, layout, utc_parts};
+use crate::launcher::words::GOAL_LABEL;
 use crate::operation::EndedBy;
 use crate::operation::permission::summary_ahead;
 use crate::policy::methods_label;
@@ -100,7 +99,7 @@ pub(in crate::approval) fn filtered(
                                 }
                             }
                             td data-label="Access" { (access(&entry.request.access)) }
-                            td data-label=(if by_app { REASON_OF_APP } else { "Goal" }) {
+                            td data-label=(if by_app { GOAL_LABEL } else { "Goal" }) {
                                 bdi.said { (entry.request.goal) }
                             }
                             td data-label="Status" { (decision(entry, is_unusable(now))) }

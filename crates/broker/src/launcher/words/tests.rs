@@ -237,6 +237,6 @@ fn a_notification_has_the_launchers_words_and_nothing_that_is_sent() {
     );
     assert_eq!(
         notice(&stored(&call), "fix the  build"),
-        "project (from the launcher): service\nreason (from the launcher): fix the \\u{20}build"
+        "project (from the launcher): service\nsession (from the launcher): fix the \\u{20}build"
     );
 }

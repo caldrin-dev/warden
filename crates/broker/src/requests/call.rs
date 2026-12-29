@@ -2,7 +2,7 @@
 //! call by a nonce, so that asking again for the same one asks nobody twice.
 //!
 //! All that the request says of the launch, its project and its labels is what the broker stored
-//! when the app registered it. No rule approves such a call: it always waits.
+//! when the app registered it. No rule approves such a call: only the owner does.
 
 use sqlx::Row as _;
 use warden_broker_proto::launch::call::{CallAccess, CreateCall, Decided, RefusedCall};

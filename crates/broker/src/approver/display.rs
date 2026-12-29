@@ -283,7 +283,11 @@ pub(crate) fn display(view: &PendingView) -> Result<Display, NoDisplay> {
         ) => return Err(NoDisplay::Inconsistent),
     }
     lines.say("for", asked_for(view));
-    lines.quote("reason", request.goal.as_str());
+    let goal = match &request.access {
+        Access::Call(_) => launcher::words::GOAL,
+        _ => "reason",
+    };
+    lines.quote(goal, request.goal.as_str());
     if let Some(session) = &request.session {
         lines.quote("session", session.to_string());
     }
