@@ -97,7 +97,7 @@ impl Requests {
         let revision = standing(&mut tx, (op, access), &saved.destination, now).await?;
         // A rule for fetching rests on another permission than the list before a push does.
         let enrolment = enrolment::read(&mut tx, &access.app, &access.project).await?;
-        if !enrolment.is_some_and(|enrolment| saved.is_enrolled_since(&enrolment, access)) {
+        if !enrolment.is_some_and(|enrolment| saved.is_enrolled(&enrolment, access)) {
             return Ok(None);
         }
         // History and the limits tell by this that a rule decided. No link has it as its token.
@@ -167,7 +167,8 @@ impl Requests {
         let mut conn = self.pool.acquire().await?;
         let now = self.clock.now();
         standing(&mut conn, (&held.op, access), &destination, now).await?;
-        // First, so that what is enrolled between the two reads is not in the rule.
+        // First, so that what is enrolled between the two reads is not in a rule within one
+        // repository.
         let newest = enrolment::newest(&mut conn, &access.app).await?;
         let enrolment = enrolment::read(&mut conn, &access.app, &access.project).await?;
         let enrolled = enrolment.as_ref().zip(newest);

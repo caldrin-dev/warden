@@ -1,16 +1,15 @@
-//! What the operator changes of the enrolment after a rule was saved. A rule is for what was enrolled
-//! then: a permission that is withdrawn and given again is another one.
+//! What the operator changes of the enrolment after a rule was saved. A rule within one repository is
+//! for what was enrolled then: a permission that is withdrawn and given again is another one. A wider
+//! rule is for wherever its permission is enrolled at the time of the call.
 
 use super::super::overtaken;
-use super::reach::{fetching_from, in_each};
+use super::reach::{fetching_from, in_each, two_accounts, writing_to};
 use super::*;
 
-const REACHES: [&str; 4] = ["session", "repository", "project", "all_sessions"];
-
-/// Whether a rule that reaches so far is for one repository alone.
-fn is_narrow(reach: &str) -> bool {
-    matches!(reach, "session" | "repository")
-}
+/// The reaches within one repository.
+const NARROW: [&str; 2] = ["session", "repository"];
+/// Those that can have several.
+const WIDE: [&str; 2] = ["project", "all_sessions"];
 
 /// `entries` and `more` in one list.
 fn and(entries: &Value, more: &Value) -> Value {
@@ -19,9 +18,9 @@ fn and(entries: &Value, more: &Value) -> Value {
 }
 
 #[tokio::test]
-async fn a_permission_that_is_given_again_wakes_no_rule() {
+async fn a_permission_that_is_given_again_wakes_no_rule_for_one_repository() {
     let places = [(PROJECT, REPOSITORY)];
-    for reach in REACHES {
+    for reach in NARROW {
         let broker = TestBroker::new().await;
         let app = TestLauncher::new(&broker, APP, &signs_in(&places)).await;
         let launch = app.register(&Id::random()).await;
@@ -33,12 +32,7 @@ async fn a_permission_that_is_given_again_wakes_no_rule() {
         app.enrol(&json!([])).await;
         app.enrol(&signs_in(&places)).await;
         assert!(!passes(&broker, &launch, &a_commit(&launch).0).await);
-        let state = if is_narrow(reach) {
-            "needs_review"
-        } else {
-            "enabled"
-        };
-        assert_eq!(state_of(&broker, &rule).await, state, "{reach}");
+        assert_eq!(state_of(&broker, &rule).await, "needs_review", "{reach}");
         let used = hand_over(&broker, &launch, unsent.as_str(), bytes).await;
         assert!(used.status.is_client_error(), "{reach}: {}", used.body);
         assert!(!passes(&broker, &launch, &a_commit(&launch).0).await);
@@ -50,9 +44,61 @@ async fn a_permission_that_is_given_again_wakes_no_rule() {
     }
 }
 
+/// Without it nothing says what was enrolled when it was saved. A wider rule never has it.
+#[tokio::test]
+async fn a_rule_for_one_repository_that_lost_its_enrolment_approves_nothing() {
+    let places = [(PROJECT, REPOSITORY)];
+    for (reach, has_it) in [("session", 1), ("repository", 1), ("all_sessions", 0)] {
+        let broker = TestBroker::new().await;
+        let app = TestLauncher::new(&broker, APP, &signs_in(&places)).await;
+        let launch = app.register(&Id::random()).await;
+        always(&broker, &launch, &a_commit(&launch).0, reach).await;
+        let rule = the_rule(&broker).await;
+        let lost = sqlx::query(
+            "UPDATE automatic_rule_versions
+             SET scope = regexp_replace(scope, ',\"enrolled_to\":[0-9]+', '')
+             WHERE rule_id = $1 AND scope LIKE '%,\"enrolled_to\":%'",
+        )
+        .bind(rule.as_str())
+        .execute(broker.operator())
+        .await
+        .unwrap();
+        assert_eq!(lost.rows_affected(), has_it, "{reach}");
+        let passing = passes(&broker, &launch, &a_commit(&launch).0).await;
+        assert_eq!(passing, has_it == 0, "{reach}");
+        let state = state_of(&broker, &rule).await;
+        assert_eq!(state == "needs_review", has_it == 1, "{reach}: {state}");
+    }
+}
+
+/// The owner agreed to every call wherever the permission is enrolled, and after this it is enrolled
+/// there. While it is withdrawn, the rule gives nothing.
+#[tokio::test]
+async fn a_wide_rule_is_for_a_permission_that_is_given_again() {
+    let places = [(PROJECT, REPOSITORY)];
+    let elsewhere = [(PROJECT, "example/other")];
+    for reach in WIDE {
+        let broker = TestBroker::new().await;
+        let app = TestLauncher::new(&broker, APP, &signs_in(&places)).await;
+        let launch = app.register(&Id::random()).await;
+        always(&broker, &launch, &a_commit(&launch).0, reach).await;
+        let (asked, bytes) = a_commit(&launch);
+        let (unsent, rule) = passed(&broker, &launch, &asked).await;
+
+        app.enrol(&signs_in(&elsewhere)).await;
+        is_not_enrolled(&broker, &launch, &a_commit(&launch).0).await;
+        app.enrol(&signs_in(&places)).await;
+        let (_, again) = passed(&broker, &launch, &a_commit(&launch).0).await;
+        assert_eq!(again, rule, "{reach}");
+        // What it approved before is not for the new enrolment.
+        let used = hand_over(&broker, &launch, unsent.as_str(), bytes).await;
+        assert!(used.status.is_client_error(), "{reach}: {}", used.body);
+    }
+}
+
 #[tokio::test]
 async fn a_change_of_another_permission_leaves_a_rule_alone() {
-    for reach in REACHES {
+    for reach in [NARROW, WIDE].concat() {
         let (broker, _upstream) = at_github(10).await;
         let fetches = in_each(&[(REPOSITORY, 1001)]);
         let app = TestLauncher::new(&broker, APP, &fetches).await;
@@ -84,10 +130,9 @@ async fn a_change_of_another_permission_leaves_a_rule_alone() {
     }
 }
 
-/// One that is new cannot be told from one that was given again.
 #[tokio::test]
-async fn a_wide_rule_is_not_for_a_repository_that_is_enrolled_later() {
-    for reach in ["project", "all_sessions"] {
+async fn a_wide_rule_is_for_a_repository_that_is_enrolled_later() {
+    for reach in WIDE {
         let (broker, _upstream) = at_github(10).await;
         let later = "example/later";
         let app = TestLauncher::new(&broker, APP, &in_each(&[(REPOSITORY, 1001)])).await;
@@ -95,18 +140,58 @@ async fn a_wide_rule_is_not_for_a_repository_that_is_enrolled_later() {
         always(&broker, &launch, &fetching_from(&launch, REPOSITORY), reach).await;
         let rule = the_rule(&broker).await;
 
+        let in_later = || fetching_from(&launch, later);
+        is_not_enrolled(&broker, &launch, &in_later()).await;
         app.enrol(&in_each(&[(REPOSITORY, 1001), (later, 1002)]))
             .await;
-        let in_later = || fetching_from(&launch, later);
-        assert!(!passes(&broker, &launch, &in_later()).await, "{reach}");
-        let as_before = fetching_from(&launch, REPOSITORY);
-        assert_eq!(passed(&broker, &launch, &as_before).await.1, rule);
-        always(&broker, &launch, &in_later(), reach).await;
-        assert_eq!(the_rule(&broker).await, rule, "it is a version of the same");
-        for repository in [REPOSITORY, later] {
+        for repository in [later, REPOSITORY] {
             let asked = fetching_from(&launch, repository);
-            assert!(passes(&broker, &launch, &asked).await, "{repository}");
+            assert_eq!(passed(&broker, &launch, &asked).await.1, rule, "{reach}");
         }
+    }
+}
+
+/// For calls of GitHub it stays in the account that it was saved for.
+#[tokio::test]
+async fn a_rule_for_all_sessions_is_for_a_project_that_is_enrolled_later() {
+    let (later, of_other) = ("example/later", "example-org/service");
+    for (reach, covers) in [("project", false), ("all_sessions", true)] {
+        let (broker, _upstream) = at_github(10).await;
+        two_accounts(&broker);
+        let before = and(
+            &in_each(&[(REPOSITORY, 1001)]),
+            &signs_in(&[(PROJECT, REPOSITORY)]),
+        );
+        let app = TestLauncher::new(&broker, APP, &before).await;
+        let launch = app.register(&Id::random()).await;
+        for asked in [
+            writing_to(&broker, &launch, REPOSITORY).await,
+            fetching_from(&launch, REPOSITORY),
+            a_commit(&launch).0,
+        ] {
+            always(&broker, &launch, &asked, reach).await;
+        }
+
+        let mut entries = in_each(&[(later, 1002), (of_other, 2001)]);
+        for entry in entries.as_array_mut().unwrap() {
+            entry["project"] = json!(OTHER_PROJECT);
+        }
+        let signs = signs_in(&[(OTHER_PROJECT, REPOSITORY)]);
+        app.enrol(&and(&before, &and(&entries, &signs))).await;
+        let mut elsewhere = app.registration(&Id::random());
+        elsewhere["project"] = json!(OTHER_PROJECT);
+        let elsewhere = app.register_as(&elsewhere).await;
+        for (repository, passing) in [(later, covers), (of_other, false)] {
+            for asked in [
+                writing_to(&broker, &elsewhere, repository).await,
+                fetching_from(&elsewhere, repository),
+            ] {
+                let passed = passes(&broker, &elsewhere, &asked).await;
+                assert_eq!(passed, passing, "{reach} {repository}");
+            }
+        }
+        let signed = passes(&broker, &elsewhere, &a_commit(&elsewhere).0).await;
+        assert_eq!(signed, covers, "{reach}");
     }
 }
 
@@ -150,4 +235,28 @@ async fn a_permission_that_is_given_again_right_before_the_approval_approves_not
     };
     let decided = overtaken(&broker, asking, given_again).await;
     assert!(matches!(decided, Decided::Waiting { .. }), "{decided:?}");
+}
+
+/// A wide rule goes by the enrolment that the transaction of the approval reads.
+#[tokio::test]
+async fn a_permission_that_is_withdrawn_right_before_the_approval_approves_nothing() {
+    for reach in WIDE {
+        let (broker, _upstream) = at_github(10).await;
+        let app = TestLauncher::new(&broker, APP, &may_push(&["topic/"])).await;
+        let launch = app.register(&Id::random()).await;
+        always(&broker, &launch, &fetching(&launch, ADVERTISE), reach).await;
+        let rule = the_rule(&broker).await;
+        // The push still lets the project ask for the list, which the rule covers as a fetch.
+        let asked = listing(&launch);
+        let asking = ask(&broker, &launch, &asked);
+        let withdrawn = async |conn: &mut sqlx::PgConnection| {
+            let sql = "DELETE FROM proxy_launcher_policy WHERE permission = '{\"kind\":\"fetch\"}'";
+            let done = sqlx::query(sql).execute(conn).await.unwrap();
+            assert_eq!(done.rows_affected(), 1);
+        };
+        let decided = overtaken(&broker, asking, withdrawn).await;
+        assert!(matches!(decided, Decided::Waiting { .. }), "{decided:?}");
+        assert!(!passes(&broker, &launch, &listing(&launch)).await);
+        assert_eq!(state_of(&broker, &rule).await, "enabled", "{reach}");
+    }
 }

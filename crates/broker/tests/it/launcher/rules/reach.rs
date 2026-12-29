@@ -28,8 +28,20 @@ pub(super) fn fetching_from(launch: &TestLaunch, repository: &str) -> CreateCall
     serde_json::from_value(asked).unwrap()
 }
 
+/// Give the broker a GitHub App for `example`, and another one for `example-org`.
+pub(super) fn two_accounts(broker: &TestBroker) {
+    let of_other =
+        GithubAppKey::new("987654".to_owned(), INSTALLATION_ID + 1, RSA2048_PKCS8).unwrap();
+    let apps = vec![("example", github_app_key().0), ("example-org", of_other)];
+    broker.backend.set_github_accounts(apps);
+}
+
 /// What asks to create an issue in `repository`.
-async fn writing_to(broker: &TestBroker, launch: &TestLaunch, repository: &str) -> CreateCall {
+pub(super) async fn writing_to(
+    broker: &TestBroker,
+    launch: &TestLaunch,
+    repository: &str,
+) -> CreateCall {
     let body = json!({"title": "First"}).to_string();
     let path = format!("/repos/{repository}/issues");
     let mut payload = github_payload("POST", &path, "", &body);
@@ -65,10 +77,7 @@ async fn a_rule_stays_in_the_account_of_its_call() {
     let (same, other) = ("example/other", "example-org/service");
     for reach in ["project", "all_sessions"] {
         let (broker, _upstream) = at_github(10).await;
-        let of_other =
-            GithubAppKey::new("987654".to_owned(), INSTALLATION_ID + 1, RSA2048_PKCS8).unwrap();
-        let apps = vec![("example", github_app_key().0), ("example-org", of_other)];
-        broker.backend.set_github_accounts(apps);
+        two_accounts(&broker);
         let places = in_each(&[(REPOSITORY, 1001), (same, 1002), (other, 2001)]);
         let app = TestLauncher::new(&broker, APP, &places).await;
         let launch = app.register(&Id::random()).await;

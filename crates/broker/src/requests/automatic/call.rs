@@ -31,10 +31,13 @@ pub(crate) struct CallScope {
     pub permission: CallPermission,
     /// The App, item, host or key, as the broker digests them. Another one needs a review.
     pub destination: Digest,
-    /// The newest [revision](crate::launcher::enrolment::Enrolled) that the app was enrolled for when
-    /// the owner saved the rule. It is for no permission that came later, and one that was withdrawn
-    /// and given again did.
-    pub enrolled_to: i64,
+    /// Only of a rule within one repository: the newest
+    /// [revision](crate::launcher::enrolment::Enrolled) that the app was enrolled for when the owner
+    /// saved it. It is for no permission that came later, and one that was withdrawn and given again
+    /// did. A wider rule is for wherever its permission is enrolled, also later. It is not part of the
+    /// reach, by which a rule is found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enrolled_to: Option<i64>,
 }
 
 /// For which launches of the app a rule is, and for which repositories. The launch goes by what the
@@ -176,8 +179,8 @@ fn account_of(call: &CallAccess) -> Option<String> {
 }
 
 impl ReachKind {
-    /// Whether it is within one repository of one project, so that a change of what that is enrolled
-    /// for is one of all that the rule is for.
+    /// Whether it is within one repository of one project. Such a rule is for what that was enrolled
+    /// for when the owner saved it, and a wider one for wherever its permission is enrolled.
     const fn is_in_one_repository(self) -> bool {
         match self {
             Self::Session | Self::Repository => true,
@@ -302,7 +305,7 @@ impl CallScope {
             reach: CallReach::of(call, reach),
             permission: CallPermission::of(call, enrolment)?,
             destination,
-            enrolled_to,
+            enrolled_to: reach.is_in_one_repository().then_some(enrolled_to),
         })
     }
 
@@ -314,13 +317,16 @@ impl CallScope {
             && self.permission.covers(&call.action)
     }
 
-    /// Whether what the rule needs to cover `call` is in `enrolment`, and was all the time since the
-    /// owner saved the rule.
-    pub(crate) fn is_enrolled_since(&self, enrolment: &Enrolment, call: &CallAccess) -> bool {
+    /// Whether what the rule needs to cover `call` is in `enrolment`. For a rule within one repository
+    /// it also has to have been there all the time since the owner saved the rule.
+    pub(crate) fn is_enrolled(&self, enrolment: &Enrolment, call: &CallAccess) -> bool {
         let needed = self.permission.relies_on(&call.action);
         let row = enrolment.covers(&call.repository, needed);
-        // Every row gets a revision above all earlier ones.
-        row.is_ok_and(|row| row.revision <= self.enrolled_to)
+        row.is_ok_and(|row| {
+            // Every row gets a revision above all earlier ones.
+            !self.reach.kind().is_in_one_repository()
+                || self.enrolled_to.is_some_and(|to| row.revision <= to)
+        })
     }
 
     /// Where the rule is found: a digest of what it covers. The destination and the enrolment are
@@ -529,9 +535,9 @@ impl Requests {
     /// It does not read the backend, and does not say whether the app may ask for the call.
     ///
     /// A rule for one repository is stopped for review if what it needs in `enrolment`, which is that
-    /// of the call's project, was withdrawn and given again since the owner saved it. A wider rule is
-    /// only not found for this call. It holds for its other repositories and projects, and nothing
-    /// tells one that was given again from one that is new.
+    /// of the call's project, was withdrawn since the owner saved it, also if it was given again. A
+    /// wider rule is only not found for this call while that is not enrolled. It holds wherever it is,
+    /// for repositories and projects that are enrolled later too.
     ///
     /// # Errors
     /// Storage failures.
@@ -547,7 +553,7 @@ impl Requests {
             .filter_map(|rule| {
                 let (reach, is_enrolled) = match &rule.scope.target {
                     RuleTarget::Call(scope) if scope.covers(call) => {
-                        let is_enrolled = scope.is_enrolled_since(enrolment, call);
+                        let is_enrolled = scope.is_enrolled(enrolment, call);
                         (scope.reach.kind(), is_enrolled)
                     }
                     RuleTarget::Call(_)

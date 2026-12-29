@@ -23,7 +23,7 @@ fn rule_for(permission: &Value) -> String {
         "agent": "desk-app", "key_fingerprint": "desk-app", "cap": "15m", "expires_at": null,
         "target": {"call": {
             "app": id('9'), "reach": {"scope": "all_sessions"}, "permission": permission,
-            "destination": "0".repeat(64), "enrolled_to": 1,
+            "destination": "0".repeat(64),
         }},
     });
     scope.to_string()

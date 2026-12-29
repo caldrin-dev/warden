@@ -11,6 +11,10 @@ pub(crate) const SAVED_WITH_A_CALL: &str = "this rule is for the calls of a laun
                                             it, pause or remove it: the launcher's next such call \
                                             then asks you";
 
+/// In which of the places that a rule can reach it covers a call, if it is for more than one
+/// repository.
+const ALSO_LATER: &str = "where this is enrolled, also later ones";
+
 /// What the rule of `scope` lets the launcher `app` do without asking, and for which launches.
 pub(crate) fn rule_lets(app: &AgentName, scope: &CallScope) -> String {
     let what = match &scope.permission {
@@ -33,19 +37,19 @@ pub(crate) fn rule_lets(app: &AgentName, scope: &CallScope) -> String {
         CallReach::Session { repository, .. } => format!("in one session, for {repository}"),
         CallReach::Repository { repository, .. } => format!("in one project, for {repository}"),
         CallReach::Project { account, .. } => {
-            format!("in one project{}", in_account(account.as_deref()))
+            let places = account.as_deref().map_or_else(
+                || "every repository".to_owned(),
+                |account| format!("the repositories of {account} on GitHub"),
+            );
+            format!("in one project, for {places} {ALSO_LATER}")
         }
         CallReach::AllSessions { account } => {
-            format!("in all its sessions{}", in_account(account.as_deref()))
+            let places = account.as_deref().map_or_else(
+                || "every project".to_owned(),
+                |account| format!("the repositories of {account} on GitHub in every project"),
+            );
+            format!("in all its sessions, for {places} {ALSO_LATER}")
         }
     };
     format!("{app} can {what} {whence}")
-}
-
-/// Whose repositories a rule that reaches several is for, and that it is for no later ones.
-fn in_account(account: Option<&str>) -> String {
-    let whose = account.map_or_else(String::new, |account| {
-        format!(", for the repositories of {account} on GitHub")
-    });
-    format!("{whose}, as far as it is enrolled when the rule is saved")
 }

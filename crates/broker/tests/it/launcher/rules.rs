@@ -376,9 +376,9 @@ async fn a_rule_never_goes_beyond_the_enrolment() {
     is_not_enrolled(&broker, &launch, &again).await;
     assert_eq!(rung_in_the_end(&broker).await, rung);
 
-    // What is given again is another permission, which the owner said nothing about.
+    // The rule is for wherever the permission is enrolled, which it is here again.
     app.enrol(&may(&["issues:write"])).await;
-    assert!(!passes(&broker, &launch, &but(&asked, &json!({}))).await);
+    assert!(passes(&broker, &launch, &but(&asked, &json!({}))).await);
 }
 
 #[tokio::test]
