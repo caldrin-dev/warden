@@ -99,6 +99,23 @@ fn view(call: Call) -> PendingView {
     view_of(call, "example/service", label, goal("Fix the build"))
 }
 
+const OLD: &str = "3f786850e387550fdab836ed7e6dc881de23001b";
+
+/// A push that moves `branch` from the commit `old`.
+fn push(branch: &str, old: &str) -> Call {
+    Call::Push {
+        branch: branch.to_owned(),
+        old: old.to_owned(),
+        new: "89e6c98d92887913cadf06b2adb97f26cde4849b".to_owned(),
+        pack: hidden(&vec![0; 1_048_576]),
+    }
+}
+
+/// The longest name of a branch.
+fn long_branch() -> String {
+    "topic/long-branch-name-".repeat(6)[..120].to_owned()
+}
+
 /// The longest names, a path of 512 bytes and a body of 8 KiB.
 fn longest() -> PendingView {
     let owner = "example-".repeat(5);
@@ -171,6 +188,30 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
         ("approve-app-call-fetch", page_of(&view(Call::Fetch {}))),
         ("pending-app-call-fetch-held", waiting(view(Call::Fetch {}))),
         (
+            "approve-app-call-push-refs",
+            page_of(&view(Call::PushRefs {})),
+        ),
+        (
+            "pending-app-call-push-refs-held",
+            waiting(view(Call::PushRefs {})),
+        ),
+        (
+            "approve-app-call-push",
+            page_of(&view(push("topic/a", OLD))),
+        ),
+        (
+            "pending-app-call-push-held",
+            waiting(view(push("topic/a", OLD))),
+        ),
+        (
+            "approve-app-call-push-creates",
+            page_of(&view(push("topic/a", &"0".repeat(40)))),
+        ),
+        (
+            "approve-app-call-push-long",
+            page_of(&view(push(&long_branch(), OLD))),
+        ),
+        (
             "approve-app-call-unshown",
             page_of(&view(issue(hidden(&[b'x'; 9_000])))),
         ),
@@ -232,7 +273,18 @@ fn without_quoted(view: &PendingView, page: &str) -> String {
     for (label, value) in quoted {
         assert!(label.ends_with(" (from the launcher)"), "{label}");
         let value = escaped(&value);
+        // What is not shown has only its size and its hash as code.
+        let between = "that this page cannot show, with the";
+        let unshown = value
+            .split_once(&format!(" {between} SHA-256 "))
+            .map(|(size, hash)| {
+                format!(
+                    "<div class=\"detail\"><code>{size}</code> {between} <span \
+                     class=\"nowrap\">SHA-256</span> <code>{hash}</code></div>"
+                )
+            });
         let boxed = [
+            unshown.unwrap_or_default(),
             format!("<bdi class=\"said\">{value}</bdi>"),
             format!(
                 "<code class=\"request-bytes\"><bdo class=\"said\" dir=\"ltr\">{value}</bdo></code>"
@@ -240,6 +292,7 @@ fn without_quoted(view: &PendingView, page: &str) -> String {
         ];
         let found = boxed
             .iter()
+            .filter(|boxed| !boxed.is_empty())
             .map(|boxed| format!("{}{boxed}", heading(&label)))
             .find(|line| rest.contains(line));
         let found = found.unwrap_or_else(|| panic!("{label}: {value}: {rest}"));
@@ -258,6 +311,9 @@ fn the_page_and_an_approver_device_have_the_same_lines() {
     views.push(view(github("POST", "/graphql", "", right, mutation)));
     views.push(longest());
     views.push(view(Call::Fetch {}));
+    views.push(view(Call::PushRefs {}));
+    views.push(view(push("topic/a", OLD)));
+    views.push(view(push(&long_branch(), &"0".repeat(40))));
     for view in views {
         let text = display(&view).unwrap().text;
         let [said, quoted] = lines_of(&view);
@@ -294,7 +350,12 @@ fn the_page_and_an_approver_device_have_the_same_lines() {
 fn the_page_and_an_approver_device_have_the_launchers_lines_in_one_order() {
     let body = || Shown::of(BODY.as_bytes());
     let claimed = github("POST", "/graphql", "", "issues:write", hidden(b"nine byte"));
-    for call in [issue(body()), issue(hidden(b"nine byte")), claimed] {
+    for call in [
+        issue(body()),
+        issue(hidden(b"nine byte")),
+        claimed,
+        push("topic/a", OLD),
+    ] {
         let view = view(call);
         let [_, quoted] = lines_of(&view);
         let page = page_of(&view).into_string();
@@ -390,15 +451,17 @@ fn a_long_call_scrolls_beside_its_decision() {
         let is_call = name.starts_with("approve-");
         found += usize::from(is_call);
         // Right after the badge, but for the line that a fetch has between them.
-        let after = if name.contains("fetch") {
-            FETCH_UNSEEN
-        } else {
-            "</strong>"
+        let after = match name {
+            "approve-app-call-fetch" => FETCH_UNSEEN,
+            "approve-app-call-push-refs" => PUSH_REFS_ONLY,
+            "approve-app-call-push" | "approve-app-call-push-creates" => PUSH_UNSEEN,
+            "approve-app-call-push-long" => "What its commits contain is not shown.</span></div>",
+            _ => "</strong>",
         };
         let said = [after, said].concat();
         assert_eq!(page.contains(&said), is_call, "{name}: {page}");
     }
-    assert_eq!(found, 9);
+    assert_eq!(found, 13);
     let (_, watched) = SCRIPT.split_once("const WARNINGS = ").unwrap();
     let (watched, _) = watched.split_once(';').unwrap();
     assert!(watched.contains(".call-length"), "{watched}");
@@ -447,6 +510,54 @@ fn the_pages_of_a_fetch_say_what_it_can_read_and_that_the_rest_is_not_shown() {
         for wrong in ["Can modify", "Body", "its body", "query"] {
             assert!(!html.contains(wrong), "{what}: {wrong}: {html}");
         }
+    }
+}
+
+/// Right under their badges, as for a fetch.
+const PUSH_UNSEEN: &str = " Can modify: branch topic/a</strong><div class=\"field target \
+                           unseen\"><span>This is a git push. What its commits contain is not \
+                           shown.</span></div>";
+const PUSH_REFS_ONLY: &str = " Read-only</strong><div class=\"field target unseen\"><span>It only \
+                              lists the branches. The push itself needs its own \
+                              approval.</span></div>";
+
+/// It changes the branch that its badge names, and its owner approves it without its commits.
+#[test]
+fn the_pages_of_a_push_say_which_branch_changes_and_that_the_commits_are_not_shown() {
+    let view = view(push("topic/a", OLD));
+    let page = page_of(&view).into_string();
+    let card = waiting(view).into_string();
+    for (what, html, said) in [
+        ("page", &page, PUSH_UNSEEN),
+        (
+            "page",
+            &page,
+            "<bdo class=\"said\" dir=\"ltr\">git push topic/a</bdo>",
+        ),
+        ("page", &page, "<span>Old commit (from the launcher)</span>"),
+        ("page", &page, "<span>New commit (from the launcher)</span>"),
+        ("page", &page, "<span>Pack (from the launcher)</span>"),
+        ("page", &page, "<code>1048576 bytes</code>"),
+        ("page", &page, OLD),
+        ("card", &card, "Can modify: branch topic/a"),
+        ("card", &card, "<code><bdi>git push topic/a</bdi></code>"),
+        (
+            "card",
+            &card,
+            "Review opens its page, with its commits and the size of its pack.",
+        ),
+    ] {
+        assert!(html.contains(said), "{what}: {said}: {html}");
+    }
+    let refs = page_of(&self::view(Call::PushRefs {})).into_string();
+    assert!(refs.contains(PUSH_REFS_ONLY), "{refs}");
+    for (what, html, wrong) in [
+        ("page", &page, "Read-only"),
+        ("card", &card, "Read-only"),
+        ("refs", &refs, "Can modify"),
+        ("refs", &refs, "is not shown"),
+    ] {
+        assert!(!html.contains(wrong), "{what}: {wrong}: {html}");
     }
 }
 

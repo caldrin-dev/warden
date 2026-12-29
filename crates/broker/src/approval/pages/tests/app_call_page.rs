@@ -53,6 +53,22 @@ fn fetch() -> CallAccess {
     }
 }
 
+fn push_refs() -> CallAccess {
+    CallAccess {
+        action: CallAction::PushRefs {},
+        ..short()
+    }
+}
+
+fn push() -> CallAccess {
+    CallAccess {
+        action: CallAction::Push {
+            branch: "topic/a".to_owned(),
+        },
+        ..short()
+    }
+}
+
 /// The longest names of a repository, and a path of 512 bytes.
 fn long() -> CallAccess {
     let owner = "example-".repeat(5);
@@ -202,6 +218,16 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
             "history-app-call-fetch",
             history(&[past(fetch(), goal(WHY), "approved", None)], &hosts),
         ),
+        ("grants-app-call-push-refs", access(push_refs(), goal(WHY))),
+        (
+            "history-app-call-push-refs",
+            history(&[past(push_refs(), goal(WHY), "approved", None)], &hosts),
+        ),
+        ("grants-app-call-push", access(push(), goal(WHY))),
+        (
+            "history-app-call-push",
+            history(&[past(push(), goal(WHY), "approved", None)], &hosts),
+        ),
         ("grants-app-call-long", access(long(), long_goal())),
         ("history-app-call-waiting", of(0)),
         ("history-app-call-approved", of(1)),
@@ -309,7 +335,7 @@ fn a_graphql_call_that_is_not_held_has_permissions_that_nothing_confirms() {
         assert_eq!(html.contains(read), !claims, "{name}: {html}");
         assert_eq!(
             html.contains("Can modify: issues"),
-            !claims && call != "-long" && call != "-fetch",
+            !claims && !["-long", "-fetch", "-push-refs", "-push"].contains(&call),
             "{name}: {html}"
         );
     }
@@ -340,6 +366,39 @@ fn a_fetch_only_reads_on_access_and_in_history() {
     assert!(on_access.contains(ends), "{on_access}");
     let other = access(short(), goal(WHY)).into_string();
     assert!(!other.contains(ends) && other.contains("may still take effect"));
+}
+
+/// Also once it is over, and nobody is told that a push that was sent did nothing.
+#[test]
+fn a_push_names_its_branch_on_access_and_in_history() {
+    let of = |call: fn() -> CallAccess| {
+        let entry = past(call(), goal(WHY), "approved", None);
+        [
+            access(call(), goal(WHY)).into_string(),
+            history(&[entry], &LinkHosts::default()).into_string(),
+        ]
+    };
+    for html in of(push) {
+        for said in [
+            "<code><bdi>git push topic/a</bdi></code>",
+            "Can modify: branch topic/a",
+            "contents:write",
+            "Its commits and the size of its pack are not kept.",
+        ] {
+            assert!(html.contains(said), "{said}: {html}");
+        }
+        assert!(!html.contains("Read-only"), "{html}");
+    }
+    for html in of(push_refs) {
+        for said in ["list of branches for a git push", "Read-only"] {
+            assert!(html.contains(said), "{said}: {html}");
+        }
+        assert!(!html.contains("Can modify"), "{html}");
+    }
+    let [on_access, _] = of(push);
+    let revokes = "Revoke stops the push if it is not sent yet. One that was sent may still update \
+                   the branch.";
+    assert!(on_access.contains(revokes), "{on_access}");
 }
 
 /// What the launcher calls its session does not stand as a sentence of warden's.
