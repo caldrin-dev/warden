@@ -2,7 +2,7 @@
 //! saves none.
 
 use warden_broker::approval::passkeys;
-use warden_broker_proto::{AppRole, CreateRequest};
+use warden_broker_proto::AppRole;
 
 use super::super::{AGENT, overtaken, trust};
 use super::*;

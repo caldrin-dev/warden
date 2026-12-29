@@ -27,10 +27,10 @@ const CALL: &str = concat!(
     "SELECT r.id, r.status, r.expires_at, o.live_until, ",
     rule_of_call!(),
     " AS rule_id \
-         FROM requests r LEFT JOIN proxy_operations o ON o.request_id = r.id \
-         WHERE r.launcher_app = $1 AND r.dedupe_key = $3 \
-           AND r.created_at > (SELECT started FROM proxy_launches \
-                               WHERE principal = 'launcher:' || $1 AND generation = $2) - $4 AND ",
+     FROM requests r LEFT JOIN proxy_operations o ON o.request_id = r.id \
+     WHERE r.launcher_app = $1 AND r.dedupe_key = $3 \
+       AND r.created_at > (SELECT started FROM proxy_launches \
+                           WHERE principal = 'launcher:' || $1 AND generation = $2) - $4 AND ",
     access_field!("r.body", "generation"),
     " = $2"
 );

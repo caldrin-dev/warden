@@ -31,6 +31,8 @@ mod cut;
 mod limits;
 
 const TARGET: &str = "build-host";
+/// Another target of [`command_asker`], with the same users.
+pub(super) const OTHER_TARGET: &str = "other-host";
 
 /// How often somebody logged in, by the `log` of an sshd.
 fn logins(log: &str) -> usize {
@@ -233,7 +235,10 @@ pub(super) async fn command_asker(broker: &TestBroker) -> (TestLauncher<'_>, Tes
     let mut unreached = target(22, SshMode::Cert, &random_key());
     unreached.host = "build.example.com".to_owned();
     unreached.users = vec!["deploy".parse().unwrap(), "admin".parse().unwrap()];
+    let mut other = unreached.clone();
+    other.name = OTHER_TARGET.parse().unwrap();
     broker.backend.set_target(unreached);
+    broker.backend.set_target(other);
     commander(broker, "deploy").await
 }
 

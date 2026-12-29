@@ -265,13 +265,13 @@ mod tests {
             ),
             (
                 "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
-             UPDATE broker_identity SET version = 12",
+                 UPDATE broker_identity SET version = 12",
                 "0021_launch_call_uses.sql",
                 "Upgrading from 0.39.0",
             ),
             (
                 "ALTER TABLE broker_identity DROP CONSTRAINT broker_identity_version_check; \
-                             UPDATE broker_identity SET version = 13",
+                 UPDATE broker_identity SET version = 13",
                 "0022_launcher_rules.sql",
                 "Upgrading from 0.40.0",
             ),

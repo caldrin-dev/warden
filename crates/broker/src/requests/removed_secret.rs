@@ -227,6 +227,8 @@ struct Found<T> {
 struct Damaged {
     id: String,
     agent: String,
+    /// It is of a trusted app, and `agent` names no agent.
+    is_of_app: bool,
 }
 
 impl Damaged {
@@ -234,6 +236,7 @@ impl Damaged {
         Ok(Self {
             id: row.try_get("id")?,
             agent: row.try_get("agent")?,
+            is_of_app: row.try_get("is_of_app")?,
         })
     }
 }
@@ -269,12 +272,13 @@ async fn rules(
 ) -> Result<Found<NamedRule>, RequestError> {
     let rows = sqlx::query(
         "SELECT r.id, r.agent, COALESCE(app.name, r.agent) AS whose, r.state, v.scope,
-                        COALESCE(a.revoked_at, app.removed_at) IS NOT NULL AS agent_revoked
-                 FROM automatic_rules r
-                 LEFT JOIN automatic_rule_versions v ON (v.rule_id, v.revision) = (r.id, r.revision)
-                 LEFT JOIN agents a ON a.name = r.agent
-                 LEFT JOIN trusted_apps app ON app.id = r.launcher_app
-                 WHERE r.state <> 'deleted' ORDER BY r.id",
+                r.launcher_app IS NOT NULL AS is_of_app,
+                COALESCE(a.revoked_at, app.removed_at) IS NOT NULL AS agent_revoked
+         FROM automatic_rules r
+         LEFT JOIN automatic_rule_versions v ON (v.rule_id, v.revision) = (r.id, r.revision)
+         LEFT JOIN agents a ON a.name = r.agent
+         LEFT JOIN trusted_apps app ON app.id = r.launcher_app
+         WHERE r.state <> 'deleted' ORDER BY r.id",
     )
     .fetch_all(conn)
     .await?;
@@ -315,7 +319,7 @@ async fn grants(
     now: i64,
 ) -> Result<Found<NamedGrant>, RequestError> {
     let rows = sqlx::query(
-        "SELECT id, agent, not_after, view FROM grants
+        "SELECT id, agent, FALSE AS is_of_app, not_after, view FROM grants
          WHERE revoked_at IS NULL AND not_after > $1 ORDER BY id",
     )
     .bind(over_by(now))
@@ -367,11 +371,16 @@ pub(crate) async fn what_names(
     let mut held: Vec<_> = damaged_rules
         .map(|row| ("the saved rule", row))
         .chain(damaged_grants.map(|row| ("the grant", row)))
-        .map(|(what, Damaged { id, agent })| {
-            let agent = agent.escape_debug();
-            let way_out = if agent.to_string().starts_with("launcher:") {
+        .map(|(what, damaged)| {
+            let Damaged {
+                id,
+                agent,
+                is_of_app,
+            } = damaged;
+            let way_out = if is_of_app {
                 "Remove the rule on the Automatic approvals page while the broker runs".to_owned()
             } else {
+                let agent = agent.escape_debug();
                 format!(
                     "End it on the Access page while the broker runs, or run `warden-server agent \
                      revoke {agent}`, which ends all else that {agent} has"

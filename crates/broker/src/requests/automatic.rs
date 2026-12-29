@@ -40,22 +40,22 @@ macro_rules! rules_where {
     ($condition:literal) => {
         concat!(
             "SELECT c.*,
-                                EXISTS(SELECT 1 FROM agents a
-                                       WHERE a.name = c.agent AND a.revoked_at IS NOT NULL)
-                                    OR EXISTS(SELECT 1 FROM trusted_apps app
-                                              WHERE app.id = c.launcher_app AND app.removed_at IS NOT NULL)
-                                    AS agent_revoked,
-                                CASE WHEN c.launcher_app IS NULL
-                                     THEN (SELECT i.rule_identity FROM agent_identities i
-                                           WHERE i.name = c.agent AND i.revoked_at IS NULL)
-                                     ELSE (SELECT app.key_fingerprint FROM trusted_apps app
-                                           WHERE app.id = c.launcher_app AND app.removed_at IS NULL)
-                                     END AS enrolled_key,
-                                EXISTS(SELECT 1 FROM automatic_decisions d
-                                       JOIN requests r ON r.id = d.request_id
-                                       WHERE d.rule_id = c.id
-                                         AND d.grant_id IS NULL AND d.operation IS NULL
-                                         AND ",
+                    EXISTS(SELECT 1 FROM agents a
+                           WHERE a.name = c.agent AND a.revoked_at IS NOT NULL)
+                        OR EXISTS(SELECT 1 FROM trusted_apps app
+                                  WHERE app.id = c.launcher_app AND app.removed_at IS NOT NULL)
+                        AS agent_revoked,
+                    CASE WHEN c.launcher_app IS NULL
+                         THEN (SELECT i.rule_identity FROM agent_identities i
+                               WHERE i.name = c.agent AND i.revoked_at IS NULL)
+                         ELSE (SELECT app.key_fingerprint FROM trusted_apps app
+                               WHERE app.id = c.launcher_app AND app.removed_at IS NULL)
+                         END AS enrolled_key,
+                    EXISTS(SELECT 1 FROM automatic_decisions d
+                           JOIN requests r ON r.id = d.request_id
+                           WHERE d.rule_id = c.id
+                             AND d.grant_id IS NULL AND d.operation IS NULL
+                             AND ",
             asks_permission!(),
             ") AS asked_ahead
              FROM current_automatic_rules c WHERE ",
@@ -156,7 +156,11 @@ impl RuleScope {
             RuleTarget::Github(github) if github.scheduled.is_some() => {
                 self.cap.min(scheduled::LONGEST_READ)
             }
-            _ => self.cap,
+            RuleTarget::Installation { .. }
+            | RuleTarget::Github(_)
+            | RuleTarget::Exact(_)
+            | RuleTarget::Operation(_)
+            | RuleTarget::Call(_) => self.cap,
         }
     }
 
@@ -184,7 +188,9 @@ impl RuleScope {
             RuleTarget::Operation(_) | RuleTarget::Call(_) => {
                 self.expires_at.is_some_and(|end| end <= now)
             }
-            _ => self.window_at(self.cap, now).is_none(),
+            RuleTarget::Installation { .. } | RuleTarget::Github(_) | RuleTarget::Exact(_) => {
+                self.window_at(self.cap, now).is_none()
+            }
         };
         if is_over {
             return Err(refused("choose an end date in the future"));

@@ -383,11 +383,7 @@ pub(in crate::approval) fn review(
                 }
             }
             @if let Some(replaced) = plan.replaced() {
-                @match approval.map(|(_, view, _)| &view.destination) {
-                    Some(Destination::Permission(terms)) => (operation_rule::replaced(terms.replaces.as_ref())),
-                    Some(_) => p { "This replaces the saved rule that needs review." },
-                    None => {}
-                }
+                @if let Some((_, view, _)) = approval { (replacing(&view.destination, &replaced.target)) }
                 @for scope in &plan.scopes { (rule_changes::section(replaced, scope, plan.current())) }
             }
             @if plan.scopes.iter().any(|scope| scope.longest_grant() > Window::H1) {
@@ -487,11 +483,45 @@ pub(super) fn in_set(plan: &RulePlan, window: Window) -> Html {
         }
         @if let Some(replaced) = plan.replaced() {
             (wider_reach(replaced, &plan.scopes))
-            // What a permission replaces is said above the choices, as each of them does it.
-            @if !matches!(replaced.target, RuleTarget::Operation(_)) {
-                p { "This replaces the saved rule that needs review." }
+            @match &replaced.target {
+                // What a permission replaces is said above the choices, as each of them does it.
+                RuleTarget::Operation(_) => {},
+                RuleTarget::Installation { .. }
+                | RuleTarget::Github(_)
+                | RuleTarget::Exact(_)
+                | RuleTarget::Call(_) => p { (replaces(&replaced.target)) },
             }
             @for scope in &plan.scopes { (rule_changes::section(replaced, scope, plan.current())) }
+        }
+    }
+}
+
+/// What approving the request for `destination` with a rule does to the one for `replaced`.
+fn replacing(destination: &Destination, replaced: &RuleTarget) -> Html {
+    match destination {
+        Destination::Permission(terms) => operation_rule::replaced(terms.replaces.as_ref()),
+        Destination::Ssh(_)
+        | Destination::Api(_)
+        | Destination::CommitSigning(_)
+        | Destination::GithubToken(_)
+        | Destination::Release(_)
+        | Destination::Operation(_)
+        | Destination::Call(_)
+        | Destination::TrustedApp(_) => html! { p { (replaces(replaced)) } },
+    }
+}
+
+/// What saving a rule with the approval of a request does to the one for `replaced`. That of an agent
+/// is replaced so only while it needs review, and that of an app whatever its state is.
+const fn replaces(replaced: &RuleTarget) -> &'static str {
+    match replaced {
+        RuleTarget::Installation { .. }
+        | RuleTarget::Github(_)
+        | RuleTarget::Exact(_)
+        | RuleTarget::Operation(_) => "This replaces the saved rule that needs review.",
+        RuleTarget::Call(_) => {
+            "This replaces the rule that you saved for the same calls before, and ends what that \
+             rule approved."
         }
     }
 }

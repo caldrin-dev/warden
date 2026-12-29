@@ -4,12 +4,12 @@
 use serde_json::{Value, json};
 use warden_broker::requests::Clock as _;
 use warden_broker::testkit::upstream::Scripted;
-use warden_broker::testkit::wait::within_hang;
+use warden_broker::testkit::wait::{HANG, within_hang};
 use warden_broker::testkit::{
     CapturingNotifier, HttpsUpstream, TestBroker, TestLaunch, TestLauncher, github_payload,
 };
-use warden_broker_proto::Id;
 use warden_broker_proto::launch::call::{CreateCall, Decided};
+use warden_broker_proto::{Access, CreateRequest, Id};
 
 use super::StatusCode;
 use super::git::cut::ends_in_error;
@@ -21,7 +21,7 @@ use super::launches::{OTHER_PROJECT, PROJECT, refused};
 use super::push::{is_not_enrolled, listing, may_push, pack, pusher, pushing};
 use super::services::{may_call, reading, serves};
 use super::signing::a_commit;
-use super::ssh::{a_command, command_asker, may_run};
+use super::ssh::{OTHER_TARGET, a_command, command_asker, may_run};
 use crate::common::saved_rule::save;
 
 mod bounds;
@@ -128,6 +128,15 @@ async fn always_until(
     operation
 }
 
+/// How often the owner was rung, once the broker has done all that it does in the background, such as
+/// ringing.
+async fn rung_in_the_end(broker: &TestBroker) -> usize {
+    let deadline = tokio::time::Instant::now() + HANG;
+    let requests = &broker.state().requests;
+    within_hang("the background", requests.finish_at_shutdown(deadline)).await;
+    broker.capture.rung().len()
+}
+
 /// The one rule.
 async fn the_rule(broker: &TestBroker) -> Id {
     let rule: String = sqlx::query_scalar("SELECT id FROM automatic_rules")
@@ -165,15 +174,36 @@ async fn state_of(broker: &TestBroker, rule: &Id) -> String {
 #[tokio::test]
 async fn a_saved_rule_approves_the_next_call() {
     let (broker, upstream) = at_github(10).await;
-    let (_launcher, launch) = launcher(&broker, APP, &["issues:write"]).await;
+    let (app, launch) = launcher(&broker, APP, &["issues:write"]).await;
     let first = launch.asking(&broker, &issue("First")).await;
     always(&broker, &launch, &first, "session").await;
 
-    let rung = broker.capture.rung().len();
+    let rung = rung_in_the_end(&broker).await;
     let second = issue("Second");
     let asked = launch.asking(&broker, &second).await;
     let (operation, rule) = passed(&broker, &launch, &asked).await;
-    assert_eq!(broker.capture.rung().len(), rung, "nobody is told");
+    assert_eq!(rung_in_the_end(&broker).await, rung, "nobody is told");
+    let of_app: (Option<String>, Option<String>) =
+        sqlx::query_as("SELECT launcher_app, agent_ref FROM automatic_rules")
+            .fetch_one(&broker.state().pool)
+            .await
+            .unwrap();
+    let app = app.id().await.to_string();
+    assert_eq!(of_app, (Some(app), None));
+    // The ledger has whoever saved the rule, and that the rule decided.
+    let stored: (String, bool, bool) = sqlx::query_as(
+        "SELECT d.rule_id, o.passkey_id = v.passkey_id AND o.approver_device_id IS NULL,
+                starts_with(r.approval_token_hash, 'automatic:')
+         FROM proxy_operations o JOIN requests r ON r.id = o.request_id
+         JOIN automatic_decisions d ON d.request_id = r.id AND d.operation = o.operation
+         JOIN automatic_rule_versions v ON (v.rule_id, v.revision) = (d.rule_id, d.revision)
+         WHERE o.operation = $1",
+    )
+    .bind(operation.as_str())
+    .fetch_one(&broker.state().pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, (rule.to_string(), true, true));
     let status = told(&broker, &launch, &operation).await;
     assert_eq!(status["status"], "approved");
     assert_eq!(status["rule"], json!(rule));
@@ -194,6 +224,10 @@ async fn a_saved_rule_approves_the_next_call() {
     upstream.script_route(ISSUES, Scripted::with_body(201, "{}"));
     let used = use_call(&broker, &launch, &operation, &second).await;
     assert_eq!(used.json()["status"], 201, "{}", used.body);
+    let entries = broker.audit_events("proxy_operation").await;
+    let spent = entries.iter().find(|entry| entry["outcome"] == "consumed");
+    let spent = spent.map(|entry| (&entry["rule_id"], &entry["revision"]));
+    assert_eq!(spent, Some((&json!(rule), &json!(1))), "{entries:?}");
     let used = use_call(&broker, &launch, &operation, &second).await;
     refused(&used, StatusCode::CONFLICT, "conflict");
 }
@@ -215,10 +249,10 @@ async fn a_rule_reaches_what_it_says_and_no_further() {
         (OTHER_PROJECT, REPOSITORY),
     ];
     for (reach, reached) in [
-        ("session", [true, false, false, false, false]),
-        ("repository", [true, true, false, false, false]),
-        ("project", [true, true, true, false, false]),
-        ("all_sessions", [true, true, true, true, false]),
+        ("session", [true, false, false, false, false, false]),
+        ("repository", [true, true, false, false, false, false]),
+        ("project", [true, true, true, true, false, false]),
+        ("all_sessions", [true, true, true, true, true, false]),
     ] {
         let broker = TestBroker::new().await;
         let app = TestLauncher::new(&broker, APP, &signs_in(&places)).await;
@@ -235,14 +269,17 @@ async fn a_rule_reaches_what_it_says_and_no_further() {
         let elsewhere = app.register_as(&elsewhere).await;
 
         let of_another = another.register(&Id::random()).await;
-        let mut in_other = json!(a_commit(&forked).0);
-        in_other["repository"] = json!(other);
-        let in_other = serde_json::from_value(in_other).unwrap();
+        let in_other = |launch: &TestLaunch| -> CreateCall {
+            let mut asked = json!(a_commit(launch).0);
+            asked["repository"] = json!(other);
+            serde_json::from_value(asked).unwrap()
+        };
 
         let passing = [
             passes(&broker, &resumed, &a_commit(&resumed).0).await,
             passes(&broker, &forked, &a_commit(&forked).0).await,
-            passes(&broker, &forked, &in_other).await,
+            passes(&broker, &resumed, &in_other(&resumed)).await,
+            passes(&broker, &forked, &in_other(&forked)).await,
             passes(&broker, &elsewhere, &a_commit(&elsewhere).0).await,
             passes(&broker, &of_another, &a_commit(&of_another).0).await,
         ];
@@ -295,9 +332,13 @@ async fn a_command_is_covered_by_its_target_and_user() {
     let broker = TestBroker::new().await;
     let (app, launch) = command_asker(&broker).await;
     let (asked, _) = a_command(&launch);
-    app.enrol(&json!([may_run("deploy"), may_run("admin")]))
+    let mut elsewhere = may_run("deploy");
+    elsewhere["permission"]["target"] = json!(OTHER_TARGET);
+    app.enrol(&json!([may_run("deploy"), may_run("admin"), elsewhere]))
         .await;
     always(&broker, &launch, &asked, "session").await;
+    let other_target = but(&asked, &json!({"target": OTHER_TARGET}));
+    assert!(!passes(&broker, &launch, &other_target).await);
     let other_command = but(&asked, &json!({"command": "uname -a"}));
     assert!(passes(&broker, &launch, &other_command).await);
     let other_user = but(&asked, &json!({"user": "admin"}));
@@ -330,11 +371,10 @@ async fn a_rule_never_goes_beyond_the_enrolment() {
     let asked = launch.asking(&broker, &issue("First")).await;
     always(&broker, &launch, &asked, "all_sessions").await;
     app.enrol(&may(&["pull_requests:read"])).await;
-    let rung = broker.capture.rung().len();
+    let rung = rung_in_the_end(&broker).await;
     let again = but(&asked, &json!({}));
     is_not_enrolled(&broker, &launch, &again).await;
-
-    assert_eq!(broker.capture.rung().len(), rung);
+    assert_eq!(rung_in_the_end(&broker).await, rung);
 
     // What is given again is another permission, which the owner said nothing about.
     app.enrol(&may(&["issues:write"])).await;
@@ -344,11 +384,16 @@ async fn a_rule_never_goes_beyond_the_enrolment() {
 #[tokio::test]
 async fn an_app_with_an_old_name_gets_nothing_of_the_old_one() {
     let (broker, _upstream) = at_github(10).await;
-    let (old, launch) = launcher(&broker, APP, &["issues:write"]).await;
+    let rights = ["issues:write", "pull_requests:read"];
+    let (old, launch) = launcher(&broker, APP, &rights).await;
+    let reads = github_payload("GET", "/repos/example/service/pulls", "", "");
     let asked = launch.asking(&broker, &issue("First")).await;
     always(&broker, &launch, &asked, "all_sessions").await;
     let again = launch.asking(&broker, &issue("Second")).await;
-    let (operation, _) = passed(&broker, &launch, &again).await;
+    let (operation, rule) = passed(&broker, &launch, &again).await;
+    let waiting = launch.asking(&broker, &reads).await;
+    let waited = ask(&broker, &launch, &waiting).await;
+    let old_launch = launch;
     let path = format!("/apps/{}/remove", old.id().await);
     let removed = broker.post_json(&path, &json!({})).await;
     assert!(removed.status.is_success(), "{}", removed.body);
@@ -360,14 +405,45 @@ async fn an_app_with_an_old_name_gets_nothing_of_the_old_one() {
             .unwrap();
     assert_ne!(phase, "approved");
 
-    // The next message is the one about the new app.
+    // After those about its two calls, the next message is the one about the new app.
+    broker.capture.next().await;
     broker.capture.next().await;
     let (_new, launch) = launcher(&broker, APP, &["issues:write"]).await;
     let asked = launch.asking(&broker, &issue("Third")).await;
     assert!(!passes(&broker, &launch, &asked).await);
-    // The page still shows the rule of the app that is gone, to remove it.
+    // The page lists the rule of the app that is gone as one that can only be removed.
     let page = broker.get("/automatic").await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    let (listed, edits) = (
+        format!("data-remove-rule=\"{rule}\""),
+        format!("/automatic?edit={rule}"),
+    );
+    assert!(page.body.contains(&listed), "{}", page.body);
+    assert!(!page.body.contains(&edits), "{}", page.body);
+
+    // Its launch is over, and to the new app its operation is one that never was.
+    let status = async |by: &TestLaunch, of: &TestLaunch, operation: &Id| {
+        let named = json!({"generation": of.generation, "operation": operation});
+        let answer = by.post(&broker, "/v1/launch/status", &named).await;
+        (answer.status, answer.body)
+    };
+    let gone = status(&old_launch, &old_launch, &operation).await;
+    assert_eq!(gone.0, StatusCode::GONE, "{}", gone.1);
+    let unknown = status(&launch, &launch, &Id::random()).await;
+    assert!(unknown.0.is_client_error(), "{}", unknown.1);
+    assert_eq!(status(&launch, &launch, &operation).await, unknown);
+    let of_old = status(&launch, &old_launch, &operation).await;
+    assert!(of_old.0.is_client_error(), "{}", of_old.1);
+    // By the nonce of a call that the old app has, the new one asks for a call of its own.
+    let mut same_nonce = json!(launch.asking(&broker, &issue("Fourth")).await);
+    same_nonce["nonce"] = json!(waiting.nonce);
+    let same_nonce = serde_json::from_value(same_nonce).unwrap();
+    let (Decided::Waiting { request, .. }, Decided::Waiting { request: old, .. }) =
+        (ask(&broker, &launch, &same_nonce).await, waited)
+    else {
+        panic!("both wait for the owner");
+    };
+    assert_ne!(request, old);
 }
 
 #[tokio::test]
@@ -477,17 +553,27 @@ async fn an_agent_cannot_use_or_ask_for_such_a_rule() {
     let (asked, _) = a_commit(&launch);
     always(&broker, &launch, &asked, "all_sessions").await;
     let agent = broker.add_agent("test-agent").await;
-    let ahead = json!({"operation": "create", "kind": "call", "reach": "all_sessions"});
-    let answer = broker
-        .api_post_json(&agent, "/v1/permissions/request", &ahead)
-        .await;
-    assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{}", answer.body);
-    let wanted = json!({
-        "goal": "sign it", "window": "15m",
-        "access": {"kind": "call", "app": app.id().await, "action": {"kind": "commit"}},
-    });
-    let answer = broker.api_post_json(&agent, "/v1/requests", &wanted).await;
-    assert!(answer.status.is_client_error(), "{}", answer.body);
+    // The very request that the rule was saved with, and a call that the rule covers.
+    let stored: String = sqlx::query_scalar("SELECT body FROM requests WHERE call_nonce = $1")
+        .bind(asked.nonce.as_str())
+        .fetch_one(&broker.state().pool)
+        .await
+        .unwrap();
+    let wanted: CreateRequest = serde_json::from_str(&stored).unwrap();
+    assert!(matches!(wanted.access, Access::Call(_)), "{stored}");
+    let needs = json!([{"access": wanted.access, "secs": 900}]);
+    let ahead = json!({"goal": "sign it", "needs": needs});
+    let rung = rung_in_the_end(&broker).await;
+    for (path, body) in [
+        ("/v1/requests", json!(wanted)),
+        ("/v1/permissions/request", ahead),
+    ] {
+        let answer = broker.api_post_json(&agent, path, &body).await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{}", answer.body);
+        let why = "a call is asked for by a trusted app, for its launch";
+        assert!(answer.body.contains(why), "{path}: {}", answer.body);
+    }
+    assert_eq!(rung_in_the_end(&broker).await, rung);
     let found: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM automatic_rules r JOIN agent_identities i ON i.name = r.agent",
     )

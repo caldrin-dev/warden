@@ -48,8 +48,8 @@ const TAKEN: &str = concat!(
                AND expires_at > $3 AND ",
     super::grants::access_field!("body", "generation"),
     " = $2) AS waiting, \
-                (SELECT count(*) FROM requests \
-                 WHERE launcher_app = $1 AND created_at > $4 AND created_at <= $3 AND ",
+            (SELECT count(*) FROM requests \
+             WHERE launcher_app = $1 AND created_at > $4 AND created_at <= $3 AND ",
     super::operation::is_call_of_rule!(),
     " IS NOT TRUE) AS recent"
 );

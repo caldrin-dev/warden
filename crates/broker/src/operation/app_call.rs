@@ -8,7 +8,7 @@ use warden_broker_proto::operation::{Operation, Principal, Scope};
 use warden_broker_proto::{Access, CreateRequest, Id};
 
 use super::{
-    Budget, Dispatch, Error, Ledger, Tx, approver_over, event, live_app_lease, principal,
+    Budget, Dispatch, Error, Ledger, Tx, approver_over, by_rule, event, live_app_lease, principal,
     was_never_sent,
 };
 use crate::launcher::call::authority;
@@ -199,7 +199,12 @@ impl<'a> Ledger<'a> {
         if spent.rows_affected() != 1 {
             return Err(Error::Unavailable);
         }
-        self.record(tx, event(op, "consumed", None)).await?;
+        let consumed = event(op, "consumed", None);
+        let consumed = match by_rule::approver(&mut tx, &scope.operation).await? {
+            Some((rule, revision)) => by_rule::with_rule(consumed, (&rule, revision)),
+            None => consumed,
+        };
+        self.record(tx, consumed).await?;
         Ok(Dispatch {
             ledger: self,
             op: op.clone(),

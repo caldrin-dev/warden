@@ -80,11 +80,11 @@ pub(crate) use role_over;
 macro_rules! approver_over {
     () => {
         "(starts_with(o.principal, 'launcher:')
-                  AND NOT EXISTS (SELECT 1 FROM approver_devices device
-                                  WHERE device.id = o.approver_device_id AND device.removed_at IS NULL)
-                  AND NOT EXISTS (SELECT 1 FROM passkeys passkey WHERE passkey.id = o.passkey_id)
-                  AND NOT EXISTS (SELECT 1 FROM requests asked WHERE asked.id = o.request_id
-                                      AND starts_with(asked.approval_token_hash, 'automatic:')))"
+          AND NOT EXISTS (SELECT 1 FROM approver_devices device
+                          WHERE device.id = o.approver_device_id AND device.removed_at IS NULL)
+          AND NOT EXISTS (SELECT 1 FROM passkeys passkey WHERE passkey.id = o.passkey_id)
+          AND NOT EXISTS (SELECT 1 FROM requests asked WHERE asked.id = o.request_id
+                              AND starts_with(asked.approval_token_hash, 'automatic:')))"
     };
 }
 pub(crate) use approver_over;

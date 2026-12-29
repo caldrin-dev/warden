@@ -34,7 +34,8 @@ pub struct ProxyOperation {
     pub by: Option<String>,
     /// The automatic approval rule that approved it, or the deployment that it is a step
     /// of, and the version of that, for such an approval. It has no `passkey_id`: the entry
-    /// for saving the rule has one.
+    /// for saving the rule has one. The outcome `consumed` of the call of a trusted app has the
+    /// rule too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule_id: Option<Id>,
     /// See `rule_id`.

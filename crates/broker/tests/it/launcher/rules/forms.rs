@@ -14,6 +14,29 @@ async fn stored(broker: &TestBroker) -> (String, i64, i64, i64) {
     .unwrap()
 }
 
+/// The review of a rule that takes the place of one that the owner paused.
+#[tokio::test]
+async fn a_review_says_what_becomes_of_the_rule_that_it_replaces() {
+    let (broker, _upstream) = at_github(10).await;
+    let (_app, launch) = fetcher(&broker, APP).await;
+    always(
+        &broker,
+        &launch,
+        &fetching(&launch, ADVERTISE),
+        "repository",
+    )
+    .await;
+    let rule = the_rule(&broker).await;
+    stop(&broker, &rule, "pause").await;
+    assert!(!passes(&broker, &launch, &fetching(&launch, ADVERTISE)).await);
+    let link = CapturingNotifier::token(broker.capture.rung().last().unwrap());
+    let path = format!("/approve/{link}/automatic?reach=repository");
+    let review = broker.get(&path).await.body;
+    let said = "This replaces the rule that you saved for the same calls before";
+    assert!(review.contains(said), "{review}");
+    assert!(!review.contains("needs review"), "{review}");
+}
+
 #[tokio::test]
 async fn the_forms_for_agents_neither_change_nor_enable_a_rule_of_an_app() {
     const WHY: &str = "this rule is for the calls of a launcher";

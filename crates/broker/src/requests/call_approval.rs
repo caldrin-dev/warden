@@ -181,7 +181,7 @@ pub(super) async fn end_overtaken(
     let by = EndedBy::NonceUsed.as_str();
     let rows = sqlx::query(
         "UPDATE requests SET status = 'cancelled', ended_by = $1, decided_at = $2
-     WHERE status = 'pending' AND call_nonce = $3 AND expires_at > $2 RETURNING id",
+         WHERE status = 'pending' AND call_nonce = $3 AND expires_at > $2 RETURNING id",
     )
     .bind(by)
     .bind(now)

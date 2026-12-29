@@ -191,9 +191,9 @@ impl DailyUse {
                 format!("warden: {agent} reached the daily limit of a rule"),
                 format!(
                     "An automatic approval rule was used for {limit} of its calls today, so you \
-                                 are asked about each further one until 00:00 UTC. If you do not expect this \
-                                 many, remove the rule. If you do, raise WARDEN_LAUNCH_MAX_CALLS_PER_DAY on the \
-                                 server."
+                     are asked about each further one until 00:00 UTC. If you do not expect this \
+                     many, remove the rule. If you do, raise WARDEN_LAUNCH_MAX_CALLS_PER_DAY on the \
+                     server."
                 ),
                 "automatic",
             ),
