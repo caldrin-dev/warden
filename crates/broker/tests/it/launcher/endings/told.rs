@@ -21,7 +21,7 @@ const NO_LONGER_TRUSTED: [(State, Said); 2] = [
     (State::Sent, UNKNOWN),
 ];
 
-const HISTORY: [(Cause, &[(State, Said)]); 12] = [
+const HISTORY: [(Cause, &[(State, Said)]); 13] = [
     (
         Cause::Cancelled,
         &[
@@ -33,6 +33,11 @@ const HISTORY: [(Cause, &[(State, Said)]); 12] = [
     (
         Cause::LaunchLapsed,
         &[
+            // It waits until the lease ends, so its own time is over by then.
+            (
+                State::Waiting,
+                ("You did not answer within 1 second.", None),
+            ),
             (State::Approved, (NEVER_SENT, LAPSED)),
             (State::Sent, UNKNOWN),
         ],
@@ -64,6 +69,10 @@ const HISTORY: [(Cause, &[(State, Said)]); 12] = [
             (State::Approved, (NEVER_SENT, OWNER)),
             (State::Sent, UNKNOWN),
         ],
+    ),
+    (
+        Cause::Denied,
+        &[(State::Waiting, ("Denied by owner", None))],
     ),
     (Cause::DeviceRemoved, &NO_LONGER_TRUSTED),
     (Cause::DeviceRemovedByCommand, &NO_LONGER_TRUSTED),
@@ -131,9 +140,8 @@ async fn access_lists_an_approved_call_and_ends_it() {
         request,
         APP,
         "example/service",
-        "Project (from the launcher)",
-        "Session (from the launcher)",
-        "fix the build",
+        r#"<div>Project (from the launcher) <bdi class="said">service</bdi></div>"#,
+        r#"<span>Session (from the launcher)</span><bdi class="said">fix the build</bdi>"#,
     ] {
         assert!(access.contains(shown), "{shown}: {access}");
     }

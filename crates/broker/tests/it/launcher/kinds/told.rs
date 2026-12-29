@@ -92,10 +92,10 @@ async fn damaged_call_ends(is_removed: bool) {
     // As damage does, which keeps to no foreign key.
     sqlx::raw_sql(
         "SET session_replication_role = replica;
-     UPDATE proxy_operations SET request_id = 'planted-approved';
-     UPDATE requests SET id = 'planted-' || status, body = 'planted'
-         WHERE launcher_app IS NOT NULL;
-     SET session_replication_role = origin",
+         UPDATE proxy_operations SET request_id = 'planted-approved';
+         UPDATE requests SET id = 'planted-' || status, body = 'planted'
+             WHERE launcher_app IS NOT NULL;
+         SET session_replication_role = origin",
     )
     .execute(&mut *conn)
     .await

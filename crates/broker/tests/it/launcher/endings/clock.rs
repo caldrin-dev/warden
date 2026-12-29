@@ -83,28 +83,51 @@ async fn a_restart_by_an_unusable_clock_leaves_an_approval_that_goes_on() {
 /// ended by themselves before.
 #[tokio::test]
 async fn what_is_ended_by_an_unusable_clock_stays_ended() {
-    for (cause, (status, code), told_by) in [
-        (Cause::Cancelled, ENDED, Some(AGENT)),
-        (Cause::Revoked, ENDED, Some(OWNER)),
-        (Cause::LaunchClosed, OVER, Some(CLOSED)),
-        (Cause::AppRemovedByCommand, OVER, None),
+    let mut cells = Vec::new();
+    for (cause, used, by) in [
+        (Cause::Cancelled, ENDED, AGENT),
+        (Cause::Revoked, ENDED, OWNER),
+        (Cause::LaunchClosed, OVER, CLOSED),
+        (Cause::AppRemovedByCommand, OVER, CLOSED),
     ] {
-        let (broker, upstream) = at_github(10).await;
-        let (_, launch) = launcher(&broker, APP, &["issues:write"]).await;
-        let (operation, _) = asked_until(State::Approved, cause, &broker, &launch).await;
-        let request = told(&broker, &launch, &operation).await["request"].clone();
-        let now = broker.clock.now();
-        broker.clock.set(FAR_FUTURE);
-        end_at_wrong_time(cause, &broker, (&launch, &operation), &request).await;
-        broker.clock.set(now);
-        let answer = use_call(&broker, &launch, &operation, &issue("a new one")).await;
-        refused(&answer, StatusCode::from_u16(status).unwrap(), code);
-        if let Some(by) = told_by {
-            let said = told(&broker, &launch, &operation).await;
-            assert_eq!(said["ended"]["by"].as_str(), by, "{cause:?}: {said}");
+        for is_restarted in [false, true] {
+            let cell = Box::pin(stays_ended(cause, used, by, is_restarted));
+            cells.push((format!("{cause:?}, restarted: {is_restarted}"), cell));
         }
-        assert!(upstream.received().is_empty(), "{cause:?}");
     }
+    each_holds(cells).await;
+}
+
+/// A restart with the right time after that is not what ended it.
+async fn stays_ended(
+    cause: Cause,
+    (status, code): (u16, &str),
+    by: Option<&str>,
+    is_restarted: bool,
+) {
+    let (mut broker, upstream) = at_github(10).await;
+    let (_, launch) = launcher(&broker, APP, &["issues:write"]).await;
+    let (operation, _) = asked_until(State::Approved, cause, &broker, &launch).await;
+    let request = told(&broker, &launch, &operation).await["request"].clone();
+    let now = broker.clock.now();
+    broker.clock.set(FAR_FUTURE);
+    end_at_wrong_time(cause, &broker, (&launch, &operation), &request).await;
+    broker.clock.set(now);
+    if is_restarted {
+        broker = broker.restart().await;
+    }
+    let answer = use_call(&broker, &launch, &operation, &issue("a new one")).await;
+    refused(&answer, StatusCode::from_u16(status).unwrap(), code);
+    // An app that is gone is told only that its launch is over.
+    if cause != Cause::AppRemovedByCommand {
+        let said = told(&broker, &launch, &operation).await;
+        assert_eq!(said["ended"]["by"].as_str(), by, "{said}");
+    }
+    let history = broker.get("/history").await.body;
+    let by = by.unwrap();
+    assert!(history.contains(&format!("· {by}</span>")), "{history}");
+    assert!(!history.contains("broker restarted"), "{history}");
+    assert!(upstream.received().is_empty());
 }
 
 /// Have `cause` end the call that is named by its launch and its operation, of `request`. Nothing is

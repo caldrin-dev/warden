@@ -31,6 +31,7 @@ mod hidden;
 mod logs;
 mod under_way;
 mod unprepared;
+mod unrecorded;
 
 pub(super) const ISSUES: &str = "/repos/example/service/issues";
 pub(super) const REPOSITORY: &str = "example/service";

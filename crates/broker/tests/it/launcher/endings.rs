@@ -45,6 +45,7 @@ enum Cause {
     RoleRemoved,
     /// The time of the role was over, and the sweep came.
     RoleOver,
+    Denied,
     Revoked,
     Withdrawn,
     DeviceRemoved,
@@ -78,7 +79,8 @@ struct Left {
 /// Who can ask for another call.
 enum Next {
     TheSame,
-    /// Another launch of the app, which registers one.
+    /// Another launch of the app, which registers one. The launch of the call is over, so it can ask
+    /// for nothing: whether the call gave its place back shows only in what the broker holds.
     Another(TestLaunch),
     Nobody,
 }
@@ -118,7 +120,7 @@ const NO_LONGER_TRUSTED: [(State, Left); 2] = [
     (State::Sent, left(SPENT, UNCERTAIN, ("consumed", None))),
 ];
 
-const MATRIX: [(Cause, &[(State, Left)]); 13] = [
+const MATRIX: [(Cause, &[(State, Left)]); 14] = [
     (
         Cause::Cancelled,
         &[
@@ -218,6 +220,13 @@ const MATRIX: [(Cause, &[(State, Left)]); 13] = [
                 left(NOT_ENROLLED, UNCERTAIN, ("consumed", None)),
             ),
         ],
+    ),
+    (
+        Cause::Denied,
+        &[(
+            State::Waiting,
+            left(NOT_APPROVED, Some(("denied", OWNER)), ("denied", OWNER)),
+        )],
     ),
     (Cause::DeviceRemoved, &NO_LONGER_TRUSTED),
     (Cause::DeviceRemovedByCommand, &NO_LONGER_TRUSTED),
@@ -398,6 +407,7 @@ async fn happen(
         }
         Cause::LaunchLapsed => {
             broker.clock.advance(1);
+            broker.state().requests.sweep_expired().await.unwrap();
             assert_eq!(sweep(broker).await, 1);
             Next::Another(launcher.register(&Id::random()).await)
         }
@@ -431,6 +441,13 @@ async fn happen(
             assert_eq!(sweep(broker).await, 1);
             registers_nothing(launcher, StatusCode::FORBIDDEN).await
         }
+        Cause::Denied => {
+            let status = told(broker, launch, operation).await;
+            let path = format!("/pending/{}/deny", status["request"].as_str().unwrap());
+            let denied = broker.post_json(&path, &json!({})).await;
+            assert_eq!(denied.status, StatusCode::OK, "{}", denied.body);
+            Next::TheSame
+        }
         Cause::Revoked => {
             owner_revokes(broker, launch, operation).await;
             Next::TheSame
@@ -453,27 +470,31 @@ async fn happen(
 /// Nothing says which launch it is of, so the end of the launch leaves it. That of the app does not.
 #[tokio::test]
 async fn a_waiting_call_that_cannot_be_read_ends_with_its_app() {
-    for cause in [
+    let causes = [
         Cause::AppRemoved,
         Cause::AppRemovedByCommand,
         Cause::RoleRemoved,
-    ] {
-        let (broker, _) = at_github(10).await;
-        let (launcher, launch) = launcher(&broker, APP, &["issues:write"]).await;
-        let (operation, _) = asked_until(State::Waiting, cause, &broker, &launch).await;
-        sqlx::query("UPDATE requests SET body = 'planted' WHERE launcher_app IS NOT NULL")
-            .execute(broker.operator())
-            .await
-            .unwrap();
-        happen(cause, &launcher, &broker, (&launch, &operation), None).await;
-        let ended = ("cancelled".to_owned(), CLOSED.map(str::to_owned));
-        assert_eq!(stored(&broker, &operation).await, ended, "{cause:?}");
-        assert!(!broker.holds_calls(), "{cause:?}");
-        broker.state().requests.flush_waiting_entries().await;
-        let entries = broker.audit_events("request_ended").await;
-        assert_eq!(entries.len(), 1, "{cause:?}: {entries:?}");
-        assert_eq!(entries[0]["by"], "launch closed", "{cause:?}");
-    }
+    ];
+    let cells = causes.map(|cause| (format!("{cause:?}"), Box::pin(ends_unread(cause))));
+    each_holds(cells.into()).await;
+}
+
+async fn ends_unread(cause: Cause) {
+    let (broker, _) = at_github(10).await;
+    let (launcher, launch) = launcher(&broker, APP, &["issues:write"]).await;
+    let (operation, _) = asked_until(State::Waiting, cause, &broker, &launch).await;
+    sqlx::query("UPDATE requests SET body = 'planted' WHERE launcher_app IS NOT NULL")
+        .execute(broker.operator())
+        .await
+        .unwrap();
+    happen(cause, &launcher, &broker, (&launch, &operation), None).await;
+    let ended = ("cancelled".to_owned(), CLOSED.map(str::to_owned));
+    assert_eq!(stored(&broker, &operation).await, ended);
+    assert!(!broker.holds_calls());
+    broker.state().requests.flush_waiting_entries().await;
+    let entries = broker.audit_events("request_ended").await;
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0]["by"], "launch closed");
 }
 
 /// Two calls can wait by one nonce, and the ledger takes one. The approval of that one ends the other,
