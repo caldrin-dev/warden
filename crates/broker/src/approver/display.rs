@@ -121,21 +121,63 @@ impl Asker {
         }
     }
 
-    /// What names the goal of its request.
-    const fn goal(self) -> &'static str {
+    /// The label of a line with `what` it wrote.
+    fn label(self, what: &str) -> String {
         match self {
-            Self::Agent => "reason",
-            Self::Launcher => launcher::words::GOAL,
+            Self::Agent => format!("{what} (from the agent)"),
+            Self::Launcher => format!("{what} (from the launcher)"),
         }
+    }
+}
+
+/// One line of a text, for a page that sets its label and its value apart. The value has every
+/// character that does not show as itself written out.
+pub(crate) struct Line {
+    pub(crate) label: String,
+    pub(crate) value: String,
+}
+
+impl Line {
+    fn new(label: String, value: &str, form: Form) -> Self {
+        let value = visible(value, form);
+        Self { label, value }
     }
 
-    /// What the label of a line of its words ends in.
-    const fn mark(self) -> &'static str {
-        match self {
-            Self::Agent => "(from the agent)",
-            Self::Launcher => "(from the launcher)",
-        }
+    /// A line of warden's.
+    pub(crate) fn said(label: &str, value: &str) -> Self {
+        Self::new(label.to_owned(), value, Form::Plain)
     }
+
+    /// A line of `what` a launcher wrote, under a label that says so.
+    pub(crate) fn from_launcher(what: &str, value: &str) -> Self {
+        Self::new(Asker::Launcher.label(what), value, Form::Plain)
+    }
+
+    /// As [`Self::from_launcher`], for `json` that warden wrote: its escapes stay as they are.
+    pub(crate) fn json_from_launcher(what: &str, json: &str) -> Self {
+        Self::new(Asker::Launcher.label(what), json, Form::Escaped)
+    }
+
+    /// The label as a page has it, with a capital letter.
+    pub(crate) fn heading(&self) -> String {
+        heading(&self.label)
+    }
+}
+
+fn heading(label: &str) -> String {
+    let mut rest = label.chars();
+    let first = rest.next().map(|first| first.to_ascii_uppercase());
+    first.into_iter().chain(rest).collect()
+}
+
+/// The label of `what` a launcher wrote, as a page has it.
+pub(crate) fn launchers_heading(what: &str) -> String {
+    heading(&Asker::Launcher.label(what))
+}
+
+/// `text` on one line, with every character that does not show as itself written out.
+pub(crate) fn plain(text: &str) -> String {
+    visible(text, Form::Plain)
 }
 
 /// The lines of a text: those with warden's words, and after them those with the words of whoever
@@ -171,7 +213,8 @@ fn is_blank(c: char, before: Option<char>, after: Option<char>) -> bool {
 
 /// `text` on one line, with every character that does not show as itself written out, and every
 /// gap that is wider than one space.
-fn push_visible(line: &mut String, text: &str, form: Form) {
+fn visible(text: &str, form: Form) -> String {
+    let mut line = String::with_capacity(text.len());
     let mut before = None;
     let mut rest = text.chars().peekable();
     while let Some(c) = rest.next() {
@@ -182,42 +225,41 @@ fn push_visible(line: &mut String, text: &str, form: Form) {
         }
         before = Some(c);
     }
+    line
 }
 
-fn push_line(lines: &mut String, label: &str, value: &str, form: Form) {
-    lines.push_str(label);
+fn push_line(lines: &mut String, line: &Line) {
+    lines.push_str(&line.label);
     lines.push_str(": ");
-    push_visible(lines, value, form);
+    lines.push_str(&line.value);
     lines.push('\n');
 }
 
-/// Each line of `text` as its label and its value: a label ends at the first `: `.
-fn parts(text: &str) -> impl Iterator<Item = (&str, &str)> {
-    text.lines().filter_map(|line| line.split_once(": "))
-}
-
 impl Lines {
-    /// For a request of a trusted app that is a launcher.
-    pub(crate) fn of_launcher() -> Self {
-        Self {
-            asker: Asker::Launcher,
-            ..Self::default()
-        }
-    }
-
-    /// The label and the value of each line of warden's.
-    pub(crate) fn said(&self) -> impl Iterator<Item = (&str, &str)> {
-        parts(&self.warden)
-    }
-
-    /// The label and the value of each line of what the asker wrote.
-    pub(crate) fn quoted(&self) -> impl Iterator<Item = (&str, &str)> {
-        parts(&self.agent)
+    /// The label and the value of each line, those of warden's and those of the asker's.
+    #[cfg(test)]
+    pub(crate) fn parts(&self) -> [Vec<(String, String)>; 2] {
+        [&self.warden, &self.agent].map(|text| {
+            let lines = text.lines().map(|line| line.split_once(": ").unwrap());
+            lines
+                .map(|(label, value)| (label.to_owned(), value.to_owned()))
+                .collect()
+        })
     }
 
     /// A line of warden's.
     pub(crate) fn say(&mut self, label: &'static str, value: impl AsRef<str>) {
-        push_line(&mut self.warden, label, value.as_ref(), Form::Plain);
+        self.push_said(&Line::said(label, value.as_ref()));
+    }
+
+    /// As [`Self::say`], for a line that a page has too.
+    pub(crate) fn push_said(&mut self, line: &Line) {
+        push_line(&mut self.warden, line);
+    }
+
+    /// A line of what a launcher wrote, which a page has too.
+    pub(crate) fn push_quoted(&mut self, line: &Line) {
+        push_line(&mut self.agent, line);
     }
 
     /// A line of what the asker wrote.
@@ -232,8 +274,7 @@ impl Lines {
     }
 
     fn quote_as(&mut self, form: Form, what: &'static str, value: &str) {
-        let label = format!("{what} {}", self.asker.mark());
-        push_line(&mut self.agent, &label, value, form);
+        self.push_quoted(&Line::new(self.asker.label(what), value, form));
     }
 
     /// What the access can do, which `danger` says the worst of, if it does not only read.
@@ -288,7 +329,7 @@ pub(crate) fn display(view: &PendingView) -> Result<Display, NoDisplay> {
             if launcher::words::hides_body(held.call()) {
                 return Err(NeedsPasskey::NotShown.into());
             }
-            launcher::words::lines(held.call(), access, &mut lines);
+            launcher::words::told(held.call(), access, &request.goal).write(&mut lines);
         }
         (Access::Release { .. }, _) => return Err(NeedsPasskey::Release.into()),
         (Access::TrustedApp(_), _) => return Err(NeedsPasskey::TrustedApp.into()),
@@ -305,7 +346,11 @@ pub(crate) fn display(view: &PendingView) -> Result<Display, NoDisplay> {
         ) => return Err(NoDisplay::Inconsistent),
     }
     lines.say("for", asked_for(view));
-    lines.quote(asker.goal(), request.goal.as_str());
+    match asker {
+        Asker::Agent => lines.quote("reason", request.goal.as_str()),
+        // The lines of its call have it, beside the project.
+        Asker::Launcher => {}
+    }
     if let Some(session) = &request.session {
         lines.quote("session", session.to_string());
     }
@@ -315,7 +360,7 @@ pub(crate) fn display(view: &PendingView) -> Result<Display, NoDisplay> {
     let mut text = format!("warden-display-v1\n{}{}", lines.warden, lines.agent);
     let fingerprint = &view.fingerprint;
     let forms = format!("{} ({fingerprint})", fingerprint.words());
-    push_line(&mut text, "fingerprint", &forms, Form::Plain);
+    push_line(&mut text, &Line::said("fingerprint", &forms));
     if text.len() > TEXT_MAX {
         return Err(NeedsPasskey::TooLong.into());
     }

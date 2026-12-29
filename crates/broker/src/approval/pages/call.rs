@@ -1,6 +1,6 @@
 //! One call of a trusted app on its approval page. Every sentence and every value comes from
-//! [`page_lines`], as an approver device shows them, and this only sets them: warden's words first,
-//! and then those of the launcher, each under a label that says so.
+//! [`told`], as an approver device shows them, and this only sets them: the call right under what
+//! it can do, and each value that the launcher wrote beside a bar, under a label that says so.
 
 use maud::{Html, html};
 use warden_broker_proto::launch::call::CallAccess;
@@ -10,60 +10,82 @@ use super::operation_details::{SEEN_WHOLE, asked};
 use super::words::ONE_CALL;
 use super::{app_call, icon, warning_icon};
 use crate::api::launch::AppCall;
-use crate::launcher::words::{GOAL, page_lines};
+use crate::approver::display::Line;
+use crate::launcher::words::{Body, Permissions, Told, told};
 
-/// A label of a line, as the pages write one.
-fn heading(label: &str) -> Html {
-    let (first, rest) = label.split_at(1);
-    html! { span { (first.to_ascii_uppercase()) (rest) } }
+/// A name that the launcher gave.
+fn named(line: &Line) -> Html {
+    html! { div.field.reason { span { (line.heading()) } bdi.said { (line.value) } } }
 }
 
-/// A line of warden's. The badge above them says what the call can do.
-fn said(label: &str, value: &str) -> Html {
-    match label {
-        "can" => html! {},
-        "access" => html! { div.field.target { bdi { (value) } } },
-        "detail" => html! { p.detail { (value) } },
-        "warning" => html! {
-            p.danger-note { strong { (icon(14, "2.4", &warning_icon())) span { (value) } } }
-        },
-        _ => html! { div.field.tight { (heading(label)) code { bdi { (value) } } } },
+/// A part of the call. What is sent has its characters from left to right in their order, also
+/// those of a script that is read from right to left: they could reorder the ones beside them.
+fn sent(line: &Line) -> Html {
+    html! {
+        div.field.reason {
+            span { (line.heading()) }
+            code.request-bytes { bdo.said dir="ltr" { (line.value) } }
+        }
     }
 }
 
-/// A line of the launcher's. What is sent has its characters from left to right in their order,
-/// also those of a script that is read from right to left: they could reorder the ones beside them.
-fn quoted(label: &str, value: &str) -> Html {
-    let (what, _) = label.split_once(' ').unwrap_or((label, ""));
-    match what {
-        GOAL => html! { div.field.reason { (heading(label)) bdi.said { (value) } } },
-        "project" => html! { div.field.tight { (heading(label)) bdi.said { (value) } } },
-        _ => html! {
-            div.field.tight {
-                (heading(label))
-                code.request-bytes { bdo.said dir="ltr" { (value) } }
+/// Which permissions the call needs, and how warden knows them.
+fn permissions(permissions: &Permissions, details: &[&str]) -> Html {
+    html! {
+        @if let Permissions::Claimed(line) = permissions { (sent(line)) }
+        div.field.tight {
+            @if let Permissions::Read(line) = permissions {
+                span { (line.heading()) }
+                code { bdi { (line.value) } }
             }
-        },
+            @for detail in details { span.detail { (detail) } }
+        }
     }
 }
 
-/// All that `app` asks for with the call `held`, which its request stores as `access`, for the
-/// `reason` that it gives.
-pub(super) fn request(app: &AgentName, access: &CallAccess, held: &AppCall, reason: &Goal) -> Html {
-    let lines = page_lines(held.call(), access, reason);
-    let sent = lines
-        .quoted()
-        .filter(|(label, _)| label.starts_with("call ") || label.starts_with("body "));
-    let length: usize = sent.map(|(_, value)| value.chars().count()).sum();
+/// How long the call is, if a part of it can be out of sight under the names in the question.
+fn length(app: &AgentName, access: &CallAccess, call: &Line, body: Option<&Body>) -> Html {
+    let body = match body {
+        Some(Body::Shown(line)) => line.value.chars().count(),
+        Some(Body::Hidden(_)) | None => 0,
+    };
+    let length = call.value.chars().count() + body;
     let names = asked(app.as_str()) + asked(access.repository.as_str());
     html! {
-        (app_call::warning(access, Some(held.call())))
-        @for (label, value) in lines.said() { (said(label, value)) }
         @if names + length > SEEN_WHOLE {
-            strong { "This call has " (length) " characters. Scroll to read all of it." }
+            div.field.target.call-length {
+                strong { "This call has " (length) " characters. Scroll to read all of it." }
+            }
         }
-        @for (label, value) in lines.quoted() { (quoted(label, value)) }
-        p.receipt-row { "Asks for" strong { (ONE_CALL) } }
+    }
+}
+
+/// All that `app` asks for with the call `held`, which its request stores as `access`. `goal` is
+/// that of the request.
+pub(super) fn request(app: &AgentName, access: &CallAccess, held: &AppCall, goal: &Goal) -> Html {
+    let Told {
+        // The badge says it.
+        can: _,
+        warning,
+        permissions: needed,
+        details,
+        project,
+        session,
+        call,
+        body,
+    } = told(held.call(), access, goal);
+    html! {
+        (app_call::warning(access, Some(held.call())))
+        (length(app, access, &call, body.as_ref()))
+        (sent(&call))
+        @if let Some(warning) = warning {
+            p.danger-note { strong { (icon(14, "2.4", &warning_icon())) span { (warning) } } }
+        }
+        (named(&session))
+        (named(&project))
+        @if let Some(Body::Shown(line) | Body::Hidden(line)) = &body { (sent(line)) }
+        (permissions(&needed, &details))
+        p.receipt-row { "Approves" strong { (ONE_CALL) } }
     }
 }
 
@@ -72,6 +94,7 @@ pub(super) fn details(access: &CallAccess, held: &AppCall) -> Html {
     html! {
         div.field {
             span { "Digest" } code { (held.op.digest()) }
+            span { "Project ID" } code { (access.project) }
             span { "SHA-256 of its bytes (from the launcher)" } code { (access.digest) }
             span { "Session ID (from the launcher)" } code { (access.session) }
             span { "Launch ID (from the launcher)" } code { (access.generation) }

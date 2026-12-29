@@ -74,7 +74,10 @@ pub(super) fn card(call: &ActiveOperation, now: i64) -> Html {
             div.field.tight {
                 span.who #(who) { bdi { (call.agent) } " → " bdi { (target) } }
                 (access)
-                span.detail { bdi.said { (call.goal) } }
+                span.detail {
+                    @if matches!(call.access, ApprovedCall::App(_)) { (words::session_heading()) " " }
+                    bdi.said { (call.goal) }
+                }
             }
             (live_area(id, call.state))
             div.grant-actions {

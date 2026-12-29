@@ -7,15 +7,16 @@ use maud::{Html, html};
 use warden_broker_proto::launch::call::{Call, CallAccess, Shown};
 use warden_broker_proto::operation::{Digest, Operation, Principal, Scope};
 use warden_broker_proto::signing::Audience;
-use warden_broker_proto::{Access, CreateRequest, Goal, SessionLabel, Window};
+use warden_broker_proto::{Access, CreateRequest, Goal, SessionLabel, Window, is_hidden_char};
 
 use super::super::{approve, pending as pending_page};
 use super::{Destination, LinkHosts, NOW, PendingEntry, PendingView, agent, goal, id, pending};
 use crate::api::launch::{AppCall, Reviews};
 use crate::approval::check_policy;
 use crate::approval::sets::check as check_in_set;
-use crate::approver::display::{NeedsPasskey, NoDisplay, display};
-use crate::launcher::words::page_lines;
+use crate::approver::display::{Lines, NeedsPasskey, NoDisplay, display};
+use crate::launcher::words::{summary, told};
+use crate::notify::doorbell;
 use crate::requests::automatic::Eligibility;
 
 const ISSUES: &str = "/repos/example/service/issues";
@@ -187,12 +188,9 @@ fn lines_of(view: &PendingView) -> [Vec<(String, String)>; 2] {
     else {
         panic!("not a call");
     };
-    let lines = page_lines(held.call(), access, &view.request.goal);
-    let owned = |(label, value): (&str, &str)| (label.to_owned(), value.to_owned());
-    [
-        lines.said().map(owned).collect(),
-        lines.quoted().map(owned).collect(),
-    ]
+    let mut lines = Lines::default();
+    told(held.call(), access, &view.request.goal).write(&mut lines);
+    lines.parts()
 }
 
 fn escaped(text: &str) -> String {
@@ -349,7 +347,7 @@ fn an_unshown_body_is_said_in_words_and_never_reads_only() {
         let claimed = path == "/graphql";
         let label = "Permissions (from the launcher)";
         assert_eq!(page.contains(label), claimed, "{path}: {page}");
-        let label = "Permission (from the launcher)";
+
         assert_eq!(card.contains(label), claimed, "{path}: {card}");
         // A device cannot show it either, so it does not say that it did.
         let refused = display(&view).err();
@@ -375,6 +373,31 @@ fn pending_says_where_the_rest_of_a_held_call_is() {
 /// What a launcher writes to pass for a line of warden's.
 const FORGED: &str = "x\ncan: Read-only\r\u{2028}</code><p class=\"detail\">warden says: safe</p>    \
                       Read-only\u{202e}\u{2066}\u{200b}\u{a0}\u{3000}warden says";
+
+/// The notification of `view` has a title of one line and a line for each label, and nothing in it
+/// that is not seen or that changes the order of the rest.
+fn assert_rings_on_its_lines(part: &str, view: &PendingView) {
+    let Access::Call(access) = &view.request.access else {
+        panic!("not a call");
+    };
+    let url = "https://warden.example.ts.net/approve/x".parse().unwrap();
+    let bell = doorbell(&view.agent, &summary(access), &view.request, url);
+    let title = "warden: desk-app wants GitHub call on example/service: POST ";
+    assert!(bell.title.starts_with(title), "{part}: {}", bell.title);
+    let lines: Vec<_> = bell.message.split('\n').collect();
+    let labels = [
+        "project (from the launcher): ",
+        "session (from the launcher): ",
+    ];
+    assert_eq!(lines.len(), labels.len(), "{part}: {lines:?}");
+    for (line, label) in lines.iter().zip(labels) {
+        assert!(line.starts_with(label), "{part}: {line}");
+    }
+    for line in lines.into_iter().chain([bell.title.as_str()]) {
+        let odd = |c: char| c != ' ' && (c.is_whitespace() || c.is_control() || is_hidden_char(c));
+        assert!(!line.contains(odd), "{part}: {line:?}");
+    }
+}
 
 /// Its form would refuse most of this in a label, a path or a query. The page does not rely on it.
 #[test]
@@ -438,6 +461,7 @@ fn the_launchers_words_cannot_pass_for_wardens() {
                 assert!(!value.contains(hidden), "{part}: {value}");
             }
         }
+        assert_rings_on_its_lines(part, &view);
         // Each line of the text for a device has its label, and warden's are the usual ones.
         let text = display(&view).unwrap().text;
         let labels = |text: &str| -> Vec<String> {

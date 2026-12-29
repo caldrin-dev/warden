@@ -56,9 +56,10 @@ async fn a_device_is_shown_a_call_as_the_page_shows_it() {
     let display = text(&answer, "display");
     let page = broker.get(&format!("/approve/{link}")).await.body;
     for (label, value) in [
-        ("access", "GitHub call · repo example/service"),
         ("can", "Can modify: issues"),
         ("permissions", "issues:write"),
+        ("project (from the launcher)", "service"),
+        ("session (from the launcher)", "fix the build"),
         ("call (from the launcher)", &format!("POST {ISSUES}")),
         ("body (from the launcher)", r#"{"title":"a new one"}"#),
     ] {

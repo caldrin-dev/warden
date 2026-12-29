@@ -1,11 +1,11 @@
 //! A call that a trusted app asked for, on the pages that list requests.
 
 use maud::{Html, html};
-use warden_broker_proto::launch::call::{Call, CallAccess, CallAction};
-use warden_broker_proto::operation::method_line;
+use warden_broker_proto::launch::call::{Call, CallAccess};
 
 use super::{can_modify_badge, read_only_badge};
-use crate::launcher::words::modifies;
+use crate::approver::display::{READ_ONLY, modify};
+use crate::launcher::words::{modifies, short_line};
 
 /// The badge that says whether the call can change something. `held` is the call, if the broker
 /// holds it.
@@ -17,13 +17,12 @@ pub(super) fn warning(call: &CallAccess, held: Option<&Call>) -> Html {
 pub(super) fn past_warning(call: &CallAccess) -> Html {
     html! {
         span.detail {
-            @if let Some(what) = modifies(call, None) { "Can modify: " (what) } @else { "Read-only" }
+            @if let Some(what) = modifies(call, None) { (modify(&what)) } @else { (READ_ONLY) }
         }
     }
 }
 
 /// The method and the path, or the start of a long one. The details have all of it.
 pub(super) fn access(call: &CallAccess) -> Html {
-    let CallAction::Github { method, path, .. } = &call.action;
-    html! { code { bdi { (method_line(method, path)) } } }
+    html! { code { bdi { (short_line(call)) } } }
 }

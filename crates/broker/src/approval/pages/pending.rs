@@ -15,7 +15,7 @@ use super::{
 };
 use crate::approval::api_scope;
 use crate::approval::words::ONE_CALL;
-use crate::launcher::words::GOAL_LABEL;
+use crate::launcher::words::{session_heading, summary as call_summary, waiting};
 use crate::operation::permission::{Permission, summary, summary_ahead};
 use crate::requests::{Destination, LinkHosts, PendingEntry, PendingList, PendingSet, is_unusable};
 
@@ -30,7 +30,7 @@ fn subject(access: &Access) -> String {
             repository, tag, ..
         } => format!("release {tag} of {repository}"),
         Access::Operation(call) => summary(call),
-        Access::Call(call) => crate::launcher::words::summary(call),
+        Access::Call(call) => call_summary(call),
         Access::Permission(permission) => summary_ahead(permission),
         Access::TrustedApp(asked) => asked.summary(),
     }
@@ -133,7 +133,7 @@ fn card(entry: &PendingEntry, hosts: &LinkHosts, now: i64) -> Html {
                         Some(Destination::Call(held)) => Some(held.call()),
                         _ => None,
                     };
-                    (crate::launcher::words::waiting(call, held))
+                    (waiting(call, held))
                 }
                 (stated_fields(&entry.request, hosts))
                 @if let Some(destination) = &entry.destination {
@@ -162,7 +162,7 @@ fn reason(entry: &PendingEntry) -> Html {
         div.field.reason {
             span {
                 @if is_of_app(&entry.request.access) {
-                    (GOAL_LABEL)
+                    (session_heading())
                 } @else {
                     "Agent’s reason"
                 }

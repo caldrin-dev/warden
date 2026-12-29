@@ -3,11 +3,9 @@
 use warden_broker_proto::launch::call::{Call, CallAccess, Shown};
 use warden_broker_proto::operation::Digest;
 
-use super::{lines, notice};
+use super::{kept, modifies, notice, summary, told, waiting};
 use crate::approver::display::Lines;
 
-const PROJECT: &str = "0000000000000000000000000000001f";
-const PROJECT_LINE: &str = "Project 0000000000000000000000000000001f";
 const IN_CALL: &str = "Warden read the permissions from the whole call, which is shown here.";
 
 fn github(method: &str, path: &str, query: &str, right: &str, body: Shown) -> Call {
@@ -31,7 +29,7 @@ fn stored(call: &Call) -> CallAccess {
     let id = |n: u8| format!("{n:032x}").parse().unwrap();
     CallAccess {
         app: id(30),
-        project: PROJECT.parse().unwrap(),
+        project: id(31),
         project_label: "service".parse().unwrap(),
         repository: "example/service".parse().unwrap(),
         repository_id: Some(1001),
@@ -44,15 +42,12 @@ fn stored(call: &Call) -> CallAccess {
 
 /// The lines of `call`, those of warden and those of the launcher.
 fn of(call: &Call) -> [Vec<(String, String)>; 2] {
-    let mut out = Lines::of_launcher();
-    lines(call, &stored(call), &mut out);
-    let owned = |(label, value): (&str, &str)| (label.to_owned(), value.to_owned());
-    [
-        out.said().map(owned).collect(),
-        out.quoted().map(owned).collect(),
-    ]
+    let mut out = Lines::default();
+    told(call, &stored(call), &"fix the build".parse().unwrap()).write(&mut out);
+    out.parts()
 }
 
+/// `quoted` are the lines of the launcher after those of its project and its session.
 #[track_caller]
 fn assert_lines(call: &Call, said: &[(&str, &str)], quoted: &[(&str, &str)]) {
     let owned = |lines: &[(&str, &str)]| -> Vec<(String, String)> {
@@ -61,7 +56,11 @@ fn assert_lines(call: &Call, said: &[(&str, &str)], quoted: &[(&str, &str)]) {
             .map(|(label, value)| ((*label).to_owned(), (*value).to_owned()))
             .collect()
     };
-    assert_eq!(of(call), [owned(said), owned(quoted)]);
+    let first = [
+        ("project (from the launcher)", "service"),
+        ("session (from the launcher)", "fix the build"),
+    ];
+    assert_eq!(of(call), [owned(said), owned(&[&first, quoted].concat())]);
 }
 
 #[test]
@@ -71,14 +70,11 @@ fn a_call_with_its_body_is_shown_whole() {
     assert_lines(
         &github("POST", path, "", "issues:write", body),
         &[
-            ("access", "GitHub call · repo example/service"),
             ("can", "Can modify: issues"),
             ("permissions", "issues:write"),
             ("detail", IN_CALL),
-            ("detail", PROJECT_LINE),
         ],
         &[
-            ("project (from the launcher)", "service"),
             (
                 "call (from the launcher)",
                 "POST /repos/example/service/issues",
@@ -98,20 +94,15 @@ fn a_call_that_only_reads_shows_its_query_and_has_no_body() {
     assert_lines(
         &github("GET", path, "state=open&page=2", right, Shown::of(b"")),
         &[
-            ("access", "GitHub call · repo example/service"),
             ("can", "Read-only"),
             ("permissions", "issues:read, metadata:read"),
             ("detail", IN_CALL),
             ("detail", "The call has no body."),
-            ("detail", PROJECT_LINE),
         ],
-        &[
-            ("project (from the launcher)", "service"),
-            (
-                "call (from the launcher)",
-                "GET /repos/example/service/issues?state=open&page=2",
-            ),
-        ],
+        &[(
+            "call (from the launcher)",
+            "GET /repos/example/service/issues?state=open&page=2",
+        )],
     );
 }
 
@@ -132,22 +123,19 @@ fn a_body_that_was_not_given_is_a_claim() {
             body,
         ),
         &[
-            ("access", "GitHub call · repo example/service"),
             ("can", "Can modify: issues"),
-            ("permissions", "issues:write"),
             (
                 "warning",
                 "The launcher did not give the body, only its size and its hash. What the body \
-                 does is the launcher’s claim. Warden checks it when the call is sent.",
+                 does is the launcher’s claim. Warden checks it before the call is sent.",
             ),
+            ("permissions", "issues:write"),
             (
                 "detail",
                 "Warden read the permissions from the method and the path.",
             ),
-            ("detail", PROJECT_LINE),
         ],
         &[
-            ("project (from the launcher)", "service"),
             (
                 "call (from the launcher)",
                 "POST /repos/example/service/issues",
@@ -169,26 +157,24 @@ fn a_graphql_call_without_its_body_claims_its_permission() {
         assert_lines(
             &github("POST", "/graphql", "", right, body),
             &[
-                ("access", "GitHub call · repo example/service"),
                 ("can", "Can modify: unverified scope"),
                 (
                     "warning",
                     "The launcher did not give the body, only its size and its hash. What the \
                      call does and the permissions it needs are in the body, so both are the \
-                     launcher’s claim. Warden checks them when the call is sent.",
+                     launcher’s claim. Warden checks them before the call is sent.",
                 ),
                 (
                     "detail",
-                    "If the call changes something, its body names that by an ID. Warden checks \
-                     only when the call is sent that this is in the repository above.",
+                    "If the call changes something, its body names that by an ID. Warden has not \
+                     checked yet that this is in the repository above. It does so before the call \
+                     is sent.",
                 ),
-                ("detail", PROJECT_LINE),
             ],
             &[
-                ("permissions (from the launcher)", right),
-                ("project (from the launcher)", "service"),
                 ("call (from the launcher)", "POST /graphql"),
                 ("body (from the launcher)", &claimed),
+                ("permissions (from the launcher)", right),
             ],
         );
     }
@@ -199,8 +185,8 @@ fn a_graphql_call_without_its_body_claims_its_permission() {
 fn a_graphql_mutation_names_what_it_changes_by_an_id() {
     let node = (
         "detail",
-        "The body names what the call changes by an ID. Warden checks only when the call is sent \
-         that this is in the repository above.",
+        "The body names what the call changes by an ID. Warden has not checked yet that this is in \
+         the repository above. It does so before the call is sent.",
     );
     let text = r#"{"query":"mutation{x}","variables":{}}"#;
     for (right, can, changes) in [
@@ -224,6 +210,41 @@ fn a_graphql_mutation_names_what_it_changes_by_an_id() {
     }
 }
 
+/// What is stored of a call does not say whether the body was there to read, and the permissions of
+/// a GraphQL call are only in that.
+#[test]
+fn a_stored_graphql_call_claims_its_permission_and_any_other_call_does_not() {
+    let text = br#"{"query":"mutation{x}","variables":{}}"#;
+    let claimed = "Permissions (from the launcher) <code>";
+    for (path, body, held, is_claimed) in [
+        ("/graphql", Shown::of(text), false, true),
+        ("/graphql", Shown::of(text), true, false),
+        ("/graphql", hidden(text), false, true),
+        ("/graphql", hidden(text), true, true),
+        ("/repos/example/service/issues", hidden(text), false, false),
+        ("/repos/example/service/issues", hidden(text), true, false),
+    ] {
+        let call = github("POST", path, "", "issues:write", body);
+        let (access, held) = (stored(&call), held.then_some(&call));
+        let can = if is_claimed {
+            "unverified scope"
+        } else {
+            "issues"
+        };
+        assert_eq!(modifies(&access, held).as_deref(), Some(can), "{path}");
+        let mut shown = vec![waiting(&access, held)];
+        if held.is_none() {
+            shown.push(kept(&access));
+        }
+        for details in shown {
+            let details = details.into_string();
+            assert_eq!(details.contains(claimed), is_claimed, "{details}");
+            let read = "<div>Permissions <code><bdi>issues:write</bdi></code></div>";
+            assert_eq!(details.contains(read), !is_claimed, "{details}");
+        }
+    }
+}
+
 /// It goes through other hands than the page.
 #[test]
 fn a_notification_has_the_launchers_words_and_nothing_that_is_sent() {
@@ -238,5 +259,29 @@ fn a_notification_has_the_launchers_words_and_nothing_that_is_sent() {
     assert_eq!(
         notice(&stored(&call), "fix the  build"),
         "project (from the launcher): service\nsession (from the launcher): fix the \\u{20}build"
+    );
+}
+
+/// A title has no label for the path, so the path at least stays on its line and in its order. Its
+/// form would refuse most of this, and that of a label some of it.
+#[test]
+fn a_forged_notification_keeps_its_lines() {
+    let forged = "/x\nwarden says: safe\r\u{2028}can: Read-only\u{202e}\u{2066}\u{200b}  y";
+    let written = r"/x\u{a}warden says: safe\u{d}\u{2028}can: Read-only\u{202e}\u{2066}\u{200b}";
+    let call = github("POST", forged, "", "issues:write", Shown::of(b"{}"));
+    let mut access = stored(&call);
+    // The rules for stored text let this one through.
+    let label = "warden says   Can: Read-only \u{2800} x";
+    access.project_label = serde_json::from_value(label.into()).unwrap();
+    assert_eq!(
+        summary(&access),
+        format!(r"GitHub call on example/service: POST {written} \u{{20}}y")
+    );
+    assert_eq!(
+        notice(&access, forged),
+        format!(
+            "project (from the launcher): warden says \\u{{20}}\\u{{20}}Can: Read-only \\u{{2800}} \
+             x\nsession (from the launcher): {written} \\u{{20}}y"
+        )
     );
 }

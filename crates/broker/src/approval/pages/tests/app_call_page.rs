@@ -40,6 +40,10 @@ fn short() -> CallAccess {
     call("example/service", path, "issues:write", "service")
 }
 
+fn graphql() -> CallAccess {
+    call("example/service", "/graphql", "issues:write", "service")
+}
+
 /// The longest names of a repository, and a path of 512 bytes.
 fn long() -> CallAccess {
     let owner = "example-".repeat(5);
@@ -134,6 +138,15 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
             "pending-app-call-long",
             pending(&[waiting(long(), long_goal())], &hosts, NOW),
         ),
+        (
+            "pending-app-call-graphql",
+            pending(&[waiting(graphql(), goal(WHY))], &hosts, NOW),
+        ),
+        ("grants-app-call-graphql", access(graphql(), goal(WHY))),
+        (
+            "history-app-call-graphql",
+            history(&[past(graphql(), goal(WHY), "approved", None)], &hosts),
+        ),
         ("grants-app-call", access(short(), goal(WHY))),
         ("grants-app-call-long", access(long(), long_goal())),
         ("history-app-call-waiting", of(0)),
@@ -174,6 +187,59 @@ fn history_says_that_a_call_is_of_an_app_and_of_which_session() {
     for label in ["Agent", "Goal"] {
         let label = format!(r#"data-label="{label}""#);
         assert!(!row.contains(&label), "{label}: {row}");
+    }
+}
+
+/// Only the call itself shows which permissions a GraphQL call needs, and none of these pages has it.
+#[test]
+fn a_graphql_call_that_is_not_held_claims_its_permissions() {
+    let mut found = 0;
+    for (name, page) in pages() {
+        let Some((_, call)) = name.split_once("-app-call") else {
+            continue;
+        };
+        let html = page.into_string();
+        // The refusal shows no call.
+        if call == "-not-held" {
+            continue;
+        }
+        let claims = call == "-graphql";
+        found += usize::from(claims);
+        let said = [
+            "Can modify: unverified scope",
+            "<div>Permissions (from the launcher) <code>",
+        ];
+        for said in said {
+            assert_eq!(html.contains(said), claims, "{name}: {said}: {html}");
+        }
+        let read = "<div>Permissions <code>";
+        assert_eq!(html.contains(read), !claims, "{name}: {html}");
+        assert_eq!(
+            html.contains("Can modify: issues"),
+            !claims && call != "-long",
+            "{name}: {html}"
+        );
+    }
+    assert_eq!(found, 3);
+}
+
+/// What the launcher calls its session does not stand as a sentence of warden's.
+#[test]
+fn every_page_says_that_the_session_is_from_the_launcher() {
+    for page in [
+        pending(&[waiting(short(), goal(WHY))], &LinkHosts::default(), NOW),
+        access(short(), goal(WHY)),
+        history(
+            &[past(short(), goal(WHY), "approved", None)],
+            &LinkHosts::default(),
+        ),
+    ] {
+        let html = page.into_string();
+        assert_eq!(
+            html.matches("Session (from the launcher)").count(),
+            1,
+            "{html}"
+        );
     }
 }
 
