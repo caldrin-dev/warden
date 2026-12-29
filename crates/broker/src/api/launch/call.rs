@@ -14,6 +14,7 @@ use warden_broker_proto::launch::call::{Call, CallReference, CallStatus, CreateC
 use warden_broker_proto::operation::Digest;
 use warden_broker_proto::release::RepoName;
 
+use super::app::failed;
 use super::auth::{AnyLaunch, AppLaunch, KnownLaunch, not_now, unavailable};
 use super::{is_by_launch, operation};
 use crate::AppState;
@@ -155,6 +156,34 @@ async fn status_by_launch(
     };
     let status = requests.call_status(&call, wait).await.map_err(not_told)?;
     Ok(Json(status))
+}
+
+/// `POST /v1/launch/cancel`: by the credential of an app's launch, or by an agent.
+pub(in crate::api) async fn cancel(State(state): State<AppState>, request: Request) -> Response {
+    if is_by_launch(&request) {
+        cancel_by_launch.call(request, state).await
+    } else {
+        operation::cancel.call(request, state).await
+    }
+}
+
+/// Withdraw a call that the launch asked for, if it waits, and tell its app where it stands. This
+/// only ends something, so it works as closing the launch does: without a usable clock, the audit
+/// log, the enrolment or the role, and once the launch is over.
+async fn cancel_by_launch(
+    State(state): State<AppState>,
+    launch: AnyLaunch,
+    CodedJson(asked): CodedJson<CallReference>,
+) -> Result<Json<CallStatus>, Refused> {
+    let call = named(&launch, asked)?;
+    let requests = &state.requests;
+    match requests.withdraw_call(&call, launch.app()).await {
+        Ok(()) => {}
+        Err(RequestError::NotFound) => return Err(no_call()),
+        Err(e) => return Err(failed(e, "Its status says whether it was cancelled")),
+    }
+    let status = requests.call_status(&call, Duration::ZERO).await;
+    Ok(Json(status.map_err(not_told)?))
 }
 
 /// The call that `asked` names, if it can be one of `launch`.

@@ -64,7 +64,7 @@ fn used() -> Refused {
 
 /// The answer to a change that failed with `e`. If it may have been made all the same, `look` says
 /// what to do.
-fn failed(e: impl Into<RequestError>, look: &str) -> Refused {
+pub(super) fn failed(e: impl Into<RequestError>, look: &str) -> Refused {
     match e.into() {
         RequestError::Audit(cause) if cause.is_unconfirmed() => {
             let why = format!("{cause}. {look}");

@@ -217,7 +217,7 @@ fn launch_routes(
         )
         .route(
             "/v1/launch/cancel",
-            ending(post(launch::cancel), BODY_LIMIT),
+            ending(post(launch::call::cancel), BODY_LIMIT),
         )
         .route(
             "/v1/launch/abandon",

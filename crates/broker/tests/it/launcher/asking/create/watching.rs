@@ -6,7 +6,10 @@ use warden_broker::testkit::CapturingNotifier;
 use super::*;
 use crate::common::still::StillClock;
 
+mod ending;
+
 const STATUS: &str = "/v1/launch/status";
+const CANCEL: &str = "/v1/launch/cancel";
 
 /// Post to `path` what names `operation` of `launch`.
 async fn name_call(
@@ -219,7 +222,7 @@ async fn an_operation_of_another_launch_is_unknown() {
         .await
         .unwrap();
 
-    for path in [STATUS] {
+    for path in [STATUS, CANCEL] {
         let unknown = name_call(&broker, &launch, path, &Id::random()).await;
         refused(&unknown, StatusCode::NOT_FOUND, "not_found");
         for (what, caller, operation) in [

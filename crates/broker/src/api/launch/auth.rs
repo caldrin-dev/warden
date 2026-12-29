@@ -78,6 +78,14 @@ impl AnyLaunch {
         Principal::Launcher(self.app.clone())
     }
 
+    /// Its app, as whoever makes or withdraws a request.
+    pub(super) fn app(&self) -> ActingApp {
+        ActingApp {
+            id: self.app.clone(),
+            name: self.name.clone(),
+        }
+    }
+
     /// The call that `operation` is, if this launch asked for it.
     pub(super) fn call(&self, operation: Id) -> NamedCall {
         NamedCall {
@@ -127,10 +135,7 @@ impl AppLaunch {
 
     /// Its app, as whoever makes a request.
     pub(crate) fn app(&self) -> ActingApp {
-        ActingApp {
-            id: self.launch.app.clone(),
-            name: self.launch.name.clone(),
-        }
+        self.launch.app()
     }
 
     /// Which launch of the app it is.

@@ -369,6 +369,7 @@ impl Requests {
             .map(|id| AuditEvent::RequestCancelled {
                 id: id.clone(),
                 agent: agent.clone(),
+                app_id: None,
             })
             .collect();
         let entries = commit_ending(&log, tx, events, now).await?;

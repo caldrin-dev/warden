@@ -270,12 +270,15 @@ pub enum AuditEvent {
         /// Name of the channel that delivered the notification.
         channel: String,
     },
-    /// An agent withdrew its own pending request.
+    /// An agent or a trusted app withdrew its own pending request.
     RequestCancelled {
         /// Request id.
         id: Id,
-        /// The agent that made and cancelled it.
+        /// The agent that made and cancelled it, or the trusted app by its name.
         agent: AgentName,
+        /// The ID of the trusted app, as in `request_created`. Absent when it was an agent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app_id: Option<Id>,
     },
     /// The broker cancelled a pending request.
     RequestEnded {

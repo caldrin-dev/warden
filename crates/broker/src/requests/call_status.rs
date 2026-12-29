@@ -14,8 +14,11 @@ use warden_broker_proto::operation::Principal;
 
 use super::grants::access_field;
 use super::operation::{slot, status_unless_approved};
-use super::{MAX_PENDING_SECS, RequestError, Requests, Scope, parse};
-use crate::operation::{principal, status_of_request};
+use super::revocation::{commit_ending, end_access};
+use super::transition::detached;
+use super::{ActingApp, MAX_PENDING_SECS, RequestError, Requests, Scope, begin, over_by, parse};
+use crate::audit::{AuditEvent, Log};
+use crate::operation::{EndedBy, principal, status_of_request};
 
 /// The request for the operation in slot `$3`, by the launch `$2` of the app `$1`. No call is older
 /// than its launch, which keeps the lookup short. `$4` allows for a clock set back.
@@ -105,6 +108,61 @@ impl Requests {
             found = self.find_call(call).await?;
         }
         self.told_app(call, found).await
+    }
+
+    /// Withdraw `call`, which `app` names, if it waits for the owner. Does nothing to one that was
+    /// decided or ended.
+    ///
+    /// # Errors
+    /// Those of [`Self::request_of_call`].
+    pub(crate) async fn withdraw_call(
+        &self,
+        call: &NamedCall,
+        app: ActingApp,
+    ) -> Result<(), RequestError> {
+        let found = self.find_call(call).await?;
+        if found.status != "pending" {
+            return Ok(());
+        }
+        let this = self.clone();
+        detached(&self.background, async move {
+            let change = |log| this.withdraw_call_once(log, &app, &found.request);
+            end_access(&this.audit, change).await
+        })
+        .await
+    }
+
+    async fn withdraw_call_once(
+        &self,
+        log: Log,
+        app: &ActingApp,
+        request: &Id,
+    ) -> Result<(), RequestError> {
+        let now = self.clock.now();
+        let mut tx = begin(&self.pool).await?;
+        let cancelled = sqlx::query(
+            "UPDATE requests SET status = 'cancelled', ended_by = $1, decided_at = $2 \
+             WHERE id = $3 AND launcher_app = $4 AND status = 'pending' AND expires_at > $5",
+        )
+        .bind(EndedBy::Agent.as_str())
+        .bind(now)
+        .bind(request.as_str())
+        .bind(app.id.as_str())
+        .bind(over_by(now))
+        .execute(&mut *tx)
+        .await?;
+        if cancelled.rows_affected() == 0 {
+            return Ok(());
+        }
+        let event = AuditEvent::RequestCancelled {
+            id: request.clone(),
+            agent: app.name.signer(),
+            app_id: Some(app.id.clone()),
+        };
+        let entries = commit_ending(&log, tx, vec![event], now).await?;
+        self.settle_entries(&entries).await;
+        self.publish_ended(request);
+        Ok(())
     }
 
     /// What the app of `call` is told of it, whose row is `found`.
