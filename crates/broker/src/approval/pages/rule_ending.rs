@@ -10,7 +10,7 @@ const ALREADY_SENT: &str = " What was already sent may still take effect.";
 /// same, if anything. `None` is a rule that cannot be read: it can be of any kind.
 fn ending(target: Option<&RuleTarget>) -> (&'static str, &'static str) {
     match target {
-        Some(RuleTarget::Operation(_)) => (
+        Some(RuleTarget::Operation(_) | RuleTarget::Call(_)) => (
             "the calls that it approved and that have not finished",
             ALREADY_SENT,
         ),

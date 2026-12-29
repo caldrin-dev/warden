@@ -11,6 +11,7 @@ use super::{Lines, NAMED_BELOW, NeedsPasskey, plain};
 use crate::api::launch::Review;
 use crate::approval::pages::utc_parts;
 use crate::approval::words;
+use crate::launcher::words::rule_lets;
 use crate::operation::permission::{Action, Reach};
 use crate::requests::automatic::{OperationScope, PermissionTerms, Rule, RuleScope, RuleTarget};
 
@@ -137,7 +138,10 @@ pub(crate) fn rule_in_words(scope: &RuleScope) -> String {
             let can = allows(agent, operation, NAMED_AT_THE_END);
             (format!("{can} on {}", operation.target), named)
         }
-        _ => (format!("{agent} has a new rule"), None),
+        RuleTarget::Call(call) => (rule_lets(agent, call), None),
+        RuleTarget::Installation { .. } | RuleTarget::Github(_) | RuleTarget::Exact(_) => {
+            (format!("{agent} has a new rule"), None)
+        }
     };
     match scope.expires_at {
         Some(end) => {

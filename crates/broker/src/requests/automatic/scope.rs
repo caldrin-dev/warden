@@ -7,7 +7,9 @@ use warden_broker_proto::github_token::GrantRepository;
 use warden_broker_proto::release::{ReleaseSteps, RepoName};
 use warden_broker_proto::{Access, AgentName, ApiGrant, CommitSigningGrant, GrantAccess, Window};
 
-use super::{ENABLED, NEEDS_REVIEW, OperationScope, PAUSED, Rule, RuleScope, extras_slot, refused};
+use super::{
+    CallScope, ENABLED, NEEDS_REVIEW, OperationScope, PAUSED, Rule, RuleScope, extras_slot, refused,
+};
 use crate::policy::{GithubPermissionPolicy, SshMode};
 use crate::requests::{Destination, ReleaseFacts, RequestError, Requests, sha256_hex};
 
@@ -47,6 +49,8 @@ pub(crate) enum RuleTarget {
     Exact(ExactScope),
     /// Calls through `warden launch`.
     Operation(Box<OperationScope>),
+    /// The calls of a trusted app.
+    Call(Box<CallScope>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
@@ -301,6 +305,16 @@ impl RuleTarget {
             )),
             Self::Exact(exact) => slot(&exact.access),
             Self::Operation(scope) => Ok((scope.slot()?, extras_slot(None))),
+            Self::Call(scope) => Ok((scope.slot()?, extras_slot(None))),
+        }
+    }
+
+    /// Whether the rule approves single calls, each once. It gives no grant then, so a longest one
+    /// means nothing.
+    pub(crate) const fn is_for_calls(&self) -> bool {
+        match self {
+            Self::Operation(_) | Self::Call(_) => true,
+            Self::Installation { .. } | Self::Github(_) | Self::Exact(_) => false,
         }
     }
 }

@@ -43,6 +43,7 @@ impl FileEntry {
             cap: Window::M15,
             expires_at: None,
             replace: None,
+            reach: None,
         }
     }
 

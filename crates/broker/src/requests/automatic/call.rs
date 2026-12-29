@@ -1,0 +1,472 @@
+//! Rules for the calls of a trusted app. One covers one permission of one app, as far as the owner
+//! chose. It gives no grant: each call that it covers is approved like one that the owner approves,
+//! once, and never one that the app is not enrolled for.
+
+use serde::{Deserialize, Serialize};
+use sqlx::{PgConnection, Row as _};
+use warden_broker_proto::github_permissions::PermissionSet;
+use warden_broker_proto::launch::call::{CallAccess, CallAction};
+use warden_broker_proto::operation::{Digest, Principal};
+use warden_broker_proto::release::RepoName;
+use warden_broker_proto::{AgentName, Id, SecretName, TargetName, UnixUser, Window};
+
+use super::prepared::check_plan;
+use super::{
+    BoundKey, Replacement, Rule, RuleInput, RulePlan, RuleScope, RuleTarget, enrolled_key, refused,
+};
+use crate::launcher::enrolment::Enrolment;
+use crate::operation::{is_launcher, principal};
+use crate::requests::{DailyUse, RequestError, Requests, sha256_hex};
+
+/// What a rule for the calls of a trusted app covers. It holds nothing of the call that it was made
+/// from but the permission: no query, header, body, command or commit.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct CallScope {
+    /// An app that is removed and trusted again has another ID.
+    pub app: Id,
+    pub reach: CallReach,
+    pub permission: CallPermission,
+    /// The App, item, host or key, as the broker digests them. Another one needs a review.
+    pub destination: Digest,
+}
+
+/// For which launches of the app a rule is. All of it goes by what the broker stored of the launch
+/// when it was registered, and never by a label.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "scope", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum CallReach {
+    Session {
+        project: Id,
+        repository: RepoName,
+        session: Id,
+    },
+    Repository {
+        project: Id,
+        repository: RepoName,
+    },
+    Project {
+        project: Id,
+    },
+    AllSessions {},
+}
+
+/// The kinds of [`CallReach`], the narrowest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ReachKind {
+    Session,
+    Repository,
+    Project,
+    AllSessions,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum CallPermission {
+    /// Calls of GitHub's API, each right at exactly its level.
+    Github {
+        rights: PermissionSet,
+    },
+    /// Fetching with git, and reading the list of branches before a push.
+    Fetch {},
+    /// Pushing to a branch that starts with one of `prefixes`, and the list before it. They are the
+    /// ones that were enrolled when the owner saved the rule.
+    Push {
+        prefixes: Vec<String>,
+    },
+    /// Exactly this path, whatever the query, the headers and the body are.
+    Api {
+        service: SecretName,
+        method: String,
+        path: String,
+    },
+    /// Any command.
+    Ssh {
+        target: TargetName,
+        user: UnixUser,
+    },
+    Commit {},
+}
+
+/// How far a rule made of `call` can reach. A push changes a repository, so its rule stays in the
+/// one whose branches the owner sees.
+pub(crate) const fn offered(call: &CallAccess) -> &'static [ReachKind] {
+    match &call.action {
+        CallAction::Push { .. } | CallAction::PushRefs {} => {
+            &[ReachKind::Session, ReachKind::Repository]
+        }
+        CallAction::Github { .. }
+        | CallAction::Fetch {}
+        | CallAction::Api { .. }
+        | CallAction::Ssh { .. }
+        | CallAction::Commit {} => &[
+            ReachKind::Session,
+            ReachKind::Repository,
+            ReachKind::Project,
+            ReachKind::AllSessions,
+        ],
+    }
+}
+
+impl CallReach {
+    fn of(call: &CallAccess, kind: ReachKind) -> Self {
+        let project = call.project.clone();
+        match kind {
+            ReachKind::Session => Self::Session {
+                project,
+                repository: call.repository.clone(),
+                session: call.session.clone(),
+            },
+            ReachKind::Repository => Self::Repository {
+                project,
+                repository: call.repository.clone(),
+            },
+            ReachKind::Project => Self::Project { project },
+            ReachKind::AllSessions => Self::AllSessions {},
+        }
+    }
+
+    const fn kind(&self) -> ReachKind {
+        match self {
+            Self::Session { .. } => ReachKind::Session,
+            Self::Repository { .. } => ReachKind::Repository,
+            Self::Project { .. } => ReachKind::Project,
+            Self::AllSessions {} => ReachKind::AllSessions,
+        }
+    }
+}
+
+impl CallPermission {
+    fn of(call: &CallAccess, enrolment: &Enrolment) -> Option<Self> {
+        Some(match &call.action {
+            CallAction::Github { right, .. } => Self::Github {
+                rights: PermissionSet::parse(right).ok()?,
+            },
+            CallAction::Fetch {} => Self::Fetch {},
+            CallAction::PushRefs {} | CallAction::Push { .. } => {
+                let prefixes = enrolment.push_prefixes(&call.repository);
+                if prefixes.is_empty() {
+                    return None;
+                }
+                Self::Push { prefixes }
+            }
+            CallAction::Api {
+                service,
+                method,
+                path,
+            } => Self::Api {
+                service: service.clone(),
+                method: method.clone(),
+                path: path.clone(),
+            },
+            CallAction::Ssh { target, user } => Self::Ssh {
+                target: target.clone(),
+                user: user.clone(),
+            },
+            CallAction::Commit {} => Self::Commit {},
+        })
+    }
+
+    fn covers(&self, action: &CallAction) -> bool {
+        match (self, action) {
+            (Self::Github { rights }, CallAction::Github { right, .. }) => has_each(rights, right),
+            (Self::Fetch {}, CallAction::Fetch {} | CallAction::PushRefs {})
+            | (Self::Push { .. }, CallAction::PushRefs {})
+            | (Self::Commit {}, CallAction::Commit {}) => true,
+            // A prefix ends in `/`, so it is of whole segments.
+            (Self::Push { prefixes }, CallAction::Push { branch }) => {
+                prefixes.iter().any(|prefix| branch.starts_with(prefix))
+            }
+            (
+                Self::Api {
+                    service,
+                    method,
+                    path,
+                },
+                CallAction::Api {
+                    service: called,
+                    method: by,
+                    path: at,
+                },
+            ) => (service, method, path) == (called, by, at),
+            (
+                Self::Ssh { target, user },
+                CallAction::Ssh {
+                    target: on,
+                    user: login,
+                },
+            ) => (target, user) == (on, login),
+            (
+                Self::Github { .. }
+                | Self::Fetch {}
+                | Self::Push { .. }
+                | Self::Api { .. }
+                | Self::Ssh { .. }
+                | Self::Commit {},
+                _,
+            ) => false,
+        }
+    }
+}
+
+/// Whether `rights` has each right that a call needs, at exactly its level: a rule for `write` is not
+/// one for `read`. Every set has `metadata:read`, so a call that needs only that is covered only by a
+/// rule that is for only that.
+fn has_each(rights: &PermissionSet, needed: &str) -> bool {
+    let Ok(needed) = PermissionSet::parse(needed) else {
+        return false;
+    };
+    needed.is_only_metadata() == rights.is_only_metadata()
+        && needed
+            .iter()
+            .all(|right| rights.iter().any(|has| has == right))
+}
+
+impl CallScope {
+    /// What saving `call` with this reach would cover, by what its project is enrolled for. `None` if
+    /// it is not on offer for the call.
+    pub(crate) fn of(
+        call: &CallAccess,
+        reach: ReachKind,
+        enrolment: &Enrolment,
+        destination: Digest,
+    ) -> Option<Self> {
+        if !offered(call).contains(&reach) {
+            return None;
+        }
+        Some(Self {
+            app: call.app.clone(),
+            reach: CallReach::of(call, reach),
+            permission: CallPermission::of(call, enrolment)?,
+            destination,
+        })
+    }
+
+    /// Whether the rule is for `call`. Where the call goes is compared once that is read.
+    pub(crate) fn covers(&self, call: &CallAccess) -> bool {
+        self.app == call.app
+            && self.reach == CallReach::of(call, self.reach.kind())
+            && self.permission.covers(&call.action)
+    }
+
+    /// Where the rule is found: a digest of what it covers. The destination is compared after that,
+    /// as a change of it needs a review.
+    pub(super) fn slot(&self) -> Result<String, RequestError> {
+        let matched = serde_json::to_string(&(&self.app, &self.reach, &self.permission))?;
+        Ok(format!("launch:{}", sha256_hex(&matched)))
+    }
+}
+
+impl RuleScope {
+    /// The trusted app whose calls the rule is for, if it is not for an agent.
+    pub(super) fn app(&self) -> Option<&Id> {
+        match &self.target {
+            RuleTarget::Call(scope) => Some(&scope.app),
+            RuleTarget::Installation { .. }
+            | RuleTarget::Github(_)
+            | RuleTarget::Exact(_)
+            | RuleTarget::Operation(_) => None,
+        }
+    }
+
+    /// Whose rule the database says it is, in the column `agent`: the name of an agent, or what no
+    /// agent can be called.
+    pub(super) fn holder(&self) -> String {
+        self.app().map_or_else(
+            || self.agent.to_string(),
+            |app| principal(&Principal::Launcher(app.clone())),
+        )
+    }
+
+    /// The identity that whoever the rule is for has now. `None` once the agent is revoked, or the
+    /// app is removed: one that is trusted later by the same name is another.
+    pub(super) async fn current_key(
+        &self,
+        conn: &mut PgConnection,
+    ) -> Result<Option<String>, RequestError> {
+        let Some(app) = self.app() else {
+            return enrolled_key(conn, &self.agent).await;
+        };
+        Ok(sqlx::query_scalar(
+            "SELECT key_fingerprint FROM trusted_apps WHERE id = $1 AND removed_at IS NULL",
+        )
+        .bind(app.as_str())
+        .fetch_optional(conn)
+        .await?)
+    }
+
+    /// As [`Self::current_key`], and `None` for an app that is no launcher at `now`.
+    pub(super) async fn standing_key(
+        &self,
+        conn: &mut PgConnection,
+        now: i64,
+    ) -> Result<Option<String>, RequestError> {
+        if let Some(app) = self.app() {
+            let is_launcher: bool =
+                sqlx::query_scalar(concat!("SELECT ", is_launcher!("$1", "$2")))
+                    .bind(app.as_str())
+                    .bind(now)
+                    .fetch_one(&mut *conn)
+                    .await?;
+            if !is_launcher {
+                return Ok(None);
+            }
+        }
+        self.current_key(conn).await
+    }
+}
+
+impl Requests {
+    /// The identity that the rule which `input` asks for is bound to: that of the app of the
+    /// `existing` rule for an app, else that of the agent.
+    ///
+    /// # Errors
+    /// [`RequestError::Rejected`] if there is none any more; storage failures.
+    pub(super) async fn key_for(
+        &self,
+        input: &RuleInput,
+        existing: Option<&Rule>,
+    ) -> Result<String, RequestError> {
+        let mut conn = self.pool.acquire().await?;
+        if input.reach.is_some() {
+            // The plan of a rule that reaches so far is made of the call itself.
+            return Err(refused(
+                "choose how far a rule reaches only for the call of a trusted app",
+            ));
+        }
+        let of_app = existing.map(|rule| &rule.scope);
+        let of_app = of_app.filter(|scope| scope.app().is_some());
+        let key = match of_app {
+            Some(scope) => scope.current_key(&mut conn).await?,
+            None => enrolled_key(&mut conn, &input.agent).await?,
+        };
+        key.ok_or_else(|| refused("choose an agent that is not revoked"))
+    }
+
+    /// The rules of the app that no one stopped, in no order.
+    async fn enabled_rules_of_app(&self, app: &Id) -> Result<Vec<Rule>, RequestError> {
+        let rows = sqlx::query(rules_where!("launcher_app = $1 AND state = 'enabled'"))
+            .bind(app.as_str())
+            .fetch_all(&self.pool)
+            .await?;
+        let read = |row| {
+            let rule = Rule::from_row(row)?;
+            let index = (row.try_get("repository")?, row.try_get("extras")?);
+            if rule.scope.app() == Some(app) && rule.scope.target.slot()? == index {
+                Ok(rule)
+            } else {
+                let what = "the rule of an app does not match its index";
+                Err(RequestError::Corrupt(what.to_owned()))
+            }
+        };
+        rows.iter().map(read).collect()
+    }
+
+    /// The plan that saves a rule for `covered`, of the app with the name `name`. It is a new version
+    /// of the one that covers the same, whatever its state is.
+    ///
+    /// # Errors
+    /// [`RequestError::Rejected`] if the app is removed, or `expires_at` has passed; storage
+    /// failures.
+    pub(in crate::requests) async fn plan_for_app(
+        &self,
+        covered: CallScope,
+        name: AgentName,
+        expires_at: Option<i64>,
+        now: i64,
+    ) -> Result<RulePlan, RequestError> {
+        let mut scope = RuleScope {
+            agent: name,
+            key_fingerprint: String::new(),
+            target: RuleTarget::Call(Box::new(covered)),
+            // A call gets no grant, so nothing of its rule depends on this.
+            cap: Window::M15,
+            expires_at,
+        };
+        let mut conn = self.pool.acquire().await?;
+        let key = scope.current_key(&mut conn).await?;
+        scope.key_fingerprint = key.ok_or_else(|| refused("this app is not trusted any more"))?;
+        let (slot, extras) = scope.target.slot()?;
+        let row = sqlx::query(rules_where!(
+            "agent = $1 AND repository = $2 AND extras = $3 AND state != 'deleted'"
+        ))
+        .bind(scope.holder())
+        .bind(slot)
+        .bind(extras)
+        .fetch_optional(&mut *conn)
+        .await?;
+        let existing = row.as_ref().map(Rule::from_row).transpose()?;
+        let plan = RulePlan {
+            scopes: vec![scope],
+            replacement: existing.map(Replacement::from),
+            current: None,
+        };
+        check_plan(&mut conn, &plan, now).await?;
+        Ok(plan)
+    }
+
+    /// Stop `rule` for review if it was saved for another destination than `now`, where the call
+    /// that it covers goes. Returns the rule if not.
+    ///
+    /// # Errors
+    /// Storage failures.
+    pub(in crate::requests) async fn rule_going_to(
+        &self,
+        rule: Rule,
+        now: &Digest,
+    ) -> Result<Option<Rule>, RequestError> {
+        let is_same = matches!(&rule.scope.target, RuleTarget::Call(saved)
+            if saved.destination == *now);
+        if is_same {
+            return Ok(Some(rule));
+        }
+        self.mark_rule_for_review(rule).await?;
+        Ok(None)
+    }
+
+    /// The enabled rule that covers `call`, the one with the narrowest reach if there are several.
+    /// Reads the database only, and says nothing of whether the app may ask for the call.
+    ///
+    /// # Errors
+    /// Storage failures, and a rule of the app that cannot be read.
+    pub(crate) async fn rule_for_launch_call(
+        &self,
+        call: &CallAccess,
+    ) -> Result<Option<Rule>, RequestError> {
+        let now = self.clock.now();
+        let of_app = self.enabled_rules_of_app(&call.app).await?;
+        let covering = of_app.into_iter().filter_map(|rule| {
+            let reach = match &rule.scope.target {
+                RuleTarget::Call(scope) if scope.covers(call) => scope.reach.kind(),
+                RuleTarget::Call(_)
+                | RuleTarget::Installation { .. }
+                | RuleTarget::Github(_)
+                | RuleTarget::Exact(_)
+                | RuleTarget::Operation(_) => return None,
+            };
+            (rule.key == BoundKey::Live && !rule.ended(now)).then_some((reach, rule))
+        });
+        Ok(covering
+            .min_by(|(a, _), (b, _)| a.cmp(b))
+            .map(|(_, rule)| rule))
+    }
+
+    /// Take one of the uses that `rule` has today for a call of its app. If none is left, the owner
+    /// is told so, once a day, and is asked about the call.
+    ///
+    /// # Errors
+    /// Storage failures.
+    pub(in crate::requests) async fn take_call_of(
+        &self,
+        rule: &Rule,
+    ) -> Result<bool, RequestError> {
+        let kind = DailyUse::AppCall;
+        if self.take_daily_use(&rule.id, &kind).await? {
+            return Ok(true);
+        }
+        self.daily_limit_reached(&rule.scope.agent, &rule.id, &kind)
+            .await;
+        Ok(false)
+    }
+}

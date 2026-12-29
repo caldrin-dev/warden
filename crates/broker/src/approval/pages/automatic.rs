@@ -8,9 +8,10 @@ use super::{
     window_words,
 };
 use crate::agents::AgentInfo;
+use crate::launcher::words::rule_lets;
 use crate::requests::automatic::{
-    BoundKey, ExactDetails, InstallationPermissions, NEW_REQUEST_NEEDED, Rule, RulePlan, RuleScope,
-    RuleTarget, RuleVersion, UnreadableRule,
+    BoundKey, CallPermission, ExactDetails, InstallationPermissions, NEW_REQUEST_NEEDED, Rule,
+    RulePlan, RuleScope, RuleTarget, RuleVersion, UnreadableRule,
 };
 use crate::requests::{Destination, LinkedRule, PendingView, is_unusable, over_by};
 
@@ -431,7 +432,7 @@ pub(in crate::approval) fn review(
                 }
             }
             p.detail {
-                @if plan.scopes.iter().any(|scope| matches!(scope.target, RuleTarget::Operation(_))) {
+                @if plan.scopes.iter().any(|scope| scope.target.is_for_calls()) {
                     "Matching calls are approved without asking you, whatever else they say."
                 } @else {
                     "Matching requests are approved even if the reason changes or the agent revokes a grant."
@@ -466,7 +467,7 @@ pub(super) fn in_set(plan: &RulePlan, window: Window) -> Html {
     html! {
         @for scope in &plan.scopes {
             (token_warning(scope))
-            @if matches!(scope.target, RuleTarget::Operation(_)) {
+            @if scope.target.is_for_calls() {
                 p.detail { "Matching calls are approved without asking you, until you pause or remove the rule. The duration above does not apply." }
             } @else {
                 p.detail {
@@ -506,6 +507,14 @@ fn named_permissions(scopes: &[RuleScope]) -> PermissionSet {
                 permissions: InstallationPermissions::Selected(set),
                 ..
             } => Some(set),
+            RuleTarget::Call(call) => match &call.permission {
+                CallPermission::Github { rights } => Some(rights),
+                CallPermission::Fetch {}
+                | CallPermission::Push { .. }
+                | CallPermission::Api { .. }
+                | CallPermission::Ssh { .. }
+                | CallPermission::Commit {} => None,
+            },
             RuleTarget::Installation { .. } | RuleTarget::Exact(_) | RuleTarget::Operation(_) => {
                 None
             }
@@ -544,7 +553,7 @@ fn limits(scope: Option<&RuleScope>) -> Html {
     let cap = scope.map_or(Window::M15, |scope| scope.cap);
     let expires_at = scope.and_then(|scope| scope.expires_at);
     html! {
-        @if scope.is_some_and(|scope| matches!(scope.target, RuleTarget::Operation(_))) {
+        @if scope.is_some_and(|scope| scope.target.is_for_calls()) {
             // A call is approved once, so there is no time to choose.
             input type="hidden" name="cap" value=(cap);
         } @else {
@@ -573,7 +582,7 @@ fn limits(scope: Option<&RuleScope>) -> Html {
 fn duration(scope: &RuleScope) -> Html {
     html! {
         p.detail {
-            @if !matches!(scope.target, RuleTarget::Operation(_)) {
+            @if !scope.target.is_for_calls() {
                 "Up to " (window_words(scope.longest_grant())) " each time · "
             }
             @if let Some(expires) = scope.expires_at {
@@ -622,12 +631,13 @@ fn managed_heading(scope: &RuleScope) -> &'static str {
 fn permission(scope: &RuleScope) -> Html {
     html! {
         // Its sentence names the agent.
-        @if !matches!(scope.target, RuleTarget::Operation(_)) { h2 { bdi { (scope.agent) } } }
+        @if !scope.target.is_for_calls() { h2 { bdi { (scope.agent) } } }
         @if scope.key_fingerprint.starts_with("device:") {
             p.detail { "Any process on this enrolled device can request this access." }
         }
         @match &scope.target {
             RuleTarget::Operation(call) => (operation_rule::permission(&scope.agent, call)),
+            RuleTarget::Call(call) => p { (rule_lets(&scope.agent, call)) "." },
             RuleTarget::Installation { file_owner, installation_id, permissions, .. } => {
                 @if let Some(owner) = file_owner {
                     p.label { "GitHub · " (owner) " · Broker configuration" }

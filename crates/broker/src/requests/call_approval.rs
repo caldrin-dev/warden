@@ -8,9 +8,10 @@ use std::sync::Arc;
 
 use sqlx::{PgConnection, Row as _};
 use warden_broker_proto::launch::call::{CallAccess, CallAction};
-use warden_broker_proto::operation::Digest;
+use warden_broker_proto::operation::{Digest, Operation};
 use warden_broker_proto::{Access, CreateRequest, Id};
 
+use super::automatic::{PreparedRules, RulePlan};
 use super::call::is_used;
 use super::launches::Cancelled;
 use super::operation::slot;
@@ -67,7 +68,7 @@ fn refused(why: &str) -> RequestError {
 
 /// Where the call `held`, which its request stores as `access`, would go now. Read before the write
 /// lock is taken, as the backend can be slow.
-async fn destination_of(
+pub(super) async fn destination_of(
     state: &AppState,
     held: &AppCall,
     access: &CallAccess,
@@ -91,9 +92,9 @@ async fn destination_of(
 ///
 /// # Errors
 /// [`RequestError::Rejected`] if not, with what the owner is told; storage failures.
-async fn standing(
+pub(super) async fn standing(
     conn: &mut PgConnection,
-    (held, access): (&AppCall, &CallAccess),
+    (op, access): (&Operation, &CallAccess),
     destination: &Digest,
     now: i64,
 ) -> Result<i64, RequestError> {
@@ -106,10 +107,8 @@ async fn standing(
         .as_ref()
         .and_then(|enrolment| enrolment.covers(&access.repository, &access.action).ok())
         .ok_or_else(|| refused(NOT_ENROLLED))?;
-    let (fresh, asked) = (
-        Bound::at(destination.clone(), row, &access.action),
-        held.op.scope(),
-    );
+    let fresh = Bound::at(destination.clone(), row, &access.action);
+    let asked = op.scope();
     // It has the ID of the repository and the revision of the row, so one that was withdrawn and
     // given again is another.
     if fresh.authority != asked.authority {
@@ -174,11 +173,15 @@ async fn approve_row(
 
 /// Cancel in `tx`, at `now`, the calls of other apps that wait by `nonce`, which a call that was
 /// approved in `tx` has: the ledger takes no second one. One whose time is over is left to expire.
-async fn end_overtaken(tx: &mut WriteTx, nonce: &Id, now: i64) -> Result<Cancelled, RequestError> {
+pub(super) async fn end_overtaken(
+    tx: &mut WriteTx,
+    nonce: &Id,
+    now: i64,
+) -> Result<Cancelled, RequestError> {
     let by = EndedBy::NonceUsed.as_str();
     let rows = sqlx::query(
         "UPDATE requests SET status = 'cancelled', ended_by = $1, decided_at = $2
-         WHERE status = 'pending' AND call_nonce = $3 AND expires_at > $2 RETURNING id",
+     WHERE status = 'pending' AND call_nonce = $3 AND expires_at > $2 RETURNING id",
     )
     .bind(by)
     .bind(now)
@@ -204,15 +207,15 @@ impl Requests {
         let destination = destination_of(state, held, access).await?;
         let mut conn = self.pool.acquire().await?;
         let now = self.clock.now();
-        standing(&mut conn, (held, access), &destination, now).await?;
+        standing(&mut conn, (&held.op, access), &destination, now).await?;
         Ok(())
     }
 
     /// Approve the pending request `id` behind `link` for `held`, the call that the owner was
     /// shown and which the request stores as `access`: the request, its row in the ledger and the
-    /// audit entry are one commit, made only if whoever gave `proof` is still enrolled. No rule
-    /// gives one, so none reaches it. That an approver device decided about this request, and
-    /// showed all of the call, is for the caller to check.
+    /// audit entry are one commit, made only if whoever gave `proof` is still enrolled. The
+    /// same commit saves the plan of `rules`, if the owner made a rule of the call. That an approver
+    /// device decided about this request, and showed all of the call, is for the caller to check.
     ///
     /// The same commit cancels the calls of other apps that wait by the nonce of this one.
     ///
@@ -229,15 +232,20 @@ impl Requests {
         held: Arc<AppCall>,
         access: &CallAccess,
         proof: Proof,
+        rules: Option<RulePlan>,
     ) -> Result<(), RequestError> {
         let (this, state) = (self.clone(), state.clone());
         let (link, id) = (link.clone(), id.clone());
         let destination = destination_of(&state, &held, access).await?;
         detached(&self.background, async move {
             let _change = this.recorded_change.lock().await;
+            let prepared = rules.as_ref().map(PreparedRules::new).transpose()?;
             let (mut tx, enrolled, mut events) = proof
                 .begin_recorded((&this.audit, &this.pool), &*this.clock, |approver| {
-                    vec![approved_event(&held.op, &id, approver)]
+                    let rules = prepared.iter().flat_map(|rules| rules.events(approver));
+                    std::iter::once(approved_event(&held.op, &id, approver))
+                        .chain(rules)
+                        .collect()
                 })
                 .await?;
             // Read after the wait for the write lock: every end of a launch, of a role and of an
@@ -245,7 +253,7 @@ impl Requests {
             let now = this.clock.now();
             let (hash, device) = (link.as_str(), enrolled.approver().device_id());
             let access = approve_row(&mut tx, (&id, hash), &held, device, now).await?;
-            let revision = standing(&mut tx, (&held, &access), &destination, now).await?;
+            let revision = standing(&mut tx, (&held.op, &access), &destination, now).await?;
             let origin = Origin::Call {
                 request: &id,
                 revision,
@@ -253,9 +261,18 @@ impl Requests {
             Ledger::new(&state)
                 .approve_call_in(&mut tx, &held.op, origin, enrolled.approver())
                 .await?;
+            let mut ended_grants = Vec::new();
+            if let Some(prepared) = &prepared {
+                ended_grants = prepared
+                    .replace(&mut tx, &enrolled, now, &mut events)
+                    .await?;
+                let operation = &held.op.scope().operation;
+                prepared.link_operation(&mut tx, &id, operation).await?;
+            }
             let overtaken = end_overtaken(&mut tx, &held.op.scope().nonce, now).await?;
             events.extend(overtaken.events);
             commit_recorded(&this.audit, tx, events).await?;
+            this.end_rule_activity(ended_grants);
             for ended in overtaken.requests.iter().chain([&id]) {
                 this.publish_ended(ended);
             }

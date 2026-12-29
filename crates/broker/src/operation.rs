@@ -465,11 +465,12 @@ impl<'a> Ledger<'a> {
         op: &Operation,
         origin: Origin<'_>,
         approver: &Approver,
-    ) -> Result<(), Error> {
+    ) -> Result<i64, Error> {
         let live_until = self.now()?.saturating_add(LIVE_SECS);
         let live_until = live_until.min(op.scope().end_before);
         self.insert_approved(tx, op, origin, approver, live_until)
-            .await
+            .await?;
+        Ok(live_until)
     }
 
     /// What became of this exact operation since it was approved, or `None` if it was not.

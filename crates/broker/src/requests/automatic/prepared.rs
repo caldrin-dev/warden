@@ -3,9 +3,7 @@
 use sqlx::PgConnection;
 use warden_broker_proto::Id;
 
-use super::{
-    REVIEWED_RULE_CHANGED, Revoked, RulePlan, end_rule_grants, enrolled_key, file, refused,
-};
+use super::{REVIEWED_RULE_CHANGED, Revoked, RulePlan, end_rule_grants, file, refused};
 use crate::approver::proof::{Approver, Enrolled};
 use crate::audit::AuditEvent;
 use crate::requests::RequestError;
@@ -30,7 +28,7 @@ pub(super) async fn check_plan(
     }
     for scope in &plan.scopes {
         scope.validate(now)?;
-        if enrolled_key(conn, &scope.agent).await?.as_ref() != Some(&scope.key_fingerprint) {
+        if scope.current_key(conn).await?.as_ref() != Some(&scope.key_fingerprint) {
             return Err(RequestError::AgentRevoked);
         }
         let (slot, extras) = scope.target.slot()?;
@@ -39,7 +37,7 @@ pub(super) async fn check_plan(
                      WHERE agent = $1 AND repository = $2 AND extras = $3 AND state != 'deleted'
                      AND id != $4)",
         )
-        .bind(scope.agent.as_str())
+        .bind(scope.holder())
         .bind(slot)
         .bind(extras)
         .bind(
@@ -130,7 +128,7 @@ impl<'a> PreparedRules<'a> {
     /// [`Requests::end_rule_activity`] once it committed.
     ///
     /// [`Requests::end_rule_activity`]: crate::requests::Requests::end_rule_activity
-    pub(super) async fn replace(
+    pub(in crate::requests) async fn replace(
         &self,
         conn: &mut PgConnection,
         enrolled: &Enrolled,
@@ -184,21 +182,19 @@ async fn store_versions(
     for (scope, write) in plan.scopes.iter().zip(prepared) {
         let (slot, extras) = scope.target.slot()?;
         let enabled = sqlx::query(
-            "INSERT INTO automatic_rules (id, agent, repository, extras, revision, generation, state, file_limit)
-                         VALUES ($1, $2, $3, $4, $5, 1, 'enabled', $6)
+            "INSERT INTO automatic_rules (id, agent, repository, extras, revision, generation, state, file_limit, launcher_app)
+                         VALUES ($1, $2, $3, $4, $5, 1, 'enabled', $6, $8)
                          ON CONFLICT(id) DO UPDATE SET agent = excluded.agent, repository = excluded.repository,
                             extras = excluded.extras, revision = excluded.revision,
                             file_limit = excluded.file_limit,
                             generation = automatic_rules.generation + 1, state = 'enabled'
                          WHERE $7 OR automatic_rules.state = 'enabled'",
         )
-        .bind(write.id.as_str())
-        .bind(scope.agent.as_str())
+        .bind(write.id.as_str()).bind(scope.holder())
         .bind(slot)
         .bind(extras)
         .bind(write.revision)
-        .bind(file::initial_limit(scope)?)
-        .bind(is_by_passkey)
+        .bind(file::initial_limit(scope)?).bind(is_by_passkey).bind(scope.app().map(Id::as_str))
         .execute(&mut *conn)
         .await?;
         if enabled.rows_affected() != 1 {

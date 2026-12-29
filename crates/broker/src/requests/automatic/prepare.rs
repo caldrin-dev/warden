@@ -8,9 +8,10 @@ use warden_broker_proto::{Access, Window};
 use super::prepared::check_plan;
 use super::{
     CurrentSettings, ExactScope, GithubScope, NEW_REQUEST_NEEDED, Replacement, Rule, RuleInput,
-    RulePlan, RuleScope, RuleTarget, enrolled_key, refused, require_installation,
+    RulePlan, RuleScope, RuleTarget, refused, require_installation,
 };
 use crate::github_app;
+use crate::launcher::words::ASK_AGAIN;
 use crate::policy::GithubTokenPolicy;
 use crate::requests::github_permissions::{check_extras, full_set, not_allowed_text};
 use crate::requests::github_scope::{self, Resolution, resolution_of};
@@ -21,7 +22,7 @@ impl RulePlan {
     /// call gets no grant, so a rule for calls keeps the one it has.
     pub(crate) fn with_cap(mut self, cap: Window) -> Self {
         for scope in &mut self.scopes {
-            if !matches!(scope.target, RuleTarget::Operation(_)) {
+            if !scope.target.is_for_calls() {
                 scope.cap = cap;
             }
         }
@@ -39,6 +40,7 @@ impl Requests {
         if pending.is_some_and(|view| matches!(view.destination, Destination::TrustedApp(_))) {
             return Err(RequestError::PasskeyEachTime);
         }
+
         let now = self.clock.now();
         let mut existing = if let Some(id) = &input.replace {
             if pending.is_some() || input.repositories.len() > 1 {
@@ -48,9 +50,7 @@ impl Requests {
         } else {
             None
         };
-        let key_fingerprint = enrolled_key(&mut *self.pool.acquire().await?, &input.agent)
-            .await?
-            .ok_or_else(|| refused("choose an agent that is not revoked"))?;
+        let key_fingerprint = self.key_for(input, existing.as_ref()).await?;
         if pending.is_some_and(|view| view.agent != input.agent) {
             return Err(refused("the requesting agent changed"));
         }
@@ -122,7 +122,7 @@ impl Requests {
                     agent: input.agent.clone(),
                     key_fingerprint: key_fingerprint.clone(),
                     // A call gets no grant, so nothing of its rule depends on this.
-                    cap: if matches!(target, RuleTarget::Operation(_)) {
+                    cap: if target.is_for_calls() {
                         Window::M15
                     } else {
                         input.cap
@@ -220,6 +220,7 @@ impl Requests {
             // Stopped by a new agent key, or by a permission file that has gone since. The
             // rule does not name the account that finds its App, so the App cannot be read
             // again. If another App replaced it, the rule matches no request.
+            RuleTarget::Call(_) => return Err(refused(ASK_AGAIN)),
             RuleTarget::Installation { .. } => {
                 (target.clone().reviewed(), Some(CurrentSettings::NotRead))
             }

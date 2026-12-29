@@ -67,6 +67,7 @@ pub(crate) mod automatic;
 mod bus;
 mod call;
 mod call_approval;
+mod call_by_rule;
 mod call_limits;
 pub(crate) mod call_outcome;
 mod call_status;

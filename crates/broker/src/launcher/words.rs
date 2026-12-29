@@ -16,6 +16,7 @@ use crate::upstream::git::is_no_commit;
 
 mod commit;
 mod outcome;
+mod rule;
 mod service;
 mod ssh;
 
@@ -24,6 +25,7 @@ pub(crate) use outcome::{
     CALL_NOT_PREPARED, READY_UNREAD, UNANSWERED_CALL, Unanswered, and_ask_again, has_status,
     not_prepared, not_sent, nothing, unanswered, uncertain,
 };
+pub(crate) use rule::{ASK_AGAIN, rule_lets};
 
 #[cfg(test)]
 mod tests;

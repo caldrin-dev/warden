@@ -244,7 +244,7 @@ async fn record_app_call(
 ) -> Result<Recorded, RequestError> {
     state
         .requests
-        .approve_call(state, (link, id), held, access, proof)
+        .approve_call(state, (link, id), held, access, proof, None)
         .await?;
     tracing::info!(request = %id, "the call of an app approved");
     Ok(Recorded {

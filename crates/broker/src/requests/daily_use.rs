@@ -1,4 +1,4 @@
-//! The daily budget of a grant, or of a rule for the calls of `warden launch`: how often it
+//! The daily budget of a grant, or of a rule for calls of `warden launch` or an app: how often it
 //! may be used in a UTC day, counted in the database so that a restart does not reset it.
 //! The columns are generic because each has one kind of use: an API grant counts its calls
 //! through the proxy in them, a relay grant its sessions and a rule the calls it approves.
@@ -43,6 +43,8 @@ pub(crate) enum DailyUse {
         /// The target the grant opens sessions to.
         target: TargetName,
     },
+    /// A call of a trusted app that a rule approves.
+    AppCall,
     /// A call of `warden launch` to `target` that a rule approves.
     LaunchCall {
         /// The target of the rule.
@@ -91,21 +93,21 @@ impl DailyUse {
     const fn take(&self) -> &'static str {
         match self {
             Self::ProxyCall { .. } | Self::RelaySession { .. } => take_from!("grants"),
-            Self::LaunchCall { .. } => take_from!("automatic_rules"),
+            Self::LaunchCall { .. } | Self::AppCall => take_from!("automatic_rules"),
         }
     }
 
     const fn left(&self) -> &'static str {
         match self {
             Self::ProxyCall { .. } | Self::RelaySession { .. } => left_in!("grants"),
-            Self::LaunchCall { .. } => left_in!("automatic_rules"),
+            Self::LaunchCall { .. } | Self::AppCall => left_in!("automatic_rules"),
         }
     }
 
     const fn claim_notice(&self) -> &'static str {
         match self {
             Self::ProxyCall { .. } | Self::RelaySession { .. } => claim_notice_in!("grants"),
-            Self::LaunchCall { .. } => claim_notice_in!("automatic_rules"),
+            Self::LaunchCall { .. } | Self::AppCall => claim_notice_in!("automatic_rules"),
         }
     }
 
@@ -123,11 +125,13 @@ impl DailyUse {
                 agent,
                 limit,
             }),
-            Self::LaunchCall { .. } => AuditEvent::LaunchCallLimitReached(RuleLimitReached {
-                rule_id: holder.clone(),
-                agent,
-                limit,
-            }),
+            Self::LaunchCall { .. } | Self::AppCall => {
+                AuditEvent::LaunchCallLimitReached(RuleLimitReached {
+                    rule_id: holder.clone(),
+                    agent,
+                    limit,
+                })
+            }
         }
     }
 
@@ -145,10 +149,12 @@ impl DailyUse {
                     channel,
                 })
             }
-            Self::LaunchCall { .. } => AuditEvent::LaunchCallLimitNotified(RuleLimitNotified {
-                rule_id: holder.clone(),
-                channel,
-            }),
+            Self::LaunchCall { .. } | Self::AppCall => {
+                AuditEvent::LaunchCallLimitNotified(RuleLimitNotified {
+                    rule_id: holder.clone(),
+                    channel,
+                })
+            }
         }
     }
 
@@ -181,6 +187,16 @@ impl DailyUse {
                 ),
                 "automatic",
             ),
+            Self::AppCall => (
+                format!("warden: {agent} reached the daily limit of a rule"),
+                format!(
+                    "An automatic approval rule was used for {limit} of its calls today, so you \
+                                 are asked about each further one until 00:00 UTC. If you do not expect this \
+                                 many, remove the rule. If you do, raise WARDEN_LAUNCH_MAX_CALLS_PER_DAY on the \
+                                 server."
+                ),
+                "automatic",
+            ),
         }
     }
 
@@ -189,7 +205,7 @@ impl DailyUse {
         match self {
             Self::ProxyCall { .. } => ("API call limit notice", "grant"),
             Self::RelaySession { .. } => ("relay session limit notice", "grant"),
-            Self::LaunchCall { .. } => ("launch call limit notice", "rule"),
+            Self::LaunchCall { .. } | Self::AppCall => ("launch call limit notice", "rule"),
         }
     }
 }
@@ -234,7 +250,7 @@ impl Requests {
         match kind {
             DailyUse::ProxyCall { .. } => self.proxy_calls_per_day,
             DailyUse::RelaySession { .. } => self.relay_sessions_per_day,
-            DailyUse::LaunchCall { .. } => self.launch_calls_per_day,
+            DailyUse::LaunchCall { .. } | DailyUse::AppCall => self.launch_calls_per_day,
         }
     }
 

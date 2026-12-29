@@ -77,7 +77,7 @@ async fn approved(broker: &TestBroker, launch: &TestLaunch, bytes: &[u8]) -> Id 
 }
 
 /// Hand over `bytes` as those of `operation`. The body of the answer is not read yet.
-async fn fetch(
+pub(super) async fn fetch(
     broker: &TestBroker,
     launch: &TestLaunch,
     operation: &Id,
@@ -90,7 +90,7 @@ async fn fetch(
 }
 
 /// Have git answer the next request for the branches with `answer`.
-fn answers(broker: &TestBroker, upstream: &HttpsUpstream, answer: Scripted) {
+pub(super) fn answers(broker: &TestBroker, upstream: &HttpsUpstream, answer: Scripted) {
     mints(broker, upstream, &[("contents", "read")]);
     upstream.script_route(REFS, answer.header("content-type", REFS_MEDIA));
 }

@@ -144,8 +144,8 @@ impl Rule {
         .bind(self.revision)
         .fetch_optional(&mut *conn)
         .await?;
-        let same_key = enrolled_key(conn, &self.scope.agent).await?.as_ref()
-            == Some(&self.scope.key_fingerprint);
+        let same_key =
+            self.scope.standing_key(conn, now).await?.as_ref() == Some(&self.scope.key_fingerprint);
         let approver = saved.as_ref().map(Approver::stored).transpose()?;
         Ok(approver.filter(|_| same_key && !self.ended(now)))
     }
