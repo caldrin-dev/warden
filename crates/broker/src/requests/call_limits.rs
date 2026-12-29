@@ -14,9 +14,11 @@
 //! the transaction that stores a call, so calls that are asked for at once cannot slip past them.
 //!
 //! A refused call stores nothing and rings nobody. Of the refusals of one app, the audit log gets
-//! the first in a minute, and the count of the rest once the minute is over.
+//! the first in a minute, and the count of the rest once the minute is over. Bytes that do not make
+//! an approved call are counted the same way, apart from those.
 
 use std::collections::HashMap;
+use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use sqlx::{PgConnection, Row as _};
@@ -271,6 +273,7 @@ pub(super) struct Refused {
     room: u64,
     lookups: u64,
     rate: u64,
+    mismatched: u64,
 }
 
 impl Refused {
@@ -280,6 +283,13 @@ impl Refused {
         room: 0,
         lookups: 0,
         rate: 0,
+        mismatched: 0,
+    };
+
+    /// Bytes handed over that do not make the approved call.
+    const MISMATCHED: Self = Self {
+        mismatched: 1,
+        ..Self::NONE
     };
 
     /// A call that the project may not ask for.
@@ -307,6 +317,7 @@ impl Tally for Refused {
         self.room = self.room.saturating_add(other.room);
         self.lookups = self.lookups.saturating_add(other.lookups);
         self.rate = self.rate.saturating_add(other.rate);
+        self.mismatched = self.mismatched.saturating_add(other.mismatched);
     }
 }
 
@@ -325,6 +336,7 @@ fn entry((app_id, app): Named, refused: Refused) -> AuditEvent {
         room: refused.room,
         lookups: refused.lookups,
         rate: refused.rate,
+        mismatched: NonZeroU64::new(refused.mismatched),
     })
 }
 
@@ -359,6 +371,19 @@ impl Requests {
             app: app.clone(),
             revision,
         })
+    }
+
+    /// Record that `app` handed over bytes that do not make the call that was approved, and say
+    /// whether to log that. An approval outlives such bytes, so its app can hand them over for as
+    /// long as it lasts. These are counted apart from the calls that were refused, which cannot
+    /// then keep the first of a minute from the log.
+    pub(crate) async fn record_mismatched_call(&self, app: &ActingApp) -> bool {
+        let named = (app.id.clone(), app.name.clone());
+        let event = entry(named.clone(), Refused::MISMATCHED);
+        let now = self.clock.now();
+        self.mismatched_calls
+            .record(&self.audit, &named, now, Refused::MISMATCHED, event)
+            .await
     }
 
     /// Record that a call of `app` was refused. That cannot change the outcome.
@@ -466,6 +491,7 @@ mod tests {
             (Refused::by(CallLimit::Held), 3),
             (Refused::by(CallLimit::Lookups(LookupsFull::App)), 4),
             (Refused::by(CallLimit::Rate), 5),
+            (Refused::MISMATCHED, 6),
         ] {
             for _ in 0..times {
                 all.add(refused);
@@ -477,6 +503,7 @@ mod tests {
             room: 3,
             lookups: 4,
             rate: 5,
+            mismatched: 6,
         };
         assert_eq!(all, expected);
     }

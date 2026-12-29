@@ -96,6 +96,43 @@ async fn neither_the_call_nor_a_credential_is_logged() {
     }
 }
 
+/// An approval stays usable after bytes that do not make its call, so an app can hand such over
+/// for as long as it lasts: that fills neither the logs nor the audit log.
+#[tokio::test]
+async fn other_bytes_again_and_again_are_logged_once() {
+    let logs = Logs::of_this_process();
+    let (broker, upstream) = at_github(10).await;
+    let (launcher, launch) = launcher(&broker, "desk-app", &["issues:write"]).await;
+    let app = launcher.id().await;
+    let payload = issue(TITLE);
+    let operation = approved(&broker, &launch, &payload).await;
+
+    for _ in 0..5 {
+        let answer = use_call(&broker, &launch, &operation, &issue("words-of-another")).await;
+        refused(&answer, StatusCode::BAD_REQUEST, "invalid");
+    }
+
+    let logged = logs.text();
+    let what = "the bytes that a launcher handed over do not make the call that was approved";
+    let lines: Vec<_> = logged.lines().filter(|line| line.contains(what)).collect();
+    let [line] = lines[..] else {
+        panic!("logged {} times", lines.len());
+    };
+    for part in ["WARN", app.as_str(), operation.as_str()] {
+        assert!(line.contains(part), "{line}");
+    }
+    let entries = broker.audit_events("calls_refused").await;
+    let [entry] = &entries[..] else {
+        panic!("{} entries", entries.len());
+    };
+    assert_eq!(entry["mismatched"], 1, "{entry}");
+
+    mints(&broker, &upstream, &[("issues", "write")]);
+    upstream.script_route(ISSUES, Scripted::with_body(201, "{}"));
+    let answer = use_call(&broker, &launch, &operation, &payload).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+}
+
 /// An app that lies, or a credential that is not what was asked for, is worth a look of the
 /// operator, who learns which app and which operation it was.
 #[tokio::test]

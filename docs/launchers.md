@@ -329,6 +329,8 @@ The limits, each with `429` `busy`:
 Only calls of the app count, and none of an agent. The audit log has calls refused for the enrolment or a limit, other
 than that of the bodies, as `calls_refused`: the first in a minute, and the count of the rest, in the fields
 `not_enrolled`, `waiting` (the 8 of a launch), `room` (the calls that warden holds for the app), `lookups` and `rate`.
+Bytes [handed over](#using-a-call) that do not make the approved call are counted the same way, apart from those, as
+`mismatched`: the first in a minute also goes to the server's log, with the app and the operation.
 
 If the body has only its size and SHA-256, the broker does not have the bytes yet, and takes the launcher's word
 until they arrive: the fields of a REST call are not checked, and the permissions of a GraphQL call are those that

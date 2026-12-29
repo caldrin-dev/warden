@@ -1,5 +1,7 @@
 //! The entries of launchers: trusted apps that say where a call comes from.
 
+use std::num::NonZeroU64;
+
 use serde::{Deserialize, Serialize};
 use warden_broker_proto::launch::ToolName;
 use warden_broker_proto::operation::Principal;
@@ -58,6 +60,10 @@ pub struct CallsRefused {
     pub lookups: u64,
     /// Refused because the app asked for too many in a short time.
     pub rate: u64,
+    /// Bytes that the app handed over for an approved call and that do not make it. Left out
+    /// when there are none, as in the entries that had no such count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mismatched: Option<NonZeroU64>,
 }
 
 /// The fields of [`super::AuditEvent::LaunchRenewed`].

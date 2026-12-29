@@ -360,6 +360,8 @@ pub struct Requests {
     call_places: Arc<call_limits::Places>,
     /// What has been recorded of refused calls of trusted apps.
     call_refusals: call_limits::CallRefusals,
+    /// The same of bytes handed over that do not make an approved call.
+    mismatched_calls: call_limits::CallRefusals,
     /// Signatures per commit signing grant per UTC day.
     commit_signing_per_day: u32,
     /// The public half of the commit signing key, as last read for an agent.
@@ -533,6 +535,7 @@ impl Requests {
             refusals: Arc::default(),
             call_places: Arc::default(),
             call_refusals: call_limits::refusals(&throttles),
+            mismatched_calls: call_limits::refusals(&throttles),
             commit_signing_per_day: SIGNATURES_PER_DAY,
             signing_key: Arc::default(),
             proxy_calls_per_day: CALLS_PER_DAY,

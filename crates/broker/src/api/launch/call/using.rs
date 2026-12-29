@@ -203,19 +203,25 @@ pub(in crate::api) async fn use_call(
     let (op, access) = approved(&state, &launch.call(operation)).await?;
     let read = HANDED_OVER.body(&bodies, &launch, request, USE_LIMIT);
     let (bytes, _room) = read.await?;
+    let verified = verify(&access, op.scope().call.as_ref(), &bytes);
     let Verified {
         call,
         shown,
         commitment,
-    } = verify(&access, op.scope().call.as_ref(), &bytes).map_err(|e| {
-        // Its app described another call than these bytes make, or hands over others.
-        tracing::warn!(
-            app = %access.app,
-            operation = %op.scope().operation,
-            "the bytes that a launcher handed over do not make the call that was approved"
-        );
-        HANDED_OVER.refused(&e)
-    })?;
+    } = match verified {
+        Ok(verified) => verified,
+        Err(e) => {
+            // Its app described another call than these bytes make, or hands over others.
+            if state.requests.record_mismatched_call(&launch.app()).await {
+                tracing::warn!(
+                    app = %access.app,
+                    operation = %op.scope().operation,
+                    "the bytes that a launcher handed over do not make the call that was approved"
+                );
+            }
+            return Err(HANDED_OVER.refused(&e));
+        }
+    };
     let app = launch.app().id;
     let live = LiveCall {
         audience: &state.audience,
