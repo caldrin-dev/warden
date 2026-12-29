@@ -465,7 +465,6 @@ fn an_unshown_body_is_said_in_words_and_never_reads_only() {
         let claimed = path == "/graphql";
         let label = "Permissions (from the launcher)";
         assert_eq!(page.contains(label), claimed, "{path}: {page}");
-
         assert_eq!(card.contains(label), claimed, "{path}: {card}");
         // A device cannot show it either, so it does not say that it did.
         let refused = display(&view).err();

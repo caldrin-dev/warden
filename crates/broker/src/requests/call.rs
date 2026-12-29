@@ -151,7 +151,10 @@ impl Requests {
         let read = async || {
             sqlx::query(
                 "SELECT r.id, r.dedupe_key, r.fingerprint, r.status, r.expires_at, \
-                        r.call_description, o.live_until \
+                        r.call_description, o.live_until, \
+                        EXISTS (SELECT 1 FROM proxy_operations other \
+                                WHERE other.nonce = r.call_nonce \
+                                  AND other.request_id IS DISTINCT FROM r.id) AS is_overtaken \
                  FROM requests r LEFT JOIN proxy_operations o ON o.request_id = r.id \
                  WHERE r.launcher_app = $1 AND r.call_nonce = $2",
             )
@@ -176,10 +179,11 @@ impl Requests {
             self.expire_due(Scope::Request(request.clone())).await?;
             row = read().await?.ok_or(RequestError::NotFound)?;
         }
-        let is_held = || self.reviews.app_call(&request).is_some();
+        // Looked at once: a call that is dropped after this was held when its app asked.
+        let is_held = self.reviews.app_call(&request).is_some();
         // The broker drops the call right after what decided it was stored, which can be since the
         // row was read.
-        if row.try_get::<&str, _>("status").map_err(get)? == "pending" && !is_held() {
+        if row.try_get::<&str, _>("status").map_err(get)? == "pending" && !is_held {
             row = read().await?.ok_or(RequestError::NotFound)?;
         }
         if row.try_get::<&str, _>("call_description").map_err(get)? != named.description.as_str() {
@@ -195,7 +199,11 @@ impl Requests {
         };
         match row.try_get::<&str, _>("status").map_err(get)? {
             // One that is not held was never handed out: the database did not confirm it.
-            "pending" if !is_held() => Err(NotAsked::Over("was not handed out".to_owned())),
+            "pending" if !is_held => Err(NotAsked::Over("was not handed out".to_owned())),
+            "pending" if row.try_get("is_overtaken").map_err(get)? => {
+                let why = "cannot be approved, as another call with it was";
+                Err(NotAsked::Over(why.to_owned()))
+            }
             "pending" => Ok(Some(Decided::Waiting {
                 operation: operation()?,
                 fingerprint: parse(&row, "fingerprint")?,

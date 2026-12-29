@@ -119,7 +119,6 @@ const NAMED_AT_THE_END: &str = "(named at the end)";
 /// the end of a line of warden's words it cannot read as one of them.
 fn quoted(name: &str) -> String {
     let short: String = name.chars().take(NAME_LIMIT).collect();
-
     let shown = plain(&short).replace('"', "\\u{22}");
     let cut = if short.len() < name.len() { "…" } else { "" };
     format!(". Name from the agent: \"{shown}{cut}\"")

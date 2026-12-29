@@ -196,7 +196,7 @@ impl Requests {
                 {
                     Ok(destination) => entry.destination = Some(destination),
                     Err(e) => {
-                        backend_out = matches!(e, RequestError::Unavailable(_));
+                        backend_out |= matches!(e, RequestError::Unavailable(_));
                         tracing::warn!(error = %e, "policy of a pending request unreadable");
                     }
                 }

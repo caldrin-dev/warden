@@ -188,6 +188,31 @@ async fn a_held_call_is_listed_as_held_while_the_backend_is_out() {
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
 }
 
+/// The backend is out for the whole list once it was for one request, whatever comes in between.
+#[tokio::test]
+async fn a_call_that_is_not_held_does_not_have_the_list_wait_for_the_backend_again() {
+    let broker = TestBroker::new().await;
+    let (launcher, launch) = with_calls(&broker, "launch-app").await;
+    for agent in ["first-agent", "second-agent"] {
+        broker.add_agent(agent).await;
+        let ask = TestBroker::pi_request("Check disks", Window::M15);
+        broker.create_request(agent, ask).await;
+        broker.clock.advance(10);
+    }
+    let call = launcher.ask_call(&launch, "POST", ISSUES, "issues:write");
+    let call = call.await.unwrap();
+    let between = "UPDATE requests SET expires_at = \
+                   (SELECT min(expires_at) + 1 FROM requests WHERE launcher_app IS NULL) \
+                   WHERE id = $1";
+    let between = sqlx::query(between).bind(call.request.as_str());
+    between.execute(&broker.state().pool).await.unwrap();
+    broker.backend.set_target_outage(Some("out of reach"));
+    let before = broker.backend.policy_reads();
+    let page = broker.get("/pending").await.body;
+    assert!(page.contains("Warden does not hold this call"), "{page}");
+    assert_eq!(broker.backend.policy_reads() - before, 1);
+}
+
 /// Whoever shows more than the one credential could be anyone of them.
 #[tokio::test]
 async fn a_credential_beside_another_is_none() {

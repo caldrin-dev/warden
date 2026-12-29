@@ -202,7 +202,8 @@ async fn a_device_is_not_offered_what_it_cannot_show() {
 
         let page = broker.get(&format!("/approve/{link}")).await.body;
         let unshown = format!(
-            "{} bytes that this page cannot show, with the SHA-256 {}",
+            "<code>{} bytes</code> that this page cannot show, with the <span \
+             class=\"nowrap\">SHA-256</span> <code>{}</code>",
             sent.bytes, sent.sha256
         );
         assert!(page.contains(&unshown), "{what}: {page}");

@@ -281,6 +281,30 @@ async fn a_call_whose_nonce_was_used_meanwhile_is_not_approved() {
     assert_eq!(status_of(&broker, &one.request).await, "pending");
 }
 
+/// The app of the other call is told so too when it asks again: nobody can approve that one.
+#[tokio::test]
+async fn an_app_is_told_that_the_nonce_of_its_waiting_call_was_used() {
+    let broker = TestBroker::new().await;
+    let (_, launch) = with_calls(&broker, "desk-app").await;
+    let (_, other) = with_calls(&broker, "other-app").await;
+    let mut asked = other.asking(&broker, &issue("a title")).await;
+    let before = broker.capture.rung().len();
+    let first = launch.asking(&broker, &issue("a title")).await;
+    waiting(&create(&broker, &launch, &first).await);
+    until_rung(&broker, before + 1).await;
+    let link = CapturingNotifier::token(broker.capture.rung().last().unwrap());
+    asked.nonce = first.nonce.clone();
+    let waits = waiting(&create(&broker, &other, &asked).await);
+    assert_eq!(waiting(&create(&broker, &other, &asked).await), waits);
+    approve(&broker, &link).await;
+    let answer = create(&broker, &other, &asked).await;
+    refused(&answer, StatusCode::CONFLICT, "decided");
+    let why = "the call with this nonce cannot be approved, as another call with it was";
+    assert!(answer.body.contains(why), "{}", answer.body);
+    let answer = create(&broker, &launch, &first).await;
+    assert_eq!(answer.json()["status"], "approved", "{}", answer.body);
+}
+
 /// The stored status of `request`.
 async fn status_of(broker: &TestBroker, request: &RequestId) -> String {
     sqlx::query_scalar("SELECT status FROM requests WHERE id = $1")
