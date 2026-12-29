@@ -6,72 +6,93 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-28
+
 **Schedule a stopped upgrade.** Stop the broker, back up the database, apply migrations 0012 to
 0020, with the grant that 0014, 0015 and 0016 need, then start the new version. Follow [the upgrade
-steps](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380) in order. The new broker does not
+steps](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/upgrading.md#upgrading-from-0380) in order. The new broker does not
 start without all nine, and 0.38.0 refuses the database once 0012 is applied. **The backup made before is
 the only way back**, and going back loses what happened since.
 
+**What can stop a working setup:**
+
+- Migrations 0012 to 0020 are applied while the broker is stopped, by the command of the upgrade
+  steps, which ends with a `GRANT` line. Do not leave that line out: the service role must be allowed to use
+  the new tables.
+- Let running `warden launch` commands end first: stopping the broker cuts them off.
+- Upgrade the CLIs after the broker.
+- An [issuer](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/1password-items.md#issuer) item
+  that cannot be used stops the whole broker at its next start: run `warden-server doctor` after you add or
+  change it.
+- Going back to 0.38.0 with the local backend: it refuses a policy file that has the new `tagger_name` or
+  `tagger_email`.
+
+**Security fixes:** none in this release.
+
+**Tailscale, a known limit:** warden shows a call below `/api/v2/oauth/` written with an encoded path
+traversal as an unknown call with the red warning, while Tailscale itself treats it as its sign-in
+address; the owner is warned and nothing is bypassed.
+
 ### Added
 
-- An agent can ask you to [trust an app](https://github.com/caldrin-dev/warden/blob/main/docs/trusted-apps.md) by the app's own
+- An agent can ask you to [trust an app](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/trusted-apps.md) by the app's own
   key, as a launcher or as an approval screen, for a time that you choose. Only your passkey can approve
   it, on a page that says in red what the role allows and shows the whole fingerprint of the key before the
   button. History says when the role ends. An approval screen can enroll a phone, and read a waiting request to
   show it there, with all that a call of `warden launch` sends. The new broker needs
-  [migration 0014](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380).
+  [migration 0014](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/upgrading.md#upgrading-from-0380).
 - A new setting, `WARDEN_RECEIPT_KEY_FILE`, names the key that signs what warden tells an
-  [approver device](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md), and `warden-server receipt-key` prints a new
+  [approver device](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/approver-devices.md), and `warden-server receipt-key` prints a new
   one. `warden-server doctor` checks it. Without the setting, approver devices are off.
-- A phone can be [enrolled as an approver device](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#enrolling),
+- A phone can be [enrolled as an approver device](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/approver-devices.md#enrolling),
   through an app that you trust as an approval screen. You type the code that the phone shows on the new page
   behind **Manage approver devices** on Access, and confirm with your passkey. warden then notifies you. The
   page, and `warden-server approver-device list` and `remove <id>`, show and remove the phones. The phone gets the
-  [signed text](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#getting-a-statement) of a waiting request
-  to show, and [approves it](https://github.com/caldrin-dev/warden/blob/main/docs/approver-devices.md#sending-a-decision) with a
+  [signed text](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/approver-devices.md#getting-a-statement) of a waiting request
+  to show, and [approves it](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/approver-devices.md#sending-a-decision) with a
   signature of its own key, which the app only carries. The app itself can only deny. **Releases, trusting an app,
   enrolling a phone, sensitive GitHub permissions and enabling a stopped rule again keep your passkey**, and so
   does a request that is too long to show. A phone
   can save a rule, by approving a permission that was asked for ahead: warden notifies you, and the page and
   `remove` list the rules that a phone saved, as removing it does not stop them. History says what each
   request was approved with, and which app denied one. The new broker needs
-  [migration 0016](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380), and 0017,
+  [migration 0016](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/upgrading.md#upgrading-from-0380), and 0017,
   which lets a rule, a call and a request name the phone that approved it.
-- warden can have a signing identity of its own, an [issuer](https://github.com/caldrin-dev/warden/blob/main/docs/1password-items.md#issuer)
+- warden can have a signing identity of its own, an [issuer](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/1password-items.md#issuer)
   that other services can trust without a stored secret. It is one 1Password item. `warden-server issuer
   files <dir>` writes its two public files, for you to publish, and `warden-server doctor` checks what is
   published. An issuer item that cannot be used, such as one with a key that another
   item has, stops the whole broker at its next start: run doctor after you add or change it.
 - warden can sign in to a tailnet with that issuer, by a [Tailscale
-  target](https://github.com/caldrin-dev/warden/blob/main/docs/1password-items.md#tailscale-target) that holds no secret. Doctor and
+  target](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/1password-items.md#tailscale-target) that holds no secret. Doctor and
   `warden list` show the most that a call to it can be given.
 - The broker can send a call to Tailscale's API that you approve, once or with a rule. Each call gets an
   identity of its own, with only the scopes and tags that it needs, which is deleted after it. History says
   if its token may still work, and the new doctor check `tailscale.children` lists what is left. The new
   broker needs [migration
-  0015](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380).
+  0015](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/upgrading.md#upgrading-from-0380).
 - `warden launch` works for a tailnet: a single program such as `curl` calls Tailscale's API without a key, and each
   call that it makes asks you first. Shell scripts, Terraform and other tools that start programs do not work in its
   sandbox, and most programs written in Go refuse its certificate. If the tool logs in to Tailscale with
   a credential of its own, you are told that it can get a real token that warden does not limit, and nothing of warden's is sent with it. One checkout can be enrolled for several targets, with `targets` in
   `launch.toml` and `warden launch --target`. See [Tailscale's
-  API](https://github.com/caldrin-dev/warden/blob/main/docs/agent-usage.md#tailscales-api).
+  API](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/agent-usage.md#tailscales-api).
 - `warden check tailscale` and `warden request tailscale` ask ahead for a type of call to Tailscale, as
   `nomad` does for Nomad, also in a `--file`. `warden prime` explains it where a tailnet is offered.
 - Approval pages say what a call to Tailscale's API does, warn when it is dangerous and list what
   a new or changed key can do. A call that warden cannot fully read is shown as unknown, in red. See [Tailscale
-  calls](https://github.com/caldrin-dev/warden/blob/main/docs/proxy-operation.md#tailscale-calls).
-- A trusted app can [sign calls](docs/trusted-apps.md#calling-warden) with its key, as agents do.
+  calls](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/proxy-operation.md#tailscale-calls).
+- A trusted app can [sign calls](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/trusted-apps.md#calling-warden) with its key, as agents do.
   `GET /v1/apps/self` tells it which roles it holds, and until when. It is refused everywhere else.
-- You can [see and remove trusted apps](docs/trusted-apps.md#seeing-and-removing-apps): the page behind
+- You can [see and remove trusted apps](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/trusted-apps.md#seeing-and-removing-apps): the page behind
   **Manage apps** on Access shows each with its key and when its roles end, and removes a role or
   the app without a passkey. `warden-server app list` and `warden-server app remove <name> [--role <role>]`
   do the same on the server.
 - `warden-server launcher configure <app>` stores [what a trusted app with the role `launcher` may ask
-  for](https://github.com/caldrin-dev/warden/blob/main/docs/trusted-apps.md#what-a-launcher-may-ask-for): projects, and the
+  for](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/trusted-apps.md#what-a-launcher-may-ask-for): projects, and the
   permissions of each. `[]` ends all of it, also after the role ended. The new broker needs
-  [migration 0018](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380).
-- `warden-server launcher show <app>` prints [that list](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md)
+  [migration 0018](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/upgrading.md#upgrading-from-0380).
+- `warden-server launcher show <app>` prints [that list](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/launchers.md)
   as `launcher configure` reads it. `warden-server launcher from-delegate <delegate>` prints the ceiling of a native
   controller in the same form, and says what it leaves out and why. Neither changes anything.
 - A trusted app with the role `launcher` can register a launch for a project that you enrolled for it, renew it
@@ -83,26 +104,26 @@ the only way back**, and going back loses what happened since.
   registrations of an app at once and 4 of all apps, and at most 1,024 times in 15 minutes for one app. Removing the app
   or its launcher role ends its launches at once. A launch gives no access, and no call can ask for
   any by it yet. The envelope of an operation can name such an app as its principal, as
-  [`{"launcher":"<app id>"}`](https://github.com/caldrin-dev/warden/blob/main/docs/proxy-operation.md#canonical-encoding).
+  [`{"launcher":"<app id>"}`](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/proxy-operation.md#canonical-encoding).
   The new broker needs
-  [migration 0019](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380).
-- The [commit signing item](https://github.com/caldrin-dev/warden/blob/main/docs/1password-items.md#commit-signing-key), or
+  [migration 0019](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/upgrading.md#upgrading-from-0380).
+- The [commit signing item](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/1password-items.md#commit-signing-key), or
   `[commit_signing]` in a local policy, can have a `tagger_name` and a `tagger_email`: whose commits the key signs, which a
   launcher is told. Signing works without them. An older warden refuses a local policy, or a catalog, that has them.
-- `warden request app` asks for a [trusted app](docs/trusted-apps.md#asking) from the command line, and
+- `warden request app` asks for a [trusted app](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/trusted-apps.md#asking) from the command line, and
   `--print-message` prints what the app has to sign. `warden status` lists such a request while it waits.
 
 - `warden-server stage-catalog --extend` also adds the issuer and Tailscale targets, several entries at once, to
-  a [catalog that is pinned already](https://github.com/caldrin-dev/warden/blob/main/docs/postgres.md#adding-to-a-pinned-catalog).
+  a [catalog that is pinned already](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/postgres.md#adding-to-a-pinned-catalog).
   Your grants, rules and pending requests stay. The preview shows all that the catalog records of each new entry, and
   the ID of the issuer's key. A refused document gets the reason. An issuer is refused if the catalog has a
   Tailscale target already.
 - The broker stores, lists and names a [call of a trusted
-  app](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#calls) with the role `launcher` as a
+  app](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/launchers.md#calls) with the role `launcher` as a
   request: on Pending, Access and History, under the app's name, and no agent sees it. In the audit log, the
   field `agent` of its `request_created` entry is the app's name, and the new field `app_id` is its ID, which an
   agent's request does not have. No route creates one yet. The new broker needs
-  [migration 0020](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0380),
+  [migration 0020](https://github.com/caldrin-dev/warden/blob/v0.39.0/docs/upgrading.md#upgrading-from-0380),
   which writes the table of requests again while the broker is stopped.
 
 ### Changed

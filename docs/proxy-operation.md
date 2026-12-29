@@ -429,8 +429,12 @@ has one can use the device or join the network.
 
 ### A login of the tool
 
-A call to `/api/v2/oauth` or below, however its path is spelled, is `log_in`: the tool logs in to Tailscale with a
-credential of its own in the body, such as a client secret or a pass of a workload. Warden makes no identity for it and
+A call to `/api/v2/oauth` or below is `log_in`. Warden reads the path without its query, decodes it once, takes
+an escaped slash as a slash, resolves empty, `.` and `..` segments and ignores the case of letters, so `%74oken`,
+`oauth%2Ftoken` and `OAuth` are read as logins. Other spellings, such as `x%2f..%2f..` after `oauth`, `%256fauth`
+or `oauth;a`, are not: each is an unknown call, with the red warning, that gets a token of warden's.
+
+With a `log_in` call, the tool logs in to Tailscale with a credential of its own in the body, such as a client secret or a pass of a workload. Warden makes no identity for it and
 sends it without any token. It cannot tell what the credential allows, nor for which tailnet it is. The page says
 so, with a red warning that the session can receive a real token, which warden does not limit and cannot end. It shows the
 body, and so the credential. An agent cannot ask for this ahead, but a rule that you make from such a call covers any
