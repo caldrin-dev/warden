@@ -8,7 +8,7 @@ use warden_broker_proto::launch::call::{Call, CallAccess, CallAction, Shown};
 use warden_broker_proto::operation::{Digest, method_line};
 use warden_broker_proto::{is_read_only, modifying_methods};
 
-use crate::approval::words::SSH_MODIFIES;
+use crate::approval::words::{ONE_CALL, SSH_MODIFIES};
 use crate::approver::display::{Line, Lines, READ_ONLY, launchers_heading, modify, plain};
 use crate::requests::NOT_HELD;
 use crate::requests::call_outcome::COMPLETED;
@@ -54,6 +54,18 @@ pub(crate) const fn answered(access: &CallAccess) -> &'static str {
         CallAction::Push { .. } => {
             "Git answered. Warden does not read whether it took the push: look at the branch."
         }
+    }
+}
+
+/// How much approving the call allows.
+pub(crate) const fn extent(access: &CallAccess) -> &'static str {
+    match access.action {
+        CallAction::Github { .. }
+        | CallAction::Fetch {}
+        | CallAction::PushRefs {}
+        | CallAction::Push { .. }
+        | CallAction::Api { .. } => ONE_CALL,
+        CallAction::Ssh { .. } => ssh::ONE_COMMAND,
     }
 }
 

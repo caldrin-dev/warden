@@ -13,6 +13,9 @@ use super::{
 /// The account in which the command runs.
 pub(super) const ACCESS: &str = "access";
 
+/// How much approving it allows.
+pub(super) const ONE_COMMAND: &str = "One command";
+
 /// What runs.
 const COMMAND: &str = "command";
 

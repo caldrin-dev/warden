@@ -6,11 +6,10 @@ use maud::{Html, html};
 use warden_broker_proto::Goal;
 use warden_broker_proto::launch::call::CallAccess;
 
-use super::words::ONE_CALL;
 use super::{app_call, icon, warning_icon};
 use crate::api::launch::AppCall;
 use crate::approver::display::Line;
-use crate::launcher::words::{Body, Permissions, Told, Warning, told};
+use crate::launcher::words::{Body, Permissions, Told, Warning, extent, told};
 
 /// A name that the launcher gave.
 fn named(line: &Line) -> Html {
@@ -116,7 +115,7 @@ pub(super) fn request(access: &CallAccess, held: &AppCall, goal: &Goal) -> Html 
             None => {}
         }
         (permissions(&needed, address.as_ref(), &details))
-        p.receipt-row { "Approves" strong { (ONE_CALL) } }
+        p.receipt-row { "Approves" strong { (extent(access)) } }
     }
 }
 

@@ -17,6 +17,7 @@ use crate::requests::history::Details;
 use crate::requests::{ActiveOperation, ActiveOperations, ApprovedCall, Ended, OperationState};
 
 pub(super) mod service;
+pub(super) mod ssh;
 
 const APP: &str = "desk-app";
 const WHY: &str = "File the bug that the nightly build found";

@@ -398,7 +398,7 @@ fn windows(view: &PendingView) -> Vec<DecidedWindow> {
 fn asked_for(view: &PendingView) -> String {
     match &view.request.access {
         Access::Operation(call) => return words::extent(call).to_owned(),
-        Access::Call(_) => return words::ONE_CALL.to_owned(),
+        Access::Call(call) => return launcher::words::extent(call).to_owned(),
         _ => {}
     }
     let (asked, longest) = (view.request.window, longest(view));

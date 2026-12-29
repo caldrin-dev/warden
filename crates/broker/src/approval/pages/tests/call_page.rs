@@ -318,16 +318,16 @@ fn the_page_and_an_approver_device_have_the_same_lines() {
             panic!("not a call");
         };
         let fingerprint = format!("{} ({})", view.fingerprint.words(), view.fingerprint);
-        let to = match access.action {
-            CallAction::Api { .. } => "send one call to status-api for",
-            CallAction::Ssh { .. } => "run one command on build-host for",
+        let (to, once) = match access.action {
+            CallAction::Api { .. } => ("send one call to status-api for", "One call"),
+            CallAction::Ssh { .. } => ("run one command on build-host for", "One command"),
             CallAction::Github { .. }
             | CallAction::Fetch {}
             | CallAction::PushRefs {}
-            | CallAction::Push { .. } => "send one call to GitHub on",
+            | CallAction::Push { .. } => ("send one call to GitHub on", "One call"),
         };
         let expected = format!(
-            "warden-display-v1\ntitle: desk-app asks to {to} {}\n{}for: One call\n{}fingerprint: \
+            "warden-display-v1\ntitle: desk-app asks to {to} {}\n{}for: {once}\n{}fingerprint: \
                          {fingerprint}\n",
             access.repository,
             written(&said),
@@ -339,6 +339,8 @@ fn the_page_and_an_approver_device_have_the_same_lines() {
         for (_, value) in &said {
             assert!(page.contains(&escaped(value)), "{value}: {page}");
         }
+        let approves = format!("Approves<strong>{once}</strong>");
+        assert!(page.contains(&approves), "{approves}: {page}");
         without_quoted(&view, &page);
     }
 }

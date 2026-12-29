@@ -1,6 +1,6 @@
 //! Every line of a command over SSH, and what is said of one once it is over.
 
-use super::super::{answered, revoked, revoking};
+use super::super::{answered, extent, revoked, revoking};
 use super::*;
 
 const ADDRESS: &str = "build.example.com:22";
@@ -132,6 +132,29 @@ fn what_leaves_warden_of_a_command_names_its_target_and_its_user() {
         assert!(kept.contains(said), "{said}: {kept}");
     }
     assert!(!kept.contains("canary"), "{kept}");
+}
+
+/// Its word for how much is approved is its own. Every other kind keeps that of a call.
+#[test]
+fn approving_a_command_allows_one_command() {
+    let service = "status-api".parse().unwrap();
+    let call = Call::Api {
+        service,
+        method: "GET".to_owned(),
+        path: "/v1/status".to_owned(),
+        query: String::new(),
+        headers: Vec::new(),
+        body: Shown::of(b""),
+    };
+    for (call, once) in [
+        (ssh("uptime", Shown::of(b"")), "One command"),
+        (call, "One call"),
+        (Call::Fetch {}, "One call"),
+        (Call::PushRefs {}, "One call"),
+    ] {
+        let access = stored(&call);
+        assert_eq!(extent(&access), once, "{}", summary(&access));
+    }
 }
 
 #[test]

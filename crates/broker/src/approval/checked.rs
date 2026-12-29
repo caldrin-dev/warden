@@ -17,6 +17,7 @@ use crate::api::launch::{AppCall, Review};
 use crate::approver::Proof;
 use crate::approver::challenge::Chosen;
 use crate::approver::display::display;
+use crate::launcher::words::extent;
 use crate::requests::automatic::RulePlan;
 use crate::requests::{Choice, Destination, Extent, LinkHash, PendingView, RequestError};
 
@@ -247,7 +248,7 @@ async fn record_app_call(
         .await?;
     tracing::info!(request = %id, "the call of an app approved");
     Ok(Recorded {
-        message: ONE_CALL.to_owned(),
+        message: format!("Approved for {}.", extent(access).to_ascii_lowercase()),
         gave: Gave::Call,
     })
 }

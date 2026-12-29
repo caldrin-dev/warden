@@ -31,6 +31,36 @@ pub(super) fn calls() -> [Call; 3] {
     ]
 }
 
+/// The badge, where and as whom it runs, and then the command itself: all that has to be in view as
+/// the page opens. Where Warden connects is its own word, after all that the launcher wrote.
+#[test]
+fn the_page_of_a_command_begins_with_what_runs_and_where() {
+    for call in calls() {
+        let page = page_of(&view(call)).into_string();
+        let mut rest = page.as_str();
+        for part in [
+            "desk-app",
+            " Can modify: files and services</strong>",
+            "<span>This runs a command on build-host as the user deploy.</span>",
+            "<span>Command (from the launcher)</span><code class=\"request-bytes\">",
+            "systemctl restart app",
+            "<span>Session (from the launcher)</span>",
+            "<span>Project (from the launcher)</span>",
+            "<strong>Access</strong><code><bdi>ssh deploy@build-host</bdi></code>\
+             <strong>Address</strong><code><bdi>build.example.com:22</bdi></code>",
+            "Approves<strong>One command</strong>",
+        ] {
+            let Some((_, after)) = rest.split_once(part) else {
+                panic!("{part} is not next: {rest}");
+            };
+            rest = after;
+        }
+        for never in ["Read-only", "One call", "Address (from the launcher)"] {
+            assert!(!page.contains(never), "{never}: {page}");
+        }
+    }
+}
+
 /// A device signs that it showed all of a command and of its input.
 #[test]
 fn a_command_that_a_device_cannot_show_whole_needs_the_passkey() {
