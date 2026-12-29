@@ -3,8 +3,8 @@
 use sqlx::{PgPool, postgres::PgDatabaseError};
 
 use super::{
-    BrokerLease, GIVING, LAUNCH_CALLS, NOT_FIRST, REMOVE_PASSKEY, Server, UNDO_CHILDREN,
-    UNDO_DEVICES, undo_launch_calls, with_database,
+    BrokerLease, GIVING, LAUNCH_CALL_USES, LAUNCH_CALLS, NOT_FIRST, REMOVE_PASSKEY, Server,
+    UNDO_CHILDREN, UNDO_DEVICES, undo_launch_call_uses, undo_launch_calls, with_database,
 };
 
 const UNDO_LAUNCH_CALLS: &str = concat!(
@@ -33,6 +33,7 @@ fn without_0020_a_change_that_gives_access_names_it_and_the_others_work() {
     server.succeeds(REMOVE_PASSKEY);
     server.succeeds(&["agent", "revoke", "bot"]);
     server.change(LAUNCH_CALLS);
+    server.change(LAUNCH_CALL_USES);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -87,6 +88,7 @@ fn applying_0020_leaves_what_a_new_database_has() {
     let earlier = Server::new(&[UNDO_LAUNCH_CALLS]);
     assert_ne!(earlier.schema(), new);
     earlier.change(LAUNCH_CALLS);
+    earlier.change(LAUNCH_CALL_USES);
     assert_eq!(earlier.schema(), new);
     for line in [
         "requests_launcher_app_fkey FOREIGN KEY",
@@ -174,6 +176,7 @@ fn migration_0020_keeps_every_request() {
     // Seven of each of eight kinds and seven others, and the repositories of four kinds, twice.
     assert_eq!(before.len(), 63 + 2 * 28, "{before:#?}");
     server.change(LAUNCH_CALLS);
+    server.change(LAUNCH_CALL_USES);
     assert_eq!(read(), before);
     let of_agents = "SELECT count(*) FROM requests WHERE agent_ref = agent
                      AND num_nonnulls(launcher_app, call_nonce, call_description) = 0";

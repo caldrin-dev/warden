@@ -23,6 +23,13 @@ All notable changes to this project are recorded here. The format follows
   it once, with the passkey or, if the device can show all of it, on an approver device. The approval lasts 5 minutes, and
   the launcher is told `use_before`. **Nothing sends an approved call yet, so it gives no access.**
 
+### Changed
+
+- **Upgrading needs a stopped broker and [migration
+  0021](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0390)**, which prepares the
+  records for counting the calls of a launcher. The new broker does not start without it, and 0.39.0 refuses the
+  database after it.
+
 ### Fixed
 
 - The broker can end the launches of a trusted app with the role `launcher`. The documented grants of 0.39.0

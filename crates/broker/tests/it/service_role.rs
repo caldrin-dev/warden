@@ -37,7 +37,7 @@ const UPGRADE_OF_0_39: &str = "GRANT SELECT, INSERT, UPDATE ON warden.trusted_ap
     warden.trusted_app_roles, warden.tailscale_children, warden.approver_devices TO run_warden;";
 
 /// The migrations from 0.38.0 on, in the order of the upgrade steps.
-const MIGRATIONS: [(&str, &str); 9] = [
+const MIGRATIONS: [(&str, &str); 10] = [
     (
         "0012_operation_not_sent.sql",
         include_str!("../../postgres/0012_operation_not_sent.sql"),
@@ -73,6 +73,10 @@ const MIGRATIONS: [(&str, &str); 9] = [
     (
         "0020_launch_calls.sql",
         include_str!("../../postgres/0020_launch_calls.sql"),
+    ),
+    (
+        "0021_launch_call_uses.sql",
+        include_str!("../../postgres/0021_launch_call_uses.sql"),
     ),
 ];
 
@@ -238,20 +242,36 @@ async fn an_upgraded_database_has_the_grants_of_a_new_one() {
     assert_eq!(launch.cloned().collect::<Vec<_>>(), columns);
 }
 
-/// The steps from each earlier version apply the same migrations and give the same grants.
+/// The files that `command` applies with `-f`.
+fn files_in(command: &str) -> Vec<&str> {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    let files = words.windows(2).filter(|pair| pair[0] == "-f");
+    files.map(|pair| pair[1]).collect()
+}
+
+/// The steps from each earlier version apply the same migrations and give the same grants. Those
+/// from 0.38.0 are for 0.39.0, and go on with the ones from there.
 #[test]
 fn every_upgrade_gives_the_same_grants() {
     let upgrades = upgrades();
     assert_eq!(upgrades.len(), 3, "{upgrades:#?}");
-    for command in &upgrades {
-        let words: Vec<&str> = command.split_whitespace().collect();
-        let files = words.windows(2).filter(|pair| pair[0] == "-f");
-        let files: Vec<&str> = files.map(|pair| pair[1]).collect();
-        let expected = MIGRATIONS.map(|(name, _)| name);
+    let (_, from_0_39) = UPGRADING
+        .split_once("## Upgrading from 0.39.0\n")
+        .expect("the steps from 0.39.0");
+    let mut from_0_39 = commands(from_0_39).filter(|command| !files_in(command).is_empty());
+    let from_0_39 = from_0_39.next().expect("their command");
+    let expected = MIGRATIONS.map(|(name, _)| name);
+    for (i, command) in upgrades.iter().enumerate() {
+        let mut files = files_in(command);
+        if i == 0 {
+            files.extend(files_in(from_0_39));
+        }
         assert!(files.ends_with(&expected), "{command}");
         assert_eq!(grants_in(command), grants_in(upgrades[0]), "{command}");
         assert!(!grants_in(command).is_empty(), "{command}");
     }
+    // The documents of 0.39.0 lacked one, so its steps give that again.
+    assert_eq!(grants_in(from_0_39), repair());
 }
 
 /// What the apps may ask for.

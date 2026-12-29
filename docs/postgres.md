@@ -489,9 +489,32 @@ with the earlier files that do so, that holds for the rest of the database sessi
 over when `psql` ends.
 
 Last, it changes `broker_identity.version` from 11, which 0019 sets, to 12, the only value that the table
-then takes. Fresh installations and offline SQLite imports apply it themselves. For an existing
+then takes until 0021. Fresh installations and offline SQLite imports apply it themselves. For an existing
 installation, apply it as 0014 is, after 0019 and before you start the new broker, as [Upgrading from
 0.38.0](upgrading.md#upgrading-from-0380) says. Without it, the new release refuses what it refuses [without
+0010](#migration-0010), and names this file.
+
+### Migration 0021
+
+[0021_launch_call_uses.sql](../crates/broker/postgres/0021_launch_call_uses.sql) lets the broker count how
+often a trusted app with the role `launcher` uses its approved calls. It adds these columns to
+`proxy_operations`:
+
+- `budget`: the limit that the use counts for, `github`, `api`, `ssh` or `commit`.
+- `used_at`: when the approval was spent. `changed` moves on when the call is answered or stopped.
+- `exit_status`: the exit status of a command, whose `http_status` says only that it was answered.
+
+Every operation that is there keeps its row as it is, with all three null: no earlier use is counted. So do
+those of agents and delegates from here on, whose limits are counted elsewhere. The index
+`proxy_operations_budget` finds the uses of one app for one limit.
+
+It deletes nothing, writes no table again, and the service role needs no new privilege: it can write to all
+columns of this table.
+
+Last, it changes `broker_identity.version` from 12, which 0020 sets, to 13, the only value that the table
+then takes. Fresh installations and offline SQLite imports apply it themselves. For an existing
+installation, apply it as 0014 is, after 0020 and before you start the new broker, as [Upgrading from
+0.39.0](upgrading.md#upgrading-from-0390) says. Without it, the new release refuses what it refuses [without
 0010](#migration-0010), and names this file.
 
 ## Proxy operation records
