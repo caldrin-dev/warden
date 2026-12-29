@@ -23,6 +23,11 @@ use super::StatusCode;
 use super::launches::{PROJECT, refused};
 use crate::native::github::{TOKEN as MINTED, api_of};
 
+mod ended;
+mod hidden;
+mod logs;
+mod under_way;
+
 const ISSUES: &str = "/repos/example/service/issues";
 const REPOSITORY: &str = "example/service";
 const MINT: &str = "/access_tokens";
