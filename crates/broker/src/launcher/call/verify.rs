@@ -4,18 +4,18 @@
 use warden_broker_proto::launch::call::{Call, CallAccess, CallAction, Shown};
 use warden_broker_proto::operation::Digest;
 
-use super::read;
+use super::{read, service};
 use crate::api::PROXY_BODY_LIMIT;
 use crate::upstream::failure::Failure;
-use crate::upstream::{git, github};
+use crate::upstream::{api, git, github};
 
 #[cfg(test)]
 mod tests;
 
 /// A call whose bytes make exactly what the owner was shown.
-pub(crate) struct Verified {
+pub(crate) struct Verified<C = github::Call> {
     /// What is sent, as it was read from the bytes.
-    pub(crate) call: github::Call,
+    pub(crate) call: C,
     /// What the bytes say of the call, in the form in which it was shown: without the text of the
     /// body if that was left out.
     pub(crate) shown: Call,
@@ -46,10 +46,48 @@ pub(crate) fn verify(
     if *call.repository() != access.repository {
         return Err(Failure::Invalid);
     }
+    was_shown(call, with_text, (access, approved, bytes))
+}
+
+/// As [`verify`], for a call to a service: the bytes say its query, its headers and its body. The
+/// service, the method and the path are what is stored, to which the approval commits too.
+///
+/// # Errors
+/// As for [`verify`].
+pub(crate) fn verify_service(
+    access: &CallAccess,
+    approved: Option<&Digest>,
+    bytes: &[u8],
+) -> Result<Verified<api::Call>, Failure> {
+    if bytes.len() > PROXY_BODY_LIMIT {
+        return Err(Failure::Invalid);
+    }
+    let named = match &access.action {
+        CallAction::Api {
+            service,
+            method,
+            path,
+        } => (service, method.as_str(), path.as_str()),
+        CallAction::Github { .. }
+        | CallAction::Fetch {}
+        | CallAction::PushRefs {}
+        | CallAction::Push { .. } => return Err(Failure::Invalid),
+    };
+    let (call, with_text) = service::read(named, bytes)?;
+    was_shown(call, with_text, (access, approved, bytes))
+}
+
+/// `call`, which `bytes` make, if the owner was shown `with_text` or the same without the text of
+/// its body.
+fn was_shown<C>(
+    call: C,
+    with_text: Call,
+    (access, approved, bytes): (&CallAccess, Option<&Digest>, &[u8]),
+) -> Result<Verified<C>, Failure> {
     let mut without_text = with_text.clone();
     match &mut without_text {
-        Call::Github { body, .. } => body.text = None,
-        // `read` makes none, and they have no text.
+        Call::Github { body, .. } | Call::Api { body, .. } => body.text = None,
+        // They have no text.
         Call::Fetch {} | Call::PushRefs {} | Call::Push { .. } => {}
     }
     let found = [with_text, without_text].into_iter().find_map(|shown| {
@@ -76,7 +114,7 @@ pub(crate) fn verify_git(
     bytes: &[u8],
 ) -> Result<Digest, Failure> {
     let derived = match &access.action {
-        CallAction::Github { .. } => return Err(Failure::Invalid),
+        CallAction::Github { .. } | CallAction::Api { .. } => return Err(Failure::Invalid),
         CallAction::Fetch {} => {
             git::check_fetch(bytes).map_err(|_| Failure::Invalid)?;
             Call::Fetch {}

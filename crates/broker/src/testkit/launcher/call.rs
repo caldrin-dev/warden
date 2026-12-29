@@ -62,6 +62,18 @@ fn commitment(access: &CallAccess) -> Digest {
             new: "a".repeat(40),
             pack: Shown::unshown(b"PACK"),
         },
+        CallAction::Api {
+            service,
+            method,
+            path,
+        } => Call::Api {
+            service,
+            method,
+            path,
+            query: String::new(),
+            headers: Vec::new(),
+            body: Shown::of(b""),
+        },
     };
     access.commitment(&shown).expect("a call")
 }

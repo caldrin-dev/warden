@@ -13,7 +13,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::Status;
 use crate::{
-    Ended, Fingerprint, Id, ParseError, SessionLabel,
+    Ended, Fingerprint, Id, ParseError, SecretName, SessionLabel,
     free_text::shows_exactly,
     github_permissions::Permission,
     operation::{Digest, frame},
@@ -137,6 +137,10 @@ impl TryFrom<Claimed> for Shown {
 const PATH_MAX: usize = 512;
 /// Longest query of a call, in bytes.
 const QUERY_MAX: usize = 4096;
+/// Most headers of a call to a service.
+const HEADERS_MAX: usize = 100;
+/// Most bytes of their names and values together, as of a text that is shown.
+const HEADERS_MAX_BYTES: usize = Shown::MAX;
 /// Longest list of rights of a call, in bytes.
 const RIGHTS_MAX: usize = 1024;
 /// Longest name of a branch, in bytes.
@@ -174,6 +178,35 @@ pub fn is_query(query: &str) -> bool {
         && query
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"-._~=&%+,:/".contains(&b))
+}
+
+/// Whether `query`, without the question mark, has the form of the query of a call to a service. It
+/// is what a URL takes as it is, so that what is shown is what is sent: a URL has quotes, `<` and
+/// `>` written in another way.
+#[must_use]
+pub fn is_service_query(query: &str) -> bool {
+    query.len() <= QUERY_MAX
+        && query
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !b"#\\\"'<>".contains(&b))
+}
+
+/// Whether `headers` have the form of the headers of a call to a service, each a name and a value.
+/// The broker takes fewer: none that carries a credential, or that frames or routes the call. A
+/// space at either end of a value would not arrive.
+#[must_use]
+pub fn is_headers(headers: &[(String, String)]) -> bool {
+    let bytes = headers.iter().map(|(name, value)| name.len() + value.len());
+    headers.len() <= HEADERS_MAX
+        && bytes.sum::<usize>() <= HEADERS_MAX_BYTES
+        && headers.iter().all(|(name, value)| {
+            !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+                && value.bytes().all(|b| b == b' ' || b.is_ascii_graphic())
+                && value.trim_matches(' ') == value
+        })
 }
 
 /// Whether `rights` are GitHub permissions with a comma between them, sorted and each once. Each
@@ -254,6 +287,21 @@ fn check_query(query: &str) -> Result<(), ParseError> {
     )
 }
 
+fn check_service_query(query: &str) -> Result<(), ParseError> {
+    check(
+        is_service_query(query),
+        "query must be at most 4096 printable ASCII characters without space, #, \\, quotes, < or >",
+    )
+}
+
+fn check_headers(headers: &[(String, String)]) -> Result<(), ParseError> {
+    check(
+        is_headers(headers),
+        "headers must be at most 100, and 8192 bytes together, each the name of a header and a \
+         value of printable ASCII characters that neither starts nor ends with a space",
+    )
+}
+
 fn check_right(right: &str) -> Result<(), ParseError> {
     check(
         is_rights(right),
@@ -301,6 +349,16 @@ fn path<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
 
 fn query<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
     read(input, check_query)
+}
+
+fn service_query<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
+    read(input, check_service_query)
+}
+
+fn headers<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<(String, String)>, D::Error> {
+    let headers = Vec::deserialize(input)?;
+    check_headers(&headers).map_err(de::Error::custom)?;
+    Ok(headers)
 }
 
 fn right<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
@@ -372,6 +430,22 @@ pub enum Call {
         #[serde(deserialize_with = "pack")]
         pack: Shown,
     },
+    /// One call of a service, with the credential that the broker has for it.
+    Api {
+        service: SecretName,
+        #[serde(deserialize_with = "method")]
+        method: String,
+        /// Without the query.
+        #[serde(deserialize_with = "path")]
+        path: String,
+        /// Without the question mark. Empty if there is none.
+        #[serde(deserialize_with = "service_query")]
+        query: String,
+        /// Each a name and a value, in the order in which they are sent.
+        #[serde(deserialize_with = "headers")]
+        headers: Vec<(String, String)>,
+        body: Shown,
+    },
 }
 
 impl Call {
@@ -408,6 +482,20 @@ impl Call {
                 check_commit(new)?;
                 check_pack(pack)
             }
+            Self::Api {
+                service: _,
+                method,
+                path,
+                query,
+                headers,
+                body,
+            } => {
+                check_method(method)?;
+                check_path(path)?;
+                check_service_query(query)?;
+                check_headers(headers)?;
+                body.check()
+            }
         }
     }
 
@@ -429,6 +517,16 @@ impl Call {
             Self::PushRefs {} => CallAction::PushRefs {},
             Self::Push { branch, .. } => CallAction::Push {
                 branch: branch.clone(),
+            },
+            Self::Api {
+                service,
+                method,
+                path,
+                ..
+            } => CallAction::Api {
+                service: service.clone(),
+                method: method.clone(),
+                path: path.clone(),
             },
         }
     }
@@ -454,27 +552,38 @@ pub enum CallAction {
         #[serde(deserialize_with = "branch")]
         branch: String,
     },
+    Api {
+        service: SecretName,
+        #[serde(deserialize_with = "method")]
+        method: String,
+        /// Without the query.
+        #[serde(deserialize_with = "path")]
+        path: String,
+    },
 }
 
 impl CallAction {
     /// Who gets the call, as a person knows it.
     #[must_use]
-    pub const fn provider_name(&self) -> &'static str {
+    pub fn provider_name(&self) -> &str {
         match self {
             Self::Github { .. } | Self::Fetch {} | Self::PushRefs {} | Self::Push { .. } => {
                 "GitHub"
             }
+            Self::Api { service, .. } => service.as_str(),
         }
     }
 
-    /// The GitHub permissions that it needs, such as `contents:read,issues:write`.
+    /// The GitHub permissions that it needs, such as `contents:read,issues:write`. `None` if it
+    /// does not go to GitHub.
     #[must_use]
-    pub fn rights(&self) -> &str {
+    pub fn rights(&self) -> Option<&str> {
         match self {
-            Self::Github { right, .. } => right,
-            Self::Fetch {} => "contents:read",
+            Self::Github { right, .. } => Some(right),
+            Self::Fetch {} => Some("contents:read"),
             // GitHub gives the list of a push only to whoever may write.
-            Self::PushRefs {} | Self::Push { .. } => "contents:write",
+            Self::PushRefs {} | Self::Push { .. } => Some("contents:write"),
+            Self::Api { .. } => None,
         }
     }
 }
@@ -554,7 +663,7 @@ pub struct CallStatus {
     pub use_before: Option<i64>,
 }
 
-/// One call that a trusted app asks for, as its request stores it. It holds no query, body,
+/// One call that a trusted app asks for, as its request stores it. It holds no query, header, body,
 /// command or credential.
 ///
 /// Its digest is still a plain SHA-256 of the call's bytes, without a salt, and it is stored and

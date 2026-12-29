@@ -19,11 +19,12 @@ use super::{Check, Failure, GithubNeed, Step, Use};
 use crate::AppState;
 use crate::delegate::intent::Action;
 use crate::github_app::MintError;
+use crate::launcher::call::destination::destination;
 use crate::launcher::lookups::in_time;
 use crate::launcher::{call, enrolment};
 use crate::operation::{Answer, Error, Guard, Sent};
 use crate::policy::GithubAppKey;
-use crate::upstream::{git, github};
+use crate::upstream::{api, git, github};
 
 /// One spent approval of a launch's call.
 pub(crate) struct LaunchUse<'a> {
@@ -58,13 +59,21 @@ impl Progress {
     }
 }
 
-/// GitHub's answer, as the app gets it.
-pub(crate) struct GithubAnswer {
+/// The answer of GitHub's API or of a service, as the app gets it.
+pub(crate) struct HttpAnswer {
     status: u16,
     pub(crate) answer: Value,
 }
 
-impl Answer for GithubAnswer {
+impl HttpAnswer {
+    fn of(answer: Value) -> Result<Self, Failure> {
+        let status = answer["status"].as_u64().and_then(|s| s.try_into().ok());
+        let status = status.ok_or(Failure::Unavailable)?;
+        Ok(Self { status, answer })
+    }
+}
+
+impl Answer for HttpAnswer {
     fn http_status(&self) -> u16 {
         self.status
     }
@@ -76,18 +85,53 @@ pub(crate) async fn send_github(
     guard: Guard<'_>,
     access: Arc<CallAccess>,
     call: github::Call,
-) -> Sent<GithubAnswer> {
+) -> Sent<HttpAnswer> {
     let progress = Arc::new(Progress::default());
     let grant = Use::Launch(LaunchUse {
         guard,
         access,
         progress: progress.clone(),
     });
-    let result = github::execute(&grant, call).await.and_then(|answer| {
-        let status = answer["status"].as_u64().and_then(|s| s.try_into().ok());
-        let status = status.ok_or(Failure::Unavailable)?;
-        Ok(GithubAnswer { status, answer })
+    let result = github::execute(&grant, call).await;
+    progress.sent(result.and_then(HttpAnswer::of))
+}
+
+/// Send `call` to a service once, for the approval that `guard` watches and whose request stores
+/// `access`, which says the service, the method and the path.
+pub(crate) async fn send_service(
+    guard: Guard<'_>,
+    access: Arc<CallAccess>,
+    call: api::Call,
+) -> Sent<HttpAnswer> {
+    let progress = Arc::new(Progress::default());
+    let grant = Use::Launch(LaunchUse {
+        guard,
+        access: access.clone(),
+        progress: progress.clone(),
     });
+    let exchange = async {
+        let (secret, method, path) = match &access.action {
+            CallAction::Api {
+                service,
+                method,
+                path,
+            } => (service, method, path),
+            CallAction::Github { .. }
+            | CallAction::Fetch {}
+            | CallAction::PushRefs {}
+            | CallAction::Push { .. } => return Err(Failure::Denied),
+        };
+        let action = Action::Api {
+            secret: secret.clone(),
+            method: method.clone(),
+            path: path.clone(),
+        };
+        if !grant.approves(grant.repository(), &action) {
+            return Err(Failure::Denied);
+        }
+        api::execute(&grant, secret, method, path, call).await
+    };
+    let result = exchange.await.and_then(HttpAnswer::of);
     progress.sent(result)
 }
 
@@ -107,7 +151,7 @@ pub(crate) async fn send_git(
 ) -> Sent<u16> {
     let progress = Arc::new(Progress::default());
     let service = match &access.action {
-        CallAction::Github { .. } => None,
+        CallAction::Github { .. } | CallAction::Api { .. } => None,
         CallAction::Fetch {} => Some((git::Direction::Fetch, Action::Fetch {})),
         CallAction::PushRefs {} | CallAction::Push { .. } => {
             Some((git::Direction::Push, Action::Push {}))
@@ -151,9 +195,11 @@ impl LaunchUse<'_> {
         &self.guard.scope().repository
     }
 
-    /// Whether the GitHub App whose policy has this digest makes the approved call where it goes.
-    pub(super) fn is_destination(&self, app: &str) -> bool {
-        call::destination(self.state().github.base(), app) == self.guard.scope().destination
+    /// Whether the GitHub App or the service whose policy has this digest is that of the approved
+    /// call, where it goes.
+    pub(super) fn is_destination(&self, policy: &str) -> bool {
+        let now = destination(self.state().github.base(), &self.access.action, policy);
+        now == self.guard.scope().destination
     }
 
     pub(super) fn is_payload(&self, digest: &str) -> bool {
@@ -183,6 +229,15 @@ impl LaunchUse<'_> {
             CallAction::Fetch {} => Action::Fetch {},
             // Neither says to which branch: `writable` does.
             CallAction::PushRefs {} | CallAction::Push { .. } => Action::Push {},
+            CallAction::Api {
+                service,
+                method,
+                path,
+            } => Action::Api {
+                secret: service.clone(),
+                method: method.clone(),
+                path: path.clone(),
+            },
         };
         *repository == self.access.repository
             && *repository == *self.repository()
@@ -195,7 +250,9 @@ impl LaunchUse<'_> {
         let CallAccess {
             repository, action, ..
         } = &*self.access;
-        let reading = github::app_for(self.state(), repository, action.rights());
+        // A service is no use of the App.
+        let rights = action.rights().ok_or(Failure::Denied)?;
+        let reading = github::app_for(self.state(), repository, rights);
         in_time(reading).await?.ok_or(Failure::Denied)
     }
 
@@ -207,7 +264,8 @@ impl LaunchUse<'_> {
             CallAction::Push { .. }
             | CallAction::PushRefs {}
             | CallAction::Fetch {}
-            | CallAction::Github { .. } => Err(Failure::Denied),
+            | CallAction::Github { .. }
+            | CallAction::Api { .. } => Err(Failure::Denied),
         }
     }
 

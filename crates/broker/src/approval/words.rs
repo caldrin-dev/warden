@@ -5,6 +5,7 @@ use std::fmt;
 
 use warden_broker_proto::github_permissions::{Level, PermissionSet};
 use warden_broker_proto::github_token::AutomaticCaller;
+use warden_broker_proto::launch::call::CallAction;
 use warden_broker_proto::operation::OperationAccess;
 use warden_broker_proto::{Access, UnixUser};
 
@@ -12,7 +13,7 @@ use crate::operation::permission::Reach;
 
 /// What a request asks to be allowed to do, after the name of its agent.
 pub(crate) struct Asks<'a> {
-    pub(crate) before: [&'static str; 3],
+    pub(crate) before: [&'a str; 3],
     /// What the request names, which the pages emphasise.
     pub(crate) name: Option<&'a str>,
     pub(crate) after: [&'static str; 2],
@@ -63,7 +64,16 @@ pub(crate) fn asks(access: &Access, is_unmerged: bool) -> Asks<'_> {
         ),
     };
     let to = match access {
-        Access::Call(call) => [call.action.provider_name(), " on "],
+        Access::Call(call) => {
+            let relation = match call.action {
+                CallAction::Github { .. }
+                | CallAction::Fetch {}
+                | CallAction::PushRefs {}
+                | CallAction::Push { .. } => " on ",
+                CallAction::Api { .. } => " for ",
+            };
+            [call.action.provider_name(), relation]
+        }
         _ => ["", ""],
     };
     Asks {

@@ -17,11 +17,13 @@ use warden_broker_proto::{Id, launch::LIVE_SECS};
 
 use super::super::auth::{launch_over, usable_now};
 use super::git::{GitBodies, use_git};
+use super::service::use_service;
 use super::{
     AppBodies, AppLaunch, AppLookups, AppState, DESCRIBE_LIMIT, Digest, Extension, Json, NamedCall,
     Refused, Request, Response, State, StatusCode, Told, no_call, not_now, not_told, unavailable,
 };
-use crate::launcher::call::live::{LiveCall, destination_now};
+use crate::launcher::call::destination::destination_now;
+use crate::launcher::call::live::LiveCall;
 use crate::launcher::call::verify::{Verified, verify};
 use crate::launcher::lookups::in_time;
 use crate::operation::{Budget, Dispatch, Error, Guard, Ledger, Status, Unspent, live_app_lease};
@@ -94,15 +96,15 @@ fn not_spent(why: Unspent) -> Refused {
         Unspent::Changed => (
             StatusCode::CONFLICT,
             "changed",
-            "the GitHub App that would make this call, or what it permits, is not what it was when \
-             the call was asked for, so nothing was sent"
+            "the GitHub App or the service of this call, or what it permits, is not what it was \
+             when the call was asked for, so nothing was sent"
                 .to_owned(),
         ),
         Unspent::Busy => (
             StatusCode::TOO_MANY_REQUESTS,
             "busy",
-            "this launcher used as many calls of GitHub as it may in an hour: the approval can \
-             still be used while it lasts"
+            "this launcher used as many calls of GitHub as it may in an hour, or of services in a \
+             day: the approval can still be used while it lasts"
                 .to_owned(),
         ),
     };
@@ -125,19 +127,52 @@ fn not_begun(e: &Error) -> Refused {
 }
 
 /// The answer to an app whose approval was spent and whose call has no answer, because of `e`.
-/// `unknown` is what it is told if nobody knows what became of the call.
-pub(super) fn not_answered(e: &Error, unknown: &str) -> Refused {
+/// The call was to do `action`.
+pub(super) fn not_answered(e: &Error, action: &CallAction) -> Refused {
     let (code, why) = match e {
-        Error::NeverSent(status) => ("not_sent", not_sent("GitHub", *status)),
+        Error::NeverSent(status) => ("not_sent", not_sent(action.provider_name(), *status)),
         Error::NotPrepared => ("not_sent", NOT_PREPARED.to_owned()),
-        _ => ("uncertain", unknown.to_owned()),
+        _ => ("uncertain", unknown(action).to_owned()),
     };
     Refused::Coded(StatusCode::BAD_GATEWAY, code, why)
 }
 
-/// Of a call that may have changed something.
-pub(super) const MAY_BE_DONE: &str = "warden does not know what became of this call: it may have been carried \
-                           out. Never send it again: look at GitHub first";
+/// What an app is told that got no answer, if nobody knows what became of its call.
+const fn unknown(action: &CallAction) -> &'static str {
+    match action {
+        CallAction::Github { .. } => {
+            "warden does not know what became of this call: it may have been carried out. Never \
+             send it again: look at GitHub first"
+        }
+        CallAction::Fetch {} => {
+            "git gave no answer that warden passes on, or the call was ended before that. A fetch \
+             changes nothing: to ask again, use a new nonce"
+        }
+        CallAction::PushRefs {} => {
+            "git gave no answer that warden passes on, or the call was ended before that. The list \
+             of branches changes nothing: to ask again, use a new nonce"
+        }
+        CallAction::Push { .. } => {
+            "warden does not know what became of this push: the branch may have been updated. Never \
+             send it again: look at GitHub first"
+        }
+        CallAction::Api { .. } => {
+            "warden does not know what became of this call: it may have been carried out. Never \
+             send it again: look at the service first"
+        }
+    }
+}
+
+/// The limit that a call which does `action` counts for.
+const fn budget(action: &CallAction) -> Budget {
+    match action {
+        CallAction::Github { .. }
+        | CallAction::Fetch {}
+        | CallAction::PushRefs {}
+        | CallAction::Push { .. } => Budget::Github,
+        CallAction::Api { .. } => Budget::Api,
+    }
+}
 
 /// A call that the owner approved, and the launch that asked for it and now uses it.
 pub(super) struct Approved {
@@ -249,6 +284,10 @@ pub(in crate::api) async fn use_call(
         CallAction::Fetch {} | CallAction::PushRefs {} | CallAction::Push { .. } => {
             use_git(state, approved, (&bodies, &of_git), &lookups, request).await
         }
+        CallAction::Api { .. } => {
+            let answer = use_service(&state, &approved, &bodies, &lookups, request).await?;
+            Ok(Json(answer).into_response())
+        }
     }
 }
 
@@ -277,7 +316,8 @@ pub(super) async fn spend<'a>(
     let scope = live.at(&mut conn, destination).await.map_err(unavailable)?;
     drop(conn);
     let scope = scope.ok_or_else(|| not_spent(Unspent::NotEnrolled))?;
-    let spent = Ledger::new(state).consume_bytes(live.approved, &scope, bytes, Budget::Github);
+    let budget = budget(&live.action);
+    let spent = Ledger::new(state).consume_bytes(live.approved, &scope, bytes, budget);
     spent.await.map_err(|e| not_begun(&e))
 }
 
@@ -306,5 +346,7 @@ async fn use_github(
     let dispatch = spend(state, &live, destination, &bytes).await?;
     let send = async |guard: Guard<'_>| send_github(guard, access, call).await;
     let outcome = dispatch.run(|| still_live(state, &live), send).await;
-    Ok(outcome.map_err(|e| not_answered(&e, MAY_BE_DONE))?.answer)
+    Ok(outcome
+        .map_err(|e| not_answered(&e, &approved.access.action))?
+        .answer)
 }

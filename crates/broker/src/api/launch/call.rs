@@ -29,6 +29,7 @@ use crate::requests::{NamedCall, NotAsked, RequestError};
 use crate::upstream::failure::Failure;
 
 mod git;
+mod service;
 mod using;
 pub(in crate::api) use git::git_bodies;
 pub(in crate::api) use using::{use_call, used_bodies};
@@ -111,6 +112,11 @@ impl Told {
                 Refused::Coded(StatusCode::BAD_REQUEST, "media_type", why.to_owned())
             }
             NotDescribed::Push => invalid(NOT_PUSHED.to_owned()),
+            NotDescribed::Service => {
+                let why = "a call to a service has a path without an empty or a dot segment, and \
+                           at most 1.5 MiB of body, whose size and SHA-256 are its own";
+                invalid(why.to_owned())
+            }
             NotDescribed::Failed(failure) => self.refused(failure),
         }
     }
@@ -315,7 +321,10 @@ fn not_asked(e: NotAsked) -> Refused {
     let why = e.to_string();
     match e {
         // As an agent is told that asks for a GitHub token. Asking again changes nothing.
-        NotAsked::NotConfigured => Refused::Coded(StatusCode::BAD_REQUEST, "not_configured", why),
+        NotAsked::NotConfigured | NotAsked::NoService => {
+            Refused::Coded(StatusCode::BAD_REQUEST, "not_configured", why)
+        }
+        NotAsked::NotTaken(_) => Refused::Coded(StatusCode::FORBIDDEN, "denied", why),
         NotAsked::Conflict => Refused::Coded(StatusCode::CONFLICT, "conflict", why),
         NotAsked::Over(_) => Refused::Coded(StatusCode::CONFLICT, "decided", why),
         NotAsked::Failed(RequestError::CallLimited(_)) => {

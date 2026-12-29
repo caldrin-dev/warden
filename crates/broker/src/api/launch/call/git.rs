@@ -12,11 +12,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::http::{Version, header};
 use tokio::sync::{mpsc, oneshot};
-use warden_broker_proto::launch::call::CallAction;
 
 use super::using::{
-    Approved, HANDED_OVER, MAY_BE_DONE, USE_LIMIT, current_destination, not_answered, not_the_call,
-    spend, still_live,
+    Approved, HANDED_OVER, USE_LIMIT, current_destination, not_answered, not_the_call, spend,
+    still_live,
 };
 use super::{
     AppBodies, AppBody, AppLaunch, AppLookups, AppState, Bytes, Digest, Refused, Request, Response,
@@ -73,25 +72,6 @@ fn no_last_chunk() -> Refused {
         "http_version",
         why.to_owned(),
     )
-}
-
-/// What an app is told that got nothing of git, if nobody knows what became of its call.
-const fn unknown(action: &CallAction) -> &'static str {
-    match action {
-        CallAction::Github { .. } => MAY_BE_DONE,
-        CallAction::Fetch {} => {
-            "git gave no answer that warden passes on, or the call was ended before that. A fetch \
-             changes nothing: to ask again, use a new nonce"
-        }
-        CallAction::PushRefs {} => {
-            "git gave no answer that warden passes on, or the call was ended before that. The list \
-             of branches changes nothing: to ask again, use a new nonce"
-        }
-        CallAction::Push { .. } => {
-            "warden does not know what became of this push: the branch may have been updated. Never \
-             send it again: look at GitHub first"
-        }
-    }
 }
 
 /// What the app gets before the first byte.
@@ -172,7 +152,7 @@ impl Exchange {
         let send = async |guard: Guard<'_>| send_git(guard, access, bytes, began, &frames).await;
         let done = dispatch.run(|| still_live(state, &live), send).await;
         done.map(drop)
-            .map_err(|e| not_answered(&e, unknown(&approved.access.action)))
+            .map_err(|e| not_answered(&e, &approved.access.action))
     }
 }
 
@@ -222,7 +202,7 @@ pub(super) async fn use_git(
     }));
 
     let begun = begun.await;
-    let lost = |_| not_answered(&Error::Uncertain, unknown(&access.action));
+    let lost = |_| not_answered(&Error::Uncertain, &access.action);
     let Head { media, expires } = begun.map_err(lost)??;
     Ok(git::response(&media, taken, move || {
         let is_live = !is_cut.load(Ordering::SeqCst) && state.clock.now() < expires;

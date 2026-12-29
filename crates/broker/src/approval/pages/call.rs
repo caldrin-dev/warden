@@ -89,6 +89,7 @@ pub(super) fn request(access: &CallAccess, held: &AppCall, goal: &Goal) -> Html 
         session,
         call,
         commits,
+        headers,
         body,
     } = told(held.call(), access, goal);
     html! {
@@ -99,7 +100,7 @@ pub(super) fn request(access: &CallAccess, held: &AppCall, goal: &Goal) -> Html 
         @if let Some(warning) = &warning { (danger(warning)) }
         (named(&session))
         (named(&project))
-        @for commit in &commits { (sent(commit)) }
+        @for line in commits.iter().chain(&headers) { (sent(line)) }
         @match &body {
             Some(Body::Shown(line)) => (sent(line)),
             Some(Body::Hidden(unshown)) => {

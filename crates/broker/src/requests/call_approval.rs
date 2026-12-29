@@ -7,7 +7,8 @@
 use std::sync::Arc;
 
 use sqlx::{PgConnection, Row as _};
-use warden_broker_proto::launch::call::CallAccess;
+use warden_broker_proto::launch::call::{CallAccess, CallAction};
+use warden_broker_proto::operation::Digest;
 use warden_broker_proto::{Access, CreateRequest, Id};
 
 use super::call::is_used;
@@ -19,10 +20,9 @@ use crate::AppState;
 use crate::api::launch::AppCall;
 use crate::approver::Proof;
 use crate::launcher::call::Bound;
+use crate::launcher::call::destination::{NoDestination, destination_to_ask};
 use crate::launcher::enrolment;
-use crate::launcher::lookups::in_time;
 use crate::operation::{EndedBy, Ledger, Origin, approved_event, live_app_lease, principal};
-use crate::policy::{GithubTokenPolicy, PolicyError};
 
 /// What the owner is told of a call whose launch is not live.
 pub(crate) const LAUNCH_OVER: &str = "the launch that asked for this call is over, or its app is \
@@ -32,9 +32,22 @@ pub(crate) const LAUNCH_OVER: &str = "the launch that asked for this call is ove
 pub(crate) const NOT_ENROLLED: &str = "what this project may ask for changed since the app asked \
                                        for this call, so nothing was approved";
 
-/// What the owner is told once the GitHub App is another one, or is gone.
-pub(crate) const OTHER_DESTINATION: &str = "the GitHub App that would make this call changed since \
-                                            the app asked for it, so nothing was approved";
+/// What the owner is told once the GitHub App or the service is another one, or is gone.
+const fn other_destination(action: &CallAction) -> &'static str {
+    match action {
+        CallAction::Github { .. }
+        | CallAction::Fetch {}
+        | CallAction::PushRefs {}
+        | CallAction::Push { .. } => {
+            "the GitHub App that would make this call changed since the app asked for it, so \
+             nothing was approved"
+        }
+        CallAction::Api { .. } => {
+            "the service that this call goes to, or what it takes, changed since the app asked for \
+             it, so nothing was approved"
+        }
+    }
+}
 
 /// What the owner is told of a call that no approval can be stored for.
 pub(crate) const NONCE_USED: &str = "another call has the nonce of this one and was approved, so \
@@ -44,30 +57,32 @@ fn refused(why: &str) -> RequestError {
     RequestError::Rejected(why.to_owned())
 }
 
-/// The GitHub App that would make the call `access` now. Read before the write lock is taken, as
-/// the backend can be slow.
-async fn github_app(
+/// Where the call `held`, which its request stores as `access`, would go now. Read before the write
+/// lock is taken, as the backend can be slow.
+async fn destination_of(
     state: &AppState,
+    held: &AppCall,
     access: &CallAccess,
-) -> Result<GithubTokenPolicy, RequestError> {
-    let reading = state.requests.backend.github_app(access.repository.owner());
-    match in_time(reading).await {
-        Ok(app) => Ok(app.policy()),
-        Err(PolicyError::NoGithubApp) => Err(refused(OTHER_DESTINATION)),
-        Err(e) => Err(e.into()),
+) -> Result<Digest, RequestError> {
+    match destination_to_ask(state, &access.repository, held.call()).await {
+        Ok(destination) => Ok(destination),
+        Err(NoDestination::Failed(e)) => Err(e.into()),
+        Err(NoDestination::NoApp | NoDestination::NoService | NoDestination::Refused(_)) => {
+            Err(refused(other_destination(&access.action)))
+        }
     }
 }
 
 /// The revision of what lets the project ask for `held`, which its request stores as `access`, if
-/// all that let the app ask still holds at `now` and `github` is the App that it was asked for.
+/// all that let the app ask still holds at `now` and it goes to `destination`, as when it was asked
+/// for.
 ///
 /// # Errors
 /// [`RequestError::Rejected`] if not, with what the owner is told; storage failures.
 async fn standing(
     conn: &mut PgConnection,
-    state: &AppState,
     (held, access): (&AppCall, &CallAccess),
-    github: &GithubTokenPolicy,
+    destination: &Digest,
     now: i64,
 ) -> Result<i64, RequestError> {
     let lease = live_app_lease(conn, &access.app, &access.generation, now).await?;
@@ -80,7 +95,7 @@ async fn standing(
         .and_then(|enrolment| enrolment.covers(&access.repository, &access.action).ok())
         .ok_or_else(|| refused(NOT_ENROLLED))?;
     let (fresh, asked) = (
-        Bound::new(state.github.base(), github, row, &access.action),
+        Bound::at(destination.clone(), row, &access.action),
         held.op.scope(),
     );
     // It has the ID of the repository and the revision of the row, so one that was withdrawn and
@@ -89,7 +104,7 @@ async fn standing(
         return Err(refused(NOT_ENROLLED));
     }
     if fresh.destination != asked.destination || fresh.output != asked.output {
-        return Err(refused(OTHER_DESTINATION));
+        return Err(refused(other_destination(&access.action)));
     }
     // Apps choose their nonces, and two can wait for the owner with the same one.
     if is_used(conn, &asked.nonce).await? {
@@ -174,10 +189,10 @@ impl Requests {
         held: &AppCall,
         access: &CallAccess,
     ) -> Result<(), RequestError> {
-        let github = github_app(state, access).await?;
+        let destination = destination_of(state, held, access).await?;
         let mut conn = self.pool.acquire().await?;
         let now = self.clock.now();
-        standing(&mut conn, state, (held, access), &github, now).await?;
+        standing(&mut conn, (held, access), &destination, now).await?;
         Ok(())
     }
 
@@ -205,7 +220,7 @@ impl Requests {
     ) -> Result<(), RequestError> {
         let (this, state) = (self.clone(), state.clone());
         let (link, id) = (link.clone(), id.clone());
-        let github = github_app(&state, access).await?;
+        let destination = destination_of(&state, &held, access).await?;
         detached(&self.background, async move {
             let _change = this.recorded_change.lock().await;
             let (mut tx, enrolled, mut events) = proof
@@ -218,7 +233,7 @@ impl Requests {
             let now = this.clock.now();
             let (hash, device) = (link.as_str(), enrolled.approver().device_id());
             let access = approve_row(&mut tx, (&id, hash), &held, device, now).await?;
-            let revision = standing(&mut tx, &state, (&held, &access), &github, now).await?;
+            let revision = standing(&mut tx, (&held, &access), &destination, now).await?;
             let origin = Origin::Call {
                 request: &id,
                 revision,

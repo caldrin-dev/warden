@@ -16,10 +16,11 @@ use super::git::{ADVERTISE, fetcher, fetching};
 use super::github::approver::{Approver, approved_call_on};
 use super::github::held::{holds_the_call, owner_revokes, until_called};
 use super::push::{listing, pack, pusher, pushing};
+use super::services::{may_call, reading, serves};
 use super::{StatusCode, overtaken};
 
 use super::github::{
-    approve, at_github, calls, hand_over, issue, launcher, told, use_call, wait_for_owner,
+    approve, at_github, calls, hand_over, issue, launcher, may, told, use_call, wait_for_owner,
 };
 use super::launches::{LEASE, REGISTER, refused};
 
@@ -270,7 +271,13 @@ async fn everything_that_ends_an_agents_call_ends_an_apps_call() {
     let mut cells = Vec::new();
     for (cause, states) in MATRIX {
         for (state, left) in states {
-            for kind in [Kind::Issue, Kind::Fetch, Kind::PushRefs, Kind::Push] {
+            for kind in [
+                Kind::Issue,
+                Kind::Fetch,
+                Kind::PushRefs,
+                Kind::Push,
+                Kind::Service,
+            ] {
                 if kind != Kind::Issue && *state == State::Sent {
                     continue;
                 }
@@ -330,6 +337,8 @@ pub(super) enum Kind {
     PushRefs,
     /// As for a fetch, its state [`State::Sent`] is in `launcher::push::cut`.
     Push,
+    /// Its state [`State::Sent`] is in `launcher::services`.
+    Service,
 }
 
 /// The call of `kind` that `launch` asks for.
@@ -339,7 +348,23 @@ async fn asking(kind: Kind, broker: &TestBroker, launch: &TestLaunch) -> CreateC
         Kind::Fetch => fetching(launch, ADVERTISE),
         Kind::PushRefs => listing(launch),
         Kind::Push => pushing(launch, &pack()),
+        Kind::Service => reading(launch).0,
     }
+}
+
+/// A launcher that may read the service at `upstream`, and what [`has_every_place`] asks for.
+async fn service_reader<'a>(
+    broker: &'a TestBroker,
+    upstream: &HttpsUpstream,
+) -> (TestLauncher<'a>, TestLaunch) {
+    serves(broker, upstream);
+    let mut entries = may(&["issues:write"]);
+    let reads = may_call(&[("GET", "/v1/status")]);
+    let all = entries.as_array_mut().unwrap();
+    all.extend(reads.as_array().unwrap().iter().cloned());
+    let launcher = TestLauncher::new(broker, APP, &entries).await;
+    let launch = launcher.register(&Id::random()).await;
+    (launcher, launch)
 }
 
 /// A broker on which `cause` happened to a call of `kind` in `state`.
@@ -349,6 +374,7 @@ async fn brought(kind: Kind, cause: Cause, state: State) -> Scene {
         Kind::Issue => launcher(&broker, APP, &["issues:write"]).await,
         Kind::Fetch => fetcher(&broker, APP).await,
         Kind::PushRefs | Kind::Push => pusher(&broker, APP).await,
+        Kind::Service => service_reader(&broker, &upstream).await,
     };
     if cause == Cause::LaunchLapsed {
         // So that the approval outlives the lease.
@@ -633,6 +659,7 @@ async fn is_left(
         Kind::Issue => issue("a new one").to_string().into_bytes(),
         Kind::Fetch | Kind::PushRefs => ADVERTISE.to_vec(),
         Kind::Push => pack(),
+        Kind::Service => reading(launch).1,
     };
     for _ in 0..2 {
         let answer = hand_over(broker, launch, operation.as_str(), bytes.clone()).await;
