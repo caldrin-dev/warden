@@ -503,6 +503,25 @@ credential with `401` `unauthorized`.
 | `cancelled` | `nonce used` | A call of another app with the same nonce was approved, so this one could not be. Ask again with a new nonce |
 | `cancelled` | `not notified` | Warden could not notify you |
 
+What ends a call, and what the launcher is told after that: the answer to a use, then `status` and its `ended.by`. The
+answer to a use that is under way when something ends it is `502` `uncertain`.
+
+| What happens | While it waits | Approved, and not sent | Being sent |
+| --- | --- | --- | --- |
+| The launcher withdraws it | `409` `not_approved`; `cancelled`, `agent` | `409` `ended`; `cancelled`, `agent` | Nothing changes: it cannot be withdrawn any more |
+| The launch is closed | `410` `launch_over`; `cancelled`, `launch closed` | `410` `launch_over`; `revoked`, `launch closed` | `410` `launch_over`; `uncertain` |
+| The lease ends | `410` `launch_over`; `expired`, `no answer` | `410` `launch_over`; `revoked`, `launch not renewed` | `410` `launch_over`; `uncertain` |
+| The app is removed, or its role `launcher` is removed or runs out | `410` `launch_over` from both | `410` `launch_over` from both | `410` `launch_over` from both |
+| The broker restarts | `409` `not_approved`; `cancelled`, `broker restarted` | `409` `ended`; `revoked`, `broker restarted` | No answer, then `409` `conflict`; `uncertain` |
+| You deny it, or revoke it on **Access** | `409` `not_approved`; `denied`, `owner` | `409` `ended`; `revoked`, `owner` | `409` `conflict`; `uncertain` |
+| The approver device or passkey that approved it is removed | Does not apply | `409` `ended`; `revoked`, `approver removed` | `409` `conflict`; `uncertain` |
+| The project is taken out of the enrolment | `403` `not_enrolled`; still `pending`, and you cannot approve it | `403` `not_enrolled`; still `approved` | `403` `not_enrolled`; `uncertain` |
+| A call of another app with its nonce is approved | `409` `not_approved`; `cancelled`, `nonce used` | Does not happen | Does not happen |
+
+If the broker restarts while its clock is unusable, an approval that was not sent goes on until `use_before`. **History**
+names the same causes. For a call that was being sent it says that the outcome is unknown, not what ended it, except for
+a restart.
+
 **A launcher that wants an answer keeps asking.** Once it has asked for the first time, the call ends two minutes after
 the last `status`, also if that waited. One that it never asked about waits until it expires.
 
