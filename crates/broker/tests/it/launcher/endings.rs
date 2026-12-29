@@ -18,6 +18,7 @@ use super::{StatusCode, overtaken};
 use super::github::{approve, at_github, calls, issue, launcher, told, use_call, wait_for_owner};
 use super::launches::{LEASE, REGISTER, refused};
 
+mod clock;
 mod told;
 
 /// An app that is not the one of an approver device.

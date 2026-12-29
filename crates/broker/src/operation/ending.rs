@@ -511,8 +511,9 @@ impl Ledger<'_> {
     }
 
     /// Does nothing while the clock is unusable: it would also end every call whose time ran
-    /// out long ago. None can be sent, as no broker holds its bytes. A call whose launch ended
-    /// while the clock was wrong ended by that, so it is left alone.
+    /// out long ago. None of an agent can be sent, as no broker holds its bytes. One of an app, which
+    /// has the bytes, can be once the clock is right, if its approval goes on by then. A call whose
+    /// launch ended while the clock was wrong ended by that, so it is left alone.
     async fn stop_lost_once(self, log: Log) -> Result<usize, RequestError> {
         let now = self.0.clock.now();
         if is_unusable(now) {
