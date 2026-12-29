@@ -46,6 +46,13 @@ fn graphql() -> CallAccess {
     call("example/service", "/graphql", "issues:write", "service")
 }
 
+fn fetch() -> CallAccess {
+    CallAccess {
+        action: CallAction::Fetch {},
+        ..short()
+    }
+}
+
 /// The longest names of a repository, and a path of 512 bytes.
 fn long() -> CallAccess {
     let owner = "example-".repeat(5);
@@ -190,6 +197,11 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
             history(&[past(graphql(), goal(WHY), "approved", None)], &hosts),
         ),
         ("grants-app-call", access(short(), goal(WHY))),
+        ("grants-app-call-fetch", access(fetch(), goal(WHY))),
+        (
+            "history-app-call-fetch",
+            history(&[past(fetch(), goal(WHY), "approved", None)], &hosts),
+        ),
         ("grants-app-call-long", access(long(), long_goal())),
         ("history-app-call-waiting", of(0)),
         ("history-app-call-approved", of(1)),
@@ -297,7 +309,7 @@ fn a_graphql_call_that_is_not_held_has_permissions_that_nothing_confirms() {
         assert_eq!(html.contains(read), !claims, "{name}: {html}");
         assert_eq!(
             html.contains("Can modify: issues"),
-            !claims && call != "-long",
+            !claims && call != "-long" && call != "-fetch",
             "{name}: {html}"
         );
     }

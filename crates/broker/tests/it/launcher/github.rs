@@ -132,7 +132,7 @@ pub(super) async fn told(broker: &TestBroker, launch: &TestLaunch, operation: &I
 }
 
 /// Hand over exactly `bytes` as those of `operation`, by `launch`.
-async fn hand_over(
+pub(super) async fn hand_over(
     broker: &TestBroker,
     launch: &TestLaunch,
     operation: &str,

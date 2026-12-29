@@ -168,6 +168,8 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
             page_of(&view(issue(Shown::of(BODY.as_bytes())))),
         ),
         ("approve-app-call-read", page_of(&view(read))),
+        ("approve-app-call-fetch", page_of(&view(Call::Fetch {}))),
+        ("pending-app-call-fetch-held", waiting(view(Call::Fetch {}))),
         (
             "approve-app-call-unshown",
             page_of(&view(issue(hidden(&[b'x'; 9_000])))),
@@ -255,6 +257,7 @@ fn the_page_and_an_approver_device_have_the_same_lines() {
     let right = "issues:write,pull_requests:read";
     views.push(view(github("POST", "/graphql", "", right, mutation)));
     views.push(longest());
+    views.push(view(Call::Fetch {}));
     for view in views {
         let text = display(&view).unwrap().text;
         let [said, quoted] = lines_of(&view);
@@ -388,7 +391,7 @@ fn a_long_call_scrolls_beside_its_decision() {
         found += usize::from(is_call);
         assert_eq!(page.contains(said), is_call, "{name}: {page}");
     }
-    assert_eq!(found, 8);
+    assert_eq!(found, 9);
     let (_, watched) = SCRIPT.split_once("const WARNINGS = ").unwrap();
     let (watched, _) = watched.split_once(';').unwrap();
     assert!(watched.contains(".call-length"), "{watched}");
