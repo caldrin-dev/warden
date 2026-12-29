@@ -771,8 +771,8 @@ with it, then changes nothing:
     only `[]` is accepted. The rows of a removed app do not count.
   - a rule, grant, request, limit or enrolment that cannot be read, because it may name the secret. The
     refusal says what ends each. For a rule or a grant that is `warden-server agent revoke AGENT`, which ends
-    all that the agent has, or its button on Access while the broker still runs. An unreadable rule of an
-    agent that is revoked already gives nothing again, so it does not count.
+    all that the agent has, or its button on Access while the broker still runs. A rule of an agent that is
+    revoked already gives nothing again, so it does not count if it or its ID cannot be read.
 - **Refuses the removal** also if an entry that stays has the same name in any case, if nothing would be
   left in the catalog, or if the catalog cannot be used without the entry, for instance because another
   item is archived too. Give several `--item` to remove several dead secrets at once.

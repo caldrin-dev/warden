@@ -1633,8 +1633,8 @@ for other entries stay in force. It only ends access:
   controller, the limits of a delegate, a device's read access, a launcher row or what a trusted app is
   enrolled to ask for names it, and while any row that could name it cannot be read. An app counts also
   without the role `launcher`, because its enrolment is in force again once it has the role again. What has
-  ended already gives nothing again: so an unreadable rule of a revoked agent and the enrolment of a removed
-  app are left alone.
+  ended already gives nothing again: so a rule of a revoked agent that cannot be read, or whose ID cannot,
+  and the enrolment of a removed app are left alone.
 - **Approved calls of `warden launch` and of trusted apps are not looked at.** Such a call lives for at most 5
   minutes, and the broker revokes the unsent ones when it starts. It leads to a Nomad or Tailscale target or to
   GitHub, never to an API secret, and an entry that stays cannot have the removed one's name.

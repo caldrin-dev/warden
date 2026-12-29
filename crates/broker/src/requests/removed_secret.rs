@@ -2,7 +2,8 @@
 //! and live grants among it. docs/threat-model.md has the argument.
 //!
 //! Runtime lookup is by entry name, so a row refers to an entry by its name alone, in
-//! whatever role. A row that cannot be read may name one, so it is never skipped.
+//! whatever role. A row that cannot be read may name one, so it is never skipped,
+//! except where its holder can get nothing again: a revoked agent's rule and a removed app's enrolment.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
