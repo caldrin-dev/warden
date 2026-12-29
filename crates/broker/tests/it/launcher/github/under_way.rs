@@ -8,6 +8,7 @@ use warden_broker::testkit::upstream::Gate;
 use warden_broker_proto::AppRole;
 
 use super::super::{in_line, overtaken};
+use super::hidden::{comments, node};
 use super::*;
 
 fn another_github_app(broker: &TestBroker) {
@@ -128,6 +129,46 @@ async fn what_ends_during_the_mint_stops_the_call() {
             "consumed"
         };
         assert_eq!(phase, expected, "{what}");
+    }
+}
+
+/// While GitHub says which repository a node is in. Only what is looked at right before the call
+/// itself can still stop it.
+#[tokio::test]
+async fn what_ends_right_before_the_call_stops_it() {
+    for (what, code) in [
+        ("withdrawn", "uncertain"),
+        ("another GitHub App", "not_sent"),
+    ] {
+        let (broker, upstream) = at_github(10).await;
+        let rights = ["issues:write", "pull_requests:read"];
+        let (launcher, launch) = launcher(&broker, "desk-app", &rights).await;
+        let payload = comments();
+        let operation = approved(&broker, &launch, &payload).await;
+        let needed = [("issues", "write"), ("pull_requests", "read")];
+        mints(&broker, &upstream, &needed);
+        let gate = Gate::new();
+        upstream.script_route("/graphql", node("I_one", REPOSITORY).held_by(&gate));
+        upstream.script_route("/graphql", Scripted::with_body(200, r#"{"data":{}}"#));
+        let change = async {
+            within_hang("the question", async {
+                while calls(&upstream).is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
+            if what == "withdrawn" {
+                launcher.enrol(&may(&["issues:read"])).await;
+            } else {
+                another_github_app(&broker);
+            }
+            gate.open();
+        };
+        let using = use_call(&broker, &launch, &operation, &payload);
+        let (answer, ()) = tokio::join!(using, change);
+        refused(&answer, StatusCode::BAD_GATEWAY, code);
+        // The question alone.
+        assert_eq!(calls(&upstream).len(), 1, "{what}");
     }
 }
 

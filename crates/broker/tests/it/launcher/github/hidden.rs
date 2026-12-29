@@ -13,7 +13,7 @@ const RIGHTS: [&str; 4] = [
 ];
 
 /// What comments on the issue or pull request with the ID `I_one`.
-fn comments() -> Value {
+pub(super) fn comments() -> Value {
     let body = json!({
         "query": "mutation($input:AddCommentInput!){addComment(input:$input){commentEdge{node{url}}}}",
         "variables": {"input": {"subjectId": "I_one", "body": "done"}},
@@ -51,7 +51,7 @@ fn body_of(asked: &CreateCall) -> Digest {
 }
 
 /// GitHub's answer to the question which repository the node `id` is in.
-fn node(id: &str, repository: &str) -> Scripted {
+pub(super) fn node(id: &str, repository: &str) -> Scripted {
     let node = json!({"id": id, "repository": {"nameWithOwner": repository}});
     Scripted::with_body(200, json!({"data": {"node": node}}).to_string())
 }
