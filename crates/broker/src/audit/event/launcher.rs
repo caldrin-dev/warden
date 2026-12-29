@@ -49,8 +49,13 @@ pub struct CallsRefused {
     pub app: AppName,
     /// Refused because the project may not ask for them.
     pub not_enrolled: u64,
-    /// Refused because too many calls of the launch or the app were waiting.
+    /// Refused because too many calls of the launch were waiting.
     pub waiting: u64,
+    /// Refused because the broker held as many calls of the app as it can.
+    pub room: u64,
+    /// Refused because the secret backend was read, or had been, for too many calls and
+    /// registrations.
+    pub lookups: u64,
     /// Refused because the app asked for too many in a short time.
     pub rate: u64,
 }

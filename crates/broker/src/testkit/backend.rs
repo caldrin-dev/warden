@@ -455,8 +455,8 @@ impl FakeBackend {
         release
     }
 
-    /// Make every lookup that [`Self::policy_reads`] counts answer only once the returned sender
-    /// is dropped.
+    /// Make every lookup that [`Self::policy_reads`] or [`Self::github_app_reads`] counts answer
+    /// only once the returned sender is dropped.
     ///
     /// # Panics
     /// If the lock is poisoned.
@@ -476,15 +476,20 @@ impl FakeBackend {
         faults.insert(name.to_owned(), fault);
     }
 
-    /// Count a lookup of the item `name`, wait while lookups are held, and fail if the item does.
-    async fn policy_read(&self, name: &str) -> Result<(), PolicyError> {
-        self.policy_reads
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    /// Wait while a test has [`Self::hold_policy_reads`].
+    async fn while_held(&self) {
         let held = self.policy_hold.lock().expect("hold lock poisoned").clone();
         if let Some(mut held) = held {
             // Nothing is ever sent, so this ends with the sender.
             let _ = held.changed().await;
         }
+    }
+
+    /// Count a lookup of the item `name`, wait while lookups are held, and fail if the item does.
+    async fn policy_read(&self, name: &str) -> Result<(), PolicyError> {
+        self.policy_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.while_held().await;
         let faults = self.item_faults.lock().expect("fault lock poisoned");
         match faults.get(name) {
             None => Ok(()),

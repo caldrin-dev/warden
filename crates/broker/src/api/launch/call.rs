@@ -22,7 +22,7 @@ use crate::api::PROXY_BODY_LIMIT;
 use crate::api::coded::{CodedJson, Refused, invalid};
 use crate::delegate::api::body;
 use crate::launcher::call::{self, NotDescribed};
-use crate::load::{BodyBudget, WaitSlots};
+use crate::load::{AppLookups, BodyBudget, WaitSlots};
 use crate::requests::{NamedCall, NotAsked, RequestError};
 use crate::upstream::failure::Failure;
 
@@ -100,6 +100,7 @@ async fn create_by_launch(
     State(state): State<AppState>,
     launch: AppLaunch,
     Extension(room): Extension<BodyBudget>,
+    Extension(lookups): Extension<AppLookups>,
     request: Request,
 ) -> Result<Json<Decided>, Refused> {
     let read = body(&room, request, CREATE_LIMIT).await;
@@ -116,7 +117,11 @@ async fn create_by_launch(
         return Err(invalid(why.to_owned()));
     }
     call::check(&asked.repository, &asked.call).map_err(|e| not_described(&e))?;
-    match state.requests.create_call(&state, &launch, asked).await {
+    match state
+        .requests
+        .create_call(&state, &launch, &lookups, asked)
+        .await
+    {
         Ok(decided) => Ok(Json(decided)),
         // The launch, its role or its enrolment changed meanwhile. If it did not end, the same call
         // can be asked for again.

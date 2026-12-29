@@ -20,6 +20,7 @@ use crate::audit::AuditError;
 use crate::launcher::call::Bound;
 use crate::launcher::enrolment::{self, Enrolled};
 use crate::launcher::words::summary;
+use crate::load::AppLookups;
 use crate::notify::doorbell;
 use crate::operation::principal;
 use crate::policy::PolicyError;
@@ -42,6 +43,7 @@ pub(crate) enum NotAsked {
 }
 
 /// How an app names a call, and what it says of it.
+#[derive(Clone)]
 struct Named {
     nonce: Id,
     /// The SHA-256 of all of it, which tells whether a repeated nonce is for the same call.
@@ -79,7 +81,7 @@ fn is_unconfirmed(e: &RequestError) -> bool {
 impl Requests {
     /// Ask the owner for the call that `asked` describes, for the live `launch`, unless the app did
     /// so before: then this is what became of it. The caller has checked the form of `asked`, and
-    /// that it is of this launch.
+    /// that it is of this launch. `lookups` count what this has the backend read.
     ///
     /// # Errors
     /// [`NotAsked::Conflict`] and [`NotAsked::Over`]; [`RequestError::CallLimited`];
@@ -89,6 +91,7 @@ impl Requests {
         &self,
         state: &AppState,
         launch: &AppLaunch,
+        lookups: &AppLookups,
         asked: CreateCall,
     ) -> Result<Decided, NotAsked> {
         let app = launch.app();
@@ -109,8 +112,11 @@ impl Requests {
                 reason: RefusedCall::NotEnrolled,
             });
         };
-        let again = Named::new(&asked)?;
-        let failure = match self.ask_for_call(state, launch, row, asked, named).await {
+        let again = named.clone();
+        let failure = match self
+            .ask_for_call(state, launch, lookups, row, asked, named)
+            .await
+        {
             Err(NotAsked::Failed(e)) => e,
             done => return done,
         };
@@ -181,6 +187,7 @@ impl Requests {
         &self,
         state: &AppState,
         launch: &AppLaunch,
+        lookups: &AppLookups,
         row: &Enrolled,
         asked: CreateCall,
         named: Named,
@@ -193,14 +200,20 @@ impl Requests {
         let admitted = self
             .admit_call((&app.id, launch.generation()), row.revision)
             .await?;
-        let github = self
-            .backend
-            .github_app(asked.repository.owner())
-            .await
-            .map_err(|e| match e {
-                PolicyError::NoGithubApp => NotAsked::NotConfigured,
-                e => RequestError::from(e).into(),
-            })?;
+        let lookup = match lookups.begin(&app.id, now) {
+            Ok(lookup) => lookup,
+            Err(full) => {
+                // Nothing was done for it, so asking again soon costs the app nothing.
+                admitted.give_up();
+                return Err(RequestError::CallLimited(CallLimit::Lookups(full)).into());
+            }
+        };
+        let github = self.backend.github_app(asked.repository.owner()).await;
+        drop(lookup);
+        let github = github.map_err(|e| match e {
+            PolicyError::NoGithubApp => NotAsked::NotConfigured,
+            e => RequestError::from(e).into(),
+        })?;
         let access = CallAccess {
             app: app.id.clone(),
             project: launch.project().clone(),
@@ -282,7 +295,7 @@ impl Requests {
         };
         let stored = self.store_held_call(&id, by, &access, &request).await;
         if stored.is_ok() {
-            self.call_stored(&app.id, &admitted);
+            admitted.give_up();
         } else {
             self.reviews.end(&id);
         }

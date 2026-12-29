@@ -183,7 +183,7 @@ fn launch_routes(
     Router::new()
         .route(
             "/v1/launch/register",
-            agent(post(launch::register), BODY_LIMIT).layer(Extension(lookups)),
+            agent(post(launch::register), BODY_LIMIT),
         )
         .route(
             "/v1/launch/renew",
@@ -227,6 +227,7 @@ fn launch_routes(
             "/v1/launch/use",
             agent(post(launch::execute), PROXY_BODY_LIMIT),
         )
+        .layer(Extension(lookups))
 }
 
 /// All of them need the clock, also the removal: without it, nothing says which roles have ended.

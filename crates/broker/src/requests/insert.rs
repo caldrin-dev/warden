@@ -310,7 +310,7 @@ impl Requests {
             if let (Some(admitted), Access::Call(of)) =
                 (app.and_then(|by| by.admitted), &req.access)
             {
-                admitted.check(&mut tx, &self.call_places, of, now).await?;
+                admitted.check(&mut tx, of, now).await?;
             }
             expires_at = expires_at.min(call.waits_until);
         }

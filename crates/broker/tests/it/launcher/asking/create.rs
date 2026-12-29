@@ -10,6 +10,7 @@ use super::super::launches::renew;
 use super::super::{AGENT, delayed};
 use super::*;
 
+mod at_once;
 mod watching;
 
 const CREATE: &str = "/v1/launch/create";
@@ -189,7 +190,7 @@ async fn a_call_outside_what_the_project_may_ask_asks_nobody() {
     // The first of them. The rest are counted.
     let app_id = launcher.id().await;
     let entry = json!({"type": "calls_refused", "app_id": app_id, "app": "desk-app",
-                       "not_enrolled": 1, "waiting": 0, "rate": 0});
+                       "not_enrolled": 1, "waiting": 0, "room": 0, "lookups": 0, "rate": 0});
     assert_eq!(refusals(&broker).await, [entry]);
 }
 

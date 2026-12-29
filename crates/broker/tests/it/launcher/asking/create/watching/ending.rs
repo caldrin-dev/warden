@@ -242,7 +242,7 @@ async fn refused_calls_are_counted_once_the_minute_is_over() {
     requests.flush_refusals(false).await;
     let entry = |count: u64| {
         json!({"type": "calls_refused", "app_id": launcher_id, "app": "desk-app",
-               "not_enrolled": count, "waiting": 0, "rate": 0})
+               "not_enrolled": count, "waiting": 0, "room": 0, "lookups": 0, "rate": 0})
     };
     assert_eq!(refusals(&broker).await, [entry(1)]);
     broker.clock.advance(60);

@@ -22,7 +22,7 @@ use crate::audit::{self, AuditEvent};
 use crate::identity::{AuthRejection, Launcher, TrustedApp, WithRole, is_held};
 use crate::launcher::enrolment::{self, Enrolment};
 use crate::launcher::lookups::{Lookups, look_up};
-use crate::load::{AppLookups, LOOKUP_WINDOW, LOOKUPS_PER_APP, LookupsFull, RECENT_LOOKUPS};
+use crate::load::{AppLookups, LOOKUP_WINDOW, RECENT_LOOKUPS};
 use crate::operation::{is_closed, principal};
 use crate::requests::launches::{Ending, taken};
 use crate::requests::{RequestError, WriteTx, begin_recorded, commit_recorded};
@@ -46,7 +46,8 @@ const OPEN_LAUNCHES: i64 = 2 * LIVE_LAUNCHES;
 /// sessions again three times in that time.
 const RECENT_LAUNCHES: i64 = 4 * LIVE_LAUNCHES;
 
-// An app whose registrations work never meets the limit of its lookups before that of its launches.
+// An app that asks for no calls and whose registrations work never meets the limit of its lookups
+// before that of its launches.
 const _: () =
     assert!(LOOKUP_WINDOW == LEASE && RECENT_LOOKUPS as u64 == RECENT_LAUNCHES.unsigned_abs());
 
@@ -154,28 +155,10 @@ async fn reachable(
     let enrolled = check(&mut conn, app, asked, now).await?;
     drop(conn);
     let place = lookups.begin(&app.id, now);
-    let place = place.map_err(|full| busy(too_many(full)))?;
+    let place = place.map_err(|full| busy(full.to_string()))?;
     let found = look_up(&*state.backend, &enrolled).await;
     drop(place);
     Ok((enrolled, found.map_err(unavailable)?))
-}
-
-/// What the launcher is told of a limit of [`AppLookups`].
-fn too_many(full: LookupsFull) -> String {
-    match full {
-        LookupsFull::App => format!(
-            "the launcher has {LOOKUPS_PER_APP} registrations under way: try again once one is \
-             answered"
-        ),
-        LookupsFull::Broker => {
-            "too many registrations of all launchers are under way: try again in a moment"
-                .to_owned()
-        }
-        LookupsFull::Window => format!(
-            "the launcher tried to register {RECENT_LOOKUPS} launches in the last {LOOKUP_WINDOW} \
-             seconds: try again later"
-        ),
-    }
 }
 
 /// Store in `tx` the launch that `asked` describes, from `now` to `end_before`. Its credential has
