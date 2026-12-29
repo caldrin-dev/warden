@@ -23,21 +23,21 @@ use super::StatusCode;
 use super::launches::{PROJECT, refused};
 use crate::native::github::{TOKEN as MINTED, api_of};
 
-mod approver;
+pub(super) mod approver;
 mod busy;
 mod ended;
-mod held;
+pub(super) mod held;
 mod hidden;
 mod logs;
 mod under_way;
 mod unprepared;
 
-const ISSUES: &str = "/repos/example/service/issues";
-const REPOSITORY: &str = "example/service";
+pub(super) const ISSUES: &str = "/repos/example/service/issues";
+pub(super) const REPOSITORY: &str = "example/service";
 const MINT: &str = "/access_tokens";
 
 /// A broker whose GitHub is `upstream`, where an app may use `per_hour` calls.
-async fn at_github(per_hour: u32) -> (TestBroker, HttpsUpstream) {
+pub(super) async fn at_github(per_hour: u32) -> (TestBroker, HttpsUpstream) {
     let upstream = HttpsUpstream::start().await;
     let broker = TestBroker::with_github(api_of(&upstream), per_hour).await;
     broker.backend.set_github_app(Some(github_app_key().0));
@@ -45,7 +45,7 @@ async fn at_github(per_hour: u32) -> (TestBroker, HttpsUpstream) {
 }
 
 /// What a project is enrolled for: each of `rights` on [`REPOSITORY`].
-fn may(rights: &[&str]) -> Value {
+pub(super) fn may(rights: &[&str]) -> Value {
     let entries = rights.iter().map(|right| {
         json!({"project": PROJECT, "repository": REPOSITORY, "repository_id": 1001,
                "permission": {"kind": "github", "right": right}})
@@ -54,7 +54,7 @@ fn may(rights: &[&str]) -> Value {
 }
 
 /// The launcher `name` whose project may use `rights`, and one launch of it.
-async fn launcher<'a>(
+pub(super) async fn launcher<'a>(
     broker: &'a TestBroker,
     name: &str,
     rights: &[&str],
@@ -70,13 +70,13 @@ fn reading() -> Value {
 }
 
 /// What creates an issue called `title`.
-fn issue(title: &str) -> Value {
+pub(super) fn issue(title: &str) -> Value {
     let body = json!({ "title": title }).to_string();
     github_payload("POST", ISSUES, "", &body)
 }
 
 /// Ask for `asked`, which then waits. Returns its operation and the owner's link.
-async fn wait_for_owner(
+pub(super) async fn wait_for_owner(
     broker: &TestBroker,
     launch: &TestLaunch,
     asked: &CreateCall,
@@ -98,7 +98,7 @@ async fn wait_for_owner(
     (operation, link)
 }
 
-async fn approve(broker: &TestBroker, link: &str) {
+pub(super) async fn approve(broker: &TestBroker, link: &str) {
     let answer = broker.approve(link, Window::M15).await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
 }
@@ -119,7 +119,7 @@ async fn approved(broker: &TestBroker, launch: &TestLaunch, payload: &Value) -> 
 }
 
 /// What `launch` is told of `operation`.
-async fn told(broker: &TestBroker, launch: &TestLaunch, operation: &Id) -> Value {
+pub(super) async fn told(broker: &TestBroker, launch: &TestLaunch, operation: &Id) -> Value {
     let named = json!({"generation": launch.generation, "operation": operation});
     let answer = launch.post(broker, "/v1/launch/status", &named).await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
@@ -141,7 +141,7 @@ async fn hand_over(
     broker.api_send(request).await
 }
 
-async fn use_call(
+pub(super) async fn use_call(
     broker: &TestBroker,
     launch: &TestLaunch,
     operation: &Id,
@@ -152,7 +152,7 @@ async fn use_call(
 }
 
 /// Have the next mint give a credential for `permissions` on [`REPOSITORY`].
-fn mints(broker: &TestBroker, upstream: &HttpsUpstream, permissions: &[(&str, &str)]) {
+pub(super) fn mints(broker: &TestBroker, upstream: &HttpsUpstream, permissions: &[(&str, &str)]) {
     upstream.script_github_token(minted(broker, permissions));
 }
 
@@ -162,7 +162,7 @@ fn minted(broker: &TestBroker, permissions: &[(&str, &str)]) -> Scripted {
 }
 
 /// What GitHub got beside the mints.
-fn calls(upstream: &HttpsUpstream) -> Vec<Received> {
+pub(super) fn calls(upstream: &HttpsUpstream) -> Vec<Received> {
     let mut received = upstream.received();
     received.retain(|request| !request.path_and_query.ends_with(MINT));
     received

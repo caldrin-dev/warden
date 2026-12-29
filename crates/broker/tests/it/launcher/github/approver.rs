@@ -11,14 +11,14 @@ use crate::approver_decisions::{Phone, begin, decide, receipt};
 use crate::approver_display::screen;
 
 /// How the owner approved a call.
-enum Approver {
+pub(in crate::launcher) enum Approver {
     Device(Id),
     Passkey(String),
 }
 
 impl Approver {
     /// End the trust in it, as the owner does.
-    async fn remove(&self, broker: &TestBroker) {
+    pub(in crate::launcher) async fn remove(&self, broker: &TestBroker) {
         let state = broker.state();
         match self {
             Self::Device(id) => {
@@ -35,7 +35,11 @@ impl Approver {
 const KINDS: [&str; 2] = ["a device", "a passkey"];
 
 /// The operation of the call that creates an issue, which the owner approved on `kind`.
-async fn approved_on(kind: &str, broker: &TestBroker, launch: &TestLaunch) -> (Id, Approver) {
+pub(in crate::launcher) async fn approved_on(
+    kind: &str,
+    broker: &TestBroker,
+    launch: &TestLaunch,
+) -> (Id, Approver) {
     let payload = issue("a new one");
     if kind == "a passkey" {
         let operation = approved(broker, launch, &payload).await;

@@ -8,7 +8,7 @@ use super::super::launches::LEASE;
 use super::*;
 
 /// Return once GitHub has the call itself.
-async fn until_called(upstream: &HttpsUpstream) {
+pub(in crate::launcher) async fn until_called(upstream: &HttpsUpstream) {
     within_hang("the call", async {
         while calls(upstream).is_empty() {
             tokio::task::yield_now().await;
@@ -18,7 +18,7 @@ async fn until_called(upstream: &HttpsUpstream) {
 }
 
 /// Have GitHub hold its answer to the call that creates an issue until the gate opens.
-fn holds_the_call(broker: &TestBroker, upstream: &HttpsUpstream) -> Gate {
+pub(in crate::launcher) fn holds_the_call(broker: &TestBroker, upstream: &HttpsUpstream) -> Gate {
     let gate = Gate::new();
     mints(broker, upstream, &[("issues", "write")]);
     upstream.script_route(ISSUES, Scripted::with_body(201, "{}").held_by(&gate));
@@ -39,7 +39,11 @@ async fn uncertain(broker: &TestBroker, launch: &TestLaunch, operation: &Id) {
 }
 
 /// On Access, where the call is listed for as long as it runs.
-async fn owner_revokes(broker: &TestBroker, launch: &TestLaunch, operation: &Id) {
+pub(in crate::launcher) async fn owner_revokes(
+    broker: &TestBroker,
+    launch: &TestLaunch,
+    operation: &Id,
+) {
     let status = told(broker, launch, operation).await;
     let path = format!("/requests/{}/revoke", status["request"].as_str().unwrap());
     let answer = broker.post_json(&path, &json!({})).await;
