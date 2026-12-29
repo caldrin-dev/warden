@@ -147,6 +147,45 @@ async fn a_lie_about_a_body_that_was_not_shown_sends_nothing() {
     }
 }
 
+/// It is shorter than what can be handed over.
+#[tokio::test]
+async fn a_body_of_rest_has_a_limit_of_its_own() {
+    let (broker, upstream) = at_github(10).await;
+    let (_, launch) = launcher(&broker, "desk-app", &RIGHTS).await;
+    let short = hidden(&launch.asking(&broker, &issue("a new one")).await);
+    let limit = 256 * 1024;
+    for (length, is_sent) in [(limit + 1, false), (limit, true)] {
+        // A title has a shorter limit.
+        let around = json!({"title": "a", "body": ""}).to_string().len();
+        let body = json!({"title": "a", "body": "a".repeat(length - around)}).to_string();
+        assert_eq!(body.len(), length);
+        let payload = github_payload("POST", ISSUES, "", &body);
+        let asked = with(&short, "/body/bytes", json!(length));
+        let mut asked = with(&asked, "/body/sha256", json!(Digest::of(body.as_bytes())));
+        asked.digest = Digest::of(payload.to_string().as_bytes());
+        asked.nonce = Id::random();
+        if !is_sent {
+            // It is neither described nor asked for, so its app has to lie.
+            let described = launch.describe(&broker, &payload).await;
+            refused(&described, StatusCode::FORBIDDEN, "denied");
+            let honest = json!(asked);
+            let honest = launch.post(&broker, "/v1/launch/create", &honest);
+            refused(&honest.await, StatusCode::FORBIDDEN, "denied");
+            asked = with(&asked, "/body/bytes", json!(limit));
+        }
+        let operation = approved_as(&broker, &launch, &asked).await;
+        mints(&broker, &upstream, &[("issues", "write")]);
+        upstream.script_route(ISSUES, Scripted::with_body(201, "{}"));
+        let answer = use_call(&broker, &launch, &operation, &payload).await;
+        if is_sent {
+            assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+        } else {
+            refused(&answer, StatusCode::BAD_REQUEST, "invalid");
+            kept("too long", &broker, &upstream, &launch, &operation).await;
+        }
+    }
+}
+
 /// The page says that Warden checks it before the call is sent, with the body and without.
 #[tokio::test]
 async fn what_a_body_names_must_be_in_the_approved_repository() {

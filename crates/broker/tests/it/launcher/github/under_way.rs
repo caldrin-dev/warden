@@ -10,6 +10,7 @@ use warden_broker_proto::AppRole;
 use super::super::{in_line, overtaken};
 use super::hidden::{comments, node};
 use super::*;
+use crate::common::still::StillClock;
 
 fn another_github_app(broker: &TestBroker) {
     let other = other_app_with_permissions(GithubPermissionPolicy::legacy());
@@ -157,15 +158,20 @@ async fn what_ends_right_before_the_call_stops_it() {
                 }
             })
             .await;
+            // So that only the last look before the call can stop it, not the one that is made
+            // five times a second.
+            let still = StillClock::new();
             if what == "withdrawn" {
                 launcher.enrol(&may(&["issues:read"])).await;
             } else {
                 another_github_app(&broker);
             }
             gate.open();
+            still
         };
         let using = use_call(&broker, &launch, &operation, &payload);
-        let (answer, ()) = tokio::join!(using, change);
+        let (answer, still) = tokio::join!(using, change);
+        drop(still);
         refused(&answer, StatusCode::BAD_GATEWAY, code);
         // The question alone.
         assert_eq!(calls(&upstream).len(), 1, "{what}");

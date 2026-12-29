@@ -68,8 +68,17 @@ pub struct Scripted {
     pub chunked: bool,
     /// Send just headers and leave the response open until disconnected.
     pub stall_body: bool,
-    /// Whether the connection breaks after the body, before the answer's end.
-    pub cut: bool,
+    /// Where the connection breaks, if it does.
+    pub breaks: Option<Breaks>,
+}
+
+/// Where the connection of a [`Scripted`] response breaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Breaks {
+    /// Before the first byte of the answer.
+    BeforeAnswer,
+    /// After the body, before the answer's end.
+    AfterBody,
 }
 
 impl Scripted {
@@ -83,14 +92,22 @@ impl Scripted {
             gate: None,
             chunked: false,
             stall_body: false,
-            cut: false,
+            breaks: None,
         }
+    }
+
+    /// Take the request, and break the connection before the first byte of an answer.
+    #[must_use]
+    pub const fn unanswered() -> Self {
+        let mut scripted = Self::status(500);
+        scripted.breaks = Some(Breaks::BeforeAnswer);
+        scripted
     }
 
     /// Break the connection after the body, before the answer's end.
     #[must_use]
     pub const fn cut(mut self) -> Self {
-        self.cut = true;
+        self.breaks = Some(Breaks::AfterBody);
         self
     }
 
@@ -671,9 +688,14 @@ pub(super) async fn answer_scripted(scripted: Scripted) -> Response {
     if let Some(gate) = &scripted.gate {
         gate.opened().await;
     }
+    // The task of the connection ends with this, and its socket closes.
+    assert!(
+        scripted.breaks != Some(Breaks::BeforeAnswer),
+        "scripted to break the connection"
+    );
     let body = if scripted.stall_body {
         Body::from_stream(tokio_stream::pending::<std::io::Result<Bytes>>())
-    } else if scripted.cut {
+    } else if scripted.breaks == Some(Breaks::AfterBody) {
         Body::from_stream(tokio_stream::iter([
             Ok(Bytes::from(scripted.body)),
             Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),

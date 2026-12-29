@@ -114,7 +114,16 @@ fn grants_in(command: &str) -> Vec<String> {
         .collect()
 }
 
-/// The commands that apply 0019 in the upgrade steps, the ones from 0.38.0 first.
+/// The command that applies the migrations in the upgrade steps from `version`.
+fn steps_from(version: &str) -> &'static str {
+    let heading = format!("## Upgrading from {version}\n");
+    let (_, steps) = UPGRADING.split_once(&heading).expect(version);
+    commands(steps)
+        .find(|command| !files_in(command).is_empty())
+        .expect("a command that applies a migration")
+}
+
+/// The commands that apply 0019 in the upgrade steps.
 fn upgrades() -> Vec<&'static str> {
     commands(UPGRADING)
         .filter(|command| command.contains("-f 0019_app_launches.sql"))
@@ -170,7 +179,7 @@ impl Made {
             .unwrap();
         let role = match self {
             Self::New => service_role(&operator).await,
-            Self::Upgraded => upgrade(&operator, &grants_in(upgrades()[0])).await,
+            Self::Upgraded => upgrade(&operator, &grants_in(steps_from("0.38.0"))).await,
             Self::Repaired => {
                 let role = upgrade(&operator, &[]).await;
                 grant(&operator, &role, UPGRADE_OF_0_39).await;
@@ -257,19 +266,17 @@ fn files_in(command: &str) -> Vec<&str> {
 fn every_upgrade_gives_the_same_grants() {
     let upgrades = upgrades();
     assert_eq!(upgrades.len(), 3, "{upgrades:#?}");
-    let (_, from_0_39) = UPGRADING
-        .split_once("## Upgrading from 0.39.0\n")
-        .expect("the steps from 0.39.0");
-    let mut from_0_39 = commands(from_0_39).filter(|command| !files_in(command).is_empty());
-    let from_0_39 = from_0_39.next().expect("their command");
+
+    let (from_0_38, from_0_39) = (steps_from("0.38.0"), steps_from("0.39.0"));
+
     let expected = MIGRATIONS.map(|(name, _)| name);
-    for (i, command) in upgrades.iter().enumerate() {
+    for command in upgrades {
         let mut files = files_in(command);
-        if i == 0 {
+        if command == from_0_38 {
             files.extend(files_in(from_0_39));
         }
         assert!(files.ends_with(&expected), "{command}");
-        assert_eq!(grants_in(command), grants_in(upgrades[0]), "{command}");
+        assert_eq!(grants_in(command), grants_in(from_0_38), "{command}");
         assert!(!grants_in(command).is_empty(), "{command}");
     }
     // The documents of 0.39.0 lacked one, so its steps give that again.
