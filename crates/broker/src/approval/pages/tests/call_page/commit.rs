@@ -16,7 +16,8 @@ pub(super) const SIGNS: &str = "<span>Warden signs this commit. It does not chec
 /// A commit object with `message` that follows `parents`, as git writes it.
 fn follows(parents: &[&str], message: &str) -> String {
     let tree = "1a".repeat(20);
-    let parents: String = parents.iter().map(|id| format!("parent {id}\n")).collect();
+    let parents: Vec<_> = parents.iter().map(|id| format!("parent {id}\n")).collect();
+    let parents = parents.concat();
     let who = "Builder <builder@example.com> 1800000000 +0000";
     format!("tree {tree}\n{parents}author {who}\ncommitter {who}\n\n{message}\n")
 }
