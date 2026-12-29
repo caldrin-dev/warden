@@ -440,7 +440,9 @@ again, by `principal` with the start, for how many an app registered of late, an
 session, for registering one.
 
 The service role may change only single columns of this table, and now needs `UPDATE` on `is_open` too.
-Without it the broker cannot end a launch of an app, nor remove an app that has an open one:
+Without it the broker ends no launch of an app, also not one whose lease is over. An app that has registered a
+launch then cannot be removed, nor its role `launcher`, the role cannot be given again after it ran out, and
+after 512 launches the app can register no more:
 
 ```sql
 GRANT UPDATE (is_open) ON warden.proxy_launches TO run_warden;

@@ -114,18 +114,28 @@ grants or rules are in force, so this second backup is the way back that keeps t
 
 ### If you already run 0.39.0
 
-The steps and the grants in the release 0.39.0 lacked the last `GRANT` of step 2. A database that was upgraded
-or made with them needs it once you trust an app with the role `launcher`. Without it the broker
-cannot end a launch of such an app, and you cannot remove the app or that role while it has an open one. Nothing
-else is affected. As the schema owner, in the shell that [Upgrading from 0.36.0](#upgrading-from-0360) sets
-up, run this. The broker can keep running, and running it again changes nothing:
+The steps and the grants in the release 0.39.0 lacked the last `GRANT` of step 2. Run it on every database
+that was upgraded or made with them: `warden-server doctor` fails `audit.access` until you do.
+
+The broker itself is affected only if you trust an app with the role `launcher`. Without the grant it ends no
+launch of such an app. Each launch stays open, also after its lease is over, so waiting does not help:
+
+- Once an app has registered a launch, you can remove neither the app nor its role `launcher`.
+- After that role ran out, you cannot give it to the app again.
+- After 512 launches the app can register no more. The broker tells it to try again in a minute, which does not
+  help.
+
+As the schema owner, set the `PG` variables, `runtime`, `deployment` and `schema` as in [Upgrading from
+0.36.0](#upgrading-from-0360). You need neither `backup` nor the broker's functions. There,
+`psql -XAt -c "SELECT version, deployment FROM $schema.broker_identity"` must print `12|` and what is after the
+colon of `WARDEN_DEPLOYMENT`. Then run this. The broker can keep running, and running it again changes nothing:
 
 ```sh
 psql -X -v ON_ERROR_STOP=1 -c "GRANT UPDATE (is_open) ON $schema.proxy_launches TO \"$runtime\""
 ```
 
-*Check:* it prints `GRANT`. The broker then closes the launches whose lease is over by itself. If you could
-not remove an app, remove it again.
+*Check:* it prints `GRANT`. The broker then closes the launches whose lease is over by itself, 64 at a time. If
+removing an app or its role, or giving the role again, failed before, do it again.
 
 ### Going back to 0.38.0
 

@@ -2,11 +2,13 @@
 
 **2026-12-28, a missing grant for the launches of trusted apps.** The documented grants of 0.39.0 did not let the
 service role change the column `is_open` of `proxy_launches`, which the broker does when it ends a launch of a
-trusted app. On a database set up with them the whole transaction failed, so the owner could not remove an app with the
-role `launcher`, or that role, while it had an open launch, and closing a launch failed. The app stayed trusted until
-its role ran out. A launch still counted only while its lease went on and the app held the role, and no call that gives
-access takes its credential in that version, so no access followed from it. Installations without such an app are not
-affected. The documents now give the grant on that one column and nothing wider, and `warden-server doctor` checks it.
+trusted app. On a database set up with them the whole transaction failed, so no launch of an app was ever ended, also
+after its lease was over. Once an app with the role `launcher` had registered one, the owner could remove neither the
+app nor that role, and could not give the role again after it ran out. After 512 launches the app could register no
+more. The app stayed trusted until its role ran out. A launch still counted only while its lease went on and the app
+held the role, and no call that gives access takes its credential in that version, so no access followed from it.
+Installations without such an app are not affected. The documents now give the grant on that one column and nothing
+wider, and `warden-server doctor` checks it.
 Tests now run the broker as the documented role, on a new and on an upgraded database: before, they ran as an
 administrator, which hid this. No rating changes. A database of 0.39.0 needs [one
 statement](upgrading.md#if-you-already-run-0390).
