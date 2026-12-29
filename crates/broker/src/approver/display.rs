@@ -29,7 +29,7 @@ pub(crate) use self::launch::rule_in_words;
 const TEXT_MAX: usize = 16 * 1024;
 
 /// What access that cannot change anything is called.
-const READ_ONLY: &str = "Read-only";
+pub(crate) const READ_ONLY: &str = "Read-only";
 
 /// What stands in warden's words for a name that the agent gave, which has its own line.
 const NAMED_BELOW: &str = "(named below)";
@@ -93,9 +93,29 @@ pub(crate) enum NoDisplay {
     Inconsistent,
 }
 
-/// The lines of a text: those with warden's words, and after them those with the agent's.
+/// Who asks, whose words stand only under a label that says so.
+#[derive(Clone, Copy, Default)]
+enum Asker {
+    #[default]
+    Agent,
+    Launcher,
+}
+
+impl Asker {
+    /// What the label of a line of its words ends in.
+    const fn mark(self) -> &'static str {
+        match self {
+            Self::Agent => "(from the agent)",
+            Self::Launcher => "(from the launcher)",
+        }
+    }
+}
+
+/// The lines of a text: those with warden's words, and after them those with the words of whoever
+/// asks.
 #[derive(Default)]
-struct Lines {
+pub(crate) struct Lines {
+    asker: Asker,
     warden: String,
     agent: String,
 }
@@ -104,8 +124,9 @@ struct Lines {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Form {
     Plain,
-    /// Bytes that `escape_ascii` wrote out: a backslash there is already unambiguous.
-    AsciiEscaped,
+    /// Bytes that `escape_ascii` wrote out, or JSON: a backslash there is already unambiguous, as
+    /// neither has a `\u{…}`.
+    Escaped,
 }
 
 /// Whether `c` draws nothing or only a gap where it stands, between `before` and `after`. A gap of
@@ -143,24 +164,48 @@ fn push_line(lines: &mut String, label: &str, value: &str, form: Form) {
     lines.push('\n');
 }
 
+/// Each line of `text` as its label and its value: a label ends at the first `: `.
+fn parts(text: &str) -> impl Iterator<Item = (&str, &str)> {
+    text.lines().filter_map(|line| line.split_once(": "))
+}
+
 impl Lines {
+    /// For a request of a trusted app that is a launcher.
+    pub(crate) fn of_launcher() -> Self {
+        Self {
+            asker: Asker::Launcher,
+            ..Self::default()
+        }
+    }
+
+    /// The label and the value of each line of warden's.
+    pub(crate) fn said(&self) -> impl Iterator<Item = (&str, &str)> {
+        parts(&self.warden)
+    }
+
+    /// The label and the value of each line of what the asker wrote.
+    pub(crate) fn quoted(&self) -> impl Iterator<Item = (&str, &str)> {
+        parts(&self.agent)
+    }
+
     /// A line of warden's.
-    fn say(&mut self, label: &'static str, value: impl AsRef<str>) {
+    pub(crate) fn say(&mut self, label: &'static str, value: impl AsRef<str>) {
         push_line(&mut self.warden, label, value.as_ref(), Form::Plain);
     }
 
-    /// A line of what the agent wrote.
-    fn quote(&mut self, what: &'static str, value: impl AsRef<str>) {
+    /// A line of what the asker wrote.
+    pub(crate) fn quote(&mut self, what: &'static str, value: impl AsRef<str>) {
         self.quote_as(Form::Plain, what, value.as_ref());
     }
 
-    /// A line of bytes of the agent, `escaped` by `escape_ascii`, which leaves the plain spaces.
-    fn quote_escaped(&mut self, what: &'static str, escaped: &str) {
-        self.quote_as(Form::AsciiEscaped, what, escaped);
+    /// A line of what the asker wrote, `escaped` by `escape_ascii`, which leaves the plain spaces,
+    /// or as JSON.
+    pub(crate) fn quote_escaped(&mut self, what: &'static str, escaped: &str) {
+        self.quote_as(Form::Escaped, what, escaped);
     }
 
     fn quote_as(&mut self, form: Form, what: &'static str, value: &str) {
-        let label = format!("{what} (from the agent)");
+        let label = format!("{what} {}", self.asker.mark());
         push_line(&mut self.agent, &label, value, form);
     }
 
@@ -290,7 +335,7 @@ fn ssh(lines: &mut Lines, user: &UnixUser, target: &str, policy: &SshTarget) {
     }
 }
 
-fn modify(what: &str) -> String {
+pub(crate) fn modify(what: &str) -> String {
     format!("Can modify: {what}")
 }
 
