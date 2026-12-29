@@ -4,6 +4,7 @@
 use warden_broker_proto::launch::call::MAX_COMMIT_BYTES;
 
 use super::*;
+use crate::launcher::call::commit::is_possible;
 
 fn object(message: &str) -> Vec<u8> {
     let (tree, parent) = ("1a".repeat(20), "2b".repeat(20));
@@ -59,6 +60,52 @@ fn the_bytes_of_an_honest_description_are_its_commit() {
             assert!(verify(&claimed, &bytes).is_ok(), "{}", bytes.len());
         }
     }
+}
+
+/// `headers` after the committer, each with its line feed.
+fn with_headers(headers: &str) -> Vec<u8> {
+    let commit = String::from_utf8(object("Fix ~{<:Ky2;~} it")).unwrap();
+    commit
+        .replacen("\n\n", &format!("\n{headers}\n"), 1)
+        .into_bytes()
+}
+
+/// Git shows a commit in the encoding that its header names, and the owner is shown its bytes as
+/// UTF-8. So the two can differ, also where every byte is ASCII.
+#[test]
+fn a_commit_that_git_shows_as_another_text_is_refused() {
+    for name in ["HZ-GB-2312", "IBM037", "ISO-8859-1", "UTF-16", "UTF-8-x"] {
+        let bytes = with_headers(&format!("encoding {name}\n"));
+        assert!(crate::commit_signing::payload::parse(&bytes).is_ok());
+        refused(name, &shown(&bytes), &bytes);
+        refused(name, &unshown(&bytes), &bytes);
+        assert!(!is_possible(&Shown::of(&bytes)), "{name}");
+        // Nothing says it of one that has only its size and its hash.
+        assert!(is_possible(&Shown::unshown(&bytes)), "{name}");
+    }
+    for name in ["UTF-8", "utf-8", "UTF8", "utf8"] {
+        let bytes = with_headers(&format!("encoding {name}\n"));
+        assert!(is_possible(&Shown::of(&bytes)), "{name}");
+        assert!(verify(&shown(&bytes), &bytes).is_ok(), "{name}");
+        assert!(verify(&unshown(&bytes), &bytes).is_ok(), "{name}");
+    }
+}
+
+/// Git puts the tag that was merged into the commit. All of it is signed, so all of it is shown.
+#[test]
+fn a_commit_with_the_tag_that_it_merged_shows_that_tag() {
+    let tag = format!(
+        "mergetag object {}\n type commit\n tag v1.0.0\n tagger Other <other@example.com> \
+         1800000000 +0000\n \n A release\n",
+        "2b".repeat(20)
+    );
+    let bytes = with_headers(&tag);
+    assert!(is_possible(&Shown::of(&bytes)));
+    let Call::Commit { object } = crate::launcher::call::commit::read(&bytes).unwrap() else {
+        panic!("another kind");
+    };
+    assert!(object.text.unwrap().contains(&tag));
+    assert!(verify(&shown(&bytes), &bytes).is_ok());
 }
 
 /// The app hid what it is, and the owner approved exactly these bytes.

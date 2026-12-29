@@ -182,6 +182,43 @@ async fn only_a_commit_object_is_signed() {
     assert_eq!(said["status"], "completed", "{said}");
 }
 
+/// Git would show another text than the owner was shown.
+#[tokio::test]
+async fn a_commit_in_another_encoding_is_not_signed() {
+    let broker = TestBroker::new().await;
+    let (_launcher, launch) = signer(&broker).await;
+    let encoded = |name: &str| {
+        let message = "Fix ~{<:Ky2;~} it";
+        format!("{HEADERS}encoding {name}\n\n{message}\n").into_bytes()
+    };
+    let before = broker.capture.rung().len();
+    for name in ["HZ-GB-2312", "IBM037"] {
+        let bytes = encoded(name);
+        let asked = asking_as(&launch, &Shown::of(&bytes), &bytes);
+        let answer = launch.post(&broker, "/v1/launch/create", &asked).await;
+        refused(&answer, StatusCode::BAD_REQUEST, "invalid");
+        assert!(answer.body.contains("UTF-8"), "{}", answer.body);
+    }
+    assert_eq!(broker.capture.rung().len(), before);
+    // Only its bytes say it of one that has its size and its hash alone.
+    for name in ["HZ-GB-2312", "IBM037"] {
+        let bytes = encoded(name);
+        let hidden = asking_as(&launch, &Shown::unshown(&bytes), &bytes);
+        let hidden = serde_json::from_value(hidden).unwrap();
+        let operation = approved_as(&broker, &launch, &hidden).await;
+        let answer = hand_over(&broker, &launch, operation.as_str(), bytes).await;
+        refused(&answer, StatusCode::BAD_REQUEST, "invalid");
+        is_kept(&broker, &launch, &operation).await;
+    }
+    let entries = broker.audit_events("launch_commit_signed").await;
+    assert!(entries.is_empty(), "{entries:?}");
+
+    let bytes = encoded("UTF-8");
+    let operation = approved_as(&broker, &launch, &signing(&launch, &bytes)).await;
+    let answer = hand_over(&broker, &launch, operation.as_str(), bytes.clone()).await;
+    assert_signed(&answer, &bytes, &broker.backend.commit_signing_public_key());
+}
+
 /// The page and what refreshes it say the same of one that is approved.
 #[tokio::test]
 async fn access_does_not_say_that_a_signature_is_sent() {

@@ -1,10 +1,11 @@
 //! A signature on one commit: with which key, and whether bytes are a commit. The rules for what is
-//! signed are those of [`payload::parse`], as for every caller.
+//! signed are those of [`payload::parse`], as for every caller. Here a person reads the commit first, so
+//! it must also be one that git shows as warden does.
 
 use warden_broker_proto::launch::call::{Call, Shown};
 
 use crate::AppState;
-use crate::commit_signing::payload;
+use crate::commit_signing::payload::{self, ParsedCommit};
 use crate::policy::{CommitSigningPolicy, PolicyError};
 use crate::upstream::failure::Failure;
 
@@ -26,18 +27,36 @@ pub(super) async fn policy(state: &AppState) -> Result<Option<CommitSigningPolic
     }
 }
 
+/// The commit that `bytes` are, if git shows it as its owner is shown it: in UTF-8. Git shows the
+/// headers and the message of one with an `encoding` header as that header says, which can make
+/// another text even of plain ASCII. By the names that git itself takes for UTF-8.
+fn parse(bytes: &[u8]) -> Option<ParsedCommit> {
+    let parsed = payload::parse(bytes).ok()?;
+    let is_utf8 = |name: &String| {
+        ["utf-8", "utf8"]
+            .iter()
+            .any(|utf8| name.eq_ignore_ascii_case(utf8))
+    };
+    parsed
+        .encoding
+        .as_ref()
+        .is_none_or(is_utf8)
+        .then_some(parsed)
+}
+
 /// Whether a commit can have what is shown of `object`: a text says it, and a size alone does not.
 pub(super) fn is_possible(object: &Shown) -> bool {
     let text = object.text.as_ref();
-    text.is_none_or(|text| payload::parse(text.as_bytes()).is_ok())
+    text.is_none_or(|text| parse(text.as_bytes()).is_some())
 }
 
 /// What a person is shown of the commit that `bytes` are.
 ///
 /// # Errors
-/// [`Failure::Invalid`] if they are none, or have anything beside it, or are too many.
+/// [`Failure::Invalid`] if they are none, or have anything beside it, or are too many, or if git
+/// would show it in another encoding than UTF-8.
 pub(super) fn read(bytes: &[u8]) -> Result<Call, Failure> {
-    payload::parse(bytes).map_err(|_| Failure::Invalid)?;
+    parse(bytes).ok_or(Failure::Invalid)?;
     let shown = Call::Commit {
         object: Shown::of(bytes),
     };
