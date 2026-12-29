@@ -14,7 +14,7 @@ machine holds no reusable target SSH key, API token or target password.
 It authenticates with an agent key or an explicitly enrolled
 [trusted device](docs/trusted-devices.md). The exception is a [GitHub token](#github-tokens), which the agent holds for an hour.
 
-The [project page](https://caldrin-dev.github.io/warden/) shows the flow, the
+The [project page](https://warden.caldrin.dev/) shows the flow, the
 use cases and how to start.
 
 <img src="docs/design/mockups/approve-iphone-light.png" alt="The approve page on a phone: the agent, the access with a read-only badge, the goal, the fingerprint, the grant window and the Approve and Deny buttons" width="320">
