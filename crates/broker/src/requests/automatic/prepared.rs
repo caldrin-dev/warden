@@ -192,11 +192,14 @@ async fn store_versions(
                             generation = automatic_rules.generation + 1, state = 'enabled'
                          WHERE $7 OR automatic_rules.state = 'enabled'",
         )
-        .bind(write.id.as_str()).bind(scope.holder())
+        .bind(write.id.as_str())
+        .bind(scope.holder())
         .bind(slot)
         .bind(extras)
         .bind(write.revision)
-        .bind(file::initial_limit(scope)?).bind(is_by_passkey).bind(scope.app().map(Id::as_str))
+        .bind(file::initial_limit(scope)?)
+        .bind(is_by_passkey)
+        .bind(scope.app().map(Id::as_str))
         .execute(&mut *conn)
         .await?;
         if enabled.rows_affected() != 1 {

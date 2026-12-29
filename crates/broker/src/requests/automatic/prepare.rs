@@ -40,17 +40,14 @@ impl Requests {
         if pending.is_some_and(|view| matches!(view.destination, Destination::TrustedApp(_))) {
             return Err(RequestError::PasskeyEachTime);
         }
-
         let now = self.clock.now();
         let mut existing = if let Some(id) = &input.replace {
             if pending.is_some() || input.repositories.len() > 1 {
                 return Err(refused("edit one rule at a time"));
             }
-            {
-                let rule = self.automatic_rule(id).await?;
-                rule.check_has_form()?;
-                Some(rule)
-            }
+            let rule = self.automatic_rule(id).await?;
+            rule.check_has_form()?;
+            Some(rule)
         } else {
             None
         };
