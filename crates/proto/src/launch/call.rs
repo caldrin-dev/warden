@@ -29,8 +29,8 @@ pub use shown::Shown;
 
 use checks::{
     branch, check_branch, check_command, check_commit, check_headers, check_method, check_object,
-    check_pack, check_path, check_query, check_right, check_service_query, command, commit,
-    headers, method, object, pack, path, query, right, service_query, wait,
+    check_pack, check_path, check_query, check_right, check_service_query, checked, command,
+    commit, headers, method, object, pack, path, query, right, service_query, wait,
 };
 
 #[cfg(test)]
@@ -288,6 +288,57 @@ pub struct CreateCall {
     pub call: Call,
     /// SHA-256 of the exact bytes that the app hands over once the call is approved.
     pub digest: Digest,
+    /// Left out if it is [`WithoutRule::Ask`], as by an app that does not know the field.
+    #[serde(default, skip_serializing_if = "WithoutRule::is_ask")]
+    pub without_rule: WithoutRule,
+}
+
+/// What becomes of a call that no rule of the owner approves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WithoutRule {
+    /// The owner is asked.
+    #[default]
+    Ask,
+    /// It is refused at once, for an app that nobody waits at.
+    Refuse,
+}
+
+impl WithoutRule {
+    #[must_use]
+    pub fn is_ask(&self) -> bool {
+        *self == Self::Ask
+    }
+}
+
+/// Asks what would become of calls if they were asked for now. Nobody is asked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckCalls {
+    pub project: Id,
+    /// The session that would ask. Without one, no rule for one session covers a call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<Id>,
+    pub repository: RepoName,
+    /// 1 to 20 of them, each looked at by itself.
+    #[serde(deserialize_with = "checked")]
+    pub calls: Vec<CallAction>,
+}
+
+/// What would become of one call of [`CheckCalls`]. It promises nothing: a rule can be stopped or
+/// used up before the call is asked for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckedCall {
+    /// Whether a rule would approve it.
+    pub covered: bool,
+    /// That rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule: Option<Id>,
+    /// Why none would. Neither this nor a rule is there for a call that is not taken at all, whoever
+    /// approves it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<RefusedCall>,
 }
 
 /// What became of a call that was asked for.
@@ -320,6 +371,8 @@ pub enum Decided {
 pub enum RefusedCall {
     /// The project may not ask for it.
     NotEnrolled,
+    /// No rule approves it, and its app said [`WithoutRule::Refuse`].
+    NoRule,
 }
 
 /// Names a call that was asked for.

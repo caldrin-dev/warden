@@ -5,7 +5,8 @@
 //! bearer key (see [`AuthedAgent`]). `/v1/apps/self` and `/v1/approver/*`
 //! take a trusted app instead, and only that (`identity::TrustedApp`), the
 //! second with a role (`identity::WithRole`). `/v1/launch/register` and
-//! `/v1/launch/close` take an agent, or such an app with a role.
+//! `/v1/launch/close` take an agent, or such an app with a role, and `/v1/launch/check` only the
+//! app.
 //! `/v1/launch/renew`, `/v1/launch/describe` and `/v1/launch/use/{operation}` take
 //! the credential of an app's launch (`launch::auth`), and
 //! `/v1/launch/{close,create,status,cancel}` take it as well as an agent. Every route refuses requests that came through Tailscale Funnel ([`refuse_funnel`]).
@@ -205,6 +206,11 @@ fn launch_routes(
             // checks the clock itself, to tell an app of it with a code.
             ending(post(launch::call::create), PROXY_BODY_LIMIT)
                 .layer(Extension(launch::call::asked_bodies())),
+        )
+        .route(
+            "/v1/launch/check",
+            // 20 calls with the longest paths are longer than other bodies.
+            agent(post(launch::call::check), launch::call::CREATE_LIMIT),
         )
         .route(
             "/v1/launch/deploy",

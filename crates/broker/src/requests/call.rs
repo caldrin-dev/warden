@@ -7,13 +7,14 @@
 
 use sqlx::Row as _;
 use warden_broker_proto::launch::call::{
-    Call as CallShown, CallAccess, CreateCall, Decided, RefusedCall,
+    Call as CallShown, CallAccess, CreateCall, Decided, RefusedCall, WithoutRule,
 };
 use warden_broker_proto::operation::{Digest, Operation, Principal, Scope as CallScope};
 use warden_broker_proto::{Access, CreateRequest, Goal, Id, Window};
 
-use super::automatic::Rule;
+use super::automatic::{AskedCall, Purpose, Rule};
 use super::call_by_rule::{Covered, rule_of, rule_of_call};
+use super::call_decision::{Judged, Judging};
 use super::call_limits::{Admitted, CallLimit, Refused};
 use super::insert::{AskedBy, Attached, Call};
 use super::operation::slot;
@@ -23,7 +24,7 @@ use crate::AppState;
 use crate::api::launch::{AppCall, AppLaunch};
 use crate::audit::AuditError;
 use crate::launcher::call::Bound;
-use crate::launcher::call::destination::{NoDestination, destination_to_ask};
+use crate::launcher::call::destination::{NoDestination, Sent, destination_to_ask};
 use crate::launcher::enrolment::{self, Enrolled, Enrolment};
 use crate::launcher::words::summary;
 use crate::load::AppLookups;
@@ -78,19 +79,12 @@ impl From<NoDestination> for NotAsked {
     }
 }
 
-/// What lets a project ask for a call.
-#[derive(Clone, Copy)]
-struct LetBy<'a> {
-    enrolment: &'a Enrolment,
-    /// The row of it that the ledger names.
-    row: &'a Enrolled,
-}
-
 /// A call that its project may ask for by `row`, at `now`.
 #[derive(Clone, Copy)]
 struct Asking<'a> {
     state: &'a AppState,
     launch: &'a AppLaunch,
+    /// The row of the enrolment that the ledger names.
     row: &'a Enrolled,
     call: &'a CallShown,
     access: &'a CallAccess,
@@ -216,23 +210,17 @@ impl Requests {
         let mut conn = self.pool.acquire().await.map_err(RequestError::from)?;
         let enrolment = enrolment::read(&mut conn, &app.id, launch.project()).await?;
         drop(conn);
-        let action = asked.call.action();
-        let let_by = enrolment.as_ref().and_then(|enrolment| {
-            let row = enrolment.covers(&asked.repository, &action).ok()?;
-            Some(LetBy { enrolment, row })
-        });
-        let Some(let_by) = let_by else {
-            self.record_refused_call(&app, Refused::NOT_ENROLLED).await;
-            return Ok(Decided::Refused {
-                reason: RefusedCall::NotEnrolled,
-            });
-        };
         let again = named.clone();
         let failure = match self
-            .ask_for_call(state, launch, lookups, let_by, asked, named)
+            .ask_for_call(state, launch, lookups, enrolment.as_ref(), asked, named)
             .await
         {
             Err(NotAsked::Failed(e)) => e,
+            Ok(Decided::Refused { reason }) => {
+                self.record_refused_call(&app, Refused::because(reason))
+                    .await;
+                return Ok(Decided::Refused { reason });
+            }
             done => return done,
         };
         // The same call may have been asked for at the same time, and this one was then refused for
@@ -333,20 +321,47 @@ impl Requests {
         }
     }
 
-    /// Ask the owner for `asked`, which the project may ask for by `row` of `enrolment`. The limits
-    /// come first, then the backend is read.
+    /// Have a rule approve `asked` if one covers it, and ask the owner if not, unless the app wants it
+    /// refused then or its project may not ask for it by `enrolment`.
     async fn ask_for_call(
         &self,
         state: &AppState,
         launch: &AppLaunch,
         lookups: &AppLookups,
-        LetBy { enrolment, row }: LetBy<'_>,
+        enrolment: Option<&Enrolment>,
         asked: CreateCall,
         named: Named,
     ) -> Result<Decided, NotAsked> {
+        let refused = |reason| Ok(Decided::Refused { reason });
         let app = launch.app();
         let now = self.clock.usable_now();
         let now = now.ok_or(RequestError::Internal("no clock for a call"))?;
+        let judging = Judging {
+            state,
+            lookups,
+            enrolment,
+            now,
+            purpose: Purpose::Ask,
+        };
+        let action = asked.call.action();
+        let to_judge = AskedCall {
+            app: &app.id,
+            project: launch.project(),
+            session: Some(launch.session()),
+            repository: &asked.repository,
+            repository_id: None,
+            action: &action,
+        };
+        let judged = self.judge(judging, to_judge, Sent::of(&asked.call));
+        let (row, by_rule) = match judged.await? {
+            Judged::NotEnrolled => return refused(RefusedCall::NotEnrolled),
+            Judged::NoRule(row) => (row, None),
+            Judged::Covered {
+                by,
+                rule,
+                destination,
+            } => (by, Some((*rule, destination))),
+        };
         let access = CallAccess {
             app: app.id.clone(),
             project: launch.project().clone(),
@@ -355,7 +370,7 @@ impl Requests {
             repository_id: row.repository_id,
             session: launch.session().clone(),
             generation: launch.generation().clone(),
-            action: asked.call.action(),
+            action,
             digest: asked.digest,
         };
         let asking = Asking {
@@ -367,12 +382,33 @@ impl Requests {
             named: &named,
             now,
         };
-        if let Some(rule) = self.rule_for_launch_call(&access, enrolment).await?
-            && self.take_call_of(&rule).await?
-            && let Some(approved) = self.by_rule(asking, lookups, rule).await?
+        if let Some((rule, destination)) = by_rule
+            && let Some(approved) = self.by_rule(asking, rule, destination).await?
         {
             return Ok(approved);
         }
+        match asked.without_rule {
+            WithoutRule::Ask => self.ask_the_owner(asking, lookups).await,
+            WithoutRule::Refuse => refused(RefusedCall::NoRule),
+        }
+    }
+
+    /// Have the call wait for the owner, and ring. The limits come first, then the backend is read.
+    async fn ask_the_owner(
+        &self,
+        asking: Asking<'_>,
+        lookups: &AppLookups,
+    ) -> Result<Decided, NotAsked> {
+        let Asking {
+            state,
+            launch,
+            row,
+            call,
+            access,
+            named,
+            now,
+        } = asking;
+        let app = launch.app();
         let capacity = self.reviews.reserve_app(&app.id, now, named.size);
         let capacity = capacity.ok_or(RequestError::CallLimited(CallLimit::Held))?;
         let admitted = self
@@ -386,7 +422,8 @@ impl Requests {
                 return Err(RequestError::CallLimited(CallLimit::Lookups(full)).into());
             }
         };
-        let destination = destination_to_ask(state, &access.repository, &asked.call).await;
+        let (action, sent) = (&access.action, Sent::of(call));
+        let destination = destination_to_ask(state, &access.repository, action, sent).await;
         drop(lookup);
         let destination = destination?;
         // Nobody waits for it once its launch is over.
@@ -397,50 +434,41 @@ impl Requests {
             request: asking.request()?,
             held: AppCall::new(
                 op,
-                asked.call,
+                call.clone(),
                 destination.address,
                 destination.signer,
                 waits_until,
                 capacity,
             ),
             app,
-            named,
+            named: named.clone(),
             admitted,
-            access,
+            access: access.clone(),
         };
         let this = self.clone();
         // Insert and ring as one detached unit, as for any other request.
         Ok(detached(&self.background, async move { this.store_call(new).await }).await?)
     }
 
-    /// Have `rule`, which covers the call, approve it if the call still goes where the rule says. If
-    /// not, the rule is stopped for review. `None` if the owner has to be asked.
+    /// Have `rule`, which covers the call and is for its `destination`, approve it. `None`, with
+    /// nothing stored, if the rule was stopped meanwhile.
     async fn by_rule(
         &self,
         asking: Asking<'_>,
-        lookups: &AppLookups,
         rule: Rule,
-    ) -> Result<Option<Decided>, NotAsked> {
-        let (state, access) = (asking.state, asking.access);
-        let lookup = lookups.begin(&access.app, asking.now);
-        let lookup = lookup.map_err(|full| RequestError::CallLimited(CallLimit::Lookups(full)))?;
-        let destination = destination_to_ask(state, &access.repository, asking.call).await;
-        drop(lookup);
-        let destination = destination?.digest;
-        let Some(rule) = self.rule_going_to(rule, &destination).await? else {
-            return Ok(None);
-        };
+        destination: Digest,
+    ) -> Result<Option<Decided>, RequestError> {
         let ends = asking.now.saturating_add(LIVE_SECS);
         let ends = ends.min(rule.scope.expires_at.unwrap_or(i64::MAX));
         let covered = Covered {
             op: asking.bind(destination, ends)?,
             app: asking.launch.app(),
             named: asking.named.clone(),
-            access: access.clone(),
+            access: asking.access.clone(),
             request: asking.request()?,
             rule,
         };
-        Ok(self.approve_covered(state, covered).await?)
+        self.approve_covered(asking.state, covered).await
     }
 
     async fn store_call(&self, new: NewCall) -> Result<Decided, RequestError> {

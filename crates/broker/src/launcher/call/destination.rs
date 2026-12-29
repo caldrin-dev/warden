@@ -77,19 +77,56 @@ pub(crate) struct Destination {
     pub(crate) signer: Option<String>,
 }
 
-/// Where `call` on `repository` would go, by what the backend has now. A service must take the call:
-/// what it refuses would be refused after the owner approved it.
+/// What a service is sent beside the method and the path, by which it can refuse a call.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Sent<'a> {
+    pub(super) query: &'a str,
+    pub(super) headers: &'a [(String, String)],
+    /// The size of the body.
+    pub(super) bytes: u64,
+}
+
+impl<'a> Sent<'a> {
+    /// That of `call`: nothing if it is to no service.
+    pub(crate) fn of(call: &'a Call) -> Self {
+        match call {
+            Call::Api {
+                query,
+                headers,
+                body,
+                ..
+            } => Self {
+                query,
+                headers,
+                bytes: body.bytes,
+            },
+            Call::Github { .. }
+            | Call::Fetch {}
+            | Call::PushRefs {}
+            | Call::Push { .. }
+            | Call::Ssh { .. }
+            | Call::Commit { .. } => Self::default(),
+        }
+    }
+}
+
+/// Where a call of `repository` that does `action` would go, by what the backend has now. A service
+/// must take it with what is `sent`: what it refuses would be refused after the owner approved it.
 ///
 /// # Errors
 /// [`NoDestination`].
 pub(crate) async fn destination_to_ask(
     state: &AppState,
     repository: &RepoName,
-    call: &Call,
+    action: &CallAction,
+    sent: Sent<'_>,
 ) -> Result<Destination, NoDestination> {
     let api = state.github.base();
-    match call {
-        Call::Github { .. } | Call::Fetch {} | Call::PushRefs {} | Call::Push { .. } => {
+    match action {
+        CallAction::Github { .. }
+        | CallAction::Fetch {}
+        | CallAction::PushRefs {}
+        | CallAction::Push { .. } => {
             let reading = state.backend.github_app(repository.owner());
             let app = in_time(reading).await.map_err(|e| match e {
                 PolicyError::NoGithubApp => NoDestination::NoApp,
@@ -97,44 +134,41 @@ pub(crate) async fn destination_to_ask(
             })?;
             let policy = app.policy().destination_digest();
             Ok(Destination {
-                digest: destination(api, &call.action(), &policy),
+                digest: destination(api, action, &policy),
                 address: None,
                 signer: None,
             })
         }
-        Call::Api {
+        CallAction::Api {
             service,
             method,
             path,
-            query,
-            headers,
-            body,
         } => {
             let policy = in_time(service::policy(state, service)).await?;
             let policy = policy.ok_or(NoDestination::NoService)?;
             let most = state.config.proxy.max_request_bytes;
-            service::check_taken(&policy, (method, path, query, headers), body, most)
+            service::check_taken(&policy, (method, path), sent, most)
                 .map_err(NoDestination::Refused)?;
             Ok(Destination {
-                digest: destination(api, &call.action(), &policy.destination_digest()),
+                digest: destination(api, action, &policy.destination_digest()),
                 address: Some(policy.origin.ascii_serialization()),
                 signer: None,
             })
         }
-        Call::Ssh { target, user, .. } => {
+        CallAction::Ssh { target, user } => {
             let found = in_time(ssh::target(state, target, user)).await?;
             let found = found.ok_or(NoDestination::NoTarget)?;
             Ok(Destination {
-                digest: destination(api, &call.action(), &found.destination_digest()),
+                digest: destination(api, action, &found.destination_digest()),
                 address: Some(host_and_port(&found.host, found.port)),
                 signer: None,
             })
         }
-        Call::Commit { .. } => {
+        CallAction::Commit {} => {
             let found = in_time(commit::policy_and_signer(state)).await?;
             let (policy, signer) = found.ok_or(NoDestination::NoKey)?;
             Ok(Destination {
-                digest: destination(api, &call.action(), &policy.destination_digest()),
+                digest: destination(api, action, &policy.destination_digest()),
                 address: Some(policy.key_fingerprint),
                 signer,
             })

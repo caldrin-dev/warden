@@ -23,6 +23,7 @@ const ENVELOPE: &str = include_str!("../../../../../fuzz/seeds/proxy_operation/c
 
 mod commit;
 mod git;
+mod never_ask;
 mod service;
 mod ssh;
 

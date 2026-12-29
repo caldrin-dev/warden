@@ -28,19 +28,21 @@ use crate::load::{AppBodies, AppBody, AppCommands, AppLookups, LaunchWaits, Wait
 use crate::requests::{NamedCall, NotAsked, RequestError};
 use crate::upstream::failure::Failure;
 
+mod check;
 mod commit;
 mod git;
 mod service;
 mod ssh;
 mod using;
 
+pub(in crate::api) use check::check;
 pub(in crate::api) use using::{UsePlaces, use_call};
 
 /// The longest payload that is described, as for a delegate.
 const DESCRIBE_LIMIT: usize = PROXY_BODY_LIMIT;
 
 /// The longest description of a call that is asked for: a body is shown up to 8 KiB.
-const CREATE_LIMIT: usize = 64 * 1024;
+pub(in crate::api) const CREATE_LIMIT: usize = 64 * 1024;
 
 /// The bytes of payloads that are described at once, as of those that delegates have classified.
 const DESCRIBED_AT_ONCE: usize = 8 * 1024 * 1024;

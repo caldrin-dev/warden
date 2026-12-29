@@ -5,6 +5,7 @@
 use warden_broker_proto::SecretName;
 use warden_broker_proto::launch::call::{Call, Shown};
 
+use super::destination::Sent;
 use super::{MAX_BODY, is_sized};
 use crate::AppState;
 use crate::launcher::enrolment;
@@ -36,21 +37,21 @@ pub(super) fn is_possible(path: &str, body: &Shown) -> bool {
     fits && is_sized(body) && enrolment::path(path)
 }
 
-/// Refuse a call that would not be sent once it is approved: its method, its path, its query and its
-/// headers, with a `body` of which at most `most` bytes are sent.
+/// Refuse a call that would not be sent once it is approved: its method, its path, and what is `sent`
+/// with it, of whose body at most `most` bytes are taken.
 ///
 /// # Errors
 /// The first rule of the `policy` that it breaks.
 pub(super) fn check_taken(
     policy: &ApiSecretPolicy,
-    (method, path, query, headers): (&str, &str, &str, &[(String, String)]),
-    body: &Shown,
+    (method, path): (&str, &str),
+    sent: Sent<'_>,
     most: usize,
 ) -> Result<(), Refusal> {
-    let query = (!query.is_empty()).then(|| query.to_owned());
-    let without_body = api::Call::new(query, headers.to_vec());
+    let query = (!sent.query.is_empty()).then(|| sent.query.to_owned());
+    let without_body = api::Call::new(query, sent.headers.to_vec());
     api::prepare(policy, method, path, without_body, most)?;
-    if usize::try_from(body.bytes).is_ok_and(|bytes| bytes <= most) {
+    if usize::try_from(sent.bytes).is_ok_and(|bytes| bytes <= most) {
         Ok(())
     } else {
         Err(Refusal::Body(format!("exceeds {most} bytes")))

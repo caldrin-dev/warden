@@ -64,6 +64,10 @@ pub struct CallsRefused {
     /// when there are none, as in the entries that had no such count.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mismatched: Option<NonZeroU64>,
+    /// Refused because no rule approves them and the app wants nobody asked. Left out when there
+    /// are none, as above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_rule: Option<NonZeroU64>,
 }
 
 /// The fields of [`super::AuditEvent::LaunchCommitSigned`].

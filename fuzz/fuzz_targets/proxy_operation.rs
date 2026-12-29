@@ -4,7 +4,8 @@
 #![no_main]
 use libfuzzer_sys::fuzz_target;
 use warden_broker_proto::launch::call::{
-    Call, CallAccess, CallReference, CallStatus, CreateCall, Decided, Shown,
+    Call, CallAccess, CallReference, CallStatus, CheckCalls, CheckedCall, CreateCall, Decided,
+    Shown,
 };
 use warden_broker_proto::operation::{Operation, Principal};
 
@@ -27,6 +28,10 @@ fuzz_target!(|data: &[u8]| {
     read!(CallAccess, data);
     read!(Decided, data);
     read!(CallStatus, data);
+    read!(CheckedCall, data);
+    if let Some(check) = read!(CheckCalls, data) {
+        assert!((1..=20).contains(&check.calls.len()));
+    }
     if let Some(reference) = read!(CallReference, data) {
         assert!(reference.wait <= 30);
     }
