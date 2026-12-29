@@ -71,15 +71,15 @@ fn nas_pinned(sshd: &Sshd, host_key: PublicKey) -> SshTarget {
 
 /// A broker whose relay target `nas` is an `sshd` logging in the current
 /// user with a fresh key, and whose relay listens on loopback.
-struct Setup {
-    broker: TestBroker,
+pub(crate) struct Setup {
+    pub(crate) broker: TestBroker,
     sshd: Sshd,
     relay: SocketAddr,
     /// The relay target's onward login key (the credential).
     onward: PrivateKey,
 }
 
-async fn key_target() -> Setup {
+pub(crate) async fn key_target() -> Setup {
     key_target_with(&RelayLimits::default()).await
 }
 
@@ -149,12 +149,12 @@ async fn password_target() -> (TestBroker, Sshd, SocketAddr, Zeroizing<String>) 
 }
 
 /// An agent holding an approved relay grant for `nas`.
-struct Agent {
-    key: PrivateKey,
-    grant_id: Id,
+pub(crate) struct Agent {
+    pub(crate) key: PrivateKey,
+    pub(crate) grant_id: Id,
 }
 
-async fn approved_agent(broker: &TestBroker, name: &str) -> Agent {
+pub(crate) async fn approved_agent(broker: &TestBroker, name: &str) -> Agent {
     broker.add_agent(name).await;
     let key = random_key();
     let request = CreateRequest {
@@ -370,7 +370,7 @@ fn russh_key(key: &PrivateKey) -> PrivateKeyWithHashAlg {
     PrivateKeyWithHashAlg::new(Arc::new(key), None)
 }
 
-struct Connected {
+pub(crate) struct Connected {
     handle: client::Handle<Client>,
 }
 
@@ -455,7 +455,10 @@ async fn reply_keeping_stderr(
 const HELD_FOR: Duration = HANG.saturating_mul(3);
 
 /// A session holding the relay open until its channel is dropped.
-async fn hold_session(s: &Setup, key: &PrivateKey) -> (Connected, russh::Channel<client::Msg>) {
+pub(crate) async fn hold_session(
+    s: &Setup,
+    key: &PrivateKey,
+) -> (Connected, russh::Channel<client::Msg>) {
     let c = login(&s.broker, s.relay, TARGET, key).await;
     let mut channel = c.handle.channel_open_session().await.unwrap();
     channel

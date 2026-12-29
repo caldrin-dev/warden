@@ -2,12 +2,14 @@
 //! writes more than warden reads.
 
 use futures_util::future::join_all;
+use warden_broker::relay::RelayLimits;
 use warden_broker::testkit::upstream::Gate;
 
 use super::super::git::limits::every_place_is_free;
 use super::super::git::may_fetch;
 use super::super::github::at_github;
 use super::*;
+use crate::relay::{approved_agent, hold_session, key_target};
 
 /// The most that a command may write to its output and its errors together.
 const MOST: usize = 4 * 1024 * 1024;
@@ -69,6 +71,31 @@ async fn a_command_without_a_free_session_keeps_its_approval() {
     let answer = hand_over(&broker, &other_launch, second.0.as_str(), second.1).await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
     assert_eq!(logins(&host.sshd.log()), 2);
+}
+
+/// An app chooses the generation of its launch, so it can be the ID of an agent's relay grant. The
+/// sessions of that grant leave the launch its places all the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_launch_does_not_share_the_places_of_a_relay_grant() {
+    let relay = key_target().await;
+    let host = Host::start();
+    host.logs_in(&relay.broker, host.here());
+    let user = current_user();
+    // Before the agent asks: how an app is trusted reads the oldest notification.
+    let entries = json!([may_run(&user)]);
+    let launcher = TestLauncher::new(&relay.broker, APP, &entries).await;
+    let agent = approved_agent(&relay.broker, "bot").await;
+    let mut registration = launcher.registration(&Id::random());
+    registration["generation"] = json!(agent.grant_id);
+    let launch = launcher.register_as(&registration).await;
+    // All that one grant may hold.
+    let mut held = Vec::new();
+    for _ in 0..RelayLimits::default().max_sessions_per_grant {
+        held.push(hold_session(&relay, &agent.key).await);
+    }
+    let (operation, bytes) = approved(&relay.broker, &launch, &user, "exit 0").await;
+    let answer = hand_over(&relay.broker, &launch, operation.as_str(), bytes).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
 }
 
 /// Two of one app and four of all apps run at once. None of them holds the room of a call that is

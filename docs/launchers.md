@@ -30,7 +30,7 @@ API, one request of a [git fetch](#fetching-with-git) or a [git push](#pushing-w
   permissions. The query, the headers and the body are not kept. A command is named by its user and its target alone, as
   `ssh deploy@build-host`: the command and its input are not kept. For an approval that was used it says what became of the call, in the words
   for the calls of agents: `Completed`, or what GitHub or the service answered instead; for a command, `The command ended
-  with exit code 3`; `Not sent: …`; or that the outcome is
+  with exit code 3`; `Not sent: …`, or `The command never started: …` for a command; or that the outcome is
   unknown.
 
 The launcher can withdraw its call, and a call also ends [in other ways](#watching-and-withdrawing-a-call). Removing the
@@ -484,6 +484,7 @@ The limits, beside [those on reading the backend](#registering):
   (`WARDEN_RELAY_MAX_SESSIONS_PER_DAY`), counted for each app.
 - **2 commands of one app running at once**, over all its launches, and 4 of all apps, until they end or warden closes
   their connection. They have these places for themselves, so long commands never keep an app from its other calls.
+  So two apps with 2 long commands each keep every other app from running one, for up to 5 minutes.
   Each also takes one of the places for relayed sessions (`WARDEN_RELAY_MAX_SESSIONS`), which the sessions of agents
   take too, so a command can find no place although fewer than 4 run.
 - **16 MiB of git requests of one app**, and 32 MiB of all, until git has answered them. A request counts with the

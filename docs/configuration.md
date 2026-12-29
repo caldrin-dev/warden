@@ -73,7 +73,7 @@ proxy is not supported for these connections.
 | `WARDEN_RELAY_PUBLIC_ADDR` | unset | Where agents reach the SSH relay, `host:port`. Unset turns the relay off: requests for relay targets are refused. |
 | `WARDEN_RELAY_LISTEN` | `127.0.0.1:2222` | The SSH relay listener. Used only when `WARDEN_RELAY_PUBLIC_ADDR` is set. |
 | `WARDEN_RELAY_HOST_KEY_FILE` | | Required with `WARDEN_RELAY_PUBLIC_ADDR`: the file with the relay's SSH host key, which warden only reads. See [The relay's host key](#the-relays-host-key). |
-| `WARDEN_RELAY_MAX_SESSIONS` | `16` | Relayed sessions open at once, 1 to 1024. Each grant may hold 4. |
+| `WARDEN_RELAY_MAX_SESSIONS` | `16` | Relayed sessions open at once, 1 to 1024. Each grant may hold 4. The [commands of trusted apps](launchers.md#running-a-command-over-ssh) take up to 4 of these places, so at 4 or less they can take all of those of the agents. |
 | `WARDEN_RECEIPT_KEY_FILE` | unset | The file with the broker's receipt key, which warden only reads. Unset, approver devices are off. See [The receipt key](#the-receipt-key). |
 | `RUST_LOG` | `info` | Log filter, in [`tracing` `EnvFilter`](https://docs.rs/tracing-subscriber/latest/tracing_subscriber/filter/struct.EnvFilter.html) syntax. Above `info`, dependencies log too, and warden does not control what they say: keep the default in production. |
 
