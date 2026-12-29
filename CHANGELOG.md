@@ -6,6 +6,16 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- The broker can end the launches of a trusted app with the role `launcher`. The documented grants of 0.39.0
+  lacked one, so closing such a launch failed, one whose lease was over was never closed, and you could not remove
+  an app, or its role, while it had an open launch. **Only installations that trust an app with the role
+  `launcher` are affected.** An existing database needs `GRANT UPDATE (is_open)` on `proxy_launches` for the
+  service role, once, while the broker runs: see [If you already run
+  0.39.0](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#if-you-already-run-0390). `warden-server doctor` now fails `audit.access` without it, and
+  names the statement.
+
 ## [0.39.0] - 2026-12-28
 
 **Schedule a stopped upgrade.** Stop the broker, back up the database, apply migrations 0012 to
