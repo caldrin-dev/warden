@@ -256,7 +256,7 @@ its own.
 
 The `approved` entry of a call that a rule approved has `rule_id` and `revision`, and no
 `passkey_id`. So has the `deployment-approved` entry of each step of a deployment that a rule
-approved.
+approved. The `consumed` entry of a launcher's call that a rule approved also has them.
 
 While the server's clock is wrong, only the owner's **Revoke**, the end of a rule, the agent's
 cancellation and, for the call of a launcher, the removal of the approver device that approved it

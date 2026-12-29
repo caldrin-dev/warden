@@ -9,7 +9,7 @@ use crate::requests::automatic::{CallPermission, CallReach, CallScope};
 pub(crate) const SAVED_WITH_A_CALL: &str = "this rule is for the calls of a launcher, so it is \
                                             saved only when you approve such a call. To change \
                                             it, pause or remove it: the launcher's next such call \
-                                            then asks you";
+                                            then asks you, unless another rule covers it";
 
 /// In which of the places that a rule can reach it covers a call, if it is for more than one
 /// repository.

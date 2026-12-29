@@ -71,11 +71,35 @@ impl Requests {
     /// # Errors
     /// Storage failures.
     pub(crate) async fn listed_rules(&self) -> Result<RuleList, RequestError> {
-        let rows = sqlx::query(rules_where!(
+        self.rules_from(rules_where!(
             "state != 'deleted' ORDER BY agent, repository, extras"
         ))
-        .fetch_all(&self.pool)
-        .await?;
+        .await
+    }
+
+    /// The rules of agents that are not deleted. Those for the calls of an app are left out:
+    /// nothing that needs every rule of agents needs them, so a damaged one stops none of it.
+    ///
+    /// # Errors
+    /// Storage failures.
+    pub(super) async fn listed_agent_rules(&self) -> Result<RuleList, RequestError> {
+        self.rules_from(rules_where!(
+            "state != 'deleted' AND launcher_app IS NULL ORDER BY agent, repository, extras"
+        ))
+        .await
+    }
+
+    /// The rules for a decision that needs every one of agents.
+    ///
+    /// # Errors
+    /// Storage failures or such a rule that cannot be read, unless its agent is revoked.
+    pub(super) async fn automatic_rules(&self) -> Result<Vec<Rule>, RequestError> {
+        let rules = self.listed_agent_rules().await?;
+        rules.failure().map_or(Ok(rules.readable), Err)
+    }
+
+    async fn rules_from(&self, query: &'static str) -> Result<RuleList, RequestError> {
+        let rows = sqlx::query(query).fetch_all(&self.pool).await?;
         let mut rules = RuleList::default();
         for row in &rows {
             match Rule::from_row(row) {
@@ -84,14 +108,5 @@ impl Requests {
             }
         }
         Ok(rules)
-    }
-
-    /// The rules for a decision that needs every one of them.
-    ///
-    /// # Errors
-    /// Storage failures or a rule that cannot be read, unless its agent is revoked.
-    pub(super) async fn automatic_rules(&self) -> Result<Vec<Rule>, RequestError> {
-        let rules = self.listed_rules().await?;
-        rules.failure().map_or(Ok(rules.readable), Err)
     }
 }

@@ -242,7 +242,7 @@ impl Requests {
         let _pass = self.file_pass.lock().await;
         // The rules first: one approved from a newer file than the one read here
         // then has another generation, and is left alone.
-        let rules = self.listed_rules().await?;
+        let rules = self.listed_agent_rules().await?;
         let entries = read(path).await;
         // What one that cannot be read allows cannot be compared with the file.
         let mut failed = rules.failure();
