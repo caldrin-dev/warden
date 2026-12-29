@@ -1,5 +1,5 @@
-//! A call that waits and that the broker holds, as the route makes it: only the passkey on its own page
-//! approves it, and whoever waits for it hears of any end.
+//! A call that waits and that the broker holds, as the route makes it: only the owner approves it, by
+//! what the page or an approver device showed, and whoever waits for it hears of any end.
 
 use super::*;
 use crate::approver_decisions::refused_by_device;
@@ -25,7 +25,7 @@ async fn approved(broker: &TestBroker) -> i64 {
 }
 
 #[tokio::test]
-async fn only_the_page_and_the_passkey_approve_a_held_call() {
+async fn nothing_but_a_decision_on_what_was_shown_approves_a_held_call() {
     let broker = TestBroker::new().await;
     broker.add_agent(AGENT).await;
     let screen = screen(&broker, AGENT).await;
@@ -61,10 +61,10 @@ async fn only_the_page_and_the_passkey_approve_a_held_call() {
     let answer = screen.call(&broker, "POST", path, Some(&decision)).await;
     assert!(answer.status.is_client_error(), "{}", answer.body);
 
-    // Nor one that it was given, and signed well.
+    // Nor does one that was given count for another text than the call has.
     let rung = broker.capture.next().await;
     assert!(rung.title.contains("launch-app"), "{}", rung.title);
-    refused_by_device(&broker, &screen, &request, "only with your passkey").await;
+    refused_by_device(&broker, &screen, &request, "reads differently now").await;
     // No rule can be made from it.
     for path in ["automatic", "choose"] {
         let page = broker.get(&format!("/approve/{link}/{path}")).await;

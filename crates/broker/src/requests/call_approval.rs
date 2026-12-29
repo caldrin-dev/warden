@@ -15,7 +15,6 @@ use super::transition::detached;
 use super::{LinkHash, RequestError, Requests, WriteTx, commit_recorded};
 use crate::AppState;
 use crate::api::launch::AppCall;
-use crate::approval::passkeys::Assertion;
 use crate::approver::Proof;
 use crate::launcher::call::Bound;
 use crate::launcher::enrolment;
@@ -90,26 +89,28 @@ async fn standing(
 }
 
 /// Mark the request `id` behind the link hashed as `hash` approved in `tx`, at `now`, if it is the
-/// one of `held`. Returns what it stores of the call.
+/// one of `held`. Returns what it stores of the call. History names the approver device `device`,
+/// if one approved it.
 ///
 /// # Errors
 /// [`RequestError::AlreadyDecided`] if it does not wait any more, and [`RequestError::Corrupt`] if
 /// it is for another call.
 async fn approve_row(
     tx: &mut WriteTx,
-    id: &Id,
-    hash: &str,
+    (id, hash): (&Id, &str),
     held: &AppCall,
+    device: Option<&Id>,
     now: i64,
 ) -> Result<CallAccess, RequestError> {
     let row = sqlx::query(
-        "UPDATE requests SET status = 'approved', decided_at = $1
+        "UPDATE requests SET status = 'approved', decided_at = $1, approver_device_id = $4
          WHERE id = $2 AND approval_token_hash = $3 AND status = 'pending' AND expires_at > $1
          RETURNING launcher_app, dedupe_key, call_nonce, body",
     )
     .bind(now)
     .bind(id.as_str())
     .bind(hash)
+    .bind(device.map(Id::as_str))
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(RequestError::AlreadyDecided)?;
@@ -156,9 +157,9 @@ impl Requests {
 
     /// Approve the pending request `id` behind `link` for `held`, the call that the owner was
     /// shown and which the request stores as `access`: the request, its row in the ledger and the
-    /// audit entry are one commit, made only if the passkey of `assertion` is still enrolled. This
-    /// takes an [`Assertion`], which only a passkey makes, so that no approver device and no rule
-    /// reaches it.
+    /// audit entry are one commit, made only if whoever gave `proof` is still enrolled. No rule
+    /// gives one, so none reaches it. That an approver device decided about this request, and
+    /// showed all of the call, is for the caller to check.
     ///
     /// The broker does not hold the call after that: whoever sends it hands over its bytes, and the
     /// ledger has what they must be.
@@ -172,14 +173,14 @@ impl Requests {
         (link, id): (&LinkHash, &Id),
         held: Arc<AppCall>,
         access: &CallAccess,
-        assertion: Assertion,
+        proof: Proof,
     ) -> Result<(), RequestError> {
         let (this, state) = (self.clone(), state.clone());
         let (link, id) = (link.clone(), id.clone());
         let github = github_app(&state, access).await?;
         detached(&self.background, async move {
             let _change = this.recorded_change.lock().await;
-            let (mut tx, enrolled, events) = Proof::from(assertion)
+            let (mut tx, enrolled, events) = proof
                 .begin_recorded((&this.audit, &this.pool), &*this.clock, |approver| {
                     vec![approved_event(&held.op, &id, approver)]
                 })
@@ -187,7 +188,8 @@ impl Requests {
             // Read after the wait for the write lock: every end of a launch, of a role and of an
             // enrolment takes it, so what holds now holds until the commit.
             let now = this.clock.now();
-            let access = approve_row(&mut tx, &id, link.as_str(), &held, now).await?;
+            let (hash, device) = (link.as_str(), enrolled.approver().device_id());
+            let access = approve_row(&mut tx, (&id, hash), &held, device, now).await?;
             let revision = standing(&mut tx, &state, (&held, &access), &github, now).await?;
             let origin = Origin::Call {
                 request: &id,

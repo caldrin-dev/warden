@@ -10,7 +10,6 @@ use warden_broker_proto::{Access, Fingerprint, Id, Window};
 
 use super::decision::{call_ended, check_policy};
 
-use super::passkeys::Assertion;
 use super::refusal::{Refusal, not_approved, undecidable};
 use super::{DESTINATION_CHANGED, grant, permission, release, trusted_app};
 use crate::AppState;
@@ -58,10 +57,6 @@ impl Checked {
     /// # Errors
     /// The refusal, which for a request without such a text is that only the passkey approves it.
     pub(crate) fn shows(&self, shown: &[u8; 32]) -> Result<(), Refusal> {
-        // No approver device is given one to show, so none can have shown it.
-        if matches!(self.view.destination, Destination::Call(_)) {
-            return Err(Refusal::from(&RequestError::PasskeyOnly));
-        }
         let now = display(&self.view).map_err(|_| Refusal::from(&RequestError::PasskeyOnly))?;
         if now.sha256() == *shown {
             return Ok(());
@@ -198,13 +193,7 @@ pub(crate) async fn record(
     } else if let (Access::Call(access), Destination::Call(held)) =
         (&view.request.access, &view.destination)
     {
-        match proof {
-            Proof::Passkey(assertion) => {
-                let held = held.clone();
-                record_app_call(state, (&link, &view.id), held, access, assertion).await
-            }
-            Proof::Device(_) => Err(RequestError::PasskeyOnly),
-        }
+        record_app_call(state, (&link, &view.id), held.clone(), access, proof).await
     } else {
         let grant = grant::build_grant(state, &view, binding.window, now).await?;
         let grant_id = grant.grant_id.clone();
@@ -242,11 +231,11 @@ async fn record_app_call(
     (link, id): (&LinkHash, &Id),
     held: Arc<AppCall>,
     access: &CallAccess,
-    assertion: Assertion,
+    proof: Proof,
 ) -> Result<Recorded, RequestError> {
     state
         .requests
-        .approve_call(state, (link, id), held, access, assertion)
+        .approve_call(state, (link, id), held, access, proof)
         .await?;
     tracing::info!(request = %id, "the call of an app approved");
     Ok(Recorded {
