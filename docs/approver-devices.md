@@ -167,7 +167,9 @@ change with any version.
   with a body that has only a size and a hash is not shown at all: it [needs the passkey](#getting-a-statement).
   The approval page has the same values under the same labels, and those of the launcher in the same order. Warden's
   own lines do not all stand where they do here: the page has the `warning` right after the call, and the permissions
-  that warden read, with their `detail` lines, after the body.
+  that warden read, with their `detail` lines, after the body. The text has the label of the project and not its ID.
+  Under **Technical details** the page also has the ID of the project, the digest of the operation, the SHA-256 of
+  the bytes of the call, and the IDs of the session and of the launch.
 - The text has no time that passes, so it is the same bytes until the request or its destination
   changes. For GitHub tokens it also changes with the grants of the agent that approving would end.
   It does not name the agent's other grants, which approving leaves as they are.

@@ -308,7 +308,7 @@ sends 8 together gets `429` for most of them. It sends each again, with the same
 | `403` `not_enrolled` | Nothing is enrolled for the project any more. This comes before the body is read, so also for a nonce that was used before |
 | `404` `not_found` | The generation is not the one of the credential |
 | `409` `conflict` | The nonce names another call of the app, also one of another launch, or a call of anybody else that was approved. Ask with a new one |
-| `409` `decided` | The call with this nonce does not wait any more, and has no approval that can be sent. Ask again with a new one |
+| `409` `decided` | The call with this nonce does not wait any more, and has no approval that can be sent. Or it waits, but another app's call with the same nonce was approved, so nobody can approve it. Ask again with a new one |
 | `410` `launch_over` | The launch ended, or the app is no launcher any more |
 | `429` `busy` | A limit below is reached, which `error` names |
 | `503` `unavailable` | Nothing was stored, also while warden's clock is unusable or the secret backend fails or takes longer than 20 seconds. Ask again |
@@ -337,19 +337,22 @@ The notification and **Pending** lead to the page of the call. It says who asks 
 whether the call can modify anything. Then comes what the launcher wrote, each beside a bar and under a label that
 ends in `(from the launcher)`: the call with its method, path and query, the label of the session, the label of the
 project and the body. After that come the permissions that the call needs, and how warden knows them. The
-fingerprint and the buttons stay in view while you read a long call, unless a small screen has no room for them
-beside a warning: then they come last. Warden writes line breaks, invisible characters, controls that change the
+fingerprint and the buttons stay in view while you read a long call. If any part of the call is out of sight beside
+them, a line above the call says "There is more of this call below. Scroll to read it." On a screen that has no room
+for them beside a warning or the start of the call they come last, and that line says so. Warden writes line breaks, invisible characters, controls that change the
 direction of text and wide gaps in the launcher's words as `\u{…}`, so they cannot stand as lines of warden's own.
 
 The body is shown as warden wrote it when it [described the call](#describing-a-call). Of a body that is not shown,
 the page has only its size and SHA-256. It says that what the body does is the launcher's claim, which warden has to
 check before the call is sent. For a GraphQL call that hides its body, the permissions are the launcher's claim too,
-under **Permissions (from the launcher)**, and the call can modify an "unverified scope". For a GraphQL call that
-changes something, or may, warden has not checked yet that what the body names by an ID is in the repository.
+under **Permissions (from the launcher)**, and the call can modify an "unverified scope". The warning in red names
+these permissions, and says that warden has not checked yet that what the call does is in the repository. The page
+says that also of a GraphQL call with its body that changes something, as the body names what it changes by an ID.
 
 Warden does not keep the query and the body. So **Access** and **History**, and **Pending** for a call that warden
-does not hold any more, show the permissions of every GraphQL call as the launcher's claim, also of one whose body
-you saw. Those of any other call come from its method and its path.
+does not hold any more, say of every GraphQL call "May modify: not known without the body", and list its permissions
+as **not confirmed here**. That does not say whether you were shown the body. The permissions of any other call come
+from its method and its path.
 
 **Approving allows this one call, once.** There is no duration, and warden has no rule for the calls of launchers.
 Approve with the passkey on this page, or, for a call that it can [show in
