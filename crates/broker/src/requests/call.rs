@@ -30,7 +30,7 @@ use warden_broker_proto::launch::LIVE_SECS;
 /// Why there is no answer to an app that asks for a call.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum NotAsked {
-    /// Its nonce names another call of the app.
+    /// Its nonce names another call of the app, or one of anybody that was approved.
     #[error("this nonce names another call: use a new one")]
     Conflict,
     /// Its nonce names this very call, which does not wait any more.
@@ -77,6 +77,18 @@ struct NewCall {
 /// Whether the database did not say that it stored what it was given, which it may have.
 fn is_unconfirmed(e: &RequestError) -> bool {
     matches!(e, RequestError::Audit(cause) if AuditError::is_unconfirmed(cause))
+}
+
+/// Whether the ledger has a call with `nonce`, whoever asked for it. It takes no second one, so no
+/// other call by that nonce can be approved.
+pub(super) async fn is_used(
+    db: impl sqlx::PgExecutor<'_>,
+    nonce: &Id,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM proxy_operations WHERE nonce = $1)")
+        .bind(nonce.as_str())
+        .fetch_one(db)
+        .await
 }
 
 impl Requests {
@@ -150,8 +162,13 @@ impl Requests {
             .map_err(RequestError::from)
         };
         let get = |e: sqlx::Error| NotAsked::Failed(e.into());
-        let Some(mut row) = read().await? else {
-            return Ok(None);
+        let mut row = match read().await? {
+            Some(row) => row,
+            None if is_used(&self.pool, &named.nonce).await.map_err(get)? => {
+                // By a call of the app only if that was asked for and approved in between.
+                read().await?.ok_or(NotAsked::Conflict)?
+            }
+            None => return Ok(None),
         };
         let request: Id = parse(&row, "id")?;
         let expires_at: i64 = row.try_get("expires_at").map_err(get)?;

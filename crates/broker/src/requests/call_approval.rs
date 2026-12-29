@@ -10,6 +10,7 @@ use sqlx::{PgConnection, Row as _};
 use warden_broker_proto::launch::call::CallAccess;
 use warden_broker_proto::{Access, CreateRequest, Id};
 
+use super::call::is_used;
 use super::operation::slot;
 use super::transition::detached;
 use super::{LinkHash, RequestError, Requests, WriteTx, commit_recorded};
@@ -33,6 +34,10 @@ pub(crate) const NOT_ENROLLED: &str = "what this project may ask for changed sin
 /// What the owner is told once the GitHub App is another one, or is gone.
 pub(crate) const OTHER_DESTINATION: &str = "the GitHub App that would make this call changed since \
                                             the app asked for it, so nothing was approved";
+
+/// What the owner is told of a call that no approval can be stored for.
+pub(crate) const NONCE_USED: &str = "another call has the nonce of this one and was approved, so \
+                                     this one cannot be: the app has to ask again with a new nonce";
 
 fn refused(why: &str) -> RequestError {
     RequestError::Rejected(why.to_owned())
@@ -84,6 +89,10 @@ async fn standing(
     }
     if fresh.destination != asked.destination || fresh.output != asked.output {
         return Err(refused(OTHER_DESTINATION));
+    }
+    // Apps choose their nonces, and two can wait for the owner with the same one.
+    if is_used(conn, &asked.nonce).await? {
+        return Err(refused(NONCE_USED));
     }
     Ok(row.revision)
 }

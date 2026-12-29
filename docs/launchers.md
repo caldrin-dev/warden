@@ -306,7 +306,7 @@ sends 8 together gets `429` for most of them. It sends each again, with the same
 | `403` `denied` | Warden does not take this call, its permissions or its body are not what warden finds, or a body that is not shown is larger than can be sent |
 | `403` `not_enrolled` | Nothing is enrolled for the project any more. This comes before the body is read, so also for a nonce that was used before |
 | `404` `not_found` | The generation is not the one of the credential |
-| `409` `conflict` | The nonce names another call of the app, also one of another launch |
+| `409` `conflict` | The nonce names another call of the app, also one of another launch, or a call of anybody else that was approved. Ask with a new one |
 | `409` `decided` | The call with this nonce does not wait any more, and has no approval that can be sent. Ask again with a new one |
 | `410` `launch_over` | The launch ended, or the app is no launcher any more |
 | `429` `busy` | A limit below is reached, which `error` names |
@@ -351,8 +351,9 @@ full](approver-devices.md#the-text-an-approver-device-shows), on an approver dev
 shown needs the passkey. You can deny any call on this page or on Pending.
 
 At the moment of the approval, warden checks again that the request still waits, that the launch is live and its app
-still holds the role `launcher`, that the project's enrolment is the one that covered the call, and that the GitHub
-App that would make it is the same. If not, nothing is approved and the page says why.
+still holds the role `launcher`, that the project's enrolment is the one that covered the call, that the GitHub
+App that would make it is the same, and that no approved call has its nonce. If not, nothing is approved and the page
+says why.
 
 **Nothing sends an approved call yet, so an approval gives no access.** An approval lasts 5 minutes: the launcher is
 told `use_before`. It ends sooner if you revoke it on **Access**, if the launcher withdraws it, if the launch ends

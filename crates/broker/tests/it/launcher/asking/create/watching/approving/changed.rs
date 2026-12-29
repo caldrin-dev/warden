@@ -14,6 +14,9 @@ pub(super) const NOT_ENROLLED: &str = "what this project may ask for changed sin
 pub(super) const OTHER_APP: &str = "the GitHub App that would make this call changed since the \
                                     app asked for it, so nothing was approved";
 
+const NONCE_USED: &str = "another call has the nonce of this one and was approved, so this one cannot \
+                          be: the app has to ask again with a new nonce";
+
 /// A call that waits, and the prompt for it that the owner signed.
 struct Signed {
     operation: Id,
@@ -215,6 +218,56 @@ async fn what_changes_right_before_the_commit_is_found_in_it() {
             "{what}"
         );
     }
+}
+
+/// The ledger has each nonce once, whoever asked by it. One that it has names a call that was
+/// approved, so nobody is asked about another by it.
+#[tokio::test]
+async fn a_nonce_in_the_ledger_is_worth_no_other_call_of_any_app() {
+    let broker = TestBroker::new().await;
+    let (_, launch) = with_calls(&broker, "desk-app").await;
+    let (_, other) = with_calls(&broker, "other-app").await;
+    let asked = launch.asking(&broker, &issue("a title")).await;
+    let before = broker.capture.rung().len();
+    waiting(&create(&broker, &launch, &asked).await);
+    until_rung(&broker, before + 1).await;
+    let link = CapturingNotifier::token(broker.capture.rung().last().unwrap());
+    approve(&broker, &link).await;
+
+    let mut same = other.asking(&broker, &issue("a title")).await;
+    same.nonce = asked.nonce.clone();
+    let before = left(&broker).await;
+    let answer = create(&broker, &other, &same).await;
+    refused(&answer, StatusCode::CONFLICT, "conflict");
+    assert_eq!(left(&broker).await, before);
+    assert!(!broker.holds_calls());
+    // The app whose nonce it is has the answer that it had.
+    let answer = create(&broker, &launch, &asked).await;
+    assert_eq!(answer.json()["status"], "approved", "{}", answer.body);
+}
+
+/// Two calls can wait by the same nonce, and only one of them can be approved.
+#[tokio::test]
+async fn a_call_whose_nonce_was_used_meanwhile_is_not_approved() {
+    let broker = TestBroker::new().await;
+    let (_, launch) = with_calls(&broker, "desk-app").await;
+    let (_, _, first) = rung(&broker, &launch).await;
+    approve(&broker, &first).await;
+    let one = signed(&broker, &launch).await;
+    let entries = approvals(&broker).await;
+    let answer = overtaken(&broker, one.finish(&broker), async |lock| {
+        let used = "UPDATE proxy_operations
+                    SET nonce = (SELECT call_nonce FROM requests WHERE id = $1)";
+        let used = sqlx::query(used).bind(one.request.as_str()).execute(lock);
+        assert_eq!(used.await.unwrap().rows_affected(), 1);
+    });
+    says("in the commit", &answer.await, NONCE_USED);
+    // Nor is the owner asked for the passkey.
+    let begin = broker.begin_approval(&one.link, Window::M15).await;
+    says("before it", &begin, NONCE_USED);
+    assert_eq!(stored(&broker).await, 1);
+    assert_eq!(approvals(&broker).await, entries);
+    assert_eq!(status_of(&broker, &one.request).await, "pending");
 }
 
 /// The stored status of `request`.
