@@ -152,9 +152,11 @@ impl Requests {
             sqlx::query(
                 "SELECT r.id, r.dedupe_key, r.fingerprint, r.status, r.expires_at, \
                         r.call_description, o.live_until, \
-                        EXISTS (SELECT 1 FROM proxy_operations other \
-                                WHERE other.nonce = r.call_nonce \
-                                  AND other.request_id IS DISTINCT FROM r.id) AS is_overtaken \
+                        CASE r.status WHEN 'cancelled' THEN r.ended_by = 'nonce used' \
+                            ELSE EXISTS (SELECT 1 FROM proxy_operations other \
+                                         WHERE other.nonce = r.call_nonce \
+                                           AND other.request_id IS DISTINCT FROM r.id) \
+                            END AS is_overtaken \
                  FROM requests r LEFT JOIN proxy_operations o ON o.request_id = r.id \
                  WHERE r.launcher_app = $1 AND r.call_nonce = $2",
             )

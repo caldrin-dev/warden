@@ -215,7 +215,7 @@ impl Requests {
     /// Storage failures.
     pub async fn sweep_launches(&self) -> Result<usize, RequestError> {
         self.forget_revoked_agents().await?;
-        self.forget_closed_apps().await;
+        self.forget_ended_calls().await;
         self.note_approvals().await?;
         let Some(now) = self.clock.usable_now() else {
             return Ok(0);
@@ -301,23 +301,42 @@ impl Requests {
     }
 
     /// Forget the calls of apps whose launch another process ended, such as the one that removes an
-    /// app: this one still holds them. Whoever waits for one of them is told. If this fails, it is
-    /// logged and holds up nothing else, and the next call tries it again.
-    async fn forget_closed_apps(&self) {
+    /// app: this one still holds them. So it does with those whose request does not wait any more:
+    /// another process ended it, or the database did not confirm to this one that it was decided.
+    /// Whoever waits for one of them is told. If this fails, it is logged and holds up nothing else,
+    /// and the next call tries it again.
+    async fn forget_ended_calls(&self) {
         let held = self.reviews.app_launches();
         if held.is_empty() {
             return;
         }
-        match self.closed_of(held.keys()).await {
-            Ok(closed) => held
+        let closed = self.closed_of(held.keys()).await;
+        let decided = self.decided_of(held.values().flatten()).await;
+        match (closed, decided) {
+            (Ok(closed), Ok(decided)) => held
                 .iter()
-                .filter(|(launch, _)| closed.contains(*launch))
-                .flat_map(|(_, requests)| requests)
-                .for_each(|request| self.publish_ended(request)),
-            Err(e) => {
-                tracing::error!(error = %e, "the calls of launches that are over may still be held");
+                .flat_map(|(launch, requests)| requests.iter().map(move |id| (launch, id)))
+                .filter(|(launch, id)| closed.contains(*launch) || decided.contains(id.as_str()))
+                .for_each(|(_, id)| self.publish_ended(id)),
+            (Err(e), _) | (_, Err(e)) => {
+                tracing::error!(error = %e, "calls that ended may still be held");
             }
         }
+    }
+
+    /// Those of `requests` that are stored and do not wait.
+    async fn decided_of(
+        &self,
+        requests: impl Iterator<Item = &Id>,
+    ) -> Result<HashSet<String>, RequestError> {
+        let ids: Vec<&str> = requests.map(Id::as_str).collect();
+        let decided = sqlx::query_scalar(
+            "SELECT id FROM requests WHERE id = ANY($1) AND status <> 'pending'",
+        )
+        .bind(ids)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(decided.into_iter().collect())
     }
 
     /// Those of `launches` that were ended, each the ID of an app and a generation.
@@ -384,12 +403,37 @@ pub(super) struct OfApp {
     pub(super) events: Vec<AuditEvent>,
 }
 
-/// The audit entries for the requests `ids`, which `by` ended while they waited.
-pub(super) fn ended_events(ids: &[Id], by: &str) -> impl Iterator<Item = AuditEvent> {
-    ids.iter().map(move |id| AuditEvent::RequestEnded {
-        id: id.clone(),
-        by: by.to_owned(),
-    })
+/// Requests for calls that were cancelled while they waited, in a transaction that is not committed
+/// yet.
+#[derive(Default)]
+pub(super) struct Cancelled {
+    /// Those that can be named. Nobody waits for a request whose ID is damaged.
+    pub(super) requests: Vec<Id>,
+    /// An audit entry for each, also for those that cannot be named.
+    pub(super) events: Vec<AuditEvent>,
+}
+
+impl Cancelled {
+    /// Of `rows`, which have the `id` of each request that `by` ended, in `context`.
+    pub(super) fn read(rows: &[PgRow], by: &str, context: &str) -> Self {
+        let mut cancelled = Self::default();
+        for row in rows {
+            let event = if let Ok(id) = parse::<Id>(row, "id") {
+                cancelled.requests.push(id.clone());
+                AuditEvent::RequestEnded {
+                    id,
+                    by: by.to_owned(),
+                }
+            } else {
+                AuditEvent::Error {
+                    context: context.to_owned(),
+                    message: "a request for a call was cancelled, but its id is damaged".to_owned(),
+                }
+            };
+            cancelled.events.push(event);
+        }
+        cancelled
+    }
 }
 
 /// Retire `who`'s launch `generation` in `tx` at `now`, as [`Requests::end_launch`] says. `None`
@@ -417,7 +461,7 @@ async fn retire(
             cancel_requests(tx, agent.as_str(), Some(generation), by, now).await?
         }
         // It has no requests: a row of `requests` is of an agent or of a trusted app.
-        Principal::Delegate(_) => Vec::new(),
+        Principal::Delegate(_) => Cancelled::default(),
         Principal::Launcher(_) => {
             sqlx::query(
                 "UPDATE proxy_launches SET is_open = false
@@ -432,7 +476,7 @@ async fn retire(
             cancel_requests(tx, &principal(who), Some(generation), by, now).await?
         }
     };
-    let mut events: Vec<_> = ended_events(&cancelled, by).collect();
+    let mut events = cancelled.events;
     events.extend(stop_launch(tx, who, generation, ending.ended_by(), now).await?);
     events.push(AuditEvent::ProxyLaunchClosed {
         principal: who.clone(),
@@ -440,7 +484,7 @@ async fn retire(
     });
     Ok(Some(Retired {
         generation: generation.clone(),
-        cancelled,
+        cancelled: cancelled.requests,
         events,
     }))
 }
@@ -496,10 +540,10 @@ pub(super) async fn end_launches_of_app(
         .iter()
         .flat_map(|launch| launch.events.clone())
         .collect();
-    events.extend(ended_events(&cancelled, by));
+    events.extend(cancelled.events);
     Ok(OfApp {
         launches,
-        cancelled,
+        cancelled: cancelled.requests,
         events,
     })
 }
@@ -566,15 +610,19 @@ async fn retire_each(
 }
 
 /// Cancel in `tx` the pending requests of `asker` for calls of the launch `generation`, or of any,
-/// which `by` ended. `asker` is what the column `agent` holds for the agent or the app. Returns them.
-/// One whose time is over is left to expire.
+/// which `by` ended. One whose time is over is left to expire.
+///
+/// `asker` is what the column `agent` holds: the name of the agent, or for an app its ID behind
+/// `launcher:`, which a constraint keeps equal to `launcher_app`. So another app that is trusted under
+/// the same name later is another asker. The column `launcher_app` itself is not read, as an app can be
+/// removed before migration 0020 is applied, which adds it.
 async fn cancel_requests(
     tx: &mut WriteTx,
     asker: &str,
     generation: Option<&Id>,
     by: &str,
     now: i64,
-) -> Result<Vec<Id>, RequestError> {
+) -> Result<Cancelled, RequestError> {
     let rows = sqlx::query(concat!(
         "UPDATE requests SET status = 'cancelled', ended_by = $1, decided_at = $2 \
          WHERE agent = $3 AND status = 'pending' AND ",
@@ -590,9 +638,5 @@ async fn cancel_requests(
     .bind(over_by(now))
     .fetch_all(&mut **tx)
     .await?;
-    // Nobody waits for a request whose id is damaged.
-    Ok(rows
-        .iter()
-        .filter_map(|row| parse(row, "id").ok())
-        .collect())
+    Ok(Cancelled::read(&rows, by, "launch"))
 }

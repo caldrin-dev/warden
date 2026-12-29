@@ -17,6 +17,7 @@ use warden_broker_proto::{
 use super::approve::approve_row;
 use super::automatic::{PreparedRules, Rule, RulePlan, store_decision};
 use super::insert::{Attached, Call};
+use super::launches::Cancelled;
 use super::limits::Place;
 use super::revocation::{commit_ending, end_access};
 use super::transition::detached;
@@ -536,22 +537,7 @@ impl Requests {
         if rows.is_empty() {
             return Ok(0);
         }
-        let events = rows
-            .iter()
-            .map(|row| {
-                parse(row, "id").map_or_else(
-                    |_| AuditEvent::Error {
-                        context: "start".to_owned(),
-                        message: "a request for a call was cancelled, but its id is damaged"
-                            .to_owned(),
-                    },
-                    |id| AuditEvent::RequestEnded {
-                        id,
-                        by: by.to_owned(),
-                    },
-                )
-            })
-            .collect();
+        let events = Cancelled::read(&rows, by, "start").events;
         let entries = commit_ending(&log, tx, events, now).await?;
         self.settle_entries(&entries).await;
         Ok(rows.len())

@@ -11,10 +11,10 @@ use warden_broker_proto::launch::call::CallAccess;
 use warden_broker_proto::{Access, CreateRequest, Id};
 
 use super::call::is_used;
-use super::launches::ended_events;
+use super::launches::Cancelled;
 use super::operation::slot;
 use super::transition::detached;
-use super::{LinkHash, RequestError, Requests, WriteTx, commit_recorded, parse};
+use super::{LinkHash, RequestError, Requests, WriteTx, commit_recorded};
 use crate::AppState;
 use crate::api::launch::AppCall;
 use crate::approver::Proof;
@@ -146,23 +146,19 @@ async fn approve_row(
 }
 
 /// Cancel in `tx`, at `now`, the calls of other apps that wait by `nonce`, which a call that was
-/// approved in `tx` has: the ledger takes no second one. Returns them. One whose time is over is left
-/// to expire.
-async fn end_overtaken(tx: &mut WriteTx, nonce: &Id, now: i64) -> Result<Vec<Id>, RequestError> {
+/// approved in `tx` has: the ledger takes no second one. One whose time is over is left to expire.
+async fn end_overtaken(tx: &mut WriteTx, nonce: &Id, now: i64) -> Result<Cancelled, RequestError> {
+    let by = EndedBy::NonceUsed.as_str();
     let rows = sqlx::query(
         "UPDATE requests SET status = 'cancelled', ended_by = $1, decided_at = $2
          WHERE status = 'pending' AND call_nonce = $3 AND expires_at > $2 RETURNING id",
     )
-    .bind(EndedBy::NonceUsed.as_str())
+    .bind(by)
     .bind(now)
     .bind(nonce.as_str())
     .fetch_all(&mut **tx)
     .await?;
-    // Nobody waits for a request whose id is damaged.
-    Ok(rows
-        .iter()
-        .filter_map(|row| parse(row, "id").ok())
-        .collect())
+    Ok(Cancelled::read(&rows, by, "approval"))
 }
 
 impl Requests {
@@ -231,9 +227,9 @@ impl Requests {
                 .approve_call_in(&mut tx, &held.op, origin, enrolled.approver())
                 .await?;
             let overtaken = end_overtaken(&mut tx, &held.op.scope().nonce, now).await?;
-            events.extend(ended_events(&overtaken, EndedBy::NonceUsed.as_str()));
+            events.extend(overtaken.events);
             commit_recorded(&this.audit, tx, events).await?;
-            for ended in overtaken.iter().chain([&id]) {
+            for ended in overtaken.requests.iter().chain([&id]) {
                 this.publish_ended(ended);
             }
             Ok(())

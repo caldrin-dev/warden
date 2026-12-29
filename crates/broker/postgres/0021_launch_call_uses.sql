@@ -58,8 +58,9 @@ BEGIN
     ALTER TABLE requests DROP CONSTRAINT requests_ended_by_check;
     ALTER TABLE requests ADD CONSTRAINT requests_ended_by_check CHECK (CASE status
         WHEN 'denied' THEN ended_by IS NOT NULL AND ended_by = 'owner'
-        WHEN 'cancelled' THEN ended_by IS NOT NULL AND ended_by IN
-            ('agent','launch closed','launch not renewed','broker restarted','caller timeout','nonce used')
+        WHEN 'cancelled' THEN ended_by IS NOT NULL AND (ended_by IN
+            ('agent','launch closed','launch not renewed','broker restarted','caller timeout')
+            OR (ended_by = 'nonce used' AND launcher_app IS NOT NULL))
         WHEN 'expired' THEN ended_by IS NOT NULL AND ended_by IN ('no answer','no repositories named')
         WHEN 'revoked' THEN ended_by IS NULL OR ended_by = 'agent revoked'
         WHEN 'error' THEN ended_by IS NULL OR ended_by = 'not notified'

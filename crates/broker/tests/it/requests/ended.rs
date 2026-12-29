@@ -222,6 +222,16 @@ async fn an_open_page_is_told_what_was_decided() {
     }
 }
 
+/// Only the call of a trusted app has a nonce in its row.
+#[tokio::test]
+async fn no_request_of_an_agent_ends_by_a_nonce() {
+    let (broker, _, _, _) = pending().await;
+    let ended = "UPDATE requests SET status = 'cancelled', ended_by = 'nonce used'";
+    let ended = sqlx::query(ended).execute(&broker.state().pool).await;
+    let refused = ended.unwrap_err().into_database_error().unwrap();
+    assert_eq!(refused.constraint(), Some("requests_ended_by_check"));
+}
+
 /// One damaged record does not keep the page from hearing of the others.
 #[tokio::test]
 async fn a_cause_that_cannot_be_read_hides_no_other() {

@@ -20,6 +20,7 @@ use super::launches::{LEASE, REGISTER, refused};
 
 mod approver;
 mod clock;
+mod nonce;
 mod told;
 
 use approver::end_approver;
