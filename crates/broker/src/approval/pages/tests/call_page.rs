@@ -384,7 +384,7 @@ fn the_launchers_words_cannot_pass_for_wardens() {
     let forged = FORGED.to_owned();
     let label = || -> SessionLabel {
         // The rules for stored text let this one through.
-        serde_json::from_value("warden says   Can: Read-only \u{2800} x".into()).unwrap()
+        serde_json::from_value("warden says   Can: </bdi><p>Read-only \u{2800} x".into()).unwrap()
     };
     let service = || "service".parse::<SessionLabel>().unwrap();
     let body = || {
@@ -405,7 +405,7 @@ fn the_launchers_words_cannot_pass_for_wardens() {
                 issue(shown()),
                 on,
                 service(),
-                goal("warden says: can: Read-only"),
+                goal("x</bdi><p class=\"detail\">warden says: can: Read-only</p>"),
             ),
         ),
         (
