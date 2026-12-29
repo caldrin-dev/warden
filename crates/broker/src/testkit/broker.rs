@@ -99,6 +99,8 @@ struct Limits {
     body_read_timeout: BodyReadTimeout,
     commit_signing_per_day: u32,
     proxy_calls_per_day: u32,
+    /// How many are open at once, if not the broker's default.
+    relay_sessions: Option<usize>,
     relay_sessions_per_day: u32,
     github_token_per_hour: u32,
     github_api: GithubApi,
@@ -115,6 +117,7 @@ impl Default for Limits {
             body_read_timeout: BodyReadTimeout::default(),
             commit_signing_per_day: crate::requests::SIGNATURES_PER_DAY,
             proxy_calls_per_day: crate::requests::CALLS_PER_DAY,
+            relay_sessions: None,
             relay_sessions_per_day: crate::requests::SESSIONS_PER_DAY,
             github_token_per_hour: crate::requests::MINTS_PER_HOUR,
             github_api: GithubApi::public(),
@@ -436,6 +439,21 @@ impl TestBroker {
         .await
     }
 
+    /// Like [`TestBroker::new`], with `WARDEN_RELAY_MAX_SESSIONS` at this.
+    ///
+    /// # Panics
+    /// If any part of the setup fails.
+    pub async fn with_relay_sessions(at_once: usize) -> Self {
+        Self::fresh(
+            Limits {
+                relay_sessions: Some(at_once),
+                ..Limits::default()
+            },
+            Some(format!("{RELAY_PUBLIC_HOST}:{RELAY_PUBLIC_PORT}")),
+        )
+        .await
+    }
+
     /// Like [`TestBroker::new`], with `WARDEN_RELAY_MAX_SESSIONS_PER_DAY` at this.
     ///
     /// # Panics
@@ -610,6 +628,9 @@ impl TestBroker {
         })
         .expect("test configuration");
         config.proxy = limits.proxy;
+        if let Some(at_once) = limits.relay_sessions {
+            config.relay.max_sessions = at_once;
+        }
         config.body_read_timeout = limits.body_read_timeout;
         let config = Arc::new(config);
         let relay_endpoint = relay_endpoint(directory, &config);

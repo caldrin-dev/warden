@@ -1,7 +1,7 @@
 //! Commands over SSH: what the owner is shown of one, that only it runs, and what stops it. They run
 //! on a disposable sshd of this machine, as whoever runs the tests.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -28,6 +28,7 @@ use super::github::{REPOSITORY, approve, approved_as, hand_over, may, told, wait
 use super::launches::{PROJECT, refused};
 
 mod cut;
+mod limits;
 
 const TARGET: &str = "build-host";
 
@@ -93,17 +94,20 @@ impl Host {
 
     /// A command that says that it started, and then does not end by itself for long.
     fn long_command(&self) -> String {
-        let marker = self.marker();
-        let path = marker.to_str().unwrap().replace('\'', "'\\''");
-        format!("printf ready > '{path}' && exec sleep 30")
+        format!("printf ready > {} && exec sleep 30", quoted(&self.marker()))
     }
 }
 
-/// Stands between the broker and a host, so that a test knows when the broker connects, and when it
-/// closes its connection.
+/// `path` as one word of a shell.
+fn quoted(path: &Path) -> String {
+    format!("'{}'", path.to_str().unwrap().replace('\'', "'\\''"))
+}
+
 /// A connection that is passed on, until its task ends.
 struct Passing(JoinHandle<()>);
 
+/// Stands between the broker and a host, so that a test knows when the broker connects, and when it
+/// closes its connection.
 struct Between {
     listener: TcpListener,
     host: u16,
