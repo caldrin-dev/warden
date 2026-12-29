@@ -419,8 +419,10 @@ device too, or revoke the call on **Access**.
 ### Always approving a kind of call
 
 **Always approve…** saves an automatic approval rule with the approval of a call: warden then approves the calls that
-the rule covers without asking you, each one once. The review asks whether you want that, says what you will not see, and
-shows the call that you approve with it. Only your passkey saves such a rule. An approver device cannot.
+the rule covers without asking you, each one once. The review asks whether you want that and says what you will not see.
+You choose there [how far the rule reaches](#how-far-a-rule-reaches), with **This session** chosen at first, and whether it
+has an end date. The call that you approve with it, and what the rule does not cover, are under **Details**. Only your passkey
+saves such a rule. An approver device cannot.
 
 **Under a rule nobody sees the calls.** Warden rings nobody and shows no page. Of what was sent it keeps the digest, and
 the line that Access and History have for any call: never a query, a header, a body, a command or a commit. So save a
@@ -435,7 +437,7 @@ rule only for what the launcher may do unseen:
 | A command over SSH | **Any command, with any input**, as one user on one target. It can do all that this user can do there. The review marks it in red. |
 | Signing commits | **Any commit**: any author, message and content. The signature is valid in any repository. |
 
-You choose how far the rule reaches:
+#### How far a rule reaches
 
 | Reach | Whose calls |
 |---|---|
@@ -459,6 +461,13 @@ withdrawn, such a call is refused, with or without a rule.
 
 **No rule can be saved with a call that you cannot see in full.** If the launcher gave a body, an input or a commit only
 by its size and SHA-256, the page says so in the place of the button. You can still approve that one call.
+
+#### Pausing and removing a rule
+
+**Access** and **Automatic approvals** list the rule by what it lets the app do, where, and until when, with **Pause** and
+**Remove**. It has the name of the session or the project only while a launch of it goes on, as the launcher gives that
+name and the rule goes by the ID. You cannot turn a stopped rule on again there: the next call that you approve with
+**Always approve…** does.
 
 What stops a rule:
 
