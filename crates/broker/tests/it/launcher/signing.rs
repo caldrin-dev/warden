@@ -1,9 +1,18 @@
 //! One signature on one commit: what is signed, by which key, and what keeps a signature from being
 //! given out.
 
+use std::convert::Infallible;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use axum::body::{Body, Bytes};
+use futures_util::{StreamExt as _, stream};
 use getrandom::{SysRng, rand_core::UnwrapErr};
 use serde_json::{Value, json};
+use sha1::{Digest as _, Sha1};
 use ssh_key::{Algorithm, HashAlg, PrivateKey, PublicKey, SshSig};
+use tokio::sync::oneshot::Sender;
+use warden_broker::testkit::hold_write_lock;
 use warden_broker::testkit::wait::within_hang;
 use warden_broker::testkit::{
     TestBroker, TestLaunch, TestLauncher, TestResponse, break_audit_log, repair_audit_log,
@@ -15,9 +24,9 @@ use warden_broker_proto::operation::Digest;
 
 use super::endings::APP;
 use super::github::held::owner_revokes;
-use super::github::{REPOSITORY, approved_as, hand_over, may, told, wait_for_owner};
+use super::github::{REPOSITORY, approved_as, hand_over, handing_over, may, told, wait_for_owner};
 use super::launches::{PROJECT, REGISTER, refused};
-use super::{StatusCode, overtaken};
+use super::{StatusCode, overtaken, until_waiting};
 
 const HEADERS: &str = "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\n\
                        parent 1111111111111111111111111111111111111111\n\
@@ -73,20 +82,37 @@ fn random_key() -> PrivateKey {
     PrivateKey::random(&mut UnwrapErr(SysRng), Algorithm::Ed25519).unwrap()
 }
 
-/// That `answer` has a signature on `bytes` by `key`, and nothing beside what git needs of it.
+/// The object ID of the commit that git writes from `bytes` with `signature` in its header.
+fn signed_id(bytes: &[u8], signature: &str) -> String {
+    let commit = std::str::from_utf8(bytes).unwrap();
+    let (headers, message) = commit.split_once("\n\n").unwrap();
+    let signature = signature.trim_end().replace('\n', "\n ");
+    let object = format!("{headers}\ngpgsig {signature}\n\n{message}");
+    let object = format!("commit {}\0{object}", object.len());
+    hex::encode(Sha1::digest(object.as_bytes()))
+}
+
+/// That `answer` has a signature on `bytes` by `signer`, and nothing beside what git needs of it.
 #[track_caller]
-fn assert_signed(answer: &TestResponse, bytes: &[u8], key: &PublicKey) {
+fn assert_signed(answer: &TestResponse, bytes: &[u8], signer: &PublicKey) {
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
     let said = answer.json();
     let fields: Vec<_> = said.as_object().unwrap().keys().collect();
     assert_eq!(fields, ["commit", "public_key", "signature"]);
     let public = PublicKey::from_openssh(said["public_key"].as_str().unwrap()).unwrap();
-    assert_eq!(public.key_data(), key.key_data());
-    let signature = SshSig::from_pem(said["signature"].as_str().unwrap()).unwrap();
+    assert_eq!(public.key_data(), signer.key_data());
+    let armored = said["signature"].as_str().unwrap();
+    let signature = SshSig::from_pem(armored).unwrap();
     public.verify("git", bytes, &signature).unwrap();
     assert!(public.verify("file", bytes, &signature).is_err());
-    let id = said["commit"].as_str().unwrap();
-    assert!(id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+    assert_eq!(said["commit"], signed_id(bytes, armored));
+}
+
+/// That `answer` says that nobody knows, and has no signature.
+#[track_caller]
+fn assert_unknown(answer: &TestResponse) {
+    refused(answer, StatusCode::BAD_GATEWAY, "uncertain");
+    assert!(!answer.body.contains("SIGNATURE"), "it has a signature");
 }
 
 /// That `operation` can still be used.
@@ -116,8 +142,45 @@ async fn spent(broker: &TestBroker) {
 async fn while_signing(
     broker: &TestBroker,
     launch: &TestLaunch,
-    (operation, bytes): (&Id, &[u8]),
+    used: (&Id, &[u8]),
     meanwhile: impl AsyncFnOnce(),
+) -> TestResponse {
+    let then = async |release| {
+        meanwhile().await;
+        drop(release);
+    };
+    once_spent(broker, launch, used, then).await
+}
+
+/// What it gives if `ending` is stored right after the entry of the signature, before the use is on
+/// record as completed. The database gives the write lock in the order in which it is asked for, and
+/// `ending` asks while the entry waits for it.
+async fn once_on_record(
+    broker: &TestBroker,
+    launch: &TestLaunch,
+    used: (&Id, &[u8]),
+    ending: impl Future<Output = ()>,
+) -> TestResponse {
+    let then = async |release| {
+        let mut lock = hold_write_lock(broker.operator()).await;
+        drop(release);
+        until_waiting(&mut lock, 1).await;
+        let goes_on = async {
+            until_waiting(&mut lock, 2).await;
+            lock.commit().await.unwrap();
+        };
+        tokio::join!(ending, goes_on);
+    };
+    once_spent(broker, launch, used, then).await
+}
+
+/// What a use of `operation` with `bytes` gives if `then` happens once it is spent. The key is read
+/// that would sign once `then` drops what it gets.
+async fn once_spent(
+    broker: &TestBroker,
+    launch: &TestLaunch,
+    (operation, bytes): (&Id, &[u8]),
+    then: impl AsyncFnOnce(Sender<()>),
 ) -> TestResponse {
     let (held, holds) = tokio::sync::oneshot::channel();
     let using = hand_over(broker, launch, operation.as_str(), bytes.to_vec());
@@ -129,10 +192,36 @@ async fn while_signing(
     let change = async {
         let release = holds.await.unwrap();
         spent(broker).await;
-        meanwhile().await;
-        drop(release);
+        then(release).await;
     };
     tokio::join!(using, change).0
+}
+
+/// What two uses give that both found their approval unused and the key as it was approved, before
+/// either was spent.
+async fn at_once(broker: &TestBroker, uses: [(&TestLaunch, &Id, Vec<u8>); 2]) -> [TestResponse; 2] {
+    let before = broker.backend.commit_signing_reads();
+    let read = async |times: usize| {
+        within_hang("reads of the signing key", async {
+            while broker.backend.commit_signing_reads() < before + times {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+    };
+    let [first, second] =
+        uses.map(|(launch, operation, bytes)| hand_over(broker, launch, operation.as_str(), bytes));
+    let held = broker.backend.hold_next_commit_signing_read();
+    let later = async {
+        read(1).await;
+        let held_too = broker.backend.hold_next_commit_signing_read();
+        let release = async {
+            read(2).await;
+            drop((held, held_too));
+        };
+        tokio::join!(second, release).0
+    };
+    tokio::join!(first, later).into()
 }
 
 #[tokio::test]
@@ -348,8 +437,7 @@ async fn a_changed_signing_key_after_the_approval_signs_nothing() {
     let mut entries = may(&["issues:write"]);
     entries.as_array_mut().unwrap().push(may_sign());
     launcher.enrol(&entries).await;
-    let answer = using().await;
-    assert!(answer.status.is_client_error(), "{}", answer.body);
+    refused(&using().await, StatusCode::FORBIDDEN, "not_enrolled");
     is_kept(&broker, &launch, &operation).await;
 
     // Also between the use of the approval and the signature.
@@ -406,12 +494,103 @@ async fn a_commit_whose_approval_ends_before_it_is_signed_has_no_signature() {
         assert_eq!(said, truth);
     };
     let answer = while_signing(&broker, &launch, (&operation, &bytes), revokes).await;
-    refused(&answer, StatusCode::BAD_GATEWAY, "uncertain");
-    assert!(!answer.body.contains("SIGNATURE"), "it has a signature");
+    assert_unknown(&answer);
     let said = told(&broker, &launch, &operation).await;
     assert_eq!(said["status"], "uncertain", "{said}");
     let history = broker.get("/history").await.body;
     assert!(history.contains("Signature outcome unknown"), "{history}");
+}
+
+/// Nor has one whose launch or whose app is gone by then.
+#[tokio::test]
+async fn a_commit_whose_launch_or_app_goes_before_it_is_signed_has_no_signature() {
+    for app_goes in [false, true] {
+        let broker = TestBroker::new().await;
+        let (launcher, launch) = signer(&broker).await;
+        let (asked, bytes) = a_commit(&launch);
+        let operation = approved_as(&broker, &launch, &asked).await;
+        let app = launcher.id().await;
+        let goes = async || {
+            let ended = if app_goes {
+                let path = format!("/apps/{app}/remove");
+                broker.post_json(&path, &json!({})).await
+            } else {
+                let end = json!({"generation": launch.generation});
+                launch.post(&broker, "/v1/launch/close", &end).await
+            };
+            assert!(ended.status.is_success(), "{}", ended.body);
+        };
+        let answer = while_signing(&broker, &launch, (&operation, &bytes), goes).await;
+        assert_unknown(&answer);
+        let entries = broker.audit_events("launch_commit_signed").await;
+        assert!(entries.is_empty(), "{app_goes}: {entries:?}");
+        let history = broker.get("/history").await.body;
+        assert!(history.contains("Signature outcome unknown"), "{history}");
+    }
+}
+
+/// The entry is there, as warden signed, and the signature is not given out.
+#[tokio::test]
+async fn a_commit_whose_approval_ends_once_it_is_on_record_has_no_signature() {
+    let broker = TestBroker::new().await;
+    let (_launcher, launch) = signer(&broker).await;
+    let (asked, bytes) = a_commit(&launch);
+    let operation = approved_as(&broker, &launch, &asked).await;
+    let revokes = async {
+        owner_revokes(&broker, &launch, &operation).await;
+    };
+    let answer = once_on_record(&broker, &launch, (&operation, &bytes), revokes).await;
+    assert_unknown(&answer);
+    let entries = broker.audit_events("launch_commit_signed").await;
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    let entries = broker.audit_events("proxy_operation").await;
+    let done = entries.iter().any(|entry| entry["outcome"] == "completed");
+    assert!(!done, "{entries:?}");
+    let said = told(&broker, &launch, &operation).await;
+    assert_eq!(said["status"], "uncertain", "{said}");
+    let history = broker.get("/history").await.body;
+    assert!(history.contains("Signature outcome unknown"), "{history}");
+}
+
+#[tokio::test]
+async fn two_uses_of_one_approval_at_once_give_one_signature() {
+    let broker = TestBroker::new().await;
+    let (_launcher, launch) = signer(&broker).await;
+    let (asked, bytes) = a_commit(&launch);
+    let operation = approved_as(&broker, &launch, &asked).await;
+    let uses = [(); 2].map(|()| (&launch, &operation, bytes.clone()));
+    let mut answers = at_once(&broker, uses).await;
+    answers.sort_by_key(|answer| answer.status);
+    let [signed, other] = answers;
+    assert_signed(&signed, &bytes, &broker.backend.commit_signing_public_key());
+    refused(&other, StatusCode::CONFLICT, "conflict");
+    let entries = broker.audit_events("launch_commit_signed").await;
+    assert_eq!(entries.len(), 1, "{entries:?}");
+}
+
+/// Neither use found the limit reached before the other was spent.
+#[tokio::test]
+async fn two_uses_at_once_share_the_last_signature_of_the_day() {
+    let broker = TestBroker::with_commit_signing_per_day(1).await;
+    let (launcher, launch) = signer(&broker).await;
+    let sibling = launcher.register(&Id::random()).await;
+    let mut calls = Vec::new();
+    for launch in [&launch, &sibling] {
+        let (asked, bytes) = a_commit(launch);
+        calls.push((launch, approved_as(&broker, launch, &asked).await, bytes));
+    }
+    let [one, other] = &calls[..] else {
+        panic!("two calls");
+    };
+    let uses = [one, other].map(|(launch, operation, bytes)| (*launch, operation, bytes.clone()));
+    let answers = at_once(&broker, uses).await;
+    let late = usize::from(answers[0].status == StatusCode::OK);
+    let signer = broker.backend.commit_signing_public_key();
+    assert_signed(&answers[1 - late], &calls[1 - late].2, &signer);
+    refused(&answers[late], StatusCode::TOO_MANY_REQUESTS, "busy");
+    is_kept(&broker, calls[late].0, &calls[late].1).await;
+    let entries = broker.audit_events("launch_commit_signed").await;
+    assert_eq!(entries.len(), 1, "{entries:?}");
 }
 
 #[tokio::test]
@@ -424,8 +603,11 @@ async fn a_commit_that_cannot_be_signed_asks_nobody() {
         launch.post(&broker, "/v1/launch/create", &asked).await
     };
     let own = broker.backend.commit_signing_private_key();
-    broker.backend.set_commit_signing_key(None);
-    refused(&asks().await, StatusCode::BAD_REQUEST, "not_configured");
+    // One that is there and must sign nothing else is no key to sign with either.
+    for unusable in [None, Some(broker.backend.ca_private_key())] {
+        broker.backend.set_commit_signing_key(unusable);
+        refused(&asks().await, StatusCode::BAD_REQUEST, "not_configured");
+    }
     broker.backend.set_commit_signing_key(Some(own));
 
     let long = vec![b'a'; MAX_COMMIT_BYTES + 1];
@@ -449,9 +631,20 @@ async fn a_long_commit_is_signed_and_a_longer_one_is_not_read() {
     assert_eq!(bytes.len(), MAX_COMMIT_BYTES);
     let asked = signing(&launch, &bytes);
     let operation = approved_as(&broker, &launch, &asked).await;
-    let longer = [&bytes[..], b"a"].concat();
-    let answer = hand_over(&broker, &launch, operation.as_str(), longer).await;
+    // Nothing is taken of a body after the byte that is one too many.
+    let longer = Bytes::from([&bytes[..], b"a"].concat());
+    let went_on = Arc::new(AtomicBool::new(false));
+    let seen = went_on.clone();
+    let rest = stream::once(async move {
+        seen.store(true, Ordering::SeqCst);
+        Ok::<_, Infallible>(Bytes::from_static(b"a"))
+    });
+    let body = Body::from_stream(stream::iter([Ok(longer)]).chain(rest));
+    let answer = broker
+        .api_send(handing_over(&launch, operation.as_str(), body))
+        .await;
     refused(&answer, StatusCode::BAD_REQUEST, "invalid");
+    assert!(!went_on.load(Ordering::SeqCst), "it was read on");
     is_kept(&broker, &launch, &operation).await;
     let answer = hand_over(&broker, &launch, operation.as_str(), bytes.clone()).await;
     let key = broker.backend.commit_signing_public_key();

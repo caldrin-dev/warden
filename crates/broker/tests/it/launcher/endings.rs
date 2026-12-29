@@ -359,8 +359,8 @@ pub(super) enum Kind {
     Service,
     /// Its state [`State::Sent`] is in `launcher::ssh::cut`.
     Ssh,
-    /// Nothing of it is sent. That it ends between the spend and the signature is in
-    /// `launcher::signing`.
+    /// Nothing of it is sent. That the owner, the end of its launch or the removal of its app ends it
+    /// between the spend and the signature is in `launcher::signing`, and so is an end after that.
     Commit,
 }
 
