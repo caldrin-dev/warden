@@ -6,8 +6,12 @@ use warden_broker_proto::launch::call::CallAction;
 
 use super::{commit, ssh};
 
-/// What History says of a call that has no answer, by how far it went.
+/// What Access and History say of a call that has no answer, by how far it went.
 pub(crate) struct Unanswered {
+    /// On Access: it is approved, and its approval can still be used.
+    pub(crate) ready: &'static str,
+    /// To whoever asked for it: its approval was not used in time.
+    pub(crate) lapsed: &'static str,
     /// What went out. The words about its outcome begin with it.
     pub(crate) what: &'static str,
     /// Its approval was used, and it can still be answered.
@@ -22,6 +26,9 @@ pub(crate) struct Unanswered {
 
 /// Of a call over HTTP, of an agent's launch too.
 pub(crate) const UNANSWERED_CALL: Unanswered = Unanswered {
+    ready: "Approved, not sent yet",
+    // Without the five minutes, as the end of a rule or of a launch can come sooner.
+    lapsed: "it was approved, and not sent in time",
     what: "Call",
     under_way: "started, no answer yet",
     doubt: "it may have been carried out",
@@ -48,7 +55,7 @@ pub(crate) const fn has_status(action: &CallAction) -> bool {
     }
 }
 
-/// What History says of a call that was to do `action` and has no answer.
+/// What Access and History say of a call that is to do `action` and has no answer.
 pub(crate) const fn unanswered(action: &CallAction) -> &'static Unanswered {
     match action {
         CallAction::Github { .. }

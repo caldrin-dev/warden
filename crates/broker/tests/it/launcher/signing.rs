@@ -9,8 +9,8 @@ use warden_broker::testkit::{
     TestBroker, TestLaunch, TestLauncher, TestResponse, break_audit_log, repair_audit_log,
 };
 use warden_broker_proto::Id;
-use warden_broker_proto::launch::LaunchRegistered;
 use warden_broker_proto::launch::call::{CreateCall, MAX_COMMIT_BYTES, Shown};
+use warden_broker_proto::launch::{LIVE_SECS, LaunchRegistered};
 use warden_broker_proto::operation::Digest;
 
 use super::endings::APP;
@@ -180,6 +180,42 @@ async fn only_a_commit_object_is_signed() {
     refused(&again, StatusCode::CONFLICT, "conflict");
     let said = told(&broker, &launch, &operation).await;
     assert_eq!(said["status"], "completed", "{said}");
+}
+
+/// The page and what refreshes it say the same of one that is approved.
+#[tokio::test]
+async fn access_does_not_say_that_a_signature_is_sent() {
+    let broker = TestBroker::new().await;
+    let (_launcher, launch) = signer(&broker).await;
+    let (asked, _) = a_commit(&launch);
+    approved_as(&broker, &launch, &asked).await;
+    for path in ["/grants", "/grants/live"] {
+        let said = broker.get(path).await.body;
+        assert!(said.contains("Approved, not signed yet"), "{path}: {said}");
+        assert!(!said.contains("not sent yet"), "{path}: {said}");
+    }
+}
+
+/// Neither the owner nor the app is told that something was to be sent.
+#[tokio::test]
+async fn an_approval_that_lapsed_was_not_signed_in_time() {
+    let broker = TestBroker::new().await;
+    let (_launcher, launch) = signer(&broker).await;
+    let (asked, bytes) = a_commit(&launch);
+    let operation = approved_as(&broker, &launch, &asked).await;
+    broker.clock.advance(LIVE_SECS);
+
+    let said = told(&broker, &launch, &operation).await;
+    assert_eq!(said["status"], "expired", "{said}");
+    let reason = "it was approved, and not signed in time";
+    assert_eq!(said["ended"]["reason"], reason, "{said}");
+    let answer = hand_over(&broker, &launch, operation.as_str(), bytes).await;
+    assert!(!answer.body.contains("SIGNATURE"), "it has a signature");
+    let history = broker.get("/history").await.body;
+    assert!(history.contains("<span>Never signed</span>"), "{history}");
+    for never in ["Never sent", "not sent", "Not sent"] {
+        assert!(!history.contains(never), "{never}: {history}");
+    }
 }
 
 /// The entry says which bytes and which key, and nobody keeps who made the commit or what it says.

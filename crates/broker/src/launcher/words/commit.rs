@@ -52,9 +52,11 @@ pub(super) const REVOKED: &str =
 /// What History says of one that was given.
 pub(super) const SIGNED: &str = "Warden signed the commit";
 
-/// What History says of one that was not. The launcher gets a signature only once the ledger has it
-/// as completed.
+/// What Access and History say of one that was not. The launcher gets a signature only once the
+/// ledger has it as completed.
 pub(super) const UNANSWERED: Unanswered = Unanswered {
+    ready: "Approved, not signed yet",
+    lapsed: "it was approved, and not signed in time",
     what: "Signature",
     under_way: "under way",
     doubt: "warden may have signed the commit, but it did not give the signature to the launcher",

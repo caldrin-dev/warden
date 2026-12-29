@@ -208,6 +208,9 @@ impl CallOutcome {
             doubt: may_have,
             never,
             not_yet,
+            // Access and whoever asked are told these.
+            ready: _,
+            lapsed: _,
         } = call.unanswered;
         let unanswered = |what: &str| match (self.over, self.restarted) {
             (false, _) => format!("{what} {under_way}"),

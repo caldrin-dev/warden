@@ -109,13 +109,14 @@ impl ActiveOperations {
         self.readable.len() + self.unreadable.len()
     }
 
-    /// The request and state of every one whose request has an id that can be read.
-    pub fn states(&self) -> impl Iterator<Item = (&Id, OperationState)> {
+    /// The request and state of every one whose request has an id that can be read, and what is
+    /// stored of it if that can be read too.
+    pub fn states(&self) -> impl Iterator<Item = (&Id, OperationState, Option<&ApprovedCall>)> {
         let unreadable = self.unreadable.iter();
         self.readable
             .iter()
-            .map(|call| (&call.request, call.state))
-            .chain(unreadable.filter_map(|call| Some((call.request.as_ref()?, call.state))))
+            .map(|call| (&call.request, call.state, Some(&call.access)))
+            .chain(unreadable.filter_map(|call| Some((call.request.as_ref()?, call.state, None))))
     }
 }
 

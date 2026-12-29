@@ -5,14 +5,21 @@ use warden_broker_proto::Id;
 
 use super::{app_call, automatic, clock, fingerprint_forms, operation_details, server_clock};
 use crate::approval::words::ONE_CALL;
-use crate::launcher::words;
+use crate::launcher::words::{self, UNANSWERED_CALL};
 use crate::requests::{ActiveOperation, ApprovedCall, OperationState, is_unusable};
 
-/// How far a call is, in the words that the page and its refresh share.
-pub(in crate::approval) const fn state_words(state: OperationState) -> &'static str {
-    match state {
-        OperationState::Ready => "Approved, not sent yet",
-        OperationState::Running => "Under way",
+/// How far `call` is, in the words that the page and its refresh share. `None` is one that cannot be
+/// read, so nothing tells its kind.
+pub(in crate::approval) fn state_words(
+    state: OperationState,
+    call: Option<&ApprovedCall>,
+) -> &'static str {
+    match (state, call) {
+        (OperationState::Ready, Some(ApprovedCall::App(stored))) => {
+            words::unanswered(&stored.action).ready
+        }
+        (OperationState::Ready, Some(ApprovedCall::Launch(_)) | None) => UNANSWERED_CALL.ready,
+        (OperationState::Running, _) => "Under way",
     }
 }
 
@@ -20,16 +27,21 @@ pub(in crate::approval) const fn state_words(state: OperationState) -> &'static 
 pub(super) const REVOKES: &str =
     "Revoke stops what is not sent yet. What was already sent may still take effect.";
 
-/// How far the call of request `id` is, refreshed by `warden.js` from `GET /grants/live`,
+/// How far the `call` of request `id` is, refreshed by `warden.js` from `GET /grants/live`,
 /// and what revoking it does.
-pub(super) fn live_area(id: &Id, state: OperationState, revokes: &str) -> Html {
+pub(super) fn live_area(
+    id: &Id,
+    state: OperationState,
+    call: Option<&ApprovedCall>,
+    revokes: &str,
+) -> Html {
     let class = match state {
         OperationState::Ready => "detail",
         OperationState::Running => "live",
     };
     html! {
         div.live-area data-request=(id) data-kind="operation" {
-            p class=(class) { (state_words(state)) }
+            p class=(class) { (state_words(state, call)) }
             p.detail { (revokes) }
         }
     }
@@ -91,7 +103,7 @@ pub(super) fn card(call: &ActiveOperation, now: i64) -> Html {
                     span.detail { bdi.said { (call.goal) } }
                 }
             }
-            (live_area(id, call.state, revokes))
+            (live_area(id, call.state, Some(&call.access), revokes))
             div.grant-actions {
                 details.disclosure {
                     summary { "Details" }

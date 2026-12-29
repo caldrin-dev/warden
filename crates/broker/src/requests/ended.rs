@@ -7,6 +7,7 @@ use sqlx::postgres::PgRow;
 use warden_broker_proto::{self as proto, AgentName, Id};
 
 use super::{RequestError, Requests, parse, sha256_hex};
+use crate::launcher::words::{UNANSWERED_CALL, unanswered};
 use crate::operation::{EndedBy, ending_of};
 
 /// What ended a request while it waited for the owner.
@@ -126,7 +127,7 @@ impl Ended {
             }
             EndedBy::NotNotified => "the owner could not be notified".to_owned(),
             EndedBy::NoRepositories => "it named no repositories".to_owned(),
-            EndedBy::NotSent => NOT_SENT.to_owned(),
+            EndedBy::NotSent => UNANSWERED_CALL.lapsed.to_owned(),
             EndedBy::Agent
             | EndedBy::Rule
             | EndedBy::KeyChanged
@@ -175,14 +176,12 @@ const fn happened(by: EndedBy, of_app: bool) -> &'static str {
     }
 }
 
-/// Without the five minutes, as the end of a rule or of a launch can come sooner.
-const NOT_SENT: &str = "it was approved, and not sent in time";
-
 /// What an agent, or an app if `of_app`, is told of an approval, of the owner or of a rule, that
-/// `by` ended before the call was sent, or before the last step of a deployment.
-fn approval_ended(by: EndedBy, of_app: bool) -> proto::Ended {
+/// `by` ended before the call was sent, or before the last step of a deployment. If only its time
+/// did, that is `lapsed`.
+fn approval_ended(by: EndedBy, of_app: bool, lapsed: &str) -> proto::Ended {
     let reason = match by {
-        EndedBy::NotSent => NOT_SENT.to_owned(),
+        EndedBy::NotSent => lapsed.to_owned(),
         EndedBy::Owner
         | EndedBy::Rule
         | EndedBy::KeyChanged
@@ -408,7 +407,7 @@ impl Requests {
             .bind(agent.as_str())
             .fetch_optional(&self.pool)
             .await?;
-        self.told_in(row).await
+        self.told_in(id, row).await
     }
 
     /// As [`Self::ending_told`], for the call of the trusted app `app` that is the request `id`.
@@ -425,11 +424,15 @@ impl Requests {
             .bind(app.as_str())
             .fetch_optional(&self.pool)
             .await?;
-        self.told_in(row).await
+        self.told_in(id, row).await
     }
 
-    /// What `row`, read with `select_told`, says.
-    async fn told_in(&self, row: Option<PgRow>) -> Result<Option<proto::Ended>, RequestError> {
+    /// What `row` of the request `id`, read with `select_told`, says.
+    async fn told_in(
+        &self,
+        id: &Id,
+        row: Option<PgRow>,
+    ) -> Result<Option<proto::Ended>, RequestError> {
         let Some(row) = row else { return Ok(None) };
         if let Some(ended) = Ended::read(&row)? {
             return Ok(Some(ended.told_asker()));
@@ -440,7 +443,14 @@ impl Requests {
         let operation = parse(&row, "operation")?;
         let by = ending_of(&self.pool, &operation, self.clock.now()).await?;
         let of_app = row.try_get("of_app")?;
-        Ok(by.map(|by| approval_ended(by, of_app)))
+        // Only an app asks for what is not sent, such as a signature.
+        let of_kind = if of_app && by == Some(EndedBy::NotSent) {
+            self.app_call_access(id).await
+        } else {
+            None
+        };
+        let words = of_kind.map_or(&UNANSWERED_CALL, |access| unanswered(&access.action));
+        Ok(by.map(|by| approval_ended(by, of_app, words.lapsed)))
     }
 }
 
@@ -481,7 +491,8 @@ mod tests {
                 };
                 assert!(ended.told_owner().ends_with('.'), "{by:?}");
                 assert!(!ended.told_asker().reason.contains("it is over"), "{by:?}");
-                assert_eq!(approval_ended(by, of_app).by, by.as_str());
+                let told = approval_ended(by, of_app, UNANSWERED_CALL.lapsed);
+                assert_eq!(told.by, by.as_str());
             }
         }
         assert!(EndedBy::of("nobody").is_err());

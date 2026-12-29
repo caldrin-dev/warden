@@ -57,9 +57,9 @@ fn a_signature_is_named_on_every_page_that_lists_it() {
             assert!(!html.contains(never), "{name}: {never}: {html}");
         }
     }
-    for page in [waits(), past_signatures()] {
+    for (name, page) in pages() {
         let html = page.into_string();
-        assert!(!html.contains("sent"), "nothing is sent: {html}");
+        assert!(!html.contains("sent"), "{name}: nothing is sent: {html}");
     }
 }
 
@@ -68,6 +68,7 @@ fn access_says_that_one_signature_is_approved_and_what_revoking_leaves() {
     let html = access(signature(), goal(WHY)).into_string();
     for said in [
         "<span class=\"chip\">One signature</span>",
+        "<p class=\"detail\">Approved, not signed yet</p>",
         "Revoke stops the signature if the launcher does not have it yet. One that the launcher \
          has stays valid.",
     ] {

@@ -82,6 +82,7 @@ fn access_says_that_one_command_is_approved_and_what_revoking_leaves() {
     let html = access(command(), goal(WHY)).into_string();
     for said in [
         "<span class=\"chip\">One command</span>",
+        "<p class=\"detail\">Approved, not started yet</p>",
         "Revoke stops the command if it has not started yet. Otherwise it only closes its \
          connection: the command can go on running on the target, and what it did stays done.",
     ] {

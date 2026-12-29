@@ -48,8 +48,10 @@ pub(super) const REVOKING: &str = "Revoke stops the command if it has not starte
 pub(super) const REVOKED: &str = "Revoked. If the command had already started, it may have changed \
                                   something, and it can go on running on the target.";
 
-/// What History says of one that has no exit status.
+/// What Access and History say of one that has no exit status.
 pub(super) const UNANSWERED: Unanswered = Unanswered {
+    ready: "Approved, not started yet",
+    lapsed: "it was approved, and not started in time",
     what: "Command",
     // Warden logs in first.
     under_way: "under way, no answer yet",
