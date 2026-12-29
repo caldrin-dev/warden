@@ -1,0 +1,180 @@
+//! Every line of a signature on a commit, and what is said of one once it is over.
+
+use super::super::{
+    answered, extent, has_status, not_prepared, not_sent, revoked, revoking, unanswered, uncertain,
+};
+use super::*;
+
+const FINGERPRINT: &str = "SHA256:example/of+a+fingerprint";
+const SIGNS: &str = "Warden signs this commit. It does not check what the commit changes.";
+const MEANING: &str = "The signature says that this commit was signed with Warden’s key, not that \
+                       anybody reviewed it. The commit names its files only by a hash, so they are \
+                       not shown.";
+const CLAIMS: &str = "The author, the committer and the message are what the launcher wrote. The \
+                      commit does not say which repository it is for. The signature is valid in any \
+                      repository.";
+const ONCE: &str = "Warden checks that this is one commit and nothing else, and signs it once. The \
+                    launcher gets the signature, never the key.";
+
+fn object(message: &str) -> String {
+    let (tree, parent) = ("1a".repeat(20), "2b".repeat(20));
+    let who = "Builder <builder@example.com> 1800000000 +0000";
+    format!("tree {tree}\nparent {parent}\nauthor {who}\ncommitter {who}\n\n{message}\n")
+}
+
+fn commit(object: Shown) -> Call {
+    Call::Commit { object }
+}
+
+#[track_caller]
+fn assert_lines(call: &Call, said: &[(&str, &str)], quoted: &[(&str, &str)]) {
+    let mut out = Lines::default();
+    let goal = "fix the build".parse().unwrap();
+    told(call, Some(FINGERPRINT), &stored(call), &goal).write(&mut out);
+    let owned = |lines: &[(&str, &str)]| -> Vec<(String, String)> {
+        let owned = |(label, value): &(&str, &str)| ((*label).to_owned(), (*value).to_owned());
+        lines.iter().map(owned).collect()
+    };
+    assert_eq!(out.parts(), [owned(said), owned(quoted)]);
+}
+
+/// All of it is one line, with each line feed written out. The key is warden's own word.
+#[test]
+fn a_commit_is_whole_and_says_first_what_is_not_checked() {
+    let call = commit(Shown::of(object("Fix the build\n\nIt was red.").as_bytes()));
+    let who = "Builder <builder@example.com> 1800000000 +0000";
+    let whole = format!(
+        r"tree {}\u{{a}}parent {}\u{{a}}author {who}\u{{a}}committer {who}\u{{a}}\u{{a}}Fix the build\u{{a}}\u{{a}}It was red.\u{{a}}",
+        "1a".repeat(20),
+        "2b".repeat(20),
+    );
+    assert_lines(
+        &call,
+        &[
+            ("can", "Can sign one commit"),
+            ("detail", SIGNS),
+            ("access", "commit signature"),
+            ("signing key", FINGERPRINT),
+            ("detail", MEANING),
+            ("detail", CLAIMS),
+            ("detail", ONCE),
+        ],
+        &[
+            ("commit (from the launcher)", &whole),
+            ("session (from the launcher)", "fix the build"),
+            ("project (from the launcher)", "service"),
+        ],
+    );
+}
+
+#[test]
+fn a_commit_that_was_not_given_is_a_claim() {
+    let object = Shown::unshown(&[b'x'; 9_000]);
+    let claimed = format!(
+        "8.7 KiB (9000 bytes) that this page cannot show, with the SHA-256 {}",
+        object.sha256
+    );
+    assert_lines(
+        &commit(object),
+        &[
+            ("can", "Can sign one commit"),
+            ("detail", SIGNS),
+            (
+                "warning",
+                "The launcher gave only the size and the hash of this commit, so its author and \
+                 its message are not shown. Before Warden signs it, Warden checks that it is a \
+                 commit with this size and hash, and nothing else of it.",
+            ),
+            ("access", "commit signature"),
+            ("signing key", FINGERPRINT),
+            ("detail", MEANING),
+            ("detail", CLAIMS),
+            ("detail", ONCE),
+        ],
+        &[
+            ("call (from the launcher)", "commit signature"),
+            ("session (from the launcher)", "fix the build"),
+            ("project (from the launcher)", "service"),
+            ("commit (from the launcher)", &claimed),
+        ],
+    );
+}
+
+/// Neither a notification nor a list has the commit.
+#[test]
+fn what_leaves_warden_of_a_signature_names_its_repository_only() {
+    let held = commit(Shown::of(object("canary").as_bytes()));
+    let access = stored(&held);
+    assert_eq!(summary(&access), "commit signature for example/service");
+    let text = "project (from the launcher): service\nsession (from the launcher): fix";
+    assert_eq!(notice(&access, "fix"), text);
+    assert_eq!(extent(&access), "One signature");
+    let can = Some("Can sign one commit".to_owned());
+    assert_eq!(modifies(&access, None), can);
+    assert_eq!(modifies(&access, Some(&held)), can);
+
+    let over = kept(&access).into_string();
+    assert!(over.contains("The commit and its signature are not kept."));
+    let waits = waiting(&access, Some(&held)).into_string();
+    assert!(waits.contains("Review opens its page, with what the launcher gave of the commit."));
+    for page in [over, waits] {
+        assert!(page.contains("commit signature"), "{page}");
+        assert!(
+            !page.contains("canary") && !page.contains("Builder"),
+            "{page}"
+        );
+    }
+}
+
+#[test]
+fn what_is_said_of_a_signature_that_is_over_promises_nothing() {
+    let access = stored(&commit(Shown::of(object("Fix the build").as_bytes())));
+    let action = &access.action;
+    assert_eq!(answered(&access), "Warden signed the commit");
+    assert!(!has_status(action));
+    let what = "Revoke stops the signature if the launcher does not have it yet. One that the \
+                launcher has stays valid.";
+    assert_eq!(revoking(&access), Some(what));
+    let done = "Revoked. If the launcher already has the signature, it stays valid.";
+    assert_eq!(revoked(&access), Some(done));
+    let unknown = "warden may have signed this commit, but it gives no signature: the call was \
+                   ended before that, or warden could not put the signature on record. To ask \
+                   again, use a new nonce";
+    assert_eq!(uncertain(action), unknown);
+    let failed = "The commit was not signed: one of warden's checks refused it, or warden could \
+                  not use its signing key. You can ask again.";
+    assert_eq!(not_prepared(action), failed);
+    assert_eq!(not_sent(action, None), failed);
+}
+
+/// Nothing is sent of a signature, and a command starts. Every other kind is sent.
+#[test]
+fn an_approval_that_was_not_used_says_what_did_not_happen() {
+    let ssh = Call::Ssh {
+        target: "build-host".parse().unwrap(),
+        user: "deploy".parse().unwrap(),
+        command: "uptime".to_owned(),
+        stdin: Shown::of(b""),
+    };
+    let signature = commit(Shown::of(object("Fix the build").as_bytes()));
+    for (call, ready, lapsed) in [
+        (
+            signature,
+            "Approved, not signed yet",
+            "it was approved, and not signed in time",
+        ),
+        (
+            ssh,
+            "Approved, not started yet",
+            "it was approved, and not started in time",
+        ),
+        (
+            Call::PushRefs {},
+            "Approved, not sent yet",
+            "it was approved, and not sent in time",
+        ),
+    ] {
+        let words = unanswered(&call.action());
+        assert_eq!((words.ready, words.lapsed), (ready, lapsed));
+    }
+}
