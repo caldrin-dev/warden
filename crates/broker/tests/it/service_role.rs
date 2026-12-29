@@ -265,7 +265,7 @@ fn files_in(command: &str) -> Vec<&str> {
 }
 
 /// The steps from each earlier version apply the same migrations and give the same grants. Those
-/// from 0.38.0 are for 0.39.0, and go on with the ones from there.
+/// from 0.38.0 are for 0.39.0, and go on with the ones from there and then from 0.40.0.
 #[test]
 fn every_upgrade_gives_the_same_grants() {
     let upgrades = upgrades();
