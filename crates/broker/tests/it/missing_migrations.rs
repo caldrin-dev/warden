@@ -20,6 +20,7 @@ mod app_launches;
 mod approvals_by_device;
 mod approver_devices;
 mod catalog;
+mod launch_call_uses;
 mod launch_calls;
 mod launcher_enrolment;
 mod one_approval_path;
@@ -36,24 +37,58 @@ const BY_DEVICE: &str = include_str!("../../postgres/0017_approvals_by_device.sq
 const ENROLMENT: &str = include_str!("../../postgres/0018_launcher_enrolment.sql");
 const APP_LAUNCHES: &str = include_str!("../../postgres/0019_app_launches.sql");
 const LAUNCH_CALLS: &str = include_str!("../../postgres/0020_launch_calls.sql");
-/// What 0020 changed but for the version. Its constraints and its indexes go with their columns.
+const LAUNCH_CALL_USES: &str = include_str!("../../postgres/0021_launch_call_uses.sql");
+/// What 0021 changed but for the version. Its constraint and its index go with their columns.
+macro_rules! undo_launch_call_uses {
+    () => {
+        "ALTER TABLE requests DROP CONSTRAINT requests_ended_by_check, \
+             ADD CONSTRAINT requests_ended_by_check CHECK (CASE status \
+                 WHEN 'denied' THEN ended_by IS NOT NULL AND ended_by = 'owner' \
+                 WHEN 'cancelled' THEN ended_by IS NOT NULL AND ended_by IN \
+                     ('agent','launch closed','launch not renewed','broker restarted', \
+                      'caller timeout') \
+                 WHEN 'expired' THEN ended_by IS NOT NULL \
+                     AND ended_by IN ('no answer','no repositories named') \
+                 WHEN 'revoked' THEN ended_by IS NULL OR ended_by = 'agent revoked' \
+                 WHEN 'error' THEN ended_by IS NULL OR ended_by = 'not notified' \
+                 ELSE ended_by IS NULL END); \
+         ALTER TABLE proxy_operations DROP COLUMN budget, DROP COLUMN used_at, \
+             DROP COLUMN exit_status, DROP CONSTRAINT proxy_operations_ended, \
+             DROP CONSTRAINT proxy_operations_ended_by_check, \
+             ADD CONSTRAINT proxy_operations_ended_by_check CHECK (ended_by IN ('owner','agent', \
+                 'launch closed','launch not renewed','agent revoked','broker restarted', \
+                 'caller timeout','automatic approval rule stopped','agent key changed', \
+                 'login refused')), \
+             ADD CONSTRAINT proxy_operations_ended CHECK ( \
+                 stopped = (ended_by IS NOT NULL) AND (stopped OR phase <> 'revoked') \
+                 AND (ended_by IS DISTINCT FROM 'login refused' OR phase = 'revoked') \
+                 AND (login_status IS NULL OR ended_by IS NOT DISTINCT FROM 'login refused')); "
+    };
+}
+use undo_launch_call_uses;
+/// What 0020 changed but for the version, and 0021. Its constraints and its indexes go with their
+/// columns.
 macro_rules! undo_launch_calls {
     () => {
-        "ALTER TABLE requests DROP COLUMN agent_ref, DROP COLUMN launcher_app, \
-             DROP COLUMN call_nonce, DROP COLUMN call_description, \
-             ADD CONSTRAINT requests_agent_fkey FOREIGN KEY (agent) REFERENCES agents(name); \
-         CREATE OR REPLACE VIEW request_repository_names AS \
-             SELECT id AS request_id, \
-                 jsonb_array_elements_text(body::jsonb #> '{access,repositories}') AS repository \
-             FROM requests WHERE body::jsonb #>> '{access,kind}' = 'github_token' \
-             UNION ALL \
-             SELECT id, body::jsonb #>> '{access,repository}' FROM requests \
-             WHERE body::jsonb #>> '{access,kind}' IN ('release', 'operation', 'permission'); "
+        concat!(
+            undo_launch_call_uses!(),
+            "ALTER TABLE requests DROP COLUMN agent_ref, DROP COLUMN launcher_app, \
+                 DROP COLUMN call_nonce, DROP COLUMN call_description, \
+                 ADD CONSTRAINT requests_agent_fkey FOREIGN KEY (agent) REFERENCES agents(name); \
+             CREATE OR REPLACE VIEW request_repository_names AS \
+                 SELECT id AS request_id, \
+                     jsonb_array_elements_text(body::jsonb #> '{access,repositories}') \
+                         AS repository \
+                 FROM requests WHERE body::jsonb #>> '{access,kind}' = 'github_token' \
+                 UNION ALL \
+                 SELECT id, body::jsonb #>> '{access,repository}' FROM requests \
+                 WHERE body::jsonb #>> '{access,kind}' IN ('release', 'operation', 'permission'); "
+        )
     };
 }
 use undo_launch_calls;
-/// What 0019 changed but for the version, and 0020. Its other constraints and its indexes go with
-/// their columns.
+/// What 0019 changed but for the version, and what came after. Its other constraints and its
+/// indexes go with their columns.
 macro_rules! undo_app_launches {
     () => {
         concat!(
@@ -99,7 +134,7 @@ macro_rules! undo_by_device {
     };
 }
 use undo_by_device;
-/// What 0017 to 0020 changed, which came after, goes too.
+/// What 0017 to 0021 changed, which came after, goes too.
 const UNDO_DEVICES: &str = concat!(
     undo_by_device!(),
     "DROP TABLE approver_devices; \
@@ -108,7 +143,7 @@ const UNDO_DEVICES: &str = concat!(
      ALTER TABLE broker_identity \
          ADD CONSTRAINT broker_identity_version_check CHECK (version = 7)"
 );
-/// What 0016 to 0020 changed, which came after, goes too.
+/// What 0016 to 0021 changed, which came after, goes too.
 const UNDO_CHILDREN: &str = concat!(
     undo_by_device!(),
     "DROP TABLE approver_devices, tailscale_children; \
@@ -289,6 +324,8 @@ impl Server {
         .contains(&&file[..4])
         {
             "\"Upgrading from 0.38.0\" in docs/upgrading.md"
+        } else if file.starts_with("0021") {
+            "\"Upgrading from 0.39.0\" in docs/upgrading.md"
         } else {
             "docs/postgres.md"
         };
@@ -320,6 +357,7 @@ impl Server {
         });
         let said = refused.to_string();
         let number = match migration {
+            LAUNCH_CALL_USES => "0021",
             LAUNCH_CALLS => "0020",
             APP_LAUNCHES => "0019",
             ENROLMENT => "0018",
@@ -463,6 +501,7 @@ fn without_0009_a_change_that_gives_access_names_it_and_works_once_it_is_applied
     server.change(ENROLMENT);
     server.change(APP_LAUNCHES);
     server.change(LAUNCH_CALLS);
+    server.change(LAUNCH_CALL_USES);
     server.succeeds(&["agent", "add", "other"]);
 }
 

@@ -159,6 +159,7 @@ def stage(source, target):
     target.execute((BROKER / "postgres" / "0018_launcher_enrolment.sql").read_text())
     target.execute((BROKER / "postgres" / "0019_app_launches.sql").read_text())
     target.execute((BROKER / "postgres" / "0020_launch_calls.sql").read_text())
+    target.execute((BROKER / "postgres" / "0021_launch_call_uses.sql").read_text())
     target.execute("ANALYZE requests, automatic_checks, grants")
     return counts
 
@@ -221,7 +222,7 @@ def bind_deployment(target, audience_path, revision):
         raise Refusal("retire outstanding approvals and device reads before cutover")
     deployment = secrets.token_hex(16)
     target.execute(
-        "INSERT INTO broker_identity (version,deployment,audience,catalog) VALUES(12,%s,%s,%s)",
+        "INSERT INTO broker_identity (version,deployment,audience,catalog) VALUES(13,%s,%s,%s)",
         (deployment, audience.decode("ascii"), revision),
     )
     return deployment

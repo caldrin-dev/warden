@@ -6,8 +6,10 @@ use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgPool};
 use warden_broker::store;
 use warden_broker::testkit::{
-    SoftDevice, TestBroker, TestLaunch, TestLauncher, grant, role_without_grants, service_role,
+    CapturingNotifier, SoftDevice, TestBroker, TestLaunch, TestLauncher, github_app_key,
+    github_payload, grant, role_without_grants, service_role,
 };
+use warden_broker_proto::launch::call::Decided;
 use warden_broker_proto::{AppRole, Id, Window};
 
 use crate::common::logs::Logs;
@@ -37,7 +39,7 @@ const UPGRADE_OF_0_39: &str = "GRANT SELECT, INSERT, UPDATE ON warden.trusted_ap
     warden.trusted_app_roles, warden.tailscale_children, warden.approver_devices TO run_warden;";
 
 /// The migrations from 0.38.0 on, in the order of the upgrade steps.
-const MIGRATIONS: [(&str, &str); 9] = [
+const MIGRATIONS: [(&str, &str); 10] = [
     (
         "0012_operation_not_sent.sql",
         include_str!("../../postgres/0012_operation_not_sent.sql"),
@@ -74,6 +76,10 @@ const MIGRATIONS: [(&str, &str); 9] = [
         "0020_launch_calls.sql",
         include_str!("../../postgres/0020_launch_calls.sql"),
     ),
+    (
+        "0021_launch_call_uses.sql",
+        include_str!("../../postgres/0021_launch_call_uses.sql"),
+    ),
 ];
 
 /// How long a launch lives without a renewal, in seconds.
@@ -108,7 +114,16 @@ fn grants_in(command: &str) -> Vec<String> {
         .collect()
 }
 
-/// The commands that apply 0019 in the upgrade steps, the ones from 0.38.0 first.
+/// The command that applies the migrations in the upgrade steps from `version`.
+fn steps_from(version: &str) -> &'static str {
+    let heading = format!("## Upgrading from {version}\n");
+    let (_, steps) = UPGRADING.split_once(&heading).expect(version);
+    commands(steps)
+        .find(|command| !files_in(command).is_empty())
+        .expect("a command that applies a migration")
+}
+
+/// The commands that apply 0019 in the upgrade steps.
 fn upgrades() -> Vec<&'static str> {
     commands(UPGRADING)
         .filter(|command| command.contains("-f 0019_app_launches.sql"))
@@ -164,7 +179,7 @@ impl Made {
             .unwrap();
         let role = match self {
             Self::New => service_role(&operator).await,
-            Self::Upgraded => upgrade(&operator, &grants_in(upgrades()[0])).await,
+            Self::Upgraded => upgrade(&operator, &grants_in(steps_from("0.38.0"))).await,
             Self::Repaired => {
                 let role = upgrade(&operator, &[]).await;
                 grant(&operator, &role, UPGRADE_OF_0_39).await;
@@ -238,20 +253,34 @@ async fn an_upgraded_database_has_the_grants_of_a_new_one() {
     assert_eq!(launch.cloned().collect::<Vec<_>>(), columns);
 }
 
-/// The steps from each earlier version apply the same migrations and give the same grants.
+/// The files that `command` applies with `-f`.
+fn files_in(command: &str) -> Vec<&str> {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    let files = words.windows(2).filter(|pair| pair[0] == "-f");
+    files.map(|pair| pair[1]).collect()
+}
+
+/// The steps from each earlier version apply the same migrations and give the same grants. Those
+/// from 0.38.0 are for 0.39.0, and go on with the ones from there.
 #[test]
 fn every_upgrade_gives_the_same_grants() {
     let upgrades = upgrades();
     assert_eq!(upgrades.len(), 3, "{upgrades:#?}");
-    for command in &upgrades {
-        let words: Vec<&str> = command.split_whitespace().collect();
-        let files = words.windows(2).filter(|pair| pair[0] == "-f");
-        let files: Vec<&str> = files.map(|pair| pair[1]).collect();
-        let expected = MIGRATIONS.map(|(name, _)| name);
+
+    let (from_0_38, from_0_39) = (steps_from("0.38.0"), steps_from("0.39.0"));
+
+    let expected = MIGRATIONS.map(|(name, _)| name);
+    for command in upgrades {
+        let mut files = files_in(command);
+        if command == from_0_38 {
+            files.extend(files_in(from_0_39));
+        }
         assert!(files.ends_with(&expected), "{command}");
-        assert_eq!(grants_in(command), grants_in(upgrades[0]), "{command}");
+        assert_eq!(grants_in(command), grants_in(from_0_38), "{command}");
         assert!(!grants_in(command).is_empty(), "{command}");
     }
+    // The documents of 0.39.0 lacked one, so its steps give that again.
+    assert_eq!(grants_in(from_0_39), repair());
 }
 
 /// What the apps may ask for.
@@ -348,6 +377,40 @@ async fn launches_of_apps(broker: &TestBroker, logs: &Logs) {
     assert!(left.is_empty(), "not ended: {left:?}: {denied:?}");
 }
 
+/// Have the owner approve a call of an app, and spend the approval.
+async fn a_use_of_a_call(broker: &TestBroker) {
+    broker.backend.set_github_app(Some(github_app_key().0));
+    let may_ask = json!([{"project": "33333333333333333333333333333333",
+        "repository": "example/service", "repository_id": 1001,
+        "permission": {"kind": "github", "right": "issues:write"}}]);
+    let launcher = TestLauncher::new(broker, "calls-app", &may_ask).await;
+    let launch = launcher.register(&Id::random()).await;
+    let body = json!({"title": "a new one"}).to_string();
+    let payload = github_payload("POST", "/repos/example/service/issues", "", &body);
+    let asked = launch.asking(broker, &payload).await;
+    let answer = launch
+        .post(broker, "/v1/launch/create", &json!(asked))
+        .await;
+    let Ok(Decided::Waiting { operation, .. }) = serde_json::from_value(answer.json()) else {
+        panic!("it does not wait: {}", answer.body);
+    };
+    let link = CapturingNotifier::token(&broker.capture.next().await);
+    let approved = broker.approve(&link, Window::M15).await;
+    assert_eq!(approved.status, StatusCode::OK, "{}", approved.body);
+
+    let handed = launcher
+        .hand_over(&launch, &operation, &asked.call, &payload)
+        .await;
+    drop(handed.spend(broker).await.unwrap());
+    let used: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM proxy_operations WHERE phase = 'consumed' AND budget = 'github'",
+    )
+    .fetch_one(&broker.state().pool)
+    .await
+    .unwrap();
+    assert_eq!(used, 1);
+}
+
 /// Enroll a phone through an approval screen, and remove it.
 async fn a_phone(broker: &TestBroker) {
     let screen = TestLauncher::new(broker, "screen-app", &enrolment()).await;
@@ -381,6 +444,7 @@ async fn everything_works(made: Made) {
     let logs = Logs::capture();
     let broker = made.broker().await;
     launches_of_apps(&broker, &logs).await;
+    a_use_of_a_call(&broker).await;
     a_phone(&broker).await;
     // Boxed, so that the test stays small on the stack.
     Box::pin(a_call_to_tailscale(broker)).await;

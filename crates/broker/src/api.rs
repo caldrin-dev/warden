@@ -6,9 +6,9 @@
 //! take a trusted app instead, and only that (`identity::TrustedApp`), the
 //! second with a role (`identity::WithRole`). `/v1/launch/register` and
 //! `/v1/launch/close` take an agent, or such an app with a role.
-//! `/v1/launch/renew` and `/v1/launch/describe` take the credential of an app's
-//! launch (`launch::auth`), and `/v1/launch/{close,create,status,cancel}` take it
-//! as well as an agent. Every route refuses requests that came through Tailscale Funnel ([`refuse_funnel`]).
+//! `/v1/launch/renew`, `/v1/launch/describe` and `/v1/launch/use/{operation}` take
+//! the credential of an app's launch (`launch::auth`), and
+//! `/v1/launch/{close,create,status,cancel}` take it as well as an agent. Every route refuses requests that came through Tailscale Funnel ([`refuse_funnel`]).
 
 use std::time::Duration;
 
@@ -175,6 +175,15 @@ fn launch_routes(
     lookups: AppLookups,
 ) -> Router<AppState> {
     Router::new()
+        .route(
+            "/v1/launch/use/{operation}",
+            // As for describing a call. The room is held until the call is answered.
+            // The route reads its body itself, and a request of git can be longer than this.
+            ending(post(launch::call::use_call), PROXY_BODY_LIMIT).layer((
+                Extension(launch::call::used_bodies()),
+                Extension(launch::call::git_bodies()),
+            )),
+        )
         .route(
             "/v1/launch/register",
             agent(post(launch::register), BODY_LIMIT),

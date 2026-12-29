@@ -7,6 +7,7 @@ use warden_broker_proto::launch::call::{Call, Shown};
 
 use super::{NotDescribed, check, describe};
 use crate::upstream::failure::Failure;
+use crate::upstream::git;
 use warden_broker_proto::release::RepoName;
 
 const ISSUES: &str = "/repos/example/service/issues";
@@ -34,7 +35,10 @@ fn the_query_is_apart_from_the_path() {
         query,
         right,
         body,
-    } = described(&payload).unwrap();
+    } = described(&payload).unwrap()
+    else {
+        panic!("not a call of GitHub")
+    };
     assert_eq!((method.as_str(), path.as_str()), ("GET", ISSUES));
     assert_eq!(query, "state=open&per_page=5");
     assert_eq!(right, "issues:read");
@@ -46,7 +50,9 @@ fn the_query_is_apart_from_the_path() {
 #[test]
 fn the_body_is_what_would_be_sent() {
     let body = r#"{ "title": "shown first", "body": "b", "title": "sent" }"#;
-    let Call::Github { body, right, .. } = described(&creating(body)).unwrap();
+    let Call::Github { body, right, .. } = described(&creating(body)).unwrap() else {
+        panic!("not a call of GitHub")
+    };
     assert_eq!(right, "issues:write");
     assert!(
         body == Shown::of(br#"{"body":"b","title":"sent"}"#),
@@ -58,7 +64,9 @@ fn the_body_is_what_would_be_sent() {
 #[test]
 fn a_body_that_hides_something_is_described_by_size_and_hash() {
     let sent = "{\"title\":\"one\u{200b}two\"}";
-    let Call::Github { body, .. } = described(&creating(sent)).unwrap();
+    let Call::Github { body, .. } = described(&creating(sent)).unwrap() else {
+        panic!("not a call of GitHub")
+    };
     assert_eq!(body.text, None);
     assert!(body == Shown::of(sent.as_bytes()));
 }
@@ -196,6 +204,35 @@ fn a_body_that_is_not_shown_has_a_size_that_can_be_sent() {
             assert!(
                 matches!(refused, Err(NotDescribed::Failed(Failure::Denied))),
                 "{more}"
+            );
+        }
+    }
+}
+
+/// A pack is handed over behind the command that names its branch, and both have one limit.
+#[test]
+fn a_push_is_asked_for_only_if_its_command_and_its_pack_have_room() {
+    let (old, new) = ("b".repeat(40), "a".repeat(40));
+    for branch in ["a".to_owned(), "topic/".repeat(20)[..119].to_owned()] {
+        // The shortest command that git takes: it names no capability.
+        let command = format!("{old} {new} refs/heads/{branch}\0");
+        let mut bytes = format!("rpc\n{:04x}{command}0000", command.len() + 4).into_bytes();
+        let most = git::MAX_REQUEST - bytes.len();
+        bytes.extend_from_slice(b"PACK");
+        bytes.resize(git::MAX_REQUEST, 0);
+        assert_eq!(git::change_of(&bytes).ok().unwrap().pack.len(), most);
+        let asked = |bytes: usize| {
+            let push = json!({
+                "kind": "push", "branch": branch, "old": old, "new": new,
+                "pack": {"bytes": bytes, "sha256": Shown::of(b"").sha256},
+            });
+            check(&service(), &serde_json::from_value(push).unwrap())
+        };
+        assert!(asked(most).is_ok(), "{branch}");
+        for more in [most + 1, git::MAX_REQUEST] {
+            assert!(
+                matches!(asked(more), Err(NotDescribed::Push)),
+                "{branch}: {more}"
             );
         }
     }

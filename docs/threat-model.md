@@ -144,18 +144,74 @@ end. For now, an app can read its own roles. One with the role `approval_screen`
 [read any waiting request](#approval-binding) whose ID it knows, of every agent, deny it, and carry the signed
 decision of an approver device that it enrolled. It cannot approve by itself. The role `launcher` lets
 an app register, renew and close launches of its own, for the projects that the operator enrolled. A launch gives no
-access.
+access by itself.
 
 The broker can store one **call** of such an app among the requests: a method, path and permissions on one
 repository, for one launch. The owner sees it on Pending, Access and History
 under the app's name, and can [approve or deny it](launchers.md#deciding-a-call) once, with the passkey or, for a call
-that a device can show in full, an approver device. **No route sends an approved one yet, so it gives no access.** It
-is no agent's: no agent can list, read or withdraw it, also not one with the app's name, and no rule approves one.
+that a device can show in full, an approver device. The app then has the broker [send that call
+once](launchers.md#using-a-call). It is no agent's: no agent can list, read or withdraw it, also not one with the app's name, and no rule approves one.
 
 Approving reads again, in the transaction that approves, the launch and the app's role, the enrolment and the GitHub
 App. The approval is one row of the ledger, bound to the operation whose digest the owner saw, and good for 5
-minutes. Its launch ending, a revocation on Access, the launcher's own cancel or a broker restart ends it sooner.
-Changing the enrolment or removing the approver device that approved does not, so sending has to check both again.
+minutes. Its launch ending, a revocation on Access, the launcher's own cancel or a broker restart ends it sooner. A
+restart while the broker's clock is unusable leaves it, as nothing says then whether it was over before: it still
+allows that one call, until its 5 minutes are over. Changing the enrolment or the GitHub App does not end the
+approval, but the use reads both again and then sends nothing. Removing the approver device or passkey that approved
+ends the approval of a launcher's call in the transaction of the removal, with the cause `approver removed`, so an app
+that works with whoever stole the device cannot hide that by withdrawing the call. The broker also reads whether the
+approver is still there in the transaction that spends the approval and before each request to GitHub. Removing the
+approval screen app of the device, or its role, removes no device, and so leaves the approval for the rest of its 5
+minutes. Removing the device or passkey does not end what it approved for agents, which the owner revokes on Access.
+
+Two things stay open. A token that the broker got for a use is not revoked afterwards: it is only in the broker's
+memory, and GitHub accepts it for up to an hour. And once an approval is spent, reading the secret backend is not
+counted with the launcher's other reads. A use reads the GitHub App once before it spends the approval, which counts
+among the app's [lookups](#actors-and-trust), and at most 3 times after it, which do not: for the token, before GitHub
+is asked about an object that the call names by its ID, and before the call. What bounds those is 20 seconds for each
+read, the approval's 5 minutes, 4 uses at once of one app and 8 of all, and 60 uses of one app in an hour, counted in
+the database by the app, so that a new launch or a restart does not reset it.
+
+**What a launcher can make the broker send** is the call that the owner approved, once, within 5 minutes, and nothing
+else, whether the app is honest, mistaken or compromised:
+
+- It hands over bytes, and the broker works out the repository, method, path, query, body and permissions from them
+  itself and compares all of it, and the SHA-256, with what the owner was shown. Nothing that the app claimed about a
+  body that it gave only as size and hash, or about the permissions of such a GraphQL call, is taken.
+- The transaction that spends the approval reads again the launch, the app's role, the ledger row, the enrolment and
+  the app's use limit, so what ended or changed before it stops the call, and two uses at once send one. The GitHub App
+  is compared with the backend before that and again before each request to GitHub.
+- The token is minted for the enrolled repository ID and name and exactly the approved permissions, and one that GitHub
+  grants otherwise is not used. For a GraphQL call that names what it changes by an ID, GitHub is asked first that the
+  object is in the repository. Redirects are not followed.
+- **The app never gets the token.** It gets GitHub's status, a fixed set of headers and the body, with the token
+  removed. The answer can hold anything that the approved call reads, including what others wrote at GitHub.
+- A [git fetch](launchers.md#fetching-with-git) is approved without its content, and the page says so. Its bytes are
+  bound by their SHA-256 and checked to only read before the approval is spent, so it can read all of the one repository
+  and change nothing. GitHub can answer for commits of a fork under the original repository, so a request that names one
+  may get it too. The answer is passed on as it comes, and cut if the token is in it or if anything ends the call.
+  What the app got before that, it keeps. A cut answer ends in an error, so it does not pass for a whole one.
+- A [git push](launchers.md#pushing-with-git) is approved for one branch, between two commits, with a pack of one size and
+  SHA-256. The broker derives all of these from the bytes before the approval is spent, and refuses a second update, a
+  tag, a deletion and a push option. The page and an approver device say that the content of the commits is not shown,
+  and **warden does not read them**: an app can push any content to the branch that was
+  approved. It can also remove commits from it: the broker does not check that the new commit follows the old one, and the
+  page and the device say so. To change a workflow file needs a permission of GitHub that the token does not have. But a push
+  starts the workflows that are there and run `on: push`, and these run what the pushed commits contain, such as scripts,
+  with their own secrets. The branch has to have an enrolled prefix. It cannot be the default branch, or one
+  that GitHub protects or has a rule for: the broker asks GitHub before it sends the pack. For a branch that the push
+  creates it finds only the rules, and not a branch protection whose pattern the new name matches. Someone who changes
+  that at GitHub right then is not noticed. The old commit goes with the push, so GitHub refuses one for a branch
+  that moved. Git says inside its answer whether it took the push. The broker does not read that, and **History** says so. The pack is sent once. What cuts a push under way does not undo it, so the app and the owner are told that the
+  branch may have been updated.
+- The list of branches before a push only reads, but GitHub gives it only to a token with `contents:write`. The broker holds
+  that token for this one request, and sends nothing else with it.
+- A failure after the approval is spent leaves it spent. The app is told that the call was never sent only if the
+  broker failed before sending it, and otherwise that nobody knows. It can ask the owner for the same call again, which
+  the owner should read with that in mind.
+
+What it cannot bound: the effects at GitHub of the call that was approved. Revoking, ending the launch or withdrawing
+the enrolment cuts a call under way, and does not undo it.
 
 What warden stores of a call is on the request and its ledger row: the repository and its ID, method, path,
 permissions, the project and its label, the app, session and launch, the session's label and the SHA-256 of the
@@ -172,26 +228,27 @@ stands only under labels that end in `(from the launcher)`, with line breaks, in
 characters and wide gaps written as `\u{…}`, so none of it can pass for a line of the broker's. The broker's own
 lines hold the repository, the permissions that it classified and names whose form it checked. It cannot check what a
 body does that the launcher gave only as its size and SHA-256: the page says that this is the launcher's claim, and
-warden has to check it against the bytes before the call is sent. For a GraphQL call with such a body that claim is
+warden checks it against the bytes before the call is sent. For a GraphQL call with such a body that claim is
 also the permissions. **History** and **Access** show those of every GraphQL call as claimed, as the request does not
 keep whether the body was shown. Lists and the title of a notification also name the method and the path, without a
 label but escaped in the same way. Only the passkey approves a call with a body that is not shown.
 For a GraphQL call that changes, or may change, something that it names by an ID, warden has not checked that this is
-in the repository when the owner approves.
+in the repository when the owner approves. It asks GitHub that before it sends the call.
 
 Its entry `request_created` in the audit log has the
 app's **name** in the field `agent` and its **ID** in the field `app_id`, which no entry of an agent's request
 has. A name is never of both an agent and an app, also after a revocation or a removal. A removed app's name can
-go to another app, and then the ID tells whose request it was. Removing an app cancels its waiting calls, except
-one whose stored request is so damaged that it does not say its launch. That one stays on Pending until it is
-denied or expires, and it cannot be approved.
+go to another app, and then the ID tells whose request it was. Removing an app cancels all its waiting calls.
+The end of one launch leaves a call whose stored request is so damaged that it does not say its launch. That one
+stays on Pending until it is denied or expires, and it cannot be approved.
 
 Each [launch](launchers.md#launches) has a credential, which warden gives to the app once and stores only as a
 digest. Whoever holds it is that launch, without the app's key: they can close it, and keep it alive by
 renewing it. Until the lease ends they can ask the owner for [calls](launchers.md#asking-for-a-call) that the project is
 enrolled for, within limits, so they can have the owner notified. They can [see where the calls of that launch stand, and
-withdraw them](launchers.md#watching-and-withdrawing-a-call), also after it ended. A call of another launch, app or agent
-is answered as one that never was. They can also have warden [describe a GitHub call](launchers.md#describing-a-call) from its bytes. That reads no secret,
+withdraw them](launchers.md#watching-and-withdrawing-a-call), also after it ended. While the launch is live, they can
+[send a call of it that you approved](launchers.md#using-a-call), once, if they have its exact bytes, and they get the
+answer. A call of another launch, app or agent is answered as one that never was. They can also have warden [describe a GitHub call](launchers.md#describing-a-call) from its bytes. That reads no secret,
 calls nothing, stores nothing and gives nothing: it tells them which permissions warden finds in bytes that they have
 already. At most 8 MiB of such bytes are read at once for all launches, apart from what agents and delegates send.
 Removing the app, or its role `launcher`, ends all of its launches and their calls in the same transaction, also
@@ -208,30 +265,33 @@ that the app is not enrolled for. For a project that may sign commits it also ha
 public key of the commit signer, which every signed commit shows too. The answer never has a secret. The secret backend
 reads each item whole and gives warden's code for launches only these public parts: it derives the public key
 from the private one and wipes that before it answers. With a stolen key, someone can ask the owner for
-calls of such a launch. No saved rule answers one, only the owner approves one, and nothing sends one yet. The launcher and whatever holds a credential must keep
-it as a password.
+calls of such a launch. No saved rule answers one, and only the owner approves one. Whoever holds the credential and
+the bytes of an approved call can send it in the launcher's place. The launcher and whatever holds a credential must
+keep it as a password.
 
 With such a credential, or a stolen key, someone can also have the owner notified. One app can have 128 new calls
 stored in a minute, and 1,024 in 15 minutes, which the limit on lookups below sets: about 98,000 a day, each with a
 notification of its own, as long as it withdraws calls to stay under the 8 of a launch. **Warden has no cap on these
 notifications yet.** Removing the app, or its role, stops them.
 
-Registrations and new calls share the secret backend with approvals and signing, so what a stolen key or a launcher in
-a loop can have it read is bounded. A launcher's calls can so use up the lookups that its own registrations need:
+Registrations, new calls and uses of approvals share the secret backend with approvals and signing, so what a stolen
+key or a launcher in a loop can have it read is bounded. A launcher's calls can so use up the lookups that its own
+registrations and uses need:
 
 - **One registration** looks up each name that the project is enrolled for once: at most 1,024, 8 at a time, for at
   most 20 seconds in all. With 1Password, one name costs the list of the items and the item itself, and a name of a
   Nomad cluster costs every Nomad item. The local backend reads its policy file again for each name. If the project
   may sign commits, the commit signing key is read too, with the SSH CA key and every release signing key to compare
   it with.
-- **At once**, one app has at most 2 registrations or calls looked up, and all apps together 4. A registration
-  reads up to 8 names at once and a call one, so 1Password is asked for at most 32 names at a time, whatever the
+- **At once**, one app has at most 2 registrations, calls or uses looked up, and all apps together 4. A registration
+  reads up to 8 names at once, and a call or a use one, so 1Password is asked for at most 32 names at a time, whatever the
   number of apps and connections. Two launchers can hold all 4 places, and warden then refuses the registrations and
   calls of every other launcher. Only those are refused for that, and you enrolled both apps and can remove them.
 - **Over time**, one app begins at most 1,024 lookups in 15 minutes. Each counts from before its first read, also
   if the backend then fails or the app hangs up, neither of which leaves a launch or a call that would count.
 
-A registration or call beyond these is refused with `429` before anything is read. The counts are in memory: a restart of
+A registration, call or use beyond these is refused with `429` before anything is read for it. The reads of a use
+after its approval is spent are [not counted here](#actors-and-trust). The counts are in memory: a restart of
 warden forgets them, and the limits begin anew. An app that hangs up gives its place back at once. With the local
 backend, the reads of files that it had begun still end by themselves, so the limit of 32 does not hold there for an
 app that hangs up again and again. Only the limit over time bounds it: about 1,024 × 8 = 8,192 reads for each app in
@@ -403,7 +463,7 @@ to the broker. Restrict changes to cluster administrators.
 | Owner (phone, workstation) | Root of trust. Holds the passkey and any approver device. Edits the 1Password vault. |
 | The warden host (its root, its container runtime) | Root of trust. Can read everything warden holds and act as warden. |
 | Agent (for example an AI coding agent on the owner's workstation) | Semi-trusted: well-intentioned but may be prompt-injected. Bounded by its stated goal, the approved window, and the targets and users the vault allows. It can request access and use what was granted, never approve it. |
-| warden server | Trusted. Holds a read-only 1Password Connect token in memory, and for short times what it reads with it: the SSH CA private key, from the read at an approval until the certificate is signed, the commit signing key while it signs (the release signing keys are read then too, to check that they are different keys, and dropped; a launcher's registration of a project that may sign commits reads and drops all of these keys too, for the public half, and any registration reads and drops the API secret values and relay credentials of the items that its project is enrolled for), the GitHub App's private key while it mints a token (every agents' App key is also read at each release request, approval check and step, to compare with the release App's, and dropped), API secrets during a call, and relay login credentials (see below). Answering an agent's question about a repository, it also reads the GitHub App's private key to mint a token it drops, and the release signing items, keys included, and where one names the repository, every release App key and every agents' App key to compare them; and for a `GET /v1/offers` it holds no recent answer to, it reads every target and API secret item, so every API secret value and relay credential is read and dropped unused. Compromise of the server is compromise of everything it brokers, so it is hardened accordingly. |
+| warden server | Trusted. Holds a read-only 1Password Connect token in memory, and for short times what it reads with it: the SSH CA private key, from the read at an approval until the certificate is signed, the commit signing key while it signs (the release signing keys are read then too, to check that they are different keys, and dropped; a launcher's registration of a project that may sign commits reads and drops all of these keys too, for the public half, and any registration reads and drops the API secret values and relay credentials of the items that its project is enrolled for), the GitHub App's private key while it mints a token and while it compares the App for a launcher's approved call (every agents' App key is also read at each release request, approval check and step, to compare with the release App's, and dropped), API secrets during a call, and relay login credentials (see below). Answering an agent's question about a repository, it also reads the GitHub App's private key to mint a token it drops, and the release signing items, keys included, and where one names the repository, every release App key and every agents' App key to compare them; and for a `GET /v1/offers` it holds no recent answer to, it reads every target and API secret item, so every API secret value and relay credential is read and dropped unused. Compromise of the server is compromise of everything it brokers, so it is hardened accordingly. |
 | 1Password Connect | Trusted secret backend. Reachable only from warden, on its own network, and unable to reach warden's listeners. |
 | Notifiers (Home Assistant Companion, ntfy, push providers) | Untrusted doorbells. They receive the goal text, the session label the agent stated, agent, target and a link to the approval page, and nothing else. For a launcher's call that is the app, the repository, method and path, and the labels of the project and the session, but never the query or the body. They cannot approve anything. Which channels are used is fixed at startup from a compile-time set (`WARDEN_NOTIFY`); agents cannot influence it. |
 | Tailscale | Transport and network-level identity. The tailnet policy is the outer access control. |
@@ -851,7 +911,7 @@ the changes it records, so a change and its entries are committed together.
     | Proxied calls refused before they start, per agent | 30 entries a minute, plus 1 `proxy_calls_refused_held` summary a minute | about 18 MB (44640 × 410 bytes) | about 67 MB (44640 × 1.5 KB) |
     | Calls of `warden launch` that a rule approved, per rule | 100000 calls (`WARDEN_LAUNCH_MAX_CALLS_PER_DAY`), 4 entries each when the call is sent and answered (`request_created` and three `proxy_operation`). A deployment counts once, and each of its up to 25 steps adds 3 more | about 190 MB (100000 × 1.9 KB) | about 450 MB (100000 × 4.5 KB, with the longest goal), for calls that are no deployment |
     | Calls that trusted apps ask for, per app | 1024 in 15 minutes and 128 in a minute, 3 entries each (`request_created`, `notified` and the entry for how it ends); the lookups are counted in memory, so a restart begins them anew | about 100 MB (98304 × 1 KB) | about 200 MB (98304 × 2 KB, estimated from the longest path) |
-    | Calls of trusted apps that were refused (`calls_refused`), per app | 1 entry a minute, plus 1 `calls_refused` summary a minute | about 1 MB (2880 × 350 bytes) | about 1 MB (2880 × 400 bytes) |
+    | Calls of trusted apps that were refused, and bytes handed over that do not make an approved call (`calls_refused`), per app | 1 entry a minute for each of the two, plus 1 `calls_refused` summary a minute for each | about 2 MB (5760 × 350 bytes) | about 2 MB (5760 × 400 bytes) |
     | Relay sessions started, per grant | 1000 sessions a UTC day (`WARDEN_RELAY_MAX_SESSIONS_PER_DAY`), counted before the start is recorded and not given back if the session then does not open, 2 entries each (`relay_session_started` and `relay_session_ended`) | about 1 MB (1000 × 940 bytes) | about 2 MB (1000 × 1.95 KB) |
     | Relay sessions refused after login, per grant | 30 entries a minute, plus 1 `relay_sessions_refused_held` summary a minute | about 13 MB (44640 × 290 bytes) | about 13 MB (44640 × 300 bytes) |
     | Relay logins refused, overall | 5 entries a minute per address (per /64 network for IPv6) and 10 overall, plus 1 `relay_logins_refused_held` summary a minute (its `peers` field at most 1025) | about 5 MB (15840 × 317 bytes) | about 5 MB (15840 × 330 bytes) |

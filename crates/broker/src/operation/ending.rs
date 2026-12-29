@@ -9,11 +9,14 @@ use warden_broker_proto::{
     operation::{Operation, Principal},
 };
 
-use super::{Error, Ledger, Tx, entry, lease_over, principal, role_over, steps_left};
+use super::{
+    Error, Ledger, Tx, approver_over, ended_unsent, entry, lease_over, principal, role_over,
+    steps_left,
+};
 use crate::audit::{AuditEvent, Log};
 use crate::requests::launches::Ending;
 use crate::requests::revocation::{commit_ending, end_access};
-use crate::requests::{RequestError, begin, is_unusable, over_by};
+use crate::requests::{RequestError, begin, is_unusable, over_by, parse};
 
 /// Who or what ended a request that waited, or stopped an approved operation, in the words of
 /// the database, the audit log, the API and History.
@@ -35,6 +38,9 @@ pub(crate) enum EndedBy {
     /// Its agent got another key, which stopped the automatic approval rule behind it. Never
     /// ends a request that waits.
     KeyChanged,
+    /// Another call by the same nonce was approved, and the ledger takes each nonce once. Only ends a
+    /// request of a trusted app.
+    NonceUsed,
     /// The owner did not answer in time.
     NoAnswer,
     /// The owner could not be told of the request.
@@ -45,11 +51,17 @@ pub(crate) enum EndedBy {
     NotSent,
     /// The provider refused warden's own login or setup, so the approved call was never sent.
     LoginRefused,
+    /// One of warden's checks refused the approved call of a trusted app right before it was sent,
+    /// or warden could not prepare it, so it was never sent.
+    NotPrepared,
+    /// The approver device or the passkey that approved the call of a trusted app was removed before
+    /// the call was sent.
+    ApproverRemoved,
 }
 
 impl EndedBy {
     /// Each of them. [`Self::of`] finds only what is here.
-    pub(crate) const ALL: [Self; 14] = [
+    pub(crate) const ALL: [Self; 17] = [
         Self::Owner,
         Self::Agent,
         Self::LaunchClosed,
@@ -59,11 +71,14 @@ impl EndedBy {
         Self::CallerTimeout,
         Self::Rule,
         Self::KeyChanged,
+        Self::NonceUsed,
         Self::NoAnswer,
         Self::NotNotified,
         Self::NoRepositories,
         Self::NotSent,
         Self::LoginRefused,
+        Self::NotPrepared,
+        Self::ApproverRemoved,
     ];
 
     /// The one that `word` names.
@@ -84,11 +99,14 @@ impl EndedBy {
             Self::CallerTimeout => "caller timeout",
             Self::Rule => "automatic approval rule stopped",
             Self::KeyChanged => "agent key changed",
+            Self::NonceUsed => "nonce used",
             Self::NoAnswer => "no answer",
             Self::NotNotified => "not notified",
             Self::NoRepositories => "no repositories named",
             Self::NotSent => "not sent in time",
             Self::LoginRefused => "login refused",
+            Self::NotPrepared => "not prepared",
+            Self::ApproverRemoved => "approver removed",
         }
     }
 }
@@ -106,7 +124,7 @@ impl EndedBy {
 /// `$launch_over` is SQL for whether the launch of the operation `o` is over at `$2` by itself: by
 /// its lease, or by the role of its app. The steps that a deployment had left ended by that.
 macro_rules! stop_those {
-    ($which:literal) => {
+    ($which:expr) => {
         stop_those!(
             $which,
             concat!(
@@ -118,7 +136,7 @@ macro_rules! stop_those {
             )
         )
     };
-    ($which:literal, $launch_over:expr) => {
+    ($which:expr, $launch_over:expr) => {
         concat!(
             "UPDATE proxy_operations o SET stopped=true, changed=$1, ended_by=$3,
                 phase=CASE WHEN phase='consumed' THEN phase ELSE 'revoked' END
@@ -134,16 +152,14 @@ macro_rules! stop_those {
             $launch_over,
             ")) AND (live_until>$2 OR ($3='owner' AND phase<>'consumed')) AND ",
             $which,
-            " RETURNING phase,envelope"
+            " RETURNING phase,envelope,request_id"
         )
     };
 }
 
 /// What ended the approval of the operation `id` before it was sent, as of `now`, or of a
-/// deployment before its last step. `None` if nothing did.
-///
-/// The launch of an app that is no launcher any more counts as closed, unless its lease is over
-/// too: that is also what the sweep makes of it.
+/// deployment before its last step. `None` if nothing did. What the row does not say itself is as
+/// [`ended_unsent`] has it.
 ///
 /// # Errors
 /// Storage failures.
@@ -156,18 +172,9 @@ pub(crate) async fn ending_of(
         "SELECT CASE WHEN o.phase='revoked' THEN o.ended_by
                      WHEN o.phase<>'approved' THEN NULL
                      WHEN o.live_until<=$2 THEN 'not sent in time'
-                     WHEN EXISTS (SELECT 1 FROM proxy_closed c
-                                  WHERE (c.principal,c.generation)=(o.principal,o.generation))
-                         THEN 'launch closed'
-                     WHEN EXISTS (SELECT 1 FROM agents a
-                                  WHERE a.name=substr(o.principal,7) AND a.revoked_at IS NOT NULL)
-                         THEN 'agent revoked'
-                     WHEN ",
-        lease_over!("o.principal", "o.generation", "$2"),
-        "                THEN 'launch not renewed'
-                     WHEN ",
-        role_over!("$2"),
-        "                THEN 'launch closed' END
+                     ELSE ",
+        ended_unsent!("$2"),
+        " END
          FROM proxy_operations o WHERE o.operation=$1"
     ))
     .bind(id.as_str())
@@ -299,6 +306,62 @@ pub(crate) async fn stop_unsent_call(
     .await?;
     let event = stopped.map(|row| stopped_event(&row, by)).transpose()?;
     Ok(event)
+}
+
+/// The approvals that ended with the trust in the approver device or the passkey that gave them.
+#[derive(Default)]
+pub(crate) struct NoApprover {
+    /// The requests for the calls.
+    pub(crate) requests: Vec<Id>,
+    /// The audit entries for that.
+    pub(crate) events: Vec<AuditEvent>,
+}
+
+/// End in `tx`, at `now`, the approved calls of trusted apps that were not sent and whose approver
+/// device or passkey is gone in `tx`. One that is being sent goes on to the next look at its approver,
+/// which stops it. What was approved for agents is left as it is.
+///
+/// Also while the clock is unusable, unlike [`stop_launch`]: whatever ends the call after that would
+/// hide who approved it.
+///
+/// # Errors
+/// Storage failures.
+pub(crate) async fn stop_without_approver(
+    tx: &mut Tx,
+    now: i64,
+) -> Result<NoApprover, sqlx::Error> {
+    // A passkey or an approver device can be removed before migration 0021 is applied, which takes
+    // this cause. No call of an app was ever sent before it.
+    if !has_uses(tx).await? {
+        return Ok(NoApprover::default());
+    }
+    let by = EndedBy::ApproverRemoved;
+    let stopped = sqlx::query(stop_those!(concat!(
+        "phase='approved' AND ",
+        approver_over!()
+    )))
+    .bind(now)
+    .bind(over_by(now))
+    .bind(by.as_str())
+    .fetch_all(&mut **tx)
+    .await?;
+    let requests = stopped
+        .iter()
+        .filter_map(|row| parse(row, "request_id").ok());
+    Ok(NoApprover {
+        requests: requests.collect(),
+        events: stopped_events(&stopped, by)?,
+    })
+}
+
+/// Whether the database can hold the uses of the calls of apps.
+async fn has_uses(tx: &mut Tx) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attname = 'used_at' AND NOT attisdropped
+             AND attrelid = to_regclass(quote_ident(current_schema()) || '.proxy_operations'))",
+    )
+    .fetch_one(&mut **tx)
+    .await
 }
 
 /// Stop, in the transaction of `conn`, what the rule `rule` approved: calls that were not
@@ -507,8 +570,9 @@ impl Ledger<'_> {
     }
 
     /// Does nothing while the clock is unusable: it would also end every call whose time ran
-    /// out long ago. None can be sent, as no broker holds its bytes. A call whose launch ended
-    /// while the clock was wrong ended by that, so it is left alone.
+    /// out long ago. None of an agent can be sent, as no broker holds its bytes. One of an app, which
+    /// has the bytes, can be once the clock is right, if its approval goes on by then. A call whose
+    /// launch ended while the clock was wrong ended by that, so it is left alone.
     async fn stop_lost_once(self, log: Log) -> Result<usize, RequestError> {
         let now = self.0.clock.now();
         if is_unusable(now) {

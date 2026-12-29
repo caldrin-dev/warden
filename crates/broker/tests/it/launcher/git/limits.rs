@@ -1,0 +1,162 @@
+//! What a fetch holds while it streams, and that it gives it back once, however it ends.
+
+use warden_broker::testkit::hold_write_lock;
+
+use super::*;
+
+/// The uses of one app at once, of fetches and of calls of GitHub together.
+const AT_ONCE: usize = 4;
+
+/// As [`fetch`], once there is a place: that of a use that just ended can be taken for a moment
+/// still.
+async fn fetch_soon(broker: &TestBroker, launch: &TestLaunch, operation: &Id) -> Response {
+    within_hang("a place", async {
+        loop {
+            let response = fetch(broker, launch, operation, ADVERTISE).await;
+            if response.status() != StatusCode::TOO_MANY_REQUESTS {
+                return response;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+}
+
+/// Begin a fetch that git holds back in its middle.
+async fn streaming(
+    broker: &TestBroker,
+    upstream: &HttpsUpstream,
+    launch: &TestLaunch,
+) -> (Id, Held, Body) {
+    let operation = approved(broker, launch, ADVERTISE).await;
+    let held = Held::new();
+    answers(broker, upstream, held.answer(START, "b"));
+    let response = fetch_soon(broker, launch, &operation).await;
+    (operation, held, started(response).await)
+}
+
+/// That a fetch and a call of GitHub by `launch` find no place, and lose no approval by that.
+async fn finds_no_place(broker: &TestBroker, launch: &TestLaunch) {
+    let operation = approved(broker, launch, ADVERTISE).await;
+    let answer = fetch(broker, launch, &operation, ADVERTISE).await;
+    assert_eq!(answer.status(), StatusCode::TOO_MANY_REQUESTS);
+    let status = told(broker, launch, &operation).await;
+    assert_eq!(status["status"], "approved");
+    let payload = issue("a new one");
+    let asked = launch.asking(broker, &payload).await;
+    let operation = approved_as(broker, launch, &asked).await;
+    let answer = use_call(broker, launch, &operation, &payload).await;
+    refused(&answer, StatusCode::TOO_MANY_REQUESTS, "busy");
+}
+
+/// That the app of `launch` can send as many calls at once as if there never was another, and no
+/// more.
+pub(in crate::launcher) async fn every_place_is_free(
+    broker: &TestBroker,
+    upstream: &HttpsUpstream,
+    launch: &TestLaunch,
+) {
+    let mut streams = Vec::new();
+    for _ in 0..AT_ONCE {
+        streams.push(streaming(broker, upstream, launch).await);
+    }
+    finds_no_place(broker, launch).await;
+}
+
+#[tokio::test]
+async fn a_fetch_holds_its_place_until_it_ends_and_gives_it_back_once() {
+    let (broker, upstream) = at_github(100).await;
+    let (_, launch) = fetcher(&broker, "desk-app").await;
+    let mut streams = Vec::new();
+    for _ in 0..AT_ONCE {
+        streams.push(streaming(&broker, &upstream, &launch).await);
+    }
+    finds_no_place(&broker, &launch).await;
+
+    // One is completed, the app leaves one, and the owner ends one.
+    let (completed, held, body) = streams.remove(0);
+    held.gate.open();
+    let rest = body.collect().await.unwrap().to_bytes();
+    assert!(rest.ends_with(b"b"));
+    let status = told(&broker, &launch, &completed).await;
+    assert_eq!(status["status"], "completed");
+    drop(streams.remove(0));
+    let (revoked, _held, body) = streams.remove(0);
+    owner_revokes(&broker, &launch, &revoked).await;
+    assert!(body.collect().await.is_err());
+
+    // These never get to a stream: other bytes, no credential, and no answer.
+    let operation = approved(&broker, &launch, ADVERTISE).await;
+    let answer = fetch(&broker, &launch, &operation, LIST).await;
+    assert_eq!(answer.status(), StatusCode::BAD_REQUEST);
+    upstream.script_github_token(Scripted::status(422));
+    let answer = fetch_soon(&broker, &launch, &operation).await;
+    assert_eq!(answer.status(), StatusCode::BAD_GATEWAY);
+    let operation = approved(&broker, &launch, ADVERTISE).await;
+    answers(&broker, &upstream, Scripted::unanswered());
+    let answer = fetch_soon(&broker, &launch, &operation).await;
+    assert_eq!(answer.status(), StatusCode::BAD_GATEWAY);
+
+    drop(streams);
+    every_place_is_free(&broker, &upstream, &launch).await;
+}
+
+#[tokio::test]
+async fn all_apps_together_send_eight_at_once() {
+    let (broker, upstream) = at_github(100).await;
+    // All before the first call: how an app is trusted reads the oldest notification.
+    let (_, one) = fetcher(&broker, "desk-app").await;
+    let (_, other) = fetcher(&broker, "other-app").await;
+    let (_, third) = fetcher(&broker, "third-app").await;
+    let mut streams = Vec::new();
+    for launch in [&one, &other] {
+        for _ in 0..AT_ONCE {
+            streams.push(streaming(&broker, &upstream, launch).await);
+        }
+    }
+    finds_no_place(&broker, &third).await;
+    streams.pop();
+    let (_, _held, body) = streaming(&broker, &upstream, &third).await;
+    drop(body);
+}
+
+/// The app decides how fast it reads, so nothing that others need waits for it.
+#[tokio::test]
+async fn a_slow_reader_holds_neither_a_connection_nor_the_write_lock() {
+    let (broker, upstream) = at_github(10).await;
+    let (_, launch) = fetcher(&broker, "desk-app").await;
+    let operation = approved(&broker, &launch, ADVERTISE).await;
+    let held = Held::new();
+    answers(&broker, &upstream, held.answer(8 * 1024 * 1024, "b"));
+    let body = started(fetch(&broker, &launch, &operation, ADVERTISE).await).await;
+    let pool = &broker.state().pool;
+    within_hang("every connection to be idle", async {
+        while usize::try_from(pool.size()).unwrap() != pool.num_idle() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    let lock = within_hang("the write lock", hold_write_lock(broker.operator())).await;
+    lock.commit().await.unwrap();
+    // It goes on once the app reads.
+    held.gate.open();
+    assert!(body.collect().await.unwrap().to_bytes().ends_with(b"b"));
+}
+
+/// A fetch gets a token of GitHub, as every call does.
+#[tokio::test]
+async fn a_fetch_counts_among_the_uses_of_an_hour() {
+    let (broker, upstream) = at_github(1).await;
+    let (_, launch) = fetcher(&broker, "desk-app").await;
+    let first = approved(&broker, &launch, ADVERTISE).await;
+    let second = approved(&broker, &launch, ADVERTISE).await;
+    answers(&broker, &upstream, Scripted::with_body(200, "0000"));
+    let response = fetch(&broker, &launch, &first, ADVERTISE).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    response.into_body().collect().await.unwrap();
+    let response = fetch(&broker, &launch, &second, ADVERTISE).await;
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+    let status = told(&broker, &launch, &second).await;
+    assert_eq!(status["status"], "approved");
+    assert_eq!(calls(&upstream).len(), 1);
+}

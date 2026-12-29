@@ -10,7 +10,17 @@ The page of a launcher's call says that there is more to read when, and only whe
 is out of sight beside that button. It also says so when the buttons come after the call, and where
 they are. It never shows only the first pixels of a part. The run fails if it found no such page to check.
 
-Nor is that page wider than the screen.
+Nor is that page wider than the screen. The page of a git fetch says between its badge and the call that
+its content is not shown, in view without scrolling on every one of these screens. That of a git push
+says there that it is one and that its commits are not shown, under a badge that names the branch. That
+of the list for a push says there that it only lists the branches. The run fails if it found no page of
+one of the three.
+
+Where the buttons of the page of a launcher's call are pinned, their panel cuts no first line as the
+page opens: a labelled part of the call that shows at all shows the whole first line of its label and
+of its value. The run fails if it found no such page to check. Agents' pinned pages are not held to
+this yet: theirs have no line that says there is more below, so moving a part under the panel would
+hide it with nothing to say so, and how they should look is still to be designed.
 """
 
 import re
@@ -76,6 +86,75 @@ UNSAID = """() => {
 }"""
 
 
+# Which request of git the page of a launcher's call is of, and what is wrong with the line that says
+# what the owner is not shown of it, or null on any other page. The line is between the badge and the
+# call. All of it is in view as the page opens, and so is the badge of a push, which names the branch.
+UNSHOWN = """() => {
+  if (!document.getElementById('approve')) return null;
+  const calls = [...document.querySelectorAll('#approval .request-bytes')].map((call) => call.innerText.trim());
+  const push = calls.find((call) => call.startsWith('git push '));
+  const of = push ? { kind: 'push', badge: '.badge.modify', says: ['git push', 'is not shown'] }
+    : calls.includes('git fetch') ? { kind: 'fetch', badge: '.badge.readonly', says: ['is not shown'] }
+    : calls.includes('list of branches for a git push')
+      ? { kind: 'list for a push', badge: '.badge.readonly', says: ['only lists the branches'] } : null;
+  if (!of) return null;
+  const { kind } = of;
+  const line = document.querySelector(`${of.badge} + .unseen`);
+  if (!line || !of.says.every((said) => line.innerText.includes(said)) || !line.nextElementSibling.matches('.call-length')) {
+    return { kind, wrong: [`nothing right under the badge says: ${of.says.join(', ')}`] };
+  }
+  const shows = (node) => {
+    const box = node.getBoundingClientRect();
+    return [0, 0.5, 1].every((y) => {
+      const at = document.elementFromPoint(box.left + box.width * 0.1, box.top + 1 + (box.height - 2) * y);
+      return at !== null && node.contains(at);
+    });
+  };
+  const wrong = [];
+  if (!shows(line)) wrong.push('what is not shown is out of sight');
+  if (push) {
+    const badge = line.previousElementSibling;
+    const branch = push.slice('git push '.length);
+    if (!badge.innerText.includes(branch)) wrong.push('the badge does not name the branch');
+    if (!shows(badge)) wrong.push('the branch is out of sight');
+  }
+  return { kind, wrong };
+}"""
+
+# What `UNSHOWN` has to find at least one page of.
+GIT_KINDS = ("fetch", "list for a push", "push")
+
+
+# The parts of the call of which the pinned panel hides a first line although something of them shows
+# above it, or null on a page without a pinned panel. A part is its label and then its value.
+CUT = """() => {
+  const approval = document.getElementById('approval');
+  const panel = approval?.lastElementChild;
+  if (!panel || getComputedStyle(panel).position !== 'sticky' || getComputedStyle(panel).bottom !== '0px') return null;
+  const fold = panel.getBoundingClientRect().top;
+  // Where the first line of the text of `node` ends.
+  const firstLine = (node) => {
+    const texts = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    const lines = [];
+    while (texts.nextNode()) {
+      if (!texts.currentNode.textContent.trim()) continue;
+      const range = document.createRange();
+      range.selectNodeContents(texts.currentNode);
+      lines.push(...[...range.getClientRects()].filter((rect) => rect.width && rect.height));
+    }
+    if (!lines.length) return 0;
+    const first = lines.reduce((a, b) => (b.top < a.top ? b : a));
+    return Math.max(...lines.filter((rect) => rect.top < first.top + first.height / 2).map((rect) => rect.bottom));
+  };
+  const parts = [...approval.firstElementChild.children].filter((part) =>
+    part.matches('.field, .danger-note, .receipt-row') && part.checkVisibility());
+  return parts.filter((part) => part.getBoundingClientRect().top < fold
+      && [...(part.matches('.receipt-row') ? [part] : [...part.children].slice(0, 2))]
+        .some((node) => node.checkVisibility() && firstLine(node) > fold + 0.5))
+    .map((part) => ['a first line is cut', part.innerText]);
+}"""
+
+
 class Quiet(SimpleHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -98,7 +177,8 @@ def main():
                    if re.search(r'id="(approve|enable-rule)"', page.read_text()))
     server = ThreadingHTTPServer(("127.0.0.1", 0), partial(Quiet, directory=pages))
     threading.Thread(target=server.serve_forever, daemon=True).start()
-    failed, checked, launcher_calls = 0, 0, 0
+    failed, checked, launcher_calls, pinned = 0, 0, 0, 0
+    of_git = dict.fromkeys(GIT_KINDS, 0)
     with sync_playwright() as p:
         # Only Playwright's own headless shell, never an installed Chrome.
         browser = p.chromium.launch()
@@ -120,6 +200,14 @@ def main():
                             unseen = page.evaluate(UNSEEN)
                             if unsaid is not None:
                                 unseen += unsaid + page.evaluate(TOO_WIDE)
+                            unshown = page.evaluate(UNSHOWN)
+                            if unshown is not None:
+                                of_git[unshown["kind"]] += 1
+                                unseen += unshown["wrong"]
+                            # Only a launcher's call: see above why agents' pages are not held to this yet.
+                            cut = page.evaluate(CUT) if unsaid is not None else None
+                            pinned += cut is not None
+                            unseen += cut or []
                             checked += 1
                             if unseen:
                                 failed += 1
@@ -130,8 +218,14 @@ def main():
             server.shutdown()
     if not launcher_calls:
         print("FAILED: found no page of a launcher's call to check")
-    print(f"{checked} checked, {failed} failed, {launcher_calls} of them of a launcher's call")
-    return 1 if failed or not checked or not launcher_calls else 0
+    for kind, found in of_git.items():
+        if not found:
+            print(f"FAILED: found no page of a launcher's git {kind} to check")
+    if not pinned:
+        print("FAILED: found no page of a launcher's call with a pinned panel to check")
+    print(f"{checked} checked, {failed} failed, {launcher_calls} of them of a launcher's call ({pinned} of those "
+          f"with a pinned panel), of git: " + ", ".join(f"{found} {kind}" for kind, found in of_git.items()))
+    return 1 if failed or not checked or not launcher_calls or not all(of_git.values()) or not pinned else 0
 
 
 if __name__ == "__main__":

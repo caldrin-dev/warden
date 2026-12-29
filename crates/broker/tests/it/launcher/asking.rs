@@ -183,7 +183,9 @@ async fn a_body_that_cannot_be_shown_is_described_by_size_and_hash() {
         let asked = launch.asking(&broker, &payload).await;
         assert_eq!(asked.generation, launch.generation);
         assert_eq!(asked.repository.as_str(), "example/service");
-        let Call::Github { body, .. } = asked.call;
+        let Call::Github { body, .. } = asked.call else {
+            panic!("not a call of GitHub")
+        };
         assert_eq!(body.text.is_some(), is_shown, "{} bytes", body.bytes);
         // Its fields are in the order in which they are sent.
         let sent: Value = serde_json::from_str(sent).unwrap();

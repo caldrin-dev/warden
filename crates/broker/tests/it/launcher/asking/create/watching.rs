@@ -119,7 +119,7 @@ async fn a_launcher_is_told_where_its_call_stands() {
     assert_eq!(told(&broker, &launch, &open).await, expected);
 }
 
-/// No route approves one yet. What is told of one comes from the ledger, and sends nothing.
+/// What is told of one comes from the ledger, and sends nothing.
 #[tokio::test]
 async fn an_approved_call_says_until_when_it_may_be_sent() {
     let broker = TestBroker::new().await;

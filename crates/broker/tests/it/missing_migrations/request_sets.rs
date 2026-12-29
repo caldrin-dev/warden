@@ -3,8 +3,9 @@
 
 use super::{
     APP_LAUNCHES, APPROVERS, BY_DEVICE, BrokerLease, CHILDREN, DEVICES, ENROLMENT, GIVING,
-    LAUNCH_CALLS, NOT_FIRST, PROXY_RULES, PUBLIC_KEY, REMOVE_PASSKEY, SETS, Server, UNDO_APPROVERS,
-    UNDO_CHILDREN, UNDO_ONE_PATH, UNDO_SETS, UNDO_UNSENT, UNSENT, with_database,
+    LAUNCH_CALL_USES, LAUNCH_CALLS, NOT_FIRST, PROXY_RULES, PUBLIC_KEY, REMOVE_PASSKEY, SETS,
+    Server, UNDO_APPROVERS, UNDO_CHILDREN, UNDO_ONE_PATH, UNDO_SETS, UNDO_UNSENT, UNSENT,
+    with_database,
 };
 
 #[test]
@@ -25,6 +26,7 @@ fn without_0011_a_change_that_gives_access_names_it_and_the_others_work() {
     server.change(ENROLMENT);
     server.change(APP_LAUNCHES);
     server.change(LAUNCH_CALLS);
+    server.change(LAUNCH_CALL_USES);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -76,6 +78,7 @@ fn without_0012_a_change_that_gives_access_names_it_and_the_others_work() {
     server.change(ENROLMENT);
     server.change(APP_LAUNCHES);
     server.change(LAUNCH_CALLS);
+    server.change(LAUNCH_CALL_USES);
     server.succeeds(&["agent", "add", "other"]);
 }
 
@@ -112,6 +115,7 @@ fn after_0011_a_new_key_ends_a_grant_that_its_decision_lost() {
     upgraded.change(ENROLMENT);
     upgraded.change(APP_LAUNCHES);
     upgraded.change(LAUNCH_CALLS);
+    upgraded.change(LAUNCH_CALL_USES);
     for server in [Server::new(&[]), upgraded] {
         server.change(
             "INSERT INTO automatic_rules (id, agent, repository, extras, revision, state, generation)
@@ -150,6 +154,7 @@ fn applying_0011_leaves_what_a_new_database_has() {
     earlier.change(ENROLMENT);
     earlier.change(APP_LAUNCHES);
     earlier.change(LAUNCH_CALLS);
+    earlier.change(LAUNCH_CALL_USES);
     assert_eq!(earlier.schema(), new);
     let counted = "requests counted_by_set boolean NO false";
     assert!(new.iter().any(|line| line == counted), "{new:#?}");

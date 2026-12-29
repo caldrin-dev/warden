@@ -12,6 +12,7 @@ use super::{
 };
 use crate::operation::EndedBy;
 use crate::requests::NOT_HELD;
+use crate::requests::call_outcome::{CallOutcome, Sent};
 use crate::requests::history::Details;
 use crate::requests::{ActiveOperation, ActiveOperations, ApprovedCall, Ended, OperationState};
 
@@ -43,6 +44,29 @@ fn short() -> CallAccess {
 
 fn graphql() -> CallAccess {
     call("example/service", "/graphql", "issues:write", "service")
+}
+
+fn fetch() -> CallAccess {
+    CallAccess {
+        action: CallAction::Fetch {},
+        ..short()
+    }
+}
+
+fn push_refs() -> CallAccess {
+    CallAccess {
+        action: CallAction::PushRefs {},
+        ..short()
+    }
+}
+
+fn push() -> CallAccess {
+    CallAccess {
+        action: CallAction::Push {
+            branch: "topic/a".to_owned(),
+        },
+        ..short()
+    }
 }
 
 /// The longest names of a repository, and a path of 512 bytes.
@@ -112,6 +136,51 @@ fn past(access: CallAccess, goal: Goal, status: &str, ended: Option<EndedBy>) ->
     }
 }
 
+/// An approved call whose approval was used, after which nothing more can happen to it.
+fn used(sent: Sent) -> HistoryEntry {
+    used_by(short(), sent)
+}
+
+/// As [`used`], for the call `access`.
+fn used_by(access: CallAccess, sent: Sent) -> HistoryEntry {
+    let mut entry = past(access, goal(WHY), "approved", None);
+    entry.details.call = Some(CallOutcome {
+        sent,
+        ..operation_fixtures::ANSWERED
+    });
+    entry
+}
+
+/// A call that was completed, one that was never sent and one that nobody knows of, with the words
+/// that History has for each.
+fn outcomes() -> [(HistoryEntry, &'static str); 3] {
+    [
+        (used(Sent::Answered(200)), "Completed"),
+        (
+            used(Sent::Refused(Some(422))),
+            "Not sent: GitHub refused warden's own login (422). Nothing was changed, and you can \
+             ask again.",
+        ),
+        (
+            used(Sent::Unanswered),
+            "Call outcome unknown: it may have been carried out",
+        ),
+    ]
+}
+
+/// An approved call that was not sent before the device that approved it was removed. Nothing in the
+/// record of the call says when that was.
+fn without_approver() -> HistoryEntry {
+    let mut entry = past(short(), goal(WHY), "revoked", None);
+    entry.details.call = Some(CallOutcome {
+        sent: Sent::No,
+        ..operation_fixtures::ANSWERED
+    });
+    entry.details.grant_expires = Some(NOW + 240);
+    entry.details.revoked_by = Some(EndedBy::ApproverRemoved.as_str().to_owned());
+    entry
+}
+
 fn access(access: CallAccess, goal: Goal) -> Html {
     let calls = ActiveOperations {
         readable: vec![approved(access, goal)],
@@ -149,12 +218,41 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
             history(&[past(graphql(), goal(WHY), "approved", None)], &hosts),
         ),
         ("grants-app-call", access(short(), goal(WHY))),
+        ("grants-app-call-fetch", access(fetch(), goal(WHY))),
+        (
+            "history-app-call-fetch",
+            history(&[past(fetch(), goal(WHY), "approved", None)], &hosts),
+        ),
+        ("grants-app-call-push-refs", access(push_refs(), goal(WHY))),
+        (
+            "history-app-call-push-refs",
+            history(&[past(push_refs(), goal(WHY), "approved", None)], &hosts),
+        ),
+        ("grants-app-call-push", access(push(), goal(WHY))),
+        (
+            "history-app-call-push",
+            history(&[used_by(push(), Sent::Answered(200))], &hosts),
+        ),
         ("grants-app-call-long", access(long(), long_goal())),
         ("history-app-call-waiting", of(0)),
         ("history-app-call-approved", of(1)),
         ("history-app-call-denied", of(2)),
         ("history-app-call-cancelled", of(3)),
         ("history-app-call-expired", of(4)),
+        (
+            "history-app-call-outcomes",
+            history(&outcomes().map(|(entry, _)| entry), &hosts),
+        ),
+        (
+            "history-app-call-ended",
+            history(
+                &[
+                    without_approver(),
+                    past(short(), goal(WHY), "cancelled", Some(EndedBy::NonceUsed)),
+                ],
+                &hosts,
+            ),
+        ),
         (
             "history-app-call-long",
             history(&[past(long(), long_goal(), "approved", None)], &hosts),
@@ -185,6 +283,35 @@ fn history_says_that_a_call_is_of_an_app_and_of_which_session() {
     }
 }
 
+/// A call of an app says what became of it in the words for the call of an agent.
+#[test]
+fn history_says_what_became_of_a_used_call_of_an_app() {
+    for (entry, words) in outcomes() {
+        let html = history(&[entry], &LinkHosts::default()).into_string();
+        for said in [
+            r#"<span class="chip">Approved</span>"#.to_owned(),
+            format!("<span>{words}</span>"),
+            "Session (from the launcher)".to_owned(),
+        ] {
+            assert_eq!(html.matches(&said).count(), 1, "{said}: {html}");
+        }
+    }
+}
+
+/// It does not say that the approval goes on until its time is over.
+#[test]
+fn history_names_what_ended_an_approval_without_a_time() {
+    let html = history(&[without_approver()], &LinkHosts::default()).into_string();
+    for said in [
+        r#"<span class="chip">Approved</span>"#,
+        "<span>Never sent</span>",
+        "<span>Revoked · approver removed</span>",
+    ] {
+        assert_eq!(html.matches(said).count(), 1, "{said}: {html}");
+    }
+    assert!(!html.contains("Expires "), "{html}");
+}
+
 /// Only the body of a GraphQL call shows which permissions it needs, and none of these pages has
 /// it. They do not know whether the owner was shown it.
 #[test]
@@ -213,11 +340,92 @@ fn a_graphql_call_that_is_not_held_has_permissions_that_nothing_confirms() {
         assert_eq!(html.contains(read), !claims, "{name}: {html}");
         assert_eq!(
             html.contains("Can modify: issues"),
-            !claims && call != "-long",
+            !claims && !["-long", "-fetch", "-push-refs", "-push"].contains(&call),
             "{name}: {html}"
         );
     }
     assert_eq!(found, 3);
+}
+
+/// Its request keeps no more than that, and it cannot have changed anything.
+#[test]
+fn a_fetch_only_reads_on_access_and_in_history() {
+    let on_access = access(fetch(), goal(WHY)).into_string();
+    let entry = past(fetch(), goal(WHY), "approved", None);
+    let in_history = history(&[entry], &LinkHosts::default()).into_string();
+    for (what, html) in [("access", &on_access), ("history", &in_history)] {
+        for said in [
+            "<code><bdi>git fetch</bdi></code>",
+            "Read-only",
+            "contents:read",
+            "What it asked git for is not kept.",
+        ] {
+            assert!(html.contains(said), "{what}: {said}: {html}");
+        }
+        for wrong in ["Can modify", "its body", "may still take effect"] {
+            assert!(!html.contains(wrong), "{what}: {wrong}: {html}");
+        }
+    }
+    let ends = "Revoke ends the fetch, also while git answers. The launcher keeps what it already \
+                got of the answer.";
+    assert!(on_access.contains(ends), "{on_access}");
+    let other = access(short(), goal(WHY)).into_string();
+    assert!(!other.contains(ends) && other.contains("may still take effect"));
+}
+
+/// Also once it is over, and nobody is told that a push that was sent did nothing.
+#[test]
+fn a_push_names_its_branch_on_access_and_in_history() {
+    let of = |call: fn() -> CallAccess| {
+        let entry = past(call(), goal(WHY), "approved", None);
+        [
+            access(call(), goal(WHY)).into_string(),
+            history(&[entry], &LinkHosts::default()).into_string(),
+        ]
+    };
+    for html in of(push) {
+        for said in [
+            "<code><bdi>git push topic/a</bdi></code>",
+            "Can modify: branch topic/a",
+            "contents:write",
+            "Its commits and the size of its pack are not kept.",
+        ] {
+            assert!(html.contains(said), "{said}: {html}");
+        }
+        assert!(!html.contains("Read-only"), "{html}");
+    }
+    for html in of(push_refs) {
+        for said in ["list of branches for a git push", "Read-only"] {
+            assert!(html.contains(said), "{said}: {html}");
+        }
+        assert!(!html.contains("Can modify"), "{html}");
+    }
+    let [on_access, _] = of(push);
+    let revokes = "Revoke stops the push if it is not sent yet. One that was sent may still update \
+                   the branch.";
+    assert!(on_access.contains(revokes), "{on_access}");
+}
+
+/// Git says inside its answer whether it took a push, and warden does not read that. So History does
+/// not say that the push was made.
+#[test]
+fn history_does_not_say_that_git_took_a_push() {
+    let of = |call: CallAccess, sent| {
+        history(&[used_by(call, sent)], &LinkHosts::default()).into_string()
+    };
+    let answered = "<span>Git answered. Warden does not read whether it took the push: look at the \
+                    branch.</span>";
+    let pushed = of(push(), Sent::Answered(200));
+    assert!(pushed.contains(answered), "{pushed}");
+    assert!(!pushed.contains("Completed"), "{pushed}");
+    // One that nobody answered is told as before, and so is every other call.
+    let unknown = of(push(), Sent::Unanswered);
+    assert!(unknown.contains("Call outcome unknown"), "{unknown}");
+    for call in [short(), fetch(), push_refs()] {
+        let html = of(call, Sent::Answered(200));
+        assert!(html.contains("<span>Completed</span>"), "{html}");
+        assert!(!html.contains("Git answered"), "{html}");
+    }
 }
 
 /// What the launcher calls its session does not stand as a sentence of warden's.

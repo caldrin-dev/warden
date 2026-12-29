@@ -82,7 +82,9 @@ async fn a_call_of_an_app_is_listed_as_a_request() {
             .iter()
             .filter(|(other, _)| other.request != call.request)
         {
-            let CallAction::Github { path, .. } = &other.access.action;
+            let CallAction::Github { path, .. } = &other.access.action else {
+                panic!("not a call of GitHub")
+            };
             assert!(!filtered.contains(path), "{status} has {path}: {filtered}");
         }
     }

@@ -2,7 +2,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use serde_json::{Value, json};
+use serde_json::json;
 use url::Url;
 use warden_broker_proto::launch::call::{Call, CallAction, Shown};
 use warden_broker_proto::operation::Digest;
@@ -14,10 +14,12 @@ use crate::delegate::intent::Action;
 use crate::github_http;
 use crate::policy::GithubTokenPolicy;
 use crate::upstream::failure::Failure;
-use crate::upstream::github;
+use crate::upstream::{git, github};
 
+pub(crate) mod live;
 #[cfg(test)]
 mod tests;
+pub(crate) mod verify;
 
 /// The most bytes of a body that a payload has room for, as base64.
 const MAX_BODY: usize = PROXY_BODY_LIMIT / 4 * 3;
@@ -28,6 +30,8 @@ pub(crate) enum NotDescribed {
     /// It names the form of the answer, and not GitHub's JSON. The owner is not shown an `accept`,
     /// which can have a `GET` answered with a diff, a patch or a raw file.
     MediaType,
+    /// It is a push that no bytes make which are sent.
+    Push,
     Failed(Failure),
 }
 
@@ -48,6 +52,12 @@ impl From<Failure> for NotDescribed {
 /// [`NotDescribed::MediaType`]; the failures of [`github::parse`]; [`Failure::Invalid`] for what is
 /// no object; [`Failure::Denied`] for a call that could not be read again.
 pub(crate) fn describe(bytes: &[u8]) -> Result<(RepoName, Call), NotDescribed> {
+    let (parsed, call) = read(bytes)?;
+    Ok((parsed.repository().clone(), call))
+}
+
+/// As [`describe`], with the call in the form in which it is sent.
+fn read(bytes: &[u8]) -> Result<(github::Call, Call), NotDescribed> {
     // serde reads the fields from a list too, by their place.
     if bytes.trim_ascii_start().first() != Some(&b'{') {
         return Err(Failure::Invalid.into());
@@ -74,28 +84,49 @@ pub(crate) fn describe(bytes: &[u8]) -> Result<(RepoName, Call), NotDescribed> {
         body: Shown::of(parsed.body()),
     };
     call.check().map_err(|_| Failure::Denied)?;
-    Ok((parsed.repository().clone(), call))
+    Ok((parsed, call))
 }
 
 /// Refuse `call` on `repository`, as an app describes it, if [`describe`] could not have said that
 /// of any bytes. So nobody is asked about a call that is not taken, is of another repository or
 /// names other permissions than it needs.
 ///
-/// A call whose body is known is described again. If only the size and hash of the body are known,
-/// the route says the permissions. Those of a GraphQL call are in its body, so then they are the
+/// A call of GitHub's API whose body is known is described again. If only the size and hash of the
+/// body are known, the route says the permissions. Those of a GraphQL call are in its body, so then they are the
 /// word of the app, until it hands over the bytes.
 ///
+/// Of a push all that is described is compared with its bytes once they are handed over. Here it is
+/// only refused if none could make it.
+///
 /// # Errors
-/// [`Failure::Denied`], or [`Failure::Invalid`] for a body that no call has.
+/// [`Failure::Denied`], [`NotDescribed::Push`], or [`Failure::Invalid`] for a body that no call has.
 pub(crate) fn check(repository: &RepoName, call: &Call) -> Result<(), NotDescribed> {
     call.check().map_err(|_| Failure::Invalid)?;
-    let Call::Github {
-        method,
-        path,
-        query,
-        right,
-        body,
-    } = call;
+    let (method, path, query, right, body) = match call {
+        Call::Github {
+            method,
+            path,
+            query,
+            right,
+            body,
+        } => (method, path, query, right, body),
+        // Nothing of these is described. Their bytes are read once they are handed over.
+        Call::Fetch {} | Call::PushRefs {} => return Ok(()),
+        Call::Push {
+            branch,
+            old,
+            new,
+            pack,
+        } => {
+            let fits = usize::try_from(pack.bytes)
+                .is_ok_and(|bytes| (git::MIN_PACK..=git::max_pack(branch)).contains(&bytes));
+            return if fits && git::is_change(old, new, branch) {
+                Ok(())
+            } else {
+                Err(NotDescribed::Push)
+            };
+        }
+    };
     let is_taken = if body.bytes == 0 || body.text.is_some() {
         let sent = body.text.as_deref().unwrap_or_default();
         let payload = json!({
@@ -148,26 +179,60 @@ impl Bound {
         enrolled: &Enrolled,
         action: &CallAction,
     ) -> Self {
-        let CallAction::Github { right, .. } = action;
-        let digest = |parts: Value| Digest::of(parts.to_string().as_bytes());
+        Self::at(
+            destination(api, &app.destination_digest()),
+            enrolled,
+            action,
+        )
+    }
+
+    /// As [`Self::new`], for a `destination` that is known.
+    pub(crate) fn at(destination: Digest, enrolled: &Enrolled, action: &CallAction) -> Self {
+        let output = match action {
+            CallAction::Github { .. } => {
+                json!(["warden-launcher-github-output-v1", github_http::JSON])
+            }
+            CallAction::Fetch {} => json!(["warden-launcher-git-output-v1", "git-upload-pack"]),
+            CallAction::PushRefs {} | CallAction::Push { .. } => {
+                json!(["warden-launcher-git-output-v1", "git-receive-pack"])
+            }
+        };
         Self {
-            destination: digest(json!([
-                "warden-launcher-github-destination-v1",
-                api.as_str(),
-                github_http::API_VERSION,
-                app.destination_digest(),
-            ])),
-            authority: digest(json!([
-                "warden-launcher-github-authority-v1",
-                right,
-                enrolled.repository,
-                enrolled.repository_id,
-                enrolled.revision,
-            ])),
-            output: digest(json!([
-                "warden-launcher-github-output-v1",
-                github_http::JSON,
-            ])),
+            destination,
+            authority: authority(enrolled, action),
+            output: Digest::of(output.to_string().as_bytes()),
         }
     }
+}
+
+/// [`Bound::destination`] alone: GitHub's API at `api`, as the App whose policy has the
+/// [`destination_digest`](GithubTokenPolicy::destination_digest) `app`.
+pub(crate) fn destination(api: &Url, app: &str) -> Digest {
+    let parts = json!([
+        "warden-launcher-github-destination-v1",
+        api.as_str(),
+        github_http::API_VERSION,
+        app,
+    ]);
+    Digest::of(parts.to_string().as_bytes())
+}
+
+/// [`Bound::authority`] alone, which needs nothing of the backend.
+pub(crate) fn authority(enrolled: &Enrolled, action: &CallAction) -> Digest {
+    let asked = match action {
+        CallAction::Github { right, .. } => right,
+        // No list of permissions, each of which has a colon.
+        CallAction::Fetch {} => "fetch",
+        CallAction::PushRefs {} => "push_refs",
+        // The prefix is that of the revision, and the branch is in the call.
+        CallAction::Push { .. } => "push",
+    };
+    let parts = json!([
+        "warden-launcher-github-authority-v1",
+        asked,
+        enrolled.repository,
+        enrolled.repository_id,
+        enrolled.revision,
+    ]);
+    Digest::of(parts.to_string().as_bytes())
 }

@@ -1,6 +1,6 @@
 //! What a trusted app asks for by one of its launches: a call that the broker makes. The broker
-//! describes it from its bytes, and then asks the owner about what it described. Nothing sends an
-//! approved call yet.
+//! describes it from its bytes, and then asks the owner about what it described. [`use_call`] sends
+//! an approved one.
 
 use std::time::Duration;
 
@@ -27,6 +27,11 @@ use crate::launcher::call::{self, NotDescribed};
 use crate::load::{AppBodies, AppBody, AppLookups, LaunchWaits, WaitSlots};
 use crate::requests::{NamedCall, NotAsked, RequestError};
 use crate::upstream::failure::Failure;
+
+mod git;
+mod using;
+pub(in crate::api) use git::git_bodies;
+pub(in crate::api) use using::{use_call, used_bodies};
 
 /// The longest payload that is described, as for a delegate.
 const DESCRIBE_LIMIT: usize = PROXY_BODY_LIMIT;
@@ -73,11 +78,17 @@ const PAYLOAD: Told = Told {
 
 /// Of the description of one that is asked for.
 const DESCRIPTION: Told = Told {
-    invalid: "this is not a call as warden describes it, or longer than 64 KiB, or it did not \
-              arrive in 15 seconds",
+    invalid: "this is not a call as warden describes it (the branch of a push has at most 120 \
+              characters), or longer than 64 KiB, or it did not arrive in 15 seconds",
     denied: "warden describes no call like this: have the bytes of the call described, and ask \
              for that",
 };
+
+/// Of the description of a push that nobody can approve.
+const NOT_PUSHED: &str = "a push creates or moves one branch to another commit, with a pack of at \
+                          least 32 bytes that fits into 16 MiB together with the command before \
+                          it. It deletes none, and warden takes none to main, master, \
+                          trunk, production, release, releases or stable, or below these";
 
 impl Told {
     /// The answer to a body that is refused by `failure`: the status is that of a delegate's, and
@@ -99,6 +110,7 @@ impl Told {
                 let why = "warden asks GitHub for JSON only: leave out `accept`";
                 Refused::Coded(StatusCode::BAD_REQUEST, "media_type", why.to_owned())
             }
+            NotDescribed::Push => invalid(NOT_PUSHED.to_owned()),
             NotDescribed::Failed(failure) => self.refused(failure),
         }
     }
@@ -112,15 +124,21 @@ impl Told {
         request: Request,
         limit: usize,
     ) -> Result<(Bytes, AppBody), Refused> {
-        let room = bodies.try_reserve(&launch.app().name, limit);
-        let room = room.ok_or_else(|| {
-            let why = "too many bodies of this launcher, or of all, are being read: try again in a \
-                       moment";
-            Refused::Coded(StatusCode::TOO_MANY_REQUESTS, "busy", why.to_owned())
-        })?;
+        let room = reserve(bodies, launch, limit)?;
         let read = read_body(request, limit).await;
         Ok((read.map_err(|failure| self.refused(&failure))?, room))
     }
+}
+
+/// Room in `bodies` for `bytes` of `launch`.
+fn reserve(bodies: &AppBodies, launch: &AppLaunch, bytes: usize) -> Result<AppBody, Refused> {
+    bodies
+        .try_reserve(&launch.app().name, bytes)
+        .ok_or_else(|| {
+            let why = "too many bodies of this launcher, or of all, are being read: try again in a \
+                       moment";
+            Refused::Coded(StatusCode::TOO_MANY_REQUESTS, "busy", why.to_owned())
+        })
 }
 
 /// `POST /v1/launch/describe`, by the credential: the call that the body makes, read as for a

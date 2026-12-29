@@ -28,7 +28,9 @@ async fn rung_with(
     sent: Shown,
 ) -> (Id, RequestId, String) {
     let mut asked = launch.asking(broker, &issue("a new one")).await;
-    let Call::Github { body, .. } = &mut asked.call;
+    let Call::Github { body, .. } = &mut asked.call else {
+        panic!("not a call of GitHub")
+    };
     *body = sent;
     let before = broker.capture.rung().len();
     let (operation, request, _) = waiting(&create(broker, launch, &asked).await);
@@ -178,8 +180,8 @@ async fn a_device_approves_a_call_once() {
 #[tokio::test]
 async fn a_device_is_not_offered_what_it_cannot_show() {
     let long = vec![b'x'; Shown::MAX + 1];
-    let mut left_out = Shown::of(br#"{"title":"a new one"}"#);
-    left_out.text = None;
+    let left_out = Shown::unshown(br#"{"title":"a new one"}"#);
+
     for (what, sent) in [
         ("over 8 KiB", Shown::of(&long)),
         ("not UTF-8", Shown::of(b"{\"title\":\"\xff\"}")),
@@ -201,10 +203,14 @@ async fn a_device_is_not_offered_what_it_cannot_show() {
         assert_eq!(stored(&broker).await, 0, "{what}");
 
         let page = broker.get(&format!("/approve/{link}")).await.body;
+        let size = match sent.bytes {
+            8193 => "8 KiB (8193 bytes)".to_owned(),
+            bytes => format!("{bytes} bytes"),
+        };
         let unshown = format!(
-            "<code>{} bytes</code> that this page cannot show, with the <span \
+            "<code>{size}</code> that this page cannot show, with the <span \
              class=\"nowrap\">SHA-256</span> <code>{}</code>",
-            sent.bytes, sent.sha256
+            sent.sha256
         );
         assert!(page.contains(&unshown), "{what}: {page}");
         approve(&broker, &link).await;

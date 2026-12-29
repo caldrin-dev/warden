@@ -9,6 +9,7 @@ use warden_broker_proto::Id;
 use super::pages::operation_access::state_words;
 use super::{done, json_error, request_error};
 use crate::AppState;
+use crate::launcher::words;
 use crate::requests::{ActiveOperations, OperationState, RequestError};
 
 /// An approved call in the answer of `GET /grants/live`.
@@ -38,7 +39,15 @@ pub(super) fn live(calls: &ActiveOperations) -> Vec<LiveOperation<'_>> {
 /// a deployment has left.
 pub(super) async fn revoke(State(state): State<AppState>, Path(id): Path<Id>) -> Response {
     match state.requests.revoke_operation(&state, &id).await {
-        Ok(true) => done("Revoked. What was already sent may still take effect."),
+        // Read only once the call is ended: what cannot be read must not keep it alive.
+        Ok(true) => done(
+            state
+                .requests
+                .app_call_access(&id)
+                .await
+                .and_then(|access| words::revoked(&access))
+                .unwrap_or("Revoked. What was already sent may still take effect."),
+        ),
         Ok(false) => json_error(
             StatusCode::CONFLICT,
             "this is over already, so there was nothing to revoke. History shows how it ended",

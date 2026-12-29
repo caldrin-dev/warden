@@ -25,7 +25,45 @@ All notable changes to this project are recorded here. The format follows
 - You can [approve or deny a launcher's call](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#deciding-a-call):
   its page, and the text on an approver device, show what warden read and, apart from it, what the launcher wrote. Approve
   it once, with the passkey or, if the device can show all of it, on an approver device. The approval lasts 5 minutes, and
-  the launcher is told `use_before`. **Nothing sends an approved call yet, so it gives no access.**
+  the launcher is told `use_before`.
+- A launcher can [fetch with
+  git](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#fetching-with-git), if its project has an entry
+  of the kind `fetch`. You approve each request of a fetch once. The page says that what it asks git for is not shown, and
+  the broker checks that it only reads. Git's answer is passed on as it comes. An answer that was cut, such as by a
+  revocation, breaks off with an error and never looks complete. That needs HTTP/1.1, so a fetch over an older version
+  is refused with `505` `http_version` and keeps its approval. A reverse proxy in front of the API [needs settings for
+  it](https://github.com/caldrin-dev/warden/blob/main/docs/deployment.md#publish-the-services).
+- A launcher can [push with git](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#pushing-with-git) to
+  the branches of the prefixes that its project is enrolled for with the kind `push`. You approve the list of branches
+  and then each push, once. The page names the branch, both commits and the size of the pack, and says that what the
+  commits contain is not shown, and that a push can also remove commits from the branch. The broker checks that the push does only that, and that the branch is not the default
+  one, not protected, has no rule and did not move. It sends the push at most once: after `502` `uncertain` or a cut
+  answer the branch may have been updated. Of a push that Git answered, **History** says that warden does not read
+  whether Git took it.
+- A launcher can [have an approved call
+  sent](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#using-a-call), once, with
+  `POST /v1/launch/use/{operation}` and the exact bytes of the call. The broker reads the whole call from the bytes,
+  refuses any difference from what you approved, and sends it with a GitHub token for that repository and those
+  permissions, which the app never gets. One app can use 60 approvals in an hour. An answer of `502` `uncertain` says
+  that nobody knows whether the call was carried out: never send it again by yourself. **History** says what became of
+  each. Removing the approver device or passkey that approved such a call ends at once an approval that is still unused
+  and within its time, and **History**, the audit log and the launcher are told `approver removed`. What it approved for
+  agents still lasts until you end it.
+- [What ends a launcher's call](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#watching-and-withdrawing-a-call)
+  is told to the launcher and shown in **History**, with its cause. Removing an app, or its role `launcher`, cancels every
+  call of it that waits. A call that waits while one of another app with the same nonce is approved is cancelled, with
+  the new cause `nonce used`.
+
+### Changed
+
+- **A launcher now gets access**: what you enrolled it to ask for, it can have sent once you approve the call.
+- An enrolment is refused if no branch that a launcher can push to starts with its `push` prefix: one of 120 bytes
+  or more, one that starts with `-`, and one such as `main/` or `release/`. One that is stored already stays, and lets
+  nobody push.
+- **Upgrading needs a stopped broker and [migration
+  0021](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0390)**, which adds the
+  records that count the uses of a launcher's calls. The new broker does not start without it, and 0.39.0 refuses the
+  database after it. The service role needs no new privilege for it.
 
 ### Fixed
 

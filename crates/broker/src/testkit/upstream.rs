@@ -5,17 +5,13 @@
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::Response;
-use base64::Engine as _;
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use http_body_util::{BodyExt as _, Channel};
-use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use http_body_util::BodyExt as _;
 use tokio::sync::watch;
 use tokio::task::AbortHandle;
 use tokio_rustls::TlsAcceptor;
@@ -26,6 +22,8 @@ use url::Url;
 
 use super::github_release::GithubReleaseFake;
 use super::tls::{certificates, serve};
+mod answers;
+use answers::{drip, echo, huge_chunked, in_chunks, in_two, name_echo, redirect, respond, slow};
 mod github_reference;
 mod websocket;
 use crate::policy::{AllowedMethods, ApiSecretPolicy, Listing, ValueFormat};
@@ -68,8 +66,32 @@ pub struct Scripted {
     pub chunked: bool,
     /// Send just headers and leave the response open until disconnected.
     pub stall_body: bool,
-    /// Whether the connection breaks after the body, before the answer's end.
-    pub cut: bool,
+    /// Where the connection breaks, if it does.
+    pub breaks: Option<Breaks>,
+    /// What comes after the body, in the same answer.
+    pub rest: Option<Rest>,
+}
+
+/// The end of a [`Scripted`] body, which the upstream holds back.
+#[derive(Debug, Clone)]
+pub struct Rest {
+    /// Holds it back until it opens.
+    pub gate: Gate,
+    /// Opens once the upstream is done with the answer, also because the connection was closed.
+    pub done: Gate,
+    /// What is sent then.
+    pub body: Vec<u8>,
+    /// Holds back the end of the answer after that, until it opens.
+    pub end: Gate,
+}
+
+/// Where the connection of a [`Scripted`] response breaks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Breaks {
+    /// Before the first byte of the answer.
+    BeforeAnswer,
+    /// After the body, before the answer's end.
+    AfterBody,
 }
 
 impl Scripted {
@@ -83,14 +105,31 @@ impl Scripted {
             gate: None,
             chunked: false,
             stall_body: false,
-            cut: false,
+            breaks: None,
+            rest: None,
         }
+    }
+
+    /// Send `rest` after the body, once its gate opens. With [`Self::cut`], the connection breaks
+    /// then instead.
+    #[must_use]
+    pub fn then(mut self, rest: Rest) -> Self {
+        self.rest = Some(rest);
+        self
+    }
+
+    /// Take the request, and break the connection before the first byte of an answer.
+    #[must_use]
+    pub const fn unanswered() -> Self {
+        let mut scripted = Self::status(500);
+        scripted.breaks = Some(Breaks::BeforeAnswer);
+        scripted
     }
 
     /// Break the connection after the body, before the answer's end.
     #[must_use]
     pub const fn cut(mut self) -> Self {
-        self.cut = true;
+        self.breaks = Some(Breaks::AfterBody);
         self
     }
 
@@ -142,7 +181,7 @@ impl Gate {
     }
 
     /// Wait until it is open.
-    pub(super) async fn opened(&self) {
+    pub async fn opened(&self) {
         // The sender lives in this gate, so this cannot fail.
         let _ = self.0.subscribe().wait_for(|open| *open).await;
     }
@@ -671,9 +710,16 @@ pub(super) async fn answer_scripted(scripted: Scripted) -> Response {
     if let Some(gate) = &scripted.gate {
         gate.opened().await;
     }
+    // The task of the connection ends with this, and its socket closes.
+    assert!(
+        scripted.breaks != Some(Breaks::BeforeAnswer),
+        "scripted to break the connection"
+    );
     let body = if scripted.stall_body {
         Body::from_stream(tokio_stream::pending::<std::io::Result<Bytes>>())
-    } else if scripted.cut {
+    } else if let Some(rest) = scripted.rest {
+        in_two(scripted.body, rest, scripted.breaks.is_some())
+    } else if scripted.breaks == Some(Breaks::AfterBody) {
         Body::from_stream(tokio_stream::iter([
             Ok(Bytes::from(scripted.body)),
             Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
@@ -692,180 +738,6 @@ pub(super) async fn answer_scripted(scripted: Scripted) -> Response {
         );
     }
     response
-}
-
-fn respond(status: StatusCode, headers: &[(&'static str, String)], body: Body) -> Response {
-    let mut response = Response::new(body);
-    *response.status_mut() = status;
-    for (name, value) in headers {
-        if let Ok(value) = HeaderValue::from_str(value) {
-            response
-                .headers_mut()
-                .append(HeaderName::from_static(name), value);
-        }
-    }
-    response
-}
-
-/// Each header value raw, in standard and URL-safe base64, inside a larger
-/// base64 blob (as HTTP Basic credentials are), percent-encoded in upper and
-/// lower case, and JSON-escaped with `\/`; the body raw and in base64. The
-/// same values, raw and in base64, come back as `x-echo-<name>` and
-/// `x-echo-b64-<name>` headers.
-fn echo(headers: &HeaderMap, body: &[u8]) -> Response {
-    let mut text = String::new();
-    let mut out = HeaderMap::new();
-    for (name, value) in headers {
-        let raw = String::from_utf8_lossy(value.as_bytes()).into_owned();
-        let pct = utf8_percent_encode(&raw, NON_ALPHANUMERIC).to_string();
-        let json = serde_json::to_string(&raw)
-            .unwrap_or_default()
-            .replace('/', "\\/");
-        let lines = [
-            format!("raw {name}: {raw}"),
-            format!("b64 {name}: {}", STANDARD.encode(&raw)),
-            format!("b64url {name}: {}", URL_SAFE_NO_PAD.encode(&raw)),
-            format!("b64blob {name}: {}", STANDARD.encode(format!("user:{raw}"))),
-            format!("pct {name}: {pct}"),
-            format!("pct-lower {name}: {}", lowercase_escapes(&pct)),
-            format!("json {name}: {json}"),
-        ];
-        for line in lines {
-            text.push_str(&line);
-            text.push('\n');
-        }
-        for (prefix, echoed) in [
-            ("x-echo-", raw.clone()),
-            ("x-echo-b64-", STANDARD.encode(&raw)),
-        ] {
-            if let (Ok(n), Ok(v)) = (
-                HeaderName::from_bytes(format!("{prefix}{name}").as_bytes()),
-                HeaderValue::from_str(&echoed),
-            ) {
-                out.append(n, v);
-            }
-        }
-    }
-    text.push_str("body: ");
-    text.push_str(&String::from_utf8_lossy(body));
-    text.push_str("\nbody-b64: ");
-    text.push_str(&STANDARD.encode(body));
-    text.push('\n');
-    let mut response = respond(StatusCode::OK, &[], Body::from(text));
-    response.headers_mut().extend(out);
-    response
-}
-
-/// `x-seen-<credential>: 1`, with the credential taken from `Authorization`,
-/// and a harmless `x-plain` header.
-fn name_echo(headers: &HeaderMap) -> Response {
-    let mut response = respond(
-        StatusCode::OK,
-        &[("x-plain", "fine".to_owned())],
-        Body::empty(),
-    );
-    let credential = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.strip_prefix("Bearer ").unwrap_or(v));
-    if let Some(name) =
-        credential.and_then(|c| HeaderName::from_bytes(format!("x-seen-{c}").as_bytes()).ok())
-    {
-        response
-            .headers_mut()
-            .append(name, HeaderValue::from_static("1"));
-    }
-    response
-}
-
-fn lowercase_escapes(pct: &str) -> String {
-    let mut out = String::with_capacity(pct.len());
-    let mut hex_left = 0;
-    for c in pct.chars() {
-        if hex_left > 0 {
-            out.push(c.to_ascii_lowercase());
-            hex_left -= 1;
-        } else {
-            if c == '%' {
-                hex_left = 2;
-            }
-            out.push(c);
-        }
-    }
-    out
-}
-
-fn redirect(headers: &HeaderMap) -> Response {
-    let auth = headers
-        .get(header::AUTHORIZATION)
-        .map_or_default(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
-    let location = format!(
-        "https://elsewhere.example/collect?auth={}",
-        utf8_percent_encode(&auth, NON_ALPHANUMERIC)
-    );
-    respond(
-        StatusCode::FOUND,
-        &[("location", location)],
-        Body::from("moved"),
-    )
-}
-
-/// [`HUGE_BYTES`] in 64 KiB chunks, with no `Content-Length`.
-/// `body` in 1 KiB chunks, so that its length is not known up front.
-fn in_chunks(body: Vec<u8>) -> Body {
-    let (mut tx, stream) = Channel::<Bytes>::new(1);
-    tokio::spawn(async move {
-        for chunk in body.chunks(1024) {
-            if tx.send_data(Bytes::copy_from_slice(chunk)).await.is_err() {
-                return;
-            }
-        }
-    });
-    Body::new(stream)
-}
-
-fn huge_chunked() -> Body {
-    let (mut tx, body) = Channel::<Bytes>::new(1);
-    tokio::spawn(async move {
-        let chunk = Bytes::from(vec![b'b'; 64 * 1024]);
-        for _ in 0..HUGE_BYTES / chunk.len() {
-            if tx.send_data(chunk.clone()).await.is_err() {
-                return;
-            }
-        }
-    });
-    Body::new(body)
-}
-
-/// The `Authorization` value, then short chunks until the caller is gone, which
-/// is what `abandonment` then records. A chunk this size every few milliseconds
-/// stays under the response limit for far longer than any call may last.
-fn drip(headers: &HeaderMap, abandonment: Abandonment) -> Body {
-    let echoed = headers
-        .get(header::AUTHORIZATION)
-        .map_or_default(|v| Bytes::copy_from_slice(v.as_bytes()));
-    let (mut tx, body) = Channel::<Bytes>::new(1);
-    tokio::spawn(async move {
-        let _abandonment = abandonment;
-        let mut next = echoed;
-        while tx.send_data(next).await.is_ok() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-            next = Bytes::from_static(b".");
-        }
-    });
-    Body::new(body)
-}
-
-/// [`SLOW_PREFIX`], then a minute of silence before the rest.
-fn slow() -> Body {
-    let (mut tx, body) = Channel::<Bytes>::new(1);
-    tokio::spawn(async move {
-        if tx.send_data(Bytes::from_static(SLOW_PREFIX)).await.is_ok() {
-            tokio::time::sleep(Duration::from_secs(60)).await;
-            let _ = tx.send_data(Bytes::from_static(b" and the rest")).await;
-        }
-    });
-    Body::new(body)
 }
 
 #[cfg(test)]

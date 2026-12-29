@@ -1,0 +1,161 @@
+//! What the owner is told of an app's call on Access and in History.
+
+use super::*;
+
+/// What History says: how the request ended or how far the call went, and who or what revoked it.
+type Said = (&'static str, Option<&'static str>);
+
+const NEVER_SENT: &str = "Never sent";
+const UNKNOWN: Said = ("Call outcome unknown: it may have been carried out", None);
+const LAUNCH_ENDED: &str = "Its launch ended before you answered.";
+
+/// Of an app that is no launcher any more.
+const NO_LAUNCHER: [(State, Said); 3] = [
+    (State::Waiting, (LAUNCH_ENDED, None)),
+    (State::Approved, (NEVER_SENT, CLOSED)),
+    (State::Sent, UNKNOWN),
+];
+
+const NO_LONGER_TRUSTED: [(State, Said); 2] = [
+    (State::Approved, (NEVER_SENT, NO_APPROVER)),
+    (State::Sent, UNKNOWN),
+];
+
+const HISTORY: [(Cause, &[(State, Said)]); 13] = [
+    (
+        Cause::Cancelled,
+        &[
+            (State::Waiting, ("Cancelled by the launcher.", None)),
+            (State::Approved, (NEVER_SENT, AGENT)),
+        ],
+    ),
+    (Cause::LaunchClosed, &NO_LAUNCHER),
+    (
+        Cause::LaunchLapsed,
+        &[
+            // It waits until the lease ends, so its own time is over by then.
+            (
+                State::Waiting,
+                ("You did not answer within 1 second.", None),
+            ),
+            (State::Approved, (NEVER_SENT, LAPSED)),
+            (State::Sent, UNKNOWN),
+        ],
+    ),
+    (
+        Cause::BrokerRestarted,
+        &[
+            (
+                State::Waiting,
+                ("The broker restarted before you answered.", None),
+            ),
+            (State::Approved, (NEVER_SENT, RESTARTED)),
+            (
+                State::Sent,
+                (
+                    "Call outcome unknown, and the broker restarted: it may have been carried out",
+                    None,
+                ),
+            ),
+        ],
+    ),
+    (Cause::AppRemoved, &NO_LAUNCHER),
+    (Cause::AppRemovedByCommand, &NO_LAUNCHER),
+    (Cause::RoleRemoved, &NO_LAUNCHER),
+    (Cause::RoleOver, &NO_LAUNCHER),
+    (
+        Cause::Revoked,
+        &[
+            (State::Approved, (NEVER_SENT, OWNER)),
+            (State::Sent, UNKNOWN),
+        ],
+    ),
+    (
+        Cause::Denied,
+        &[(State::Waiting, ("Denied by owner", None))],
+    ),
+    (Cause::DeviceRemoved, &NO_LONGER_TRUSTED),
+    (Cause::DeviceRemovedByCommand, &NO_LONGER_TRUSTED),
+    (Cause::PasskeyRemoved, &NO_LONGER_TRUSTED),
+];
+
+/// What becomes of one that nothing ended is in `launcher::github`.
+#[tokio::test]
+async fn history_says_how_each_call_ended() {
+    let mut cells = Vec::new();
+    for (cause, states) in HISTORY {
+        for (state, said_of_it) in states {
+            let cell = Box::pin(is_in_history(cause, *state, *said_of_it));
+            cells.push((format!("{cause:?}, {state:?}"), cell));
+        }
+    }
+    each_holds(cells).await;
+}
+
+async fn is_in_history(cause: Cause, state: State, (words, revoked_by): Said) {
+    let scene = Box::pin(brought(Kind::Issue, cause, state)).await;
+    let history = scene.broker.get("/history?agent=launch-app").await.body;
+    assert_eq!(history.matches(words).count(), 1, "{history}");
+    let revoked: Vec<_> = history.matches("<span>Revoked ").collect();
+    assert_eq!(
+        revoked.len(),
+        usize::from(revoked_by.is_some()),
+        "{history}"
+    );
+    if let Some(by) = revoked_by {
+        assert!(history.contains(&format!("· {by}</span>")), "{history}");
+        // It does not go on until the end of its time.
+        assert!(!history.contains("<span>Expires "), "{history}");
+        let filtered = scene.broker.get("/history?outcome=revoked").await.body;
+        assert!(filtered.contains(words), "{filtered}");
+    }
+}
+
+/// The lease ends by the clock alone, and the sweep comes later. What the app is told by then is in
+/// History too.
+#[tokio::test]
+async fn history_names_the_end_of_a_launch_that_nothing_recorded_yet() {
+    let (broker, _) = at_github(10).await;
+    let (_, launch) = launcher(&broker, APP, &["issues:write"]).await;
+    broker.clock.advance(LEASE - 1);
+    let (operation, _) = asked_until(State::Approved, Cause::LaunchLapsed, &broker, &launch).await;
+    broker.clock.advance(1);
+    let status = told(&broker, &launch, &operation).await;
+    assert_eq!(status["ended"]["by"].as_str(), LAPSED);
+    assert_eq!(stored(&broker, &operation).await.1, None);
+    let history = broker.get("/history").await.body;
+    assert!(history.contains("· launch not renewed</span>"), "{history}");
+}
+
+/// The owner finds an approved call on Access, by what the app said of it, and takes it back there.
+#[tokio::test]
+async fn access_lists_an_approved_call_and_ends_it() {
+    let (broker, upstream) = at_github(10).await;
+    let (_, launch) = launcher(&broker, APP, &["issues:write"]).await;
+    let (operation, _) = asked_until(State::Approved, Cause::Revoked, &broker, &launch).await;
+    let status = told(&broker, &launch, &operation).await;
+    let request = status["request"].as_str().unwrap();
+    let access = broker.get("/grants").await.body;
+    for shown in [
+        request,
+        APP,
+        "example/service",
+        r#"<div>Project (from the launcher) <bdi class="said">service</bdi></div>"#,
+        r#"<span>Session (from the launcher)</span><bdi class="said">fix the build</bdi>"#,
+    ] {
+        assert!(access.contains(shown), "{shown}: {access}");
+    }
+
+    owner_revokes(&broker, &launch, &operation).await;
+    let ended = ("revoked", OWNER);
+    is_left(
+        Kind::Issue,
+        &broker,
+        (&launch, &operation),
+        left(ENDED, Some(ended), ended),
+    )
+    .await;
+    let access = broker.get("/grants").await.body;
+    assert!(!access.contains(request), "{access}");
+    assert!(upstream.received().is_empty());
+}

@@ -64,11 +64,15 @@ impl Ended {
             EndedBy::Agent
             | EndedBy::LaunchClosed
             | EndedBy::LaunchNotRenewed
-            | EndedBy::BrokerRestarted => "Cancelled",
-            EndedBy::AgentRevoked | EndedBy::Rule | EndedBy::KeyChanged => "Revoked",
+            | EndedBy::BrokerRestarted
+            | EndedBy::NonceUsed => "Cancelled",
+            EndedBy::AgentRevoked
+            | EndedBy::Rule
+            | EndedBy::KeyChanged
+            | EndedBy::ApproverRemoved => "Revoked",
             EndedBy::NoAnswer | EndedBy::NoRepositories | EndedBy::NotSent => "Expired",
             EndedBy::NotNotified => "Failed",
-            EndedBy::LoginRefused => "Not sent",
+            EndedBy::LoginRefused | EndedBy::NotPrepared => "Not sent",
         }
     }
 
@@ -90,6 +94,9 @@ impl Ended {
                 "Its launch was not renewed, so it ended before you answered."
             }
             EndedBy::BrokerRestarted => "The broker restarted before you answered.",
+            EndedBy::NonceUsed => {
+                "Another call with its nonce was approved, so this one could not be."
+            }
             EndedBy::AgentRevoked => "Its agent was revoked before you answered.",
             EndedBy::Rule => "The automatic approval rule behind it was stopped.",
             EndedBy::KeyChanged => {
@@ -102,6 +109,10 @@ impl Ended {
             EndedBy::NoRepositories => "It named no repositories, which warden no longer accepts.",
             EndedBy::NotSent => "It was not sent in time.",
             EndedBy::LoginRefused => "warden could not log in to the provider.",
+            EndedBy::NotPrepared => {
+                "One of warden's checks refused the call, or warden could not prepare it."
+            }
+            EndedBy::ApproverRemoved => "The device or passkey that approved it was removed.",
         };
         said.to_owned()
     }
@@ -110,16 +121,19 @@ impl Ended {
     fn told_asker(self) -> proto::Ended {
         let reason = match self.by {
             EndedBy::Owner => "the owner denied it".to_owned(),
-            EndedBy::Agent => happened(self.by, self.of_app).to_owned(),
             EndedBy::NoAnswer => {
                 format!("the owner did not answer within {}", span(self.answer_secs))
             }
             EndedBy::NotNotified => "the owner could not be notified".to_owned(),
             EndedBy::NoRepositories => "it named no repositories".to_owned(),
             EndedBy::NotSent => NOT_SENT.to_owned(),
-            EndedBy::Rule | EndedBy::KeyChanged | EndedBy::LoginRefused => {
-                happened(self.by, self.of_app).to_owned()
-            }
+            EndedBy::Agent
+            | EndedBy::Rule
+            | EndedBy::KeyChanged
+            | EndedBy::NonceUsed
+            | EndedBy::LoginRefused
+            | EndedBy::NotPrepared
+            | EndedBy::ApproverRemoved => happened(self.by, self.of_app).to_owned(),
             by => format!("{} before the owner decided", happened(by, self.of_app)),
         };
         proto::Ended {
@@ -141,6 +155,7 @@ const fn happened(by: EndedBy, of_app: bool) -> &'static str {
         EndedBy::LaunchClosed => "its launch ended",
         EndedBy::LaunchNotRenewed => "its launch was not renewed, so it ended",
         EndedBy::BrokerRestarted => "the broker restarted",
+        EndedBy::NonceUsed => "another call with its nonce was approved",
         EndedBy::AgentRevoked => "this agent was revoked",
         EndedBy::Owner => "the owner revoked the approval",
         EndedBy::Agent => "the agent withdrew it",
@@ -149,6 +164,10 @@ const fn happened(by: EndedBy, of_app: bool) -> &'static str {
             "this agent got a new key, which stopped the automatic approval rule behind it"
         }
         EndedBy::LoginRefused => "warden could not log in to the provider",
+        EndedBy::NotPrepared => {
+            "one of warden's checks refused the call, or warden could not prepare it"
+        }
+        EndedBy::ApproverRemoved => "the device or passkey that approved it was removed",
         // These end a request that waits, or come from the time alone.
         EndedBy::NoAnswer | EndedBy::NotNotified | EndedBy::NoRepositories | EndedBy::NotSent => {
             "it is over"
@@ -164,9 +183,12 @@ const NOT_SENT: &str = "it was approved, and not sent in time";
 fn approval_ended(by: EndedBy, of_app: bool) -> proto::Ended {
     let reason = match by {
         EndedBy::NotSent => NOT_SENT.to_owned(),
-        EndedBy::Owner | EndedBy::Rule | EndedBy::KeyChanged | EndedBy::LoginRefused => {
-            happened(by, of_app).to_owned()
-        }
+        EndedBy::Owner
+        | EndedBy::Rule
+        | EndedBy::KeyChanged
+        | EndedBy::LoginRefused
+        | EndedBy::NotPrepared
+        | EndedBy::ApproverRemoved => happened(by, of_app).to_owned(),
         by => format!("{} after it was approved", happened(by, of_app)),
     };
     proto::Ended {
@@ -468,9 +490,9 @@ mod tests {
     /// The database takes for a request each cause that can end one while it waits, and no other.
     #[test]
     fn the_database_knows_the_same_causes() {
-        let migration = include_str!("../../postgres/0010_one_approval_path.sql");
+        let migration = include_str!("../../postgres/0021_launch_call_uses.sql");
         let (_, check) = migration
-            .split_once("requests_ended_by_check CHECK")
+            .split_once("ADD CONSTRAINT requests_ended_by_check CHECK")
             .unwrap();
         let (check, _) = check.split_once(';').unwrap();
         let statuses = ["denied", "cancelled", "expired", "revoked", "error"];
@@ -484,9 +506,36 @@ mod tests {
             EndedBy::Rule,
             EndedBy::KeyChanged,
             EndedBy::LoginRefused,
+            EndedBy::NotPrepared,
+            EndedBy::ApproverRemoved,
         ]
         .map(EndedBy::as_str);
         known.retain(|word| !of_calls.contains(word));
+        known.sort_unstable();
+        assert_eq!(taken, known);
+    }
+
+    /// And it takes for an approved call each cause that can end one, and no other.
+    #[test]
+    fn the_database_knows_the_same_causes_of_calls() {
+        let migration = include_str!("../../postgres/0021_launch_call_uses.sql");
+        let (_, check) = migration
+            .split_once("ADD CONSTRAINT proxy_operations_ended_by_check")
+            .unwrap();
+        let (check, _) = check.split_once("DROP CONSTRAINT").unwrap();
+        let mut taken: Vec<&str> = check.split('\'').skip(1).step_by(2).collect();
+        taken.sort_unstable();
+        let mut known: Vec<&str> = EndedBy::ALL.map(EndedBy::as_str).to_vec();
+        // These end requests that wait only, and the time of a call is in its own column.
+        let of_requests = [
+            EndedBy::NonceUsed,
+            EndedBy::NoAnswer,
+            EndedBy::NotNotified,
+            EndedBy::NoRepositories,
+            EndedBy::NotSent,
+        ]
+        .map(EndedBy::as_str);
+        known.retain(|word| !of_requests.contains(word));
         known.sort_unstable();
         assert_eq!(taken, known);
     }

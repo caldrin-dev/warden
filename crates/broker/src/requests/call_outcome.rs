@@ -8,12 +8,24 @@ use warden_broker_proto::launch::{not_sent, not_sent_call};
 use warden_broker_proto::operation::OperationAccess;
 
 use super::RequestError;
+use crate::launcher::words::answered;
 use crate::operation::EndedBy;
+
+/// What History and the app say of a call of the app that was never sent, though warden's own login
+/// did not fail.
+pub(crate) const NOT_PREPARED: &str = "Not sent: one of warden's checks refused the call, or \
+                                       warden could not prepare it. Nothing was changed, and you \
+                                       can ask again.";
+
+/// What is said of a call that was answered with success, if the answer means that it was done.
+pub(crate) const COMPLETED: &str = "Completed";
 
 /// What the words about an outcome say of the call.
 struct Called<'a> {
     provider: &'a str,
     deployment: bool,
+    /// What an answer with success means.
+    answered: &'static str,
     /// That warden's own login failed, with the HTTP status that the provider gave if it did.
     not_sent: &'a dyn Fn(Option<u16>) -> String,
 }
@@ -48,6 +60,9 @@ pub(crate) enum Sent {
     /// Its approval was used, and warden could not log in to the provider, which gave this HTTP
     /// status if it gave one.
     Refused(Option<u16>),
+    /// Its approval was used, and one of warden's checks refused the call, or warden could not
+    /// prepare it.
+    NotPrepared,
     /// The provider answered with this HTTP status.
     Answered(u16),
 }
@@ -69,6 +84,9 @@ impl Sent {
             (Some(status), _) => http(status).map(Self::Answered),
             (None, "revoked") if ended_by == Some(EndedBy::LoginRefused.as_str()) => {
                 login.map(http).transpose().map(Self::Refused)
+            }
+            (None, "revoked") if ended_by == Some(EndedBy::NotPrepared.as_str()) => {
+                Ok(Self::NotPrepared)
             }
             (None, "approved" | "revoked") => Ok(Self::No),
             (None, "consumed") => Ok(Self::Unanswered),
@@ -143,6 +161,7 @@ impl CallOutcome {
         let became = self.became(&Called {
             provider: call.provider.name(),
             deployment: call.deployment,
+            answered: COMPLETED,
             not_sent: &|status| not_sent_call(&call.provider, &call.path, status),
         });
         let until = self.token_until.map(jiff::Timestamp::from_second);
@@ -164,6 +183,7 @@ impl CallOutcome {
                 Some(self.became(&Called {
                     provider,
                     deployment: false,
+                    answered: answered(call),
                     not_sent: &|status| not_sent(provider, status),
                 }))
             }
@@ -188,6 +208,8 @@ impl CallOutcome {
                 ),
                 None => (call.not_sent)(status),
             },
+            // No step of a deployment ends so.
+            (Sent::NotPrepared, _) | (_, Sent::NotPrepared) => NOT_PREPARED.to_owned(),
             (_, Sent::Refused(status)) => format!("Registration: {}", not_sent(provider, status)),
             (_, Sent::Unanswered) => unanswered("Registration"),
             (_, Sent::Answered(status)) => match (refusal(provider, status), self.reads) {
@@ -215,7 +237,7 @@ impl CallOutcome {
                 Some(refused) => format!("{refused}{}", doubt(status)),
                 None if call.deployment && self.over => "Planned, job never registered".to_owned(),
                 None if call.deployment => "Planned, not registered yet".to_owned(),
-                None => "Completed".to_owned(),
+                None => call.answered.to_owned(),
             },
         }
     }

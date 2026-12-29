@@ -4,7 +4,6 @@ use super::{
     Failure,
     intent::{Intent, Provider, uuid},
     limit,
-    profile::Budget,
 };
 use crate::{
     AppState,
@@ -402,13 +401,8 @@ pub(super) async fn consume(
     let mut tx = begin(&state.pool).await?;
     let now = state.clock.now();
     active(&mut tx, name, &e.intent, e.revision, now).await?;
-    let (signatures, mints, calls, sessions) = state.requests.controller_limits();
-    let (budget, cap, interval) = match e.intent.action.profile().budget {
-        Budget::Api => ("api", calls, 86400),
-        Budget::Ssh => ("ssh", sessions, 86400),
-        Budget::Commit => ("commit", signatures, 86400),
-        Budget::Github => ("github", mints, 3600),
-    };
+
+    let (budget, cap, interval) = e.intent.action.profile().budget.limit(&state.requests);
     let used: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM native_requests WHERE delegate=$1 AND budget=$2 AND used>$3",
     )

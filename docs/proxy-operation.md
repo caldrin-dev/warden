@@ -81,7 +81,9 @@ owner listener.
 
 ### A call is a request
 
-Each operation is stored as an ordinary request, with the access kind `operation`. It rings
+Each operation is stored as an ordinary request: that of an agent with the access kind `operation`, and
+[that of a trusted app](#the-call-of-a-trusted-app) with the kind `call`, which [Launchers](launchers.md#calls) covers
+and the rest of this section does not. An agent's rings
 the owner once, is listed in **Pending** and **History**, and is approved or denied on
 `/approve/{token}` like any other. **Review** in Pending gives it a new link. Its agent can
 cancel it, and it ends when nobody decides or nobody waits for it any more. One that a
@@ -118,8 +120,8 @@ broker soon cancels its waiting requests, with the cause `launch not renewed`, r
 approved calls and cuts those in progress. A lease that is over cannot be renewed.
 
 A [trusted app](trusted-apps.md) with the role `launcher` can register launches too. Such a launch can ask for a
-[call](#the-call-of-a-trusted-app), which you can approve and nothing sends yet, and not for an operation of the kind that this
-page describes. It has a lease, which ends it in the same way, and it is live only while the app
+[call](#the-call-of-a-trusted-app), which the broker sends once after you approve it, and not for an operation of the kind that
+this page describes. It has a lease, which ends it in the same way, and it is live only while the app
 is trusted and holds the role. When the app or its role is removed, or the role's time is over, nothing of the
 launch is sent any more. The broker soon closes it for good, with the cause `launch closed`, or `launch not
 renewed` if its lease is over by then too. A launch of an app whose lease is over is closed also if nothing of it
@@ -245,7 +247,8 @@ say it:
 
 `by` is `owner`, `agent`, `caller timeout`, `launch closed`, `launch not renewed`, `agent
 revoked`, `broker restarted`, `automatic approval rule stopped`, `agent key changed` or, for
-`never-sent`, `login refused`. A single call whose approval
+`never-sent`, `login refused`. For the call of a [launcher](launchers.md#watching-and-withdrawing-a-call)
+it can also be `approver removed` or, for `never-sent`, `not prepared`. A single call whose approval
 was used never reads as revoked, whatever stopped it. One whose time is over ended by that, and
 nothing that happens later changes its record, except that the owner can still revoke one that was
 not sent while its launch is open. When a deployment is revoked, each step that was under way or allowed has an entry of
@@ -255,10 +258,11 @@ The `approved` entry of a call that a rule approved has `rule_id` and `revision`
 `passkey_id`. So has the `deployment-approved` entry of each step of a deployment that a rule
 approved.
 
-While the server's clock is wrong, only the owner's **Revoke**, the end of a rule and the agent's
-cancellation change the record of an approved operation. The end of its launch, the revocation of
-its agent and a restart still stop it, but the record does not say so, as nobody can tell then
-which operations had ended by themselves.
+While the server's clock is wrong, only the owner's **Revoke**, the end of a rule, the agent's
+cancellation and, for the call of a launcher, the removal of the approver device that approved it
+change the record of an approved operation. The end of its launch, the revocation of its agent and
+a restart still stop it, but the record does not say so, as nobody can tell then which operations
+had ended by themselves.
 
 ### Nomad blocking reads
 
@@ -648,16 +652,15 @@ Its operation digest is
 ### The call of a trusted app
 
 An app can [ask for such a call](launchers.md#asking-for-a-call), you can [approve or deny
-it](launchers.md#deciding-a-call), and nothing sends one yet. An approval writes one row of the ledger: the operation
+it](launchers.md#deciding-a-call), and the broker [sends an approved one once](launchers.md#using-a-call). An approval writes one row of the ledger: the operation
 below, the app's ID, the launch, the revision of the enrolment, the passkey or the approver device that gave it, and
 the time until which it may be sent, at most 5 minutes later. This is its
 [wire form](../crates/proto/src/launch/call.rs). The broker
 [stores and lists it](launchers.md#calls) as a request, and [describes
 it](agent-protocol.md#describing-a-call) from its bytes.
 
-The app first describes the call and names the SHA-256 of the bytes that make it. It will
-hand over the bytes once the call is approved; no route takes them yet. Three hashes hold
-them together:
+The app first describes the call and names the SHA-256 of the bytes that make it. It hands over the bytes, with
+`POST /v1/launch/use/{operation}`, once the call is approved. Three hashes hold them together:
 
 | Hash | Covers |
 |---|---|
@@ -670,9 +673,14 @@ them together:
 1. ASCII `warden-launcher-call-v1` then a zero byte.
 2. One frame for `CallAccess`, what the broker stores: the app, project and its label,
    repository and its ID, session, launch, action, and the SHA-256 of the bytes. The
-   action is the kind of call and, for GitHub, its method, path and permissions.
+   action is the kind of call and, for GitHub, its method, path and permissions. For a git fetch it is
+   `{"kind":"fetch"}` alone, for the list of branches before a push `{"kind":"push_refs"}`, and for a push it has the
+   `branch` too.
 3. One frame for `Call`, what the owner is shown: the action again, the query, and the size,
-   SHA-256 and text of the body. Without a text the field is left out.
+   SHA-256 and text of the body. Without a text the field is left out. For a git fetch it is the
+   action alone, so what it asks git for is bound only by the SHA-256 of its bytes in the first frame. The same holds for
+   the list of branches. For a push it is the branch, the `old` and the `new` commit, and the size and SHA-256 of the
+   `pack`, which never has a text.
 
 Both are compact UTF-8 JSON in the field order of the vectors for [what is
 stored](../fuzz/seeds/proxy_operation/call_access) and [what is asked
@@ -715,6 +723,24 @@ obtain `call` for the live scope. The scope that was approved must never be pass
 one: it agrees with itself, also when the app described a harmless call and gave the SHA-256 of
 the bytes of another.
 
+The broker keeps no description of an approved call, so it derives both forms that the owner can have been shown, with
+the text of the body and without it, and takes the one whose `call` is the approved one. The live scope is otherwise
+made from the launch whose credential was shown, the project's enrolment as it is then and the GitHub App as the backend
+has it then. `Ledger::consume_bytes` reads the launch, the role, the ledger row, the enrolment and the limit in the one
+write transaction that marks the row `consumed`, so an approval is spent once. The ledger's `used_at` and `budget`
+count the use. While the call is sent, the broker checks the launch, the role, the enrolment and the row several times a
+second and before each request to GitHub, and compares the GitHub App before each request. The row then becomes
+`completed`, with the HTTP status, or `revoked` with `ended_by` of `login refused`, or `not prepared` for a launcher's call, if the call was never sent. It stays
+`consumed` if nobody knows what became of it. [Using a call](launchers.md#using-a-call) says what the app is told.
+
+A git fetch has nothing to derive but that its bytes only read, which the broker checks before it spends the approval.
+Of a push it derives the branch, both commits and the pack from the bytes. The bytes `advertise` are the same for a fetch
+and for a push, and the stored action says which list is asked for. The answer of each is a stream inside the supervised send. The row becomes `completed` after the last byte was handed to the app's connection,
+and only then does the body end normally. A request below HTTP/1.1 is refused before the approval is spent, as its
+answer would have no such end. The checks go on several times a second until that, and before each part that is passed
+on. [Fetching with git](launchers.md#fetching-with-git) and [Pushing with git](launchers.md#pushing-with-git) have the
+rest.
+
 #### When a body is shown as text
 
 The body is shown as text only if it is at most 8192 bytes of valid UTF-8 and every character
@@ -744,8 +770,8 @@ A text whose size or hash is not the one beside it, or that breaks this rule, is
 reads a call never makes a text itself: it checks the one that it got, and refuses the call if its
 own tables disagree. A call without a text is read, and its body shows as size and SHA-256. Without
 a text nothing about the body is checked when a call is read: the size can be false, and an app can
-leave out a text that could be shown. So the broker must compare the body with the one that it
-makes from the real bytes before anyone is asked.
+leave out a text that could be shown. The broker does not have the real bytes when the owner is
+asked, so it must compare the body with the one that it makes from them before it sends anything.
 
 The rule leaves these to whoever shows the text:
 
@@ -773,3 +799,13 @@ A second vector is for the escapes. Its text holds line feeds, a tab, quotes, a 
 characters beyond ASCII. With the same [stored call](../fuzz/seeds/proxy_operation/call_access)
 and the `call` of [this request](../fuzz/seeds/proxy_operation/create_call_text), the `call` of the
 scope is `72a0f5d167bdb3c1253bdc6e38dac13e6c54d3217485caee38fb2ab19d4cb5e1`.
+
+A third is for a git fetch by the bytes `advertise`. The stored call has the action `{"kind":"fetch"}` and the `digest`
+of [this request](../fuzz/seeds/proxy_operation/create_call_fetch), and is otherwise the same. The `call` of the scope is
+`9e600818a101ec87b69c40856a098c7a9dc5f0b321e6f8089fe7fa3ff7e4dd0f`.
+
+Two more are for a git push. The [list of branches](../fuzz/seeds/proxy_operation/create_call_push_refs) has the bytes
+`advertise` too, and its action makes another `call` of the scope:
+`3588d20a6f689899736a7b14899842b4535255bd639c61e72b191b171a9025f5`. That of [the
+push](../fuzz/seeds/proxy_operation/create_call_push) is
+`989e4139e6dc1b53594a8d37b9ce2d215d24b5b53fc79bd07ab32c65f0120edf`.

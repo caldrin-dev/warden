@@ -58,8 +58,8 @@ fn call_ends(call: &UnreadableOperation) -> Html {
     }
 }
 
-/// What ends the pending `request`, whose id is damaged. Removing a trusted app ends its requests
-/// by the launch that they name, which cannot be read here.
+/// What ends the pending `request`, whose id is damaged. That of a trusted app gives nothing and is
+/// over soon, so nobody has to remove the app for it, though that ends it too.
 fn request_ends(request: &UnreadableRequest) -> Html {
     if request.is_app {
         return html! {
@@ -127,7 +127,7 @@ pub(super) fn operation(call: &UnreadableOperation, now: i64) -> Html {
                     span.who #(who) { (asker_name(call.agent.as_ref(), call.is_app)) }
                     (note)
                 }
-                (operation_access::live_area(id, call.state))
+                (operation_access::live_area(id, call.state, operation_access::REVOKES))
                 div.grant-actions {
                     span.detail #(named) { "Request " code { (id) } }
                     button.revoke type="button" data-request=(id)

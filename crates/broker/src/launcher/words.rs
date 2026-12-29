@@ -10,6 +10,8 @@ use warden_broker_proto::operation::{Digest, method_line};
 
 use crate::approver::display::{Line, Lines, READ_ONLY, launchers_heading, modify, plain};
 use crate::requests::NOT_HELD;
+use crate::requests::call_outcome::COMPLETED;
+use crate::upstream::git::is_no_commit;
 
 #[cfg(test)]
 mod tests;
@@ -24,6 +26,26 @@ const BODY: &str = "body";
 /// call is for.
 const SESSION: &str = "session";
 
+/// What a request of git that only reads is called.
+const FETCH: &str = "git fetch";
+
+/// What the request for the branches is called with which a push begins.
+const PUSH_REFS: &str = "list of branches for a git push";
+
+/// What a push is called, before the name of its branch.
+const PUSH: &str = "git push";
+
+/// What History says of a call that was answered with success. Git says only inside its answer to a
+/// push whether it took it.
+pub(crate) const fn answered(access: &CallAccess) -> &'static str {
+    match access.action {
+        CallAction::Github { .. } | CallAction::Fetch {} | CallAction::PushRefs {} => COMPLETED,
+        CallAction::Push { .. } => {
+            "Git answered. Warden does not read whether it took the push: look at the branch."
+        }
+    }
+}
+
 /// The heading of the goal of a launcher's request, on every page.
 pub(crate) fn session_heading() -> String {
     launchers_heading(SESSION)
@@ -31,33 +53,96 @@ pub(crate) fn session_heading() -> String {
 
 /// What the call goes to.
 pub(crate) fn subject(access: &CallAccess) -> String {
-    let provider = access.action.provider_name();
-    format!("{provider} call on {}", access.repository)
+    let what = match &access.action {
+        action @ CallAction::Github { .. } => format!("{} call on", action.provider_name()),
+        CallAction::Fetch {} => format!("{FETCH} of"),
+        CallAction::PushRefs {} => format!("{PUSH_REFS} to"),
+        CallAction::Push { .. } => format!("{PUSH} to"),
+    };
+    format!("{what} {}", access.repository)
 }
 
 /// The method and the path, for lists. A long path is shortened, and it says so.
 pub(crate) fn short_line(access: &CallAccess) -> String {
-    let CallAction::Github { method, path, .. } = &access.action;
-    plain(&method_line(method, path))
+    match &access.action {
+        CallAction::Github { method, path, .. } => plain(&method_line(method, path)),
+        CallAction::Fetch {} => FETCH.to_owned(),
+        CallAction::PushRefs {} => PUSH_REFS.to_owned(),
+        CallAction::Push { branch } => plain(&method_line(PUSH, branch)),
+    }
 }
 
 /// The call in one line, for lists and notifications.
 pub(crate) fn summary(access: &CallAccess) -> String {
-    format!("{}: {}", subject(access), short_line(access))
+    match &access.action {
+        CallAction::Github { .. } => format!("{}: {}", subject(access), short_line(access)),
+        CallAction::Fetch {} | CallAction::PushRefs {} => subject(access),
+        CallAction::Push { branch } => {
+            format!(
+                "{}, {}",
+                subject(access),
+                plain(&method_line("branch", branch))
+            )
+        }
+    }
 }
 
 /// All that is known of the call once the broker does not hold it any more, for the details of a
 /// card that names its app and its repository.
 pub(crate) fn kept(access: &CallAccess) -> Html {
-    details(access, None, "Its query and its body are not kept.")
+    let rest = match access.action {
+        CallAction::Github { .. } => "Its query and its body are not kept.",
+        CallAction::Fetch {} => "What it asked git for is not kept.",
+        CallAction::PushRefs {} => "The list is not kept.",
+        CallAction::Push { .. } => "Its commits and the size of its pack are not kept.",
+    };
+    details(access, None, rest)
+}
+
+/// What revoking the approved call does, if that is not what it does to a call that can change
+/// something.
+pub(crate) fn revoking(access: &CallAccess) -> Option<&'static str> {
+    match access.action {
+        CallAction::Github { .. } => None,
+        CallAction::Fetch {} => Some(
+            "Revoke ends the fetch, also while git answers. The launcher keeps what it already got \
+             of the answer.",
+        ),
+        CallAction::PushRefs {} => Some(
+            "Revoke ends this request, which changes nothing. The launcher keeps what it already \
+             got of the list.",
+        ),
+        CallAction::Push { .. } => Some(
+            "Revoke stops the push if it is not sent yet. One that was sent may still update the \
+             branch.",
+        ),
+    }
+}
+
+/// What the owner is told once the approved call is revoked, if that is not what is said of a call
+/// of GitHub's API that can change something.
+pub(crate) fn revoked(access: &CallAccess) -> Option<&'static str> {
+    match access.action {
+        CallAction::Github { .. } => None,
+        CallAction::Fetch {} => Some(
+            "Revoked. The fetch is ended. The launcher keeps what it already got of the answer.",
+        ),
+        CallAction::PushRefs {} => Some(
+            "Revoked. The request is ended. The launcher keeps what it already got of the list.",
+        ),
+        CallAction::Push { .. } => {
+            Some("Revoked. If the push was already sent, the branch may have been updated.")
+        }
+    }
 }
 
 /// As [`kept`], for a call that waits. `held` is the call, unless the broker lost it.
 pub(crate) fn waiting(access: &CallAccess, held: Option<&Call>) -> Html {
-    let rest = if held.is_some() {
-        ON_ITS_PAGE
-    } else {
-        NOT_HELD
+    let rest = match held {
+        Some(Call::Github { .. }) => ON_ITS_PAGE,
+        Some(Call::Fetch {} | Call::PushRefs {}) => FETCH_ON_ITS_PAGE,
+        Some(Call::Push { .. }) => PUSH_ON_ITS_PAGE,
+        None => NOT_HELD,
     };
     details(access, held, rest)
 }
@@ -66,10 +151,16 @@ pub(crate) fn waiting(access: &CallAccess, held: Option<&Call>) -> Html {
 const ON_ITS_PAGE: &str = "Review opens its page, with its query and what the launcher gave of \
                            its body.";
 
+/// As [`ON_ITS_PAGE`], for a fetch.
+const FETCH_ON_ITS_PAGE: &str = "Review opens its page, which says what Warden knows of it.";
+
+/// As [`ON_ITS_PAGE`], for a push.
+const PUSH_ON_ITS_PAGE: &str = "Review opens its page, with its commits and the size of its pack.";
+
 /// What the request of the call keeps, and what became of the `rest` of it.
 fn details(access: &CallAccess, held: Option<&Call>, rest: &str) -> Html {
-    let CallAction::Github { method, path, .. } = &access.action;
-    let call = Line::from_launcher(CALL, &format!("{method} {path}"));
+    let call = whole_line(access);
+    let call = Line::from_launcher(CALL, &call);
     let project = project(access);
     let permissions = if lost_body(access, held) {
         Line::said(UNCONFIRMED, &listed(access))
@@ -84,6 +175,16 @@ fn details(access: &CallAccess, held: Option<&Call>, rest: &str) -> Html {
             div { (permissions.heading()) " " code { bdi { (permissions.value) } } }
             div { (rest) }
         }
+    }
+}
+
+/// [`short_line`] with all of a long path or branch.
+fn whole_line(access: &CallAccess) -> String {
+    match &access.action {
+        CallAction::Github { method, path, .. } => format!("{method} {path}"),
+        CallAction::Fetch {} => FETCH.to_owned(),
+        CallAction::PushRefs {} => PUSH_REFS.to_owned(),
+        CallAction::Push { branch } => format!("{PUSH} {branch}"),
     }
 }
 
@@ -105,8 +206,7 @@ fn permissions(access: &CallAccess, held: Option<&Call>) -> Permissions {
 }
 
 fn listed(access: &CallAccess) -> String {
-    let CallAction::Github { right, .. } = &access.action;
-    right.replace(',', ", ")
+    access.action.rights().replace(',', ", ")
 }
 
 fn project(access: &CallAccess) -> Line {
@@ -115,25 +215,31 @@ fn project(access: &CallAccess) -> Line {
 
 /// Whether the launcher gave only the size and the hash of the body of `call`.
 pub(crate) fn hides_body(call: &Call) -> bool {
-    let Call::Github { body, .. } = call;
-    body.bytes != 0 && body.text.is_none()
+    match call {
+        Call::Github { body, .. } => body.bytes != 0 && body.text.is_none(),
+        // Warden checks all that the owner approves of a push, and says that the commits are not
+        // shown.
+        Call::Fetch {} | Call::PushRefs {} | Call::Push { .. } => false,
+    }
 }
 
 /// The path of every GraphQL call of GitHub's API. Its permissions are in its body, and those of any
 /// other call in its method and its path.
 const GRAPHQL: &str = "/graphql";
 
+fn is_graphql(access: &CallAccess) -> bool {
+    matches!(&access.action, CallAction::Github { path, .. } if path == GRAPHQL)
+}
+
 /// Whether only the launcher says which permissions the call `held` needs.
 fn claims_right(access: &CallAccess, held: Option<&Call>) -> bool {
-    let CallAction::Github { path, .. } = &access.action;
-    path == GRAPHQL && held.is_some_and(hides_body)
+    is_graphql(access) && held.is_some_and(hides_body)
 }
 
 /// Whether the permissions cannot be read again, as the broker does not hold the call. Nothing says
 /// then whether warden or only the launcher read them in its body.
 fn lost_body(access: &CallAccess, held: Option<&Call>) -> bool {
-    let CallAction::Github { path, .. } = &access.action;
-    path == GRAPHQL && held.is_none()
+    is_graphql(access) && held.is_none()
 }
 
 /// What the permissions of such a call are called.
@@ -154,7 +260,12 @@ pub(crate) fn modifies(access: &CallAccess, held: Option<&Call>) -> Option<Strin
 }
 
 fn modified(access: &CallAccess, held: Option<&Call>) -> Option<String> {
-    let CallAction::Github { method, right, .. } = &access.action;
+    let (method, right) = match &access.action {
+        CallAction::Github { method, right, .. } => (method, right),
+        // No byte of these that could do more is sent.
+        CallAction::Fetch {} | CallAction::PushRefs {} => return None,
+        CallAction::Push { branch } => return Some(format!("branch {branch}")),
+    };
     let written: Vec<_> = right
         .split(',')
         .filter_map(|right| right.split_once(':'))
@@ -208,8 +319,29 @@ pub(crate) enum Body {
     Hidden(Unshown),
 }
 
+/// A size that a person can read, with the exact one beside it. Its decimal is cut, not rounded, so
+/// that it never names the next unit.
+fn size(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = 1024 * KIB;
+    let (unit, name) = match bytes {
+        1 => return "1 byte".to_owned(),
+        ..KIB => return format!("{bytes} bytes"),
+        KIB..MIB => (KIB, "KiB"),
+        MIB.. => (MIB, "MiB"),
+    };
+    let (whole, tenths) = (bytes / unit, bytes % unit * 10 / unit);
+    if tenths == 0 {
+        format!("{whole} {name} ({bytes} bytes)")
+    } else {
+        format!("{whole}.{tenths} {name} ({bytes} bytes)")
+    }
+}
+
 /// The size and the hash of a body, with warden's words between them.
 pub(crate) struct Unshown {
+    /// What the launcher calls it.
+    what: &'static str,
     size: String,
     sha256: Digest,
 }
@@ -218,10 +350,18 @@ impl Unshown {
     const BETWEEN: &str = "that this page cannot show, with the";
     const HASH: &str = "SHA-256";
 
+    fn of(what: &'static str, shown: &Shown) -> Self {
+        Self {
+            what,
+            size: size(shown.bytes),
+            sha256: shown.sha256.clone(),
+        }
+    }
+
     fn line(&self) -> Line {
-        let Self { size, sha256 } = self;
+        let Self { size, sha256, .. } = self;
         let said = format!("{size} {} {} {sha256}", Self::BETWEEN, Self::HASH);
-        Line::from_launcher(BODY, &said)
+        Line::from_launcher(self.what, &said)
     }
 
     /// The heading of [`Self::line`], and its value with only the size and the hash as code.
@@ -237,13 +377,7 @@ impl Unshown {
 fn body_of(body: &Shown) -> Option<Body> {
     match &body.text {
         Some(text) if !text.is_empty() => Some(Body::Shown(Line::json_from_launcher(BODY, text))),
-        None if body.bytes != 0 => {
-            let unit = if body.bytes == 1 { "byte" } else { "bytes" };
-            Some(Body::Hidden(Unshown {
-                size: format!("{} {unit}", body.bytes),
-                sha256: body.sha256.clone(),
-            }))
-        }
+        None if body.bytes != 0 => Some(Body::Hidden(Unshown::of(BODY, body))),
         _ => None,
     }
 }
@@ -272,13 +406,19 @@ pub(crate) struct Told {
     pub(crate) can: String,
     /// What only the launcher says of it.
     pub(crate) warning: Option<Warning>,
+    /// What the owner has to know before anything else of a request of git: that its content is on no
+    /// page, or that it is not the push itself. An approval page has it in view beside its buttons.
+    pub(crate) unseen: Option<&'static str>,
     pub(crate) permissions: Permissions,
     /// How warden knows the permissions, and what it does not know.
     pub(crate) details: Vec<&'static str>,
     pub(crate) project: Line,
     pub(crate) session: Line,
-    /// The method, the path and the query.
+    /// The method, the path and the query, or what is asked of git.
     pub(crate) call: Line,
+    /// Between which commits a push moves its branch.
+    pub(crate) commits: Vec<Line>,
+    /// The body, or the pack of a push.
     pub(crate) body: Option<Body>,
 }
 
@@ -288,14 +428,19 @@ impl Told {
         let Self {
             can,
             warning,
+            unseen,
             permissions,
             details,
             project,
             session,
             call,
+            commits,
             body,
         } = self;
         out.say("can", can);
+        if let Some(unseen) = unseen {
+            out.say("detail", unseen);
+        }
         if let Some(warning) = warning {
             out.say("warning", warning.text());
         }
@@ -306,7 +451,7 @@ impl Told {
             out.say("detail", detail);
         }
         // In the order of the approval page: the device signs over its text.
-        for line in [call, session, project] {
+        for line in [call, session, project].into_iter().chain(commits) {
             out.push_quoted(line);
         }
         match body {
@@ -323,13 +468,32 @@ impl Told {
 /// What is told of `call`, which its request stores as `access`. `goal` is that of its request, by
 /// which the launcher names its session.
 pub(crate) fn told(call: &Call, access: &CallAccess, goal: &Goal) -> Told {
-    let Call::Github {
-        method,
-        path,
-        query,
-        right,
-        body,
-    } = call;
+    let (method, path, query, right, body) = match call {
+        Call::Github {
+            method,
+            path,
+            query,
+            right,
+            body,
+        } => (method, path, query, right, body),
+        Call::Fetch {} => return told_git(access, goal, FETCH_UNSEEN, &FETCH_DETAILS),
+        Call::PushRefs {} => return told_git(access, goal, PUSH_REFS_ONLY, &PUSH_REFS_DETAILS),
+        Call::Push { old, new, pack, .. } => {
+            let (old, details): (_, &[_]) = if is_no_commit(old) {
+                (NO_COMMIT, &[PUSH_CREATES, PUSH_CHECKED])
+            } else {
+                (old, &[PUSH_MOVES, PUSH_REMOVES, PUSH_CHECKED])
+            };
+            return Told {
+                commits: vec![
+                    Line::from_launcher(OLD_COMMIT, old),
+                    Line::from_launcher(NEW_COMMIT, new),
+                ],
+                body: Some(Body::Hidden(Unshown::of(PACK, pack))),
+                ..told_git(access, goal, PUSH_UNSEEN, details)
+            };
+        }
+    };
     let can = modifies(access, Some(call)).unwrap_or_else(|| READ_ONLY.to_owned());
     let mut details = Vec::new();
     let permissions = permissions(access, Some(call));
@@ -351,12 +515,86 @@ pub(crate) fn told(call: &Call, access: &CallAccess, goal: &Goal) -> Told {
     Told {
         can,
         warning,
+        unseen: None,
         permissions,
         details,
         project: project(access),
         session: Line::from_launcher(SESSION, goal.as_str()),
         call: Line::from_launcher(CALL, &format!("{method} {path}{mark}{query}")),
+        commits: Vec::new(),
         body: body_of(body),
+    }
+}
+
+/// What the parts of a push are called.
+const OLD_COMMIT: &str = "old commit";
+const NEW_COMMIT: &str = "new commit";
+const PACK: &str = "pack";
+
+/// The old commit of a branch that a push creates.
+const NO_COMMIT: &str = "none, as the push creates the branch";
+
+/// Of a push, in short. Like that of a fetch it is in view beside the buttons.
+const PUSH_UNSEEN: &str = "This is a git push. What its commits contain is not shown.";
+
+const PUSH_CHECKED: &str = "Before it is sent, Warden checks that the push changes only this \
+                            branch, between these two commits, and that its pack has this size and \
+                            SHA-256. Warden does not read the commits.";
+
+/// When a push that moves a branch is sent.
+const PUSH_MOVES: &str = "Warden sends the push once, and only if the branch is still at the old \
+                          commit, GitHub has no protection or rule for it, and it is not the \
+                          default branch.";
+
+/// What a push that moves a branch can do beside adding to it. Whether git was told to force it is
+/// not in its bytes.
+const PUSH_REMOVES: &str = "It can also remove commits from the branch: Warden does not check that \
+                            the new commit follows the old one.";
+
+/// When one that creates a branch is sent.
+const PUSH_CREATES: &str = "Warden sends the push once, and only if the branch does not exist yet, \
+                            GitHub has no rule for it, and it is not the default branch.";
+
+/// Of the request for the branches, in short.
+const PUSH_REFS_ONLY: &str = "It only lists the branches and tags. The push itself needs its own \
+                              approval.";
+
+const PUSH_REFS_DETAILS: [&str; 2] = [
+    "This is the first request of a git push: for the list of branches and tags. It changes \
+     nothing.",
+    "GitHub gives this list only to a token that may write. Warden uses the token for this request \
+     alone, and the launcher never gets it.",
+];
+
+/// Of a fetch, in short. It is two lines on the smallest phone, where no more fits above the call.
+const FETCH_UNSEEN: &str = "What it asks git for is not shown. Warden checks that it only reads.";
+
+/// Of a fetch. What it asks git for is no part of what the owner approves, and this says so.
+const FETCH_DETAILS: [&str; 2] = [
+    "This is one request of a git fetch: for the list of branches and tags, or for commits and \
+     files. A whole fetch takes several.",
+    "What this request asks git for is not shown here. It can be anything in this repository. \
+     Warden checks that the request only reads before it is sent.",
+];
+
+/// What is told of a request of git, of which `unseen` comes first and `details` last.
+fn told_git(
+    access: &CallAccess,
+    goal: &Goal,
+    unseen: &'static str,
+    details: &[&'static str],
+) -> Told {
+    Told {
+        can: modifies(access, None).unwrap_or_else(|| READ_ONLY.to_owned()),
+        warning: None,
+        unseen: Some(unseen),
+        permissions: Permissions::Read(Line::said(PERMISSIONS, &listed(access))),
+        details: details.to_vec(),
+        project: project(access),
+        session: Line::from_launcher(SESSION, goal.as_str()),
+        call: Line::from_launcher(CALL, &whole_line(access)),
+        commits: Vec::new(),
+        body: None,
     }
 }
 

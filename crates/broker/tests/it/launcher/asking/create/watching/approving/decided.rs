@@ -1,5 +1,5 @@
 //! What becomes of a call after the owner decided: what its app is told, for how long an approval is
-//! good, and all that ends it. Nothing sends one.
+//! good, and all that ends it. None is sent here.
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -224,7 +224,7 @@ async fn the_end_of_its_launch_ends_an_approved_call() {
     }
 }
 
-/// No route sends the call of an app yet. What there is for the calls of agents refuses it: for an
+/// The call of an app has a route of its own. What sends the calls of agents refuses it: for an
 /// agent, and for the app with the credential of its launch.
 #[tokio::test]
 async fn what_sends_the_calls_of_agents_refuses_an_approved_call_of_an_app() {

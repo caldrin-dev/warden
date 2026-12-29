@@ -63,7 +63,10 @@ pub(crate) enum NeedsPasskey {
     /// The owner paused the rule for the same calls, or warden stopped it for a review.
     #[error("a rule that was stopped is enabled again only with the passkey")]
     StoppedRule,
-    /// The launcher gave only the size and the hash of what the call sends.
+    /// The launcher gave only the size and the hash of the body of a call of GitHub's API, and what
+    /// the body does is its claim. Not so of a git push, whose pack is never shown: a device shows its
+    /// branch, its commits and the size and hash of its pack, all of which warden checks before it
+    /// sends the push, and says that the content is not shown. The approval page has no more.
     #[error("this call has bytes that an approver device cannot show")]
     NotShown,
     #[error("this request is too long to show whole on an approver device")]

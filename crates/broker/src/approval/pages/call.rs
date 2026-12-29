@@ -82,20 +82,24 @@ pub(super) fn request(access: &CallAccess, held: &AppCall, goal: &Goal) -> Html 
         // The badge says it.
         can: _,
         warning,
+        unseen,
         permissions: needed,
         details,
         project,
         session,
         call,
+        commits,
         body,
     } = told(held.call(), access, goal);
     html! {
         (app_call::warning(access, Some(held.call())))
+        @if let Some(unseen) = unseen { div.field.target.unseen { span { (unseen) } } }
         (more_below())
         (sent(&call))
         @if let Some(warning) = &warning { (danger(warning)) }
         (named(&session))
         (named(&project))
+        @for commit in &commits { (sent(commit)) }
         @match &body {
             Some(Body::Shown(line)) => (sent(line)),
             Some(Body::Hidden(unshown)) => {

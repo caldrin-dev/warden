@@ -18,13 +18,6 @@ fn github(method: &str, path: &str, query: &str, right: &str, body: Shown) -> Ca
     }
 }
 
-/// A body of which the launcher gave the size and the hash.
-fn hidden(bytes: &[u8]) -> Shown {
-    let mut body = Shown::of(bytes);
-    body.text = None;
-    body
-}
-
 fn stored(call: &Call) -> CallAccess {
     let id = |n: u8| format!("{n:032x}").parse().unwrap();
     CallAccess {
@@ -109,10 +102,191 @@ fn a_call_that_only_reads_shows_its_query_and_has_no_body() {
     );
 }
 
+/// The owner approves the request of git without its content, and is told that.
+#[test]
+fn a_fetch_says_that_what_it_asks_for_is_not_shown() {
+    let fetch = Call::Fetch {};
+    assert_lines(
+        &fetch,
+        &[
+            ("can", "Read-only"),
+            (
+                "detail",
+                "What it asks git for is not shown. Warden checks that it only reads.",
+            ),
+            ("permissions", "contents:read"),
+            (
+                "detail",
+                "This is one request of a git fetch: for the list of branches and tags, or for \
+                 commits and files. A whole fetch takes several.",
+            ),
+            (
+                "detail",
+                "What this request asks git for is not shown here. It can be anything in this \
+                 repository. Warden checks that the request only reads before it is sent.",
+            ),
+        ],
+        &[("call (from the launcher)", "git fetch")],
+    );
+    let access = stored(&fetch);
+    assert!(!super::hides_body(&fetch));
+    assert_eq!(modifies(&access, Some(&fetch)), None);
+    assert_eq!(modifies(&access, None), None);
+    assert_eq!(summary(&access), "git fetch of example/service");
+    let over = kept(&access).into_string();
+    assert!(over.contains("What it asked git for is not kept."));
+    let waits = waiting(&access, Some(&fetch)).into_string();
+    for page in [over, waits] {
+        assert!(page.contains("git fetch") && page.contains("contents:read"));
+        assert!(!page.contains("query") && !page.contains("body"), "{page}");
+    }
+}
+
+fn push(old: &str) -> Call {
+    Call::Push {
+        branch: "topic/a".to_owned(),
+        old: old.to_owned(),
+        new: "a".repeat(40),
+        pack: Shown::unshown(b"PACK"),
+    }
+}
+
+/// The owner sees which branch goes from where to where, and that the commits are not shown. That is
+/// no reason to ask for the passkey, as warden checks all that is told.
+#[test]
+fn a_push_says_which_branch_it_changes_and_that_its_commits_are_not_shown() {
+    let (old, new) = ("b".repeat(40), "a".repeat(40));
+    let pack = format!(
+        "4 bytes that this page cannot show, with the SHA-256 {}",
+        Digest::of(b"PACK")
+    );
+    let checked = "Before it is sent, Warden checks that the push changes only this branch, between \
+                   these two commits, and that its pack has this size and SHA-256. Warden does not \
+                   read the commits.";
+    for (from, shown, when) in [
+        (
+            old.as_str(),
+            old.as_str(),
+            [
+                "Warden sends the push once, and only if the branch is still at the old commit, \
+                 GitHub has no protection or rule for it, and it is not the default branch.",
+                "It can also remove commits from the branch: Warden does not check that the new \
+                 commit follows the old one.",
+            ]
+            .as_slice(),
+        ),
+        (
+            "0000000000000000000000000000000000000000",
+            "none, as the push creates the branch",
+            &[
+                "Warden sends the push once, and only if the branch does not exist yet, GitHub has \
+                 no rule for it, and it is not the default branch.",
+            ],
+        ),
+    ] {
+        let mut said = vec![
+            ("can", "Can modify: branch topic/a"),
+            (
+                "detail",
+                "This is a git push. What its commits contain is not shown.",
+            ),
+            ("permissions", "contents:write"),
+        ];
+        said.extend(when.iter().map(|when| ("detail", *when)));
+        said.push(("detail", checked));
+        assert_lines(
+            &push(from),
+            &said,
+            &[
+                ("call (from the launcher)", "git push topic/a"),
+                ("old commit (from the launcher)", shown),
+                ("new commit (from the launcher)", &new),
+                ("pack (from the launcher)", &pack),
+            ],
+        );
+    }
+    let call = push(&old);
+    let access = stored(&call);
+    assert!(!super::hides_body(&call));
+    let can = Some("Can modify: branch topic/a".to_owned());
+    assert_eq!(modifies(&access, Some(&call)), can);
+    assert_eq!(modifies(&access, None), can);
+    assert_eq!(
+        summary(&access),
+        "git push to example/service, branch topic/a"
+    );
+    let over = kept(&access).into_string();
+    assert!(over.contains("Its commits and the size of its pack are not kept."));
+    let waits = waiting(&access, Some(&call)).into_string();
+    for page in [over, waits] {
+        assert!(page.contains("git push topic/a") && page.contains("contents:write"));
+        assert!(!page.contains("query") && !page.contains("body"), "{page}");
+    }
+}
+
+/// It reads, by a permission to write, and is not the push.
+#[test]
+fn the_list_for_a_push_says_that_the_push_is_another_call() {
+    let call = Call::PushRefs {};
+    assert_lines(
+        &call,
+        &[
+            ("can", "Read-only"),
+            (
+                "detail",
+                "It only lists the branches and tags. The push itself needs its own approval.",
+            ),
+            ("permissions", "contents:write"),
+            (
+                "detail",
+                "This is the first request of a git push: for the list of branches and tags. It \
+                 changes nothing.",
+            ),
+            (
+                "detail",
+                "GitHub gives this list only to a token that may write. Warden uses the token for \
+                 this request alone, and the launcher never gets it.",
+            ),
+        ],
+        &[(
+            "call (from the launcher)",
+            "list of branches for a git push",
+        )],
+    );
+    let access = stored(&call);
+    assert!(!super::hides_body(&call));
+    assert_eq!(modifies(&access, None), None);
+    assert_eq!(
+        summary(&access),
+        "list of branches for a git push to example/service"
+    );
+}
+
+/// The exact bytes are always there, as a unit has only one decimal, which is cut and not rounded.
+#[test]
+fn a_size_can_be_read_and_is_exact() {
+    for (bytes, said) in [
+        (0, "0 bytes"),
+        (1, "1 byte"),
+        (1023, "1023 bytes"),
+        (1024, "1 KiB (1024 bytes)"),
+        (1536, "1.5 KiB (1536 bytes)"),
+        (1_048_575, "1023.9 KiB (1048575 bytes)"),
+        (1_048_576, "1 MiB (1048576 bytes)"),
+        (16_777_216, "16 MiB (16777216 bytes)"),
+        (
+            u64::MAX,
+            "17592186044415.9 MiB (18446744073709551615 bytes)",
+        ),
+    ] {
+        assert_eq!(super::size(bytes), said);
+    }
+}
+
 /// The permission comes from the route. What the body says is not known.
 #[test]
 fn a_body_that_was_not_given_is_a_claim() {
-    let body = hidden(b"nine byte");
+    let body = Shown::unshown(b"nine byte");
     let claimed = format!(
         "9 bytes that this page cannot show, with the SHA-256 {}",
         body.sha256
@@ -152,7 +326,7 @@ fn a_body_that_was_not_given_is_a_claim() {
 #[test]
 fn a_graphql_call_without_its_body_claims_its_permission() {
     for right in ["issues:write", "issues:read"] {
-        let body = hidden(b"x");
+        let body = Shown::unshown(b"x");
         let warning = format!(
             "The launcher did not give the body. What the call does, and that it needs {right}, is \
              the launcher’s claim. Warden has not checked yet that this is in the repository above. \
@@ -224,10 +398,20 @@ fn nothing_confirms_the_permission_of_a_stored_graphql_call() {
     for (path, body, held, (heading, can)) in [
         ("/graphql", Shown::of(text), false, lost),
         ("/graphql", Shown::of(text), true, read),
-        ("/graphql", hidden(text), false, lost),
-        ("/graphql", hidden(text), true, claimed),
-        ("/repos/example/service/issues", hidden(text), false, read),
-        ("/repos/example/service/issues", hidden(text), true, read),
+        ("/graphql", Shown::unshown(text), false, lost),
+        ("/graphql", Shown::unshown(text), true, claimed),
+        (
+            "/repos/example/service/issues",
+            Shown::unshown(text),
+            false,
+            read,
+        ),
+        (
+            "/repos/example/service/issues",
+            Shown::unshown(text),
+            true,
+            read,
+        ),
     ] {
         let call = github("POST", path, "", "issues:write", body);
         let (access, held) = (stored(&call), held.then_some(&call));
