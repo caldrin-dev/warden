@@ -162,8 +162,7 @@ ends the approval of a launcher's call in the transaction of the removal, with t
 that works with whoever stole the device cannot hide that by withdrawing the call. The broker also reads whether the
 approver is still there in the transaction that spends the approval and before each request to GitHub. Removing the
 approval screen app of the device, or its role, removes no device, and so leaves the approval for the rest of its 5
-minutes. Removing the device or passkey does not end what the same device or passkey approved for agents, which the owner revokes on
-Access.
+minutes. Removing the device or passkey does not end what it approved for agents, which the owner revokes on Access.
 
 Two things stay open. A token that the broker got for a use is not revoked afterwards: it is only in the broker's
 memory, and GitHub accepts it for up to an hour. And once an approval is spent, reading the secret backend is not
