@@ -26,9 +26,10 @@ pub(crate) fn graph_right(data: &[u8]) -> Option<String> {
     graph::classify(&repo, data).ok().map(|(right, _, _)| right)
 }
 
+/// A call as its bytes have it, of which only the form was checked.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Wire {
+pub(crate) struct Wire {
     repository: RepoName,
     method: String,
     path: String,
@@ -82,9 +83,20 @@ impl Call {
     }
 }
 
+impl Wire {
+    pub(crate) fn read(data: &[u8]) -> Result<Self, Failure> {
+        serde_json::from_slice(data).map_err(|_| Failure::Invalid)
+    }
+
+    /// Whether the call is sent with GitHub's own JSON type.
+    pub(crate) fn takes_json(&self) -> bool {
+        is_json(&self.accept)
+    }
+}
+
 /// Whether a call with this `accept`, which is empty if it has none, is sent with GitHub's own JSON
 /// type.
-pub(crate) fn is_json(accept: &str) -> bool {
+fn is_json(accept: &str) -> bool {
     matches!(
         accept,
         "" | "*/*"
@@ -103,7 +115,11 @@ pub(crate) fn right_to_write(repo: &RepoName, method: &str, path: &str) -> Optio
 
 /// The call in `data`, with the rights it needs. Whether it is approved is for [`execute`].
 pub(crate) fn parse(data: &[u8]) -> Result<Call, Failure> {
-    let wire: Wire = serde_json::from_slice(data).map_err(|_| Failure::Invalid)?;
+    classify(Wire::read(data)?)
+}
+
+/// The call that `wire` makes, as [`parse`] gives it.
+pub(crate) fn classify(wire: Wire) -> Result<Call, Failure> {
     if !enrolment::path(&wire.path)
         || wire
             .repository

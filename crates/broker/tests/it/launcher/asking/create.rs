@@ -450,4 +450,11 @@ async fn a_call_for_another_answer_than_json_is_not_described() {
         let answer = launch.describe(&broker, &payload).await;
         refused(&answer, StatusCode::BAD_REQUEST, "media_type");
     }
+    // The same fields without their names.
+    for accept in ["application/vnd.github.diff", ""] {
+        let path = "/repos/example/service/pulls/1";
+        let list = json!(["example/service", "GET", path, "", accept, ""]);
+        let answer = launch.describe(&broker, &list).await;
+        refused(&answer, StatusCode::BAD_REQUEST, "invalid");
+    }
 }

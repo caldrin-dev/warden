@@ -2,7 +2,6 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use url::Url;
 use warden_broker_proto::launch::call::{Call, CallAction, Shown};
@@ -19,40 +18,49 @@ use crate::upstream::github;
 #[cfg(test)]
 mod tests;
 
-/// Whether the call in `bytes` leaves the form of the answer to warden, which is GitHub's JSON. The
-/// owner is not shown an `accept`, which can have a `GET` answered with a diff, a patch or a raw
-/// file, so a call that names another is not described. `true` for what is no call at all.
-pub(crate) fn takes_json(bytes: &[u8]) -> bool {
-    #[derive(Deserialize)]
-    struct Asked {
-        #[serde(default)]
-        accept: String,
+/// Why the broker does not describe a call.
+#[derive(Debug)]
+pub(crate) enum NotDescribed {
+    /// It names the form of the answer, and not GitHub's JSON. The owner is not shown an `accept`,
+    /// which can have a `GET` answered with a diff, a patch or a raw file.
+    MediaType,
+    Failed(Failure),
+}
+
+impl From<Failure> for NotDescribed {
+    fn from(e: Failure) -> Self {
+        Self::Failed(e)
     }
-    serde_json::from_slice(bytes).map_or(true, |Asked { accept }| github::is_json(&accept))
 }
 
 /// The call that `bytes` make, as whoever asks for it must describe it, and its repository. The
-/// bytes, the calls that are taken and the permissions that each needs are those of a delegate's,
-/// but for the calls that [`takes_json`] leaves out.
+/// calls that are taken and the permissions that each needs are those of a delegate's. But `bytes`
+/// must be a JSON object, which names each field, and the call must leave the form of the answer to
+/// warden.
 ///
 /// The body is the one that GitHub gets, which can be written differently in `bytes`.
 ///
 /// # Errors
-/// Those of [`github::parse`], [`Failure::Invalid`] for a call that asks for another answer than
-/// JSON, and [`Failure::Denied`] for one that could not be read again.
-pub(crate) fn describe(bytes: &[u8]) -> Result<(RepoName, Call), Failure> {
-    if !takes_json(bytes) {
-        return Err(Failure::Invalid);
+/// [`NotDescribed::MediaType`]; the failures of [`github::parse`]; [`Failure::Invalid`] for what is
+/// no object; [`Failure::Denied`] for a call that could not be read again.
+pub(crate) fn describe(bytes: &[u8]) -> Result<(RepoName, Call), NotDescribed> {
+    // serde reads the fields from a list too, by their place.
+    if bytes.trim_ascii_start().first() != Some(&b'{') {
+        return Err(Failure::Invalid.into());
     }
-    let parsed = github::parse(bytes)?;
-    // `parse` makes no other action. One that it did would be refused.
+    let wire = github::Wire::read(bytes)?;
+    if !wire.takes_json() {
+        return Err(NotDescribed::MediaType);
+    }
+    let parsed = github::classify(wire)?;
+    // `classify` makes no other action. One that it did would be refused.
     let Action::Github {
         method,
         path,
         right,
     } = parsed.action()
     else {
-        return Err(Failure::Denied);
+        return Err(Failure::Denied.into());
     };
     let call = Call::Github {
         method: method.clone(),
@@ -75,7 +83,7 @@ pub(crate) fn describe(bytes: &[u8]) -> Result<(RepoName, Call), Failure> {
 ///
 /// # Errors
 /// [`Failure::Denied`], or [`Failure::Invalid`] for a body that no call has.
-pub(crate) fn check(repository: &RepoName, call: &Call) -> Result<(), Failure> {
+pub(crate) fn check(repository: &RepoName, call: &Call) -> Result<(), NotDescribed> {
     call.check().map_err(|_| Failure::Invalid)?;
     let Call::Github {
         method,
@@ -111,7 +119,7 @@ pub(crate) fn check(repository: &RepoName, call: &Call) -> Result<(), Failure> {
     if is_taken {
         Ok(())
     } else {
-        Err(Failure::Denied)
+        Err(Failure::Denied.into())
     }
 }
 

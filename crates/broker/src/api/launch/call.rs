@@ -21,7 +21,7 @@ use crate::AppState;
 use crate::api::PROXY_BODY_LIMIT;
 use crate::api::coded::{CodedJson, Refused, invalid};
 use crate::delegate::api::body;
-use crate::launcher::call;
+use crate::launcher::call::{self, NotDescribed};
 use crate::load::{BodyBudget, WaitSlots};
 use crate::requests::{NamedCall, NotAsked, RequestError};
 use crate::upstream::failure::Failure;
@@ -57,6 +57,17 @@ fn refused(failure: &Failure) -> Refused {
     }
 }
 
+/// Why a call was not described, or not taken as it is described.
+fn not_described(e: &NotDescribed) -> Refused {
+    match e {
+        NotDescribed::MediaType => {
+            let why = "warden asks GitHub for JSON only: leave out `accept`";
+            Refused::Coded(StatusCode::BAD_REQUEST, "media_type", why.to_owned())
+        }
+        NotDescribed::Failed(failure) => refused(failure),
+    }
+}
+
 /// `POST /v1/launch/describe`, by the credential: the call that the body makes, read as for a
 /// delegate. It stores nothing, asks nobody and gives nothing, so the launch need not be confirmed.
 pub(in crate::api) async fn describe(
@@ -66,12 +77,7 @@ pub(in crate::api) async fn describe(
 ) -> Result<Json<Described>, Refused> {
     let read = body(&room, request, PROXY_BODY_LIMIT).await;
     let (bytes, _held) = read.map_err(|failure| refused(&failure))?;
-    if !call::takes_json(&bytes) {
-        let why = "warden asks GitHub for JSON only: leave out `accept`";
-        let status = StatusCode::BAD_REQUEST;
-        return Err(Refused::Coded(status, "media_type", why.to_owned()));
-    }
-    let (repository, call) = call::describe(&bytes).map_err(|failure| refused(&failure))?;
+    let (repository, call) = call::describe(&bytes).map_err(|e| not_described(&e))?;
     Ok(Json(Described {
         repository,
         call,
@@ -109,7 +115,7 @@ async fn create_by_launch(
         let why = "the nonce must be random, and not the ID of something else";
         return Err(invalid(why.to_owned()));
     }
-    call::check(&asked.repository, &asked.call).map_err(|failure| refused(&failure))?;
+    call::check(&asked.repository, &asked.call).map_err(|e| not_described(&e))?;
     match state.requests.create_call(&state, &launch, asked).await {
         Ok(decided) => Ok(Json(decided)),
         // The launch, its role or its enrolment changed meanwhile. If it did not end, the same call

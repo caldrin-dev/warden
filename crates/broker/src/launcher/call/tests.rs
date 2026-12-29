@@ -5,7 +5,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 use warden_broker_proto::launch::call::{Call, Shown};
 
-use super::{check, describe, takes_json};
+use super::{NotDescribed, check, describe};
 use crate::upstream::failure::Failure;
 use warden_broker_proto::release::RepoName;
 
@@ -17,7 +17,7 @@ fn creating(body: &str) -> Value {
            "body_b64": STANDARD.encode(body)})
 }
 
-fn described(payload: &Value) -> Result<Call, Failure> {
+fn described(payload: &Value) -> Result<Call, NotDescribed> {
     let (repository, call) = describe(payload.to_string().as_bytes())?;
     assert_eq!(repository.as_str(), "example/service");
     assert!(call.check().is_ok(), "it could not be read again");
@@ -68,12 +68,9 @@ fn a_body_that_hides_something_is_described_by_size_and_hash() {
 fn a_call_that_asks_for_another_answer_has_no_description() {
     let mut payload = json!({"repository": "example/service", "method": "GET",
                              "path": "/repos/example/service/pulls/1"});
-    let takes_it = |payload: &Value| takes_json(payload.to_string().as_bytes());
-    assert!(takes_it(&payload));
     let plain = described(&payload).unwrap();
     for json in ["", "*/*", "application/json", "application/vnd.github+json"] {
         payload["accept"] = json!(json);
-        assert!(takes_it(&payload), "{json}");
         assert!(described(&payload).unwrap() == plain, "{json}");
     }
     for other in [
@@ -83,10 +80,24 @@ fn a_call_that_asks_for_another_answer_has_no_description() {
         "text/html",
     ] {
         payload["accept"] = json!(other);
-        assert!(!takes_it(&payload), "{other}");
-        assert!(described(&payload).is_err(), "{other}");
+        let refused = described(&payload);
+        assert!(matches!(refused, Err(NotDescribed::MediaType)), "{other}");
     }
-    assert!(takes_json(b"{"));
+}
+
+/// The fields can be read by their place too, but the app has to name them.
+#[test]
+fn a_list_of_the_fields_has_no_description() {
+    let path = "/repos/example/service/pulls/1";
+    for accept in ["application/vnd.github.diff", "application/json", ""] {
+        let list = json!(["example/service", "GET", path, "", accept, ""]);
+        assert!(described(&list).is_err(), "{accept}");
+    }
+    for no_object in ["", " ", "{", "null", "\"{}\"", "7"] {
+        assert!(describe(no_object.as_bytes()).is_err(), "{no_object}");
+    }
+    let spaced = format!(" \n{}", creating(r#"{"title":"t"}"#));
+    assert!(describe(spaced.as_bytes()).is_ok());
 }
 
 fn service() -> RepoName {
@@ -165,7 +176,12 @@ fn what_could_not_be_described_cannot_be_asked_for() {
 fn what_is_not_classified_has_no_description() {
     let mut payload = creating(r#"{"title":"t"}"#);
     payload["path"] = json!("/repos/example/service/hooks");
-    assert!(matches!(described(&payload), Err(Failure::Denied)));
+    let denied = described(&payload);
+    assert!(matches!(denied, Err(NotDescribed::Failed(Failure::Denied))));
     payload["right"] = json!("issues:write");
-    assert!(matches!(described(&payload), Err(Failure::Invalid)));
+    let invalid = described(&payload);
+    assert!(matches!(
+        invalid,
+        Err(NotDescribed::Failed(Failure::Invalid))
+    ));
 }
