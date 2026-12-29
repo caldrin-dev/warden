@@ -276,12 +276,12 @@ fn without_quoted(view: &PendingView, page: &str) -> String {
         assert!(label.ends_with(" (from the launcher)"), "{label}");
         let value = escaped(&value);
         // What is not shown has only its size and its hash as code.
-        let between = "that is not shown here, with the";
+        let between = "not shown here, with the";
         let unshown = value
-            .split_once(&format!(" {between} SHA-256 "))
+            .split_once(&format!(", {between} SHA-256 "))
             .map(|(size, hash)| {
                 format!(
-                    "<div class=\"detail\"><code>{size}</code> {between} <span \
+                    "<div class=\"detail\"><code>{size}</code>, {between} <span \
                      class=\"nowrap\">SHA-256</span> <code>{hash}</code></div>"
                 )
             });
@@ -603,7 +603,7 @@ fn the_page_approves_one_call_and_no_rule() {
 fn an_unshown_body_is_said_in_words_and_never_reads_only() {
     let digest = Digest::of(&[b'x'; 9_000]);
     let size = format!(
-        "<div class=\"detail\"><code>8.7 KiB (9000 bytes)</code> that is not shown here, with the \
+        "<div class=\"detail\"><code>8.7 KiB (9000 bytes)</code>, not shown here, with the \
          <span class=\"nowrap\">SHA-256</span> <code>{digest}</code></div>"
     );
     for (path, right, can) in [

@@ -472,7 +472,7 @@ pub(crate) struct Unshown {
 
 impl Unshown {
     /// It may be that the page cannot show it, or that the launcher left out what it could show.
-    const BETWEEN: &str = "that is not shown here, with the";
+    const BETWEEN: &str = "not shown here, with the";
     const HASH: &str = "SHA-256";
 
     fn of(what: &'static str, shown: &Shown) -> Self {
@@ -485,14 +485,14 @@ impl Unshown {
 
     fn line(&self) -> Line {
         let Self { size, sha256, .. } = self;
-        let said = format!("{size} {} {} {sha256}", Self::BETWEEN, Self::HASH);
+        let said = format!("{size}, {} {} {sha256}", Self::BETWEEN, Self::HASH);
         Line::from_launcher(self.what, &said)
     }
 
     /// The heading of [`Self::line`], and its value with only the size and the hash as code.
     pub(crate) fn parts(&self) -> (String, Html) {
         let value = html! {
-            code { (self.size) } " " (Self::BETWEEN) " "
+            code { (self.size) } ", " (Self::BETWEEN) " "
             span.nowrap { (Self::HASH) } " " code { (self.sha256) }
         };
         (self.line().heading(), value)

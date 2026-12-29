@@ -87,7 +87,7 @@ fn a_command_of_several_lines_is_whole_and_on_one_line() {
 fn an_input_that_was_not_given_is_a_claim() {
     let stdin = Shown::unshown(&[b'x'; 9_000]);
     let claimed = format!(
-        "8.7 KiB (9000 bytes) that is not shown here, with the SHA-256 {}",
+        "8.7 KiB (9000 bytes), not shown here, with the SHA-256 {}",
         stdin.sha256
     );
     let mut lines = quoted("sh -s");

@@ -93,7 +93,7 @@ fn a_commit_is_read_first_and_whole_last() {
 fn a_commit_that_was_not_given_is_a_claim() {
     let object = Shown::unshown(&[b'x'; 9_000]);
     let claimed = format!(
-        "8.7 KiB (9000 bytes) that is not shown here, with the SHA-256 {}",
+        "8.7 KiB (9000 bytes), not shown here, with the SHA-256 {}",
         object.sha256
     );
     assert_lines(
