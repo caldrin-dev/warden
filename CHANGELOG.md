@@ -8,25 +8,12 @@ All notable changes to this project are recorded here. The format follows
 
 ### Added
 
-- A launcher can have the broker [describe a GitHub
-  call](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#describing-a-call) from its exact bytes, with
-  `POST /v1/launch/describe` and the credential of a launch: the method, path, query and body that would be sent, and the
-  permissions that the broker finds it needs. It stores nothing and asks nobody.
-- A launcher can [ask for such a call](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#asking-for-a-call)
-  with `POST /v1/launch/create`. It waits for the owner, who is notified once. One launch can
-  have 8 calls that wait, and one app can ask for 128 in a minute. `POST /v1/launch/status` and `/v1/launch/cancel` [say
-  where the call stands and withdraw it](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#watching-and-withdrawing-a-call).
-  It ends with its launch, and two minutes after the launcher stops asking. The audit entry `request_cancelled` has the
-  new field `app_id` for the call of an app.
-- You can [approve or deny a launcher's call](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#deciding-a-call):
-  its page, and the text on an approver device, show what warden read and, apart from it, what the launcher wrote. Approve
-  it once, with the passkey or, if the device can show all of it, on an approver device. The approval lasts 5 minutes, and
-  the launcher is told `use_before`.
 - A launcher can [call a
   service](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#calling-a-service) by the name of its API
   secret, if its project has an entry of the kind `api` for the method and the path. You approve each call once, with its
   query, headers and body, and see the address that the broker sends it to. The broker adds the credential and takes it
   out of the answer. If the service cannot be connected to, the launcher is told that nothing was sent. A body that the launcher does not show needs the passkey.
+  `stage-catalog --remove` refuses to remove an API secret while such a call with it waits, or is approved and was not sent.
 - A launcher can have the broker [run one command over
   SSH](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#running-a-command-over-ssh), if its project has an entry of the kind `ssh` for the target
   and the user. You approve each command once, with all of it, its input and the address that the broker connects to. The
@@ -43,14 +30,67 @@ All notable changes to this project are recorded here. The format follows
   that is not shown needs the passkey, and one in another encoding than UTF-8 is refused. An app has as many
   signatures in 24 hours as `WARDEN_COMMIT_SIGNING_MAX_PER_DAY` says. The new audit entry `launch_commit_signed` has the
   SHA-256 of the commit and the fingerprint of the key, and is written before the launcher gets the signature.
+
+## [0.40.0] - 2026-12-29
+
+**Schedule a stopped upgrade.** Stop the broker, back up the database, apply migration 0021, with the
+grant on `proxy_launches` that its command ends with, then start the new version. Follow [the upgrade
+steps](https://github.com/caldrin-dev/warden/blob/v0.40.0/docs/upgrading.md#upgrading-from-0390) in order. The new broker does not start without the
+migration, which takes the state version from 12 to 13, and 0.39.0 refuses the database once it is applied.
+**The backup made before is the only way back**, and going back loses what happened since.
+
+**What can stop a working setup:**
+
+- Migration 0021 is applied by the schema owner while the broker is stopped. Do not leave out the `GRANT`
+  line of the command: the documented grants of 0.39.0 did not let the service role change `is_open`
+  of `proxy_launches`, and `warden-server doctor` fails `audit.access` without it.
+- Let running `warden launch` commands end first: stopping the broker cuts them off.
+- Upgrade the CLIs after the broker.
+- An enrolment is now refused if no branch that a launcher can push to starts with its `push` prefix. One
+  that is stored already stays, and lets nobody push.
+- A launcher that fetches with git through a reverse proxy in front of the API needs [settings for
+  it](https://github.com/caldrin-dev/warden/blob/v0.40.0/docs/deployment.md#publish-the-services).
+
+**Security-relevant changes:**
+
+- **A trusted app with the role `launcher` now gets access**, also one that you enrolled on 0.39.0: a call
+  that you approve is sent once. That covers GitHub calls, git fetches and, for the first time, pushes of
+  commits to branches with an enrolled prefix. You are not shown what the commits contain, and a push can
+  also remove commits from its branch. Check [what each app may ask
+  for](https://github.com/caldrin-dev/warden/blob/v0.40.0/docs/launchers.md#reading-it-back). Without an app that has this role, none of it gives any access.
+- `warden-server stage-catalog --remove` is new: it takes API secrets out of a pinned catalog and ends the
+  rules and grants that name them.
+
+**Security fixes:** none in this release.
+
+### Added
+
+- `warden-server stage-catalog --remove OLD_DIGEST --item ITEM_ID` [takes an API secret out of a pinned
+  catalog](https://github.com/caldrin-dev/warden/blob/v0.40.0/docs/postgres.md#removing-from-a-pinned-catalog). The
+  rules and grants for other entries stay, and those that name the removed secret end. It works also when the
+  1Password item is archived or deleted, with which the broker does not start.
+- A launcher can have the broker [describe a GitHub
+  call](https://github.com/caldrin-dev/warden/blob/v0.40.0/docs/launchers.md#describing-a-call) from its exact bytes, with
+  `POST /v1/launch/describe` and the credential of a launch: the method, path, query and body that would be sent, and the
+  permissions that the broker finds it needs. It stores nothing and asks nobody.
+- A launcher can [ask for such a call](https://github.com/caldrin-dev/warden/blob/v0.40.0/docs/launchers.md#asking-for-a-call)
+  with `POST /v1/launch/create`. It waits for the owner, who is notified once. One launch can
+  have 8 calls that wait, and one app can ask for 128 in a minute. `POST /v1/launch/status` and `/v1/launch/cancel` [say
+  where the call stands and withdraw it](https://github.com/caldrin-dev/warden/blob/v0.40.0/docs/launchers.md#watching-and-withdrawing-a-call).
+  It ends with its launch, and two minutes after the launcher stops asking. The audit entry `request_cancelled` has the
+  new field `app_id` for the call of an app.
+- You can [approve or deny a launcher's call](https://github.com/caldrin-dev/warden/blob/v0.40.0/docs/launchers.md#deciding-a-call):
+  its page, and the text on an approver device, show what warden read and, apart from it, what the launcher wrote. Approve
+  it once, with the passkey or, if the device can show all of it, on an approver device. The approval lasts 5 minutes, and
+  the launcher is told `use_before`.
 - A launcher can [fetch with
-  git](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#fetching-with-git), if its project has an entry
+  git](https://github.com/caldrin-dev/warden/blob/v0.40.0/docs/launchers.md#fetching-with-git), if its project has an entry
   of the kind `fetch`. You approve each request of a fetch once. The page says that what it asks git for is not shown, and
   the broker checks that it only reads. Git's answer is passed on as it comes. An answer that was cut, such as by a
   revocation, breaks off with an error and never looks complete. That needs HTTP/1.1, so a fetch over an older version
   is refused with `505` `http_version` and keeps its approval. A reverse proxy in front of the API [needs settings for
-  it](https://github.com/caldrin-dev/warden/blob/main/docs/deployment.md#publish-the-services).
-- A launcher can [push with git](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#pushing-with-git) to
+  it](https://github.com/caldrin-dev/warden/blob/v0.40.0/docs/deployment.md#publish-the-services).
+- A launcher can [push with git](https://github.com/caldrin-dev/warden/blob/v0.40.0/docs/launchers.md#pushing-with-git) to
   the branches of the prefixes that its project is enrolled for with the kind `push`. You approve the list of branches
   and then each push, once. The page names the branch, both commits and the size of the pack, and says that what the
   commits contain is not shown, and that a push can also remove commits from the branch. The broker checks that the push does only that, and that the branch is not the default
@@ -58,7 +98,7 @@ All notable changes to this project are recorded here. The format follows
   answer the branch may have been updated. Of a push that Git answered, **History** says that warden does not read
   whether Git took it.
 - A launcher can [have an approved call
-  sent](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#using-a-call), once, with
+  sent](https://github.com/caldrin-dev/warden/blob/v0.40.0/docs/launchers.md#using-a-call), once, with
   `POST /v1/launch/use/{operation}` and the exact bytes of the call. The broker reads the whole call from the bytes,
   refuses any difference from what you approved, and sends it with a GitHub token for that repository and those
   permissions, which the app never gets. One app can use 60 approvals in an hour. An answer of `502` `uncertain` says
@@ -66,7 +106,7 @@ All notable changes to this project are recorded here. The format follows
   each. Removing the approver device or passkey that approved such a call ends at once an approval that is still unused
   and within its time, and **History**, the audit log and the launcher are told `approver removed`. What it approved for
   agents still lasts until you end it.
-- [What ends a launcher's call](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#watching-and-withdrawing-a-call)
+- [What ends a launcher's call](https://github.com/caldrin-dev/warden/blob/v0.40.0/docs/launchers.md#watching-and-withdrawing-a-call)
   is told to the launcher and shown in **History**, with its cause. Removing an app, or its role `launcher`, cancels every
   call of it that waits. A call that waits while one of another app with the same nonce is approved is cancelled, with
   the new cause `nonce used`.
@@ -78,7 +118,7 @@ All notable changes to this project are recorded here. The format follows
   or more, one that starts with `-`, and one such as `main/` or `release/`. One that is stored already stays, and lets
   nobody push.
 - **Upgrading needs a stopped broker and [migration
-  0021](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#upgrading-from-0390)**, which adds the
+  0021](https://github.com/caldrin-dev/warden/blob/v0.40.0/docs/upgrading.md#upgrading-from-0390)**, which adds the
   records that count the uses of a launcher's calls. The new broker does not start without it, and 0.39.0 refuses the
   database after it. The service role needs no new privilege for it.
 
@@ -91,7 +131,7 @@ All notable changes to this project are recorded here. The format follows
   the role `launcher` are affected by this.** Everyone who made or upgraded a database with the documents of
   0.39.0 should still run `GRANT UPDATE (is_open)` on `proxy_launches` for the service role, once, while the
   broker runs: see [If you already run
-  0.39.0](https://github.com/caldrin-dev/warden/blob/main/docs/upgrading.md#if-you-already-run-0390). Until
+  0.39.0](https://github.com/caldrin-dev/warden/blob/v0.40.0/docs/upgrading.md#if-you-already-run-0390). Until
   then `warden-server doctor` fails `audit.access`, and names the statement.
 
 ## [0.39.0] - 2026-12-28

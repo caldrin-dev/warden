@@ -42,7 +42,7 @@ pub(super) fn summary(count: u64, since: i64, what: &str) -> AuditEvent {
 
 /// Store `event`, of a change of `now`, to wait for the log. Returns the row that holds or
 /// counts it. The transaction on `conn` must hold the write lock.
-pub(super) async fn store_waiting(
+pub(crate) async fn store_waiting(
     conn: &mut PgConnection,
     event: &AuditEvent,
     now: i64,

@@ -61,6 +61,15 @@ impl MayAsk {
         }
     }
 
+    /// The catalog entry that it names, if it names one.
+    pub(crate) fn named(&self) -> Option<&str> {
+        match self {
+            Self::Api { service, .. } => Some(service.as_str()),
+            Self::Ssh { target, .. } => Some(target.as_str()),
+            Self::Github { .. } | Self::Fetch {} | Self::Push { .. } | Self::Commit {} => None,
+        }
+    }
+
     fn check(&self) -> Result<(), &'static str> {
         let (holds, why) = match self {
             Self::Github { right } => (

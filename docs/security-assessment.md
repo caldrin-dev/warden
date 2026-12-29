@@ -43,6 +43,24 @@ does not know could give it to the app, as to an agent; a call that is cut may h
 again, so one that broke off is said not to have been sent only if there was no connection to the service; and the app can set
 headers that a service may obey, such as `cookie` or one to act as someone else, which the page shows whole. The daily limit is counted for each app, and the places are shared with the API calls of agents. No rating changes.
 
+**2026-12-29, release 0.40.0: launchers get access.** Reviewed the changes since 0.39.0. The entries
+below, down to the one for release 0.39.0, are part of this release. A trusted app with the role `launcher`
+can now ask for GitHub calls, git fetches and git pushes, and have each sent once after the owner approves
+it. That holds also for an app that was enrolled on 0.39.0. An installation without such an app gets no new
+way to access from this. The operator can also take API secrets out of a pinned catalog. No rating changes.
+
+The upgrade needs migration 0021 with the broker stopped. It takes the state version from 12 to 13, so
+0.39.0 refuses the migrated database, and the new broker refuses one without it. Going back means restoring
+the backup, which undoes what was ended since: see the [upgrade
+guide](upgrading.md#upgrading-from-0390).
+
+**2026-12-29, removing API secrets from a pinned catalog.** The offline catalog operator has a third change,
+`stage-catalog --remove`, beside `--replace` and `--extend`. It takes API secrets out while the broker is stopped,
+ends the saved rules and live grants that name them and records each ending in the audit log. It refuses while
+anything else in force names one, or while a row that could name one cannot be read. It only ends access: it adds
+no entry and changes none. The removed items are never read. See [the threat
+model](threat-model.md#removing-from-the-catalog). No rating changes.
+
 **2026-12-29, a launcher can push with git.** `POST /v1/launch/create` takes two more kinds of call: the list of branches
 before a push, and a push of one branch. **This is the first time that a launcher can push commits**, to
 branches with an enrolled prefix and after an approval for each push. The owner approves the branch, the old and the new

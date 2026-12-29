@@ -267,46 +267,48 @@ pub(super) async fn each_holds<F: Future<Output = ()>>(cells: Vec<(String, F)>) 
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
-/// Each cell of the matrix has a broker of its own, and one that fails hides no other.
-#[tokio::test]
-async fn everything_that_ends_an_agents_call_ends_an_apps_call() {
+/// The cells of the matrix for calls of `kind`. Each has a broker of its own, and one that fails
+/// hides no other.
+async fn ends_every_way(kind: Kind) {
     let mut cells = Vec::new();
     for (cause, states) in MATRIX {
         for (state, left) in states {
-            for kind in [
-                Kind::Issue,
-                Kind::Fetch,
-                Kind::PushRefs,
-                Kind::Push,
-                Kind::Service,
-                Kind::Ssh,
-            ] {
-                if kind != Kind::Issue && *state == State::Sent {
-                    continue;
-                }
-                cells.push((
-                    format!("{kind:?}, {cause:?}, {state:?}"),
-                    Box::pin(ends(kind, cause, *state, *left)),
-                ));
+            if kind != Kind::Issue && *state == State::Sent {
+                continue;
             }
+            cells.push((
+                format!("{kind:?}, {cause:?}, {state:?}"),
+                Box::pin(ends(kind, cause, *state, *left)),
+            ));
         }
     }
     each_holds(cells).await;
 }
 
-/// The same table for a signature, but for [`State::Sent`]: see [`Kind::Commit`].
-#[tokio::test]
-async fn everything_that_ends_a_call_ends_a_signing() {
-    let mut cells = Vec::new();
-    for (cause, states) in MATRIX {
-        for (state, left) in states.iter().filter(|(state, _)| *state != State::Sent) {
-            cells.push((
-                format!("{cause:?}, {state:?}"),
-                Box::pin(ends(Kind::Commit, cause, *state, *left)),
-            ));
-        }
-    }
-    each_holds(cells).await;
+/// A test for each kind of call, so that they run side by side. A kind without one does not compile.
+macro_rules! a_test_for_each_kind {
+    ($($kind:ident: $test:ident,)*) => {
+        $(
+            #[tokio::test]
+            async fn $test() {
+                ends_every_way(Kind::$kind).await;
+            }
+        )*
+
+        const _: fn(Kind) = |kind| match kind {
+            $(Kind::$kind)|* => {}
+        };
+    };
+}
+
+a_test_for_each_kind! {
+    Issue: everything_that_ends_a_call_ends_a_github_call,
+    Fetch: everything_that_ends_a_call_ends_a_git_fetch,
+    PushRefs: everything_that_ends_a_call_ends_the_listing_for_a_git_push,
+    Push: everything_that_ends_a_call_ends_a_git_push,
+    Service: everything_that_ends_a_call_ends_a_service_call,
+    Ssh: everything_that_ends_a_call_ends_an_ssh_command,
+    Commit: everything_that_ends_a_call_ends_a_signing,
 }
 
 /// Have `cause` happen to a call in `state`, and check that `left` is left of it.

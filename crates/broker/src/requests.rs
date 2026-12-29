@@ -45,16 +45,18 @@ mod transition;
 use crate::api::launch::AppCall;
 
 pub(crate) use self::renewal::renewable;
+pub(crate) use self::revocation::store_ending;
 #[cfg(feature = "testkit")]
 pub use self::revocation::write_entries_within;
 pub use self::revocation::{
     AuditOutcome, EntriesWritten, StoredEntries, unwritten_entries, write_entries,
 };
+#[cfg(feature = "testkit")]
+pub(crate) use self::transition::LOCK_TIMEOUT_MS;
 pub(crate) use self::transition::{
     CommitError, HOLD_WAIT, LOCK_WAIT, WriteTx, begin, begin_recorded, commit_recorded, detached,
+    lock_writes,
 };
-#[cfg(feature = "testkit")]
-pub(crate) use self::transition::{LOCK_TIMEOUT_MS, lock_writes};
 
 pub(crate) mod active_operations;
 mod ahead;
@@ -97,6 +99,7 @@ mod release_approval;
 mod release_outcome;
 mod release_steps;
 mod release_version;
+pub(crate) mod removed_secret;
 mod renewal;
 mod trimmed;
 mod trusted_app;

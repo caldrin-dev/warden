@@ -1664,6 +1664,44 @@ that the published files do not list, but not if the files were written after th
 can change the issuer's key or its published files can pose as warden to every service that trusts it, and the
 preview says so.
 
+## Removing from the catalog
+
+[`stage-catalog --remove`](postgres.md#removing-from-a-pinned-catalog) takes API secrets out while approvals
+for other entries stay in force. It only ends access:
+
+- **Every other entry stays exactly as it was**, with its credential bindings. Only the rows of the named
+  items are deleted, and the catalog that is read back must be the approved one without them.
+- **Removing cannot redirect a name.** A name can be looked up among entries of several kinds, so removing
+  an API secret could bring a Nomad target of the same name to life for old rules. The command refuses while
+  an entry that stays has the removed one's name in any case.
+- **Nothing in force names a removed secret afterwards.** Saved rules and live grants that name it, in any
+  role, end in the same transaction. The command refuses while a waiting request, a request of a native
+  controller, an approved call of a trusted app that was not sent, the limits of a delegate, a device's read
+  access, a launcher row or what a trusted app is enrolled to ask for names it, and while any row that could
+  name it cannot be read. An app counts also without the role `launcher`, because its enrolment is in force
+  again once it has the role again. What has ended already gives nothing again: so a rule of a revoked agent
+  that cannot be read, or whose ID cannot, and the enrolment of a removed app are left alone.
+- **A launcher's call can name a service or an SSH target.** One that waits, or that is approved and was not
+  sent, refuses the removal like the request of an agent or of a native controller. The approved one counts
+  although the broker revokes such calls when it starts: it cannot while its clock is unusable, and the
+  launcher has the bytes. It lives for at most 5 minutes. A launcher's call to GitHub names no entry.
+- **Approved calls of `warden launch` are not looked at.** Such a call lives for at most 5 minutes, and its
+  bytes are gone once the broker stops. It leads to a Nomad or Tailscale target, never to an API secret, and an
+  entry that stays cannot have the removed one's name.
+- **What is over goes by the database's clock**, as for `--replace`, so a wrong clock on the host that runs the
+  command hides nothing that is in force. A wrong clock of the database can.
+- **So a later entry with the same name or item ID meets nothing old.** This matters because the digest of
+  an API destination does not cover the item or its credential: an old rule would fit a new item with the
+  same name and settings.
+- **The other kinds are refused.** A live SSH grant does not name its target and an issued certificate works
+  until it ends. warden can still have identities to delete at a tailnet. Launches and approved calls of
+  `warden launch` lead to Nomad targets. Grants and rules name a GitHub repository or a signing key rather than
+  the entry, and other entries need the issuer and source keys.
+
+A device's read access has no way to be ended on its own that the audit log would record, so a device that
+reads with a removed secret has to be revoked first. As for `--extend`, the operator is trusted: they read
+the preview, and choose what is removed.
+
 ## Calls to Tailscale
 
 warden [sends each approved call](proxy-operation.md#how-a-call-to-tailscale-is-sent) with the token of a *child*

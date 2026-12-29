@@ -68,6 +68,7 @@ pub(crate) use current::CurrentSettings;
 pub(super) use eligible::PASSKEY_ONLY;
 pub(crate) use eligible::{ENROLL_COMMAND, Eligibility};
 pub(crate) use file::FileEntry;
+mod end;
 mod listed;
 mod operation;
 mod permission;
@@ -77,6 +78,7 @@ mod scheduled;
 mod scope;
 mod standing;
 
+pub(super) use end::end_rule;
 pub(super) use operation::store_decision;
 pub(crate) use operation::{CallType, OperationScope, launcher_policy};
 pub use permission::PermissionTerms;
@@ -529,27 +531,7 @@ impl Requests {
     ) -> Result<StoredEntries, RequestError> {
         let mut tx = begin(&self.pool).await?;
         let now = self.clock.now();
-        // A damaged revision must not keep the rule from ending: it is recorded as 0,
-        // which no rule has.
-        let revision = sqlx::query_scalar(
-            "UPDATE automatic_rules SET state = $1, generation = generation + 1
-                             WHERE id = $2 AND state != 'deleted'
-                               AND ($3 IS NULL OR (generation = $3 AND state = 'enabled'))
-                             RETURNING revision",
-        )
-        .bind(state)
-        .bind(id.as_str())
-        .bind(generation)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(RequestError::NotFound)?;
-        let mut events = vec![AuditEvent::AutomaticRuleStopped {
-            rule_id: id.clone(),
-            revision,
-            deleted: state == "deleted",
-            needs_review: state == NEEDS_REVIEW,
-        }];
-        let affected = end_rule_grants(&mut tx, id, now, &mut events).await?;
+        let (events, affected) = end_rule(&mut tx, id, state, generation, now).await?;
         let entries = commit_ending(&log, tx, events, now).await?;
         self.end_rule_activity(affected);
         Ok(entries)

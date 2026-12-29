@@ -188,7 +188,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ["1/2", "2/2"]
+        part: ["1/3", "2/3", "3/3"]
     steps:
       - *test-checkout
       - *test-toolchain
@@ -522,7 +522,7 @@ jobs:
         run: |
           builds=()
           if [[ "$SCOPE" != docs ]]; then
-            builds=(--require test-build --require "test part (1/2)" --require "test part (2/2)")
+            builds=(--require test-build --require "test part (1/3)" --require "test part (2/3)" --require "test part (3/3)")
           fi
           attempt="repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT"
           gh api "$attempt" > "$RUNNER_TEMP/run.json"

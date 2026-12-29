@@ -604,7 +604,7 @@ The first import does not need `WARDEN_DEPLOYMENT`, because the deployment is
 made after it. `stage-catalog` reads only the Connect settings,
 `WARDEN_CATALOG_REVISION`, `WARDEN_ALLOW_PLAIN_HTTP`, `WARDEN_DEPLOYMENT` and the `PG*`
 variables, so it runs before the rest of the server is configured. When
-`WARDEN_DEPLOYMENT` is set, `--replace` and `--extend` refuse a database that does not hold
+`WARDEN_DEPLOYMENT` is set, `--replace`, `--extend` and `--remove` refuse a database that does not hold
 that deployment. The other forms can come before the deployment, so they refuse only another
 deployment in a schema of the same name. When that schema is not there, they print a note that
 they did not check the database, and go on. `init-database` gives each deployment its own schema
@@ -674,8 +674,10 @@ that approval is what `--extend` and [`--replace`](#replacing-policy) move. Befo
 nothing. Start the broker once with the staged `WARDEN_CATALOG_REVISION`, stop it, then run the command again.
 
 Stop the broker and back up the database before you commit. After an upgrade, this is a second backup,
-taken after the migrations: keep the one from before them too, in another place. `--replace` cannot take
-an added entry out again while a grant or a saved rule is in force, or a request is pending. The way back
+taken after the migrations: keep the one from before them too, in another place.
+[`--remove`](#removing-from-a-pinned-catalog) takes API secrets out only, so it does not undo an addition,
+and `--replace` cannot take an added entry out again while a grant or a saved rule is in force, or a
+request is pending. The way back
 is then to [restore this backup into a new database](upgrading.md#restoring-a-backup-into-a-new-database),
 with the old `WARDEN_CATALOG_REVISION`. That keeps the migrations. You lose what happened since the
 backup, and what you have ended since then is in force again.
@@ -736,6 +738,65 @@ and pin, and:
 - For the issuer, remove the trust in it at each service, which for Tailscale is the parent identity of each
   tailnet. Then take the published files down. That alone is not enough at once: a service can keep the old files for
   a while, often a day.
+
+### Removing from a pinned catalog
+
+`--remove` takes [API secrets](1password-items.md) (`warden:api-secret`) out of the catalog. Every other
+entry, grant and saved rule stays. For an entry of any other kind, use [`--replace`](#replacing-policy).
+
+```sh
+warden-server stage-catalog --remove OLD_DIGEST --item ITEM_ID [--item ITEM_ID ...] [--commit]
+```
+
+`ITEM_ID` is the ID of the 1Password item, as an export of the catalog gives it. A refusal for an unknown ID
+lists the API secrets with theirs. warden never reads a removed item, so this works also when the item is
+archived or deleted already, although the broker does not start then.
+
+Without `--commit` it shows each removed entry with all that the catalog records of it, and what would end
+with it, then changes nothing:
+
+- **Ends:** every saved rule that names the secret, also a paused one or one that needs a review, with the
+  grants that the rule gave, and every other live grant that names it. The audit log records each.
+- **Refuses the removal**, until you have ended it:
+  - a request that waits for an answer: deny it, or let it expire.
+  - a request of a native controller: it ends within 5 minutes.
+  - a call of a [launcher](launchers.md#calling-a-service) that you approved and that was not sent: its approval
+    ends within 5 minutes.
+  - the limits of a delegate that name the secret: change them with `warden-server delegate configure`, or
+    revoke the delegate.
+  - a device that may read with the secret without asking. **The only way to end that is
+    `warden-server agent revoke DEVICE`**, which ends all that the device has, and its name cannot be used
+    again.
+  - a row of the [trusted launchers](#trusted-launchers) with the name as its target: remove the row.
+  - a [trusted app](trusted-apps.md#what-a-launcher-may-ask-for) that is enrolled to ask for calls with the
+    name, as a secret or as an SSH target, also if its role `launcher` has ended: run
+    `warden-server launcher configure APP` with a list that does not name it. Once the role has ended,
+    only `[]` is accepted. The rows of a removed app do not count.
+  - a rule, grant, request, limit or enrolment that cannot be read, because it may name the secret. The
+    refusal says what ends each. For a rule or a grant that is `warden-server agent revoke AGENT`, which ends
+    all that the agent has, or its button on Access while the broker still runs. A rule of an agent that is
+    revoked already gives nothing again, so it does not count if it or its ID cannot be read.
+- **Refuses the removal** also if an entry that stays has the same name in any case, if nothing would be
+  left in the catalog, or if the catalog cannot be used without the entry, for instance because another
+  item is archived too. Give several `--item` to remove several dead secrets at once.
+
+Whether a grant or a request is over goes by the database's clock, as for `--replace`.
+
+Run it as the schema owner, as for every change of the catalog. The service role may only read the catalog.
+The schema owner made the tables of both schemas, so it may write to all that a removal changes, and to the
+audit log. The database needs every migration, and the broker must have started at least once, as for
+`--extend`. In order:
+
+1. Stop the broker and back up the database.
+2. Preview, with `WARDEN_CATALOG_REVISION` set to the old digest.
+3. Repeat with `--commit`.
+4. Check with `warden-server stage-catalog --verify NEW_DIGEST`, set `WARDEN_CATALOG_REVISION` to the new
+   digest and start the broker.
+5. Only then archive or delete the item in 1Password, if you still want to.
+
+The command changes the catalog, ends the rules and grants and records the change in one transaction. It
+writes the audit entries after that: if the log takes none, it says so, prints them and exits with status 1,
+and the removal has taken effect. A running server writes them once the log works.
 
 ### Replacing policy
 

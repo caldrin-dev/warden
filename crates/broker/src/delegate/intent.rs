@@ -148,6 +148,21 @@ impl NomadOperation {
 }
 
 impl Action {
+    /// The catalog entry that the action names, if it names one.
+    pub(crate) fn named(&self) -> Option<&str> {
+        match self {
+            Self::Aws { request } => Some(request.target.as_str()),
+            Self::Nomad { request, .. } => Some(request.target.as_str()),
+            Self::NomadApi { target, .. } | Self::Ssh { target, .. } => Some(target.as_str()),
+            Self::Api { secret, .. } => Some(secret.as_str()),
+            Self::GithubRest { .. }
+            | Self::Github { .. }
+            | Self::Fetch {}
+            | Self::Push {}
+            | Self::Commit {} => None,
+        }
+    }
+
     pub(crate) fn valid(&self, repo: &RepoName) -> bool {
         match self {
             Self::Aws { request: r } => {
@@ -222,7 +237,7 @@ impl Action {
 }
 
 impl Intent {
-    pub(super) fn parse(bytes: &[u8]) -> Option<Self> {
+    pub(crate) fn parse(bytes: &[u8]) -> Option<Self> {
         if bytes.len() > 16384 {
             return None;
         }

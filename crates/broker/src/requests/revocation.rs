@@ -15,12 +15,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use sqlx::{PgPool, Row as _};
+use sqlx::{PgConnection, PgPool, Row as _};
 use warden_broker_proto::Id;
 
 use super::watchdog::{UnderWay, WatchedLock};
 use super::{Clock, RequestError, Requests, WriteTx};
-use crate::audit::{AuditError, AuditEvent, AuditLog, Keep, Log, NotWritten, commit_waiting};
+use crate::audit::{
+    AuditError, AuditEvent, AuditLog, Keep, Log, NotWritten, commit_waiting, store_waiting,
+};
 use crate::background::Background;
 use crate::json_fault::JsonFault;
 use crate::notify::Doorbell;
@@ -36,6 +38,24 @@ pub enum AuditOutcome {
     Recorded,
     /// Access has stopped, but entries are still waiting for the log.
     Missing,
+}
+
+/// Store `events`, of a change of `now` that ends access, to wait for the log. For an operator
+/// command, which commits them with the change on `conn` and writes them to the log after
+/// that. The transaction on `conn` must hold the write lock.
+///
+/// # Errors
+/// Storage failures.
+pub(crate) async fn store_ending(
+    conn: &mut PgConnection,
+    events: &[AuditEvent],
+    now: i64,
+) -> Result<StoredEntries, RequestError> {
+    let mut ids = Vec::with_capacity(events.len());
+    for event in events {
+        ids.push(store_waiting(conn, event, now, Keep::Always).await?);
+    }
+    Ok(StoredEntries(ids))
 }
 
 /// The result of trying to write the waiting entries.
@@ -57,6 +77,12 @@ pub struct EntriesWritten {
 pub struct StoredEntries(Vec<i64>);
 
 impl StoredEntries {
+    /// Whether no entry was stored.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// The entries of several changes, as one.
     pub(super) fn all(changes: impl IntoIterator<Item = Self>) -> Self {
         Self(changes.into_iter().flat_map(|entries| entries.0).collect())

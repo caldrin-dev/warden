@@ -24,6 +24,9 @@ struct Prefix {
 /// The built CLI installed as Homebrew would, in a private directory. So it makes no
 /// difference whether the directories above, which are the machine's own, let the group in.
 fn installed() -> Prefix {
+    // Cargo creates this directory when it builds the test, not when a test runs from an
+    // archive on another machine.
+    fs::create_dir_all(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let base = fs::canonicalize(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let dir = tempfile::Builder::new()
         .prefix("prefix")
