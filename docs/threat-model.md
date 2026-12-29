@@ -191,6 +191,17 @@ else, whether the app is honest, mistaken or compromised:
   and change nothing. GitHub can answer for commits of a fork under the original repository, so a request that names one
   may get it too. The answer is passed on as it comes, and cut if the token is in it or if anything ends the call.
   What the app got before that, it keeps. A cut answer ends in an error, so it does not pass for a whole one.
+- A [git push](launchers.md#pushing-with-git) is approved for one branch, between two commits, with a pack of one size and
+  SHA-256. The broker derives all of these from the bytes before the approval is spent, and refuses a second update, a
+  tag, a deletion and a push option. The page and an approver device say that the content of the commits is not shown,
+  and **warden does not read them**: an app can push any content to the branch that was
+  approved. Workflow files need a permission of GitHub that the token does not have. The branch has to have an enrolled prefix. It cannot be the default branch, or one
+  that GitHub protects or has a rule for: the broker asks GitHub before it sends the pack. Someone who changes
+  that at GitHub right then is not noticed. The old commit goes with the push, so GitHub refuses one for a branch
+  that moved. The pack is sent once. What cuts a push under way does not undo it, so the app and the owner are told that the
+  branch may have been updated.
+- The list of branches before a push only reads, but GitHub gives it only to a token with `contents:write`. The broker holds
+  that token for this one request, and sends nothing else with it.
 - A failure after the approval is spent leaves it spent. The app is told that the call was never sent only if the
   broker failed before sending it, and otherwise that nobody knows. It can ask the owner for the same call again, which
   the owner should read with that in mind.

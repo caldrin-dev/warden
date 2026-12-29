@@ -16,9 +16,9 @@ own](postgres.md#trusted-launchers).
 ## Calls
 
 A **call** is one action that a launcher asks warden to make for a launch, either a call of GitHub's
-API or one request of a [git fetch](#fetching-with-git). The broker stores it as a request, and shows it wherever it shows requests:
+API, or one request of a [git fetch](#fetching-with-git) or a [git push](#pushing-with-git). The broker stores it as a request, and shows it wherever it shows requests:
 
-- **Pending**, while it waits: the app, whether the call can modify anything, the method and path, or `git fetch`, and the session
+- **Pending**, while it waits: the app, whether the call can modify anything, the method and path, or `git fetch`, `list of branches for a git push` or `git push` with the branch, and the session
   label that the launcher gave. **Review** opens [the page of the call](#deciding-a-call), and you can deny it there
   or on Pending.
 - **Access**, for an approved one that can still do something: you can revoke it there.
@@ -92,8 +92,9 @@ In the order of the list, the app may ask to:
 The kind `github` means what a delegate's `github` right means: the [GitHub calls that Warden
 classifies](native-controller.md#operator-setup) as needing that one right, not every call that GitHub would
 take with it. A right covers exactly itself: `issues:write` does not cover a call that needs `issues:read`, so
-enrol each right that the launcher's calls need. The fixed limits of a delegate's `push` will hold for a launcher too: one branch update that
-deletes nothing, no tags, not the default branch, not protected branches, no branch rules and no push options.
+enrol each right that the launcher's calls need. The fixed limits of a delegate's `push` hold for a launcher too: one
+branch update that deletes nothing, no tags, not the default branch, not protected branches, no branch rules and no
+push options.
 
 [What a launcher may ask for](trusted-apps.md#what-a-launcher-may-ask-for) has the rules for each field, the
 limits, and what happens to the list when the role ends.
@@ -281,8 +282,8 @@ call](#asking-for-a-call) with the answer.
 ### Asking for a call
 
 `POST /v1/launch/create`, with the credential, takes that answer and two more fields: the `generation` of the launch,
-and a `nonce`, a new random ID that names the call. A git fetch is [asked for without a
-description](#fetching-with-git). The answer has `status`:
+and a `nonce`, a new random ID that names the call. A [git fetch](#fetching-with-git) and a [git
+push](#pushing-with-git) are asked for without describing them first. The answer has `status`:
 
 - `waiting`: you are notified, once. It has the IDs of the request and the operation, the request's fingerprint, and
   `expires_at`. That is when a request ends that nobody answers, or the end of the lease as it was then, if that is
@@ -386,8 +387,8 @@ device too, or revoke the call on **Access**.
 
 The launcher sends an approved call with `POST /v1/launch/use/{operation}`: the ID of the operation in the path, the
 launch's credential, and as the body the exact bytes that it had [described](#describing-a-call), as
-`application/octet-stream`, at most 2 MiB. **One approval sends one call, once.** What differs for a git fetch is
-[below](#fetching-with-git).
+`application/octet-stream`, at most 2 MiB. **One approval sends one call, once.** What differs for a
+[git fetch](#fetching-with-git) and a [git push](#pushing-with-git) is below.
 
 Warden checks, in this order, and sends nothing if one of these fails:
 
@@ -429,9 +430,9 @@ followed, and counts as no answer. **Warden stores no answer**: an app that lose
 
 | Status and code | Why | The approval |
 | --- | --- | --- |
-| `413` `too_large` | A request of a git fetch says that it is longer than 16 MiB. It is not read | Can still be used |
-| `505` `http_version` | A git fetch over a version of HTTP before 1.1, by the launcher or a proxy before warden. The body is not read | Can still be used |
-| `400` `invalid` | The bytes do not make the approved call, are longer than 2 MiB (16 MiB for a git fetch), or did not arrive in 15 seconds | Can still be used |
+| `413` `too_large` | A request of a git fetch or push says that it is longer than 16 MiB. It is not read | Can still be used |
+| `505` `http_version` | A git fetch or push over a version of HTTP before 1.1, by the launcher or a proxy before warden. The body is not read | Can still be used |
+| `400` `invalid` | The bytes do not make the approved call, are longer than 2 MiB (16 MiB for a git fetch or push), or did not arrive in 15 seconds | Can still be used |
 | `401` `unauthorized` | No credential that warden knows | Can still be used |
 | `404` `not_found` | This launch asked for no such call | |
 | `409` `not_approved` | You have not approved it: it waits, or was denied or ended before an approval | |
@@ -452,15 +453,15 @@ The limits, beside [those on reading the backend](#registering):
 - **60 uses of one app in an hour**, over all its launches: the limit on GitHub tokens of one agent, counted for each
   app by itself. A use counts from the moment the approval is spent, also if the call was not sent then.
 - **4 calls of one app being sent**, and 8 of all apps, counted from when warden reads the bytes until it has
-  answered. A git fetch counts until warden handed its last byte to the connection, or it was cut. So two apps with 4
-  slow fetches each take all 8 places, and every other app gets `429` `busy` for its calls, those of GitHub's API too,
+  answered. A request of git counts until warden handed its last byte to the connection, or it was cut. So two apps with 4
+  slow requests of git each take all 8 places, and every other app gets `429` `busy` for its calls, those of GitHub's API too,
   until one ends: after 5 minutes at the latest.
 - **16 MiB of git requests of one app**, and 32 MiB of all, until git has answered them. A request counts with the
   length that it declares, and with 16 MiB if it declares none.
 
 #### What to do after a failure, and what never to repeat
 
-- **`uncertain`: never send a call of GitHub's API again by yourself**, neither with this approval nor by asking for a new one. It
+- **`uncertain`: never send a call of GitHub's API or a push again by yourself**, neither with this approval nor by asking for a new one. It
   may have been carried out. Look at GitHub first, and ask again only if it was not. Warden answers `uncertain` when
   no answer came, the answer was a redirect or too large, or one of these happened while the call was under way, also
   if GitHub had answered by then: the launch, the enrolment or the approval's 5 minutes ended, you revoked the call on
@@ -519,6 +520,61 @@ handed the last byte to the connection. That does not say that the launcher read
 
 A fetch changes nothing, so after `uncertain` or a cut a launcher can ask again, with a new nonce.
 
+### Pushing with git
+
+A `git push` takes two calls, and each needs your approval: first the list of what the repository has, then the push. The
+launcher gives what git writes for them, and warden sends each once. The enrolment needs an entry of the kind `push` for
+the repository. Neither the kind `fetch` nor the right `contents:write` covers a push.
+
+| `call` | Its bytes | Needs an entry |
+| --- | --- | --- |
+| `{"kind":"fetch"}` | `advertise`, or `rpc` with `ls-refs` or `fetch` | `fetch` |
+| `{"kind":"push_refs"}` | `advertise` | `push`, with any prefix |
+| `{"kind":"push",…}` | `rpc` with one branch update and its pack | `push`, with a prefix that the branch starts with |
+
+`advertise` alone does not say whether it is for a fetch or for a push. The `call` that you approved does. The other fields are
+[those of a fetch](#fetching-with-git), and `digest` is the SHA-256 of the exact bytes. The `call` of a push says what
+these do:
+
+```text
+{"kind":"push","branch":"topic/a",
+ "old":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","new":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+ "pack":{"bytes":32,"sha256":"2c4bbd65b6893480ce69c5ae136ae6c69b6c9cbf209ac5bba1a8701342d678e4"}}
+```
+
+- `branch` is its name without `refs/heads/`, at most 120 characters, so that the page has room for all of it beside its
+  buttons.
+- `old` is the commit that the branch is at, or 40 zeros to create the branch, and `new` the one that it goes to.
+- `pack` has the size and the SHA-256 of the pack alone: the part of the bytes from `PACK` on, from 32 bytes. All of the
+  bytes are at most 16 MiB, as for the pushes of agents.
+
+A push that git could not make so is refused with `400` `invalid`: one that deletes a branch or leaves it where it is, or
+one to `main`, `master`, `trunk`, `production`, `release`, `releases`, `stable` or a branch below these. A branch
+outside the enrolled prefixes is `refused` with `not_enrolled`. You are not asked in either case.
+
+**What you approve.** The list of branches only reads, and its page says that the push itself needs its own approval.
+GitHub gives this list only to a token that may write, so its permission is `contents:write`. Warden uses the token for
+that one request, and the launcher never gets it. The page of a push says that it can modify that one branch, and **that
+what its commits contain is not shown**. Further down it has the old and the new commit and the size and SHA-256 of the
+pack, as the launcher gave them. An approver device shows the same, and is enough for the approval, because warden checks
+all of it before it sends anything. Look at the commits where you see the session's work: warden does not read them.
+
+**What warden checks.** Before it spends the approval, that the bytes update exactly this branch between these commits, with
+this pack, and nothing else: no second update, no tag, no deletion and no push option. Anything else is `400` `invalid`,
+and the approval can still be used. After it is spent and before the pack is sent, warden asks GitHub about the branch. It
+sends nothing, and answers `502` `not_sent`, if the branch is the default one, is protected or has a rule, is not at `old`
+any more, or exists although `old` is 40 zeros. The branch can still change between that and the push. GitHub
+compares `old` again itself, and refuses the push then.
+
+**Git's answer to both is passed on as it comes**, as for a fetch, and [only one that ends normally is
+whole](#fetching-with-git). So both need HTTP/1.1 or later too, and an older version gets `505` `http_version`. A push that
+git refused is `completed` as well, as git says so in an answer with `200`: read that answer.
+
+**A push is sent at most once.** After `uncertain`, or an answer that was cut, **the branch may have been updated**:
+what ends a push that is being sent does not take it back. Do not send it again: look at the branch at GitHub, and ask
+for a new push only if it is still at the old commit. The list of branches changes nothing, so a launcher can ask for it again with
+a new nonce.
+
 ### Watching and withdrawing a call
 
 `POST /v1/launch/status` says where a call stands, and `POST /v1/launch/cancel` withdraws one that waits, or one that
@@ -560,8 +616,8 @@ credential with `401` `unauthorized`.
 | `cancelled` | `not notified` | Warden could not notify you |
 
 What ends a call, and what the launcher is told after that: the answer to a use, then `status` and its `ended.by`. The
-answer to a use that is under way when something ends it is `502` `uncertain`. Of a git fetch whose answer began, it is a
-body that breaks off with an error. The table holds for both kinds: its last column says what a later use and the status
+answer to a use that is under way when something ends it is `502` `uncertain`. Of a git fetch or push whose answer began, it is
+a body that breaks off with an error. The table holds for every kind of call: its last column says what a later use and the status
 answer after that.
 
 | What happens | While it waits | Approved, and not sent | Being sent |
@@ -575,6 +631,7 @@ answer after that.
 | The approver device or passkey that approved it is removed | Does not apply | `409` `ended`; `revoked`, `approver removed` | `409` `conflict`; `uncertain` |
 | The approval screen app of the device that approved it is removed, or its role | Does not apply | Nothing changes: it can be used until `use_before` | Nothing changes |
 | The project is taken out of the enrolment | `403` `not_enrolled`; still `pending`, and you cannot approve it | `403` `not_enrolled`; still `approved` | `403` `not_enrolled`; `uncertain` |
+| Only the entry that covers the call is taken out, such as the prefix of a push | `403` `not_enrolled`; still `pending`, and you cannot approve it | `403` `not_enrolled`; still `approved` | `409` `conflict`; `uncertain` |
 | A call of another app with its nonce is approved | `409` `not_approved`; `cancelled`, `nonce used` | Does not happen | Does not happen |
 
 If the broker restarts while its clock is unusable, an approval that was not sent goes on until `use_before`. **History**

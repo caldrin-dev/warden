@@ -29,6 +29,12 @@ All notable changes to this project are recorded here. The format follows
   revocation, breaks off with an error and never looks complete. That needs HTTP/1.1, so a fetch over an older version
   is refused with `505` `http_version` and keeps its approval. A reverse proxy in front of the API [needs settings for
   it](https://github.com/caldrin-dev/warden/blob/main/docs/deployment.md#publish-the-services).
+- A launcher can [push with git](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#pushing-with-git) to
+  the branches of the prefixes that its project is enrolled for with the kind `push`. You approve the list of branches
+  and then each push, once. The page names the branch, both commits and the size of the pack, and says that what the
+  commits contain is not shown. The broker checks that the push does only that, and that the branch is not the default
+  one, not protected, has no rule and did not move. It sends the push at most once: after `502` `uncertain` or a cut
+  answer the branch may have been updated.
 - A launcher can [have an approved call
   sent](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#using-a-call), once, with
   `POST /v1/launch/use/{operation}` and the exact bytes of the call. The broker reads the whole call from the bytes,

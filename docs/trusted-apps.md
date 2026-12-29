@@ -135,8 +135,9 @@ for every app:
 The operator of the server enrols what an app with the role `launcher` may ask for: a list of projects, with
 the permissions of each. This is its enrolment. A launch of a project that is not on the list is refused.
 **A call outside the list is refused without asking you.** An entry gives no access by itself: a call inside it waits for
-your answer. For now a launcher can ask only for calls of GitHub, the kind `github`, and for
-[git fetches](launchers.md#fetching-with-git), the kind `fetch`.
+your answer. For now a launcher can ask only for calls of GitHub, the kind `github`, for [git
+fetches](launchers.md#fetching-with-git), the kind `fetch`, and for [git pushes](launchers.md#pushing-with-git), the kind
+`push`.
 
 Only this command changes it, on the server and as the schema owner. No page and no API call does. It reads
 the whole list from standard input, and puts it in place of the one before:
@@ -170,7 +171,7 @@ project, never for one session. It has one permission:
 |---|---|---|
 | `github` | `right` | The [GitHub calls that Warden classifies](native-controller.md#operator-setup) as needing this right, such as `issues:write`, the same as a delegate's `github`. A sensitive one is refused. |
 | `fetch` | | Fetching from the repository. |
-| `push` | `prefix` | Pushing to the branches that start with `prefix`, such as `topic/`. |
+| `push` | `prefix` | Pushing to the branches that start with `prefix`, such as `topic/`, and listing the repository's branches and tags for that. |
 | `api` | `service`, `method`, `prefix` | Calls of an API secret with one method, at the path `prefix` and below. |
 | `ssh` | `target`, `user` | Commands on an SSH target as one user, never `root`. |
 | `commit` | | Signing commits. |

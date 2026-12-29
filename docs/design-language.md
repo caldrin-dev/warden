@@ -178,7 +178,10 @@ WCAG AA contrast in both modes.
   checked the repository yet. The call and the body are `code.request-bytes`, read left to right. Of a body that is not
   shown, only the size and the hash are code, and the words around them are a `.detail`. The page of a git fetch
   says right under its badge, above everything that can be out of sight, "What it asks git for is not shown. Warden
-  checks that it only reads." (`.unseen`). It must show without scrolling on every screen. Then the permissions with how warden
+  checks that it only reads." (`.unseen`). That of a git push says there "This is a git push. What its commits contain is not
+  shown.", under a badge that names the branch, and has the two commits and the pack after the project. That of the list of
+  branches says "It only lists the branches. The push itself needs its own approval." Each must show without scrolling on every
+  screen. Then the permissions with how warden
   knows them, which have the bar too when they are only the launcher's claim: a GraphQL call with a hidden body.
   Then **Approves** "One call", and Technical details with the digests and IDs. The decision panel has no duration
   and no rule, only the fingerprint, Deny, Approve once and why there is no rule. The line "There is more of
@@ -289,7 +292,8 @@ WCAG AA contrast in both modes.
   this kind of rule and what warden cannot end, such as a GitHub token that is already issued. The
   answer after pausing or removing says the same. Approved launcher operations come before the grants,
   each saying whether it was sent, with Revoke and the sentence that what was already sent may
-  still take effect. A git fetch only reads, so its sentence is that the launcher keeps what it already got.
+  still take effect. A git fetch only reads, so its sentence is that the launcher keeps what it already got. That
+  of a git push is that one that was sent may still update the branch.
 - **History**. Keep the agent, time, access, goal and outcome on each card. A call of a trusted app has the app's
   name in the place of the agent, with "Trusted app" above the time. Under the outcome, one muted line
   says what the owner approved with, the passkey or a phone and its app, or which app sent a denial. Such a denial has
@@ -345,7 +349,7 @@ A warning is never under the decision panel, nor below the screen while the butt
 owner has to pass it on the way to them. `warden.js` measures this as the page opens and when its
 width changes, so it also holds for large text. `scripts/check-warnings.py` checks it, that the page of a
 launcher's call says when a part of it is out of sight and that its pinned panel cuts no first line of a part, and that
-the page of a git fetch opens with the line that its content is not shown in view. Agents' pinned pages are not yet
+the pages of a git fetch, a git push and the list of branches for a push open with their line under the badge in view. Agents' pinned pages are not yet
 held to the rule on first lines.
 
 After a decision, replace the countdown and controls with the broker's
