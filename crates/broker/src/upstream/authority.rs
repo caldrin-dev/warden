@@ -137,6 +137,15 @@ impl Use<'_> {
         }
     }
 
+    /// Note that there was no connection on which the call of a trusted app to a service could be
+    /// sent, though [`Step::Call`] was taken. A controller is told so by the failure alone.
+    pub(crate) fn not_connected(&self, error: &impl std::fmt::Display) {
+        match self {
+            Self::Delegate(_) => {}
+            Self::Launch(own) => own.not_connected(error),
+        }
+    }
+
     /// The repository ID and the exact rights of a GitHub call, read from the ceiling now.
     pub(crate) async fn github(&self) -> Result<GithubNeed, Failure> {
         match self {

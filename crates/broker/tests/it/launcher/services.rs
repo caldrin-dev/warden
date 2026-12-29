@@ -3,6 +3,8 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use url::Url;
 use warden_broker::proxy::ProxyLimits;
 use warden_broker::testkit::upstream::{Gate, Scripted};
 use warden_broker::testkit::{FakeBackend, HttpsUpstream, TestBroker, TestLaunch, TestLauncher};
@@ -363,6 +365,74 @@ async fn a_service_that_changes_while_its_call_is_spent_gets_nothing() {
         // Its approval was used all the same.
         let again = hand_over(&broker, &launch, operation.as_str(), bytes).await;
         refused(&again, StatusCode::CONFLICT, "conflict");
+    }
+}
+
+/// How the ledger has the only call.
+async fn phase(broker: &TestBroker) -> String {
+    sqlx::query_scalar("SELECT phase FROM proxy_operations")
+        .fetch_one(&broker.state().pool)
+        .await
+        .unwrap()
+}
+
+/// Without a connection no byte of the call can have left, so the app may ask again.
+#[tokio::test]
+async fn a_service_that_is_not_reached_is_not_sent_the_call() {
+    let (upstream, other) = (HttpsUpstream::start().await, HttpsUpstream::start().await);
+    let free = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let nobody = format!("https://{}", free.local_addr().unwrap());
+    drop(free);
+    let mut refuses = upstream.policy(SERVICE);
+    refuses.origin = Url::parse(&nobody).unwrap().origin();
+    // It answers, but with the certificate of another.
+    let mut stranger = other.policy(SERVICE);
+    stranger.origin = upstream.policy(SERVICE).origin;
+    for (what, policy) in [("no connection", refuses), ("no trust", stranger)] {
+        let broker = TestBroker::new().await;
+        broker.backend.set_api_secret(policy, CREDENTIAL);
+        let (_launcher, launch) = reader(&broker).await;
+        let (operation, bytes) = approved_reading(&broker, &launch).await;
+        let answer = hand_over(&broker, &launch, operation.as_str(), bytes.clone()).await;
+        refused(&answer, StatusCode::BAD_GATEWAY, "not_sent");
+        let why = "Not sent: warden could not connect to status-api. Nothing was changed, and you \
+                   can ask again.";
+        assert_eq!(answer.json()["error"], why, "{what}");
+        assert_eq!(phase(&broker).await, "revoked", "{what}");
+        let status = told(&broker, &launch, &operation).await;
+        let never = json!({"never_sent": {"status": null}});
+        assert_eq!(status["status"], never, "{what}");
+        let history = broker.get("/history").await.body;
+        assert!(history.contains(why), "{what}: {history}");
+        // Its approval was used all the same.
+        let again = hand_over(&broker, &launch, operation.as_str(), bytes).await;
+        refused(&again, StatusCode::CONFLICT, "conflict");
+        assert!(upstream.received().is_empty(), "{what}");
+    }
+}
+
+/// The service had the whole request, so nobody knows what it did with it.
+#[tokio::test]
+async fn a_service_call_that_gets_no_whole_answer_is_uncertain() {
+    for (what, answer) in [
+        ("no answer", Scripted::unanswered()),
+        ("a part", Scripted::with_body(200, "a part").cut()),
+    ] {
+        let upstream = HttpsUpstream::start().await;
+        let broker = TestBroker::new().await;
+        serves(&broker, &upstream);
+        let (_launcher, launch) = reader(&broker).await;
+        let (operation, bytes) = approved_reading(&broker, &launch).await;
+        upstream.script_route(STATUS, answer);
+        let answer = hand_over(&broker, &launch, operation.as_str(), bytes.clone()).await;
+        refused(&answer, StatusCode::BAD_GATEWAY, "uncertain");
+        assert_eq!(upstream.received().len(), 1, "{what}");
+        assert_eq!(phase(&broker).await, "consumed", "{what}");
+        let status = told(&broker, &launch, &operation).await;
+        assert_eq!(status["status"], "uncertain", "{what}");
+        let again = hand_over(&broker, &launch, operation.as_str(), bytes).await;
+        refused(&again, StatusCode::CONFLICT, "conflict");
+        assert_eq!(upstream.received().len(), 1, "{what}");
     }
 }
 

@@ -53,8 +53,12 @@ pub(crate) fn not_sent(action: &CallAction, status: Option<u16>) -> String {
         CallAction::Github { .. }
         | CallAction::Fetch {}
         | CallAction::PushRefs {}
-        | CallAction::Push { .. }
-        | CallAction::Api { .. } => launch::not_sent(action.provider_name(), status),
+        | CallAction::Push { .. } => launch::not_sent(action.provider_name(), status),
+        // Warden sends its credential with the call, so before that it can only fail to connect.
+        CallAction::Api { service, .. } => format!(
+            "Not sent: warden could not connect to {service}. Nothing was changed, and you can ask \
+             again."
+        ),
         CallAction::Ssh { target, .. } => ssh::no_login(target),
     }
 }

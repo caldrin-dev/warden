@@ -322,6 +322,61 @@ async fn a_command_is_shown_whole_and_only_it_runs() {
     }
 }
 
+/// The ledger needs an HTTP status of whatever was answered, and a command has none. So nothing may
+/// tell the owner or the app of the one that is there.
+#[tokio::test]
+async fn nobody_is_told_of_an_http_status_of_a_command() {
+    let broker = TestBroker::new().await;
+    let host = Host::start();
+    host.logs_in(&broker, host.here());
+    let user = current_user();
+    let (_launcher, launch) = commander(&broker, &user).await;
+    let (asked, bytes) = running(&launch, &user, "exit 3", "");
+    let operation = approved_as(&broker, &launch, &asked).await;
+    let answer = hand_over(&broker, &launch, operation.as_str(), bytes).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let before = (
+        told(&broker, &launch, &operation).await,
+        broker.get("/history").await.body,
+        broker.get("/grants").await.body,
+    );
+    assert!(before.1.contains("The command ended with exit code 3"));
+    let changed = sqlx::query("UPDATE proxy_operations SET http_status = 500")
+        .execute(broker.operator())
+        .await
+        .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    let after = (
+        told(&broker, &launch, &operation).await,
+        broker.get("/history").await.body,
+        broker.get("/grants").await.body,
+    );
+    assert_eq!(before, after);
+}
+
+/// It ends without a look at what it was given, which is more than a connection holds.
+#[tokio::test]
+async fn a_command_that_does_not_read_its_input_is_completed() {
+    let broker = TestBroker::new().await;
+    let host = Host::start();
+    host.logs_in(&broker, host.here());
+    let user = current_user();
+    let (_launcher, launch) = commander(&broker, &user).await;
+    let stdin = "x".repeat(1024 * 1024);
+    let bytes = payload("true", &stdin);
+    let mut asked = json!(running(&launch, &user, "true", "").0);
+    // The owner is shown the size and the hash of one this long.
+    asked["call"]["stdin"] = json!({"bytes": stdin.len(), "sha256": Digest::of(stdin.as_bytes())});
+    asked["digest"] = json!(Digest::of(&bytes));
+    let asked = serde_json::from_value(asked).unwrap();
+    let operation = approved_as(&broker, &launch, &asked).await;
+    let answer = hand_over(&broker, &launch, operation.as_str(), bytes).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert_eq!(answer.json()["status"], 0);
+    let left = ("completed".to_owned(), Some(0));
+    assert_eq!(kept(&broker).await, left);
+}
+
 /// The owner is not asked about a command that the project may not run, or that nothing could.
 #[tokio::test]
 async fn a_command_for_another_user_or_target_asks_nobody() {

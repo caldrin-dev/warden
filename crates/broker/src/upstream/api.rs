@@ -123,9 +123,15 @@ pub(crate) async fn execute(
         .map_err(|_| Failure::Denied)?;
     let needles = proxy::Needles::new(secret.expose(), &policy.format.render(secret.expose()));
     grant.before_checked_send(Step::Call, &compared).await?;
-    let response = proxy::forward(&policy, &secret, prepared, &limits, &Arc::default())
+    let progress = Arc::default();
+    let response = proxy::forward(&policy, &secret, prepared, &limits, &progress)
         .await
-        .map_err(|_| Failure::Unavailable)?;
+        .map_err(|error| {
+            if !progress.sent() {
+                grant.not_connected(&error);
+            }
+            Failure::Unavailable
+        })?;
     drop(secret);
     tokio::task::spawn_blocking(move || json!(proxy::redact_response(&response, &needles)))
         .await

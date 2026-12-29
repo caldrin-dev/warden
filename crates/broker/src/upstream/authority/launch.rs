@@ -123,12 +123,8 @@ pub(crate) async fn send_service(
             | CallAction::Push { .. }
             | CallAction::Ssh { .. } => return Err(Failure::Denied),
         };
-        let action = Action::Api {
-            secret: secret.clone(),
-            method: method.clone(),
-            path: path.clone(),
-        };
-        if !grant.approves(grant.repository(), &action) {
+        // What is sent is read from `access`, and `api` compares where it goes with the scope.
+        if access.repository != *grant.repository() {
             return Err(Failure::Denied);
         }
         api::execute(&grant, secret, method, path, call).await
@@ -144,7 +140,8 @@ pub(crate) struct CommandAnswer {
 }
 
 impl Answer for CommandAnswer {
-    /// Says only that the command ended, whatever its exit status is.
+    /// There is none: the ledger needs one of whatever was answered. Whoever reads its row has to look
+    /// at the exit status first, and nobody is told of this one.
     fn http_status(&self) -> u16 {
         200
     }
@@ -176,11 +173,8 @@ pub(crate) async fn send_command(
             | CallAction::Push { .. }
             | CallAction::Api { .. } => return Err(Failure::Denied),
         };
-        let action = Action::Ssh {
-            target: target.clone(),
-            user: user.clone(),
-        };
-        if !grant.approves(grant.repository(), &action) {
+        // As for a service.
+        if access.repository != *grant.repository() {
             return Err(Failure::Denied);
         }
         let answer = ssh::execute(&grant, target, user, command).await?;
@@ -285,19 +279,8 @@ impl LaunchUse<'_> {
             CallAction::Fetch {} => Action::Fetch {},
             // Neither says to which branch: `writable` does.
             CallAction::PushRefs {} | CallAction::Push { .. } => Action::Push {},
-            CallAction::Api {
-                service,
-                method,
-                path,
-            } => Action::Api {
-                secret: service.clone(),
-                method: method.clone(),
-                path: path.clone(),
-            },
-            CallAction::Ssh { target, user } => Action::Ssh {
-                target: target.clone(),
-                user: user.clone(),
-            },
+            // Nothing that is sent for these comes with an action of its own to compare.
+            CallAction::Api { .. } | CallAction::Ssh { .. } => return false,
         };
         *repository == self.access.repository
             && *repository == *self.repository()
@@ -394,6 +377,15 @@ impl LaunchUse<'_> {
         self.progress.login.get_or_init(|| None);
         let (app, operation) = self.names();
         tracing::warn!(%app, %operation, %error, "logging in for a launcher's command failed");
+    }
+
+    /// `error` says nothing that the service sent, as there was no connection to it. An approval that
+    /// ended before [`Step::Call`] refused that step, so only the step itself has marked the call.
+    pub(super) fn not_connected(&self, error: &impl std::fmt::Display) {
+        self.progress.is_unknown.store(false, Ordering::SeqCst);
+        self.progress.login.get_or_init(|| None);
+        let (app, operation) = self.names();
+        tracing::warn!(%app, %operation, %error, "connecting to a service for a launcher's call failed");
     }
 
     /// The app and the operation.
