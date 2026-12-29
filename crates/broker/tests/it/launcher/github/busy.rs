@@ -4,6 +4,10 @@ use warden_broker::testkit::upstream::Gate;
 
 use super::*;
 
+/// What an app is told whose call finds no room, whatever its kind.
+pub(in crate::launcher) const NO_ROOM: &str = "as many calls of this launcher, or of all, are being read or sent as there may be: nothing was \
+     sent, and the approval can still be used while it lasts. Try again in a moment";
+
 #[tokio::test]
 async fn a_use_that_has_to_wait_for_the_backend_keeps_its_approval() {
     let (broker, upstream) = at_github(10).await;
@@ -52,6 +56,7 @@ async fn an_app_sends_four_calls_at_once_and_a_fifth_waits() {
         within_hang("the mints", upstream.wait_for_github_token_calls(4)).await;
         let answer = using(&fifth).await;
         refused(&answer, StatusCode::TOO_MANY_REQUESTS, "busy");
+        assert_eq!(answer.json()["error"], NO_ROOM);
         assert_eq!(told(&broker, &launch, &fifth).await["status"], "approved");
         gate.open();
     };

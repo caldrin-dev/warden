@@ -13,18 +13,23 @@ fn command() -> CallAccess {
 }
 
 /// How each command went that History lists, and what it says of that.
-fn outcomes() -> [(Sent, &'static str); 4] {
+fn outcomes() -> [(Sent, &'static str); 5] {
     [
         (Sent::Exited(0), "The command ended with exit code 0"),
         (Sent::Exited(3), "The command ended with exit code 3"),
         (
             Sent::Refused(None),
-            "Not sent: warden could not log in to build-host. Nothing was changed, and you can \
-             ask again.",
+            "The command never started: warden could not log in to build-host. Nothing was \
+             changed, and you can ask again.",
+        ),
+        (
+            Sent::NotPrepared,
+            "The command never started: one of warden's checks refused it, or warden could not \
+             prepare it. Nothing was changed, and you can ask again.",
         ),
         (
             Sent::Unanswered,
-            "Call outcome unknown: it may have been carried out",
+            "Command outcome unknown: it may have run, and can still be running on the target",
         ),
     ]
 }
@@ -59,7 +64,14 @@ fn a_command_is_named_on_every_page_that_lists_it() {
         ] {
             assert!(html.contains(said), "{name}: {said}: {html}");
         }
-        for never in ["GitHub", "One call", "Read-only", "<div>Permissions"] {
+        for never in [
+            "GitHub",
+            "One call",
+            "Read-only",
+            "<div>Permissions",
+            // Its target and its user are under Access already.
+            "<div>Call (from the launcher)",
+        ] {
             assert!(!html.contains(never), "{name}: {never}: {html}");
         }
     }
@@ -70,8 +82,8 @@ fn access_says_that_one_command_is_approved_and_what_revoking_leaves() {
     let html = access(command(), goal(WHY)).into_string();
     for said in [
         "<span class=\"chip\">One command</span>",
-        "Revoke stops the command if it has not started yet, and otherwise closes its connection. \
-         What it did stays done, and what it started can go on.",
+        "Revoke stops the command if it has not started yet. Otherwise it only closes its \
+         connection: the command can go on running on the target, and what it did stays done.",
     ] {
         assert!(html.contains(said), "{said}: {html}");
     }
@@ -92,4 +104,54 @@ fn history_says_how_a_command_ended() {
         );
     }
     assert!(html.contains("Its command and its input are not kept."));
+}
+
+/// Of a command that has not ended, or whose approval was never used, History says no more than is
+/// known either.
+#[test]
+fn history_says_how_far_a_command_went_that_gave_no_answer() {
+    let known = CallOutcome {
+        sent: Sent::Unanswered,
+        ..operation_fixtures::ANSWERED
+    };
+    for (outcome, said) in [
+        (
+            CallOutcome {
+                over: false,
+                ..known.clone()
+            },
+            "Command under way, no answer yet",
+        ),
+        (
+            CallOutcome {
+                restarted: true,
+                ..known.clone()
+            },
+            "Command outcome unknown, and the broker restarted: it may have run, and can still be \
+             running on the target",
+        ),
+        (
+            CallOutcome {
+                sent: Sent::No,
+                ..known.clone()
+            },
+            "Never started",
+        ),
+        (
+            CallOutcome {
+                sent: Sent::No,
+                over: false,
+                ..known
+            },
+            "Not started yet",
+        ),
+    ] {
+        let mut entry = used_by(command(), Sent::Unanswered);
+        entry.details.call = Some(outcome);
+        let html = history(&[entry], &LinkHosts::default()).into_string();
+        assert!(
+            html.contains(&format!("<span>{said}</span>")),
+            "{said}: {html}"
+        );
+    }
 }

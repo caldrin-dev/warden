@@ -2,6 +2,7 @@
 
 use warden_broker::testkit::hold_write_lock;
 
+use super::super::github::busy::NO_ROOM;
 use super::*;
 
 /// The uses of one app at once, of fetches and of calls of GitHub together.
@@ -40,6 +41,9 @@ async fn finds_no_place(broker: &TestBroker, launch: &TestLaunch) {
     let operation = approved(broker, launch, ADVERTISE).await;
     let answer = fetch(broker, launch, &operation, ADVERTISE).await;
     assert_eq!(answer.status(), StatusCode::TOO_MANY_REQUESTS);
+    let said = answer.into_body().collect().await.unwrap().to_bytes();
+    let said: Value = serde_json::from_slice(&said).unwrap();
+    assert_eq!(said["error"], NO_ROOM);
     let status = told(broker, launch, &operation).await;
     assert_eq!(status["status"], "approved");
     let payload = issue("a new one");
@@ -47,6 +51,7 @@ async fn finds_no_place(broker: &TestBroker, launch: &TestLaunch) {
     let operation = approved_as(broker, launch, &asked).await;
     let answer = use_call(broker, launch, &operation, &payload).await;
     refused(&answer, StatusCode::TOO_MANY_REQUESTS, "busy");
+    assert_eq!(answer.json()["error"], NO_ROOM);
 }
 
 /// That the app of `launch` can send as many calls at once as if there never was another, and no

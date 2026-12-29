@@ -414,8 +414,8 @@ async fn a_command_that_never_started_is_not_sent() {
         refused(&answer, StatusCode::BAD_GATEWAY, "not_sent");
         assert_eq!(
             answer.json()["error"],
-            "Not sent: warden could not log in to build-host. Nothing was changed, and you can ask \
-             again.",
+            "The command never started: warden could not log in to build-host. Nothing was changed, \
+             and you can ask again.",
             "{what}"
         );
         assert_eq!(kept(&broker).await, ("revoked".to_owned(), None), "{what}");

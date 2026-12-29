@@ -11,7 +11,7 @@ use axum::extract::Path;
 use axum::response::IntoResponse as _;
 use serde_json::Value;
 use warden_broker_proto::launch::call::{CallAccess, CallAction};
-use warden_broker_proto::launch::not_sent;
+
 use warden_broker_proto::operation::{Operation, Scope};
 use warden_broker_proto::{Id, launch::LIVE_SECS};
 
@@ -27,9 +27,9 @@ use crate::launcher::call::destination::destination_now;
 use crate::launcher::call::live::LiveCall;
 use crate::launcher::call::verify::{Verified, verify};
 use crate::launcher::lookups::in_time;
+use crate::launcher::words;
 use crate::operation::{Budget, Dispatch, Error, Guard, Ledger, Status, Unspent, live_app_lease};
 use crate::policy::PolicyError;
-use crate::requests::call_outcome::NOT_PREPARED;
 use crate::upstream::failure::Failure;
 use crate::upstream::send_github;
 
@@ -51,6 +51,9 @@ pub(super) const HANDED_OVER: Told = Told {
     invalid: "these bytes do not make the call that was approved, or they did not arrive in 15 \
               seconds: nothing was sent, and the approval can still be used",
     denied: "warden does not take this call",
+    busy: "as many calls of this launcher, or of all, are being read or sent as there may be: \
+           nothing was sent, and the approval can still be used while it lasts. Try again in a \
+           moment",
 };
 
 /// The answer to an app whose call was not sent because of `why`. Its approval was not spent by
@@ -131,42 +134,11 @@ fn not_begun(e: &Error) -> Refused {
 /// The call was to do `action`.
 pub(super) fn not_answered(e: &Error, action: &CallAction) -> Refused {
     let (code, why) = match e {
-        Error::NeverSent(status) => ("not_sent", not_sent(action.provider_name(), *status)),
-        Error::NotPrepared => ("not_sent", NOT_PREPARED.to_owned()),
-        _ => ("uncertain", unknown(action).to_owned()),
+        Error::NeverSent(status) => ("not_sent", words::not_sent(action, *status)),
+        Error::NotPrepared => ("not_sent", words::not_prepared(action).to_owned()),
+        _ => ("uncertain", words::uncertain(action).to_owned()),
     };
     Refused::Coded(StatusCode::BAD_GATEWAY, code, why)
-}
-
-/// What an app is told that got no answer, if nobody knows what became of its call.
-const fn unknown(action: &CallAction) -> &'static str {
-    match action {
-        CallAction::Github { .. } => {
-            "warden does not know what became of this call: it may have been carried out. Never \
-             send it again: look at GitHub first"
-        }
-        CallAction::Fetch {} => {
-            "git gave no answer that warden passes on, or the call was ended before that. A fetch \
-             changes nothing: to ask again, use a new nonce"
-        }
-        CallAction::PushRefs {} => {
-            "git gave no answer that warden passes on, or the call was ended before that. The list \
-             of branches changes nothing: to ask again, use a new nonce"
-        }
-        CallAction::Push { .. } => {
-            "warden does not know what became of this push: the branch may have been updated. Never \
-             send it again: look at GitHub first"
-        }
-        CallAction::Api { .. } => {
-            "warden does not know what became of this call: it may have been carried out. Never \
-             send it again: look at the service first"
-        }
-        CallAction::Ssh { .. } => {
-            "warden does not know what became of this command, or it gave more than 4 MiB of output: \
-             it may have run, and what it started may go on. Never send it again: look at the \
-             target first"
-        }
-    }
 }
 
 /// The limit that a call which does `action` counts for.

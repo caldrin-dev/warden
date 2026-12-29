@@ -14,8 +14,13 @@ use crate::requests::NOT_HELD;
 use crate::requests::call_outcome::COMPLETED;
 use crate::upstream::git::is_no_commit;
 
+mod outcome;
 mod service;
 mod ssh;
+
+pub(crate) use outcome::{
+    CALL_NOT_PREPARED, UNANSWERED_CALL, Unanswered, not_prepared, not_sent, unanswered, uncertain,
+};
 
 #[cfg(test)]
 mod tests;
@@ -214,8 +219,15 @@ const PUSH_ON_ITS_PAGE: &str = "Review opens its page, with its commits and the 
 
 /// What the request of the call keeps, and what became of the `rest` of it.
 fn details(access: &CallAccess, held: Option<&Call>, rest: &str) -> Html {
-    let call = whole_line(access);
-    let call = Line::from_launcher(CALL, &call);
+    let call = match access.action {
+        CallAction::Github { .. }
+        | CallAction::Fetch {}
+        | CallAction::PushRefs {}
+        | CallAction::Push { .. }
+        | CallAction::Api { .. } => Some(Line::from_launcher(CALL, &whole_line(access))),
+        // All that is kept of a command is its access, which has a line of its own below.
+        CallAction::Ssh { .. } => None,
+    };
     let project = project(access);
     let permissions = if lost_body(access, held) {
         Line::said(UNCONFIRMED, &listed(access))
@@ -225,7 +237,9 @@ fn details(access: &CallAccess, held: Option<&Call>, rest: &str) -> Html {
     };
     html! {
         div.field {
-            div { (call.heading()) " " code { bdi { (call.value) } } }
+            @if let Some(call) = call {
+                div { (call.heading()) " " code { bdi { (call.value) } } }
+            }
             div { (project.heading()) " " bdi.said { (project.value) } }
             div { (permissions.heading()) " " code { bdi { (permissions.value) } } }
             div { (rest) }

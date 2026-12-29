@@ -19,7 +19,7 @@ use super::using::{
 };
 use super::{
     AppBodies, AppBody, AppLaunch, AppLookups, AppState, Bytes, Digest, Refused, Request, Response,
-    StatusCode, reserve,
+    StatusCode,
 };
 use crate::launcher::call::verify::verify_git;
 use crate::operation::{Error, Guard};
@@ -169,7 +169,7 @@ pub(super) async fn use_git(
     if request.version() < Version::HTTP_11 {
         return Err(no_last_chunk());
     }
-    let place = reserve(used, &approved.launch, USE_LIMIT)?;
+    let place = HANDED_OVER.reserve(used, &approved.launch, USE_LIMIT)?;
     let (bytes, room) = bodies.read(&approved.launch, request).await?;
     let scope = approved.op.scope();
     let commitment = match verify_git(&approved.access, scope.call.as_ref(), &bytes) {

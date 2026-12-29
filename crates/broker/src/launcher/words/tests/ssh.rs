@@ -1,6 +1,6 @@
 //! Every line of a command over SSH, and what is said of one once it is over.
 
-use super::super::{answered, extent, revoked, revoking};
+use super::super::{answered, extent, revoked, revoking, uncertain};
 use super::*;
 
 const ADDRESS: &str = "build.example.com:22";
@@ -8,8 +8,9 @@ const RUNS: &str = "This runs a command on build-host as the user deploy.";
 const SENT: &str = "Warden connects once, only to this address, and only if the host has a key that \
                     Warden’s own configuration has for it. Warden logs in for this command alone. \
                     The launcher never gets the login.";
-const CAN_DO: &str = "The command can do all that this user may do there. What it starts can go on \
-                      after it ends.";
+const CAN_DO: &str = "The command can do all that this user may do there. It can go on running on \
+                      the target after its connection is closed, and what it starts can go on after \
+                      it ends.";
 
 fn ssh(command: &str, stdin: Shown) -> Call {
     Call::Ssh {
@@ -161,10 +162,15 @@ fn approving_a_command_allows_one_command() {
 fn what_is_said_of_a_command_that_is_over_promises_nothing() {
     let access = stored(&ssh("uptime", Shown::of(b"")));
     assert_eq!(answered(&access), "Completed");
-    let what = "Revoke stops the command if it has not started yet, and otherwise closes its \
-                connection. What it did stays done, and what it started can go on.";
+    let what = "Revoke stops the command if it has not started yet. Otherwise it only closes its \
+                connection: the command can go on running on the target, and what it did stays \
+                done.";
     assert_eq!(revoking(&access), Some(what));
-    let done = "Revoked. If the command had already started, it may have changed something, and \
-                what it started can go on.";
+    let done = "Revoked. If the command had already started, it may have changed something, and it \
+                can go on running on the target.";
     assert_eq!(revoked(&access), Some(done));
+    let unknown = "warden does not know what became of this command, or it gave more than 4 MiB of \
+                   output: it may have run, and can still be running on the target. Never send it \
+                   again: look at the target first";
+    assert_eq!(uncertain(&access.action), unknown);
 }

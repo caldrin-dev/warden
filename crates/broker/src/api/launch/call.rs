@@ -70,12 +70,19 @@ pub(in crate::api) struct Described {
 struct Told {
     invalid: &'static str,
     denied: &'static str,
+    /// That there is no room for it.
+    busy: &'static str,
 }
+
+/// Of a body that belongs to no approval yet.
+const BEING_READ: &str = "too many bodies of this launcher, or of all, are being read: try again in \
+                          a moment";
 
 /// Of the bytes of a call.
 const PAYLOAD: Told = Told {
     invalid: "the payload is not a call of GitHub in the form that warden reads, or too large",
     denied: "warden does not classify this call, so nobody can approve it",
+    busy: BEING_READ,
 };
 
 /// Of the description of one that is asked for.
@@ -85,6 +92,7 @@ const DESCRIPTION: Told = Told {
               itself), or longer than 64 KiB, or it did not arrive in 15 seconds",
     denied: "warden describes no call like this: have the bytes of the call described, and ask \
              for that",
+    busy: BEING_READ,
 };
 
 /// Of the description of a push that nobody can approve.
@@ -138,21 +146,24 @@ impl Told {
         request: Request,
         limit: usize,
     ) -> Result<(Bytes, AppBody), Refused> {
-        let room = reserve(bodies, launch, limit)?;
+        let room = self.reserve(bodies, launch, limit)?;
         let read = read_body(request, limit).await;
         Ok((read.map_err(|failure| self.refused(&failure))?, room))
     }
-}
 
-/// Room in `bodies` for `bytes` of `launch`.
-fn reserve(bodies: &AppBodies, launch: &AppLaunch, bytes: usize) -> Result<AppBody, Refused> {
-    bodies
-        .try_reserve(&launch.app().name, bytes)
-        .ok_or_else(|| {
-            let why = "too many bodies of this launcher, or of all, are being read: try again in a \
-                       moment";
-            Refused::Coded(StatusCode::TOO_MANY_REQUESTS, "busy", why.to_owned())
-        })
+    /// Room in `bodies` for `bytes` of `launch`.
+    fn reserve(
+        &self,
+        bodies: &AppBodies,
+        launch: &AppLaunch,
+        bytes: usize,
+    ) -> Result<AppBody, Refused> {
+        bodies
+            .try_reserve(&launch.app().name, bytes)
+            .ok_or_else(|| {
+                Refused::Coded(StatusCode::TOO_MANY_REQUESTS, "busy", self.busy.to_owned())
+            })
+    }
 }
 
 /// `POST /v1/launch/describe`, by the credential: the call that the body makes, read as for a

@@ -6,8 +6,8 @@ use warden_broker_proto::launch::call::{CallAccess, Shown};
 use warden_broker_proto::{TargetName, UnixUser};
 
 use super::{
-    ADDRESS, Line, SESSION, SSH_MODIFIES, Told, Warning, body_of, is_hidden, modify, permissions,
-    project,
+    ADDRESS, Line, SESSION, SSH_MODIFIES, Told, Unanswered, Warning, body_of, is_hidden, modify,
+    permissions, project,
 };
 
 /// The account in which the command runs.
@@ -26,8 +26,9 @@ const SENT: &str = "Warden connects once, only to this address, and only if the 
                     Warden’s own configuration has for it. Warden logs in for this command alone. \
                     The launcher never gets the login.";
 
-const RUNS: &str = "The command can do all that this user may do there. What it starts can go on \
-                    after it ends.";
+const RUNS: &str = "The command can do all that this user may do there. It can go on running on the \
+                    target after its connection is closed, and what it starts can go on after it \
+                    ends.";
 
 const NO_INPUT: &str = "The command gets no input.";
 
@@ -37,14 +38,44 @@ const INPUT_CLAIMED: &str = "The launcher did not give the input of the command,
                              command runs, Warden checks that the input has this size and hash, and \
                              nothing else of it.";
 
-/// What revoking the approved command does.
-pub(super) const REVOKING: &str = "Revoke stops the command if it has not started yet, and otherwise \
-                                   closes its connection. What it did stays done, and what it \
-                                   started can go on.";
+/// What revoking the approved command does. Nothing signals a command that runs: closing its
+/// connection takes away its input and output, and many programs do not end by that.
+pub(super) const REVOKING: &str = "Revoke stops the command if it has not started yet. Otherwise it \
+                                   only closes its connection: the command can go on running on the \
+                                   target, and what it did stays done.";
 
 /// What the owner is told once it is revoked.
 pub(super) const REVOKED: &str = "Revoked. If the command had already started, it may have changed \
-                                  something, and what it started can go on.";
+                                  something, and it can go on running on the target.";
+
+/// What History says of one that has no exit status.
+pub(super) const UNANSWERED: Unanswered = Unanswered {
+    what: "Command",
+    // Warden logs in first.
+    under_way: "under way, no answer yet",
+    doubt: "it may have run, and can still be running on the target",
+    never: "Never started",
+    not_yet: "Not started yet",
+};
+
+/// What the app is told of one that has no exit status.
+pub(super) const UNCERTAIN: &str = "warden does not know what became of this command, or it gave \
+                                    more than 4 MiB of output: it may have run, and can still be \
+                                    running on the target. Never send it again: look at the target \
+                                    first";
+
+/// Of one that one of warden's checks refused, or that warden could not prepare.
+pub(super) const NOT_PREPARED: &str = "The command never started: one of warden's checks refused \
+                                       it, or warden could not prepare it. Nothing was changed, \
+                                       and you can ask again.";
+
+/// Of one for which warden could not log in to `target`.
+pub(super) fn no_login(target: &TargetName) -> String {
+    format!(
+        "The command never started: warden could not log in to {target}. Nothing was changed, and \
+         you can ask again."
+    )
+}
 
 /// What is told of `command` with the input `stdin`, which runs on `target` as `user`, at `address`.
 pub(super) fn told(
