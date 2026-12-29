@@ -137,6 +137,8 @@ mod requests;
 #[cfg(test)]
 mod server_commands;
 #[cfg(test)]
+mod service_role;
+#[cfg(test)]
 mod session_label;
 #[cfg(test)]
 mod shutdown;

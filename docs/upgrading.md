@@ -75,7 +75,8 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction \
   -f 0014_approvers.sql -f 0015_tailscale_children.sql \
   -f 0016_approver_devices.sql -f 0017_approvals_by_device.sql \
   -f 0018_launcher_enrolment.sql -f 0019_app_launches.sql -f 0020_launch_calls.sql \
-  -c "GRANT SELECT, INSERT, UPDATE ON trusted_apps, trusted_app_roles, tailscale_children, approver_devices TO \"$runtime\""
+  -c "GRANT SELECT, INSERT, UPDATE ON trusted_apps, trusted_app_roles, tailscale_children, approver_devices TO \"$runtime\"" \
+  -c "GRANT UPDATE (is_open) ON proxy_launches TO \"$runtime\""
 ```
 
 *Check:* it ends with `GRANT`, and `psql -XAt -c "SELECT version FROM $schema.broker_identity"` prints
@@ -110,6 +111,21 @@ release and migration 0013, and gives a new `WARDEN_CATALOG_REVISION`. Add the i
 Before you commit, back up again: set `backup` to a new directory and repeat step 2 of [Upgrading from
 0.36.0](#upgrading-from-0360). Replacing the catalog to take the new entries out again is refused while
 grants or rules are in force, so this second backup is the way back that keeps the migrations.
+
+### If you already run 0.39.0
+
+The steps and the grants in the release 0.39.0 lacked the last `GRANT` of step 2. A database that was upgraded
+or made with them needs it once you trust an app with the role `launcher`. Without it the broker
+cannot end a launch of such an app, and you cannot remove the app or that role while it has an open one. Nothing
+else is affected. As the schema owner, in the shell that [Upgrading from 0.36.0](#upgrading-from-0360) sets
+up, run this. The broker can keep running, and running it again changes nothing:
+
+```sh
+psql -X -v ON_ERROR_STOP=1 -c "GRANT UPDATE (is_open) ON $schema.proxy_launches TO \"$runtime\""
+```
+
+*Check:* it prints `GRANT`. The broker then closes the launches whose lease is over by itself. If you could
+not remove an app, remove it again.
 
 ### Going back to 0.38.0
 
@@ -350,7 +366,8 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction \
   -f 0015_tailscale_children.sql \
   -f 0016_approver_devices.sql -f 0017_approvals_by_device.sql \
   -f 0018_launcher_enrolment.sql -f 0019_app_launches.sql -f 0020_launch_calls.sql \
-  -c "GRANT SELECT, INSERT, UPDATE ON trusted_apps, trusted_app_roles, tailscale_children, approver_devices TO \"$runtime\""
+  -c "GRANT SELECT, INSERT, UPDATE ON trusted_apps, trusted_app_roles, tailscale_children, approver_devices TO \"$runtime\"" \
+  -c "GRANT UPDATE (is_open) ON proxy_launches TO \"$runtime\""
 psql -XAt -c "SELECT version FROM $schema.broker_identity"
 ```
 
@@ -784,7 +801,8 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction -c "SET search_path TO $schema" 
   -f 0015_tailscale_children.sql \
   -f 0016_approver_devices.sql -f 0017_approvals_by_device.sql \
   -f 0018_launcher_enrolment.sql -f 0019_app_launches.sql -f 0020_launch_calls.sql \
-  -c "GRANT SELECT, INSERT, UPDATE ON trusted_apps, trusted_app_roles, tailscale_children, approver_devices TO \"$runtime\""
+  -c "GRANT SELECT, INSERT, UPDATE ON trusted_apps, trusted_app_roles, tailscale_children, approver_devices TO \"$runtime\"" \
+  -c "GRANT UPDATE (is_open) ON proxy_launches TO \"$runtime\""
 psql -XAt -c "SELECT version FROM $schema.broker_identity"
 ```
 
