@@ -186,6 +186,18 @@ else, whether the app is honest, mistaken or compromised:
   object is in the repository. Redirects are not followed.
 - **The app never gets the token.** It gets GitHub's status, a fixed set of headers and the body, with the token
   removed. The answer can hold anything that the approved call reads, including what others wrote at GitHub.
+- A [call to a service](launchers.md#calling-a-service) goes to one of the API secrets of the backend, by the method and
+  below the path prefix that the project is enrolled for. **The credential goes only to the address in the broker's own
+  configuration**, which the page and an approver device show as warden's word: no app names an address. The approval is
+  bound to the policy of the service, with its address, and that is compared when the owner approves, when the bytes are
+  handed over, and with the credential right before the call is sent. Whether the call can modify anything is
+  told by its method, and the page says that warden does not know what the service does with one that only reads. The
+  app sets the same headers as an agent can: not the one of the credential, and none that frames, routes or overrides the
+  request. It gets the service's answer with the credential
+  [taken out](agent-protocol.md) as for an agent: a service that sends it back in a form that warden does not know could
+  give it to the app. A body that the launcher gave only as size and SHA-256 is its claim, which the page says in red,
+  and only the passkey approves it. Such calls have a daily limit for each app and take a place among the API calls of
+  everybody, so an app can use up its own places and some of the common ones, and not those that another holds.
 - A [git fetch](launchers.md#fetching-with-git) is approved without its content, and the page says so. Its bytes are
   bound by their SHA-256 and checked to only read before the approval is spent, so it can read all of the one repository
   and change nothing. GitHub can answer for commits of a fork under the original repository, so a request that names one

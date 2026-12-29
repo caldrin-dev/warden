@@ -11,8 +11,8 @@ it](approver-devices.md#denying), and carry [the signed decision](approver-devic
 approver device that it enrolled. It cannot approve anything itself.
 The role `launcher` lets an app register, renew and close launches of the projects that you
 [enrolled for it](#what-a-launcher-may-ask-for), and ask you for [calls](launchers.md#asking-for-a-call) of GitHub
-within that list. You can [approve or deny](launchers.md#deciding-a-call) such a call, and warden then [sends an approved
-one once](launchers.md#using-a-call), with a GitHub token that the app never gets. See [Launchers](launchers.md). You [see and remove the
+and of the services that warden has a credential for, within that list. You can [approve or deny](launchers.md#deciding-a-call) such a call, and warden then [sends an approved
+one once](launchers.md#using-a-call), with a credential that the app never gets. See [Launchers](launchers.md). You [see and remove the
 apps](#seeing-and-removing-apps) on a page of their own.
 
 ## Roles
@@ -136,8 +136,8 @@ The operator of the server enrols what an app with the role `launcher` may ask f
 the permissions of each. This is its enrolment. A launch of a project that is not on the list is refused.
 **A call outside the list is refused without asking you.** An entry gives no access by itself: a call inside it waits for
 your answer. For now a launcher can ask only for calls of GitHub, the kind `github`, for [git
-fetches](launchers.md#fetching-with-git), the kind `fetch`, and for [git pushes](launchers.md#pushing-with-git), the kind
-`push`.
+fetches](launchers.md#fetching-with-git), the kind `fetch`, for [git pushes](launchers.md#pushing-with-git), the kind
+`push`, and for [calls to a service](launchers.md#calling-a-service), the kind `api`.
 
 Only this command changes it, on the server and as the schema owner. No page and no API call does. It reads
 the whole list from standard input, and puts it in place of the one before:

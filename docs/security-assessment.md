@@ -1,5 +1,18 @@
 # Security assessment
 
+**2026-12-29, a launcher can call a service.** `POST /v1/launch/create` takes a call to one of the API secrets of the
+backend, by its name. **This is the first time that a launcher can use a credential that is not GitHub's.** The project
+has to be enrolled for the service, the method and a prefix of the path, and the owner approves each call: the service,
+the address that it has in the broker's configuration, the method, path, query, each header and the body. The credential
+goes to that address alone, and a service that changed is not called: the broker compares it when the owner approves,
+before the approval is spent and right before the call is sent. The app can set the headers that an agent can: not the
+one that carries the credential, and none that changes where the request goes. The credential is taken out of the answer by the rules for
+the calls of agents. New points: what the call does is known by its method alone, so one marked `Read-only` can change
+something at a service that lets a read do that, and the page says so; a body that the launcher gave only as size and
+SHA-256 is its claim, in red, and needs the passkey; a service that sends the credential back in a form that the broker
+does not know could give it to the app, as to an agent; a call that is cut may have been carried out, and is never sent
+again. The daily limit is counted for each app, and the places are shared with the API calls of agents. No rating changes.
+
 **2026-12-29, a launcher can push with git.** `POST /v1/launch/create` takes two more kinds of call: the list of branches
 before a push, and a push of one branch. **This is the first time that a launcher can push commits**, to
 branches with an enrolled prefix and after an approval for each push. The owner approves the branch, the old and the new

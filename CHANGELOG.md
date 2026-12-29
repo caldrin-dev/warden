@@ -25,7 +25,8 @@ All notable changes to this project are recorded here. The format follows
 - A launcher can [call a
   service](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#calling-a-service) by the name of its API
   secret, if its project has an entry of the kind `api` for the method and the path. You approve each call once, with its
-  query, headers and body. The broker adds the credential and takes it out of the answer.
+  query, headers and body, and see the address that the broker sends it to. The broker adds the credential and takes it
+  out of the answer. A body that the launcher does not show needs the passkey.
 - A launcher can [fetch with
   git](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#fetching-with-git), if its project has an entry
   of the kind `fetch`. You approve each request of a fetch once. The page says that what it asks git for is not shown, and

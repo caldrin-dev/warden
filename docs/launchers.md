@@ -15,17 +15,19 @@ own](postgres.md#trusted-launchers).
 
 ## Calls
 
-A **call** is one action that a launcher asks warden to make for a launch, either a call of GitHub's
-API, or one request of a [git fetch](#fetching-with-git) or a [git push](#pushing-with-git). The broker stores it as a request, and shows it wherever it shows requests:
+A **call** is one action that a launcher asks warden to make for a launch: a call of GitHub's
+API, one request of a [git fetch](#fetching-with-git) or a [git push](#pushing-with-git), or a
+[call to a service](#calling-a-service) that warden has a credential for. The broker stores it as a request, and shows it wherever it shows requests:
 
-- **Pending**, while it waits: the app, whether the call can modify anything, the method and path, or `git fetch`, `list of branches for a git push` or `git push` with the branch, and the session
+- **Pending**, while it waits: the app, whether the call can modify anything, the method and path, or `git fetch`, `list of branches for a git push` or `git push` with the branch, or the name of a service with the method and path, and the session
   label that the launcher gave. **Review** opens [the page of the call](#deciding-a-call), and you can deny it there
   or on Pending.
 - **Access**, for an approved one that can still do something: you can revoke it there.
 - **History**, afterwards, and filtered by the app's name. "Trusted app" stands with that name. It shows the
   repository, method, path, permissions and project label, and whether you approved with the passkey or a phone.
-  The query and the body are not kept. For an approval that was used it says what became of the call, in the words
-  for the calls of agents: `Completed`, or what GitHub answered instead; `Not sent: …`; or that the outcome is
+  For a call to a service the name of the service stands before the method, and as **Credential** in place of the
+  permissions. The query, the headers and the body are not kept. For an approval that was used it says what became of the call, in the words
+  for the calls of agents: `Completed`, or what GitHub or the service answered instead; `Not sent: …`; or that the outcome is
   unknown.
 
 The launcher can withdraw its call, and a call also ends [in other ways](#watching-and-withdrawing-a-call). Removing the
@@ -369,6 +371,10 @@ does not hold any more, say of every GraphQL call "May modify: not known without
 as **not confirmed here**. That does not say whether you were shown the body. The permissions of any other call come
 from its method and its path.
 
+A call to a service has its headers after the label of the project, one line for each. In place of the permissions the
+page says whose **Credential** the call gets and the **Address** that warden sends it to, both from warden's own
+configuration. [Calling a service](#calling-a-service) says more.
+
 **Approving allows this one call, once.** There is no duration, and warden has no rule for the calls of launchers.
 Approve with the passkey on this page, or, for a call that it can [show in
 full](approver-devices.md#the-text-an-approver-device-shows), on an approver device. A call with a body that is not
@@ -376,12 +382,12 @@ shown needs the passkey. You can deny any call on this page or on Pending.
 
 At the moment of the approval, warden checks again that the request still waits, that the launch is live and its app
 still holds the role `launcher`, that the project's enrolment is the one that covered the call, that the GitHub
-App that would make it is the same, and that no approved call has its nonce. If not, nothing is approved and the page
+App that would make it, or the service that it goes to, is the same, and that no approved call has its nonce. If not, nothing is approved and the page
 says why. The approval cancels a call of another app that waits by the same nonce, as warden approves each nonce once.
 
 An approval lasts 5 minutes: the launcher is told `use_before`. It ends sooner if you revoke it on **Access**, if the
 launcher withdraws it, if the launch ends (closed, not renewed, the role gone or the app removed) or if the broker
-restarts. Changing the enrolment or the GitHub App does not end it on **Access**, but [using
+restarts. Changing the enrolment, the GitHub App or the service does not end it on **Access**, but [using
 it](#using-a-call) checks both again and then sends nothing. **Removing the approver device or the passkey that
 approved a call ends the approval**, also while warden prepares the call. That is stricter than for [what a device
 approved for agents](approver-devices.md#listing-and-removing), which lasts until you end it. Removing the approval
@@ -393,7 +399,7 @@ device too, or revoke the call on **Access**.
 The launcher sends an approved call with `POST /v1/launch/use/{operation}`: the ID of the operation in the path, the
 launch's credential, and as the body the exact bytes that it had [described](#describing-a-call), as
 `application/octet-stream`, at most 2 MiB. **One approval sends one call, once.** What differs for a
-[git fetch](#fetching-with-git) and a [git push](#pushing-with-git) is below.
+[git fetch](#fetching-with-git), a [git push](#pushing-with-git) and a [call to a service](#calling-a-service) is below.
 
 Warden checks, in this order, and sends nothing if one of these fails:
 
@@ -442,7 +448,7 @@ followed, and counts as no answer. **Warden stores no answer**: an app that lose
 | `404` `not_found` | This launch asked for no such call | |
 | `409` `not_approved` | You have not approved it: it waits, or was denied or ended before an approval | |
 | `403` `not_enrolled` | What the project may ask for changed since the approval | Kept, and of no use for this call |
-| `409` `changed` | The GitHub App is another one, gone, or permits less than the call needs | Can still be used, if the App is restored in time |
+| `409` `changed` | The GitHub App is another one, gone, or permits less than the call needs. Or the service of the call is gone, has another address, or its policy changed | Can still be used, if the App or the service is restored in time |
 | `409` `ended` | The approval was revoked, withdrawn or ended otherwise, or the device or passkey that gave it was removed | Gone |
 | `409` `conflict` | It was used before: [the status](#watching-and-withdrawing-a-call) says what became of the call | Spent |
 | `410` `expired` | `use_before` is over | Gone |
@@ -450,17 +456,21 @@ followed, and counts as no answer. **Warden stores no answer**: an app that lose
 | `429` `busy` | A limit, which `error` names: try again later | Can still be used |
 | `503` `unavailable` | Warden could not check: the backend, the database or its clock. Try again | Can still be used |
 | `503` `unconfirmed` | **Nothing was sent**, but the database did not say whether the approval was spent: the status says so | Unknown |
-| `502` `not_sent` | **The call was never sent**: something failed after the approval was spent and before the call went out. `error` says whether GitHub refused the token, or one of warden's checks refused the call or warden could not prepare it | Spent |
+| `502` `not_sent` | **The call was never sent**: something failed after the approval was spent and before the call went out. `error` says whether GitHub refused the token, or one of warden's checks refused the call or warden could not prepare it. A service that changed after the approval was spent is such a check | Spent |
 | `502` `uncertain` | **Nobody knows whether the call was carried out** | Spent |
 
 The limits, beside [those on reading the backend](#registering):
 
-- **60 uses of one app in an hour**, over all its launches: the limit on GitHub tokens of one agent, counted for each
+- **60 uses of one app in an hour** for GitHub and git, over all its launches: the limit on GitHub tokens of one agent, counted for each
   app by itself. A use counts from the moment the approval is spent, also if the call was not sent then.
 - **4 calls of one app being sent**, and 8 of all apps, counted from when warden reads the bytes until it has
   answered. A request of git counts until warden handed its last byte to the connection, or it was cut. So two apps with 4
   slow requests of git each take all 8 places, and every other app gets `429` `busy` for its calls, those of GitHub's API too,
   until one ends: after 5 minutes at the latest.
+- **Calls to services have limits of their own**: as many a day as [one API grant of an agent](configuration.md)
+  (`WARDEN_PROXY_MAX_CALLS_PER_DAY`), counted for each app, and as many at once as one agent
+  (`WARDEN_PROXY_MAX_CALLS_PER_AGENT`), out of the places for the API calls of everybody. They also count among the 4 and
+  8 above.
 - **16 MiB of git requests of one app**, and 32 MiB of all, until git has answered them. A request counts with the
   length that it declares, and with 16 MiB if it declares none.
 
@@ -612,13 +622,17 @@ SHA-256 of the exact bytes:
 
 - The service, the method and the path are not in the bytes. They are what you approved, and warden sends to these alone.
 - A path with an empty segment, `.` or `..`, also when it is written with `%2e`, is refused with `400` `invalid`.
-- What the policy of the service or the proxy does not take is refused with `403` `denied`, such as a header that carries
-  a credential. A name that warden has no service by gets `400` `not_configured`. You are not asked in either case.
+- What the policy of the service or the proxy does not take is refused with `403` `denied`. A launcher can set the headers
+  that an agent can: not the one that carries the credential, and none that frames, routes or overrides the request, such
+  as `host`, `x-forwarded-for` or `x-http-method-override`. A name that warden has no service by gets `400` `not_configured`. You are not asked in either case.
 - `text` can be left out of a body. Its page then has the size and the SHA-256, and only the passkey can approve it.
 
 **What you approve.** The page names the service, the method and the path, says whether the method can modify anything, and
-shows the query, each header and the body. It does not show the address of the service, which is that of its item in
-1Password. If the address or the policy changes after the launcher asked, the call is not sent.
+shows the query, each header and the body. `Read-only` means that the method is one that reads: warden does not know
+what the service does with the call. **Address** is the scheme and the host that warden sends the call to. It comes from
+the item of the service in warden's own configuration, and the launcher cannot name another. An approver device shows the
+same lines. If the address or the policy of the service changes after the launcher asked, you cannot approve the call,
+and an approved one is not sent.
 
 Warden adds the credential, follows no redirect, and takes the credential out of the answer. The answer has the fields of
 [one to an agent](agent-protocol.md). Any answer of the service ends the call as `completed`, and **History** has its
@@ -684,6 +698,7 @@ answer after that.
 | The approval screen app of the device that approved it is removed, or its role | Does not apply | Nothing changes: it can be used until `use_before` | Nothing changes |
 | The project is taken out of the enrolment | `403` `not_enrolled`; still `pending`, and you cannot approve it | `403` `not_enrolled`; still `approved` | `403` `not_enrolled`; `uncertain` |
 | Only the entry that covers the call is taken out, such as the prefix of a push | `409` `not_approved`; still `pending`, and you cannot approve it | `403` `not_enrolled`; still `approved` | `409` `conflict`; `uncertain` |
+| The service that the call goes to gets another address or policy, or is gone | `409` `not_approved`; still `pending`, and you cannot approve it | `409` `changed`; still `approved`. If it happens while warden prepares the call: `409` `conflict`; `never_sent` | Nothing changes |
 | A call of another app with its nonce is approved | `409` `not_approved`; `cancelled`, `nonce used` | Does not happen | Does not happen |
 
 If the broker restarts while its clock is unusable, an approval that was not sent goes on until `use_before`. **History**

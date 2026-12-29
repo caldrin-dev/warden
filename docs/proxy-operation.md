@@ -675,12 +675,13 @@ The app first describes the call and names the SHA-256 of the bytes that make it
    repository and its ID, session, launch, action, and the SHA-256 of the bytes. The
    action is the kind of call and, for GitHub, its method, path and permissions. For a git fetch it is
    `{"kind":"fetch"}` alone, for the list of branches before a push `{"kind":"push_refs"}`, and for a push it has the
-   `branch` too.
+   `branch` too. For a call to a service it has the `service`, the method and the path.
 3. One frame for `Call`, what the owner is shown: the action again, the query, and the size,
    SHA-256 and text of the body. Without a text the field is left out. For a git fetch it is the
    action alone, so what it asks git for is bound only by the SHA-256 of its bytes in the first frame. The same holds for
    the list of branches. For a push it is the branch, the `old` and the `new` commit, and the size and SHA-256 of the
-   `pack`, which never has a text.
+   `pack`, which never has a text. For a call to a service it is the action, the query, the `headers` in their order as
+   pairs of name and value, and the body.
 
 Both are compact UTF-8 JSON in the field order of the vectors for [what is
 stored](../fuzz/seeds/proxy_operation/call_access) and [what is asked
