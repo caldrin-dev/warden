@@ -159,6 +159,7 @@ impl SecretBackend for FakeBackend {
         Self::outage(&self.github_app_outage)?;
         self.github_app_reads
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.while_held().await;
         self.selected_app(Some(owner))
     }
 

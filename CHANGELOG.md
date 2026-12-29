@@ -6,6 +6,19 @@ All notable changes to this project are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- A launcher can have the broker [describe a GitHub
+  call](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#describing-a-call) from its exact bytes, with
+  `POST /v1/launch/describe` and the credential of a launch: the method, path, query and body that would be sent, and the
+  permissions that the broker finds it needs. It stores nothing and asks nobody.
+- A launcher can [ask for such a call](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#asking-for-a-call)
+  with `POST /v1/launch/create`. It waits for the owner, who is notified once and cannot approve it yet. One launch can
+  have 8 calls that wait, and one app can ask for 128 in a minute. `POST /v1/launch/status` and `/v1/launch/cancel` [say
+  where the call stands and withdraw it](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#watching-and-withdrawing-a-call).
+  It ends with its launch, and two minutes after the launcher stops asking. The audit entry `request_cancelled` has the
+  new field `app_id` for the call of an app.
+
 ### Fixed
 
 - The broker can end the launches of a trusted app with the role `launcher`. The documented grants of 0.39.0

@@ -9,7 +9,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sqlx::Row as _;
 use warden_broker_proto::operation::Principal;
-use warden_broker_proto::{AppName, Id};
+use warden_broker_proto::{AppName, Id, SessionLabel};
 
 use crate::AppState;
 use crate::agents::key_hash;
@@ -18,7 +18,9 @@ use crate::audit::{AuditError, AuditEvent};
 use crate::launcher::enrolment;
 use crate::operation::{is_closed, is_launcher, live_app_lease};
 use crate::requests::launches::Ending;
-use crate::requests::{RequestError, WriteTx, begin_recorded, commit_recorded, parse};
+use crate::requests::{
+    ActingApp, NamedCall, RequestError, WriteTx, begin_recorded, commit_recorded, parse,
+};
 use crate::signed::has_signing_headers;
 
 /// The scheme of `Authorization` for a credential of a launch.
@@ -35,14 +37,28 @@ pub(super) const PREFIX: &str = "wdl_";
 /// only [`AppLaunch::confirm`] makes.
 ///
 /// Whoever shows no credential of a launch gets 401, without being told what was wrong with it.
-pub(in crate::api) struct AppLaunch {
+pub(crate) struct AppLaunch {
     launch: AnyLaunch,
     project: Id,
+    labels: Labels,
     end_before: i64,
 }
 
+/// What its app said of a launch when it registered it, which it cannot change since.
+struct Labels {
+    session: Id,
+    /// The name of the project, for the owner.
+    of_project: SessionLabel,
+    /// The name of the session, for the owner.
+    of_session: SessionLabel,
+}
+
+/// Extractor: as [`AnyLaunch`], but its app must still be a launcher. Only for what it learns of the
+/// calls that the launch asked for: what became of them stays true once the launch is over.
+pub(super) struct KnownLaunch(pub(super) AnyLaunch);
+
 /// Extractor: which launch the credential is of, also if that is over or not enrolled any more.
-/// Only for what ends the launch.
+/// Only for what ends the launch or a call of it.
 pub(super) struct AnyLaunch {
     app: Id,
     name: AppName,
@@ -60,6 +76,23 @@ impl AnyLaunch {
     /// How the ledger names its app.
     pub(super) fn principal(&self) -> Principal {
         Principal::Launcher(self.app.clone())
+    }
+
+    /// Its app, as whoever makes or withdraws a request.
+    pub(super) fn app(&self) -> ActingApp {
+        ActingApp {
+            id: self.app.clone(),
+            name: self.name.clone(),
+        }
+    }
+
+    /// The call that `operation` is, if this launch asked for it.
+    pub(super) fn call(&self, operation: Id) -> NamedCall {
+        NamedCall {
+            app: self.app.clone(),
+            generation: self.generation.clone(),
+            operation,
+        }
     }
 
     /// The name of its app.
@@ -95,9 +128,36 @@ pub(super) struct Confirmed {
 }
 
 impl AppLaunch {
-    /// When its lease ended as it was read, for an answer that changes nothing.
-    pub(super) const fn end_before(&self) -> i64 {
+    /// When its lease ended as it was read. It can have been renewed or ended since.
+    pub(crate) const fn end_before(&self) -> i64 {
         self.end_before
+    }
+
+    /// Its app, as whoever makes a request.
+    pub(crate) fn app(&self) -> ActingApp {
+        self.launch.app()
+    }
+
+    /// Which launch of the app it is.
+    pub(crate) const fn generation(&self) -> &Id {
+        &self.launch.generation
+    }
+
+    /// The session that it is of.
+    pub(crate) const fn session(&self) -> &Id {
+        &self.labels.session
+    }
+
+    pub(crate) const fn project(&self) -> &Id {
+        &self.project
+    }
+
+    pub(crate) const fn project_label(&self) -> &SessionLabel {
+        &self.labels.of_project
+    }
+
+    pub(crate) const fn session_label(&self) -> &SessionLabel {
+        &self.labels.of_session
     }
 
     /// Check the launch again in a write transaction of its own, by the time after the wait for
@@ -241,6 +301,7 @@ fn shown(parts: &Parts) -> Option<String> {
 struct Found {
     launch: AnyLaunch,
     project: Id,
+    labels: Labels,
     end_before: i64,
     /// Its app is no launcher.
     has_no_role: bool,
@@ -254,6 +315,7 @@ async fn find(parts: &Parts, state: &AppState, now: i64) -> Result<Found, Refuse
     let hash = shown(parts).ok_or_else(unauthorized)?;
     let row = sqlx::query(concat!(
         "SELECT t.id, t.name, l.generation, l.project, l.confirmed_before,
+             l.session_id, l.project_label, l.session_label,
              l.confirmed_before <= $2 AS is_lapsed, l.started <= $2 AS has_begun, ",
         is_closed!("l"),
         " AS was_closed, NOT ",
@@ -280,6 +342,11 @@ async fn find(parts: &Parts, state: &AppState, now: i64) -> Result<Found, Refuse
                 was_closed: row.try_get("was_closed")?,
             },
             project: parse(&row, "project")?,
+            labels: Labels {
+                session: parse(&row, "session_id")?,
+                of_project: parse(&row, "project_label")?,
+                of_session: parse(&row, "session_label")?,
+            },
             end_before: row.try_get("confirmed_before")?,
             has_no_role: row.try_get("has_no_role")?,
             is_lapsed: row.try_get("is_lapsed")?,
@@ -296,6 +363,18 @@ impl FromRequestParts<AppState> for AnyLaunch {
         // Which launch it is does not depend on the time.
         let found = find(parts, state, state.clock.now()).await?;
         Ok(found.launch)
+    }
+}
+
+impl FromRequestParts<AppState> for KnownLaunch {
+    type Rejection = Refused;
+
+    async fn from_request_parts(parts: &mut Parts, state: &AppState) -> Result<Self, Refused> {
+        let found = find(parts, state, usable_now(state)?).await?;
+        if found.has_no_role {
+            return Err(launch_over());
+        }
+        Ok(Self(found.launch))
     }
 }
 
@@ -329,7 +408,29 @@ impl FromRequestParts<AppState> for AppLaunch {
         Ok(Self {
             launch,
             project,
+            labels: found.labels,
             end_before: found.end_before,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::http::Request;
+
+    use super::*;
+
+    /// The route refuses a signed request before it gets here, so only this tells that the
+    /// credential itself is not taken beside a header of one.
+    #[test]
+    fn a_credential_beside_a_signing_header_is_not_shown() {
+        let random = URL_SAFE_NO_PAD.encode([7_u8; 32]);
+        let request =
+            Request::builder().header(AUTHORIZATION, format!("{SCHEME} {PREFIX}{random}"));
+        let (mut parts, ()) = request.body(()).unwrap().into_parts();
+        assert!(shown(&parts).is_some());
+        let agent = "desk-app".parse().unwrap();
+        parts.headers.insert("warden-agent", agent);
+        assert!(shown(&parts).is_none());
     }
 }

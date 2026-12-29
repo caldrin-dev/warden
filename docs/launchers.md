@@ -4,18 +4,17 @@ A launcher is a [trusted app](trusted-apps.md) with the role `launcher`: a progr
 says which session and project a call comes from. Warden will believe it about that, and about nothing else.
 It approves nothing and makes no rule.
 
-**For now a launcher can ask for no access.** Warden stores what each one may ask for, and a launcher can
-register a launch only for a project on that list. This page is about the list, the enrolment, and about
-[launches](#launches).
+**For now a launcher gets no access.** It can [ask you for a call](#asking-for-a-call), [watch and withdraw
+it](#watching-and-withdrawing-a-call), but you cannot approve one yet. Warden stores what each launcher may ask for, and a launcher can register a launch only for a project on
+that list. This page is about the list, the enrolment, and about [launches](#launches).
 
 It is not about [`warden launch`](agent-usage.md#standalone-launcher), which an agent uses with [policies of its
 own](postgres.md#trusted-launchers).
 
 ## Calls
 
-A **call** is one action that a launcher will ask warden to make for a launch, the first kind a call of
-GitHub's API. **No route creates one yet.** The broker already stores it as a request, and shows it wherever
-it shows requests:
+A **call** is one action that a launcher asks warden to make for a launch, the first kind a call of GitHub's
+API. **Nobody can approve one yet.** The broker stores it as a request, and shows it wherever it shows requests:
 
 - **Pending**, while it waits: the app and the repository, the method and path, whether it can modify
   anything, and the app's reason. You can deny it. You cannot approve it yet: its approval page is titled
@@ -25,7 +24,8 @@ it shows requests:
 - **History**, afterwards, and filtered by the app's name. "Trusted app" stands with that name. It shows the
   repository, method, path, permissions and project label. The query and the body are not kept.
 
-Removing the app cancels its calls that wait. One whose stored request is too damaged to say its launch stays on
+The launcher can withdraw its call, and a call also ends [in other ways](#watching-and-withdrawing-a-call). Removing the
+app cancels its calls that wait. One whose stored request is too damaged to say its launch stays on
 Pending until you deny it or it expires.
 
 It is the app's request and no agent's: no agent sees it, also not one with the app's name. `POST /v1/requests`
@@ -52,8 +52,7 @@ name, and `app_id` is its ID.
    ```
 
 The role says for how long you trust the app, and the enrolment what it may ask for. Neither gives access.
-Once a launcher can ask for something, a call outside its enrolment will be refused without asking you. One
-inside it will still need your approval or a rule.
+A call outside its enrolment is refused without asking you. One inside it waits for your answer.
 
 ## The enrolment
 
@@ -88,7 +87,8 @@ In the order of the list, the app may ask to:
 
 The kind `github` means what a delegate's `github` right means: the [GitHub calls that Warden
 classifies](native-controller.md#operator-setup) as needing that one right, not every call that GitHub would
-take with it. The fixed limits of a delegate's `push` will hold for a launcher too: one branch update that
+take with it. A right covers exactly itself: `issues:write` does not cover a call that needs `issues:read`, so
+enrol each right that the launcher's calls need. The fixed limits of a delegate's `push` will hold for a launcher too: one branch update that
 deletes nothing, no tags, not the default branch, not protected branches, no branch rules and no push options.
 
 [What a launcher may ask for](trusted-apps.md#what-a-launcher-may-ask-for) has the rules for each field, the
@@ -147,8 +147,9 @@ It fails for a controller that is unknown or revoked: what you revoked is not ha
 ## Launches
 
 A launch is one run of one session: the app tells warden "this is session X of project Y, run by this tool",
-and gets a credential for it. **A launch gives no access.** Today its credential renews and closes it, and
-does nothing else. No call of a launch asks for anything yet, so none is judged.
+and gets a credential for it. **A launch gives no access.** Its credential renews and closes it, and has warden
+[describe a call](#describing-a-call), [ask you for it](#asking-for-a-call), and [say what became of
+it](#watching-and-withdrawing-a-call).
 
 [The agent protocol](agent-protocol.md#launches-of-a-trusted-app) has the fields, the answers and the errors.
 
@@ -217,22 +218,25 @@ Three limits hold for the launches of each app, and a registration beyond one is
   so an app meets this limit only if that is held up.
 
 Looking up what a project may reach costs 1Password a read for each item, and approvals and signing need 1Password
-too. So three more limits hold, with the same answer, before anything is read:
+too. [Asking for a call](#asking-for-a-call) reads it as well. So three more limits hold, for registrations and new
+calls together, with the same answer, before anything is read:
 
-- **2 registrations of one app at once** while warden looks up what their projects may reach. An app that starts many
-  sessions registers them two at a time, or tries again after a `429`.
-- **4 registrations of all apps at once**, in the same way.
-- **1,024 lookups of one app in 15 minutes**, also for registrations that failed, or that the app gave up. An app whose
-  registrations work never meets this limit before that of 1,024 registrations. It is kept in memory, so a restart
-  of warden begins it anew.
+- **2 registrations or calls of one app at once** while warden reads for them. An app that starts many sessions
+  registers them two at a time, or tries again after a `429`.
+- **4 of all apps at once**, in the same way.
+- **1,024 lookups of one app in 15 minutes**, also for registrations and calls that failed, or that the app gave up.
+  Calls and registrations share this count, and an app may ask for 128 new calls a minute: one that asks and
+  withdraws at that rate reaches it in 8 minutes, and can then register no session until lookups are older than
+  15 minutes. An app that asks for no calls and whose registrations work never meets this limit before that of
+  1,024 registrations. It is kept in memory, so a restart of warden begins it anew.
 
 ### The credential
 
 The answer to the registration holds the credential, `wdl_` and 43 more characters.
 
 - **It is shown once.** Warden stores only its SHA-256 digest, and cannot give it back.
-- **Keep it like a password.** Whoever holds it acts as that launch. Today that means renewing and closing it.
-  Once a launch can ask for something, whoever holds it will make that launch's calls.
+- **Keep it like a password.** Whoever holds it acts as that launch: they renew and close it, have calls described,
+  ask you for calls in its name, and watch and withdraw those.
 - It is of one launch. It opens no other launch and no other call of warden.
 - If it is lost, also because the answer never arrived, let the lease run out and register a new generation.
 
@@ -241,6 +245,126 @@ The app sends it in a header, without a signature:
 ```text
 Authorization: WardenLaunch wdl_<the rest of the credential>
 ```
+
+### Describing a call
+
+Before an app can ask for a call, it has to say what the call does, in the very words that warden will show you.
+It gets them from warden: `POST /v1/launch/describe`, with the credential and the exact bytes of the call, answers
+with the repository, the call and the SHA-256 of the bytes. The app keeps the bytes, and [asks for the
+call](#asking-for-a-call) with the answer.
+
+```text
+{"repository":"example/service","method":"POST","path":"/repos/example/service/issues",
+ "body_b64":"eyJ0aXRsZSI6Ik5pZ2h0bHkgYnVpbGQgZmFpbGVkIn0="}
+```
+
+- **Warden finds out which permissions the call needs**, from its method, path and body. An app cannot name them:
+  a field for them is refused.
+- It takes the calls that [a native controller can have classified](native-controller.md#operator-setup), and refuses
+  the others.
+- The body in the answer is the one that GitHub would get: the same JSON, written by warden without spaces between its
+  parts and with the fields of each object in alphabetical order. Of a field that is there twice, only the last counts.
+  A GraphQL query is written anew too.
+- A body that is longer than 8,192 bytes, or that [could hide
+  something](proxy-operation.md#when-a-body-is-shown-as-text), has only its size and its SHA-256.
+- **GitHub answers as JSON only.** You would not be shown an `accept` that asks for a diff, a patch or a raw file, so a
+  call with one is refused with `400` and the code `media_type`. Leave `accept` out.
+- It changes nothing: it asks nobody, reads nothing from 1Password, and leaves no request and no entry in the audit log.
+  It does not say whether the project is enrolled for the call either.
+
+[The agent protocol](agent-protocol.md#describing-a-call) has the fields, the limits and the errors.
+
+### Asking for a call
+
+`POST /v1/launch/create`, with the credential, takes that answer and two more fields: the `generation` of the launch,
+and a `nonce`, a new random ID that names the call. The answer has `status`:
+
+- `waiting`: you are notified, once. It has the IDs of the request and the operation, the request's fingerprint, and
+  `expires_at`. That is when a request ends that nobody answers, or the end of the lease as it was then, if that is
+  sooner.
+- `refused`, with the reason `not_enrolled`: the project may not ask for this call. Nobody is notified.
+
+**A nonce is worth one call.** The same call with the same nonce gets the same answer while it waits, and notifies nobody
+again. The project, the labels and the ID of the repository that you are shown are the broker's own, and not in
+the body. The project's enrolment must cover each right of the call exactly: `issues:write` does not cover
+`issues:read`.
+
+**Expect `busy` for calls asked for at once.** Warden reads for at most 2 of one app at a time, so a launcher that
+sends 8 together gets `429` for most of them. It sends each again, with the same nonce. There is no `Retry-After`.
+
+| Status and code | Why |
+| --- | --- |
+| `400` `invalid` | The body is not a call as warden describes it, is longer than 64 KiB or takes longer than 15 seconds to arrive, or has the ID of something else as its nonce |
+| `400` `not_configured` | Warden has no [GitHub App](github-app.md) to make the call with. Asking again changes nothing |
+| `401` `unauthorized` | No credential that warden knows, or more than [the credential](#the-credential) |
+| `403` `denied` | Warden does not take this call, its permissions or its body are not what warden finds, or a body that is not shown is larger than can be sent |
+| `403` `not_enrolled` | Nothing is enrolled for the project any more. This comes before the body is read, so also for a nonce that was used before |
+| `404` `not_found` | The generation is not the one of the credential |
+| `409` `conflict` | The nonce names another call of the app, also one of another launch |
+| `409` `decided` | The call with this nonce does not wait any more. Ask again with a new one |
+| `410` `launch_over` | The launch ended, or the app is no launcher any more |
+| `429` `busy` | A limit below is reached, which `error` names |
+| `503` `unavailable` | Nothing was stored, also while warden's clock is unusable or the secret backend fails or takes longer than 20 seconds. Ask again |
+| `503` `unconfirmed` | The database did not say whether the call was stored. Ask again with a new nonce |
+
+The limits, each with `429` `busy`:
+
+- **8 calls of one launch** wait, counting those that are still being asked for.
+- **128 calls of one app, or 8 MiB of them,** wait.
+- **128 new calls of one app in a minute**, also those that failed. A call refused with `429` does not count.
+- **2 registrations or calls of one app being read for**, 4 of all apps, and [1,024 lookups in 15
+  minutes](#registering).
+- **16 bodies of one app being read**, and 8 MiB of them for all apps.
+
+Only calls of the app count, and none of an agent. The audit log has calls refused for the enrolment or a limit, other
+than that of the bodies, as `calls_refused`: the first in a minute, and the count of the rest, in the fields
+`not_enrolled`, `waiting` (the 8 of a launch), `room` (the calls that warden holds for the app), `lookups` and `rate`.
+
+If the body has only its size and SHA-256, the broker does not have the bytes yet, and takes the launcher's word
+until they arrive: the fields of a REST call are not checked, and the permissions of a GraphQL call are those that
+the app states. Such a body is at most 256 KiB for a REST call and 1.5 MiB for GraphQL.
+
+### Watching and withdrawing a call
+
+`POST /v1/launch/status` says where a call stands, and `POST /v1/launch/cancel` withdraws one that waits. Both take the
+credential, the `generation` of the launch and the ID of the `operation` that `create` gave, and answer alike:
+
+```text
+{"generation":"22222222222222222222222222222222","operation":"33333333333333333333333333333333","wait":30}
+
+{"status":"cancelled","request":"44444444444444444444444444444444",
+ "ended":{"by":"agent","reason":"the launcher withdrew it"}}
+```
+
+With `wait`, 0 to 30 seconds, `status` answers once something changes or the time is over. Without it, it answers at once.
+`cancel` ignores it. 4 status calls of one launch can wait at a time, and 16 of one app; one more gets `429` `busy`, and
+counts as listening. Both routes refuse a body that is not such a request with `400` `invalid`, and a missing or wrong
+credential with `401` `unauthorized`.
+
+| `status` | `ended.by` | What happened |
+| --- | --- | --- |
+| `pending` | | It waits for you |
+| `denied` | `owner` | You denied it |
+| `expired` | `no answer` | Nobody answered in time: by the end of the time that any request waits, or of the lease as it was when the app asked, whichever is sooner |
+| `cancelled` | `agent` | The launcher withdrew it. The word is that of the agents' requests |
+| `cancelled` | `caller timeout` | The launcher asked where the call stands, and then not for two minutes |
+| `cancelled` | `launch closed`, `launch not renewed` | Its launch ended |
+| `cancelled` | `broker restarted` | Warden restarted, and does not hold the call any more. The launch goes on, so ask again with a new nonce |
+| `cancelled` | `not notified` | Warden could not notify you |
+
+**A launcher that wants an answer keeps asking.** Once it has asked for the first time, the call ends two minutes after
+the last `status`, also if that waited. One that it never asked about waits until it expires.
+
+- Withdrawing the same call again gives the same answer. One that you decided stays as it is.
+- A call that ended gives its place back, for the limits of 8 and 128 that wait. You cannot answer it any more.
+- **Both work after the launch ended**, so that the launcher learns what became of its calls, and also when the project is
+  not enrolled any more. An app without the role gets `410` `launch_over` from `status`. Withdrawing works without the role
+  too, and when warden's clock or audit log is unusable.
+- `404` `not_found` is the one answer for a call of another launch, of another app or of an agent, and for one that never
+  was.
+- `503` `unconfirmed` from `cancel` means that the call may have been withdrawn: `status` says so.
+- `503` `unavailable` means that warden could not tell or change anything: try again. `status` also answers it while
+  warden's clock is unusable.
 
 ### The lease
 

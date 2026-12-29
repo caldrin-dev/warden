@@ -7,16 +7,22 @@
 //!   their number per agent. A body beyond any of these is a 503.
 //! - [`AppLookups`]: what trusted apps have the secret backend read, at once
 //!   and lately. A lookup beyond that is a 429.
+//! - [`AppBodies`] and [`LaunchWaits`]: the bodies that trusted apps send for the
+//!   calls of their launches, and their status calls in flight. One more is a 429.
 //!
 //! The listeners' connection caps are in [`crate::serve`].
 
 use std::collections::HashMap;
+use std::hash::Hash;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use warden_broker_proto::AgentName;
 
 mod app_lookups;
+mod of_apps;
+
+pub use self::of_apps::{AppBodies, AppBody, LaunchWait, LaunchWaits, MAX_WAITS_PER_LAUNCH};
 
 pub use self::app_lookups::{
     AppLookup, AppLookups, LOOKUP_WINDOW, LOOKUPS, LOOKUPS_PER_APP, LookupsFull, RECENT_LOOKUPS,
@@ -73,55 +79,55 @@ impl Default for ApiLoad {
     }
 }
 
-/// How much of something each agent holds, at most `max_per_agent`. An agent
-/// that holds nothing takes no memory.
+/// How much of something each holder has, such as an agent, at most `max_each`.
+/// One that holds nothing takes no memory.
 #[derive(Clone, Debug)]
-struct AgentCounts {
-    max_per_agent: usize,
-    held: Arc<Mutex<HashMap<AgentName, usize>>>,
+struct Counts<K: Eq + Hash> {
+    max_each: usize,
+    held: Arc<Mutex<HashMap<K, usize>>>,
 }
 
-/// What an agent took from [`AgentCounts`], given back when dropped.
+/// What a holder took from [`Counts`], given back when dropped.
 #[derive(Debug)]
-struct AgentCount {
-    held: Arc<Mutex<HashMap<AgentName, usize>>>,
-    agent: AgentName,
+struct Count<K: Eq + Hash> {
+    held: Arc<Mutex<HashMap<K, usize>>>,
+    holder: K,
     amount: usize,
 }
 
-impl AgentCounts {
-    fn new(max_per_agent: usize) -> Self {
+impl<K: Eq + Hash + Clone> Counts<K> {
+    fn new(max_each: usize) -> Self {
         Self {
-            max_per_agent,
+            max_each,
             held: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
-    /// Take `amount` for `agent`, or `None` if that is more than it has left.
-    fn try_take(&self, agent: &AgentName, amount: usize) -> Option<AgentCount> {
+    /// Take `amount` for `holder`, or `None` if that is more than it has left.
+    fn try_take(&self, holder: &K, amount: usize) -> Option<Count<K>> {
         // Every update is a single insertion or subtraction, so the counts
         // stay consistent even if a holder panicked while holding the lock.
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        let count = held.get(agent).copied().unwrap_or(0).checked_add(amount)?;
-        if count > self.max_per_agent {
+        let count = held.get(holder).copied().unwrap_or(0).checked_add(amount)?;
+        if count > self.max_each {
             return None;
         }
-        held.insert(agent.clone(), count);
-        Some(AgentCount {
+        held.insert(holder.clone(), count);
+        Some(Count {
             held: Arc::clone(&self.held),
-            agent: agent.clone(),
+            holder: holder.clone(),
             amount,
         })
     }
 }
 
-impl Drop for AgentCount {
+impl<K: Eq + Hash> Drop for Count<K> {
     fn drop(&mut self) {
         let mut held = self.held.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(count) = held.get_mut(&self.agent) {
+        if let Some(count) = held.get_mut(&self.holder) {
             *count = count.saturating_sub(self.amount);
             if *count == 0 {
-                held.remove(&self.agent);
+                held.remove(&self.holder);
             }
         }
     }
@@ -129,20 +135,20 @@ impl Drop for AgentCount {
 
 /// Counts the status long-polls each agent has waiting.
 #[derive(Clone, Debug)]
-pub struct WaitSlots(AgentCounts);
+pub struct WaitSlots(Counts<AgentName>);
 
 /// A waiting long-poll's place, given back when dropped.
 #[derive(Debug)]
 pub struct WaitSlot {
     // Only held, for its drop.
-    _count: AgentCount,
+    _count: Count<AgentName>,
 }
 
 impl WaitSlots {
     /// Slots for at most `max_per_agent` waits per agent.
     #[must_use]
     pub fn new(max_per_agent: usize) -> Self {
-        Self(AgentCounts::new(max_per_agent))
+        Self(Counts::new(max_per_agent))
     }
 
     /// Take a place for one of `agent`'s waits, or `None` if it already has
@@ -161,8 +167,8 @@ impl WaitSlots {
 /// claims, so those counted are enrolled ones.
 #[derive(Clone, Debug)]
 pub struct BodyShares {
-    bytes: AgentCounts,
-    reads: AgentCounts,
+    bytes: Counts<AgentName>,
+    reads: Counts<AgentName>,
 }
 
 /// One body's place among those its agent may have read at once, given back
@@ -170,14 +176,14 @@ pub struct BodyShares {
 #[derive(Debug)]
 pub struct BodyPlace {
     // Only held, for its drop.
-    _count: AgentCount,
+    _count: Count<AgentName>,
 }
 
 /// One body's part of its agent's share, given back when dropped.
 #[derive(Debug)]
 pub struct BodyShare {
     // Only held, for its drop.
-    _count: AgentCount,
+    _count: Count<AgentName>,
 }
 
 impl BodyShares {
@@ -186,8 +192,8 @@ impl BodyShares {
     #[must_use]
     pub fn new(bytes: usize) -> Self {
         Self {
-            bytes: AgentCounts::new(bytes.div_ceil(BUDGET_UNIT)),
-            reads: AgentCounts::new(MAX_UNVERIFIED_BODIES_PER_KEY),
+            bytes: Counts::new(bytes.div_ceil(BUDGET_UNIT)),
+            reads: Counts::new(MAX_UNVERIFIED_BODIES_PER_KEY),
         }
     }
 

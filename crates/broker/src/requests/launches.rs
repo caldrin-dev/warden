@@ -3,6 +3,8 @@
 //! Its launcher ends it, or the sweep does once its lease is over, or once its trusted app is no
 //! launcher any more.
 
+use std::collections::HashSet;
+
 use sqlx::{PgConnection, Row as _, postgres::PgRow};
 use warden_broker_proto::operation::Principal;
 use warden_broker_proto::{AgentName, Id};
@@ -213,6 +215,7 @@ impl Requests {
     /// Storage failures.
     pub async fn sweep_launches(&self) -> Result<usize, RequestError> {
         self.forget_revoked_agents().await?;
+        self.forget_closed_apps().await;
         self.note_approvals().await?;
         let Some(now) = self.clock.usable_now() else {
             return Ok(0);
@@ -295,6 +298,50 @@ impl Requests {
             }
         }
         Ok(())
+    }
+
+    /// Forget the calls of apps whose launch another process ended, such as the one that removes an
+    /// app: this one still holds them. Whoever waits for one of them is told. If this fails, it is
+    /// logged and holds up nothing else, and the next call tries it again.
+    async fn forget_closed_apps(&self) {
+        let held = self.reviews.app_launches();
+        if held.is_empty() {
+            return;
+        }
+        match self.closed_of(held.keys()).await {
+            Ok(closed) => held
+                .iter()
+                .filter(|(launch, _)| closed.contains(*launch))
+                .flat_map(|(_, requests)| requests)
+                .for_each(|request| self.publish_ended(request)),
+            Err(e) => {
+                tracing::error!(error = %e, "the calls of launches that are over may still be held");
+            }
+        }
+    }
+
+    /// Those of `launches` that were ended, each the ID of an app and a generation.
+    async fn closed_of(
+        &self,
+        launches: impl Iterator<Item = &(Id, Id)>,
+    ) -> Result<HashSet<(Id, Id)>, RequestError> {
+        let (apps, generations): (Vec<&str>, Vec<&str>) = launches
+            .map(|(app, generation)| (app.as_str(), generation.as_str()))
+            .unzip();
+        let closed = sqlx::query(
+            "SELECT held.app, held.generation
+             FROM unnest($1::text[], $2::text[]) AS held (app, generation)
+             JOIN proxy_closed c
+               ON c.principal = 'launcher:' || held.app AND c.generation = held.generation",
+        )
+        .bind(apps)
+        .bind(generations)
+        .fetch_all(&self.pool)
+        .await?;
+        closed
+            .iter()
+            .map(|row| Ok((parse(row, "app")?, parse(row, "generation")?)))
+            .collect()
     }
 
     async fn forget_revoked_agents(&self) -> Result<(), RequestError> {

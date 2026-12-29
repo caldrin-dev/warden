@@ -16,8 +16,9 @@ pub const LOOKUPS: usize = 4;
 /// The time in which [`RECENT_LOOKUPS`] counts, in seconds: that of the lease of a launch.
 pub const LOOKUP_WINDOW: i64 = 900;
 
-/// The most lookups that one app begins in [`LOOKUP_WINDOW`], whatever became of them. As many as
-/// it can register launches in that time, so an app whose registrations work never meets this limit
+/// The most lookups that one app begins in [`LOOKUP_WINDOW`], whatever became of them: one for each
+/// launch that it registers and for each call that it asks for. As many as it can register launches
+/// in that time, so an app that asks for no calls and whose registrations work never meets this limit
 /// first.
 pub const RECENT_LOOKUPS: usize = 1024;
 
@@ -41,14 +42,28 @@ pub struct AppLookup {
     app: Id,
 }
 
-/// Why an app may not begin a lookup now.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Why an app may not begin a lookup now, in the words that it is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum LookupsFull {
     /// It has [`LOOKUPS_PER_APP`] under way.
+    #[error(
+        "{} registrations or calls of the launcher are being prepared: try again once one is \
+         answered",
+        LOOKUPS_PER_APP
+    )]
     App,
     /// All apps together have [`LOOKUPS`] under way.
+    #[error(
+        "too many registrations and calls of all launchers are being prepared: try again in a moment"
+    )]
     Broker,
     /// It began [`RECENT_LOOKUPS`] in the last [`LOOKUP_WINDOW`].
+    #[error(
+        "the launcher tried to register a launch or to ask for a call {} times in the last {} \
+         seconds: try again later",
+        RECENT_LOOKUPS,
+        LOOKUP_WINDOW
+    )]
     Window,
 }
 

@@ -15,6 +15,16 @@ pub(crate) fn summary(access: &CallAccess) -> String {
 /// All that is known of the call once the broker does not hold it any more, for the details of a
 /// card that names its app.
 pub(crate) fn kept(access: &CallAccess) -> Html {
+    details(access, "Its query and its body are not kept.")
+}
+
+/// As [`kept`], for a call that waits. The broker holds its query and what it knows of its body.
+pub(crate) fn waiting(access: &CallAccess) -> Html {
+    details(access, "Its query and its body are not shown here.")
+}
+
+/// What the request of the call keeps, and what became of the `rest` of it.
+fn details(access: &CallAccess, rest: &str) -> Html {
     let CallAction::Github {
         method,
         path,
@@ -25,6 +35,6 @@ pub(crate) fn kept(access: &CallAccess) -> Html {
         div { "Call " code { bdi { (method) " " (path) } } }
         div { "Permission " code { bdi { (right.replace(',', ", ")) } } }
         div { "Project (from the launcher) " bdi.said { (access.project_label) } }
-        div { "Its query and its body are not kept." }
+        div { (rest) }
     }
 }

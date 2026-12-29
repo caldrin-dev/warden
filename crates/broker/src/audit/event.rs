@@ -19,7 +19,7 @@ pub use self::github_token::{
     GithubGrantUnusedEnded, GithubRepositoriesResolved, GithubTokenGrantReplaced,
     GithubTokenMinted, GithubTokenRefusalsHeld, GithubTokenRefused, GithubUnscopedEnded,
 };
-pub use self::launcher::{LaunchRegistered, LaunchRenewed, LauncherEnrolment};
+pub use self::launcher::{CallsRefused, LaunchRegistered, LaunchRenewed, LauncherEnrolment};
 pub use self::operation::{
     NativeClosed, NativeCommitSigned, NativeOperation, NativeRefusalsHeld, ProxyOperation,
 };
@@ -270,12 +270,15 @@ pub enum AuditEvent {
         /// Name of the channel that delivered the notification.
         channel: String,
     },
-    /// An agent withdrew its own pending request.
+    /// An agent or a trusted app withdrew its own pending request.
     RequestCancelled {
         /// Request id.
         id: Id,
-        /// The agent that made and cancelled it.
+        /// The agent that made and cancelled it, or the trusted app by its name.
         agent: AgentName,
+        /// The ID of the trusted app, as in `request_created`. Absent when it was an agent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app_id: Option<Id>,
     },
     /// The broker cancelled a pending request.
     RequestEnded {
@@ -670,6 +673,9 @@ pub enum AuditEvent {
     LaunchRegistered(LaunchRegistered),
     /// The lease of such a launch was renewed.
     LaunchRenewed(LaunchRenewed),
+    /// Calls that a trusted app asked for were refused, and the owner was not asked. Written for the
+    /// first refusal, then at most once a minute.
+    CallsRefused(CallsRefused),
     /// A proxy operation changed state. The request bytes stay out of the log.
     ProxyOperation(ProxyOperation),
     /// The Tailscale identity that warden makes for one approved call. Its token is never here.

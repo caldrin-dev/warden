@@ -158,7 +158,7 @@ macro_rules! select_history {
            CASE WHEN f.request_id IS NOT NULL THEN 'refused'
                 WHEN g.id IS NOT NULL AND g.revoked_at IS NOT NULL THEN 'revoked'
                 ELSE COALESCE(e.ended, r.status) END AS outcome,
-           r.ended_by, r.expires_at,
+           r.ended_by, r.expires_at, r.launcher_app IS NOT NULL AS of_app,
            r.status IN ('approved', 'revoked') AS was_approved, r.approver_device_id,
            (SELECT label FROM approver_devices WHERE id = r.approver_device_id) AS device_label,
            (SELECT app.name FROM approver_devices device JOIN trusted_apps app ON app.id = device.app_id

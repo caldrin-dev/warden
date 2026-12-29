@@ -24,6 +24,24 @@ const AT_ONCE: usize = 8;
 /// launcher must hear the refusal before it gives up.
 const LIMIT: Duration = Duration::from_secs(20);
 
+/// What `reading` found, unless it takes longer than [`LIMIT`]. It is given up then, with whatever
+/// place its caller holds for it.
+///
+/// # Errors
+/// Those of `reading`, and [`PolicyError::Unavailable`] if it is not done in time.
+pub(crate) async fn in_time<T>(
+    reading: impl Future<Output = Result<T, PolicyError>>,
+) -> Result<T, PolicyError> {
+    tokio::time::timeout(LIMIT, reading)
+        .await
+        .unwrap_or_else(|_| {
+            Err(PolicyError::Unavailable(format!(
+                "the reads for a launcher took more than {} s",
+                LIMIT.as_secs()
+            )))
+        })
+}
+
 /// The longest origin or host that is told. No host name is longer than 253 bytes.
 const MAX_PLACE: usize = 300;
 
@@ -159,15 +177,7 @@ pub(crate) async fn look_up(
                 .try_collect::<Vec<_>>(),
         )
     };
-    let (commit, services, ssh) =
-        tokio::time::timeout(LIMIT, reading)
-            .await
-            .unwrap_or_else(|_| {
-                Err(PolicyError::Unavailable(format!(
-                    "the lookups for a launch took more than {} s",
-                    LIMIT.as_secs()
-                )))
-            })?;
+    let (commit, services, ssh) = in_time(reading).await?;
     let mut left_out = Vec::new();
     let found = Lookups {
         services: Found::collect(services, &mut left_out),

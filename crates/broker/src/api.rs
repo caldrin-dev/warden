@@ -5,10 +5,10 @@
 //! bearer key (see [`AuthedAgent`]). `/v1/apps/self` and `/v1/approver/*`
 //! take a trusted app instead, and only that (`identity::TrustedApp`), the
 //! second with a role (`identity::WithRole`). `/v1/launch/register` and
-//! `/v1/launch/close` take an agent, or such an app with a role, and
-//! `/v1/launch/renew` the credential of an app's launch
-//! (`launch::auth::AppLaunch`), which also closes that launch. Every route
-//! refuses requests that came through Tailscale Funnel ([`refuse_funnel`]).
+//! `/v1/launch/close` take an agent, or such an app with a role.
+//! `/v1/launch/renew` and `/v1/launch/describe` take the credential of an app's
+//! launch (`launch::auth`), and `/v1/launch/{close,create,status,cancel}` take it
+//! as well as an agent. Every route refuses requests that came through Tailscale Funnel ([`refuse_funnel`]).
 
 use std::time::Duration;
 
@@ -29,7 +29,7 @@ use warden_broker_proto::release::MAX_MANIFEST_BYTES;
 
 use crate::AppState;
 use crate::identity::{AuthRejection, AuthedAgent, refuse_funnel, require_usable_clock};
-use crate::load::{ApiLoad, AppLookups, WaitSlots};
+use crate::load::{ApiLoad, AppLookups, LaunchWaits, WaitSlots};
 use crate::proxy::CallEnd;
 use crate::requests::{BACKEND_UNAVAILABLE, CLOCK_WRONG, KnownKinds, RequestError};
 use crate::signed;
@@ -55,7 +55,7 @@ const MANIFEST_BODY_LIMIT: usize = MAX_MANIFEST_BYTES * 2;
 
 /// Largest accepted body of a proxied call: a 1 MiB request body, base64
 /// encoded inside JSON with its headers.
-const PROXY_BODY_LIMIT: usize = 2 * 1024 * 1024;
+pub(crate) const PROXY_BODY_LIMIT: usize = 2 * 1024 * 1024;
 
 /// What the agent is told when the secret's policy no longer matches its
 /// grant (or the secret is gone).
@@ -177,7 +177,7 @@ fn launch_routes(
     Router::new()
         .route(
             "/v1/launch/register",
-            agent(post(launch::register), BODY_LIMIT).layer(Extension(lookups)),
+            agent(post(launch::register), BODY_LIMIT),
         )
         .route(
             "/v1/launch/renew",
@@ -186,21 +186,34 @@ fn launch_routes(
         )
         .route("/v1/launch/close", ending(post(launch::close), BODY_LIMIT))
         .route(
+            "/v1/launch/describe",
+            // As for a renewal. The route reads its body itself, within this room.
+            ending(post(launch::call::describe), PROXY_BODY_LIMIT)
+                .layer(Extension(launch::call::described_bodies())),
+        )
+        .route(
             "/v1/launch/create",
-            agent(post(launch::create), PROXY_BODY_LIMIT),
+            // An app's body is read within this room, once its credential is checked. The route
+            // checks the clock itself, to tell an app of it with a code.
+            ending(post(launch::call::create), PROXY_BODY_LIMIT)
+                .layer(Extension(launch::call::asked_bodies())),
         )
         .route(
             "/v1/launch/deploy",
             agent(post(launch::deploy), PROXY_BODY_LIMIT * 2),
         )
-        .route("/v1/launch/status", agent(post(launch::status), BODY_LIMIT))
+        .route(
+            "/v1/launch/status",
+            // As for asking for a call.
+            ending(post(launch::call::status), BODY_LIMIT).layer(Extension(waits.clone())),
+        )
         .route(
             "/v1/launch/stream/{digest}",
             agent(get(launch::stream), BODY_LIMIT).layer(Extension(waits)),
         )
         .route(
             "/v1/launch/cancel",
-            ending(post(launch::cancel), BODY_LIMIT),
+            ending(post(launch::call::cancel), BODY_LIMIT),
         )
         .route(
             "/v1/launch/abandon",
@@ -210,6 +223,8 @@ fn launch_routes(
             "/v1/launch/use",
             agent(post(launch::execute), PROXY_BODY_LIMIT),
         )
+        .layer(Extension(lookups))
+        .layer(Extension(LaunchWaits::default()))
 }
 
 /// All of them need the clock, also the removal: without it, nothing says which roles have ended.
@@ -262,7 +277,7 @@ async fn no_store(mut resp: Response) -> Response {
 }
 
 /// Why an API call failed, rendered as an [`ApiError`] body.
-enum Failure {
+pub(crate) enum Failure {
     /// A lifecycle error; see [`status_of`] for how it maps.
     Request(RequestError),
     /// A malformed call, already described for the agent.
@@ -313,7 +328,9 @@ const fn status_of(e: &RequestError) -> Option<StatusCode> {
         | RequestError::PasskeyOnly
         | RequestError::PasskeyEachTime => Some(StatusCode::CONFLICT),
         RequestError::AgentRevoked => Some(StatusCode::UNAUTHORIZED),
-        RequestError::Limited(_) => Some(StatusCode::TOO_MANY_REQUESTS),
+        RequestError::Limited(_) | RequestError::CallLimited(_) => {
+            Some(StatusCode::TOO_MANY_REQUESTS)
+        }
         RequestError::Unavailable(_)
         | RequestError::GithubUnavailable
         | RequestError::ReleaseUnavailable

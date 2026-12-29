@@ -147,7 +147,7 @@ an app register, renew and close launches of its own, for the projects that the 
 access.
 
 The broker can store one **call** of such an app among the requests: a method, path and permissions on one
-repository, for one launch. **No route creates one yet.** The owner sees it on Pending, Access and History
+repository, for one launch. **Nobody can approve one yet.** The owner sees it on Pending, Access and History
 under the app's name, and can deny it. It cannot be approved yet, as nothing holds the bytes that would be sent.
 Access lists an approved one, to revoke it, but nothing can approve one yet. It is no agent's: no agent can list,
 read or withdraw it, also not one with the app's name. Its entry `request_created` in the audit log has the
@@ -159,7 +159,12 @@ denied or expires, and it cannot be approved.
 
 Each [launch](launchers.md#launches) has a credential, which warden gives to the app once and stores only as a
 digest. Whoever holds it is that launch, without the app's key: they can close it, and keep it alive by
-renewing it. Once a launch can ask for something, they will make that launch's calls until the lease ends.
+renewing it. Until the lease ends they can ask the owner for [calls](launchers.md#asking-for-a-call) that the project is
+enrolled for, within limits, so they can have the owner notified. They can [see where the calls of that launch stand, and
+withdraw them](launchers.md#watching-and-withdrawing-a-call), also after it ended. A call of another launch, app or agent
+is answered as one that never was. They can also have warden [describe a GitHub call](launchers.md#describing-a-call) from its bytes. That reads no secret,
+calls nothing, stores nothing and gives nothing: it tells them which permissions warden finds in bytes that they have
+already. At most 8 MiB of such bytes are read at once for all launches, apart from what agents and delegates send.
 Removing the app, or its role `launcher`, ends all of its launches and their calls in the same transaction, also
 without the audit log.
 However often they renew it, that writes at most one audit entry a minute, and a renewal in between does not wait
@@ -173,26 +178,31 @@ target that the project is enrolled for, whatever the `list` field of the item s
 that the app is not enrolled for. For a project that may sign commits it also has the name, the email address and the
 public key of the commit signer, which every signed commit shows too. The answer never has a secret. The secret backend
 reads each item whole and gives warden's code for launches only these public parts: it derives the public key
-from the private one and wipes that before it answers. Once a launcher can ask for something, a stolen key will
-get for such a launch what the owner's saved rules allow. The launcher and whatever holds a credential must keep
+from the private one and wipes that before it answers. With a stolen key, someone can ask the owner for
+calls of such a launch. No saved rule answers one, and nobody can approve one yet. The launcher and whatever holds a credential must keep
 it as a password.
 
-Registrations share the secret backend with approvals and signing, so what a stolen key or a launcher in a loop can
-have it read is bounded:
+With such a credential, or a stolen key, someone can also have the owner notified. One app can have 128 new calls
+stored in a minute, and 1,024 in 15 minutes, which the limit on lookups below sets: about 98,000 a day, each with a
+notification of its own, as long as it withdraws calls to stay under the 8 of a launch. **Warden has no cap on these
+notifications yet.** Removing the app, or its role, stops them.
+
+Registrations and new calls share the secret backend with approvals and signing, so what a stolen key or a launcher in
+a loop can have it read is bounded. A launcher's calls can so use up the lookups that its own registrations need:
 
 - **One registration** looks up each name that the project is enrolled for once: at most 1,024, 8 at a time, for at
   most 20 seconds in all. With 1Password, one name costs the list of the items and the item itself, and a name of a
   Nomad cluster costs every Nomad item. The local backend reads its policy file again for each name. If the project
   may sign commits, the commit signing key is read too, with the SSH CA key and every release signing key to compare
   it with.
-- **At once**, one app has at most 2 registrations looked up, and all apps together 4. So 1Password is asked
-  for at most 32 names at a time, whatever the number of apps and connections. Two launchers can hold all 4
-  places, and warden then refuses the registrations of every other launcher. Only registrations are refused
-  for that, and you enrolled both apps and can remove them.
+- **At once**, one app has at most 2 registrations or calls looked up, and all apps together 4. A registration
+  reads up to 8 names at once and a call one, so 1Password is asked for at most 32 names at a time, whatever the
+  number of apps and connections. Two launchers can hold all 4 places, and warden then refuses the registrations and
+  calls of every other launcher. Only those are refused for that, and you enrolled both apps and can remove them.
 - **Over time**, one app begins at most 1,024 lookups in 15 minutes. Each counts from before its first read, also
-  if the backend then fails or the app hangs up, neither of which leaves a launch that would count.
+  if the backend then fails or the app hangs up, neither of which leaves a launch or a call that would count.
 
-A registration beyond these is refused with `429` before anything is read. The counts are in memory: a restart of
+A registration or call beyond these is refused with `429` before anything is read. The counts are in memory: a restart of
 warden forgets them, and the limits begin anew. An app that hangs up gives its place back at once. With the local
 backend, the reads of files that it had begun still end by themselves, so the limit of 32 does not hold there for an
 app that hangs up again and again. Only the limit over time bounds it: about 1,024 × 8 = 8,192 reads for each app in
@@ -202,8 +212,9 @@ commit signature. The limits do not stop a stolen key: remove the app for that.
 
 What a launcher may ask for is a [list that the operator
 enrols](trusted-apps.md#what-a-launcher-may-ask-for) on the server, by project and permission. It is there so
-that whoever has the key of a launcher can ask for nothing outside it, nor have the owner asked. For now
-it is read when a launch is registered and at each renewal: a launch of any other project is refused. No page
+that whoever has the key of a launcher can ask for nothing outside it, nor have the owner asked.
+It is read when a launch is registered, at each renewal and for each call that is asked for: a launch of any other
+project is refused, and so is a call outside the list. No page
 and no API call changes it: the service role can only read it, and the schema owner writes it. It cannot hold a sensitive GitHub permission or SSH as `root`. A permission on
 GitHub names the repository by its ID too, so that another repository that takes over the name is not meant.
 The list outlives the end of the role, and counts again when the owner approves the role again: the operator
@@ -810,14 +821,17 @@ the changes it records, so a change and its entries are committed together.
     | Proxied calls sent, per API grant | 10000 calls, 2 entries each (`proxy_call_started` and `proxy_call`) | about 7 MB (10000 × 680 bytes) | about 30 MB (20000 × 1.5 KB) |
     | Proxied calls refused before they start, per agent | 30 entries a minute, plus 1 `proxy_calls_refused_held` summary a minute | about 18 MB (44640 × 410 bytes) | about 67 MB (44640 × 1.5 KB) |
     | Calls of `warden launch` that a rule approved, per rule | 100000 calls (`WARDEN_LAUNCH_MAX_CALLS_PER_DAY`), 4 entries each when the call is sent and answered (`request_created` and three `proxy_operation`). A deployment counts once, and each of its up to 25 steps adds 3 more | about 190 MB (100000 × 1.9 KB) | about 450 MB (100000 × 4.5 KB, with the longest goal), for calls that are no deployment |
+    | Calls that trusted apps ask for, per app | 1024 in 15 minutes and 128 in a minute, 3 entries each (`request_created`, `notified` and the entry for how it ends); the lookups are counted in memory, so a restart begins them anew | about 100 MB (98304 × 1 KB) | about 200 MB (98304 × 2 KB, estimated from the longest path) |
+    | Calls of trusted apps that were refused (`calls_refused`), per app | 1 entry a minute, plus 1 `calls_refused` summary a minute | about 1 MB (2880 × 350 bytes) | about 1 MB (2880 × 400 bytes) |
     | Relay sessions started, per grant | 1000 sessions a UTC day (`WARDEN_RELAY_MAX_SESSIONS_PER_DAY`), counted before the start is recorded and not given back if the session then does not open, 2 entries each (`relay_session_started` and `relay_session_ended`) | about 1 MB (1000 × 940 bytes) | about 2 MB (1000 × 1.95 KB) |
     | Relay sessions refused after login, per grant | 30 entries a minute, plus 1 `relay_sessions_refused_held` summary a minute | about 13 MB (44640 × 290 bytes) | about 13 MB (44640 × 300 bytes) |
     | Relay logins refused, overall | 5 entries a minute per address (per /64 network for IPv6) and 10 overall, plus 1 `relay_logins_refused_held` summary a minute (its `peers` field at most 1025) | about 5 MB (15840 × 317 bytes) | about 5 MB (15840 × 330 bytes) |
 
     API and relay rules can issue repeated grants, so the
     per-grant figures multiply by all grants issued, and the refused-call
-    figure by the agents. An IPv4 address that arrives mapped into IPv6 counts as the IPv4
-    address. What the relay holds is kept in memory (at most 1024 addresses) and written once
+    figure by the agents, and those of trusted apps by the apps. The sizes of their entries are estimates: only
+    `request_created` was measured, at about 440 bytes for a short call. An IPv4
+    address that arrives mapped into IPv6 counts as the IPv4 address. What the relay holds is kept in memory (at most 1024 addresses) and written once
     its minute is over and at a clean shutdown, so a crash can lose up to about the last
     minute and a quarter of it. Revoking the agent stops every one of them. The bounds keep the log's growth
     to a rate an owner can watch, not to nothing: an owner still needs to watch the disk.

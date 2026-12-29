@@ -1,0 +1,194 @@
+//! A call that waits and that the broker holds, as the route makes it: nothing approves it, only its
+//! launch ends it, and whoever waits for it hears of any end.
+
+use super::*;
+use crate::approver_display::{challenge, screen, show};
+
+/// A new call of `launch`, and the token of the link to its page.
+async fn held(broker: &TestBroker, launch: &TestLaunch) -> (Id, RequestId, String) {
+    let (operation, request, link) = rung(broker, launch).await;
+    assert!(broker.holds_calls());
+    (operation, request, link)
+}
+
+/// How many calls were approved.
+async fn approved(broker: &TestBroker) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM proxy_operations")
+        .fetch_one(&broker.state().pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_held_call_cannot_be_approved() {
+    let broker = TestBroker::new().await;
+    broker.add_agent(AGENT).await;
+    let screen = screen(&broker, AGENT).await;
+    let mut passkey = broker.enroll_soft_passkey().await;
+    let ask = TestBroker::pi_request("Check disks", Window::M15);
+    let (_, other) = broker.create_request(AGENT, ask).await;
+    let (_, launch) = with_calls(&broker, "launch-app").await;
+    let (operation, request, link) = held(&broker, &launch).await;
+
+    let page = broker.get(&format!("/approve/{link}")).await;
+    assert!(!page.status.is_success(), "{}", page.body);
+    let begin = broker.begin_approval_for(&link, Window::M15, "").await;
+    assert_eq!(begin.status, StatusCode::BAD_REQUEST, "{}", begin.body);
+    // What the owner signs for another request does not approve it either.
+    let begin = broker.begin_approval(&other, Window::M15).await;
+    let (ceremony, credential) = TestBroker::sign(&mut passkey, &begin);
+    let finish = broker.finish_approval(&link, &ceremony, &credential).await;
+    assert!(finish.status.is_client_error(), "{}", finish.body);
+
+    let display = show(&broker, &screen, &request).await;
+    assert_eq!(display.status, StatusCode::BAD_REQUEST, "{}", display.body);
+    assert!(
+        display.body.contains("cannot be approved"),
+        "{}",
+        display.body
+    );
+    // A device gets no challenge without that display. The IDs of these two are made up, so they
+    // only show that the routes refuse what they never gave out.
+    let digest = Digest::of(b"a display");
+    let asked = json!({"device": Id::random(), "request": request, "window": "15m",
+                       "scope": "once", "display": digest});
+    let answer = challenge(&broker, &screen, &asked).await;
+    assert!(answer.status.is_client_error(), "{}", answer.body);
+    let decision = json!({"challenge": Id::random(), "signed_at": broker.clock.now(),
+                          "signature": "AAAA"});
+    let path = "/v1/approver/decisions";
+    let answer = screen.call(&broker, "POST", path, Some(&decision)).await;
+    assert!(answer.status.is_client_error(), "{}", answer.body);
+
+    assert_eq!(approved(&broker).await, 0);
+    assert_eq!(
+        told(&broker, &launch, &operation).await["status"],
+        "pending"
+    );
+    assert!(broker.holds_calls());
+    assert_eq!(broker.deny(&link).await.status, StatusCode::OK);
+    assert!(!broker.holds_calls());
+}
+
+/// The broker has the query and the body of a call that waits, so it does not say otherwise.
+#[tokio::test]
+async fn the_owner_is_told_what_is_not_shown_of_a_call() {
+    let broker = TestBroker::new().await;
+    let (_, launch) = with_calls(&broker, "desk-app").await;
+    let (_, _, link) = held(&broker, &launch).await;
+    let waits = "Its query and its body are not shown here.";
+    let over = "Its query and its body are not kept.";
+    let page = broker.get("/pending").await.body;
+    assert!(page.contains(waits), "{page}");
+    assert!(!page.contains(over), "{page}");
+    assert_eq!(broker.deny(&link).await.status, StatusCode::OK);
+    let page = broker.get("/history").await.body;
+    assert!(page.contains(over), "{page}");
+}
+
+/// Whoever shows more than the one credential could be anyone of them.
+#[tokio::test]
+async fn a_credential_beside_another_is_none() {
+    let broker = TestBroker::new().await;
+    let (launcher, launch) = with_calls(&broker, "desk-app").await;
+    let bearer = broker.add_agent("other-agent").await;
+    let asked = json!(launch.asking(&broker, &issue("a title")).await);
+    let (operation, _, _) = held(&broker, &launch).await;
+    let named = json!({"generation": launch.generation, "operation": operation});
+    let before = left(&broker).await;
+    for (path, body) in [(CREATE, &asked), (STATUS, &named), (CANCEL, &named)] {
+        let credential = launch.call("POST", path, body).headers()[header::AUTHORIZATION].clone();
+        let bearer = format!("Bearer {bearer}").parse().unwrap();
+
+        let bytes = body.to_string().into_bytes();
+        let mut signed = broker.signed_request(&launcher.app.key, "desk-app", "POST", path, bytes);
+        let headers = signed.headers_mut();
+        headers.insert(header::AUTHORIZATION, credential.clone());
+        let mut named_too = launch.call("POST", path, body);
+        let agent = "desk-app".parse().unwrap();
+        named_too.headers_mut().insert("warden-agent", agent);
+        let mut twice = launch.call("POST", path, body);
+        twice
+            .headers_mut()
+            .append(header::AUTHORIZATION, credential);
+        let mut with_bearer = launch.call("POST", path, body);
+        with_bearer
+            .headers_mut()
+            .append(header::AUTHORIZATION, bearer);
+        for (what, request) in [
+            ("signed", signed),
+            ("an agent's name", named_too),
+            ("twice", twice),
+            ("a bearer", with_bearer),
+        ] {
+            let answer = broker.api_send(request).await;
+            assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{path}: {what}");
+        }
+    }
+    assert_eq!(left(&broker).await, before);
+    let status = told(&broker, &launch, &operation).await;
+    assert_eq!(status["status"], "pending");
+}
+
+/// Withdrawing gives nothing, so an app that is no launcher any more may still do it.
+#[tokio::test]
+async fn a_call_can_be_withdrawn_without_the_role() {
+    let broker = TestBroker::new().await;
+    let (_, launch) = with_calls(&broker, "desk-app").await;
+    let (operation, request, _) = held(&broker, &launch).await;
+    let name = "desk-app".parse().unwrap();
+    let now = broker.clock.now();
+    let removed = remove_app(&broker.state().pool, &name, Some(AppRole::Launcher), now).await;
+    removed.unwrap();
+    let named = json!({"generation": launch.generation, "operation": operation});
+    let answer = launch.post(&broker, CANCEL, &named).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    // The end of the role ended it before.
+    assert_eq!(answer.json()["status"], "cancelled");
+    assert_eq!(answer.json()["request"], json!(request));
+    let none = Vec::<Value>::new();
+    assert_eq!(broker.audit_events("request_cancelled").await, none);
+}
+
+/// Another process ends the launch, and the sweep of this one tells whoever waits.
+#[tokio::test]
+async fn a_waiting_status_call_hears_of_a_launch_that_another_process_closed() {
+    let broker = TestBroker::new().await;
+    let (_, launch) = with_calls(&broker, "desk-app").await;
+    let (operation, request, _) = held(&broker, &launch).await;
+    let remove = async {
+        until_heard(&broker, &request).await;
+        let state = broker.state();
+        let (name, now) = ("desk-app".parse().unwrap(), broker.clock.now());
+        remove_app(&state.pool, &name, None, now).await.unwrap();
+        state.requests.sweep_launches().await.unwrap();
+    };
+    let still = StillClock::new();
+    let (answer, ()) = tokio::join!(waited(&broker, &launch, &operation, 30), remove);
+    drop(still);
+    assert_eq!(answer.json()["status"], "cancelled", "{}", answer.body);
+    assert!(!broker.holds_calls());
+}
+
+/// The first block of `kind` in `text` after `heading`, in one line.
+fn block(text: &str, heading: &str, kind: &str) -> String {
+    let (_, after) = text.split_once(heading).unwrap();
+    let (_, after) = after.split_once(&format!("```{kind}\n")).unwrap();
+    let (block, _) = after.split_once("```").unwrap();
+    block.lines().map(str::trim).collect()
+}
+
+/// An app can test itself against the example.
+#[tokio::test]
+async fn the_documented_call_is_described_as_documented() {
+    let launchers = include_str!("../../../../../../../../docs/launchers.md");
+    let protocol = include_str!("../../../../../../../../docs/agent-protocol.md");
+    let sent = block(launchers, "## Describing a call", "text");
+    let expected = block(protocol, "## Describing a call", "json");
+    let expected: Value = serde_json::from_str(&expected).unwrap();
+    let broker = TestBroker::new().await;
+    let (_, launch) = with_calls(&broker, "desk-app").await;
+    let answer = describe_raw(&broker, &launch, sent.into()).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert_eq!(answer.json(), expected);
+}

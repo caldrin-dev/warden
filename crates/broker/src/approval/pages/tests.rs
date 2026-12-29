@@ -521,6 +521,7 @@ fn end_pages() -> Vec<(&'static str, Html)> {
             ended(Ended {
                 by: crate::operation::EndedBy::Agent,
                 answer_secs: 1800,
+                of_app: false,
             }),
         ),
         (
@@ -528,6 +529,7 @@ fn end_pages() -> Vec<(&'static str, Html)> {
             ended(Ended {
                 by: crate::operation::EndedBy::CallerTimeout,
                 answer_secs: 1800,
+                of_app: false,
             }),
         ),
         ("not-found", not_found()),

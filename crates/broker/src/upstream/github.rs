@@ -20,15 +20,18 @@ use zeroize::Zeroizing;
 mod graph;
 pub(super) mod rest;
 
+pub(crate) use self::rest::MAX_BODY as MAX_REST_BODY;
+
 #[cfg(feature = "fuzzing")]
 pub(crate) fn graph_right(data: &[u8]) -> Option<String> {
     let repo = RepoName::try_from("example/service".to_owned()).ok()?;
     graph::classify(&repo, data).ok().map(|(right, _, _)| right)
 }
 
+/// A call as its bytes have it, of which only the form was checked.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Wire {
+pub(crate) struct Wire {
     repository: RepoName,
     method: String,
     path: String,
@@ -66,11 +69,59 @@ impl Call {
     pub(crate) fn action(&self) -> &Action {
         &self.action
     }
+
+    /// Without the question mark. Empty if there is none.
+    pub(crate) fn query(&self) -> &str {
+        self.resource.split_once('?').map_or("", |(_, query)| query)
+    }
+
+    /// The body as it is sent.
+    pub(crate) fn body(&self) -> &[u8] {
+        match &self.payload {
+            Payload::Empty => &[],
+            Payload::Json(text) => text.as_bytes(),
+            Payload::Octets(bytes) => bytes,
+        }
+    }
+}
+
+impl Wire {
+    pub(crate) fn read(data: &[u8]) -> Result<Self, Failure> {
+        serde_json::from_slice(data).map_err(|_| Failure::Invalid)
+    }
+
+    /// Whether the call is sent with GitHub's own JSON type.
+    pub(crate) fn takes_json(&self) -> bool {
+        is_json(&self.accept)
+    }
+}
+
+/// Whether a call with this `accept`, which is empty if it has none, is sent with GitHub's own JSON
+/// type.
+fn is_json(accept: &str) -> bool {
+    matches!(
+        accept,
+        "" | "*/*"
+            | "application/json"
+            | "application/vnd.github+json"
+            | "application/vnd.github.v3+json"
+            | "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview"
+    )
+}
+
+/// The right that a call which writes needs, when its body is not known: `None` for a route that no
+/// body makes one of those that are taken.
+pub(crate) fn right_to_write(repo: &RepoName, method: &str, path: &str) -> Option<&'static str> {
+    rest::right_to_write(repo, method, path)
 }
 
 /// The call in `data`, with the rights it needs. Whether it is approved is for [`execute`].
 pub(crate) fn parse(data: &[u8]) -> Result<Call, Failure> {
-    let wire: Wire = serde_json::from_slice(data).map_err(|_| Failure::Invalid)?;
+    classify(Wire::read(data)?)
+}
+
+/// The call that `wire` makes, as [`parse`] gives it.
+pub(crate) fn classify(wire: Wire) -> Result<Call, Failure> {
     if !enrolment::path(&wire.path)
         || wire
             .repository
@@ -98,14 +149,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Call, Failure> {
             (right.into(), payload, Binding::Direct)
         };
     let accept = match wire.accept.as_str() {
-        ""
-        | "*/*"
-        | "application/json"
-        | "application/vnd.github+json"
-        | "application/vnd.github.v3+json"
-        | "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview" => {
-            github_http::JSON
-        }
+        accept if is_json(accept) => github_http::JSON,
         "application/vnd.github.v3.diff" | "application/vnd.github.diff"
             if method == Method::GET =>
         {

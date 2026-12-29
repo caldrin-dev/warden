@@ -12,7 +12,7 @@ use super::{ApiJson, Failure};
 use crate::requests::RequestError;
 
 /// Why a call failed.
-pub(super) enum Refused {
+pub(crate) enum Refused {
     /// A reason that an app can act on, by its `code`.
     Coded(StatusCode, &'static str, String),
     /// Any other, as every route of the agent API answers it.

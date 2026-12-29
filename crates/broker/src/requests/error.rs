@@ -2,7 +2,7 @@
 
 use warden_broker_proto::AgentName;
 
-use super::{GITHUB_UNAVAILABLE, LimitRefusal, automatic, release};
+use super::{CallLimit, GITHUB_UNAVAILABLE, LimitRefusal, automatic, release};
 use crate::agents::AgentError;
 use crate::audit::AuditError;
 use crate::json_fault::JsonFault;
@@ -101,6 +101,9 @@ pub enum RequestError {
     /// [`RequestLimits`]: super::RequestLimits
     #[error(transparent)]
     Limited(LimitRefusal),
+    /// The same for a call that a trusted app asks for.
+    #[error(transparent)]
+    CallLimited(CallLimit),
     /// Too many concurrent creates for the same slot; retry.
     #[error("request slot contended; retry")]
     Contended,

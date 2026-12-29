@@ -100,6 +100,7 @@ fn past(access: CallAccess, goal: Goal, status: &str, ended: Option<EndedBy>) ->
             ended: ended.map(|by| Ended {
                 by,
                 answer_secs: 1800,
+                of_app: true,
             }),
             ..Details::default()
         },

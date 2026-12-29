@@ -460,8 +460,9 @@ installation, apply it as 0014 is, after 0018 and before you start the new broke
 ### Migration 0020
 
 [0020_launch_calls.sql](../crates/broker/postgres/0020_launch_calls.sql) lets the table `requests` hold a
-call that a trusted app with the role `launcher` asks for, beside the requests of agents. No route makes
-such a request yet, so every request that is there is an agent's and stays as it is. It adds these columns:
+call that a trusted app with the role `launcher` asks for, beside the requests of agents. Release 0.39.0 has
+no route that makes such a request, so every request that is there at the migration is an agent's and stays as it
+is. It adds these columns:
 
 - `launcher_app`: the ID of the app, not its name: a removed app leaves its name free for another.
 - `agent_ref`: the database makes it. It is `agent` in the row of an agent, where that agent must exist, and

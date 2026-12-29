@@ -1,12 +1,17 @@
-//! Calls that a [`TestLauncher`] asks for. No route takes one yet, so these are stored as one
-//! would store them.
+//! Calls that a [`TestLauncher`] asks for: through the routes, by what [`TestLaunch::asking`] gives,
+//! or stored as the route stores them, for any launch, path and right, and without the owner being
+//! notified.
 
+use axum::http::StatusCode;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
-use warden_broker_proto::launch::call::{Call, CallAccess, CallAction, Shown};
+use warden_broker_proto::launch::call::{Call, CallAccess, CallAction, CreateCall, Shown};
 use warden_broker_proto::operation::{Digest, Operation, Principal, Scope};
 use warden_broker_proto::{Access, CreateRequest, Id, Window};
 
-use super::{TestLaunch, TestLauncher};
+use super::{TestBroker, TestLaunch, TestLauncher, TestResponse};
 use crate::approver::proof::Approver;
 use crate::operation::{Ledger, Origin, approved_event};
 use crate::requests::{ActingApp, Clock as _, RequestError, begin, commit_recorded};
@@ -51,6 +56,42 @@ fn commitment(access: &CallAccess) -> Digest {
         body: Shown::of(b""),
     };
     access.commitment(&shown).expect("a call")
+}
+
+/// The bytes of a call of GitHub on `example/service`, as an app hands them over: this in compact
+/// JSON. An empty `body` is none.
+#[must_use]
+pub fn github_payload(method: &str, path: &str, query: &str, body: &str) -> Value {
+    json!({
+        "repository": "example/service",
+        "method": method,
+        "path": path,
+        "query": query,
+        "body_b64": STANDARD.encode(body),
+    })
+}
+
+impl TestLaunch {
+    /// Have `broker` describe the call that `payload` makes.
+    ///
+    /// # Panics
+    /// If the call cannot be made.
+    pub async fn describe(&self, broker: &TestBroker, payload: &Value) -> TestResponse {
+        self.post(broker, "/v1/launch/describe", payload).await
+    }
+
+    /// What asks for the call that `payload` makes, as `broker` describes it, by a new nonce.
+    ///
+    /// # Panics
+    /// If the broker does not describe it, or not as one that can be asked for.
+    pub async fn asking(&self, broker: &TestBroker, payload: &Value) -> CreateCall {
+        let answer = self.describe(broker, payload).await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+        let mut asked = answer.json();
+        asked["generation"] = json!(self.generation);
+        asked["nonce"] = json!(Id::random());
+        serde_json::from_value(asked).expect("what asks for the call")
+    }
 }
 
 impl TestLauncher<'_> {

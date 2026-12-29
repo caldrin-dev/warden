@@ -1,6 +1,6 @@
 //! What a launcher may ask for: a list of projects and the permissions of each. A launch can be
-//! registered only for a project that is in it. Once a launcher can ask for something, a call
-//! outside the list will be refused without asking the owner. An entry is a permission of the
+//! registered only for a project that is in it, and a call outside the list is refused without
+//! asking the owner. An entry is a permission of the
 //! project, never of one session. Only the operator of the host replaces it. No route does.
 
 use std::collections::{HashMap, HashSet};
@@ -11,7 +11,7 @@ use sha2::{Digest as _, Sha256};
 use sqlx::{PgConnection, PgPool};
 use warden_broker_proto::github_permissions::{Level, Permission};
 pub(crate) use warden_broker_proto::launch::call::is_method as method;
-use warden_broker_proto::launch::call::is_path;
+use warden_broker_proto::launch::call::{CallAction, is_path};
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{AppName, AppRole, Id, SecretName, TargetName, UnixUser};
 
@@ -20,6 +20,9 @@ use crate::identity::is_held;
 use crate::policy::check_path_prefix;
 use crate::requests::revocation::{commit_ending, end_access};
 use crate::requests::{Clock, RequestError, StoredEntries, begin, begin_recorded, commit_recorded};
+
+#[cfg(test)]
+mod tests;
 
 /// The most bytes of an enrolment.
 pub(super) const MAX_INPUT: usize = 256 * 1024;
@@ -270,6 +273,40 @@ impl Enrolment {
     pub(crate) fn may_ask(&self) -> impl Iterator<Item = &MayAsk> {
         self.entries.iter().map(|entry| &entry.may_ask)
     }
+
+    /// The row that lets the project ask for `action`, whose revision the ledger keeps.
+    ///
+    /// As for a delegate, each permission that the action needs has to be enrolled by itself, at
+    /// its very level. If there are several, this is the newest of their rows: when any of them
+    /// was withdrawn and given again, it is another one.
+    pub(crate) fn covers(
+        &self,
+        repository: &RepoName,
+        action: &CallAction,
+    ) -> Result<&Enrolled, NotEnrolled> {
+        let CallAction::Github { right, .. } = action;
+        let of_it = self.entries.iter().filter(|e| e.repository == *repository);
+        if of_it.clone().next().is_none() {
+            return Err(NotEnrolled::Repository);
+        }
+        let row_of = |needed: &str| {
+            of_it
+                .clone()
+                .find(|e| matches!(&e.may_ask, MayAsk::Github { right } if right == needed))
+        };
+        let rows: Option<Vec<_>> = right.split(',').map(row_of).collect();
+        rows.and_then(|rows| rows.into_iter().max_by_key(|row| row.revision))
+            .ok_or(NotEnrolled::Permission)
+    }
+}
+
+/// Why a project may not ask for a call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotEnrolled {
+    /// Nothing is enrolled for the repository.
+    Repository,
+    /// Something is, but not every permission that the call needs.
+    Permission,
 }
 
 /// The enrolment of the launcher `app` for `project`, read now. `None` when it has no row: a call

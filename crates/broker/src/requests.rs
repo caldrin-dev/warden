@@ -61,7 +61,10 @@ mod approver_device;
 mod audit_notices;
 pub(crate) mod automatic;
 mod bus;
+mod call;
+mod call_limits;
 pub(crate) mod call_outcome;
+mod call_status;
 mod choice;
 mod clock;
 mod commit_signing;
@@ -109,6 +112,9 @@ pub(crate) use self::audit_notices::{Trouble, trouble_read_only};
 pub(crate) use self::automatic::REMOVING_LEAVES;
 pub use self::automatic::{DeviceRule, PermissionTerms, rules_saved_by_device};
 pub use self::bus::StatusBus;
+pub(crate) use self::call::NotAsked;
+pub use self::call_limits::CallLimit;
+pub(crate) use self::call_status::NamedCall;
 pub use self::choice::{ALL_REPOSITORIES, Choice, LEAVE_ONE, LeftOut, NOT_ASKED};
 pub(crate) use self::choice::{LEAVE_A_METHOD, NOT_IN_PART, NOT_RESOLVED};
 pub(crate) use self::clock::{CLOCK_WRONG, LISTED_BY_WRONG_CLOCK, is_unusable, over_by};
@@ -129,7 +135,7 @@ pub use self::link_hosts::LinkHosts;
 pub(crate) use self::linked_rule::LinkedRule;
 pub use self::listening::{DEFAULT_PENDING_SECS, ListenGuard, MAX_PENDING_SECS, UNHEARD_AFTER};
 pub use self::methods::ApiPart;
-pub(crate) use self::operation::{Admission, is_not_held};
+pub(crate) use self::operation::{Admission, is_not_held, status_unless_approved};
 pub use self::pending::{
     KnownKinds, PendingEntry, PendingExpiry, PendingList, PendingSet, UnreadableRequest,
 };
@@ -342,6 +348,10 @@ pub struct Requests {
     limits: RequestLimits,
     /// What has been recorded and told about refusals under `limits`.
     refusals: Arc<Refusals>,
+    /// The places that calls of trusted apps hold until they are stored.
+    call_places: Arc<call_limits::Places>,
+    /// What has been recorded of refused calls of trusted apps.
+    call_refusals: call_limits::CallRefusals,
     /// Signatures per commit signing grant per UTC day.
     commit_signing_per_day: u32,
     /// The public half of the commit signing key, as last read for an agent.
@@ -513,6 +523,8 @@ impl Requests {
             listening: listening::Listening::default(),
             limits: RequestLimits::default(),
             refusals: Arc::default(),
+            call_places: Arc::default(),
+            call_refusals: call_limits::refusals(&throttles),
             commit_signing_per_day: SIGNATURES_PER_DAY,
             signing_key: Arc::default(),
             proxy_calls_per_day: CALLS_PER_DAY,

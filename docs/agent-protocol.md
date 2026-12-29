@@ -645,6 +645,7 @@ that it is the expected key, as `-Y verify` with an allowed-signers file does
 | `POST /v1/launch/register` | Register or renew a trusted launch using its enrolled identity. A [trusted app](#launches-of-a-trusted-app) that is a launcher registers one. |
 | `POST /v1/launch/renew` | Only for the credential of an [app's launch](#launches-of-a-trusted-app): renew its lease. |
 | `POST /v1/launch/close` | Permanently retire this identity's launch generation. Also for an [app's launch](#launches-of-a-trusted-app). |
+| `POST /v1/launch/describe` | Only for the credential of an [app's launch](#launches-of-a-trusted-app): [what a call of GitHub does](#describing-a-call), read from its bytes. |
 | `POST /v1/requests[?partial=1]` | Ask for access. |
 | `GET /v1/requests` | The agent's own pending requests. |
 | `GET /v1/requests/{id}[?wait=N]` | A request's state; long poll. |
@@ -704,7 +705,7 @@ can close its own launch after policy removal while still enrolled.
 #### Launches of a trusted app
 
 A [trusted app](launchers.md#launches) with the role `launcher` registers launches of its own. A launch gives no
-access, and no call of a launch is judged or made yet. Bodies are JSON with `Content-Type: application/json`.
+access. A call of it can be [described](#describing-a-call), asked for, watched and withdrawn, and nobody can approve one yet. Bodies are JSON with `Content-Type: application/json`.
 Unlike on other routes, an unknown field is refused. The launch protocol of these routes is `3`. The
 `launch_protocol` of [`/v1/info`](#get-v1info) is that of `warden launch`, and says nothing about them.
 
@@ -713,6 +714,13 @@ Unlike on other routes, an unknown field is refused. The launch protocol of thes
 | `POST /v1/launch/register` | The app, [signing](#3-signing-requests) as itself | See below | 200 |
 | `POST /v1/launch/renew` | The launch's credential | `{}` | 200 `{"end_before":…}` |
 | `POST /v1/launch/close` | The launch's credential, or the app signing as itself | `{"generation":"…"}` | 204 |
+| `POST /v1/launch/describe` | The launch's credential | [A call](#describing-a-call) | 200 with its description |
+| `POST /v1/launch/create` | The launch's credential | That description, `generation` and `nonce` | 200 with [what became of it](launchers.md#asking-for-a-call) |
+| `POST /v1/launch/status` | The launch's credential | `{"generation":"…","operation":"…","wait":30}`, `wait` optional | 200 with [where the call stands](launchers.md#watching-and-withdrawing-a-call), after a change or `wait` seconds |
+| `POST /v1/launch/cancel` | The launch's credential | As for `status` | The same, once the call is withdrawn |
+
+`create`, `status` and `cancel` have the errors that [Launchers](launchers.md#asking-for-a-call) lists. An agent that calls
+them has [other bodies and answers](#launcher-operations).
 
 The body of a registration has all of these fields:
 
@@ -781,8 +789,9 @@ and a fork is a session of its own.
 
 **Limits** for each app: 256 live launches, 1,024 registrations in any 900 seconds, closed ones included, and
 512 launches that are not closed, with those whose lease is over and that the broker has not closed yet. While the
-broker looks up the places, an app has at most 2 registrations at once, and all apps together 4. An app begins at most
-1,024 lookups in any 900 seconds, whatever became of the registrations. A restart of the broker forgets this count. Beyond any
+broker reads the secret backend for a registration or a [new call](launchers.md#asking-for-a-call), an app has at most
+2 of them at once, and all apps together 4. An app begins at most 1,024 such lookups in any 900 seconds, whatever became
+of them. A restart of the broker forgets this count. Beyond any
 limit the answer is 429 `busy`. For one of those at once, send the same registration again when another is answered.
 
 **Closing** is 204 also for a launch that is closed or lapsed already. The credential closes its own launch
@@ -794,14 +803,14 @@ its own launches, also of a project that is not enrolled any more.
 
 | Status | `code` | When |
 |---|---|---|
-| 400 | `invalid` | The body is missing or not JSON, has a missing, unknown or wrong field, or lacks its `Content-Type`. For a call with the credential, also a body over 16 KiB. |
+| 400 | `invalid` | The body is missing or not JSON, has a missing, unknown or wrong field, or lacks its `Content-Type`. For a renewal, or a close, status or cancel with the credential, also a body over 16 KiB. |
 | 401 | `unauthorized` | The credential is missing, unknown, malformed or repeated, or a call with the credential has a query. |
-| 403 | `not_enrolled` | Register, renew: nothing is enrolled for the project. |
+| 403 | `not_enrolled` | Register, renew, describe, create: nothing is enrolled for the project. |
 | 404 | `not_found` | Close: the app has no such launch, or it is not the credential's own. |
 | 409 | `conflict` | The generation was registered before, or the session has another project or provider. |
-| 410 | `launch_over` | Renew: the launch was closed, its lease is over, or the app is no launcher. Register a new one. |
+| 410 | `launch_over` | Renew, describe, create: the launch was closed, its lease is over, or the app is no launcher. Register a new one. Status: the app is no launcher. |
 | 429 | `busy` | Register: a limit is reached, which `error` names. Close a launch first, or try again later. There is no `Retry-After`. |
-| 503 | `unavailable` | Nothing changed: the database or the audit log failed, the enrolment cannot be read, or the clock was set back to before the launch began. For a registration, also a secret backend that does not answer within 20 seconds or fails as said under the registration, or an enrolment that changed meanwhile: the same generation can be registered again. For a renewal, also an unusable clock. Try again. |
+| 503 | `unavailable` | Nothing changed: the database or the audit log failed, the enrolment cannot be read, or the clock was set back to before the launch began. For a registration, also a secret backend that does not answer within 20 seconds or fails as said under the registration, or an enrolment that changed meanwhile: the same generation can be registered again. For a renewal, describe, create and status, also an unusable clock. Try again. |
 | 503 | `unconfirmed` | The change may have been made. After a registration, use a new generation. A renewal or a close can be sent again. |
 
 The checks that every signed call has answer without a code, as `{"error":"…"}`: a refused signature, a removed
@@ -814,6 +823,47 @@ Who signed a call to `register` or `close` decides whose it is, never its body: 
 **Audit log.** A registration writes `launch_registered`, a renewal that is not quiet `launch_renewed`, and the end of a launch
 `proxy_launch_closed`, once, also when the owner removes the app or its role. None holds the credential, its digest or the labels. Registering and renewing are
 refused if the audit log cannot take the entry.
+
+#### Describing a call
+
+`POST /v1/launch/describe`, with the credential of an app's launch, says what a call of GitHub's API does and which
+permissions it needs. That is what [asks for the call](launchers.md#asking-for-a-call). The body is the call, a JSON object of at most 2 MiB:
+
+| Field | | |
+|---|---|---|
+| `repository` | required | `owner/name`, in lower case |
+| `method`, `path` | required | The path is below `/repos/<repository>`, or `/graphql` for a `POST`. |
+| `query` | optional | Without the question mark, only for a `GET` |
+| `accept` | optional | A media type of GitHub for JSON. Any other is refused with 400 `media_type` |
+| `body_b64` | optional | The JSON body, in standard base64 |
+
+An unknown field, or one that is there twice, is refused. The `Content-Type` is not looked at. For the example in
+[Launchers](launchers.md#describing-a-call), in one line and without a space between its parts, it answers
+
+```json
+{"repository":"example/service",
+ "call":{"kind":"github","method":"POST","path":"/repos/example/service/issues","query":"","right":"issues:write",
+         "body":{"bytes":32,"sha256":"bc10e4b3239cd21c0ae8e909386a0667347d65617aab56a69bd52ecd439b2430",
+                 "text":"{\"title\":\"Nightly build failed\"}"}},
+ "digest":"aaa2a4496678cc19dc99b03b9a34db70bade642582ca603ebca187bccae8f7f0"}
+```
+
+- `call` has [the form](proxy-operation.md#the-call-of-a-trusted-app) in which a call is shown. `right` has the
+  permissions that the broker found, sorted and with a comma between them.
+- `call.body` is the body as GitHub would get it, which the broker writes anew from the JSON. So its size and SHA-256
+  can differ from those of the bytes in `body_b64`. `text` is left out if [the body cannot be
+  shown](proxy-operation.md#when-a-body-is-shown-as-text).
+- `digest` is the SHA-256 of the exact bytes that were sent here. The same call written differently has another.
+
+The broker stores nothing and writes no audit entry. The answer does not say that the project may ask for the call. The
+[errors](#launches-of-a-trusted-app) are those of the routes above, with these:
+
+| Status | `code` | When |
+|---|---|---|
+| 400 | `invalid` | The body is not such a JSON object (a list is not one), is over 2 MiB, or takes longer than 15 seconds to arrive. |
+| 400 | `media_type` | `accept` is not a media type of GitHub for JSON. |
+| 403 | `denied` | The broker does not know the call or its query, or the call is not of `repository`. |
+| 429 | `busy` | The app has 2 calls being read, or all apps together 4. Try again in a moment. |
 
 ### Launcher operations
 
@@ -1060,8 +1110,8 @@ permissions](#post-v1permissionsrequest) that names one is refused whole with
 `400 ask for a trusted app on its own`. Approving gives no grant. A `400` before the owner is asked if the
 proof is wrong, or the name or the key is taken: the message says which.
 
-The kind `call` is not an agent's to ask for. It is [one call of a trusted app](launchers.md#calls), and no
-route creates one yet. Here and at `POST /v1/permissions/request` it is refused with `400` and `a call is asked
+The kind `call` is not an agent's to ask for. It is [one call of a trusted app](launchers.md#calls), and nobody
+can approve one yet. Here and at `POST /v1/permissions/request` it is refused with `400` and `a call is asked
 for by a trusted app, for its launch`. `POST /v1/permissions/check` answers `200` with `impossible` and that
 reason. No agent sees such a call in any answer.
 

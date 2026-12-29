@@ -7,6 +7,7 @@
 use super::Failure;
 pub(super) mod app;
 mod auth;
+pub(super) mod call;
 mod operation;
 mod reviews;
 use crate::{
@@ -17,6 +18,7 @@ use crate::{
     requests::{FAR_FUTURE, automatic::launcher_policy, begin, commit_recorded},
     signed::SignedApp,
 };
+pub(crate) use auth::AppLaunch;
 use axum::{
     Json,
     extract::{FromRequestParts, Request, State},
@@ -25,10 +27,10 @@ use axum::{
     response::Response,
 };
 pub(crate) use operation::Step;
-pub(super) use operation::{abandon, cancel, create, deploy, execute, status, stream};
+pub(super) use operation::{abandon, deploy, execute, stream};
+pub(crate) use reviews::{APP_COUNT, AppCall, Review, Reviews};
 #[cfg(test)]
 pub(crate) use reviews::{Extent, Texts};
-pub(crate) use reviews::{Review, Reviews};
 use url::Url;
 use warden_broker_proto::{
     Goal,

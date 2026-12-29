@@ -98,9 +98,6 @@ async fn a_credential_opens_its_launch_and_nothing_else() {
         ("POST", format!("/v1/approver/requests/{id}/deny")),
         ("GET", "/v1/delegate/requests".to_owned()),
         ("POST", "/v1/launch/deploy".to_owned()),
-        ("POST", "/v1/launch/create".to_owned()),
-        ("POST", "/v1/launch/status".to_owned()),
-        ("POST", "/v1/launch/cancel".to_owned()),
         ("POST", "/v1/launch/use".to_owned()),
         ("POST", REGISTER.to_owned()),
     ] {

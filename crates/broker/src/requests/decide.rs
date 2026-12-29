@@ -55,22 +55,32 @@ impl Requests {
         id: &Id,
         wait: Duration,
     ) -> Result<RequestStatus, RequestError> {
+        self.status_of(agent.as_str(), id, wait).await
+    }
+
+    /// As [`Self::status`], for `asker` as the column `agent` has it.
+    pub(super) async fn status_of(
+        &self,
+        asker: &str,
+        id: &Id,
+        wait: Duration,
+    ) -> Result<RequestStatus, RequestError> {
         // Subscribe before the first read so no change can slip between them.
         let mut rx = self.bus.subscribe();
         let deadline = tokio::time::Instant::now() + wait.min(MAX_WAIT);
         let mut listening = None;
         loop {
-            let status = self.read_status(agent.as_str(), id).await?;
+            let status = self.read_status(asker, id).await?;
             if status != RequestStatus::Pending || wait.is_zero() {
                 return Ok(status);
             }
-            // Only now is it known to be the agent's own request.
+            // Only now is it known to be the asker's own request.
             if listening.is_none() {
                 listening = Some(self.listen(id).await);
             }
             match tokio::time::timeout_at(deadline, next_change(&mut rx, id)).await {
                 Ok(true) => {}
-                Ok(false) | Err(_) => return self.read_status(agent.as_str(), id).await,
+                Ok(false) | Err(_) => return self.read_status(asker, id).await,
             }
         }
     }
@@ -359,6 +369,7 @@ impl Requests {
             .map(|id| AuditEvent::RequestCancelled {
                 id: id.clone(),
                 agent: agent.clone(),
+                app_id: None,
             })
             .collect();
         let entries = commit_ending(&log, tx, events, now).await?;

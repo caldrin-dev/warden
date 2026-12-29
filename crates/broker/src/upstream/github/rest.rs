@@ -98,10 +98,11 @@ pub(super) fn string(v: &Value, key: &str) -> bool {
         .as_str()
         .is_some_and(|s| !s.is_empty() && s.len() <= 65536)
 }
-fn write(method: &str, parts: &[&str], v: &Value) -> Option<&'static str> {
+/// The right that a route which writes needs, and whether it is taken with the body `v`.
+fn write(method: &str, parts: &[&str], v: &Value) -> Option<(&'static str, bool)> {
     match (method, parts) {
-        ("POST", ["pulls"])
-            if object(
+        ("POST", ["pulls"]) => {
+            let fits = object(
                 v,
                 &[
                     "title",
@@ -113,48 +114,55 @@ fn write(method: &str, parts: &[&str], v: &Value) -> Option<&'static str> {
                 ],
             ) && string(v, "title")
                 && v["head"].as_str().is_some_and(branch)
-                && v["base"].as_str().is_some_and(branch) =>
-        {
-            Some("pull_requests:write")
+                && v["base"].as_str().is_some_and(branch);
+            Some(("pull_requests:write", fits))
         }
-        ("PATCH", ["pulls", n]) if positive(n) && object(v, &["title", "body", "state"]) => {
-            Some("pull_requests:write")
+        ("PATCH", ["pulls", n]) if positive(n) => {
+            let fits = object(v, &["title", "body", "state"]);
+            Some(("pull_requests:write", fits))
         }
-        ("POST", ["pulls", n, "reviews"])
-            if positive(n)
-                && object(v, &["body", "event", "commit_id"])
+        ("POST", ["pulls", n, "reviews"]) if positive(n) => {
+            let fits = object(v, &["body", "event", "commit_id"])
                 && matches!(
                     v["event"].as_str(),
                     Some("COMMENT" | "APPROVE" | "REQUEST_CHANGES")
-                ) =>
-        {
-            Some("pull_requests:write")
+                );
+            Some(("pull_requests:write", fits))
         }
-        ("PUT", ["pulls", n, "merge"])
-            if positive(n)
-                && object(
-                    v,
-                    &["sha", "merge_method", "commit_title", "commit_message"],
-                )
-                && v["sha"].as_str().is_some_and(oid) =>
-        {
-            Some("contents:write")
+        ("PUT", ["pulls", n, "merge"]) if positive(n) => {
+            let fits = object(
+                v,
+                &["sha", "merge_method", "commit_title", "commit_message"],
+            ) && v["sha"].as_str().is_some_and(oid);
+            Some(("contents:write", fits))
         }
-        ("POST", ["issues"]) if object(v, &["title", "body"]) && string(v, "title") => {
-            Some("issues:write")
+        ("POST", ["issues"]) => {
+            let fits = object(v, &["title", "body"]) && string(v, "title");
+            Some(("issues:write", fits))
         }
-        ("POST", ["issues", n, "comments"])
-            if positive(n) && object(v, &["body"]) && string(v, "body") =>
-        {
-            Some("issues:write")
+        ("POST", ["issues", n, "comments"]) if positive(n) => {
+            let fits = object(v, &["body"]) && string(v, "body");
+            Some(("issues:write", fits))
         }
-        ("PATCH", ["issues", n])
-            if positive(n) && object(v, &["title", "body", "state", "state_reason"]) =>
-        {
-            Some("issues:write")
+        ("PATCH", ["issues", n]) if positive(n) => {
+            let fits = object(v, &["title", "body", "state", "state_reason"]);
+            Some(("issues:write", fits))
         }
         _ => None,
     }
+}
+
+/// The parts of `path` below the repository `repo`, if it is there.
+fn pieces<'a>(repo: &RepoName, path: &'a str) -> Option<Vec<&'a str>> {
+    let below = path.strip_prefix(&format!("/repos/{repo}"))?;
+    if below.is_empty() {
+        return Some(vec![]);
+    }
+    Some(below.strip_prefix('/')?.split('/').collect())
+}
+
+pub(super) fn right_to_write(repo: &RepoName, method: &str, path: &str) -> Option<&'static str> {
+    write(method, &pieces(repo, path)?, &Value::Null).map(|(right, _)| right)
 }
 
 fn query_valid(q: &str) -> bool {
@@ -204,6 +212,9 @@ fn query_valid(q: &str) -> bool {
     })
 }
 
+/// The most bytes of a body.
+pub(crate) const MAX_BODY: usize = 256 * 1024;
+
 pub(super) fn classify(
     repo: &RepoName,
     method: &str,
@@ -211,22 +222,16 @@ pub(super) fn classify(
     query: &str,
     body: &[u8],
 ) -> Result<(&'static str, Payload), Failure> {
-    let base = format!("/repos/{repo}");
-    let pieces: Vec<&str> = if path == base {
-        vec![]
-    } else {
-        path.strip_prefix(&format!("{base}/"))
-            .ok_or(Failure::Denied)?
-            .split('/')
-            .collect()
-    };
+    let pieces = pieces(repo, path).ok_or(Failure::Denied)?;
     if method == "GET" && body.is_empty() && query_valid(query) {
         return Ok((read(&pieces).ok_or(Failure::Denied)?, Payload::Empty));
     }
-    if !query.is_empty() || body.len() > 256 * 1024 {
+    if !query.is_empty() || body.len() > MAX_BODY {
         return Err(Failure::Denied);
     }
     let v: Value = serde_json::from_slice(body).map_err(|_| Failure::Invalid)?;
-    let right = write(method, &pieces, &v).ok_or(Failure::Denied)?;
+    let (right, _) = write(method, &pieces, &v)
+        .filter(|(_, fits)| *fits)
+        .ok_or(Failure::Denied)?;
     Ok((right, Payload::Json(v.to_string())))
 }

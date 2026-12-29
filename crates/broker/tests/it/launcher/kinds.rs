@@ -1,5 +1,5 @@
 //! A call of a trusted app among the requests: the owner sees it as one, and no agent does. The
-//! test kit stores the calls, as no route takes one yet.
+//! test kit stores the calls, so the broker holds none of them.
 
 use std::time::Duration;
 

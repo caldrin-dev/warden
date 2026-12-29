@@ -117,8 +117,9 @@ each renewal lasts 15. When the lease is over nothing of the launch is sent any 
 broker soon cancels its waiting requests, with the cause `launch not renewed`, revokes its
 approved calls and cuts those in progress. A lease that is over cannot be renewed.
 
-A [trusted app](trusted-apps.md) with the role `launcher` can register launches too, though none of them can ask
-for an operation yet. Such a launch has a lease, which ends it in the same way, and it is live only while the app
+A [trusted app](trusted-apps.md) with the role `launcher` can register launches too. Such a launch can ask for a
+[call](#the-call-of-a-trusted-app), which nobody can approve yet, and not for an operation of the kind that this
+page describes. It has a lease, which ends it in the same way, and it is live only while the app
 is trusted and holds the role. When the app or its role is removed, or the role's time is over, nothing of the
 launch is sent any more. The broker soon closes it for good, with the cause `launch closed`, or `launch not
 renewed` if its lease is over by then too. A launch of an app whose lease is over is closed also if nothing of it
@@ -646,8 +647,10 @@ Its operation digest is
 
 ### The call of a trusted app
 
-No route takes such a call yet. This is its [wire form](../crates/proto/src/launch/call.rs). The broker
-already [stores and lists it](launchers.md#calls) as a request.
+An app can [ask for such a call](launchers.md#asking-for-a-call), and nobody can approve or send one yet. This is its
+[wire form](../crates/proto/src/launch/call.rs). The broker
+[stores and lists it](launchers.md#calls) as a request, and [describes
+it](agent-protocol.md#describing-a-call) from its bytes.
 
 The app first describes the call and names the SHA-256 of the bytes that make it. It hands
 over the bytes once the call is approved. Three hashes hold them together:
@@ -760,8 +763,7 @@ the bytes
 `{"repository":"example/service","method":"POST","path":"/repos/example/service/issues","body_b64":"eyJ0aXRsZSI6Ik5pZ2h0bHkgYnVpbGQgZmFpbGVkIn0="}`.
 Its operation digest is
 `3e0bda2c136f1b2e4a1dd6585ce6a5060209211770f2b20de87ab08fa9b6849b`.
-These bytes are arbitrary and only for the vector. Nothing defines their format yet: that comes
-with the route that takes a call.
+[Describing a call](agent-protocol.md#describing-a-call) defines the format of these bytes.
 
 A second vector is for the escapes. Its text holds line feeds, a tab, quotes, a backslash, `/` and
 characters beyond ASCII. With the same [stored call](../fuzz/seeds/proxy_operation/call_access)
