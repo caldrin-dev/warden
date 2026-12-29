@@ -8,7 +8,7 @@ use warden_broker::store;
 use warden_broker::testkit::{
     SoftDevice, TestBroker, TestLaunch, TestLauncher, grant, role_without_grants, service_role,
 };
-use warden_broker_proto::Id;
+use warden_broker_proto::{AppRole, Id, Window};
 
 use crate::common::logs::Logs;
 use crate::missing_migrations::UNDO_0_39;
@@ -401,6 +401,36 @@ async fn the_documented_grants_are_enough_on_an_upgraded_database() {
 #[tokio::test]
 async fn the_documented_repair_is_enough_on_a_database_of_0_39_0() {
     everything_works(Made::Repaired).await;
+}
+
+/// The approval that gives the role again ends the launches that are still open, which here nothing
+/// else has ended.
+#[tokio::test]
+async fn a_role_that_ran_out_is_given_again_to_an_app_that_had_a_launch() {
+    let logs = Logs::capture();
+    let broker = Made::Repaired.broker().await;
+    let launcher = TestLauncher::new(&broker, "again-app", &enrolment()).await;
+    let launch = launcher.register(&Id::random()).await;
+    // As long as the role was given for, and no sweep ran meanwhile.
+    broker.clock.advance(86_400);
+    broker.add_agent("asks-again").await;
+    let ask = launcher.app.ask(AppRole::Launcher, Window::D1);
+    let (_, link) = broker.create_request("asks-again", ask).await;
+    let approved = broker.approve(&link, Window::D1).await;
+    let denied = logs.line_with("permission denied");
+    assert_eq!(
+        approved.status,
+        StatusCode::OK,
+        "{}: {denied:?}",
+        approved.body
+    );
+    let is_open: bool =
+        sqlx::query_scalar("SELECT is_open FROM proxy_launches WHERE generation = $1")
+            .bind(launch.generation.as_str())
+            .fetch_one(&broker.state().pool)
+            .await
+            .unwrap();
+    assert!(!is_open);
 }
 
 /// What the schema owner writes stays out of the broker's reach.
