@@ -8,13 +8,28 @@ audit log. A call is found by the app and the generation of the credential, and 
 ends with its launch, when its launcher stops asking about it, and when the broker restarts. Withdrawing one works without
 the audit log and a usable clock, as it only ends something.
 
+**2026-12-28, release 0.39.0: Tailscale and trusted apps.** Reviewed the changes since 0.38.0. The
+entries below, down to the one for release 0.38.0, are part of this release. An agent can now ask for calls
+to Tailscale's API, and the owner can trust an app by its key, as a launcher or as an approval screen.
+A phone that the owner enrolled can approve ordinary requests, so one more key gives access. The new
+secret in the vault is the key of warden's issuer. Calls to Tailscale, which the entry below on sending
+one says were tested against a fake of the API only, have since been rehearsed on a real tailnet. No
+phone's app has been tested with approver devices. The dependencies got routine updates, and `subtle`,
+which was already in the tree, became a direct one. Risks 1, 8, 9, 10 and 11 are touched, and no rating
+changes.
+
+The upgrade needs migrations 0012 to 0020 with the broker stopped. They take the state version from 4 to
+12, so 0.38.0 refuses the migrated database, and the new broker refuses one without them. Going back means
+restoring the backup, which undoes what was ended since: see the [upgrade
+guide](upgrading.md#going-back-to-0380).
+
 **2026-12-28, a launcher's call among the requests.** The broker can store, list and name one call that a
-trusted app with the role `launcher` asks for. **Nobody can approve one yet, so no access follows from it in this
+trusted app with the role `launcher` asks for. **No route creates one yet, so no access follows from it in this
 version**, and it could not be approved: the broker holds no bytes to send. Its request is the app's and no
 agent's: the database keeps the app's ID where an agent's name stands, in a form that no agent can have, so no
 agent can read, withdraw or use it, also not one with the app's name. The database refuses a call without an
-app, and anything but a call with one. The audit entry of the request has the app's ID beside its name, which a
-later app can have. It keeps the method, path, permissions
+app, and anything but a call with one, for a body that it can read. The audit entry of the request has the app's
+ID beside its name, which a later app can have. It keeps the method, path, permissions
 and repository, and the SHA-256 of the call's bytes, never the query or the body. The request limits are those
 of agents and do not count such a call. No rating changes. The state version rises to 12, by migration 0020,
 and going back means restoring the backup. See [the threat model](threat-model.md#actors-and-trust).
