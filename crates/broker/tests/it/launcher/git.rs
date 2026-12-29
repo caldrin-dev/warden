@@ -24,7 +24,7 @@ use super::launches::{PROJECT, refused};
 use crate::native::github::TOKEN as MINTED;
 
 pub(super) mod cut;
-mod limits;
+pub(super) mod limits;
 mod refusals;
 mod wire;
 

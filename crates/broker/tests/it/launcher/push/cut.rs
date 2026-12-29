@@ -7,6 +7,7 @@ use warden_broker_proto::launch::LIVE_SECS;
 
 use super::super::endings::{APP, Cause, Kind, each_holds, happen, is_left_sent};
 use super::super::git::cut::ends_in_error;
+use super::super::git::limits::every_place_is_free;
 use super::super::git::{Held, START, started};
 use super::super::github::approver::{Approver, approved_call_on};
 use super::super::launches::LEASE;
@@ -70,10 +71,15 @@ async fn a_push_cut_in_the_middle_is_uncertain() {
     each_holds(cells).await;
 }
 
-/// Return once git has the pack.
-async fn until_packed(upstream: &HttpsUpstream) {
-    within_hang("the pack", async {
-        while packs(upstream) == 0 {
+/// Return once git has what was sent to `path`.
+async fn until_sent(upstream: &HttpsUpstream, path: &str) {
+    within_hang("the request to git", async {
+        let is_sent = || {
+            calls(upstream)
+                .iter()
+                .any(|call| call.path_and_query == path)
+        };
+        while !is_sent() {
             tokio::task::yield_now().await;
         }
     })
@@ -117,11 +123,11 @@ async fn is_cut(cut: Cut, at: At) {
             if cut == Cut::AppGone {
                 tokio::select! {
                     answer = using => panic!("answered: {}", answer.body),
-                    () = until_packed(&upstream) => {}
+                    () = until_sent(&upstream, RECEIVE) => {}
                 }
             } else {
                 let change = async {
-                    until_packed(&upstream).await;
+                    until_sent(&upstream, RECEIVE).await;
                     ends(approver).await;
                 };
                 let (answer, ()) = tokio::join!(using, change);
@@ -146,9 +152,42 @@ async fn is_cut(cut: Cut, at: At) {
         }
     }
 
+    if cut == Cut::AppGone {
+        // Nobody else sees when the broker is done with it: it has its place until then.
+        every_place_is_free(&broker, &upstream, &launch).await;
+    }
     is_left_sent(Kind::Push, &broker, named, cut.leaves_as()).await;
     assert_eq!(packs(&upstream), 1);
+    is_not_completed(&broker).await;
+}
+
+/// That the audit log has the use of a call, and that none was completed.
+async fn is_not_completed(broker: &TestBroker) {
     let entries = broker.audit_events("proxy_operation").await;
     let has = |what: &str| entries.iter().any(|entry| entry["outcome"] == what);
     assert!(has("consumed") && !has("completed"), "{entries:?}");
+}
+
+/// The list changes nothing, and is still given for one use alone.
+#[tokio::test]
+async fn a_list_for_a_push_that_is_revoked_while_git_holds_it_is_uncertain() {
+    let (broker, upstream) = at_github(10).await;
+    let (launcher, launch) = pusher(&broker, APP).await;
+    let operation = approved_as(&broker, &launch, &listing(&launch)).await;
+    let named = (&launch, &operation);
+    let gate = Gate::new();
+    mints(&broker, &upstream, &[("contents", "write")]);
+    let refs = Scripted::with_body(200, "0000").header("content-type", REFS_MEDIA);
+    upstream.script_route(REFS, refs.held_by(&gate));
+    let revoke = async {
+        until_sent(&upstream, REFS).await;
+        happen(Cause::Revoked, &launcher, &broker, named, None).await;
+    };
+    let using = use_push(&broker, &launch, &operation, ADVERTISE);
+    let (answer, ()) = tokio::join!(using, revoke);
+    refused(&answer, StatusCode::BAD_GATEWAY, "uncertain");
+    gate.open();
+    is_left_sent(Kind::PushRefs, &broker, named, Cause::Revoked).await;
+    assert_eq!(calls(&upstream).len(), 1);
+    is_not_completed(&broker).await;
 }

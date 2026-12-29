@@ -631,7 +631,7 @@ answer after that.
 | The approver device or passkey that approved it is removed | Does not apply | `409` `ended`; `revoked`, `approver removed` | `409` `conflict`; `uncertain` |
 | The approval screen app of the device that approved it is removed, or its role | Does not apply | Nothing changes: it can be used until `use_before` | Nothing changes |
 | The project is taken out of the enrolment | `403` `not_enrolled`; still `pending`, and you cannot approve it | `403` `not_enrolled`; still `approved` | `403` `not_enrolled`; `uncertain` |
-| Only the entry that covers the call is taken out, such as the prefix of a push | `403` `not_enrolled`; still `pending`, and you cannot approve it | `403` `not_enrolled`; still `approved` | `409` `conflict`; `uncertain` |
+| Only the entry that covers the call is taken out, such as the prefix of a push | `409` `not_approved`; still `pending`, and you cannot approve it | `403` `not_enrolled`; still `approved` | `409` `conflict`; `uncertain` |
 | A call of another app with its nonce is approved | `409` `not_approved`; `cancelled`, `nonce used` | Does not happen | Does not happen |
 
 If the broker restarts while its clock is unusable, an approval that was not sent goes on until `use_before`. **History**

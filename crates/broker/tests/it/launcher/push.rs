@@ -5,14 +5,15 @@ use std::fmt::Write as _;
 
 use axum::body::Body;
 use axum::http::{Version, header};
+use futures_util::stream;
 use http_body_util::BodyExt as _;
 use serde_json::{Value, json};
 
 use warden_broker::testkit::upstream::Scripted;
 use warden_broker::testkit::{HttpsUpstream, TestBroker, TestLaunch, TestLauncher, TestResponse};
-use warden_broker_proto::Id;
 use warden_broker_proto::launch::call::CreateCall;
 use warden_broker_proto::operation::Digest;
+use warden_broker_proto::{Id, Window};
 
 use super::StatusCode;
 use super::git::{ADVERTISE, fetcher, fetching, ledger, may_fetch};
@@ -118,15 +119,29 @@ fn is_free(upstream: &HttpsUpstream) {
     says(upstream, "main", "[]", &branch);
 }
 
-/// Have GitHub say what the default branch is, and the rules and the state of [`BRANCH`].
+/// Have GitHub say what the default branch is, and the rules and the state of [`BRANCH`], which is
+/// null if there is no such branch.
 fn says(upstream: &HttpsUpstream, default: &str, rules: &str, branch: &Value) {
     let base = format!("/repos/{REPOSITORY}");
-    for (path, answer) in [
-        (base.clone(), json!({"default_branch": default}).to_string()),
-        (format!("{base}/rules/branches/topic%2Fa"), rules.to_owned()),
-        (format!("{base}/branches/topic%2Fa"), branch.to_string()),
+    let found = if branch.is_null() { 404 } else { 200 };
+    for (path, status, answer) in [
+        (
+            base.clone(),
+            200,
+            json!({"default_branch": default}).to_string(),
+        ),
+        (
+            format!("{base}/rules/branches/topic%2Fa"),
+            200,
+            rules.to_owned(),
+        ),
+        (
+            format!("{base}/branches/topic%2Fa"),
+            found,
+            branch.to_string(),
+        ),
     ] {
-        upstream.script_route(&path, Scripted::with_body(200, answer));
+        upstream.script_route(&path, Scripted::with_body(status, answer));
     }
 }
 
@@ -246,6 +261,46 @@ async fn a_push_reaches_the_upstream_once() {
     assert_eq!(upstream.received().len(), 7);
     let history = broker.get("/history").await.body;
     assert!(history.contains("git push topic/a"), "{history}");
+    let unread = "Git answered. Warden does not read whether it took the push: look at the branch.";
+    assert_eq!(history.matches(unread).count(), 1, "{history}");
+}
+
+/// GitHub says before it whether there is such a branch.
+#[tokio::test]
+async fn a_push_creates_a_branch_only_if_there_is_none() {
+    let bytes = commands(
+        &[(ZERO, NEW, &format!("refs/heads/{BRANCH}"))],
+        CAPABILITIES,
+    );
+    for exists in [false, true] {
+        let (broker, upstream) = at_github(10).await;
+        let (_, launch) = pusher(&broker, "desk-app").await;
+        let asked = with(&pushing(&launch, &bytes), "old", json!(ZERO));
+        let operation = approved_as(&broker, &launch, &asked).await;
+        if exists {
+            takes(&broker, &upstream, Scripted::with_body(200, "0000"));
+        } else {
+            mints(&broker, &upstream, &[("contents", "write")]);
+            says(&upstream, "main", "[]", &Value::Null);
+            let taken = Scripted::with_body(200, "0000").header("content-type", RECEIVE_MEDIA);
+            upstream.script_route(RECEIVE, taken);
+        }
+        let answer = use_push(&broker, &launch, &operation, &bytes).await;
+        let status = told(&broker, &launch, &operation).await;
+        if exists {
+            refused(&answer, StatusCode::BAD_GATEWAY, "not_sent");
+            let never = json!({"never_sent": {"status": null}});
+            assert_eq!(status["status"], never);
+            assert_eq!(packs(&upstream), 0);
+        } else {
+            assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+            assert_eq!(status["status"], "completed");
+            let received = upstream.received();
+            assert_eq!(received.last().unwrap().path_and_query, RECEIVE);
+            assert_eq!(received.last().unwrap().body, bytes[4..]);
+            assert_eq!(packs(&upstream), 1);
+        }
+    }
 }
 
 /// The app gave the true hash of its bytes, and described another push than they make.
@@ -342,17 +397,20 @@ async fn a_push_outside_the_prefixes_or_to_a_protected_branch_is_refused() {
     assert!(said.contains("at most 120 characters"), "{said}");
     assert_eq!(broker.capture.rung().len(), before);
 
-    let heads = |name: &str| format!("refs/heads/{name}");
-    let topic = heads(BRANCH);
-    let (main, second) = (heads("main"), heads("topic/b"));
+    // The tag and the plain name end as the approved branch does, so only the kind of what they
+    // name can refuse them. No description is of main or of a delete, as seen above: that their
+    // bytes are refused too is tested where they are read.
+    let (topic, second) = ("refs/heads/topic/a", "refs/heads/topic/b");
     let with_options = format!("{CAPABILITIES} push-options");
     for (what, sent) in [
-        ("main", commands(&[(OLD, NEW, &main)], CAPABILITIES)),
         (
             "a tag",
-            commands(&[(OLD, NEW, "refs/tags/v1")], CAPABILITIES),
+            commands(&[(OLD, NEW, "refs/tags/topic/a")], CAPABILITIES),
         ),
-        ("a delete", commands(&[(OLD, ZERO, &topic)], CAPABILITIES)),
+        (
+            "a plain name",
+            commands(&[(OLD, NEW, BRANCH)], CAPABILITIES),
+        ),
         (
             "two commands",
             commands(&[(OLD, NEW, &topic), (OLD, NEW, &second)], CAPABILITIES),
@@ -404,6 +462,7 @@ async fn a_prefix_withdrawn_after_the_approval_stops_the_push() {
     let bytes = pack();
     let push = approved_as(&broker, &launch, &pushing(&launch, &bytes)).await;
     let list = approved_as(&broker, &launch, &listing(&launch)).await;
+    let (waits, link) = wait_for_owner(&broker, &launch, &pushing(&launch, &bytes)).await;
     // It is another entry when it is there again, which the owner was not asked by.
     for prefixes in [["other/"].as_slice(), &["other/", "topic/"]] {
         launcher.enrol(&may_push(prefixes)).await;
@@ -413,6 +472,16 @@ async fn a_prefix_withdrawn_after_the_approval_stops_the_push() {
             let status = told(&broker, &launch, operation).await;
             assert_eq!(status["status"], "approved");
         }
+        // One that waits still does, and cannot be approved.
+        let answer = broker.begin_approval(&link, Window::M15).await;
+        assert_eq!(answer.status, StatusCode::CONFLICT, "{}", answer.body);
+        let why = "what this project may ask for changed since the app asked for this call, so \
+                   nothing was approved";
+        assert_eq!(answer.json()["error"], why);
+        let answer = use_push(&broker, &launch, &waits, &bytes).await;
+        refused(&answer, StatusCode::CONFLICT, "not_approved");
+        let status = told(&broker, &launch, &waits).await;
+        assert_eq!(status["status"], "pending");
         assert!(upstream.received().is_empty());
     }
 }
@@ -443,16 +512,18 @@ async fn a_push_over_http_1_0_or_too_long_is_refused_and_keeps_its_approval() {
         (pushing(&launch, &bytes), bytes.as_slice()),
     ] {
         let operation = approved_as(&broker, &launch, &asked).await;
-        for (version, length, code) in [
-            (Version::HTTP_10, bytes.len(), "http_version"),
-            (Version::HTTP_11, 16 * 1024 * 1024 + 1, "too_large"),
+        for (version, length, status, code) in [
+            (Version::HTTP_10, bytes.len(), 505, "http_version"),
+            (Version::HTTP_11, 16 * 1024 * 1024 + 1, 413, "too_large"),
         ] {
-            let body = Body::from(bytes.to_vec());
+            // Whoever waits for any of it gets no answer to give but that it did not arrive.
+            let body = Body::from_stream(stream::pending::<std::io::Result<Vec<u8>>>());
             let mut request = handing_over(&launch, operation.as_str(), body);
             *request.version_mut() = version;
             let headers = request.headers_mut();
             headers.insert(header::CONTENT_LENGTH, length.into());
             let response = broker.api_stream(request).await;
+            assert_eq!(response.status().as_u16(), status, "{code}");
             let body = response.into_body().collect().await.unwrap().to_bytes();
             let answer: Value = serde_json::from_slice(&body).unwrap();
             assert_eq!(answer["code"], code, "{answer}");

@@ -19,6 +19,9 @@ use tokio::sync::mpsc;
 use tokio_stream::{StreamExt as _, wrappers::ReceiverStream};
 use zeroize::Zeroizing;
 
+#[cfg(test)]
+mod tests;
+
 /// Asks which branches and tags there are.
 const ADVERTISE: &[u8] = b"advertise";
 /// The longest request, for an agent and for a launch.
