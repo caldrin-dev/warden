@@ -18,7 +18,7 @@ fn outcomes() -> [(Sent, &'static str); 4] {
         (
             Sent::NotPrepared,
             "The commit was not signed: one of warden's checks refused it, or warden could not use \
-             its signing key. You can ask again.",
+             its signing key.",
         ),
         (
             Sent::Unanswered,

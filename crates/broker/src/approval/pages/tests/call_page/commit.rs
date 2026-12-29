@@ -11,7 +11,8 @@ pub(super) const FINGERPRINT: &str = "SHA256:example/of+a+fingerprint";
 
 /// What a page says right under its badge, before anything that can be out of sight.
 pub(super) const SIGNS: &str = "<span>Warden signs this commit. It does not check what the commit \
-                                changes.</span></div>";
+                                changes, and the signature is valid in any \
+                                repository.</span></div>";
 
 /// A commit object with `message` that follows `parents`, as git writes it.
 fn follows(parents: &[&str], message: &str) -> String {

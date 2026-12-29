@@ -101,7 +101,7 @@ pub(super) fn request(access: &CallAccess, held: &AppCall, goal: &Goal) -> Html 
         (app_call::warning(access, Some(held.call())))
         @if let Some(unseen) = unseen { div.field.target.unseen { span { (unseen) } } }
         (more_below())
-        (sent(&call))
+        @if let Some(call) = &call { (sent(call)) }
         @if let Some(warning) = &warning { (danger(warning)) }
         (named(&session))
         (named(&project))

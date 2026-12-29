@@ -162,8 +162,7 @@ fn outcomes() -> [(HistoryEntry, &'static str); 3] {
         (used(Sent::Answered(200)), "Completed"),
         (
             used(Sent::Refused(Some(422))),
-            "Not sent: GitHub refused warden's own login (422). Nothing was changed, and you can \
-             ask again.",
+            "Not sent: GitHub refused warden's own login (422). Nothing was changed.",
         ),
         (
             used(Sent::Unanswered),

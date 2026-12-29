@@ -5,20 +5,19 @@ use warden_broker_proto::Id;
 
 use super::{app_call, automatic, clock, fingerprint_forms, operation_details, server_clock};
 use crate::approval::words::ONE_CALL;
-use crate::launcher::words::{self, UNANSWERED_CALL};
-use crate::requests::{ActiveOperation, ApprovedCall, OperationState, is_unusable};
+use crate::launcher::words::{self, READY_UNREAD, UNANSWERED_CALL};
+use crate::requests::{ActiveOperation, ApprovedCall, KnownCall, OperationState, is_unusable};
 
-/// How far `call` is, in the words that the page and its refresh share. `None` is one that cannot be
-/// read, so nothing tells its kind.
-pub(in crate::approval) fn state_words(
-    state: OperationState,
-    call: Option<&ApprovedCall>,
-) -> &'static str {
+/// How far `call` is, in the words that the page and its refresh share.
+pub(in crate::approval) fn state_words(state: OperationState, call: KnownCall<'_>) -> &'static str {
     match (state, call) {
-        (OperationState::Ready, Some(ApprovedCall::App(stored))) => {
+        (OperationState::Ready, KnownCall::Read(ApprovedCall::App(stored))) => {
             words::unanswered(&stored.action).ready
         }
-        (OperationState::Ready, Some(ApprovedCall::Launch(_)) | None) => UNANSWERED_CALL.ready,
+        (OperationState::Ready, KnownCall::Read(ApprovedCall::Launch(_)) | KnownCall::OfAgent) => {
+            UNANSWERED_CALL.ready
+        }
+        (OperationState::Ready, KnownCall::OfApp) => READY_UNREAD,
         (OperationState::Running, _) => "Under way",
     }
 }
@@ -32,7 +31,7 @@ pub(super) const REVOKES: &str =
 pub(super) fn live_area(
     id: &Id,
     state: OperationState,
-    call: Option<&ApprovedCall>,
+    call: KnownCall<'_>,
     revokes: &str,
 ) -> Html {
     let class = match state {
@@ -103,7 +102,7 @@ pub(super) fn card(call: &ActiveOperation, now: i64) -> Html {
                     span.detail { bdi.said { (call.goal) } }
                 }
             }
-            (live_area(id, call.state, Some(&call.access), revokes))
+            (live_area(id, call.state, KnownCall::Read(&call.access), revokes))
             div.grant-actions {
                 details.disclosure {
                     summary { "Details" }

@@ -266,13 +266,19 @@ pub enum Status {
 /// What History, the agent and the launcher say of a call that was never sent.
 #[must_use]
 pub fn not_sent(provider: &str, status: Option<u16>) -> String {
+    let why = no_login(provider, status);
+    format!("Not sent: {why}. Nothing was changed, and you can ask again.")
+}
+
+/// Why warden has no login of its own at `provider`.
+#[must_use]
+pub fn no_login(provider: &str, status: Option<u16>) -> String {
     // Without a status nothing says that the provider refused: it may not have been reached,
     // or warden could not read what it logs in with.
-    let why = status.map_or_else(
+    status.map_or_else(
         || format!("warden could not log in to {provider}"),
         |status| format!("{provider} refused warden's own login ({status})"),
-    );
-    format!("Not sent: {why}. Nothing was changed, and you can ask again.")
+    )
 }
 
 /// As [`not_sent`], of the call to `target`, a path with or without its query. Warden logs in

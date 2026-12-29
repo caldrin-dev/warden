@@ -20,12 +20,12 @@ fn outcomes() -> [(Sent, &'static str); 5] {
         (
             Sent::Refused(None),
             "The command never started: warden could not log in to build-host. Nothing was \
-             changed, and you can ask again.",
+                         changed.",
         ),
         (
             Sent::NotPrepared,
             "The command never started: one of warden's checks refused it, or warden could not \
-             prepare it. Nothing was changed, and you can ask again.",
+                         prepare it. Nothing was changed.",
         ),
         (
             Sent::Unanswered,

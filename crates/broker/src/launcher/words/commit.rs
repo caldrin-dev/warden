@@ -4,7 +4,7 @@
 use warden_broker_proto::Goal;
 use warden_broker_proto::launch::call::{CallAccess, Shown};
 
-use super::{Body, CALL, Line, SESSION, Told, Unanswered, Unshown, Warning, permissions, project};
+use super::{Body, Line, SESSION, Told, Unanswered, Unshown, Warning, permissions, project};
 
 /// What it is called in lists and notifications.
 pub(super) const SIGNATURE: &str = "commit signature";
@@ -21,16 +21,17 @@ const COMMIT: &str = "commit";
 /// By which key. No launcher says it.
 const KEY: &str = "signing key";
 
-/// In short. It is two lines on the smallest phone, as that of a fetch.
-const SIGNS: &str = "Warden signs this commit. It does not check what the commit changes.";
+/// In short: what is not checked, and that the repository in the title limits nothing.
+const SIGNS: &str = "Warden signs this commit. It does not check what the commit changes, and the \
+                     signature is valid in any repository.";
 
 const MEANING: &str = "The signature says that this commit was signed with Warden’s key, not that \
                        anybody reviewed it. The commit names its files only by a hash, so they are \
                        not shown.";
 
 const CLAIMS: &str = "The author, the committer and the message are what the launcher wrote. The \
-                      commit does not say which repository it is for. The signature is valid in \
-                      any repository.";
+                      commit does not say which repository it is for, so nothing ties the signature \
+                      to the one that this request names.";
 
 const ONCE: &str = "Warden checks that this is one commit and nothing else, and signs it once. The \
                     launcher gets the signature, never the key.";
@@ -71,7 +72,7 @@ pub(super) const UNCERTAIN: &str = "warden may have signed this commit, but it g
 
 /// Of one that one of warden's checks refused, or for which warden could not use its key.
 pub(super) const NOT_SIGNED: &str = "The commit was not signed: one of warden's checks refused it, \
-                                     or warden could not use its signing key. You can ask again.";
+                                     or warden could not use its signing key.";
 
 /// What is told of `object`, which is signed with the key that has this `fingerprint`.
 pub(super) fn told(
@@ -82,9 +83,10 @@ pub(super) fn told(
 ) -> Told {
     // An object always has bytes, so one without a text is hidden.
     let (call, warning, body) = match &object.text {
-        Some(text) => (Line::from_launcher(COMMIT, text), None, None),
+        Some(text) => (Some(Line::from_launcher(COMMIT, text)), None, None),
+        // Warden's line of the access says that it is a signature, and the launcher said no more.
         None => (
-            Line::from_launcher(CALL, SIGNATURE),
+            None,
             Some(Warning::Body(OBJECT_CLAIMED)),
             Some(Body::Hidden(Unshown::of(COMMIT, object))),
         ),

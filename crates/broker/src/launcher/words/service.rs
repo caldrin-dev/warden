@@ -58,7 +58,7 @@ pub(super) fn told(
         details,
         project: project(access),
         session: Line::from_launcher(SESSION, goal.as_str()),
-        call: Line::from_launcher(CALL, &call),
+        call: Some(Line::from_launcher(CALL, &call)),
         commits: Vec::new(),
         headers: headers.iter().map(header).collect(),
         // As the launcher wrote it: nothing says that it is JSON.

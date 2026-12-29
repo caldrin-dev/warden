@@ -20,8 +20,8 @@ mod service;
 mod ssh;
 
 pub(crate) use outcome::{
-    CALL_NOT_PREPARED, UNANSWERED_CALL, Unanswered, has_status, not_prepared, not_sent, unanswered,
-    uncertain,
+    CALL_NOT_PREPARED, READY_UNREAD, UNANSWERED_CALL, Unanswered, and_ask_again, has_status,
+    not_prepared, not_sent, nothing, unanswered, uncertain,
 };
 
 #[cfg(test)]
@@ -470,7 +470,8 @@ pub(crate) struct Unshown {
 }
 
 impl Unshown {
-    const BETWEEN: &str = "that this page cannot show, with the";
+    /// It may be that the page cannot show it, or that the launcher left out what it could show.
+    const BETWEEN: &str = "that is not shown here, with the";
     const HASH: &str = "SHA-256";
 
     fn of(what: &'static str, shown: &Shown) -> Self {
@@ -543,7 +544,8 @@ pub(crate) struct Told {
     pub(crate) project: Line,
     pub(crate) session: Line,
     /// The method, the path and the query, or what is asked of git, or all of a command or a commit.
-    pub(crate) call: Line,
+    /// `None` for a commit that was not given, of which `body` has all that the launcher said.
+    pub(crate) call: Option<Line>,
     /// Between which commits a push moves its branch.
     pub(crate) commits: Vec<Line>,
     /// Each header that a service gets from the launcher.
@@ -586,8 +588,8 @@ impl Told {
             out.say("detail", detail);
         }
         // In the order of the approval page: the device signs over its text.
-        let named = [call, session, project];
-        for line in named.into_iter().chain(commits).chain(headers) {
+        let named = call.iter().chain([session, project]);
+        for line in named.chain(commits).chain(headers) {
             out.push_quoted(line);
         }
         match body {
@@ -670,7 +672,10 @@ pub(crate) fn told(call: &Call, address: Option<&str>, access: &CallAccess, goal
         details,
         project: project(access),
         session: Line::from_launcher(SESSION, goal.as_str()),
-        call: Line::from_launcher(CALL, &format!("{method} {path}{mark}{query}")),
+        call: Some(Line::from_launcher(
+            CALL,
+            &format!("{method} {path}{mark}{query}"),
+        )),
         commits: Vec::new(),
         headers: Vec::new(),
         body: body_of(BODY, body, Line::json_from_launcher),
@@ -744,7 +749,7 @@ fn told_git(
         details: details.to_vec(),
         project: project(access),
         session: Line::from_launcher(SESSION, goal.as_str()),
-        call: Line::from_launcher(CALL, &whole_line(access)),
+        call: Some(Line::from_launcher(CALL, &whole_line(access))),
         commits: Vec::new(),
         headers: Vec::new(),
         body: None,

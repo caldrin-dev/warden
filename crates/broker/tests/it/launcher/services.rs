@@ -403,7 +403,10 @@ async fn a_service_that_is_not_reached_is_not_sent_the_call() {
         let never = json!({"never_sent": {"status": null}});
         assert_eq!(status["status"], never, "{what}");
         let history = broker.get("/history").await.body;
-        assert!(history.contains(why), "{what}: {history}");
+        // Only the app can ask again.
+        let to_owner =
+            "Not sent: warden could not connect to status-api. Nothing was changed.</span>";
+        assert!(history.contains(to_owner), "{what}: {history}");
         // Its approval was used all the same.
         let again = hand_over(&broker, &launch, operation.as_str(), bytes).await;
         refused(&again, StatusCode::CONFLICT, "conflict");

@@ -36,10 +36,21 @@ pub(crate) const UNANSWERED_CALL: Unanswered = Unanswered {
     not_yet: "Not sent yet",
 };
 
-/// Of a call that was never sent, though warden's own login did not fail.
-pub(crate) const CALL_NOT_PREPARED: &str = "Not sent: one of warden's checks refused the call, or \
-                                            warden could not prepare it. Nothing was changed, and \
-                                            you can ask again.";
+/// Of one whose kind cannot be read, on Access as [`Unanswered::ready`].
+pub(crate) const READY_UNREAD: &str = "Approved, not used yet";
+
+macro_rules! call_not_prepared {
+    ($end:literal) => {
+        concat!(
+            "Not sent: one of warden's checks refused the call, or warden could not prepare it. \
+             Nothing was changed",
+            $end
+        )
+    };
+}
+
+/// Of a call of an agent's launch that was never sent, though warden's own login did not fail.
+pub(crate) const CALL_NOT_PREPARED: &str = call_not_prepared!(", and you can ask again.");
 
 /// Whether what answers `action` gives an HTTP status or an exit status. The ledger has a status for
 /// every answer, and that of a signature says nothing.
@@ -68,32 +79,65 @@ pub(crate) const fn unanswered(action: &CallAction) -> &'static Unanswered {
     }
 }
 
-/// What History and the app say of a call that was never sent, as warden's own login failed: with
-/// the HTTP `status` of the refusal, if there was one.
+/// What History says of a call that was never sent, as warden's own login failed: with the HTTP
+/// `status` of the refusal, if there was one. The app is told [`and_ask_again`] of it.
 pub(crate) fn not_sent(action: &CallAction, status: Option<u16>) -> String {
     match action {
         CallAction::Github { .. }
         | CallAction::Fetch {}
         | CallAction::PushRefs {}
-        | CallAction::Push { .. } => launch::not_sent(action.provider_name(), status),
+        | CallAction::Push { .. } => {
+            let why = launch::no_login(action.provider_name(), status);
+            format!("Not sent: {why}. Nothing was changed.")
+        }
         // Warden sends its credential with the call, so before that it can only fail to connect.
-        CallAction::Api { service, .. } => format!(
-            "Not sent: warden could not connect to {service}. Nothing was changed, and you can ask \
-             again."
-        ),
+        CallAction::Api { service, .. } => {
+            format!("Not sent: warden could not connect to {service}. Nothing was changed.")
+        }
         CallAction::Ssh { target, .. } => ssh::no_login(target),
         CallAction::Commit {} => commit::NOT_SIGNED.to_owned(),
     }
 }
 
-/// What they say of one that was never sent, though warden's own login did not fail.
+/// What an app is told that a refusal left undone of a call that is to do `action`, before its
+/// approval was used.
+pub(crate) const fn nothing(action: &CallAction) -> &'static str {
+    match action {
+        CallAction::Github { .. }
+        | CallAction::Fetch {}
+        | CallAction::PushRefs {}
+        | CallAction::Push { .. }
+        | CallAction::Api { .. } => "nothing was sent",
+        CallAction::Ssh { .. } => "nothing was run",
+        CallAction::Commit {} => "nothing was signed",
+    }
+}
+
+/// What an app is told of a call that is to do `action` and was never sent: what the owner reads of
+/// it as `said`, and what only whoever asked can do next.
+pub(crate) fn and_ask_again(action: &CallAction, said: &str) -> String {
+    match action {
+        CallAction::Github { .. }
+        | CallAction::Fetch {}
+        | CallAction::PushRefs {}
+        | CallAction::Push { .. }
+        | CallAction::Api { .. }
+        | CallAction::Ssh { .. } => {
+            let said = said.strip_suffix('.').unwrap_or(said);
+            format!("{said}, and you can ask again.")
+        }
+        CallAction::Commit {} => format!("{said} You can ask again."),
+    }
+}
+
+/// As [`not_sent`], though warden's own login did not fail.
 pub(crate) const fn not_prepared(action: &CallAction) -> &'static str {
     match action {
         CallAction::Github { .. }
         | CallAction::Fetch {}
         | CallAction::PushRefs {}
         | CallAction::Push { .. }
-        | CallAction::Api { .. } => CALL_NOT_PREPARED,
+        | CallAction::Api { .. } => call_not_prepared!("."),
         CallAction::Ssh { .. } => ssh::NOT_PREPARED,
         CallAction::Commit {} => commit::NOT_SIGNED,
     }

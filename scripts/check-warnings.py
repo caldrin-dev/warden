@@ -241,7 +241,7 @@ COMMIT = """(large) => {
   if (!part) wrong.push('no part of it is the commit');
   if (!/^Allow \\S+ to sign one commit for \\S+\\?$/.test(title?.textContent.trim() ?? '')) wrong.push('the title does not say that it signs one commit');
   if (badge?.innerText.trim() !== 'Can sign one commit') wrong.push('the badge does not say that it can sign one commit');
-  if (line?.innerText.trim() !== 'Warden signs this commit. It does not check what the commit changes.') wrong.push('nothing right under the badge says that the changes are not checked');
+  if (line?.innerText.trim() !== 'Warden signs this commit. It does not check what the commit changes, and the signature is valid in any repository.') wrong.push('nothing right under the badge says that the changes are not checked and that the signature is valid in any repository');
   const inView = (box) => [0, 0.5, 1].every((y) => {
     const at = document.elementFromPoint(box.left + Math.min(box.width * 0.1, 10), box.top + 1 + (box.height - 2) * y);
     return at !== null && document.getElementById('approval').firstElementChild.contains(at);

@@ -79,17 +79,15 @@ fn a_command_of_several_lines_is_whole_and_on_one_line() {
     let long = "a".repeat(32 * 1024);
     let call = ssh(&long, Shown::of(b""));
     let goal = "fix the build".parse().unwrap();
-    assert_eq!(
-        told(&call, Some(ADDRESS), &stored(&call), &goal).call.value,
-        long
-    );
+    let shown = told(&call, Some(ADDRESS), &stored(&call), &goal).call;
+    assert_eq!(shown.unwrap().value, long);
 }
 
 #[test]
 fn an_input_that_was_not_given_is_a_claim() {
     let stdin = Shown::unshown(&[b'x'; 9_000]);
     let claimed = format!(
-        "8.7 KiB (9000 bytes) that this page cannot show, with the SHA-256 {}",
+        "8.7 KiB (9000 bytes) that is not shown here, with the SHA-256 {}",
         stdin.sha256
     );
     let mut lines = quoted("sh -s");

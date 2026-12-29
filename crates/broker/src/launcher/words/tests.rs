@@ -161,7 +161,7 @@ fn push(old: &str) -> Call {
 fn a_push_says_which_branch_it_changes_and_that_its_commits_are_not_shown() {
     let (old, new) = ("b".repeat(40), "a".repeat(40));
     let pack = format!(
-        "4 bytes that this page cannot show, with the SHA-256 {}",
+        "4 bytes that is not shown here, with the SHA-256 {}",
         Digest::of(b"PACK")
     );
     let checked = "Before it is sent, Warden checks that the push changes only this branch, between \
@@ -292,7 +292,7 @@ fn a_size_can_be_read_and_is_exact() {
 fn a_body_that_was_not_given_is_a_claim() {
     let body = Shown::unshown(b"nine byte");
     let claimed = format!(
-        "9 bytes that this page cannot show, with the SHA-256 {}",
+        "9 bytes that is not shown here, with the SHA-256 {}",
         body.sha256
     );
     assert_lines(
@@ -337,7 +337,7 @@ fn a_graphql_call_without_its_body_claims_its_permission() {
              It checks both before the call is sent."
         );
         let claimed = format!(
-            "1 byte that this page cannot show, with the SHA-256 {}",
+            "1 byte that is not shown here, with the SHA-256 {}",
             body.sha256
         );
         assert_lines(

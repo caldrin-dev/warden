@@ -329,7 +329,7 @@ async fn a_signature_without_its_entry_is_not_given() {
 }
 
 #[tokio::test]
-async fn a_changed_signing_identity_after_the_approval_signs_nothing() {
+async fn a_changed_signing_key_after_the_approval_signs_nothing() {
     let broker = TestBroker::new().await;
     let (launcher, launch) = signer(&broker).await;
     let (asked, bytes) = a_commit(&launch);

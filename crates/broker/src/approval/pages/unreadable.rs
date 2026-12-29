@@ -127,7 +127,7 @@ pub(super) fn operation(call: &UnreadableOperation, now: i64) -> Html {
                     span.who #(who) { (asker_name(call.agent.as_ref(), call.is_app)) }
                     (note)
                 }
-                (operation_access::live_area(id, call.state, None, operation_access::REVOKES))
+                (operation_access::live_area(id, call.state, call.known(), operation_access::REVOKES))
                 div.grant-actions {
                     span.detail #(named) { "Request " code { (id) } }
                     button.revoke type="button" data-request=(id)

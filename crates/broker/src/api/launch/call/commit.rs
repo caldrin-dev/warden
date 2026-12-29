@@ -5,7 +5,7 @@ use serde_json::Value;
 use warden_broker_proto::launch::call::MAX_COMMIT_BYTES;
 
 use super::using::{
-    Approved, HANDED_OVER, USE_LIMIT, current_destination, not_answered, not_the_call, spend,
+    Approved, TO_SIGN, USE_LIMIT, current_destination, not_answered, not_the_call, spend,
     still_live,
 };
 use super::{AppBodies, AppLookups, AppState, Refused, Request, read_body};
@@ -22,9 +22,9 @@ pub(super) async fn use_commit(
     lookups: &AppLookups,
     request: Request,
 ) -> Result<Value, Refused> {
-    let _room = HANDED_OVER.reserve(bodies, &approved.launch, USE_LIMIT)?;
+    let _room = TO_SIGN.reserve(bodies, &approved.launch, USE_LIMIT)?;
     let read = read_body(request, MAX_COMMIT_BYTES).await;
-    let bytes: Bytes = read.map_err(|failure| HANDED_OVER.refused(&failure))?;
+    let bytes: Bytes = read.map_err(|failure| TO_SIGN.refused(&failure))?;
     let access = approved.access.clone();
     let verified = verify_commit(&access, approved.op.scope().call.as_ref(), &bytes);
     let commitment = match verified {

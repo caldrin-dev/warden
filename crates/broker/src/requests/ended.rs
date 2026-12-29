@@ -67,17 +67,21 @@ impl Ended {
             | EndedBy::LaunchNotRenewed
             | EndedBy::BrokerRestarted
             | EndedBy::NonceUsed => "Cancelled",
-            EndedBy::AgentRevoked
-            | EndedBy::Rule
-            | EndedBy::KeyChanged
-            | EndedBy::ApproverRemoved => "Revoked",
-            EndedBy::NoAnswer | EndedBy::NoRepositories | EndedBy::NotSent => "Expired",
+            EndedBy::AgentRevoked => "Revoked",
+            EndedBy::NoAnswer | EndedBy::NoRepositories => "Expired",
             EndedBy::NotNotified => "Failed",
-            EndedBy::LoginRefused | EndedBy::NotPrepared => "Not sent",
+            // As in `told_owner`.
+            EndedBy::Rule
+            | EndedBy::KeyChanged
+            | EndedBy::NotSent
+            | EndedBy::LoginRefused
+            | EndedBy::NotPrepared
+            | EndedBy::ApproverRemoved => "Ended",
         }
     }
 
-    /// What happened, for the owner.
+    /// What happened, for the owner. This is of a request that waited, whoever asked. What ends an
+    /// approved call instead, History has from the record of the call, in the words of its kind.
     pub(crate) fn told_owner(self) -> String {
         let said = match self.by {
             EndedBy::Owner => "You denied it.",
@@ -99,21 +103,19 @@ impl Ended {
                 "Another call with its nonce was approved, so this one could not be."
             }
             EndedBy::AgentRevoked => "Its agent was revoked before you answered.",
-            EndedBy::Rule => "The automatic approval rule behind it was stopped.",
-            EndedBy::KeyChanged => {
-                "Its agent got a new key, which stopped the automatic approval rule behind it."
-            }
             EndedBy::NoAnswer => {
                 return format!("You did not answer within {}.", span(self.answer_secs));
             }
             EndedBy::NotNotified => "warden could not notify you of it.",
             EndedBy::NoRepositories => "It named no repositories, which warden no longer accepts.",
-            EndedBy::NotSent => "It was not sent in time.",
-            EndedBy::LoginRefused => "warden could not log in to the provider.",
-            EndedBy::NotPrepared => {
-                "One of warden's checks refused the call, or warden could not prepare it."
-            }
-            EndedBy::ApproverRemoved => "The device or passkey that approved it was removed.",
+            // These end approved calls only. No request has one of them: the database refuses that
+            // (`requests_ended_by_check`), for a call of an agent and of an app alike.
+            EndedBy::Rule
+            | EndedBy::KeyChanged
+            | EndedBy::NotSent
+            | EndedBy::LoginRefused
+            | EndedBy::NotPrepared
+            | EndedBy::ApproverRemoved => "It is over.",
         };
         said.to_owned()
     }

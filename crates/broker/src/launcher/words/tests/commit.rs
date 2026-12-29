@@ -1,18 +1,21 @@
 //! Every line of a signature on a commit, and what is said of one once it is over.
 
 use super::super::{
-    answered, extent, has_status, not_prepared, not_sent, revoked, revoking, unanswered, uncertain,
+    and_ask_again, answered, extent, has_status, not_prepared, not_sent, revoked, revoking,
+    unanswered, uncertain,
 };
 use super::*;
+use warden_broker_proto::launch::call::CallAction;
 
 const FINGERPRINT: &str = "SHA256:example/of+a+fingerprint";
-const SIGNS: &str = "Warden signs this commit. It does not check what the commit changes.";
+const SIGNS: &str = "Warden signs this commit. It does not check what the commit changes, and the \
+                     signature is valid in any repository.";
 const MEANING: &str = "The signature says that this commit was signed with Warden’s key, not that \
                        anybody reviewed it. The commit names its files only by a hash, so they are \
                        not shown.";
 const CLAIMS: &str = "The author, the committer and the message are what the launcher wrote. The \
-                      commit does not say which repository it is for. The signature is valid in any \
-                      repository.";
+                      commit does not say which repository it is for, so nothing ties the signature \
+                      to the one that this request names.";
 const ONCE: &str = "Warden checks that this is one commit and nothing else, and signs it once. The \
                     launcher gets the signature, never the key.";
 
@@ -71,7 +74,7 @@ fn a_commit_is_whole_and_says_first_what_is_not_checked() {
 fn a_commit_that_was_not_given_is_a_claim() {
     let object = Shown::unshown(&[b'x'; 9_000]);
     let claimed = format!(
-        "8.7 KiB (9000 bytes) that this page cannot show, with the SHA-256 {}",
+        "8.7 KiB (9000 bytes) that is not shown here, with the SHA-256 {}",
         object.sha256
     );
     assert_lines(
@@ -91,8 +94,8 @@ fn a_commit_that_was_not_given_is_a_claim() {
             ("detail", CLAIMS),
             ("detail", ONCE),
         ],
+        // Nothing of the commit is the launcher's word but its size and its hash.
         &[
-            ("call (from the launcher)", "commit signature"),
             ("session (from the launcher)", "fix the build"),
             ("project (from the launcher)", "service"),
             ("commit (from the launcher)", &claimed),
@@ -142,9 +145,52 @@ fn what_is_said_of_a_signature_that_is_over_promises_nothing() {
                    again, use a new nonce";
     assert_eq!(uncertain(action), unknown);
     let failed = "The commit was not signed: one of warden's checks refused it, or warden could \
-                  not use its signing key. You can ask again.";
+                  not use its signing key.";
     assert_eq!(not_prepared(action), failed);
     assert_eq!(not_sent(action, None), failed);
+    let to_app = format!("{failed} You can ask again.");
+    assert_eq!(and_ask_again(action, failed), to_app);
+}
+
+/// The owner cannot ask again. Whoever asked can, and reads the same of what happened.
+#[test]
+fn only_the_app_is_told_that_it_can_ask_again() {
+    let api = CallAction::Api {
+        service: "status-api".parse().unwrap(),
+        method: "GET".to_owned(),
+        path: "/status".to_owned(),
+    };
+    let ssh = CallAction::Ssh {
+        target: "build-host".parse().unwrap(),
+        user: "deploy".parse().unwrap(),
+    };
+    for (action, login, check) in [
+        (
+            CallAction::Fetch {},
+            "Not sent: GitHub refused warden's own login (422).",
+            "Not sent: one of warden's checks refused the call, or warden could not prepare it.",
+        ),
+        (
+            api,
+            "Not sent: warden could not connect to status-api.",
+            "Not sent: one of warden's checks refused the call, or warden could not prepare it.",
+        ),
+        (
+            ssh,
+            "The command never started: warden could not log in to build-host.",
+            "The command never started: one of warden's checks refused it, or warden could not \
+             prepare it.",
+        ),
+    ] {
+        for (said, why) in [
+            (not_sent(&action, Some(422)), login),
+            (not_prepared(&action).to_owned(), check),
+        ] {
+            assert_eq!(said, format!("{why} Nothing was changed."));
+            let to_app = format!("{why} Nothing was changed, and you can ask again.");
+            assert_eq!(and_ask_again(&action, &said), to_app);
+        }
+    }
 }
 
 /// Nothing is sent of a signature, and a command starts. Every other kind is sent.

@@ -109,14 +109,40 @@ impl ActiveOperations {
         self.readable.len() + self.unreadable.len()
     }
 
-    /// The request and state of every one whose request has an id that can be read, and what is
-    /// stored of it if that can be read too.
-    pub fn states(&self) -> impl Iterator<Item = (&Id, OperationState, Option<&ApprovedCall>)> {
+    /// The request and state of every one whose request has an id that can be read, and what is known
+    /// of the call.
+    pub fn states(&self) -> impl Iterator<Item = (&Id, OperationState, KnownCall<'_>)> {
         let unreadable = self.unreadable.iter();
         self.readable
             .iter()
-            .map(|call| (&call.request, call.state, Some(&call.access)))
-            .chain(unreadable.filter_map(|call| Some((call.request.as_ref()?, call.state, None))))
+            .map(|call| (&call.request, call.state, KnownCall::Read(&call.access)))
+            .chain(unreadable.filter_map(|call| {
+                let request = call.request.as_ref()?;
+                Some((request, call.state, call.known()))
+            }))
+    }
+}
+
+/// What is known of what an approved call does.
+#[derive(Debug, Clone, Copy)]
+pub enum KnownCall<'a> {
+    /// All that is stored of it.
+    Read(&'a ApprovedCall),
+    /// It is of an agent's launch, which only sends calls, and no more of it can be read.
+    OfAgent,
+    /// A trusted app asked for it, and nothing says whether it is to be sent, run or signed.
+    OfApp,
+}
+
+impl UnreadableOperation {
+    /// What is still known of it.
+    #[must_use]
+    pub const fn known(&self) -> KnownCall<'static> {
+        if self.is_app {
+            KnownCall::OfApp
+        } else {
+            KnownCall::OfAgent
+        }
     }
 }
 

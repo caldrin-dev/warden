@@ -89,7 +89,7 @@ fn a_call_that_modifies_a_service_is_shown_with_its_body() {
 fn a_body_for_a_service_that_was_not_given_is_a_claim() {
     let body = Shown::unshown(&[b'x'; 9_000]);
     let claimed = format!(
-        "8.7 KiB (9000 bytes) that this page cannot show, with the SHA-256 {}",
+        "8.7 KiB (9000 bytes) that is not shown here, with the SHA-256 {}",
         body.sha256
     );
     let mut lines = quoted("status-api: PUT /v1/status?limit=5&all=1");

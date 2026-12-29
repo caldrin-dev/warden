@@ -267,7 +267,7 @@ fn without_quoted(view: &PendingView, page: &str) -> String {
         assert!(label.ends_with(" (from the launcher)"), "{label}");
         let value = escaped(&value);
         // What is not shown has only its size and its hash as code.
-        let between = "that this page cannot show, with the";
+        let between = "that is not shown here, with the";
         let unshown = value
             .split_once(&format!(" {between} SHA-256 "))
             .map(|(size, hash)| {
@@ -465,7 +465,7 @@ fn the_page_has_its_lines_in_their_order() {
 fn a_long_call_scrolls_beside_its_decision() {
     let said = "<div class=\"field target call-length\"><strong>There is more of this call \
                 below. Scroll to read it.</strong><span class=\"at-end\" hidden>Deny and Approve \
-                once are at the end.</span></div><div class=\"field reason\"><span>";
+                once are at the end.</span></div>";
     let mut found = 0;
     for (name, page) in pages() {
         let page = page.into_string();
@@ -500,7 +500,13 @@ fn a_long_call_scrolls_beside_its_decision() {
             "approve-app-call-push-long" => "What its commits contain is not shown.</span></div>",
             _ => "</strong>",
         };
-        let said = [after, said, what].concat();
+        // Of a commit that was not given, a warning says so instead.
+        let first = if name == "approve-app-call-commit-unshown" {
+            "<p class=\"danger-note\">".to_owned()
+        } else {
+            ["<div class=\"field reason\"><span>", what].concat()
+        };
+        let said = [after, said, &first].concat();
         assert_eq!(page.contains(&said), is_call, "{name}: {page}");
     }
     assert_eq!(found, 25);
@@ -567,8 +573,8 @@ fn the_page_approves_one_call_and_no_rule() {
 fn an_unshown_body_is_said_in_words_and_never_reads_only() {
     let digest = Digest::of(&[b'x'; 9_000]);
     let size = format!(
-        "<div class=\"detail\"><code>8.7 KiB (9000 bytes)</code> that this page cannot show, with the <span \
-         class=\"nowrap\">SHA-256</span> <code>{digest}</code></div>"
+        "<div class=\"detail\"><code>8.7 KiB (9000 bytes)</code> that is not shown here, with the \
+         <span class=\"nowrap\">SHA-256</span> <code>{digest}</code></div>"
     );
     for (path, right, can) in [
         (ISSUES, "issues:write", "Can modify: issues"),
