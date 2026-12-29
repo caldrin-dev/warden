@@ -480,7 +480,13 @@ impl Requests {
     /// The rules of the app that no one stopped, by their IDs. One that cannot be read, or is not what
     /// its index says, approves nothing: it is left out, so that the owner is asked, and the log
     /// names it.
-    async fn enabled_rules_of_app(&self, app: &Id) -> Result<Vec<Rule>, RequestError> {
+    ///
+    /// # Errors
+    /// Storage failures.
+    pub(in crate::requests) async fn enabled_rules_of_app(
+        &self,
+        app: &Id,
+    ) -> Result<Vec<Rule>, RequestError> {
         let enabled = rules_where!("launcher_app = $1 AND state = 'enabled' ORDER BY id");
         let rows = sqlx::query(enabled)
             .bind(app.as_str())
@@ -586,8 +592,8 @@ impl Requests {
         }
     }
 
-    /// The enabled rule that covers `call`: of several the one with the narrowest reach, and then with
-    /// the first ID.
+    /// The rule that covers `call`, of the [enabled ones](Self::enabled_rules_of_app) of its app: of
+    /// several the one with the narrowest reach, and then with the first ID.
     /// It does not read the backend, and does not say whether the app may ask for the call.
     ///
     /// A rule for one repository is stopped for review if what it needs in `enrolment`, which is that
@@ -597,16 +603,16 @@ impl Requests {
     ///
     /// # Errors
     /// Storage failures.
-    pub(crate) async fn rule_for_launch_call(
+    pub(in crate::requests) async fn rule_for_launch_call(
         &self,
+        enabled: &[Rule],
         call: AskedCall<'_>,
         enrolment: &Enrolment,
         purpose: Purpose,
     ) -> Result<Option<Rule>, RequestError> {
         let now = self.clock.now();
-        let of_app = self.enabled_rules_of_app(call.app).await?;
-        let mut covering: Vec<_> = of_app
-            .into_iter()
+        let mut covering: Vec<_> = enabled
+            .iter()
             .filter_map(|rule| {
                 let (reach, is_enrolled) = match &rule.scope.target {
                     RuleTarget::Call(scope) if scope.covers(call) => {
@@ -628,10 +634,10 @@ impl Requests {
         covering.sort_by_key(|(reach, ..)| *reach);
         for (reach, is_enrolled, rule) in covering {
             if is_enrolled {
-                return Ok(Some(rule));
+                return Ok(Some(rule.clone()));
             }
             if reach.is_in_one_repository() {
-                self.stop_for_review(rule, purpose).await?;
+                self.stop_for_review(rule.clone(), purpose).await?;
             }
         }
         Ok(None)

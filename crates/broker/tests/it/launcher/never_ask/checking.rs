@@ -2,7 +2,7 @@
 
 use std::slice;
 
-use warden_broker::load::RECENT_LOOKUPS;
+use warden_broker::requests::Clock as _;
 use warden_broker_proto::launch::call::{CallAction, CheckedCall, RefusedCall};
 
 use super::super::git::{ADVERTISE, fetcher, fetching};
@@ -14,15 +14,19 @@ use super::super::signing::a_commit;
 use super::super::ssh::{a_command, command_asker};
 use super::*;
 
-const CHECK: &str = "/v1/launch/check";
+pub(super) const CHECK: &str = "/v1/launch/check";
 
 /// What checks `calls` for `launch`.
-fn checking(launch: &TestLaunch, calls: &[CallAction]) -> Value {
+pub(super) fn checking(launch: &TestLaunch, calls: &[CallAction]) -> Value {
     json!({"project": PROJECT, "session": launch.session, "repository": REPOSITORY, "calls": calls})
 }
 
 /// What `app` is told of `body`, which leaves everything as it was.
-async fn told_of(broker: &TestBroker, app: &TestLauncher<'_>, body: &Value) -> Vec<CheckedCall> {
+pub(super) async fn told_of(
+    broker: &TestBroker,
+    app: &TestLauncher<'_>,
+    body: &Value,
+) -> Vec<CheckedCall> {
     let before = everything(broker).await;
     let answer = app.post(CHECK, body).await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
@@ -43,7 +47,7 @@ async fn everything(broker: &TestBroker) -> (Left, Vec<String>, usize) {
     )
 }
 
-fn covered_by(rule: &Id) -> CheckedCall {
+pub(super) fn covered_by(rule: &Id) -> CheckedCall {
     CheckedCall {
         covered: true,
         rule: Some(rule.clone()),
@@ -51,7 +55,7 @@ fn covered_by(rule: &Id) -> CheckedCall {
     }
 }
 
-fn uncovered(reason: Option<RefusedCall>) -> CheckedCall {
+pub(super) fn uncovered(reason: Option<RefusedCall>) -> CheckedCall {
     CheckedCall {
         covered: false,
         rule: None,
@@ -275,15 +279,15 @@ async fn a_check_cannot_have_the_backend_read_without_bound() {
     assert_eq!(broker.backend.policy_reads(), reads);
 
     always(&broker, &launch, &asked, "session").await;
-    let checks = RECENT_LOOKUPS / 20 + 1;
+    let rule = covered_by(&the_rule(&broker).await);
+    assert_eq!(told_of(&broker, &app, &body).await, vec![rule; 20]);
+    let id = app.id().await;
+    let lookups = &broker.api_load().lookups;
+    while lookups.begin(&id, broker.clock.now()).is_ok() {}
     let reads = broker.backend.policy_reads();
-    let mut last = app.post(CHECK, &body).await;
-    for _ in 1..checks {
-        assert_eq!(last.status, StatusCode::OK, "{}", last.body);
-        last = app.post(CHECK, &body).await;
-    }
-    refused(&last, StatusCode::TOO_MANY_REQUESTS, "busy");
-    assert!(broker.backend.policy_reads() - reads <= RECENT_LOOKUPS);
+    let answer = app.post(CHECK, &body).await;
+    refused(&answer, StatusCode::TOO_MANY_REQUESTS, "busy");
+    assert_eq!(broker.backend.policy_reads(), reads);
     // As asking for the call is now.
     let answer = create(&broker, &launch, &never(&asked)).await;
     refused(&answer, StatusCode::TOO_MANY_REQUESTS, "busy");

@@ -1,5 +1,5 @@
-//! What trusted apps can hold of a route for the calls of their launches: [`AppBodies`] and
-//! [`LaunchWaits`].
+//! What trusted apps can hold of a route for the calls of their launches: [`AppBodies`],
+//! [`LaunchWaits`], [`AppChecks`] and [`AppCommands`].
 
 use warden_broker_proto::{AppName, Id};
 
@@ -72,6 +72,36 @@ impl LaunchWaits {
     pub fn try_acquire(&self, app: &Id, generation: &Id) -> Option<LaunchWait> {
         let count = self.0.try_take(&(app.clone(), generation.clone()), 1)?;
         Some(LaunchWait { _count: count })
+    }
+}
+
+/// Most checks of what rules cover that one app has under way at once: as many as its lookups.
+pub const CHECKS_PER_APP: usize = super::LOOKUPS_PER_APP;
+
+/// Counts the checks that each app has under way, by the ID of the app. Also one that has the secret
+/// backend read nothing takes connections to the database, which approvals need as well.
+#[derive(Clone, Debug)]
+pub struct AppChecks(Counts<Id>);
+
+/// The place of a check under way, given back when dropped.
+#[derive(Debug)]
+pub struct AppCheck {
+    // Only held, for its drop.
+    _count: Count<Id>,
+}
+
+impl Default for AppChecks {
+    fn default() -> Self {
+        Self(Counts::new(CHECKS_PER_APP))
+    }
+}
+
+impl AppChecks {
+    /// Take a place for a check of `app`, or `None` if it has as many as allowed.
+    #[must_use]
+    pub fn try_acquire(&self, app: &Id) -> Option<AppCheck> {
+        let count = self.0.try_take(app, 1)?;
+        Some(AppCheck { _count: count })
     }
 }
 

@@ -14,7 +14,7 @@ use warden_broker_proto::{Access, CreateRequest, Goal, Id, Window};
 
 use super::automatic::{AskedCall, Purpose, Rule};
 use super::call_by_rule::{Covered, rule_of, rule_of_call};
-use super::call_decision::{Judged, Judging};
+use super::call_decision::{Judged, Judging, Known};
 use super::call_limits::{Admitted, CallLimit, Refused};
 use super::insert::{AskedBy, Attached, Call};
 use super::operation::slot;
@@ -352,8 +352,9 @@ impl Requests {
             repository_id: None,
             action: &action,
         };
-        let judged = self.judge(judging, to_judge, Sent::of(&asked.call));
-        let (row, by_rule) = match judged.await? {
+        let (mut known, sent) = (Known::default(), Sent::of(&asked.call));
+        let judged = self.judge(judging, &mut known, to_judge, sent).await?;
+        let (row, by_rule) = match judged {
             Judged::NotEnrolled => return refused(RefusedCall::NotEnrolled),
             Judged::NoRule(row) => (row, None),
             Judged::Covered {

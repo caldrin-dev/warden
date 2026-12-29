@@ -30,7 +30,7 @@ use warden_broker_proto::release::MAX_MANIFEST_BYTES;
 
 use crate::AppState;
 use crate::identity::{AuthRejection, AuthedAgent, refuse_funnel, require_usable_clock};
-use crate::load::{ApiLoad, AppLookups, LaunchWaits, WaitSlots};
+use crate::load::{ApiLoad, AppChecks, AppLookups, LaunchWaits, WaitSlots};
 use crate::proxy::CallEnd;
 use crate::requests::{BACKEND_UNAVAILABLE, CLOCK_WRONG, KnownKinds, RequestError};
 use crate::signed;
@@ -210,7 +210,8 @@ fn launch_routes(
         .route(
             "/v1/launch/check",
             // 20 calls with the longest paths are longer than other bodies.
-            agent(post(launch::call::check), launch::call::CREATE_LIMIT),
+            agent(post(launch::call::check), launch::call::CREATE_LIMIT)
+                .layer(Extension(AppChecks::default())),
         )
         .route(
             "/v1/launch/deploy",

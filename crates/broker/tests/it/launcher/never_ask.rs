@@ -11,6 +11,7 @@ use super::launches::refused;
 use super::rules::{APP, LIMIT, always, but, passes, rung_in_the_end, state_of, stop, the_rule};
 use super::services::{may_call, reading, serves};
 
+mod bounds;
 mod checking;
 
 const CREATE: &str = "/v1/launch/create";

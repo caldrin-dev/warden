@@ -30,7 +30,7 @@ use crate::api::launch::APP_COUNT;
 use crate::audit::{AuditEvent, CallsRefused};
 use crate::audit_throttle::{Allowance, AuditThrottles, Summary, Tally, Throttle};
 use crate::launcher::enrolment;
-use crate::load::LookupsFull;
+use crate::load::{CHECKS_PER_APP, LookupsFull};
 
 /// Calls of one launch that may wait for the owner at once.
 const WAITING: i64 = 8;
@@ -82,6 +82,12 @@ pub enum CallLimit {
     /// The backend is read for as many calls and registrations as it can be.
     #[error(transparent)]
     Lookups(LookupsFull),
+    /// The app checks what its rules cover as often at once as it may.
+    #[error(
+        "{} checks of the launcher are under way: try again once one is answered",
+        CHECKS_PER_APP
+    )]
+    Checks,
 }
 
 /// What the rows say of the calls of an app at some time.
@@ -320,7 +326,7 @@ impl Refused {
         match limit {
             CallLimit::Waiting => refused.waiting = 1,
             CallLimit::Held => refused.room = 1,
-            CallLimit::Lookups(_) => refused.lookups = 1,
+            CallLimit::Lookups(_) | CallLimit::Checks => refused.lookups = 1,
             CallLimit::Rate => refused.rate = 1,
         }
         refused

@@ -6,13 +6,14 @@ use url::Url;
 use warden_broker_proto::launch::call::{Call, CallAction};
 use warden_broker_proto::operation::Digest;
 use warden_broker_proto::release::RepoName;
+use warden_broker_proto::{SecretName, TargetName, UnixUser};
 
 use super::{commit, service, ssh};
 use crate::AppState;
 use crate::approval::words::host_and_port;
 use crate::github_http;
 use crate::launcher::lookups::in_time;
-use crate::policy::PolicyError;
+use crate::policy::{ApiSecretPolicy, CommitSigningPolicy, PolicyError, SshTarget};
 use crate::proxy::Refusal;
 use crate::upstream::app_for;
 
@@ -110,8 +111,117 @@ impl<'a> Sent<'a> {
     }
 }
 
-/// Where a call of `repository` that does `action` would go, by what the backend has now. A service
-/// must take it with what is `sent`: what it refuses would be refused after the owner approved it.
+/// What the backend is read for to tell where a call goes. Calls that differ in nothing else than what
+/// they do there have the same.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Place {
+    /// The GitHub App of this account.
+    App(String),
+    Service(SecretName),
+    Target(TargetName, UnixUser),
+    /// The key that signs commits.
+    Key,
+}
+
+/// What the backend has for a [`Place`], if anything.
+pub(crate) enum Found {
+    /// The digest of the policy of the App.
+    App(Option<String>),
+    Service(Option<Box<ApiSecretPolicy>>),
+    Target(Option<Box<SshTarget>>),
+    /// With the signer, if warden knows that.
+    Key(Option<(CommitSigningPolicy, Option<String>)>),
+}
+
+impl Place {
+    /// That of a call of `repository` that does `action`.
+    pub(crate) fn of(repository: &RepoName, action: &CallAction) -> Self {
+        match action {
+            CallAction::Github { .. }
+            | CallAction::Fetch {}
+            | CallAction::PushRefs {}
+            | CallAction::Push { .. } => Self::App(repository.owner().to_owned()),
+            CallAction::Api { service, .. } => Self::Service(service.clone()),
+            CallAction::Ssh { target, user } => Self::Target(target.clone(), user.clone()),
+            CallAction::Commit {} => Self::Key,
+        }
+    }
+
+    /// What the backend has for it now.
+    ///
+    /// # Errors
+    /// Those of the backend, also if it takes too long.
+    pub(crate) async fn read(&self, state: &AppState) -> Result<Found, PolicyError> {
+        Ok(match self {
+            Self::App(owner) => match in_time(state.backend.github_app(owner)).await {
+                Ok(app) => Found::App(Some(app.policy().destination_digest())),
+                Err(PolicyError::NoGithubApp) => Found::App(None),
+                Err(e) => return Err(e),
+            },
+            Self::Service(service) => {
+                let policy = in_time(service::policy(state, service)).await?;
+                Found::Service(policy.map(Box::new))
+            }
+            Self::Target(target, user) => {
+                let found = in_time(ssh::target(state, target, user)).await?;
+                Found::Target(found.map(Box::new))
+            }
+            Self::Key => Found::Key(in_time(commit::policy_and_signer(state)).await?),
+        })
+    }
+}
+
+impl Found {
+    /// Where a call that does `action` would go, if this was read for its [`Place`]. A service must
+    /// take it with what is `sent`: what it refuses would be refused after the owner approved it.
+    ///
+    /// # Errors
+    /// [`NoDestination`], but for a failure.
+    pub(crate) fn destination(
+        &self,
+        state: &AppState,
+        action: &CallAction,
+        sent: Sent<'_>,
+    ) -> Result<Destination, NoDestination> {
+        let (policy, address, signer) = match self {
+            Self::App(policy) => (policy.clone().ok_or(NoDestination::NoApp)?, None, None),
+            Self::Service(policy) => {
+                let policy = policy.as_ref().ok_or(NoDestination::NoService)?;
+                let done = match action {
+                    CallAction::Api { method, path, .. } => (method.as_str(), path.as_str()),
+                    CallAction::Github { .. }
+                    | CallAction::Fetch {}
+                    | CallAction::PushRefs {}
+                    | CallAction::Push { .. }
+                    | CallAction::Ssh { .. }
+                    | CallAction::Commit {} => return Err(NoDestination::NoService),
+                };
+                let most = state.config.proxy.max_request_bytes;
+                service::check_taken(policy, done, sent, most).map_err(NoDestination::Refused)?;
+                let address = policy.origin.ascii_serialization();
+                (policy.destination_digest(), Some(address), None)
+            }
+            Self::Target(target) => {
+                let target = target.as_ref().ok_or(NoDestination::NoTarget)?;
+                let address = host_and_port(&target.host, target.port);
+                (target.destination_digest(), Some(address), None)
+            }
+            Self::Key(key) => {
+                let (policy, signer) = key.as_ref().ok_or(NoDestination::NoKey)?;
+                let address = policy.key_fingerprint.clone();
+                (policy.destination_digest(), Some(address), signer.clone())
+            }
+        };
+        Ok(Destination {
+            digest: destination(state.github.base(), action, &policy),
+            address,
+            signer,
+        })
+    }
+}
+
+/// Where a call of `repository` that does `action` would go with what is `sent`, by what the backend
+/// has now: see [`Found::destination`].
 ///
 /// # Errors
 /// [`NoDestination`].
@@ -121,59 +231,8 @@ pub(crate) async fn destination_to_ask(
     action: &CallAction,
     sent: Sent<'_>,
 ) -> Result<Destination, NoDestination> {
-    let api = state.github.base();
-    match action {
-        CallAction::Github { .. }
-        | CallAction::Fetch {}
-        | CallAction::PushRefs {}
-        | CallAction::Push { .. } => {
-            let reading = state.backend.github_app(repository.owner());
-            let app = in_time(reading).await.map_err(|e| match e {
-                PolicyError::NoGithubApp => NoDestination::NoApp,
-                e => e.into(),
-            })?;
-            let policy = app.policy().destination_digest();
-            Ok(Destination {
-                digest: destination(api, action, &policy),
-                address: None,
-                signer: None,
-            })
-        }
-        CallAction::Api {
-            service,
-            method,
-            path,
-        } => {
-            let policy = in_time(service::policy(state, service)).await?;
-            let policy = policy.ok_or(NoDestination::NoService)?;
-            let most = state.config.proxy.max_request_bytes;
-            service::check_taken(&policy, (method, path), sent, most)
-                .map_err(NoDestination::Refused)?;
-            Ok(Destination {
-                digest: destination(api, action, &policy.destination_digest()),
-                address: Some(policy.origin.ascii_serialization()),
-                signer: None,
-            })
-        }
-        CallAction::Ssh { target, user } => {
-            let found = in_time(ssh::target(state, target, user)).await?;
-            let found = found.ok_or(NoDestination::NoTarget)?;
-            Ok(Destination {
-                digest: destination(api, action, &found.destination_digest()),
-                address: Some(host_and_port(&found.host, found.port)),
-                signer: None,
-            })
-        }
-        CallAction::Commit {} => {
-            let found = in_time(commit::policy_and_signer(state)).await?;
-            let (policy, signer) = found.ok_or(NoDestination::NoKey)?;
-            Ok(Destination {
-                digest: destination(api, action, &policy.destination_digest()),
-                address: Some(policy.key_fingerprint),
-                signer,
-            })
-        }
-    }
+    let found = Place::of(repository, action).read(state).await?;
+    found.destination(state, action, sent)
 }
 
 /// Where a call of `repository` that does `action` goes, by what the backend has now. `None` when
