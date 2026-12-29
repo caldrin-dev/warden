@@ -183,7 +183,7 @@ fn no_rule_is_made_of_a_call_with_a_hidden_part() {
     let shown = shown.chain(ssh::calls()).chain(commit::calls());
     for (calls, expected) in [
         (Vec::from(unshown), Eligibility::NotShown),
-        (shown.collect(), Eligibility::AppCall),
+        (shown.collect(), Eligibility::Offered),
     ] {
         for call in calls {
             let action = call.action();

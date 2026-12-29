@@ -347,6 +347,8 @@
 
     setupRule?.addEventListener('click', () => {
       const params = new URLSearchParams({ window: duration.value.trim() });
+      // The review of a rule for a launcher's calls is of one reach, and leads to the others.
+      if (setupRule.dataset.reach) params.set('reach', setupRule.dataset.reach);
       window.location.assign(`${base}/automatic?${params}`);
     });
 

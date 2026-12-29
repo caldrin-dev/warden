@@ -12,7 +12,7 @@ use super::{
     stated_fields, trusted_app, window_words,
 };
 use crate::api::launch::{AppCall, Review};
-use crate::requests::automatic::{ENROLL_COMMAND, Eligibility};
+use crate::requests::automatic::{ENROLL_COMMAND, Eligibility, offered};
 use crate::requests::{Destination, LinkHosts, PendingView};
 
 /// Whether this is a release of a commit that is not on the default branch.
@@ -229,7 +229,10 @@ pub(in crate::approval) fn for_identity(
                                 } @else { (reason) }
                             }
                         } @else {
-                            button.btn.ghost #set-up-rule type="button" { "Always approve…" }
+                            // A rule for the calls of an app reaches as far as the owner says, and at
+                            // first no further than it has to.
+                            @let reach = of_app.and_then(|(access, _)| offered(access).first());
+                            button.btn.ghost #set-up-rule type="button" data-reach=[reach.map(|reach| reach.as_str())] { "Always approve…" }
                         }
                     }
                     p.result #result role="status" {}

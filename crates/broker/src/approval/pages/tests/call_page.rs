@@ -570,21 +570,26 @@ fn the_warning_of_a_hidden_body_names_what_is_claimed() {
 }
 
 #[test]
-fn the_page_approves_one_call_and_no_rule() {
+fn the_page_approves_one_call_and_leads_to_a_rule_if_all_of_it_is_shown() {
     let view = view(issue(Shown::of(BODY.as_bytes())));
     assert_eq!(check_policy(&view, None), Ok(()));
     let in_a_set = "a launcher's call is approved on its own page".to_owned();
     assert_eq!(check_in_set(&view, None), Err(in_a_set));
-    assert_eq!(Eligibility::of(&view, true), Eligibility::AppCall);
-    let no_rule = "Warden asks you each time, unless a saved rule covers the call.";
+    assert_eq!(Eligibility::of(&view, true), Eligibility::Offered);
+    // Without a passkey there is nothing to sign a rule with, as for an agent.
+    assert_eq!(Eligibility::of(&view, false), Eligibility::NoPasskey);
+    let offer = "<button class=\"btn ghost\" id=\"set-up-rule\" type=\"button\" \
+                 data-reach=\"session\">Always approve…</button>";
     for (name, page) in pages() {
         let page = page.into_string();
         if !name.starts_with("approve-") {
             continue;
         }
         let is_unshown = name.contains("unshown");
-        assert_eq!(page.contains(no_rule), !is_unshown, "{name}: {page}");
+        assert_eq!(page.contains(offer), !is_unshown, "{name}: {page}");
+        assert_eq!(page.contains("set-up-rule"), !is_unshown, "{name}: {page}");
         assert_eq!(page.contains(NO_RULE_UNSHOWN), is_unshown, "{name}: {page}");
+        assert!(!page.contains("asks you each time"), "{name}: {page}");
         assert!(page.contains("Approve once"), "{name}: {page}");
         for id in ["approve", "deny", "grant-window"] {
             assert!(
@@ -592,7 +597,7 @@ fn the_page_approves_one_call_and_no_rule() {
                 "{name}: {id}: {page}"
             );
         }
-        for id in ["set-up-rule", "cannot-approve", "window-range"] {
+        for id in ["cannot-approve", "window-range"] {
             assert!(
                 !page.contains(&format!("id=\"{id}\"")),
                 "{name}: {id}: {page}"

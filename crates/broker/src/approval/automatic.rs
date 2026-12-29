@@ -272,8 +272,7 @@ pub(super) async fn for_request(
             Eligibility::Offered
             | Eligibility::Partial
             | Eligibility::NoPasskey
-            | Eligibility::PasskeyOnly
-            | Eligibility::AppCall,
+            | Eligibility::PasskeyOnly,
         ) => {}
         Err(e) => return request_error(&e),
     }
@@ -434,8 +433,6 @@ async fn prepare(state: &AppState, input: &ReviewInput) -> Result<Review, Reques
         let view = state.requests.pending_for_token(&approval.token).await?;
         match state.requests.rule_eligibility(&view).await? {
             Eligibility::PasskeyOnly => return Err(RequestError::PasskeyEachTime),
-            // Without a reach, preparing the rule asks for one.
-            Eligibility::AppCall => {}
             other => {
                 if let Some(reason) = other.reason() {
                     return Err(RequestError::Rejected(reason));
