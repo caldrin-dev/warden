@@ -4,7 +4,6 @@
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 
-use super::super::github::held::owner_revokes;
 use super::*;
 
 /// What ends a body in chunks.

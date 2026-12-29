@@ -164,10 +164,16 @@ pub(super) fn in_two(body: Vec<u8>, rest: Rest, breaks: bool) -> Body {
         gate,
         done,
         body: last,
+        end,
     } = rest;
     let done = OpensOnDrop(done);
-    let rest = async move {
+    let end = async move {
         let _done = done;
+        end.opened().await;
+        // Hyper sends no empty chunk, so this is only the wait.
+        Ok(Bytes::new())
+    };
+    let rest = async move {
         gate.opened().await;
         if breaks {
             Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset))
@@ -176,7 +182,8 @@ pub(super) fn in_two(body: Vec<u8>, rest: Rest, breaks: bool) -> Body {
         }
     };
     let first = futures_util::stream::iter([Ok(Bytes::from(body))]);
-    Body::from_stream(first.chain(futures_util::stream::once(rest)))
+    let rest = futures_util::stream::once(rest);
+    Body::from_stream(first.chain(rest).chain(futures_util::stream::once(end)))
 }
 
 pub(super) fn huge_chunked() -> Body {

@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::Poll;
 
 use axum::body::Bytes;
 use futures_util::stream;
@@ -183,36 +184,90 @@ async fn sixteen_mib_and_one_byte_is_refused_before_it_is_read() {
     assert_eq!(response.status(), StatusCode::OK);
 }
 
-/// An app that never sends the end of a long request leaves room to the others.
+/// Exactly 16 MiB that ask for commits and files, by naming those that the app has.
+fn longest() -> &'static [u8] {
+    let mut bytes = b"rpc\n0011command=fetch0001".to_vec();
+    let mut left = 16 * MIB - bytes.len() - "0000".len();
+    while left > 0 {
+        let length = left.min(65_520);
+        bytes.extend_from_slice(format!("{length:04x}").as_bytes());
+        bytes.resize(bytes.len() + length - 4, b'h');
+        left -= length;
+    }
+    bytes.extend_from_slice(b"0000");
+    assert_eq!(bytes.len(), 16 * MIB);
+    bytes.leak()
+}
+
+/// Every other route has a lower limit.
+#[tokio::test]
+async fn sixteen_mib_of_git_are_sent_whole() {
+    let (broker, upstream) = at_github(10).await;
+    let (_, launch) = fetcher(&broker, "desk-app").await;
+    let asked = longest();
+    let operation = approved(&broker, &launch, asked).await;
+    mints(&broker, &upstream, &[("contents", "read")]);
+    let answer = Scripted::with_body(200, "0000").header("content-type", PACK_MEDIA);
+    upstream.script_route(PACK, answer);
+    let response = fetch(&broker, &launch, &operation, asked).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(body, "0000");
+    let sent = calls(&upstream);
+    assert_eq!(sent.len(), 1);
+    // Compared without showing 16 MiB of it.
+    assert!(sent[0].body == asked[4..], "{} bytes", sent[0].body.len());
+}
+
+/// That `launch` finds no room for the request of `operation` once `is_taken`, and can still use it.
+async fn finds_no_room(broker: &TestBroker, is_taken: &Gate, launch: &TestLaunch, operation: &Id) {
+    within_hang("the room to be taken", is_taken.opened()).await;
+    let answer = said(fetch(broker, launch, operation, LIST).await).await;
+    assert_eq!(answer.0, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(answer.1, "busy");
+    let status = told(broker, launch, operation).await;
+    assert_eq!(status["status"], "approved");
+}
+
+/// An app that never sends the end of a long request leaves room to the others, and two of them
+/// leave none.
 #[tokio::test]
 async fn the_room_for_long_requests_is_shared() {
     let (broker, upstream) = at_github(10).await;
     let (_, launch) = fetcher(&broker, "desk-app").await;
     let (_, other) = fetcher(&broker, "other-app").await;
+    let (_, third) = fetcher(&broker, "third-app").await;
     let slow = approved(&broker, &launch, ADVERTISE).await;
     let quick = approved(&broker, &launch, ADVERTISE).await;
     let others = approved(&broker, &other, ADVERTISE).await;
-    let body = Body::from_stream(stream::pending::<std::io::Result<Bytes>>());
-    let never_ends = broker.api_stream(handing_over(&launch, slow.as_str(), body));
+    let others_slow = approved(&broker, &other, ADVERTISE).await;
+    let thirds = approved(&broker, &third, ADVERTISE).await;
+    // The broker reads of a body only once it has room for all of it.
+    let never_ends = async |launch: &TestLaunch, operation: &Id, is_read: Gate| {
+        let body = Body::from_stream(stream::poll_fn(move |_| {
+            is_read.open();
+            Poll::<Option<std::io::Result<Bytes>>>::Pending
+        }));
+        let request = handing_over(launch, operation.as_str(), body);
+        let answer = broker.api_stream(request).await;
+        panic!("answered: {}", answer.status())
+    };
+    let (one, two) = (Gate::new(), Gate::new());
     let meanwhile = async {
-        let answer = within_hang("the room to be taken", async {
-            loop {
-                let answer = fetch(&broker, &launch, &quick, LIST).await;
-                if answer.status() == StatusCode::TOO_MANY_REQUESTS {
-                    return said(answer).await;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await;
-        assert_eq!(answer.1, "busy");
-        kept("busy", &broker, &upstream, &launch, &quick).await;
+        finds_no_room(&broker, &one, &launch, &quick).await;
+        assert!(upstream.received().is_empty());
         answers(&broker, &upstream, Scripted::with_body(200, "0000"));
         let response = fetch(&broker, &other, &others, ADVERTISE).await;
         assert_eq!(response.status(), StatusCode::OK);
+        let sent = upstream.received().len();
+        tokio::select! {
+            () = never_ends(&other, &others_slow, two.clone()) => {}
+            () = finds_no_room(&broker, &two, &third, &thirds) => {}
+        }
+        assert_eq!(upstream.received().len(), sent);
     };
     tokio::select! {
-        answer = never_ends => panic!("answered: {}", answer.status()),
+        () = never_ends(&launch, &slow, one.clone()) => {}
         () = meanwhile => {}
     }
 }

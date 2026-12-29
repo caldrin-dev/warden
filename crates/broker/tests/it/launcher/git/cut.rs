@@ -4,15 +4,22 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
+use warden_broker::requests::Clock as _;
+use warden_broker::testkit::github_app::token_answer;
+use warden_broker_proto::launch::LIVE_SECS;
+
 use super::super::endings::{APP, Cause, each_holds, happen};
 use super::super::github::approver::approved_call_on;
-use super::super::github::minted;
+use super::super::github::{hand_over, minted};
+use super::super::launches::LEASE;
 use super::*;
 
 /// What cuts a stream in its middle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Cut {
     Ended(Cause),
+    /// The 5 minutes of the approval.
+    TimeOver,
     AppGone,
     UpstreamGone,
     /// The credential of the fetch is in what git answers.
@@ -21,20 +28,38 @@ enum Cut {
     EncodedCredential,
 }
 
-const CUTS: [Cut; 12] = [
+const CUTS: [Cut; 15] = [
     Cut::Ended(Cause::Revoked),
     Cut::Ended(Cause::LaunchClosed),
+    Cut::Ended(Cause::LaunchLapsed),
+    Cut::TimeOver,
     Cut::Ended(Cause::AppRemoved),
     Cut::Ended(Cause::AppRemovedByCommand),
     Cut::Ended(Cause::RoleRemoved),
     Cut::Ended(Cause::Withdrawn),
     Cut::Ended(Cause::DeviceRemoved),
+    Cut::Ended(Cause::DeviceRemovedByCommand),
     Cut::Ended(Cause::PasskeyRemoved),
     Cut::AppGone,
     Cut::UpstreamGone,
     Cut::Credential,
     Cut::EncodedCredential,
 ];
+
+/// What another use gets after `cut`.
+const fn after(cut: Cut) -> (StatusCode, &'static str) {
+    match cut {
+        Cut::Ended(
+            Cause::LaunchClosed
+            | Cause::LaunchLapsed
+            | Cause::AppRemoved
+            | Cause::AppRemovedByCommand
+            | Cause::RoleRemoved,
+        ) => (StatusCode::GONE, "launch_over"),
+        Cut::Ended(Cause::Withdrawn) => (StatusCode::FORBIDDEN, "not_enrolled"),
+        _ => (StatusCode::CONFLICT, "conflict"),
+    }
+}
 
 #[tokio::test]
 async fn a_cut_fetch_never_looks_complete() {
@@ -45,17 +70,26 @@ async fn a_cut_fetch_never_looks_complete() {
 async fn is_cut(cut: Cut) {
     let (broker, upstream) = at_github(10).await;
     let (launcher, launch) = fetcher(&broker, APP).await;
-    let kind = if cut == Cut::Ended(Cause::DeviceRemoved) {
-        "a device"
-    } else {
-        "a passkey"
+    let kind = match cut {
+        Cut::Ended(Cause::DeviceRemoved | Cause::DeviceRemovedByCommand) => "a device",
+        _ => "a passkey",
     };
+    if cut == Cut::Ended(Cause::LaunchLapsed) {
+        // So that the approval outlives the lease.
+        broker.clock.advance(LEASE - 1);
+    }
     let asked = fetching(&launch, ADVERTISE);
     let (operation, approver) = approved_call_on(kind, &broker, &launch, &asked).await;
-    let held = Held::new();
+    // Whatever git still sends, only the broker closes the connection.
+    let held = Held::endless();
+    // What follows a credential fills the part in which the broker looks for one.
+    let more = "b".repeat(START);
     let rest = match cut {
-        Cut::Credential => MINTED.to_owned(),
-        Cut::EncodedCredential => STANDARD.encode(format!("x-access-token:{MINTED}")),
+        Cut::Credential => format!("{MINTED}{more}"),
+        Cut::EncodedCredential => {
+            let encoded = STANDARD.encode(format!("x-access-token:{MINTED}"));
+            format!("{encoded}{more}")
+        }
         _ => "b".to_owned(),
     };
     let mut answer = held.answer(START, rest);
@@ -70,10 +104,10 @@ async fn is_cut(cut: Cut) {
         Cut::Ended(cause) => {
             happen(cause, &launcher, &broker, named, Some(approver)).await;
         }
+        Cut::TimeOver => broker.clock.advance(LIVE_SECS),
         Cut::AppGone => body = Body::empty(),
         Cut::UpstreamGone | Cut::Credential | Cut::EncodedCredential => held.gate.open(),
     }
-    // Before the gate opens, so only the broker can have closed the connection.
     within_hang("the end of the connection to git", held.done.opened()).await;
     if cut != Cut::AppGone {
         within_hang("the end of the stream", ends_in_error(body)).await;
@@ -89,9 +123,15 @@ async fn is_cut(cut: Cut) {
         let status = told(&broker, &launch, &operation).await;
         assert_eq!(status["status"], "uncertain");
     }
-    let again = fetch(&broker, &launch, &operation, ADVERTISE).await;
-    assert!(again.status().is_client_error(), "{}", again.status());
+    let again = hand_over(&broker, &launch, operation.as_str(), ADVERTISE.to_vec()).await;
+    let (status, code) = after(cut);
+    refused(&again, status, code);
     assert_eq!(calls(&upstream).len(), 1);
+    if cut == Cut::AppGone {
+        // Nobody else sees when the broker is done with it: it has its place until then.
+        limits::every_place_is_free(&broker, &upstream, &launch).await;
+        assert_eq!(ledger(&broker, &operation).await, consumed);
+    }
     let entries = broker.audit_events("proxy_operation").await;
     let has = |what: &str| entries.iter().any(|entry| entry["outcome"] == what);
     assert!(has("consumed") && !has("completed"), "{entries:?}");
@@ -124,6 +164,50 @@ async fn what_waits_for_a_slow_reader_is_withheld_once_the_fetch_is_over() {
     happen(Cause::Revoked, &launcher, &broker, named, None).await;
     within_hang("the end of the connection to git", held.done.opened()).await;
     assert!(body.frame().await.unwrap().is_err());
+}
+
+/// Nor once the credential of the fetch is over, although nothing has cut the stream yet.
+#[tokio::test]
+async fn nothing_is_given_out_once_the_credential_is_over() {
+    let (broker, upstream) = at_github(10).await;
+    let (_, launch) = fetcher(&broker, APP).await;
+    let operation = approved(&broker, &launch, ADVERTISE).await;
+    let held = Held::endless();
+    answers(&broker, &upstream, held.answer(8 * 1024 * 1024, "b"));
+    upstream.clear_github_tokens();
+    let (ends, reads) = (broker.clock.now() + 60, [("contents", "read")]);
+    let minted = token_answer(MINTED, ends, &[(1001, REPOSITORY)], &reads, "selected");
+    upstream.script_github_token(minted);
+    let mut body = started(fetch(&broker, &launch, &operation, ADVERTISE).await).await;
+    // Meanwhile the next parts come to wait for the reader.
+    for _ in 0..5 {
+        let status = told(&broker, &launch, &operation).await;
+        assert_eq!(status["status"], "uncertain");
+    }
+    broker.clock.advance(60);
+    assert!(body.frame().await.unwrap().is_err());
+    within_hang("the end of the connection to git", held.done.opened()).await;
+}
+
+/// A connection does not outlive its broker, and the new one knows that the approval was used.
+#[tokio::test]
+async fn a_fetch_under_way_does_not_outlive_its_broker() {
+    let (broker, upstream) = at_github(10).await;
+    let (_, launch) = fetcher(&broker, APP).await;
+    let operation = approved(&broker, &launch, ADVERTISE).await;
+    let held = Held::endless();
+    answers(&broker, &upstream, held.answer(START, "b"));
+    let body = started(fetch(&broker, &launch, &operation, ADVERTISE).await).await;
+    let broker = broker.restart().await;
+    held.gate.open();
+    within_hang("the end of the stream", ends_in_error(body)).await;
+    let consumed = ("consumed".to_owned(), None);
+    assert_eq!(ledger(&broker, &operation).await, consumed);
+    let status = told(&broker, &launch, &operation).await;
+    assert_eq!(status["status"], "uncertain");
+    let again = hand_over(&broker, &launch, operation.as_str(), ADVERTISE.to_vec()).await;
+    refused(&again, StatusCode::CONFLICT, "conflict");
+    assert_eq!(calls(&upstream).len(), 1);
 }
 
 /// The broker goes on by itself, so the ledger has the use although nobody waited for it.

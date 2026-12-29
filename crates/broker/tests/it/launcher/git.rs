@@ -1,7 +1,7 @@
 //! A git fetch that the owner approved: what git answers reaches the app as it comes, once, and a
 //! stream that was cut never looks like a whole one.
 
-use axum::body::{Body, HttpBody as _};
+use axum::body::Body;
 use axum::http::header;
 use axum::response::Response;
 use http_body_util::BodyExt as _;
@@ -16,6 +16,7 @@ use warden_broker_proto::launch::call::CreateCall;
 use warden_broker_proto::operation::Digest;
 
 use super::StatusCode;
+use super::github::held::owner_revokes;
 use super::github::{
     REPOSITORY, approved_as, at_github, calls, handing_over, issue, may, mints, told, use_call,
 };
@@ -99,19 +100,32 @@ struct Held {
     gate: Gate,
     /// Opens once git is done with it, or its connection was closed.
     done: Gate,
+    /// Holds back the end after the rest. It is `gate`, unless git never ends.
+    end: Gate,
 }
 
 impl Held {
     fn new() -> Self {
         let (gate, done) = (Gate::new(), Gate::new());
-        Self { gate, done }
+        let end = gate.clone();
+        Self { gate, done, end }
+    }
+
+    /// One that git never ends, so that only a closed connection makes it `done`.
+    fn endless() -> Self {
+        let end = Gate::new();
+        Self { end, ..Self::new() }
     }
 
     /// `size` bytes, and `rest` once the gate opens.
     fn answer(&self, size: usize, rest: impl Into<Vec<u8>>) -> Scripted {
-        let (gate, done) = (self.gate.clone(), self.done.clone());
-        let body = rest.into();
-        Scripted::with_body(200, vec![b'a'; size]).then(Rest { gate, done, body })
+        let rest = Rest {
+            gate: self.gate.clone(),
+            done: self.done.clone(),
+            body: rest.into(),
+            end: self.end.clone(),
+        };
+        Scripted::with_body(200, vec![b'a'; size]).then(rest)
     }
 }
 
@@ -186,26 +200,32 @@ async fn a_fetch_streams_and_completes() {
     assert!(!log.contains(MINTED));
 }
 
-/// What the app did not take yet can still be cut off.
+/// What the app did not take yet can still be cut off, also once git has sent all of it.
 #[tokio::test]
 async fn a_fetch_completes_only_once_its_last_byte_was_taken() {
-    let (broker, upstream) = at_github(10).await;
-    let (_, launch) = fetcher(&broker, "desk-app").await;
-    let operation = approved(&broker, &launch, ADVERTISE).await;
-    let held = Held::new();
-    answers(&broker, &upstream, held.answer(1_000, "b"));
-    let response = fetch(&broker, &launch, &operation, ADVERTISE).await;
-    assert_eq!(response.status(), StatusCode::OK);
-    held.gate.open();
-    within_hang("the end of git's answer", held.done.opened()).await;
-    // Each of these goes to the database and back, as storing the end does.
-    for _ in 0..50 {
+    for is_revoked in [false, true] {
+        let (broker, upstream) = at_github(10).await;
+        let (_, launch) = fetcher(&broker, "desk-app").await;
+        let operation = approved(&broker, &launch, ADVERTISE).await;
+        let held = Held::new();
+        answers(&broker, &upstream, held.answer(1_000, "b"));
+        let response = fetch(&broker, &launch, &operation, ADVERTISE).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        held.gate.open();
+        within_hang("the end of git's answer", held.done.opened()).await;
         let status = told(&broker, &launch, &operation).await;
         assert_eq!(status["status"], "uncertain");
+        let body = response.into_body();
+        let ends = if is_revoked {
+            owner_revokes(&broker, &launch, &operation).await;
+
+            assert!(body.collect().await.is_err());
+            "uncertain"
+        } else {
+            assert_eq!(body.collect().await.unwrap().to_bytes().len(), 1_001);
+            "completed"
+        };
+        let status = told(&broker, &launch, &operation).await;
+        assert_eq!(status["status"], ends);
     }
-    let body = response.into_body();
-    assert!(!body.is_end_stream());
-    assert_eq!(body.collect().await.unwrap().to_bytes().len(), 1_001);
-    let status = told(&broker, &launch, &operation).await;
-    assert_eq!(status["status"], "completed");
 }

@@ -2,7 +2,6 @@
 
 use warden_broker::testkit::hold_write_lock;
 
-use super::super::github::held::owner_revokes;
 use super::*;
 
 /// The uses of one app at once, of fetches and of calls of GitHub together.

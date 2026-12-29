@@ -81,6 +81,8 @@ pub struct Rest {
     pub done: Gate,
     /// What is sent then.
     pub body: Vec<u8>,
+    /// Holds back the end of the answer after that, until it opens.
+    pub end: Gate,
 }
 
 /// Where the connection of a [`Scripted`] response breaks.
