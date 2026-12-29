@@ -434,8 +434,8 @@ async fn prepare(state: &AppState, input: &ReviewInput) -> Result<Review, Reques
         let view = state.requests.pending_for_token(&approval.token).await?;
         match state.requests.rule_eligibility(&view).await? {
             Eligibility::PasskeyOnly => return Err(RequestError::PasskeyEachTime),
-            // Its page offers none, so only an owner who chose how far it reaches gets here.
-            Eligibility::AppCall if input.rule.reach.is_some() => {}
+            // Without a reach, preparing the rule asks for one.
+            Eligibility::AppCall => {}
             other => {
                 if let Some(reason) = other.reason() {
                     return Err(RequestError::Rejected(reason));
@@ -469,7 +469,9 @@ async fn prepare(state: &AppState, input: &ReviewInput) -> Result<Review, Reques
         None
     };
     let plan = match &pending {
-        Some(view) if input.rule.reach.is_some() => {
+        Some(view)
+            if input.rule.reach.is_some() || matches!(view.destination, Destination::Call(_)) =>
+        {
             let requests = &state.requests;
             requests.prepare_call_rule(state, &input.rule, view).await?
         }
@@ -641,7 +643,7 @@ async fn approve_app_call(
         .approve_call(state, of, held, access, assertion.into(), rules)
         .await;
     match approved {
-        Ok(()) => done("Automatic approval enabled."),
+        Ok(()) => done("Approved, and the rule is saved."),
         Err(e) => not_approved(state, link, view.expires_at, e)
             .await
             .into_response(),

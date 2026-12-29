@@ -8,12 +8,15 @@ use warden_broker_proto::launch::call::{Call, CallAccess, CallAction};
 use warden_broker_proto::operation::Digest;
 
 use super::super::super::approve::TOKEN;
+use super::super::super::automatic;
 use super::super::super::call_rule::{ForCall, not_possible};
 use super::{
-    BODY, FETCH_UNSEEN, NOW, OLD, PUSH_REFS_ONLY, PUSH_UNSEEN, PendingView, Shown, commit, escaped,
-    github, issue, lines_of, page_of, push, service, ssh, view,
+    BODY, FETCH_UNSEEN, MUTATION, NOW, OLD, PUSH_REFS_ONLY, PUSH_UNSEEN, PendingView, Shown,
+    commit, escaped, github, issue, lines_of, page_of, push, service, ssh, view,
 };
-use crate::requests::automatic::{RulePlan, RuleTarget, page_fixture};
+use crate::requests::automatic::{
+    BoundKey, Eligibility, Rule, RulePlan, RuleTarget, RuleVersion, page_fixture,
+};
 
 /// The plan of a rule for the call of `view` that reaches as far as `reach`.
 fn plan(view: &PendingView, reach: &str) -> RulePlan {
@@ -154,6 +157,40 @@ fn in_view(page: &str) -> String {
         rest = details.split_once("</details>").unwrap().1;
     }
     seen + rest
+}
+
+/// What warden says itself that it does not show of a request of git, it checks. The launcher hid
+/// nothing there.
+#[test]
+fn no_rule_is_made_of_a_call_with_a_hidden_part() {
+    let hidden = || Shown::unshown(&[b'x'; 9_000]);
+    let graphql = |body| github("POST", "/graphql", "", "issues:write", body);
+    let unshown = [
+        issue(hidden()),
+        graphql(hidden()),
+        service::unshown(),
+        ssh::ssh("sh -s", hidden()),
+        commit::unshown(),
+    ];
+    let shown = [
+        issue(Shown::of(BODY.as_bytes())),
+        graphql(Shown::of(MUTATION.as_bytes())),
+        Call::Fetch {},
+        Call::PushRefs {},
+        push("topic/a", OLD),
+    ];
+    let shown = shown.into_iter().chain(service::calls());
+    let shown = shown.chain(ssh::calls()).chain(commit::calls());
+    for (calls, expected) in [
+        (Vec::from(unshown), Eligibility::NotShown),
+        (shown.collect(), Eligibility::AppCall),
+    ] {
+        for call in calls {
+            let action = call.action();
+            let found = Eligibility::of(&view(call), true);
+            assert_eq!(found, expected, "{action:?}");
+        }
+    }
 }
 
 #[test]
@@ -365,6 +402,76 @@ fn a_renewed_rule_says_what_it_replaces_and_when_it_ends() {
     let first = review(restart(), "session").into_string();
     assert!(!first.contains("This replaces"), "{first}");
     assert!(first.contains("Until paused or removed"), "{first}");
+}
+
+/// A saved rule for `call`, whose app has what `key` says.
+fn saved(call: Call, reach: &str, key: BoundKey) -> Rule {
+    let view = view(call);
+    let mut rule = page_fixture().0;
+    rule.scope = plan(&view, reach).scopes.remove(0);
+    rule.key = key;
+    rule
+}
+
+fn version_of(rule: &Rule) -> String {
+    let version = RuleVersion {
+        scope: rule.scope.clone(),
+        key: rule.key,
+        enabled: true,
+    };
+    automatic::version(&rule.id, 1, &version, NOW).into_string()
+}
+
+#[test]
+fn a_rule_of_an_app_that_is_gone_says_so_of_the_app() {
+    for (key, said) in [
+        (
+            BoundKey::Revoked,
+            "This app is removed, so the rule gives nothing.",
+        ),
+        (
+            BoundKey::Replaced,
+            "The app's key changed, so this gives nothing to the new key.",
+        ),
+    ] {
+        let rule = saved(restart(), "session", key);
+        let version = version_of(&rule);
+        let list = automatic::saved(&[rule], NOW).into_string();
+        for page in [&version, &list] {
+            assert!(page.contains(&escaped(said)), "{page}");
+            assert!(!page.contains("agent"), "{page}");
+            assert!(!page.contains("Agent"), "{page}");
+        }
+        let chip = "<span class=\"chip\">App removed</span>";
+        assert_eq!(list.contains(chip), key == BoundKey::Revoked, "{list}");
+    }
+}
+
+/// A repository can have the name of an earlier one. GitHub's ID tells them apart, as those of the
+/// project and the session tell two with one label apart.
+#[test]
+fn the_details_of_a_rule_tell_apart_what_has_the_same_name() {
+    let repository = "<p class=\"detail\">example/service · ID 1001</p>";
+    let project = format!("Project ID <code>{:032x}</code>", 31);
+    let session = format!("Session ID (from the launcher) <code>{:032x}</code>", 32);
+    let named = "<p class=\"detail\">example/service</p>";
+    for (call, reach, expected) in [
+        (Call::Fetch {}, "session", [true, true, true, false]),
+        (Call::Fetch {}, "repository", [true, true, false, false]),
+        (Call::Fetch {}, "project", [false, true, false, false]),
+        (Call::Fetch {}, "all_sessions", [false; 4]),
+        // Warden knows the ID only of a repository on GitHub that it calls.
+        (restart(), "session", [false, true, true, true]),
+    ] {
+        let rule = saved(call.clone(), reach, BoundKey::Live);
+        let list = automatic::saved(std::slice::from_ref(&rule), NOW).into_string();
+        for page in [version_of(&rule), list, review(call, reach).into_string()] {
+            let own = page.split_once("Identity <code>").unwrap().1;
+            let own = own.split_once("<h2>").map_or(own, |(own, _)| own);
+            let found = [repository, &project, &session, named].map(|part| own.contains(part));
+            assert_eq!(found, expected, "{reach}: {own}");
+        }
+    }
 }
 
 /// What the launcher wrote stays text, also where the question and the sentence repeat a part of it.

@@ -14,7 +14,9 @@ use crate::launcher::words::{
     NO_RULE_UNSHOWN, RuleNote, approves_now, reach_name, rule_does, rule_lets, rule_limits,
     rule_note,
 };
-use crate::requests::automatic::{CallScope, ReachKind, RulePlan, RuleScope, RuleTarget, offered};
+use crate::requests::automatic::{
+    CallReach, CallScope, ReachKind, RulePlan, RuleScope, RuleTarget, offered,
+};
 use crate::requests::{Destination, PendingView};
 
 const TITLE: &str = "Review automatic approval";
@@ -134,6 +136,42 @@ impl<'a> ForCall<'a> {
                     }
                 }
             }
+        }
+    }
+}
+
+/// What tells the repository, the project and the session of a rule from others of the same name.
+/// Only a repository on GitHub has an ID that the launcher did not make up.
+pub(super) fn identity(reach: &CallReach) -> Html {
+    let (repository, project, session) = match reach {
+        CallReach::Session {
+            project,
+            repository,
+            repository_id,
+            session,
+        } => (
+            Some((repository, repository_id)),
+            Some(project),
+            Some(session),
+        ),
+        CallReach::Repository {
+            project,
+            repository,
+            repository_id,
+        } => (Some((repository, repository_id)), Some(project), None),
+        CallReach::Project {
+            project,
+            account: _,
+        } => (None, Some(project), None),
+        CallReach::AllSessions { account: _ } => (None, None, None),
+    };
+    html! {
+        @if let Some((name, id)) = repository {
+            p.detail { (name) @if let Some(id) = id { " · ID " (id) } }
+        }
+        @if let Some(project) = project { p.detail { "Project ID " code { (project) } } }
+        @if let Some(session) = session {
+            p.detail { "Session ID (from the launcher) " code { (session) } }
         }
     }
 }

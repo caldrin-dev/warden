@@ -24,6 +24,17 @@ pub(crate) const SAVED_WITH_A_CALL: &str = "this rule is for the calls of a laun
 pub(crate) const NO_RULE_UNSHOWN: &str =
     "Always approve is not possible: part of this is not shown to you.";
 
+/// What the page of a launcher's call says of rules.
+pub(crate) const RULE_OR_ASKED: &str =
+    "Warden asks you each time, unless a saved rule covers the call.";
+
+/// What is said of a rule whose app is not trusted any more.
+pub(crate) const APP_REMOVED: &str = "App removed";
+pub(crate) const REMOVED_APP_GETS_NOTHING: &str = "This app is removed, so the rule gives nothing.";
+/// And of one whose app has another key than when the owner saved it.
+pub(crate) const NEW_KEY_GETS_NOTHING: &str =
+    "The app's key changed, so this gives nothing to the new key.";
+
 /// How loud the owner is told what will go on unseen.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum RuleNote {

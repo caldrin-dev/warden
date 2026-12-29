@@ -576,7 +576,7 @@ fn the_page_approves_one_call_and_no_rule() {
     let in_a_set = "a launcher's call is approved on its own page".to_owned();
     assert_eq!(check_in_set(&view, None), Err(in_a_set));
     assert_eq!(Eligibility::of(&view, true), Eligibility::AppCall);
-    let no_rule = "Warden has no rules for the calls of launchers yet";
+    let no_rule = "Warden asks you each time, unless a saved rule covers the call.";
     for (name, page) in pages() {
         let page = page.into_string();
         if !name.starts_with("approve-") {
@@ -600,40 +600,6 @@ fn the_page_approves_one_call_and_no_rule() {
         }
         assert!(page.contains("match with the app<"), "{name}: {page}");
         assert!(!page.contains("agent"), "{name}: {page}");
-    }
-}
-
-/// What warden says itself that it does not show of a request of git, it checks. The launcher hid
-/// nothing there.
-#[test]
-fn no_rule_is_made_of_a_call_with_a_hidden_part() {
-    let hidden = || Shown::unshown(&[b'x'; 9_000]);
-    let graphql = |body| github("POST", "/graphql", "", "issues:write", body);
-    let unshown = [
-        issue(hidden()),
-        graphql(hidden()),
-        service::unshown(),
-        ssh::ssh("sh -s", hidden()),
-        commit::unshown(),
-    ];
-    let shown = [
-        issue(Shown::of(BODY.as_bytes())),
-        graphql(Shown::of(MUTATION.as_bytes())),
-        Call::Fetch {},
-        Call::PushRefs {},
-        push("topic/a", OLD),
-    ];
-    let shown = shown.into_iter().chain(service::calls());
-    let shown = shown.chain(ssh::calls()).chain(commit::calls());
-    for (calls, expected) in [
-        (Vec::from(unshown), Eligibility::NotShown),
-        (shown.collect(), Eligibility::AppCall),
-    ] {
-        for call in calls {
-            let action = call.action();
-            let found = Eligibility::of(&view(call), true);
-            assert_eq!(found, expected, "{action:?}");
-        }
     }
 }
 

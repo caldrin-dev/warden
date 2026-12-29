@@ -4,11 +4,13 @@ use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::{Access, Id, Window};
 
 use super::{
-    Nav, icon, layout, operation_details, operation_rule, rule_changes, utc_parts, warning_icon,
-    window_words,
+    Nav, call_rule, icon, layout, operation_details, operation_rule, rule_changes, utc_parts,
+    warning_icon, window_words,
 };
 use crate::agents::AgentInfo;
-use crate::launcher::words::rule_lets;
+use crate::launcher::words::{
+    APP_REMOVED, NEW_KEY_GETS_NOTHING, REMOVED_APP_GETS_NOTHING, rule_lets,
+};
 use crate::requests::automatic::{
     BoundKey, CallPermission, ExactDetails, InstallationPermissions, NEW_REQUEST_NEEDED, Rule,
     RulePlan, RuleScope, RuleTarget, RuleVersion, UnreadableRule,
@@ -159,15 +161,28 @@ fn in_force(enabled: bool, scope: &RuleScope, now: i64) -> bool {
 /// warning of a plain token while that key gets the access, and else that it gives nothing.
 /// Of a rule that is not `in_force`, whoever shows it says why.
 fn key_note(scope: &RuleScope, key: BoundKey, in_force: bool) -> Html {
+    let (_, revoked, replaced) = without_its_key(&scope.target);
     match key {
         BoundKey::Live if in_force => token_warning(scope),
         BoundKey::Live => html! {},
-        BoundKey::Replaced => html! {
-            p.detail { "The agent's key changed, so this gives nothing to the new key." }
-        },
-        BoundKey::Revoked => html! {
-            p.detail { "This agent is revoked, so the rule gives nothing." }
-        },
+        BoundKey::Replaced => html! { p.detail { (replaced) } },
+        BoundKey::Revoked => html! { p.detail { (revoked) } },
+    }
+}
+
+/// What is said of a rule for `target` whose agent or app is gone, in short and in a sentence, and
+/// of one whose agent or app has a new key.
+const fn without_its_key(target: &RuleTarget) -> (&'static str, &'static str, &'static str) {
+    match target {
+        RuleTarget::Installation { .. }
+        | RuleTarget::Github(_)
+        | RuleTarget::Exact(_)
+        | RuleTarget::Operation(_) => (
+            "Agent revoked",
+            "This agent is revoked, so the rule gives nothing.",
+            "The agent's key changed, so this gives nothing to the new key.",
+        ),
+        RuleTarget::Call(_) => (APP_REMOVED, REMOVED_APP_GETS_NOTHING, NEW_KEY_GETS_NOTHING),
     }
 }
 
@@ -302,7 +317,7 @@ fn cards(rules: &[Rule], changeable: bool, now: i64) -> Html {
             @let enabled = in_force(rule.state == "enabled", &rule.scope, now);
             section.card.rule-card {
                 @if rule.key == BoundKey::Revoked {
-                    span.chip { "Agent revoked" }
+                    span.chip { (without_its_key(&rule.scope.target).0) }
                 } @else if !enabled {
                     span.chip {
                         @match rule.state.as_str() {
@@ -634,6 +649,7 @@ pub(super) fn identity(scope: &RuleScope) -> Html {
             @for repo in &github.repositories { p.detail { (repo.name) " · ID " (repo.id) } }
         }
         @if let RuleTarget::Operation(call) = &scope.target { (operation_rule::identity(call)) }
+        @if let RuleTarget::Call(call) = &scope.target { (call_rule::identity(&call.reach)) }
     }
 }
 

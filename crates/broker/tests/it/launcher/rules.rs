@@ -421,6 +421,8 @@ async fn an_app_with_an_old_name_gets_nothing_of_the_old_one() {
     );
     assert!(page.body.contains(&listed), "{}", page.body);
     assert!(!page.body.contains(&edits), "{}", page.body);
+    assert!(page.body.contains("App removed"), "{}", page.body);
+    assert!(!page.body.contains("Agent revoked"), "{}", page.body);
 
     // Its launch is over, and to the new app its operation is one that never was.
     let status = async |by: &TestLaunch, of: &TestLaunch, operation: &Id| {

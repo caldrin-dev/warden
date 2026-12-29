@@ -163,7 +163,7 @@ async fn a_reach_is_only_for_the_call_that_it_was_chosen_for() {
     let mut wrong = Vec::new();
     for (input, why) in [
         (longer, "a call is approved once, not for a time"),
-        (unsaid, "it asks you each time"),
+        (unsaid, "choose how far the rule reaches"),
         (too_far, "a rule for this call cannot reach that far"),
         (
             no_call,

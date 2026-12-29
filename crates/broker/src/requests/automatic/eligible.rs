@@ -1,15 +1,11 @@
 //! Whether a pending request can be always approved, and if not, why. Every page and
 //! route that offers or makes a rule of a request asks here.
 
-use crate::launcher::words::{NO_RULE_UNSHOWN, hides_body};
+use crate::launcher::words::{NO_RULE_UNSHOWN, RULE_OR_ASKED, hides_body};
 use crate::requests::{Destination, PendingView, RequestError, Requests};
 
 /// Why no rule can be made of a request to trust an app.
 pub(crate) const PASSKEY_ONLY: &str = "Trusting an app needs your passkey each time.";
-
-/// Why no rule can be made of a call that a trusted app asks for.
-const NO_RULE_FOR_APPS: &str = "Warden has no rules for the calls of launchers yet, so it asks you \
-                                each time.";
 
 /// The command that a reason can name, which a page shows as code.
 pub(crate) const ENROLL_COMMAND: &str = "warden-server enroll";
@@ -25,7 +21,8 @@ pub(crate) enum Eligibility {
     NoPasskey,
     /// Only the passkey gives it, each time.
     PasskeyOnly,
-    /// A trusted app asks for it, and rules are for what agents ask for.
+    /// A trusted app asks for it. A rule needs the owner's choice of how far it reaches, which the
+    /// offer for agents does not have.
     AppCall,
     /// A trusted app asks for it, and gave only the size and the hash of a part of it. A rule saved
     /// with it would come with the approval of something that the owner did not see.
@@ -44,7 +41,7 @@ impl Eligibility {
                 "No passkey is enrolled. Run {ENROLL_COMMAND} on the server."
             )),
             Self::PasskeyOnly => Some(PASSKEY_ONLY.to_owned()),
-            Self::AppCall => Some(NO_RULE_FOR_APPS.to_owned()),
+            Self::AppCall => Some(RULE_OR_ASKED.to_owned()),
             Self::NotShown => Some(NO_RULE_UNSHOWN.to_owned()),
         }
     }

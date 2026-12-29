@@ -26,8 +26,9 @@ pub(crate) use outcome::{
     not_prepared, not_sent, nothing, unanswered, uncertain,
 };
 pub(crate) use rule::{
-    NO_RULE_UNSHOWN, RuleNote, SAVED_WITH_A_CALL, approves_now, reach_name, rule_does, rule_lets,
-    rule_limits, rule_note,
+    APP_REMOVED, NEW_KEY_GETS_NOTHING, NO_RULE_UNSHOWN, REMOVED_APP_GETS_NOTHING, RULE_OR_ASKED,
+    RuleNote, SAVED_WITH_A_CALL, approves_now, reach_name, rule_does, rule_lets, rule_limits,
+    rule_note,
 };
 
 #[cfg(test)]
