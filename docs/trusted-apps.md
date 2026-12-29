@@ -135,7 +135,8 @@ for every app:
 The operator of the server enrols what an app with the role `launcher` may ask for: a list of projects, with
 the permissions of each. This is its enrolment. A launch of a project that is not on the list is refused.
 **A call outside the list is refused without asking you.** An entry gives no access by itself: a call inside it waits for
-your answer. For now a launcher can ask only for calls of GitHub, the kind `github`.
+your answer. For now a launcher can ask only for calls of GitHub, the kind `github`, and for
+[git fetches](launchers.md#fetching-with-git), the kind `fetch`.
 
 Only this command changes it, on the server and as the schema owner. No page and no API call does. It reads
 the whole list from standard input, and puts it in place of the one before:

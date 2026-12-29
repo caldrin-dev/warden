@@ -1,5 +1,14 @@
 # Security assessment
 
+**2026-12-29, a launcher can fetch with git.** `POST /v1/launch/create` takes a second kind of call, one request of a git
+fetch, for a repository that the project is enrolled to fetch from. The owner approves a request that reads the
+repository without seeing what it asks for, and the page says so. The broker binds the approval to the SHA-256 of the
+bytes and checks, before it spends it, that they only read. New points: git's answer streams to the app for as long as
+the app reads, at most until the approval's 5 minutes are over; everything that ends a call cuts it within about a
+second, and a cut answer ends in an error; the start of an answer that was passed on before a cut stays with the app. The
+token is searched for in the stream, plain and in base64, before each part is passed on. A slow reader holds one of the
+app's 4 places, and no database connection. No rating changes.
+
 **2026-12-28, an approved call of a launcher is sent.** `POST /v1/launch/use/{operation}` takes the exact bytes of a
 call that the owner approved and sends it once. **This is the first time that a launcher gets access.** The broker
 derives the whole call from the bytes and refuses any difference from what was shown, spends the approval in one

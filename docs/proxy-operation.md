@@ -673,9 +673,11 @@ The app first describes the call and names the SHA-256 of the bytes that make it
 1. ASCII `warden-launcher-call-v1` then a zero byte.
 2. One frame for `CallAccess`, what the broker stores: the app, project and its label,
    repository and its ID, session, launch, action, and the SHA-256 of the bytes. The
-   action is the kind of call and, for GitHub, its method, path and permissions.
+   action is the kind of call and, for GitHub, its method, path and permissions. For a git fetch it is
+   `{"kind":"fetch"}` alone.
 3. One frame for `Call`, what the owner is shown: the action again, the query, and the size,
-   SHA-256 and text of the body. Without a text the field is left out.
+   SHA-256 and text of the body. Without a text the field is left out. For a git fetch it is the
+   action alone, so what it asks git for is bound only by the SHA-256 of its bytes in the first frame.
 
 Both are compact UTF-8 JSON in the field order of the vectors for [what is
 stored](../fuzz/seeds/proxy_operation/call_access) and [what is asked
@@ -727,6 +729,11 @@ count the use. While the call is sent, the broker checks the launch, the role, t
 second and before each request to GitHub, and compares the GitHub App before each request. The row then becomes
 `completed`, with the HTTP status, or `revoked` with `ended_by` of `login refused`, or `not prepared` for a launcher's call, if the call was never sent. It stays
 `consumed` if nobody knows what became of it. [Using a call](launchers.md#using-a-call) says what the app is told.
+
+A git fetch has nothing to derive but that its bytes only read, which the broker checks before it spends the approval.
+Its answer is a stream inside the supervised send. The row becomes `completed` after the app took the last byte, and only
+then does the body end normally. The checks go on several times a second until that, and before each part that is passed
+on. [Fetching with git](launchers.md#fetching-with-git) has the rest.
 
 #### When a body is shown as text
 
@@ -786,3 +793,7 @@ A second vector is for the escapes. Its text holds line feeds, a tab, quotes, a 
 characters beyond ASCII. With the same [stored call](../fuzz/seeds/proxy_operation/call_access)
 and the `call` of [this request](../fuzz/seeds/proxy_operation/create_call_text), the `call` of the
 scope is `72a0f5d167bdb3c1253bdc6e38dac13e6c54d3217485caee38fb2ab19d4cb5e1`.
+
+A third is for a git fetch by the bytes `advertise`. The stored call has the action `{"kind":"fetch"}` and the `digest`
+of [this request](../fuzz/seeds/proxy_operation/create_call_fetch), and is otherwise the same. The `call` of the scope is
+`9e600818a101ec87b69c40856a098c7a9dc5f0b321e6f8089fe7fa3ff7e4dd0f`.

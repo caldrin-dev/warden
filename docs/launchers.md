@@ -15,10 +15,10 @@ own](postgres.md#trusted-launchers).
 
 ## Calls
 
-A **call** is one action that a launcher asks warden to make for a launch, the first kind a call of GitHub's
-API. The broker stores it as a request, and shows it wherever it shows requests:
+A **call** is one action that a launcher asks warden to make for a launch, either a call of GitHub's
+API or one request of a [git fetch](#fetching-with-git). The broker stores it as a request, and shows it wherever it shows requests:
 
-- **Pending**, while it waits: the app, whether the call can modify anything, the method and path, and the session
+- **Pending**, while it waits: the app, whether the call can modify anything, the method and path, or `git fetch`, and the session
   label that the launcher gave. **Review** opens [the page of the call](#deciding-a-call), and you can deny it there
   or on Pending.
 - **Access**, for an approved one that can still do something: you can revoke it there.
@@ -281,7 +281,8 @@ call](#asking-for-a-call) with the answer.
 ### Asking for a call
 
 `POST /v1/launch/create`, with the credential, takes that answer and two more fields: the `generation` of the launch,
-and a `nonce`, a new random ID that names the call. The answer has `status`:
+and a `nonce`, a new random ID that names the call. A git fetch is [asked for without a
+description](#fetching-with-git). The answer has `status`:
 
 - `waiting`: you are notified, once. It has the IDs of the request and the operation, the request's fingerprint, and
   `expires_at`. That is when a request ends that nobody answers, or the end of the lease as it was then, if that is
@@ -385,7 +386,8 @@ device too, or revoke the call on **Access**.
 
 The launcher sends an approved call with `POST /v1/launch/use/{operation}`: the ID of the operation in the path, the
 launch's credential, and as the body the exact bytes that it had [described](#describing-a-call), as
-`application/octet-stream`, at most 2 MiB. **One approval sends one call, once.**
+`application/octet-stream`, at most 2 MiB. **One approval sends one call, once.** What differs for a git fetch is
+[below](#fetching-with-git).
 
 Warden checks, in this order, and sends nothing if one of these fails:
 
@@ -427,7 +429,8 @@ followed, and counts as no answer. **Warden stores no answer**: an app that lose
 
 | Status and code | Why | The approval |
 | --- | --- | --- |
-| `400` `invalid` | The bytes do not make the approved call, are longer than 2 MiB, or did not arrive in 15 seconds | Can still be used |
+| `413` `too_large` | A request of a git fetch says that it is longer than 16 MiB. It is not read | Can still be used |
+| `400` `invalid` | The bytes do not make the approved call, are longer than 2 MiB (16 MiB for a git fetch), or did not arrive in 15 seconds | Can still be used |
 | `401` `unauthorized` | No credential that warden knows | Can still be used |
 | `404` `not_found` | This launch asked for no such call | |
 | `409` `not_approved` | You have not approved it: it waits, or was denied or ended before an approval | |
@@ -448,11 +451,13 @@ The limits, beside [those on reading the backend](#registering):
 - **60 uses of one app in an hour**, over all its launches: the limit on GitHub tokens of one agent, counted for each
   app by itself. A use counts from the moment the approval is spent, also if the call was not sent then.
 - **4 calls of one app being sent**, and 8 of all apps, counted from when warden reads the bytes until it has
-  answered.
+  answered. A git fetch counts until the launcher took its last byte, or it was cut.
+- **16 MiB of git requests of one app**, and 32 MiB of all, until git has answered them. A request counts with the
+  length that it declares, and with 16 MiB if it declares none.
 
 #### What to do after a failure, and what never to repeat
 
-- **`uncertain`: never send the call again by yourself**, neither with this approval nor by asking for a new one. It
+- **`uncertain`: never send a call of GitHub's API again by yourself**, neither with this approval nor by asking for a new one. It
   may have been carried out. Look at GitHub first, and ask again only if it was not. Warden answers `uncertain` when
   no answer came, the answer was a redirect or too large, or one of these happened while the call was under way, also
   if GitHub had answered by then: the launch, the enrolment or the approval's 5 minutes ended, you revoked the call on
@@ -464,6 +469,45 @@ The limits, beside [those on reading the backend](#registering):
   is likely to happen again until the App's installation is fixed.
 - A refusal that leaves the approval usable can be answered by another use of the same approval, before `use_before`.
   The call has to be **answered** before then too, so use an approval early.
+
+### Fetching with git
+
+A launcher can also ask for one request of a `git fetch` from a repository, if the enrolment has an entry of the kind
+`fetch` for it. The right `contents:read` does not cover it. It is asked for with these fields, and is not described
+first:
+
+```text
+{"generation":"22222222222222222222222222222222","nonce":"55555555555555555555555555555555",
+ "repository":"example/service","call":{"kind":"fetch"},
+ "digest":"9b08415867cfc8eb8c2a70ddaf5c0925bf4b110d2b5ef0ceb8d7001c188ec14a"}
+```
+
+`digest` is the SHA-256 of the exact bytes that are handed over later. These are one of two:
+
+- `advertise`, which asks git for what it offers
+- `rpc` and a line feed, then the packets of one request of git's protocol, version 2: `ls-refs` for the branches and
+  tags, or `fetch` for commits and files, at most 16 MiB
+
+**You approve one request that reads this repository, and not what it asks for.** The page says so: warden has not seen
+the bytes then, and shows only what the launcher called itself and the repository. The request can get anything that is in
+the repository. The approval is still bound to the bytes by their SHA-256. When they arrive, warden reads them, and
+refuses any that could do more than read with `400` `invalid`, before the approval is spent. As a fetch changes nothing
+and hides no body, you can approve it on an approver device. One `git fetch` takes several such requests, and each needs
+its own approval and counts as one use of the hour.
+
+**The answer of a use is git's own, as it comes**: `200` with git's content type, once git answered with `200`. Every
+other failure has the status and code [above](#using-a-call), as no byte was passed on. Warden removes nothing from the
+stream. If the token is in it, plain or in base64, warden cuts it before that part.
+
+**Only an answer that ends normally is whole.** What ends a call that is being sent [cuts the
+stream](#watching-and-withdrawing-a-call): the body then breaks off with an error, without the last chunk of HTTP, and
+what was still on its way is held back. It is also cut when git breaks off, sends more than 512 MiB, or the 5 minutes of
+the approval are over, so the whole answer has to be read by `use_before`. A launcher must not hand the start of a cut
+answer to git as if it were all. The status is then `uncertain` for good, and the approval is spent. If the launcher
+closes the connection, warden closes the one to git, and the status is `uncertain` too. It is `completed` only once the
+launcher took the last byte.
+
+A fetch changes nothing, so after `uncertain` or a cut a launcher can ask again, with a new nonce.
 
 ### Watching and withdrawing a call
 
@@ -506,7 +550,8 @@ credential with `401` `unauthorized`.
 | `cancelled` | `not notified` | Warden could not notify you |
 
 What ends a call, and what the launcher is told after that: the answer to a use, then `status` and its `ended.by`. The
-answer to a use that is under way when something ends it is `502` `uncertain`.
+answer to a use that is under way when something ends it is `502` `uncertain`. Of a git fetch whose answer began, it is a
+body that breaks off with an error. All else in this table holds for both kinds.
 
 | What happens | While it waits | Approved, and not sent | Being sent |
 | --- | --- | --- | --- |
