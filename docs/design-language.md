@@ -180,9 +180,11 @@ WCAG AA contrast in both modes.
   knows them, which have the bar too when they are only the launcher's claim: a GraphQL call with a hidden body.
   Then **Approves** "One call", and Technical details with the digests and IDs. The decision panel has no duration
   and no rule, only the fingerprint, Deny, Approve once and why there is no rule. The line "There is more of
-  this call below. Scroll to read it." (`.call-length`) is right above the call when, and only when, any part of the
-  call, down to its permissions, is out of sight beside the buttons. The server puts it on every page and the script
-  takes it away once it has measured that all of the call is in view, so a script that fails leaves it there. The
+  this call below. Scroll to read it." (`.call-length`) is right above the call. The page decides whether it shows
+  when it is opened and when its width changes, not when only its height does: it shows then if, and only if, any
+  part of the call, down to its permissions, is out of sight beside the buttons. The server puts the line on every
+  page and the script takes it away once it has measured that all of the call is in view, so a script that fails
+  leaves it there. The
   panel is not unpinned for the length of the names alone, only when the script finds that a warning, that line or
   the first line of the call would be out of sight. The line then adds "Deny and Approve once are at the end." Where
   less than a line of a part would show above the panel, that part starts under it. Access and History, and Pending

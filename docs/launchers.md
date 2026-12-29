@@ -308,7 +308,7 @@ sends 8 together gets `429` for most of them. It sends each again, with the same
 | `403` `not_enrolled` | Nothing is enrolled for the project any more. This comes before the body is read, so also for a nonce that was used before |
 | `404` `not_found` | The generation is not the one of the credential |
 | `409` `conflict` | The nonce names another call of the app, also one of another launch, or a call of anybody else that was approved. Ask with a new one |
-| `409` `decided` | The call with this nonce does not wait any more, and has no approval that can be sent. Or it waits, but another app's call with the same nonce was approved, so nobody can approve it. Ask again with a new one |
+| `409` `decided` | The call with this nonce does not wait any more, and has no approval that can be sent. Or it waits, but another call with the same nonce was approved, so nobody can approve it. Ask again with a new one |
 | `410` `launch_over` | The launch ended, or the app is no launcher any more |
 | `429` `busy` | A limit below is reached, which `error` names |
 | `503` `unavailable` | Nothing was stored, also while warden's clock is unusable or the secret backend fails or takes longer than 20 seconds. Ask again |
@@ -338,9 +338,11 @@ whether the call can modify anything. Then comes what the launcher wrote, each b
 ends in `(from the launcher)`: the call with its method, path and query, the label of the session, the label of the
 project and the body. After that come the permissions that the call needs, and how warden knows them. The
 fingerprint and the buttons stay in view while you read a long call. If any part of the call is out of sight beside
-them, a line above the call says "There is more of this call below. Scroll to read it." On a screen that has no room
-for them beside a warning or the start of the call they come last, and that line says so. Warden writes line breaks, invisible characters, controls that change the
-direction of text and wide gaps in the launcher's words as `\u{…}`, so they cannot stand as lines of warden's own.
+them when the page is opened or its width changes, a line above the call says "There is more of this call below.
+Scroll to read it." A change of only the height leaves the line as it was. On a screen that has no room for them
+beside a warning or the start of the call they come last, and that line says so. Warden writes line breaks, invisible
+characters, controls that change the direction of text and wide gaps in the launcher's words as `\u{…}`, so they
+cannot stand as lines of warden's own.
 
 The body is shown as warden wrote it when it [described the call](#describing-a-call). Of a body that is not shown,
 the page has only its size and SHA-256. It says that what the body does is the launcher's claim, which warden has to
