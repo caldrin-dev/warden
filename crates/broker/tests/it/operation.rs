@@ -325,6 +325,11 @@ async fn the_ledger_holds_no_contradiction() {
         ("phase='revoked'", ended),
         ("stopped=true", ended),
         ("ended_by='owner'", ended),
+        // Of the call of a trusted app only.
+        (
+            "phase='revoked', stopped=true, ended_by='approver removed'",
+            ended,
+        ),
         (
             "stopped=true, ended_by='nobody'",
             "proxy_operations_ended_by_check",

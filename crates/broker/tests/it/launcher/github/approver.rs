@@ -2,7 +2,6 @@
 //! removed: whoever stole it may have approved it.
 
 use warden_broker::approval::passkeys;
-use warden_broker::requests::remove_approver_device;
 use warden_broker::testkit::upstream::Gate;
 
 use super::super::{AGENT, overtaken};
@@ -22,8 +21,9 @@ impl Approver {
         let state = broker.state();
         match self {
             Self::Device(id) => {
-                let removed = remove_approver_device(&state.pool, id, broker.clock.now()).await;
-                assert!(removed.is_ok());
+                let path = format!("/devices/{id}/remove");
+                let removed = broker.post_json(&path, &json!({})).await;
+                assert_eq!(removed.status, StatusCode::OK, "{}", removed.body);
             }
             Self::Passkey(id) => passkeys::remove(&state.pool, &state.audit, id)
                 .await
@@ -93,8 +93,10 @@ async fn an_approval_ends_with_the_trust_in_who_gave_it() {
         let answer = use_call(&broker, &launch, &operation, &issue("a new one")).await;
         refused(&answer, StatusCode::CONFLICT, "ended");
         assert!(upstream.received().is_empty(), "{kind}");
-        assert_eq!(phase(&broker).await, "approved", "{kind}");
-        assert_eq!(became(&broker).await, [], "{kind}");
+        assert_eq!(phase(&broker).await, "revoked", "{kind}");
+        let became = became(&broker).await;
+        assert_eq!(became.len(), 1, "{kind}: {became:?}");
+        assert_eq!(became[0].0, "revoked", "{kind}");
     }
 }
 

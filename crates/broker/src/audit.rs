@@ -635,7 +635,7 @@ impl AuditLog {
     }
 
     /// The time now, by the clock that dates the entries.
-    fn now(&self) -> i64 {
+    pub(crate) fn now(&self) -> i64 {
         let writing = self.writing.read().unwrap_or_else(PoisonError::into_inner);
         writing.clock.now()
     }

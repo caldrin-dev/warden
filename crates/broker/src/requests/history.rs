@@ -92,7 +92,7 @@ pub(crate) struct Details {
     /// that was perhaps sent never is, whatever stopped it: its outcome is unknown.
     pub revoked_at: Option<i64>,
     /// Also without a time: for the approved call of an app that ended by something that the call's
-    /// own record does not have, such as the removal of the device that approved it.
+    /// own record does not have yet, such as the end of a lease that no sweep saw.
     pub revoked_by: Option<String>,
     /// How long the grant was unused, in seconds, if it ended for that.
     pub unused_secs: Option<i64>,

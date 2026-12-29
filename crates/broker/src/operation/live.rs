@@ -71,6 +71,10 @@ pub(crate) use role_over;
 /// SQL for whether the row `o` of `proxy_operations` is of a trusted app, and the approver device or
 /// the passkey that approved it was removed since. A removal takes the write lock, as the use of an
 /// approval does, so the later of the two finds the other.
+///
+/// A removal also [ends](super::stop_without_approver) what was not sent, and the row then has that
+/// as its cause. This stops a call that is being sent, and refuses an approval that the removal left
+/// because its time was over by a clock that was set back since.
 macro_rules! approver_over {
     () => {
         "(starts_with(o.principal, 'launcher:')

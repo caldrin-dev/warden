@@ -37,17 +37,21 @@ BEGIN
         ADD COLUMN exit_status BIGINT,
         -- `not prepared` ends a call of a trusted app that was never sent for another reason than
         -- `login refused`: one of warden's checks refused it, or warden could not prepare it.
+        -- `approver removed` ends one that was approved and not sent, once the approver device or
+        -- the passkey that approved it is removed. No operation of an agent ends by that.
         DROP CONSTRAINT proxy_operations_ended_by_check,
         ADD CONSTRAINT proxy_operations_ended_by_check
             CHECK (ended_by IN ('owner','agent','launch closed','launch not renewed',
                                 'agent revoked','broker restarted','caller timeout',
                                 'automatic approval rule stopped','agent key changed',
-                                'login refused','not prepared')),
+                                'login refused','not prepared','approver removed')),
         DROP CONSTRAINT proxy_operations_ended,
         ADD CONSTRAINT proxy_operations_ended CHECK (
             stopped = (ended_by IS NOT NULL) AND (stopped OR phase <> 'revoked')
             AND (ended_by IS DISTINCT FROM 'login refused' OR phase = 'revoked')
             AND (ended_by IS DISTINCT FROM 'not prepared' OR phase = 'revoked')
+            AND (ended_by IS DISTINCT FROM 'approver removed'
+                 OR (phase = 'revoked' AND starts_with(principal, 'launcher:')))
             AND (login_status IS NULL OR ended_by IS NOT DISTINCT FROM 'login refused'));
     -- `nonce used` cancels the waiting call of a trusted app once another call by its nonce was
     -- approved. The rest is as 0010 has it.

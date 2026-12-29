@@ -18,8 +18,11 @@ use super::{StatusCode, overtaken};
 use super::github::{approve, at_github, calls, issue, launcher, told, use_call, wait_for_owner};
 use super::launches::{LEASE, REGISTER, refused};
 
+mod approver;
 mod clock;
 mod told;
+
+use approver::end_approver;
 
 /// An app that is not the one of an approver device.
 const APP: &str = "launch-app";
@@ -44,6 +47,8 @@ enum Cause {
     Revoked,
     Withdrawn,
     DeviceRemoved,
+    /// By the operator's command, which is another process.
+    DeviceRemovedByCommand,
     PasskeyRemoved,
 }
 
@@ -99,17 +104,20 @@ const NO_LAUNCHER: [(State, Left); 3] = [
     (State::Sent, left(OVER, None, ("consumed", CLOSED))),
 ];
 
-/// The approval of a call whose approver was removed stays as it was stored: the row of the approver
-/// says that it is worth nothing.
+/// The removal of whoever approved a call ends the approval, if it was not used.
 const NO_LONGER_TRUSTED: [(State, Left); 2] = [
     (
         State::Approved,
-        left(ENDED, Some(("revoked", NO_APPROVER)), ("approved", None)),
+        left(
+            ENDED,
+            Some(("revoked", NO_APPROVER)),
+            ("revoked", NO_APPROVER),
+        ),
     ),
     (State::Sent, left(SPENT, UNCERTAIN, ("consumed", None))),
 ];
 
-const MATRIX: [(Cause, &[(State, Left)]); 12] = [
+const MATRIX: [(Cause, &[(State, Left)]); 13] = [
     (
         Cause::Cancelled,
         &[
@@ -211,6 +219,7 @@ const MATRIX: [(Cause, &[(State, Left)]); 12] = [
         ],
     ),
     (Cause::DeviceRemoved, &NO_LONGER_TRUSTED),
+    (Cause::DeviceRemovedByCommand, &NO_LONGER_TRUSTED),
     (Cause::PasskeyRemoved, &NO_LONGER_TRUSTED),
 ];
 
@@ -229,19 +238,30 @@ fn said(panic: &(dyn Any + Send)) -> &str {
     text.unwrap_or("no message")
 }
 
-/// Each cell of the matrix has a broker of its own, and one that fails hides no other.
-#[tokio::test]
-async fn everything_that_ends_an_agents_call_ends_an_apps_call() {
+/// That each of `cells`, which has a name, holds. One that fails hides no other.
+async fn each_holds<F: Future<Output = ()>>(cells: Vec<(String, F)>) {
     let mut failed = Vec::new();
-    for (cause, states) in MATRIX {
-        for (state, left) in states {
-            let cell = AssertUnwindSafe(Box::pin(ends(cause, *state, *left)));
-            if let Err(panic) = cell.catch_unwind().await {
-                failed.push(format!("{cause:?}, {state:?}: {}", said(&*panic)));
-            }
+    for (name, cell) in cells {
+        if let Err(panic) = AssertUnwindSafe(cell).catch_unwind().await {
+            failed.push(format!("{name}: {}", said(&*panic)));
         }
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// Each cell of the matrix has a broker of its own, and one that fails hides no other.
+#[tokio::test]
+async fn everything_that_ends_an_agents_call_ends_an_apps_call() {
+    let mut cells = Vec::new();
+    for (cause, states) in MATRIX {
+        for (state, left) in states {
+            cells.push((
+                format!("{cause:?}, {state:?}"),
+                Box::pin(ends(cause, *state, *left)),
+            ));
+        }
+    }
+    each_holds(cells).await;
 }
 
 /// Have `cause` happen to a call in `state`, and check that `left` is left of it.
@@ -337,7 +357,7 @@ async fn asked_until(
     launch: &TestLaunch,
 ) -> (Id, Option<Approver>) {
     let kind = match cause {
-        Cause::DeviceRemoved => Some("a device"),
+        Cause::DeviceRemoved | Cause::DeviceRemovedByCommand => Some("a device"),
         Cause::PasskeyRemoved => Some("a passkey"),
         _ => None,
     };
@@ -421,8 +441,8 @@ async fn happen(
             refused(&answer, StatusCode::FORBIDDEN, "not_enrolled");
             Next::Nobody
         }
-        Cause::DeviceRemoved | Cause::PasskeyRemoved => {
-            approver.expect("what approved it").remove(broker).await;
+        Cause::DeviceRemoved | Cause::DeviceRemovedByCommand | Cause::PasskeyRemoved => {
+            end_approver(cause, broker, approver).await;
             Next::TheSame
         }
         Cause::BrokerRestarted => unreachable!("a broker that is borrowed cannot be restarted"),

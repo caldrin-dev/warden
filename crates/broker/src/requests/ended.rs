@@ -514,4 +514,29 @@ mod tests {
         known.sort_unstable();
         assert_eq!(taken, known);
     }
+
+    /// And it takes for an approved call each cause that can end one, and no other.
+    #[test]
+    fn the_database_knows_the_same_causes_of_calls() {
+        let migration = include_str!("../../postgres/0021_launch_call_uses.sql");
+        let (_, check) = migration
+            .split_once("ADD CONSTRAINT proxy_operations_ended_by_check")
+            .unwrap();
+        let (check, _) = check.split_once("DROP CONSTRAINT").unwrap();
+        let mut taken: Vec<&str> = check.split('\'').skip(1).step_by(2).collect();
+        taken.sort_unstable();
+        let mut known: Vec<&str> = EndedBy::ALL.map(EndedBy::as_str).to_vec();
+        // These end requests that wait only, and the time of a call is in its own column.
+        let of_requests = [
+            EndedBy::NonceUsed,
+            EndedBy::NoAnswer,
+            EndedBy::NotNotified,
+            EndedBy::NoRepositories,
+            EndedBy::NotSent,
+        ]
+        .map(EndedBy::as_str);
+        known.retain(|word| !of_requests.contains(word));
+        known.sort_unstable();
+        assert_eq!(taken, known);
+    }
 }

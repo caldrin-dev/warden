@@ -37,6 +37,7 @@ use webauthn_rs::prelude::{
 
 use crate::audit::{AuditError, AuditEvent, AuditLog};
 use crate::json_fault::JsonFault;
+use crate::operation::stop_without_approver;
 use crate::requests::{CLOCK_WRONG, Clock, begin, begin_recorded, commit_recorded};
 
 /// How long a begun ceremony may be finished, in seconds.
@@ -587,7 +588,8 @@ pub async fn list(pool: &PgPool) -> Result<Vec<PasskeyInfo>, PasskeyError> {
         .collect()
 }
 
-/// Remove passkey `id` and audit it.
+/// Remove passkey `id` and audit it. The same transaction ends the calls of trusted apps that it
+/// approved and that were not sent.
 ///
 /// # Errors
 /// [`PasskeyError::NotFound`], storage or audit failures.
@@ -603,7 +605,7 @@ pub async fn remove(pool: &PgPool, audit: &AuditLog, id: &str) -> Result<(), Pas
     let removed = AuditEvent::PasskeyRemoved {
         passkey_id: id.to_owned(),
     };
-    let events = vec![removed];
+    let mut events = vec![removed];
     let mut tx = begin_recorded(audit, pool, &events).await?;
     let deleted = sqlx::query("DELETE FROM passkeys WHERE id = $1")
         .bind(id)
@@ -612,6 +614,8 @@ pub async fn remove(pool: &PgPool, audit: &AuditLog, id: &str) -> Result<(), Pas
     if deleted.rows_affected() == 0 {
         return Err(PasskeyError::NotFound);
     }
+    let ended = stop_without_approver(&mut tx, audit.now()).await?;
+    events.extend(ended.events);
     commit_recorded(audit, tx, events).await?;
 
     Ok(())

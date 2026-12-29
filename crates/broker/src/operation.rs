@@ -39,7 +39,7 @@ pub(crate) use by_rule::approved_by_rule;
 pub use dispatch::{Answer, Dispatch, Guard, Reply, Sent};
 pub(crate) use ending::{
     EndedBy, ending_of, keeps_causes, stop_agent, stop_launch, stop_of_changed_key, stop_of_rule,
-    stop_unsent_call,
+    stop_unsent_call, stop_without_approver,
 };
 pub(crate) use live::{
     approver_over, ended_unsent, is_closed, is_launcher, is_over, lease_over, live_app_lease,

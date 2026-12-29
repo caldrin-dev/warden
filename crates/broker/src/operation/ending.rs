@@ -9,11 +9,14 @@ use warden_broker_proto::{
     operation::{Operation, Principal},
 };
 
-use super::{Error, Ledger, Tx, ended_unsent, entry, lease_over, principal, role_over, steps_left};
+use super::{
+    Error, Ledger, Tx, approver_over, ended_unsent, entry, lease_over, principal, role_over,
+    steps_left,
+};
 use crate::audit::{AuditEvent, Log};
 use crate::requests::launches::Ending;
 use crate::requests::revocation::{commit_ending, end_access};
-use crate::requests::{RequestError, begin, is_unusable, over_by};
+use crate::requests::{RequestError, begin, is_unusable, over_by, parse};
 
 /// Who or what ended a request that waited, or stopped an approved operation, in the words of
 /// the database, the audit log, the API and History.
@@ -51,8 +54,8 @@ pub(crate) enum EndedBy {
     /// One of warden's checks refused the approved call of a trusted app right before it was sent,
     /// or warden could not prepare it, so it was never sent.
     NotPrepared,
-    /// The approver device or the passkey that approved the call of a trusted app was removed. Never
-    /// stored: the row of the device or of the passkey says it.
+    /// The approver device or the passkey that approved the call of a trusted app was removed before
+    /// the call was sent.
     ApproverRemoved,
 }
 
@@ -121,7 +124,7 @@ impl EndedBy {
 /// `$launch_over` is SQL for whether the launch of the operation `o` is over at `$2` by itself: by
 /// its lease, or by the role of its app. The steps that a deployment had left ended by that.
 macro_rules! stop_those {
-    ($which:literal) => {
+    ($which:expr) => {
         stop_those!(
             $which,
             concat!(
@@ -133,7 +136,7 @@ macro_rules! stop_those {
             )
         )
     };
-    ($which:literal, $launch_over:expr) => {
+    ($which:expr, $launch_over:expr) => {
         concat!(
             "UPDATE proxy_operations o SET stopped=true, changed=$1, ended_by=$3,
                 phase=CASE WHEN phase='consumed' THEN phase ELSE 'revoked' END
@@ -149,7 +152,7 @@ macro_rules! stop_those {
             $launch_over,
             ")) AND (live_until>$2 OR ($3='owner' AND phase<>'consumed')) AND ",
             $which,
-            " RETURNING phase,envelope"
+            " RETURNING phase,envelope,request_id"
         )
     };
 }
@@ -303,6 +306,62 @@ pub(crate) async fn stop_unsent_call(
     .await?;
     let event = stopped.map(|row| stopped_event(&row, by)).transpose()?;
     Ok(event)
+}
+
+/// The approvals that ended with the trust in the approver device or the passkey that gave them.
+#[derive(Default)]
+pub(crate) struct NoApprover {
+    /// The requests for the calls.
+    pub(crate) requests: Vec<Id>,
+    /// The audit entries for that.
+    pub(crate) events: Vec<AuditEvent>,
+}
+
+/// End in `tx`, at `now`, the approved calls of trusted apps that were not sent and whose approver
+/// device or passkey is gone in `tx`. One that is being sent goes on to the next look at its approver,
+/// which stops it. What was approved for agents is left as it is.
+///
+/// Also while the clock is unusable, unlike [`stop_launch`]: whatever ends the call after that would
+/// hide who approved it.
+///
+/// # Errors
+/// Storage failures.
+pub(crate) async fn stop_without_approver(
+    tx: &mut Tx,
+    now: i64,
+) -> Result<NoApprover, sqlx::Error> {
+    // A passkey or an approver device can be removed before migration 0021 is applied, which takes
+    // this cause. No call of an app was ever sent before it.
+    if !has_uses(tx).await? {
+        return Ok(NoApprover::default());
+    }
+    let by = EndedBy::ApproverRemoved;
+    let stopped = sqlx::query(stop_those!(concat!(
+        "phase='approved' AND ",
+        approver_over!()
+    )))
+    .bind(now)
+    .bind(over_by(now))
+    .bind(by.as_str())
+    .fetch_all(&mut **tx)
+    .await?;
+    let requests = stopped
+        .iter()
+        .filter_map(|row| parse(row, "request_id").ok());
+    Ok(NoApprover {
+        requests: requests.collect(),
+        events: stopped_events(&stopped, by)?,
+    })
+}
+
+/// Whether the database can hold the uses of the calls of apps.
+async fn has_uses(tx: &mut Tx) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attname = 'used_at' AND NOT attisdropped
+             AND attrelid = to_regclass(quote_ident(current_schema()) || '.proxy_operations'))",
+    )
+    .fetch_one(&mut **tx)
+    .await
 }
 
 /// Stop, in the transaction of `conn`, what the rule `rule` approved: calls that were not

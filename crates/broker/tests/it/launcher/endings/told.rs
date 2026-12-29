@@ -21,7 +21,7 @@ const NO_LONGER_TRUSTED: [(State, Said); 2] = [
     (State::Sent, UNKNOWN),
 ];
 
-const HISTORY: [(Cause, &[(State, Said)]); 11] = [
+const HISTORY: [(Cause, &[(State, Said)]); 12] = [
     (
         Cause::Cancelled,
         &[
@@ -66,22 +66,21 @@ const HISTORY: [(Cause, &[(State, Said)]); 11] = [
         ],
     ),
     (Cause::DeviceRemoved, &NO_LONGER_TRUSTED),
+    (Cause::DeviceRemovedByCommand, &NO_LONGER_TRUSTED),
     (Cause::PasskeyRemoved, &NO_LONGER_TRUSTED),
 ];
 
 /// What becomes of one that nothing ended is in `launcher::github`.
 #[tokio::test]
 async fn history_says_how_each_call_ended() {
-    let mut failed = Vec::new();
+    let mut cells = Vec::new();
     for (cause, states) in HISTORY {
         for (state, said_of_it) in states {
-            let cell = AssertUnwindSafe(Box::pin(is_in_history(cause, *state, *said_of_it)));
-            if let Err(panic) = cell.catch_unwind().await {
-                failed.push(format!("{cause:?}, {state:?}: {}", said(&*panic)));
-            }
+            let cell = Box::pin(is_in_history(cause, *state, *said_of_it));
+            cells.push((format!("{cause:?}, {state:?}"), cell));
         }
     }
-    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    each_holds(cells).await;
 }
 
 async fn is_in_history(cause: Cause, state: State, (words, revoked_by): Said) {

@@ -18,6 +18,7 @@ use crate::approver::store::sha256;
 use crate::audit::{AuditEvent, Log};
 use crate::identity::is_held;
 use crate::notify::Doorbell;
+use crate::operation::stop_without_approver;
 
 /// Why an enrolment is refused when it ended or its time is over.
 pub(crate) const OVER: &str =
@@ -49,7 +50,9 @@ pub(crate) struct ActingApp {
     pub(crate) name: AppName,
 }
 
-/// Remove the approver device `id` at `now`, in one transaction with its entry to `log`.
+/// Remove the approver device `id` at `now`, in one transaction with its entry to `log` and with the
+/// end of the calls of trusted apps that it approved and that were not sent. Returns the entries that
+/// wait and the requests for those calls.
 ///
 /// # Errors
 /// [`RequestError::NotFound`] if there is no such approver device for `by`, or it was removed;
@@ -60,7 +63,7 @@ async fn remove_to(
     id: &Id,
     by: Option<&ActingApp>,
     now: i64,
-) -> Result<StoredEntries, RequestError> {
+) -> Result<(StoredEntries, Vec<Id>), RequestError> {
     let mut tx = begin(pool).await?;
     let removed = sqlx::query(
         "UPDATE approver_devices SET removed_at = $1
@@ -74,11 +77,14 @@ async fn remove_to(
     if removed.rows_affected() == 0 {
         return Err(RequestError::NotFound);
     }
-    let event = AuditEvent::ApproverDeviceRemoved {
+    let mut events = vec![AuditEvent::ApproverDeviceRemoved {
         device_id: id.clone(),
         app: by.map(|app| app.name.clone()),
-    };
-    commit_ending(&log, tx, vec![event], now).await
+    }];
+    let ended = stop_without_approver(&mut tx, now).await?;
+    events.extend(ended.events);
+    let entries = commit_ending(&log, tx, events, now).await?;
+    Ok((entries, ended.requests))
 }
 
 /// Remove the approver device `id` at `now` without the audit log: the entry waits in the
@@ -94,7 +100,8 @@ pub async fn remove_approver_device(
     id: &Id,
     now: i64,
 ) -> Result<StoredEntries, RequestError> {
-    remove_to(Log::Waiting, pool, id, None, now).await
+    let (entries, _) = remove_to(Log::Waiting, pool, id, None, now).await?;
+    Ok(entries)
 }
 
 impl Requests {
@@ -244,10 +251,13 @@ impl Requests {
         let this = self.clone();
         let id = id.clone();
         detached(&self.background, async move {
-            let entries = end_access(&this.audit, |log| {
+            let (entries, ended) = end_access(&this.audit, |log| {
                 remove_to(log, &this.pool, &id, by.as_ref(), this.clock.now())
             })
             .await?;
+            for request in &ended {
+                this.publish_ended(request);
+            }
             let outcome = this.settle_entries(&entries).await;
             if outcome == AuditOutcome::Missing {
                 this.tell_owner_unaudited(format!("Removing the approver device {id}"));
