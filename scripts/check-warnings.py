@@ -13,9 +13,11 @@ they are. It never shows only the first pixels of a part. The run fails if it fo
 Nor is that page wider than the screen. The page of a git fetch says between its badge and the call that
 its content is not shown, in view without scrolling on every one of these screens.
 
-Where the buttons of an approval page are pinned, their panel cuts no first line as the page opens: a
-labelled part of the call that shows at all shows the whole first line of its label and of its value.
-The run fails if it found no such page to check.
+Where the buttons of the page of a launcher's call are pinned, their panel cuts no first line as the
+page opens: a labelled part of the call that shows at all shows the whole first line of its label and
+of its value. The run fails if it found no such page to check. Agents' pinned pages are not held to
+this yet: theirs have no line that says there is more below, so moving a part under the panel would
+hide it with nothing to say so, and how they should look is still to be designed.
 """
 
 import re
@@ -176,7 +178,8 @@ def main():
                             unshown = page.evaluate(UNSHOWN)
                             fetches += unshown is not None
                             unseen += unshown or []
-                            cut = page.evaluate(CUT)
+                            # Only a launcher's call: see above why agents' pages are not held to this yet.
+                            cut = page.evaluate(CUT) if unsaid is not None else None
                             pinned += cut is not None
                             unseen += cut or []
                             checked += 1
@@ -192,9 +195,9 @@ def main():
     if not fetches:
         print("FAILED: found no page of a launcher's git fetch to check")
     if not pinned:
-        print("FAILED: found no page with a pinned panel to check")
-    print(f"{checked} checked, {failed} failed, {launcher_calls} of them of a launcher's call, {fetches} of a git fetch, "
-          f"{pinned} with a pinned panel")
+        print("FAILED: found no page of a launcher's call with a pinned panel to check")
+    print(f"{checked} checked, {failed} failed, {launcher_calls} of them of a launcher's call ({pinned} of those "
+          f"with a pinned panel), {fetches} of a git fetch")
     return 1 if failed or not checked or not launcher_calls or not fetches or not pinned else 0
 
 

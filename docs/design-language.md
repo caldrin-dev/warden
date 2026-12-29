@@ -344,8 +344,9 @@ it is decoration, and never animates in a way that delays the decision
 A warning is never under the decision panel, nor below the screen while the buttons are on it: the
 owner has to pass it on the way to them. `warden.js` measures this as the page opens and when its
 width changes, so it also holds for large text. `scripts/check-warnings.py` checks it, that the page of a
-launcher's call says when a part of it is out of sight, and that the page of a git fetch opens with the line that its
-content is not shown in view.
+launcher's call says when a part of it is out of sight and that its pinned panel cuts no first line of a part, and that
+the page of a git fetch opens with the line that its content is not shown in view. Agents' pinned pages are not yet
+held to the rule on first lines.
 
 After a decision, replace the countdown and controls with the broker's
 confirmation and a link to Pending. A one-time approval shows the grant
