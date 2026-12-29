@@ -500,7 +500,7 @@ the same as the page, also that the content is not shown. It is enough for the a
 body, because warden itself enforces all that you approve: that the request only reads, and only this repository. One
 `git fetch` takes several such requests, and each needs its own approval and counts as one use of the hour.
 
-**A use of a fetch has to be HTTP/1.1.** An older version has nothing that tells a cut answer from a whole one, so
+**A use of a fetch has to be HTTP/1.1 or later.** An older version has nothing that tells a cut answer from a whole one, so
 warden refuses it with `505` `http_version`, and the approval can still be used. Warden sees only the version of whoever
 connects to it. With [a proxy in between](deployment.md#publish-the-services), a launcher must not use HTTP/1.0 to the
 proxy either.

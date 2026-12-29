@@ -285,6 +285,9 @@ Behaviour to know:
   - **No buffering of the response.** A proxy that collects the answer first
     takes the bytes in the place of the app: warden then counts as handed
     over what the app never got, and the app waits for all of it.
+  - **A cut answer passed on as an abort.** When warden ends a fetch before
+    its last byte, the proxy has to break off its own answer too. A proxy
+    that completes it hands the app part of an answer as a whole one.
   - **A request body of up to 16 MiB.**
   - **The 305 seconds also as the longest silence.** Warden holds back up to
     about 128 KiB of the answer to search it for its token, so the signs of
