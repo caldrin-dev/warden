@@ -7,6 +7,7 @@ use warden_broker_proto::launch::LIVE_SECS;
 
 use super::*;
 
+mod at_once;
 mod changed;
 mod decided;
 mod device;

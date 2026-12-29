@@ -159,6 +159,12 @@ impl Requests {
             self.expire_due(Scope::Request(request.clone())).await?;
             row = read().await?.ok_or(RequestError::NotFound)?;
         }
+        let is_held = || self.reviews.app_call(&request).is_some();
+        // The broker drops the call right after what decided it was stored, which can be since the
+        // row was read.
+        if row.try_get::<&str, _>("status").map_err(get)? == "pending" && !is_held() {
+            row = read().await?.ok_or(RequestError::NotFound)?;
+        }
         if row.try_get::<&str, _>("call_description").map_err(get)? != named.description.as_str() {
             return Err(NotAsked::Conflict);
         }
@@ -172,9 +178,7 @@ impl Requests {
         };
         match row.try_get::<&str, _>("status").map_err(get)? {
             // One that is not held was never handed out: the database did not confirm it.
-            "pending" if self.reviews.app_call(&request).is_none() => {
-                Err(NotAsked::Over("was not handed out".to_owned()))
-            }
+            "pending" if !is_held() => Err(NotAsked::Over("was not handed out".to_owned())),
             "pending" => Ok(Some(Decided::Waiting {
                 operation: operation()?,
                 fingerprint: parse(&row, "fingerprint")?,
