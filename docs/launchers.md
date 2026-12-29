@@ -94,7 +94,8 @@ classifies](native-controller.md#operator-setup) as needing that one right, not 
 take with it. A right covers exactly itself: `issues:write` does not cover a call that needs `issues:read`, so
 enrol each right that the launcher's calls need. The fixed limits of a delegate's `push` hold for a launcher too: one
 branch update that deletes nothing, no tags, not the default branch, not protected branches, no branch rules and no
-push options.
+push options. Of a branch that the push creates, warden [can check only the rules](#pushing-with-git), not whether a
+branch protection will cover it.
 
 [What a launcher may ask for](trusted-apps.md#what-a-launcher-may-ask-for) has the rules for each field, the
 limits, and what happens to the list when the role ends.
@@ -588,6 +589,43 @@ proves nothing about the branch.
 what ends a push that is being sent does not take it back. Do not send it again: look at the branch at GitHub, and ask
 for a new push only if it is still at the old commit. The list of branches changes nothing, so a launcher can ask for it again with
 a new nonce.
+
+### Calling a service
+
+A launcher can call the API of a service that warden holds a credential for, by the name of its API secret. The enrolment
+needs an entry of the kind `api` with that name, the method, and a prefix of the path. The launcher makes the call itself, so
+there is nothing to describe: it asks with `POST /v1/launch/create`, and hands the bytes over once you approved. For a
+`POST` to `/v1/status/a` of the service `status-api`, these are:
+
+```text
+{"query":"limit=5","headers":[["accept","application/json"]],"body_b64":"eyJzdGF0ZSI6Im9uIn0="}
+```
+
+`query` and `body_b64`, in standard base64, can be left out. The `call` says what the bytes do, and `digest` is the
+SHA-256 of the exact bytes:
+
+```text
+{"kind":"api","service":"status-api","method":"POST","path":"/v1/status/a","query":"limit=5",
+ "headers":[["accept","application/json"]],
+ "body":{"bytes":14,"sha256":"1ad7622f40753fc09b10d43a65ecb1770b5233a051cf82787996486ae48e93ec","text":"{\"state\":\"on\"}"}}
+```
+
+- The service, the method and the path are not in the bytes. They are what you approved, and warden sends to these alone.
+- A path with an empty segment, `.` or `..`, also when it is written with `%2e`, is refused with `400` `invalid`.
+- What the policy of the service or the proxy does not take is refused with `403` `denied`, such as a header that carries
+  a credential. A name that warden has no service by gets `400` `not_configured`. You are not asked in either case.
+- `text` can be left out of a body. Its page then has the size and the SHA-256, and only the passkey can approve it.
+
+**What you approve.** The page names the service, the method and the path, says whether the method can modify anything, and
+shows the query, each header and the body. It does not show the address of the service, which is that of its item in
+1Password. If the address or the policy changes after the launcher asked, the call is not sent.
+
+Warden adds the credential, follows no redirect, and takes the credential out of the answer. The answer has the fields of
+[one to an agent](agent-protocol.md). Any answer of the service ends the call as `completed`, and **History** has its
+status. After `uncertain` the call may have been carried out: look at the service, and do not send it again.
+
+These calls count for the daily limit of API calls, not for the hourly one of GitHub calls. A launcher that used it up, or
+that has too many of them under way, gets `429` `busy` and keeps the approval.
 
 ### Watching and withdrawing a call
 

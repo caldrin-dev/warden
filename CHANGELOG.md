@@ -22,6 +22,10 @@ All notable changes to this project are recorded here. The format follows
   its page, and the text on an approver device, show what warden read and, apart from it, what the launcher wrote. Approve
   it once, with the passkey or, if the device can show all of it, on an approver device. The approval lasts 5 minutes, and
   the launcher is told `use_before`.
+- A launcher can [call a
+  service](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#calling-a-service) by the name of its API
+  secret, if its project has an entry of the kind `api` for the method and the path. You approve each call once, with its
+  query, headers and body. The broker adds the credential and takes it out of the answer.
 - A launcher can [fetch with
   git](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#fetching-with-git), if its project has an entry
   of the kind `fetch`. You approve each request of a fetch once. The page says that what it asks git for is not shown, and

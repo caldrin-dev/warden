@@ -809,3 +809,8 @@ Two more are for a git push. The [list of branches](../fuzz/seeds/proxy_operatio
 `3588d20a6f689899736a7b14899842b4535255bd639c61e72b191b171a9025f5`. That of [the
 push](../fuzz/seeds/proxy_operation/create_call_push) is
 `989e4139e6dc1b53594a8d37b9ce2d215d24b5b53fc79bd07ab32c65f0120edf`.
+
+The last is for a call to a service. The stored call has no `repository_id`, and its action has the `service`, the
+`method` and the `path` with the kind `api`. The `call` of [this
+request](../fuzz/seeds/proxy_operation/create_call_api) also has the query, the headers and the body, and that of the
+scope is `2697044d8fe4d1b9a8362eb31cd6012c77d837ebdd247d800780e1d2d5623302`.
