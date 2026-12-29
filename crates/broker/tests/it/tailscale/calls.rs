@@ -72,7 +72,11 @@ impl Calls {
 
     /// [`Self::new`], before the broker has read what the parent holds.
     pub(crate) async fn unread(scopes: &[&str]) -> Self {
-        let broker = TestBroker::new().await;
+        Self::unread_on(TestBroker::new().await, scopes).await
+    }
+
+    /// [`Self::unread`], of `broker`.
+    pub(crate) async fn unread_on(broker: TestBroker, scopes: &[&str]) -> Self {
         let clock = broker.clock.clone();
         let fake = FakeTailscale::start_at(&issuer().jwks(None).unwrap(), clock).await;
         let parent = fake.add_parent(scopes, &["tag:ci", "tag:web"]);
@@ -87,7 +91,7 @@ impl Calls {
             SELECT name,key_fingerprint,$1,'example/service','tailnet-01',$2 FROM agents WHERE name='launcher'")
             .bind(project.as_str())
             .bind(fake.origin())
-            .execute(&broker.state().pool)
+            .execute(broker.operator())
             .await
             .unwrap();
         let registration = json!({"protocol":2,"session":Id::random(),"generation":generation,

@@ -35,7 +35,7 @@ pub struct AuditTable {
     powers: Vec<Power>,
     /// The login's own memberships, in the order in which they can be revoked.
     memberships: Vec<Membership>,
-    /// Tables of the audit log, each with the documented privileges that `role` lacks.
+    /// Tables, each with the documented privileges of [`MISSING`] that `role` lacks.
     missing: Vec<(String, String)>,
     /// The table with its index, as text with a unit.
     size: String,
@@ -193,13 +193,23 @@ FROM pg_auth_members m JOIN pg_roles u ON u.oid = m.member JOIN pg_roles r ON r.
     LEFT JOIN pg_roles g ON g.oid = m.grantor
 WHERE u.rolname = session_user ORDER BY r.rolname, m.admin_option, g.rolname";
 
-/// The documented privileges that the role lacks, by table.
+/// The documented privileges that the role lacks, by table: on the audit log's, and on the columns
+/// of the launches, which are granted one by one, so that a new one is easily forgotten. An earlier
+/// database does not have them all.
 const MISSING: &str = "SELECT t.name, string_agg(w.what, ', ' ORDER BY w.at)
 FROM (VALUES ('audit_entries', 2), ('audit_head', 4), ('unwritten_audit', 4)) t(name, wanted),
     unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE']) WITH ORDINALITY w(what, at)
 WHERE w.at <= t.wanted AND NOT coalesce(has_table_privilege(
     to_regclass(format('%I.%I', current_schema(), t.name)), w.what), false)
-GROUP BY t.name ORDER BY t.name";
+GROUP BY t.name
+UNION ALL
+SELECT 'proxy_launches', format('UPDATE (%s)', string_agg(a.attname, ', ' ORDER BY a.attnum))
+FROM pg_attribute a
+WHERE a.attrelid = to_regclass(format('%I.proxy_launches', current_schema()))
+    AND a.attname IN ('end_before', 'confirmed_before', 'is_open') AND NOT a.attisdropped
+    AND NOT has_column_privilege(a.attrelid, a.attnum, 'UPDATE')
+HAVING count(*) > 0
+ORDER BY 1";
 
 const NAMES: &str = "SELECT quote_ident(current_database()), quote_ident(n.nspname),
     quote_ident(o.rolname), quote_ident(session_user), quote_ident(current_user),

@@ -75,7 +75,8 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction \
   -f 0014_approvers.sql -f 0015_tailscale_children.sql \
   -f 0016_approver_devices.sql -f 0017_approvals_by_device.sql \
   -f 0018_launcher_enrolment.sql -f 0019_app_launches.sql -f 0020_launch_calls.sql \
-  -c "GRANT SELECT, INSERT, UPDATE ON trusted_apps, trusted_app_roles, tailscale_children, approver_devices TO \"$runtime\""
+  -c "GRANT SELECT, INSERT, UPDATE ON trusted_apps, trusted_app_roles, tailscale_children, approver_devices TO \"$runtime\"" \
+  -c "GRANT UPDATE (is_open) ON proxy_launches TO \"$runtime\""
 ```
 
 *Check:* it ends with `GRANT`, and `psql -XAt -c "SELECT version FROM $schema.broker_identity"` prints
@@ -110,6 +111,31 @@ release and migration 0013, and gives a new `WARDEN_CATALOG_REVISION`. Add the i
 Before you commit, back up again: set `backup` to a new directory and repeat step 2 of [Upgrading from
 0.36.0](#upgrading-from-0360). Replacing the catalog to take the new entries out again is refused while
 grants or rules are in force, so this second backup is the way back that keeps the migrations.
+
+### If you already run 0.39.0
+
+The steps and the grants in the release 0.39.0 lacked the last `GRANT` of step 2. Run it on every database
+that was upgraded or made with them: `warden-server doctor` fails `audit.access` until you do.
+
+The broker itself is affected only if you trust an app with the role `launcher`. Without the grant it ends no
+launch of such an app. Each launch stays open, also after its lease is over, so waiting does not help:
+
+- Once an app has registered a launch, you can remove neither the app nor its role `launcher`.
+- After that role ran out, you cannot give it to the app again.
+- After 512 launches the app can register no more. The broker tells it to try again in a minute, which does not
+  help.
+
+As the schema owner, set the `PG` variables, `runtime`, `deployment` and `schema` as in [Upgrading from
+0.36.0](#upgrading-from-0360). You need neither `backup` nor the broker's functions. There,
+`psql -XAt -c "SELECT version, deployment FROM $schema.broker_identity"` must print `12|` and what is after the
+colon of `WARDEN_DEPLOYMENT`. Then run this. The broker can keep running, and running it again changes nothing:
+
+```sh
+psql -X -v ON_ERROR_STOP=1 -c "GRANT UPDATE (is_open) ON $schema.proxy_launches TO \"$runtime\""
+```
+
+*Check:* it prints `GRANT`. The broker then closes the launches whose lease is over by itself, 64 at a time. If
+removing an app or its role, or giving the role again, failed before, do it again.
 
 ### Going back to 0.38.0
 
@@ -350,7 +376,8 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction \
   -f 0015_tailscale_children.sql \
   -f 0016_approver_devices.sql -f 0017_approvals_by_device.sql \
   -f 0018_launcher_enrolment.sql -f 0019_app_launches.sql -f 0020_launch_calls.sql \
-  -c "GRANT SELECT, INSERT, UPDATE ON trusted_apps, trusted_app_roles, tailscale_children, approver_devices TO \"$runtime\""
+  -c "GRANT SELECT, INSERT, UPDATE ON trusted_apps, trusted_app_roles, tailscale_children, approver_devices TO \"$runtime\"" \
+  -c "GRANT UPDATE (is_open) ON proxy_launches TO \"$runtime\""
 psql -XAt -c "SELECT version FROM $schema.broker_identity"
 ```
 
@@ -784,7 +811,8 @@ psql -X -v ON_ERROR_STOP=1 --single-transaction -c "SET search_path TO $schema" 
   -f 0015_tailscale_children.sql \
   -f 0016_approver_devices.sql -f 0017_approvals_by_device.sql \
   -f 0018_launcher_enrolment.sql -f 0019_app_launches.sql -f 0020_launch_calls.sql \
-  -c "GRANT SELECT, INSERT, UPDATE ON trusted_apps, trusted_app_roles, tailscale_children, approver_devices TO \"$runtime\""
+  -c "GRANT SELECT, INSERT, UPDATE ON trusted_apps, trusted_app_roles, tailscale_children, approver_devices TO \"$runtime\"" \
+  -c "GRANT UPDATE (is_open) ON proxy_launches TO \"$runtime\""
 psql -XAt -c "SELECT version FROM $schema.broker_identity"
 ```
 

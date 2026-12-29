@@ -81,7 +81,7 @@ REVOKE DELETE ON warden.proxy_operations FROM run_warden;
 REVOKE UPDATE, DELETE ON warden.proxy_closed FROM run_warden;
 REVOKE INSERT, UPDATE, DELETE ON warden.proxy_launcher_policy FROM run_warden;
 REVOKE DELETE, UPDATE ON warden.proxy_launches FROM run_warden;
-GRANT UPDATE (end_before, confirmed_before) ON warden.proxy_launches TO run_warden;
+GRANT UPDATE (end_before, confirmed_before, is_open) ON warden.proxy_launches TO run_warden;
 GRANT USAGE ON ALL SEQUENCES IN SCHEMA warden TO run_warden;
 REVOKE USAGE ON SEQUENCE warden.proxy_launcher_policy_revision_seq FROM run_warden;
 GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA warden TO run_warden;
@@ -437,7 +437,19 @@ It deletes nothing, and every launch that is there stays as it is. PostgreSQL wr
 columns. Three more indexes keep the broker from reading every launch that an app ever had: by `principal` with the
 end of the lease, only of launches that are open, for the sweep, the limits of an app and giving it the role
 again, by `principal` with the start, for how many an app registered of late, and by `principal` with the
-session, for registering one. The service role needs no new privilege.
+session, for registering one.
+
+The service role may change only single columns of this table, and now needs `UPDATE` on `is_open` too.
+Without it the broker ends no launch of an app, also not one whose lease is over. An app that has registered a
+launch then cannot be removed, nor its role `launcher`, the role cannot be given again after it ran out, and
+after 512 launches the app can register no more:
+
+```sql
+GRANT UPDATE (is_open) ON warden.proxy_launches TO run_warden;
+```
+
+The documents of the release 0.39.0 lacked this grant. A database that was made or upgraded with them needs it:
+see [If you already run 0.39.0](upgrading.md#if-you-already-run-0390).
 
 Last, it changes `broker_identity.version` from 10, which 0018 sets, to 11, the only value that the table
 then takes until 0020. Fresh installations and offline SQLite imports apply it themselves. For an existing

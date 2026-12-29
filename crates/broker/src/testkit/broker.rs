@@ -13,7 +13,7 @@ use url::Url;
 
 use super::{
     CapturingNotifier, FakeBackend, ManualClock, RELAY_PUBLIC_HOST, RELAY_PUBLIC_PORT,
-    SoftAuthenticator, TEST_ORIGIN, TEST_OWNER, TEST_START, new_database,
+    SoftAuthenticator, TEST_ORIGIN, TEST_OWNER, TEST_START, log_in_as, new_database,
 };
 use crate::approval::passkeys::Passkeys;
 use crate::approver::ApproverState;
@@ -143,6 +143,8 @@ pub struct TestBroker {
     /// [`TestBroker::with_secret_backend`].
     policy_source: Arc<dyn SecretBackend>,
     db_path: PathBuf,
+    /// See [`Files::operator`].
+    operator: Option<PgPool>,
 
     default_passkey: tokio::sync::Mutex<Option<SoftAuthenticator>>,
     servers: Mutex<Vec<JoinHandle<()>>>,
@@ -178,6 +180,8 @@ struct Files {
     dir: Option<TempDir>,
     pool: PgPool,
     db_path: PathBuf,
+    /// An administrator's connections, if the broker itself logs in as another role.
+    operator: Option<PgPool>,
 }
 
 impl Files {
@@ -190,6 +194,7 @@ impl Files {
 
             db_path,
             dir: Some(dir),
+            operator: None,
         }
     }
 }
@@ -218,6 +223,35 @@ impl TestBroker {
     /// If any part of the setup fails.
     pub async fn new() -> Self {
         Self::with_proxy_limits(ProxyLimits::default()).await
+    }
+
+    /// Like [`TestBroker::new`], on the database that the file `warden.db` in `dir` names, where
+    /// the broker logs in as `role`. `operator` is an administrator's pool on it.
+    ///
+    /// # Panics
+    /// If any part of the setup fails.
+    pub async fn as_role(dir: TempDir, operator: PgPool, role: &str) -> Self {
+        let files = Files {
+            pool: log_in_as(&operator, role).await,
+            db_path: dir.path().join("warden.db"),
+            dir: Some(dir),
+            operator: Some(operator),
+        };
+        let clock = Arc::new(ManualClock::new(TEST_START));
+        Box::pin(Self::build(
+            files,
+            clock,
+            PolicySources::fake(),
+            Limits::default(),
+            None,
+        ))
+        .await
+    }
+
+    /// The database as an administrator has it, for what an operator does and the broker may not.
+    #[must_use]
+    pub fn operator(&self) -> &PgPool {
+        self.operator.as_ref().unwrap_or(&self.state.pool)
     }
 
     /// Like [`TestBroker::new`], reading its policy from `backend` instead of
@@ -514,12 +548,19 @@ impl TestBroker {
             }
         }
         let ports = std::mem::take(&mut self.ports).down();
+        let login = self.state.pool.connect_options();
         self.state.pool.close().await;
         let passkey = std::mem::take(self.default_passkey.get_mut());
+        let operator = self.operator.take();
+        let pool = match &operator {
+            Some(operator) => log_in_as(operator, login.get_username()).await,
+            None => store::open(&self.db_path).await.expect("open database"),
+        };
         let files = Files {
-            pool: store::open(&self.db_path).await.expect("open database"),
+            pool,
             dir: self.dir.take(),
             db_path: self.db_path.clone(),
+            operator,
         };
         // Boxed, so that every test that restarts a broker stays small on the stack.
         let mut next = Box::pin(Self::build(
@@ -539,7 +580,12 @@ impl TestBroker {
     }
 
     async fn build(
-        Files { dir, pool, db_path }: Files,
+        Files {
+            dir,
+            pool,
+            db_path,
+            operator,
+        }: Files,
         clock: Arc<ManualClock>,
         sources: PolicySources,
         limits: Limits,
@@ -566,14 +612,7 @@ impl TestBroker {
         config.proxy = limits.proxy;
         config.body_read_timeout = limits.body_read_timeout;
         let config = Arc::new(config);
-        let relay_endpoint = match &config.relay.public_addr {
-            Some(addr) => {
-                let key =
-                    host_key::load(&super::relay_key_file(directory)).expect("relay host key");
-                Some(RelayEndpoint::new(addr, &key).expect("relay endpoint"))
-            }
-            None => None,
-        };
+        let relay_endpoint = relay_endpoint(directory, &config);
         let audience = store::audience(&pool).await.expect("audience");
         let capture = Arc::new(CapturingNotifier::new());
         let requests = Requests::new(
@@ -635,6 +674,7 @@ impl TestBroker {
             backend,
             policy_source,
             db_path,
+            operator,
 
             default_passkey: tokio::sync::Mutex::new(None),
             servers: Mutex::new(Vec::new()),
@@ -645,6 +685,13 @@ impl TestBroker {
             relay,
         }
     }
+}
+
+/// Where the relay of the broker whose data is in `directory` is reached, if it is configured.
+fn relay_endpoint(directory: &std::path::Path, config: &Config) -> Option<RelayEndpoint> {
+    let addr = config.relay.public_addr.as_ref()?;
+    let key = host_key::load(&super::relay_key_file(directory)).expect("relay host key");
+    Some(RelayEndpoint::new(addr, &key).expect("relay endpoint"))
 }
 
 /// The receipt key of the broker whose data is in `directory`, if approver devices are on.
