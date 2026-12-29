@@ -74,10 +74,12 @@ fn details(access: &CallAccess, held: Option<&Call>, rest: &str) -> Html {
     let (Permissions::Read(permissions) | Permissions::Claimed(permissions)) =
         permissions(access, held);
     html! {
-        div { (call.heading()) " " code { bdi { (call.value) } } }
-        div { (project.heading()) " " bdi.said { (project.value) } }
-        div { (permissions.heading()) " " code { bdi { (permissions.value) } } }
-        div { (rest) }
+        div.field {
+            div { (call.heading()) " " code { bdi { (call.value) } } }
+            div { (project.heading()) " " bdi.said { (project.value) } }
+            div { (permissions.heading()) " " code { bdi { (permissions.value) } } }
+            div { (rest) }
+        }
     }
 }
 
