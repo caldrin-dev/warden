@@ -507,7 +507,7 @@ nonce with another value is a `409` `conflict`. The audit log counts these refus
 **To find out ahead**, before a job starts, the launcher sends `POST /v1/launch/check`, signed by its own key as for a
 [registration](#registering). It needs no launch:
 
-```json
+```text
 {"project":"0123456789abcdef0123456789abcdef",
  "session":"11111111111111111111111111111111",
  "repository":"example/service",
@@ -520,7 +520,7 @@ nonce with another value is a `409` `conflict`. The audit log counts these refus
 `push` with `branch`, `api` with `service`, `method` and `path`, `ssh` with `target` and `user`, or `commit`. `session` can
 be left out. Then no rule for one session covers a call. The answer has one entry for each call, in the same order:
 
-```json
+```text
 [{"covered":true,"rule":"77777777777777777777777777777777"},
  {"covered":false,"reason":"no_rule"},
  {"covered":false,"reason":"not_enrolled"}]
