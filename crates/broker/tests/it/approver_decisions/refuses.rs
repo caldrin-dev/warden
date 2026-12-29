@@ -217,9 +217,19 @@ async fn forced(
     (request, window): (&Id, Window),
     look: impl Fn(),
 ) -> (Begun, TestResponse) {
-    look();
-    let display: [u8; 32] = phone.key.nonce;
     let window = DecidedWindow::For(window);
+    forced_with(broker, app, phone, (request, window, phone.key.nonce), look).await
+}
+
+/// As [`forced`], for a `window` that can be none and the SHA-256 `display` of what `phone` showed.
+pub(crate) async fn forced_with(
+    broker: &TestBroker,
+    app: &TrustedAppKey,
+    phone: &Phone,
+    (request, window, display): (&Id, DecidedWindow, [u8; 32]),
+    look: impl Fn(),
+) -> (Begun, TestResponse) {
+    look();
     let given = broker
         .force_challenge(&phone.id, request, window, display)
         .await;

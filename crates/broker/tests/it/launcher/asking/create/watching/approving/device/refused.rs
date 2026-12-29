@@ -3,11 +3,12 @@
 
 use warden_broker::policy::GithubPermissionPolicy;
 use warden_broker::testkit::github_app::other_app_with_permissions;
+use warden_broker_proto::approver::DecidedWindow;
 
 use super::super::super::super::super::super::overtaken;
 use super::super::changed::{LAUNCH_OVER, NOT_ENROLLED, OTHER_APP, nothing_approved};
 use super::*;
-use crate::approver_decisions::{send, some_hex};
+use crate::approver_decisions::{forced_with, send, some_hex};
 use crate::approver_display::{challenge, display_line};
 
 /// Nothing was approved, and nothing that a device signed is on record.
@@ -145,7 +146,20 @@ async fn a_device_cannot_choose_a_window_or_a_rule_for_a_call() {
         let answer = send(&broker, &screen, &begun, now, (&phone, &message)).await;
         refused(&answer, StatusCode::FORBIDDEN, "bad_signature");
     }
+    // Nor if it was given a challenge for a window, and signed that well over the right text.
+    let mut hash = [0; 32];
+    hex::decode_to_slice(&display, &mut hash).unwrap();
+    for window in [Window::M15, Window::H1] {
+        let forced = (&request, DecidedWindow::For(window), hash);
+        let (begun, answer) = forced_with(&broker, &screen, &phone, forced, || ()).await;
+        assert_refused_with(&phone, &begun, &answer, "does not offer what was chosen");
+    }
     nothing_decided(&broker, "a window or a rule").await;
+    // The same without a window is the approval.
+    let forced = (&request, DecidedWindow::None, hash);
+    let (begun, answer) = forced_with(&broker, &screen, &phone, forced, || ()).await;
+    let (outcome, _) = receipt(&phone, &begun, &answer);
+    assert_eq!(line(&outcome, "outcome"), "approved", "{outcome}");
 }
 
 #[tokio::test]

@@ -15,6 +15,7 @@ use super::{DESTINATION_CHANGED, grant, permission, release, trusted_app};
 use crate::AppState;
 use crate::api::launch::{AppCall, Review};
 use crate::approver::Proof;
+use crate::approver::challenge::Chosen;
 use crate::approver::display::display;
 use crate::requests::automatic::RulePlan;
 use crate::requests::{Choice, Destination, Extent, LinkHash, PendingView, RequestError};
@@ -51,20 +52,27 @@ pub(crate) struct Checked {
 }
 
 impl Checked {
-    /// Refuse it unless `shown`, the SHA-256 of the text that an approver device showed, is that
-    /// of the text it would show now: what the owner read is then what this approves.
+    /// Refuse it unless the text that an approver device showed is the one it would show now, and
+    /// the window and the scope of `chosen` are offered with that: what the owner read is then
+    /// what this approves.
     ///
     /// # Errors
     /// The refusal, which for a request without such a text is that only the passkey approves it.
-    pub(crate) fn shows(&self, shown: &[u8; 32]) -> Result<(), Refusal> {
+    pub(crate) fn shows(&self, chosen: &Chosen) -> Result<(), Refusal> {
         let now = display(&self.view).map_err(|_| Refusal::from(&RequestError::PasskeyOnly))?;
-        if now.sha256() == *shown {
-            return Ok(());
+        if now.sha256() != chosen.display_sha256 {
+            return Err(Refusal::new(
+                StatusCode::CONFLICT,
+                "the request reads differently now, so nothing was approved: show it again",
+            ));
         }
-        Err(Refusal::new(
-            StatusCode::CONFLICT,
-            "the request reads differently now, so nothing was approved: show it again",
-        ))
+        if !now.windows.contains(&chosen.window) || !now.scopes.contains(&chosen.scope) {
+            return Err(Refusal::new(
+                StatusCode::CONFLICT,
+                "the request does not offer what was chosen, so nothing was approved: show it again",
+            ));
+        }
+        Ok(())
     }
 }
 

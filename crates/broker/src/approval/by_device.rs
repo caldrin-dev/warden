@@ -29,6 +29,6 @@ pub(crate) async fn approve(
         Err(e) => return Err(Refusal::from(&e)),
     };
     let checked = checked::check(state, chosen.binding(link)).await?;
-    checked.shows(&chosen.display_sha256)?;
+    checked.shows(chosen)?;
     checked::record(state, checked, proof).await
 }
