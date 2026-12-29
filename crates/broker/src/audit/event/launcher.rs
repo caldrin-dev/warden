@@ -66,6 +66,20 @@ pub struct CallsRefused {
     pub mismatched: Option<NonZeroU64>,
 }
 
+/// The fields of [`super::AuditEvent::LaunchCommitSigned`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LaunchCommitSigned {
+    /// The ID of the app, which no later app with its name has.
+    pub app_id: Id,
+    /// The approved operation.
+    pub operation: Id,
+    /// Lowercase hex SHA-256 of the commit object that was signed.
+    pub payload_sha256: String,
+    /// The public fingerprint of the key.
+    pub key_fingerprint: String,
+}
+
 /// The fields of [`super::AuditEvent::LaunchRenewed`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

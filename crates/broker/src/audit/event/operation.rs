@@ -42,7 +42,8 @@ pub struct ProxyOperation {
     pub revision: Option<i64>,
     /// The HTTP status that the provider answered, for the outcome `completed`: from 400
     /// on the provider refused the call or failed. For `never-sent`, that of the refused login,
-    /// if it gave one. Left out otherwise, and by brokers from before operations were requests.
+    /// if it gave one. Left out otherwise, also for a command over SSH and a signature on a commit,
+    /// and by brokers from before operations were requests.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http_status: Option<u16>,
     /// The exit status of a command that a trusted app had run over SSH, in place of `http_status`

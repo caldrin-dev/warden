@@ -7,7 +7,7 @@ use warden_broker_proto::launch::call::{Call, CallAction};
 use warden_broker_proto::operation::Digest;
 use warden_broker_proto::release::RepoName;
 
-use super::{service, ssh};
+use super::{commit, service, ssh};
 use crate::AppState;
 use crate::approval::words::host_and_port;
 use crate::github_http;
@@ -37,6 +37,7 @@ pub(crate) fn destination(api: &Url, action: &CallAction, policy: &str) -> Diges
         CallAction::Ssh { target, .. } => {
             json!(["warden-launcher-ssh-destination-v1", target, policy])
         }
+        CallAction::Commit {} => json!(["warden-launcher-commit-destination-v1", policy]),
     };
     Digest::of(parts.to_string().as_bytes())
 }
@@ -50,6 +51,8 @@ pub(crate) enum NoDestination {
     NoService,
     /// It has no SSH target of that name, or cannot log in there as that user.
     NoTarget,
+    /// It has no key that it can sign commits with.
+    NoKey,
     /// The service does not take the call.
     Refused(Refusal),
     Failed(PolicyError),
@@ -65,10 +68,13 @@ impl From<PolicyError> for NoDestination {
 pub(crate) struct Destination {
     /// What [`destination`] gives, to which the approval is bound.
     pub(crate) digest: Digest,
-    /// The scheme and the host of a service, or the host and the port of an SSH target, by the policy
-    /// that `digest` is of. The page of a call of GitHub names no address: it is the same for every
-    /// one.
+    /// The scheme and the host of a service, the host and the port of an SSH target, or the
+    /// fingerprint of the key that signs, by the policy that `digest` is of. The page of a call of
+    /// GitHub names no address: it is the same for every one.
     pub(crate) address: Option<String>,
+    /// For whom the key of a signature on a commit signs, if warden knows that. The approval is not
+    /// bound to it.
+    pub(crate) signer: Option<String>,
 }
 
 /// Where `call` on `repository` would go, by what the backend has now. A service must take the call:
@@ -93,6 +99,7 @@ pub(crate) async fn destination_to_ask(
             Ok(Destination {
                 digest: destination(api, &call.action(), &policy),
                 address: None,
+                signer: None,
             })
         }
         Call::Api {
@@ -111,6 +118,7 @@ pub(crate) async fn destination_to_ask(
             Ok(Destination {
                 digest: destination(api, &call.action(), &policy.destination_digest()),
                 address: Some(policy.origin.ascii_serialization()),
+                signer: None,
             })
         }
         Call::Ssh { target, user, .. } => {
@@ -119,6 +127,16 @@ pub(crate) async fn destination_to_ask(
             Ok(Destination {
                 digest: destination(api, &call.action(), &found.destination_digest()),
                 address: Some(host_and_port(&found.host, found.port)),
+                signer: None,
+            })
+        }
+        Call::Commit { .. } => {
+            let found = in_time(commit::policy_and_signer(state)).await?;
+            let (policy, signer) = found.ok_or(NoDestination::NoKey)?;
+            Ok(Destination {
+                digest: destination(api, &call.action(), &policy.destination_digest()),
+                address: Some(policy.key_fingerprint),
+                signer,
             })
         }
     }
@@ -152,6 +170,10 @@ pub(crate) async fn destination_now(
         CallAction::Ssh { target, user } => {
             let found = ssh::target(state, target, user).await?;
             found.map(|target| target.destination_digest())
+        }
+        CallAction::Commit {} => {
+            let policy = commit::policy(state).await?;
+            policy.map(|policy| policy.destination_digest())
         }
     };
     Ok(policy.map(|policy| destination(state.github.base(), action, &policy)))

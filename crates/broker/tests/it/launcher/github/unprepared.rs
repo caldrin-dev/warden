@@ -10,7 +10,7 @@ use super::*;
 
 /// What the app and History say of it, up to what may be done next.
 const SAID: &str = "Not sent: one of warden's checks refused the call, or warden could not \
-                    prepare it. Nothing was changed, and you can ask again.";
+                    prepare it. Nothing was changed";
 
 /// What ended the one call by the ledger, the audit log and the status that the app reads.
 async fn ended_by(broker: &TestBroker, launch: &TestLaunch, operation: &Id) -> [String; 3] {
@@ -65,7 +65,8 @@ async fn a_check_that_refuses_a_spent_call_is_not_told_as_a_refused_login() {
         })
         .await;
         refused(&answer, StatusCode::BAD_GATEWAY, "not_sent");
-        assert_eq!(answer.json()["error"], SAID, "{what}");
+        let to_app = format!("{SAID}, and you can ask again.");
+        assert_eq!(answer.json()["error"], to_app, "{what}");
 
         let status = told(&broker, &launch, &operation).await;
         let never = json!({"never_sent": {"status": null}});
@@ -75,7 +76,9 @@ async fn a_check_that_refuses_a_spent_call_is_not_told_as_a_refused_login() {
         let by = ended_by(&broker, &launch, &operation).await;
         assert_eq!(by, ["not prepared"; 3], "{what}");
         let history = broker.get("/history").await.body;
-        assert!(history.contains(SAID), "{what}: {history}");
+        // Only the app can ask again.
+        let to_owner = format!("<span>{SAID}.</span>");
+        assert!(history.contains(&to_owner), "{what}: {history}");
         let revoked = broker.get("/history?outcome=revoked").await.body;
         assert!(!revoked.contains(SAID), "{what}: {revoked}");
 

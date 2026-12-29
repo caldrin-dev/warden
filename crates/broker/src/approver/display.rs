@@ -161,6 +161,12 @@ impl Line {
         Self::new(Asker::Launcher.label(what), json, Form::Escaped)
     }
 
+    /// As [`Self::from_launcher`], for a line of a `text` in which every character is known to show
+    /// as itself: a backslash stays one, as nothing there has to be written out.
+    pub(crate) fn text_from_launcher(what: &str, text: &str) -> Self {
+        Self::new(Asker::Launcher.label(what), text, Form::Escaped)
+    }
+
     /// The label as a page has it, with a capital letter.
     pub(crate) fn heading(&self) -> String {
         heading(&self.label)
@@ -197,7 +203,7 @@ pub(crate) struct Lines {
 enum Form {
     Plain,
     /// Bytes that `escape_ascii` wrote out, or JSON: a backslash there is already unambiguous, as
-    /// neither has a `\u{…}`.
+    /// neither has a `\u{…}`. Or a text without a character that would be written out.
     Escaped,
 }
 
@@ -263,6 +269,11 @@ impl Lines {
     /// A line of what a launcher wrote, which a page has too.
     pub(crate) fn push_quoted(&mut self, line: &Line) {
         push_line(&mut self.agent, line);
+    }
+
+    /// A line of warden's that has its place among the launcher's, as a page has it.
+    pub(crate) fn say_among_quoted(&mut self, label: &'static str, value: &str) {
+        push_line(&mut self.agent, &Line::said(label, value));
     }
 
     /// A line of what the asker wrote.
@@ -332,8 +343,14 @@ pub(crate) fn display(view: &PendingView) -> Result<Display, NoDisplay> {
             if launcher::words::hides_body(held.call()) {
                 return Err(NeedsPasskey::NotShown.into());
             }
-            launcher::words::told(held.call(), held.address(), access, &request.goal)
-                .write(&mut lines);
+            launcher::words::told(
+                held.call(),
+                held.address(),
+                held.signer(),
+                access,
+                &request.goal,
+            )
+            .write(&mut lines);
         }
         (Access::Release { .. }, _) => return Err(NeedsPasskey::Release.into()),
         (Access::TrustedApp(_), _) => return Err(NeedsPasskey::TrustedApp.into()),

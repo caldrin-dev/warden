@@ -208,8 +208,8 @@ async fn a_device_is_not_offered_what_it_cannot_show() {
             bytes => format!("{bytes} bytes"),
         };
         let unshown = format!(
-            "<code>{size}</code> that this page cannot show, with the <span \
-             class=\"nowrap\">SHA-256</span> <code>{}</code>",
+            "<code>{size}</code>, not shown here, with the <span \
+                         class=\"nowrap\">SHA-256</span> <code>{}</code>",
             sent.sha256
         );
         assert!(page.contains(&unshown), "{what}: {page}");

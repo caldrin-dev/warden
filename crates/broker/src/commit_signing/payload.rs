@@ -74,9 +74,28 @@ pub struct ParsedCommit {
     pub author: String,
     /// The `committer` header's value.
     pub committer: String,
+    /// The `encoding` header's value, if there is one: the encoding that git reads the headers and
+    /// the message in to show them.
+    pub encoding: Option<String>,
+    /// Offset of the line after the `committer` header.
+    after_committer: usize,
     /// Offset of the blank line that ends the headers. The signature header goes
     /// right there.
     pub(super) end_of_headers: usize,
+}
+
+impl ParsedCommit {
+    /// The headers after the `committer`, in `payload`, the text that this was read from: each on a
+    /// line of its own, and the rest of a long one on lines that start with a space.
+    pub(crate) fn other_headers<'a>(&self, payload: &'a str) -> &'a str {
+        let headers = payload.get(self.after_committer..self.end_of_headers);
+        headers.unwrap_or_default()
+    }
+
+    /// The message, in `payload`, the text that this was read from.
+    pub(crate) fn message<'a>(&self, payload: &'a str) -> &'a str {
+        payload.get(self.end_of_headers + 1..).unwrap_or_default()
+    }
 }
 
 fn is_object_id(text: &str, format: ObjectFormat) -> bool {
@@ -197,27 +216,30 @@ pub fn parse(payload: &[u8]) -> Result<ParsedCommit, PayloadRefusal> {
         ))?
         .to_owned();
 
-    let end_of_headers = extra_headers(payload, at, format)?;
+    let (encoding, end_of_headers) = extra_headers(payload, at, format)?;
     Ok(ParsedCommit {
         format,
         tree,
         parents,
         author,
         committer,
+        encoding,
+        after_committer: at,
         end_of_headers,
     })
 }
 
 /// Check what may follow the committer, in the order git writes it: at most one
-/// `encoding`, then `mergetag` blocks, then the blank line, whose offset this
-/// returns. A signature header here would be left out by whoever verifies, so
-/// the signature would not cover what it seems to.
+/// `encoding`, whose value this returns, then `mergetag` blocks, then the blank
+/// line, whose offset this returns too. A signature header here would be left out
+/// by whoever verifies, so the signature would not cover what it seems to.
 fn extra_headers(
     payload: &[u8],
     from: usize,
     format: ObjectFormat,
-) -> Result<usize, PayloadRefusal> {
+) -> Result<(Option<String>, usize), PayloadRefusal> {
     let mut at = from;
+    let mut encoding = None;
     let (mut line, mut next) = line_at(payload, at)?;
     if let Some(value) = line.strip_prefix(b"encoding ") {
         let plain = value
@@ -228,6 +250,7 @@ fn extra_headers(
                 "the encoding header is not valid",
             ));
         }
+        encoding = Some(header_text(value)?.to_owned());
         at = next;
         (line, next) = line_at(payload, at)?;
     }
@@ -249,7 +272,7 @@ fn extra_headers(
         }
     }
     if line.is_empty() {
-        Ok(at)
+        Ok((encoding, at))
     } else {
         Err(PayloadRefusal::Malformed("it has an unexpected header"))
     }
@@ -384,6 +407,17 @@ mod tests {
         malformed(&commit("encoding bad value\n", "m\n"));
         malformed(&commit("encoding \n", "m\n"));
         malformed(&commit("mergetag type commit\n", "m\n"));
+    }
+
+    #[test]
+    fn the_encoding_that_git_shows_it_in_is_known() {
+        for name in ["IBM037", "utf-8"] {
+            let parsed = parse(&commit(&format!("encoding {name}\n"), "m\n")).unwrap();
+            assert_eq!(parsed.encoding.as_deref(), Some(name));
+        }
+        // The message can name one, and that is not a header.
+        let parsed = parse(&commit("", "encoding IBM037\n")).unwrap();
+        assert_eq!(parsed.encoding, None);
     }
 
     #[test]

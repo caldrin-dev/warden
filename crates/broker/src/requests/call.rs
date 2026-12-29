@@ -50,6 +50,9 @@ pub(crate) enum NotAsked {
          not help"
     )]
     NoTarget,
+    /// The broker has no key that signs commits, or none that it can use.
+    #[error("warden has no key that it can sign commits with: asking again does not help")]
+    NoKey,
     /// The service does not take the call, whoever approves it.
     #[error("{0}")]
     NotTaken(Refusal),
@@ -276,6 +279,7 @@ impl Requests {
             NoDestination::NoApp => NotAsked::NotConfigured,
             NoDestination::NoService => NotAsked::NoService,
             NoDestination::NoTarget => NotAsked::NoTarget,
+            NoDestination::NoKey => NotAsked::NoKey,
             NoDestination::Refused(why) => NotAsked::NotTaken(why),
             NoDestination::Failed(e) => RequestError::from(e).into(),
         })?;
@@ -329,7 +333,14 @@ impl Requests {
                 session: None,
                 link: None,
             },
-            held: AppCall::new(op, asked.call, destination.address, waits_until, capacity),
+            held: AppCall::new(
+                op,
+                asked.call,
+                destination.address,
+                destination.signer,
+                waits_until,
+                capacity,
+            ),
             app,
             named,
             admitted,

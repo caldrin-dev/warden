@@ -84,12 +84,16 @@ pub(super) fn reason(agent: &AgentName, request: &CreateRequest) -> Html {
 }
 
 pub(super) fn technical_details(view: &PendingView) -> Html {
+    let of_app = app_call_in(view);
+    let heading = of_app.map_or("Technical details", |(access, _)| {
+        call::details_heading(access)
+    });
     html! {
         details.disclosure {
-            summary { "Technical details" }
+            summary { (heading) }
             (super::connection_details(&view.request, &view.destination))
             @if let Some((_, review)) = call_in(view) { (operation_details::details(review)) }
-            @if let Some((access, held)) = app_call_in(view) { (call::details(access, held)) }
+            @if let Some((access, held)) = of_app { (call::details(access, held, &view.request.goal)) }
             span.fp-hex { "In hex " code { (view.fingerprint) } }
         }
     }

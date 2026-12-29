@@ -298,6 +298,8 @@ async fn add_what_is_unrelated(deployment: &Deployment) {
             "ask-6",
             &json!({"kind": "push", "branch": "topic/home-api"}),
         ),
+        refused::waiting_call("desk-app", "ask-7", &json!({"kind": "commit"})),
+        refused::approved_call("desk-app", "ask-8", &json!({"kind": "commit"})),
         refused::trusted_app("old-app", "1"),
         refused::may_ask("old-app", &refused::asks_for_home_api()),
         refused::may_ask("old-app", "garbled"),

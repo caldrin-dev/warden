@@ -20,12 +20,12 @@ fn outcomes() -> [(Sent, &'static str); 5] {
         (
             Sent::Refused(None),
             "The command never started: warden could not log in to build-host. Nothing was \
-             changed, and you can ask again.",
+                         changed.",
         ),
         (
             Sent::NotPrepared,
             "The command never started: one of warden's checks refused it, or warden could not \
-             prepare it. Nothing was changed, and you can ask again.",
+                         prepare it. Nothing was changed.",
         ),
         (
             Sent::Unanswered,
@@ -82,6 +82,7 @@ fn access_says_that_one_command_is_approved_and_what_revoking_leaves() {
     let html = access(command(), goal(WHY)).into_string();
     for said in [
         "<span class=\"chip\">One command</span>",
+        "<p class=\"detail\">Approved, not started yet</p>",
         "Revoke stops the command if it has not started yet. Otherwise it only closes its \
          connection: the command can go on running on the target, and what it did stays done.",
     ] {

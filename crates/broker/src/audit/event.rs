@@ -19,7 +19,9 @@ pub use self::github_token::{
     GithubGrantUnusedEnded, GithubRepositoriesResolved, GithubTokenGrantReplaced,
     GithubTokenMinted, GithubTokenRefusalsHeld, GithubTokenRefused, GithubUnscopedEnded,
 };
-pub use self::launcher::{CallsRefused, LaunchRegistered, LaunchRenewed, LauncherEnrolment};
+pub use self::launcher::{
+    CallsRefused, LaunchCommitSigned, LaunchRegistered, LaunchRenewed, LauncherEnrolment,
+};
 pub use self::operation::{
     NativeClosed, NativeCommitSigned, NativeOperation, NativeRefusalsHeld, ProxyOperation,
 };
@@ -674,6 +676,8 @@ pub enum AuditEvent {
     LaunchRegistered(LaunchRegistered),
     /// The lease of such a launch was renewed.
     LaunchRenewed(LaunchRenewed),
+    /// Warden signed a commit for a trusted app. Written before the app gets the signature.
+    LaunchCommitSigned(LaunchCommitSigned),
     /// Calls that a trusted app asked for were refused, and the owner was not asked. Written for the
     /// first refusal, then at most once a minute.
     CallsRefused(CallsRefused),

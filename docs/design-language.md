@@ -16,6 +16,12 @@ The broker’s rendered pages are the visual reference. Generate them with the
   Use disclosures for addresses, identifiers and extra context. Give Deny and
   Approve once equal space. Always approve… opens a separate review. Where warden cannot make a
   rule of the request, a muted line (`.detail`) in its place says why.
+- **A page says first what the request is about, in text that is easy to read.** Text that people wrote for
+  people is set as such: its first line leads, and its paragraphs and lists are paragraphs and lists. Raw text, hashes
+  and other identifiers are behind **Details**, closed until the owner opens it. The form is always Warden's own markup
+  around escaped text. Nothing in the text becomes a link, an image or a heading. The page of a signature on a commit
+  follows this now, and the others as they are reworked. The fingerprint stays in view on every approval page, and a
+  commit that is not shown has its size and its SHA-256 in view, as there is nothing else to show of it.
 - **Colourful but calm.** One colour family (cobalt) with one accent
   (sunflower) used sparingly: the mascot's plume and keyhole, live indicators.
   The accent never carries text.
@@ -185,11 +191,20 @@ WCAG AA contrast in both modes.
   itself needs its own approval." That of a command over SSH says there "This runs a command on build-host as the user
   deploy.", and the command and its input are in the places of the call and the body. All of a command of two lines is in
   view beside the buttons at 320 × 568, unless its target and its user have long names or its input is not shown: the
-  buttons then follow the call. Each must show without scrolling on every
+  buttons then follow the call. That of a signature on a commit says there "Warden signs this commit. It does not check
+  what the commit changes, and the signature is valid in any repository.", under the badge "Can sign one commit". Right under
+  that, if the committer is not the one for whom Warden's key signs, a plain warning says so (`.not-signer`), which is in view
+  like every warning. Its line about what is below says "this commit" and not "this call". In the place of the
+  call it has the message (`.message`): its first line in bold, with paragraphs and lists under it, or "No message" in Warden's
+  words. Then come the author, the committer if that is another one, and in plain lines without a bar "Merges 2 commits" or
+  "The first commit of a history", and "This commit carries the tag that it merged. It is in Details." An approver device has
+  these lines in the same order. Its disclosure is called
+  Details, and has the access, the signing key, what a signature means, the tree, the parents, the dates and any other header, and all of the commit on one line with
+  each line feed as `\u{a}`. Each `.unseen` line must show without scrolling on every
   screen. A size of a KiB or more is shown in that unit, or in MiB, with the exact bytes beside it. History says of an
   answered push that Git answered, and not that the push is completed. Then the permissions with how warden
   knows them, which have the bar too when they are only the launcher's claim: a GraphQL call with a hidden body.
-  Then **Approves** "One call", or "One command", and Technical details with the digests and IDs. The decision panel has no duration
+  Then **Approves** "One call", "One command" or "One signature", and Technical details with the digests and IDs. The decision panel has no duration
   and no rule, only the fingerprint, Deny, Approve once and why there is no rule. The line "There is more of
   this call below. Scroll to read it." (`.call-length`) is right above the call. The page decides whether it shows
   when it is opened and when its width changes, not when only its height does: it shows then if, and only if, any

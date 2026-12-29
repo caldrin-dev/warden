@@ -11,7 +11,7 @@ it](approver-devices.md#denying), and carry [the signed decision](approver-devic
 approver device that it enrolled. It cannot approve anything itself.
 The role `launcher` lets an app register, renew and close launches of the projects that you
 [enrolled for it](#what-a-launcher-may-ask-for), and ask you for [calls](launchers.md#asking-for-a-call) of GitHub
-and of the services that warden has a credential for, and commands on the SSH targets that it can log in to, within that list. You can [approve or deny](launchers.md#deciding-a-call) such a call, and warden then [sends an approved
+and of the services that warden has a credential for, commands on the SSH targets that it can log in to, and signatures on commits, within that list. You can [approve or deny](launchers.md#deciding-a-call) such a call, and warden then [sends an approved
 one once](launchers.md#using-a-call), with a credential that the app never gets. See [Launchers](launchers.md). You [see and remove the
 apps](#seeing-and-removing-apps) on a page of their own.
 
@@ -137,8 +137,9 @@ the permissions of each. This is its enrolment. A launch of a project that is no
 **A call outside the list is refused without asking you.** An entry gives no access by itself: a call inside it waits for
 your answer. For now a launcher can ask only for calls of GitHub, the kind `github`, for [git
 fetches](launchers.md#fetching-with-git), the kind `fetch`, for [git pushes](launchers.md#pushing-with-git), the kind
-`push`, for [calls to a service](launchers.md#calling-a-service), the kind `api`, and for [commands over
-SSH](launchers.md#running-a-command-over-ssh), the kind `ssh`.
+`push`, for [calls to a service](launchers.md#calling-a-service), the kind `api`, for [commands over
+SSH](launchers.md#running-a-command-over-ssh), the kind `ssh`, and for [signatures on
+commits](launchers.md#signing-a-commit), the kind `commit`.
 
 Only this command changes it, on the server and as the schema owner. No page and no API call does. It reads
 the whole list from standard input, and puts it in place of the one before:

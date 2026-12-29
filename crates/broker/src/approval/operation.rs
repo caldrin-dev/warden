@@ -27,10 +27,10 @@ pub(super) struct LiveOperation<'a> {
 pub(super) fn live(calls: &ActiveOperations) -> Vec<LiveOperation<'_>> {
     calls
         .states()
-        .map(|(request, state)| LiveOperation {
+        .map(|(request, state, call)| LiveOperation {
             request,
             running: state == OperationState::Running,
-            state: state_words(state),
+            state: state_words(state, call),
         })
         .collect()
 }

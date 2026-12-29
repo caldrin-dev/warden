@@ -35,9 +35,9 @@ use super::onepassword::{
     ApiItem, ItemUrl, SecretField, TargetItem, parse_api_secret, parse_private_key, parse_target,
 };
 use super::{
-    ApiSecretPolicy, CaKey, CommitSigner, CommitSigningKey, GithubAppKey, GithubPermissionPolicy,
-    PolicyError, RelayCredential, ReleaseAppKey, ReleaseSigningKey, SecretBackend, SecretValue,
-    SshTarget, not_a_relay_target,
+    ApiSecretPolicy, CaKey, CommitSigner, CommitSigningKey, CommitSigningPolicy, GithubAppKey,
+    GithubPermissionPolicy, PolicyError, RelayCredential, ReleaseAppKey, ReleaseSigningKey,
+    SecretBackend, SecretValue, SshTarget, not_a_relay_target,
 };
 use crate::audit::{AuditEvent, AuditLog, bounded_text};
 use crate::audit_throttle::{Allowance, FlushHeld, Summary, Throttle};
@@ -600,12 +600,14 @@ impl SecretBackend for LocalBackend {
         .await
     }
 
-    async fn commit_signer(&self) -> Result<CommitSigner, PolicyError> {
+    async fn commit_signer_with_policy(
+        &self,
+    ) -> Result<(CommitSigningPolicy, Result<CommitSigner, PolicyError>), PolicyError> {
         // A launcher asks this: a policy with no section is in order, so it is no
         // refusal to record, unlike one of a key that signing asks for.
         let signer = self.read(Files::commit_signer).await?;
         let (policy, tagger) = signer.ok_or(PolicyError::NoCommitSigningKey)?;
-        CommitSigner::new(policy, tagger)
+        Ok((policy.clone(), CommitSigner::new(policy, tagger)))
     }
 
     async fn api_secret(&self, name: &SecretName) -> Result<ApiSecretPolicy, PolicyError> {

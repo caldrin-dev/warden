@@ -48,8 +48,10 @@ pub(super) const REVOKING: &str = "Revoke stops the command if it has not starte
 pub(super) const REVOKED: &str = "Revoked. If the command had already started, it may have changed \
                                   something, and it can go on running on the target.";
 
-/// What History says of one that has no exit status.
+/// What Access and History say of one that has no exit status.
 pub(super) const UNANSWERED: Unanswered = Unanswered {
+    ready: "Approved, not started yet",
+    lapsed: "it was approved, and not started in time",
     what: "Command",
     // Warden logs in first.
     under_way: "under way, no answer yet",
@@ -66,15 +68,11 @@ pub(super) const UNCERTAIN: &str = "warden does not know what became of this com
 
 /// Of one that one of warden's checks refused, or that warden could not prepare.
 pub(super) const NOT_PREPARED: &str = "The command never started: one of warden's checks refused \
-                                       it, or warden could not prepare it. Nothing was changed, \
-                                       and you can ask again.";
+                                       it, or warden could not prepare it. Nothing was changed.";
 
 /// Of one for which warden could not log in to `target`.
 pub(super) fn no_login(target: &TargetName) -> String {
-    format!(
-        "The command never started: warden could not log in to {target}. Nothing was changed, and \
-         you can ask again."
-    )
+    format!("The command never started: warden could not log in to {target}. Nothing was changed.")
 }
 
 /// What is told of `command` with the input `stdin`, which runs on `target` as `user`, at `address`.
@@ -90,6 +88,7 @@ pub(super) fn told(
         details.push(NO_INPUT);
     }
     Told {
+        commit: None,
         can: modify(SSH_MODIFIES),
         warning: is_hidden(stdin).then_some(Warning::Body(INPUT_CLAIMED)),
         unseen: Some(format!(
@@ -100,7 +99,7 @@ pub(super) fn told(
         details,
         project: project(access),
         session: Line::from_launcher(SESSION, goal.as_str()),
-        call: Line::from_launcher(COMMAND, command),
+        call: Some(Line::from_launcher(COMMAND, command)),
         commits: Vec::new(),
         headers: Vec::new(),
         body: body_of(INPUT, stdin, Line::from_launcher),

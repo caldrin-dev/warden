@@ -132,7 +132,7 @@
    *  are what the owner has to check, so they must be in view like a warning. So must the line that
    *  says that a part of the call of an app is out of sight. */
   const WARNINGS = '.danger-note, .badge.modify, .sensitive-line, .sensitive-note[role="note"], .replaces, '
-    + '.app-key, .app-standing, .call-length';
+    + '.app-key, .app-standing, .call-length, .not-signer';
 
   /** The height of a line of a call with the space around it. */
   const A_LINE = 30;

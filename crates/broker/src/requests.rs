@@ -109,7 +109,7 @@ mod watchdog;
 use self::watchdog::{WatchedLock, Work};
 
 pub use self::active_operations::{
-    ActiveOperation, ActiveOperations, ApprovedCall, OperationState, UnreadableOperation,
+    ActiveOperation, ActiveOperations, ApprovedCall, KnownCall, OperationState, UnreadableOperation,
 };
 pub(crate) use self::app_call::NOT_HELD;
 pub use self::approver_device::remove_approver_device;

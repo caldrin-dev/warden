@@ -8,7 +8,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use axum::body::Bytes;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::launch::call::{CallAccess, CallAction};
@@ -18,6 +18,7 @@ use warden_broker_proto::{AgentName, Id};
 
 use super::{Check, Failure, GithubNeed, Step, Use};
 use crate::AppState;
+use crate::audit::{AuditEvent, LaunchCommitSigned};
 use crate::delegate::intent::Action;
 use crate::github_app::MintError;
 use crate::launcher::call::destination::destination;
@@ -25,7 +26,7 @@ use crate::launcher::lookups::in_time;
 use crate::launcher::{call, enrolment};
 use crate::operation::{Answer, Error, Guard, Sent};
 use crate::policy::GithubAppKey;
-use crate::upstream::{api, git, github, ssh};
+use crate::upstream::{api, git, github, sign, ssh};
 
 /// One spent approval of a launch's call.
 pub(crate) struct LaunchUse<'a> {
@@ -121,7 +122,8 @@ pub(crate) async fn send_service(
             | CallAction::Fetch {}
             | CallAction::PushRefs {}
             | CallAction::Push { .. }
-            | CallAction::Ssh { .. } => return Err(Failure::Denied),
+            | CallAction::Ssh { .. }
+            | CallAction::Commit {} => return Err(Failure::Denied),
         };
         // What is sent is read from `access`, and `api` compares where it goes with the scope.
         if access.repository != *grant.repository() {
@@ -171,7 +173,8 @@ pub(crate) async fn send_command(
             | CallAction::Fetch {}
             | CallAction::PushRefs {}
             | CallAction::Push { .. }
-            | CallAction::Api { .. } => return Err(Failure::Denied),
+            | CallAction::Api { .. }
+            | CallAction::Commit {} => return Err(Failure::Denied),
         };
         // As for a service.
         if access.repository != *grant.repository() {
@@ -181,6 +184,64 @@ pub(crate) async fn send_command(
         let exit = answer["status"].as_u64().and_then(|s| s.try_into().ok());
         let exit = exit.ok_or(Failure::Unavailable)?;
         Ok(CommandAnswer { exit, answer })
+    };
+    progress.sent(exchange.await)
+}
+
+/// The signature on a commit, as the app gets it.
+pub(crate) struct SignatureAnswer {
+    pub(crate) answer: Value,
+}
+
+impl Answer for SignatureAnswer {
+    /// There is none, as for a command.
+    fn http_status(&self) -> u16 {
+        200
+    }
+
+    fn is_signature(&self) -> bool {
+        true
+    }
+}
+
+/// Sign the commit that `data` is once, for the approval that `guard` watches and whose request
+/// stores `access`. The signature leaves only once it is on record.
+pub(crate) async fn sign_commit(
+    guard: Guard<'_>,
+    access: Arc<CallAccess>,
+    data: Bytes,
+) -> Sent<SignatureAnswer> {
+    let progress = Arc::new(Progress::default());
+    let grant = LaunchUse {
+        guard,
+        access: access.clone(),
+        progress: progress.clone(),
+    };
+
+    let (app_id, operation) = grant.names();
+    let (app_id, operation) = (app_id.clone(), operation.clone());
+    let exchange = async {
+        let grant = Use::Launch(grant);
+        // As for a service.
+        if access.repository != *grant.repository() {
+            return Err(Failure::Denied);
+        }
+        let signed = sign(&grant, data).await?;
+        // From here on there is a signature, so nobody is told that there is none.
+        progress.is_unknown.store(true, Ordering::SeqCst);
+        let entry = AuditEvent::LaunchCommitSigned(LaunchCommitSigned {
+            app_id,
+            operation,
+            payload_sha256: signed.payload_sha256,
+            key_fingerprint: signed.key_fingerprint,
+        });
+        grant.state().audit.append(entry).await?;
+        let answer = json!({
+            "signature": signed.signature,
+            "commit": signed.commit,
+            "public_key": signed.public_key,
+        });
+        Ok(SignatureAnswer { answer })
     };
     progress.sent(exchange.await)
 }
@@ -201,7 +262,10 @@ pub(crate) async fn send_git(
 ) -> Sent<u16> {
     let progress = Arc::new(Progress::default());
     let service = match &access.action {
-        CallAction::Github { .. } | CallAction::Api { .. } | CallAction::Ssh { .. } => None,
+        CallAction::Github { .. }
+        | CallAction::Api { .. }
+        | CallAction::Ssh { .. }
+        | CallAction::Commit {} => None,
         CallAction::Fetch {} => Some((git::Direction::Fetch, Action::Fetch {})),
         CallAction::PushRefs {} | CallAction::Push { .. } => {
             Some((git::Direction::Push, Action::Push {}))
@@ -280,7 +344,9 @@ impl LaunchUse<'_> {
             // Neither says to which branch: `writable` does.
             CallAction::PushRefs {} | CallAction::Push { .. } => Action::Push {},
             // Nothing that is sent for these comes with an action of its own to compare.
-            CallAction::Api { .. } | CallAction::Ssh { .. } => return false,
+            CallAction::Api { .. } | CallAction::Ssh { .. } | CallAction::Commit {} => {
+                return false;
+            }
         };
         *repository == self.access.repository
             && *repository == *self.repository()
@@ -309,7 +375,8 @@ impl LaunchUse<'_> {
             | CallAction::Fetch {}
             | CallAction::Github { .. }
             | CallAction::Api { .. }
-            | CallAction::Ssh { .. } => Err(Failure::Denied),
+            | CallAction::Ssh { .. }
+            | CallAction::Commit {} => Err(Failure::Denied),
         }
     }
 

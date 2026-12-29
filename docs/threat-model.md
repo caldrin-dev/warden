@@ -214,6 +214,24 @@ else, whether the app is honest, mistaken or compromised:
   at once and all apps have 4, apart from the places of their other calls, and each takes a place among the relayed sessions
   of agents. These are counted by app and launch, so a launch whose ID is that of a grant takes none of its places. A user
   that can become `root` on the target, such as with `sudo`, makes its commands as strong as those of `root`: enrol one that cannot.
+- A [signature on a commit](launchers.md#signing-a-commit) is by the commit signing key of the broker, the one that signs for
+  [agents](#commit-signing) and delegates too: whoever verifies it cannot tell for whom it was made. The project has to be
+  enrolled to sign commits, and the owner approves each signature, once. The broker signs only a commit object, by the
+  strict rules for agents, and only the one that the owner was asked about, with the key that the owner was shown. A
+  commit whose `encoding` header names anything but UTF-8 is refused for a launcher, when it is asked for or, if it was not
+  shown, when its bytes come: git would show another text than the owner read. Only
+  the key is compared again later, not the name and the email address of the signer: the page says if the committer is another
+  one than these were when the launcher asked. The page shows the message and the author to read, taken from the exact bytes that are
+  signed, and all of the bytes under **Details**. **The broker does not know what the commit
+  changes**, and the page says so. The author, the committer and the message are the launcher's words. **The signature is
+  valid in any repository**, as a commit names none: the repository on the page is what the launcher asked for, and bounds
+  nothing. A commit that the launcher gave only as size and SHA-256 needs the passkey, and the page says in red that its
+  author and message are not shown. The app never gets the key. It gets the signature only once the audit log has it, by
+  the SHA-256 of the commit object without a signature. So an entry can stand for a signature that nobody got, and never
+  the other way round. **Revoking stops only a signature that the app does not have yet**: one that it has stays valid. The daily
+  limit is counted for each app, and a signature takes a place among the 4 calls that one app, and the 8 that all, can have
+  under way. Every call that is asked for, approved or used reads the commit signing key, the SSH CA key and every release
+  signing key from the backend, within the limits on lookups, and a signature reads them once more.
 - A [git fetch](launchers.md#fetching-with-git) is approved without its content, and the page says so. Its bytes are
   bound by their SHA-256 and checked to only read before the approval is spent, so it can read all of the one repository
   and change nothing. GitHub can answer for commits of a fork under the original repository, so a request that names one
@@ -2074,7 +2092,8 @@ What holds:
   with an active grant, and a signature only within its daily limit. An agent with no grant
   cannot make the broker read it: asking for a grant only checks that a key is configured.
   A [launcher](launchers.md#registering) causes a read, without a grant, each time it registers a launch of a project
-  that is enrolled to sign commits. That gives it the public half and no signature.
+  that is enrolled to sign commits. That gives it the public half and no signature. For [a commit to
+  sign](launchers.md#signing-a-commit) it causes more, and gets a signature only for a commit that the owner approved.
 - **It must not be the SSH CA key or a release signing key.** warden compares the public keys
   and refuses to approve a
   grant while they are the same, or while a configured CA or release signing key cannot be read to tell: several

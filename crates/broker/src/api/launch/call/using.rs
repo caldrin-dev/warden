@@ -16,6 +16,7 @@ use warden_broker_proto::operation::{Operation, Scope};
 use warden_broker_proto::{Id, launch::LIVE_SECS};
 
 use super::super::auth::{launch_over, usable_now};
+use super::commit::use_commit;
 use super::git::{GitBodies, git_bodies, use_git};
 use super::service::use_service;
 use super::ssh::use_command;
@@ -33,6 +34,9 @@ use crate::operation::{Budget, Dispatch, Error, Guard, Ledger, Status, Unspent, 
 use crate::policy::PolicyError;
 use crate::upstream::failure::Failure;
 use crate::upstream::send_github;
+
+#[cfg(test)]
+mod tests;
 
 /// The longest payload that is handed over: the longest that is described.
 pub(super) const USE_LIMIT: usize = DESCRIBE_LIMIT;
@@ -63,19 +67,59 @@ impl UsePlaces {
     }
 }
 
-/// Of the bytes of an approved call.
-pub(super) const HANDED_OVER: Told = Told {
-    invalid: "these bytes do not make the call that was approved, or they did not arrive in 15 \
-              seconds: nothing was sent, and the approval can still be used",
-    denied: "warden does not take this call",
-    busy: "as many calls of this launcher, or of all, are being read or sent as there may be: \
-           nothing was sent, and the approval can still be used while it lasts. Try again in a \
-           moment",
-};
+/// What an app is told of the bytes of an approved call, of which `$nothing` was done.
+macro_rules! told_of_bytes {
+    ($nothing:literal) => {
+        Told {
+            invalid: concat!(
+                "these bytes do not make the call that was approved, or they did not arrive in 15 \
+                 seconds: ",
+                $nothing,
+                ", and the approval can still be used"
+            ),
+            denied: "warden does not take this call",
+            busy: concat!(
+                "as many calls of this launcher, or of all, are being read or sent as there may \
+                 be: ",
+                $nothing,
+                ", and the approval can still be used while it lasts. Try again in a moment"
+            ),
+        }
+    };
+}
+
+/// Of the bytes of an approved call that is sent.
+pub(super) const HANDED_OVER: Told = told_of_bytes!("nothing was sent");
+
+/// Of those of a command.
+pub(super) const TO_RUN: Told = told_of_bytes!("nothing was run");
+
+/// Of a commit.
+pub(super) const TO_SIGN: Told = told_of_bytes!("nothing was signed");
+
+/// What is told of the bytes of an approved call that does `action`.
+const fn handed_over(action: &CallAction) -> &'static Told {
+    match action {
+        CallAction::Github { .. }
+        | CallAction::Fetch {}
+        | CallAction::PushRefs {}
+        | CallAction::Push { .. }
+        | CallAction::Api { .. } => &HANDED_OVER,
+        CallAction::Ssh { .. } => &TO_RUN,
+        CallAction::Commit {} => &TO_SIGN,
+    }
+}
+
+/// The answer to an app whose call waits for the owner, or never had an approval.
+fn not_approved() -> Refused {
+    let why = "the owner has not approved this call: its status says where it stands";
+    Refused::Coded(StatusCode::CONFLICT, "not_approved", why.to_owned())
+}
 
 /// The answer to an app whose call was not sent because of `why`. Its approval was not spent by
 /// this.
-fn not_spent(why: Unspent) -> Refused {
+fn not_spent(why: Unspent, action: &CallAction) -> Refused {
+    let nothing = words::nothing(action);
     let (status, code, told) = match why {
         Unspent::NotThisLaunch => return no_call(),
         Unspent::LaunchOver => return launch_over(),
@@ -87,45 +131,48 @@ fn not_spent(why: Unspent) -> Refused {
         Unspent::Used => (
             StatusCode::CONFLICT,
             "conflict",
-            "the approval of this call was used before, and is worth one use: its status says what \
-             became of it"
+            "the approval of this call was used before, and is worth one use: its status says \
+             what became of it"
                 .to_owned(),
         ),
         Unspent::Ended => (
             StatusCode::CONFLICT,
             "ended",
-            "the approval of this call was taken back, or the device or passkey that gave it was \
-             removed, so nothing was sent: the status of the call says which"
-                .to_owned(),
+            format!(
+                "the approval of this call was taken back, or the device or passkey that gave it \
+                 was removed, so {nothing}: the status of the call says which"
+            ),
         ),
         Unspent::Late => (
             StatusCode::GONE,
             "expired",
             format!(
-                "an approved call has to be used within {LIVE_SECS} seconds, so nothing was sent: \
-                 to ask again, use a new nonce"
+                "an approved call has to be used within {LIVE_SECS} seconds, so {nothing}: to ask \
+                 again, use a new nonce"
             ),
         ),
         Unspent::NotEnrolled => (
             StatusCode::FORBIDDEN,
             "not_enrolled",
-            "what the project may ask for changed since this call was approved, so nothing was sent \
-             and nothing will be: to ask again, use a new nonce"
-                .to_owned(),
+            format!(
+                "what the project may ask for changed since this call was approved, so {nothing} \
+                 and nothing will be: to ask again, use a new nonce"
+            ),
         ),
         // The bytes were found to make the call before.
         Unspent::Changed => (
             StatusCode::CONFLICT,
             "changed",
-            "the GitHub App, the service or the SSH target of this call, or what it permits, is \
-             not what it was when the call was asked for, so nothing was sent"
-                .to_owned(),
+            format!(
+                "the GitHub App, the service, the SSH target or the signing key of this call, or \
+                 what it permits, is not what it was when the call was asked for, so {nothing}"
+            ),
         ),
         Unspent::Busy => (
             StatusCode::TOO_MANY_REQUESTS,
             "busy",
-            "this launcher used as many calls of GitHub as it may in an hour, or of services or \
-             commands in a day: the approval can still be used while it lasts"
+            "this launcher used as many calls of GitHub as it may in an hour, or of services, \
+             commands or signatures in a day: the approval can still be used while it lasts"
                 .to_owned(),
         ),
     };
@@ -133,26 +180,31 @@ fn not_spent(why: Unspent) -> Refused {
 }
 
 /// The answer to an app whose approval the ledger did not give for sending, because of `e`.
-fn not_begun(e: &Error) -> Refused {
+fn not_begun(e: &Error, action: &CallAction) -> Refused {
     if let Error::Unspent(why) = e {
-        return not_spent(*why);
+        return not_spent(*why, action);
     }
     tracing::error!(error = %e, "the use of a launcher's call was not stored");
-    let why = "nothing was sent, but warden does not know whether the approval was used: the status \
-               of the call says so";
-    Refused::Coded(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "unconfirmed",
-        why.to_owned(),
-    )
+    let nothing = words::nothing(action);
+    let why = format!(
+        "{nothing}, but warden does not know whether the approval was used: the status of the \
+           call says so"
+    );
+    Refused::Coded(StatusCode::SERVICE_UNAVAILABLE, "unconfirmed", why)
 }
 
 /// The answer to an app whose approval was spent and whose call has no answer, because of `e`.
 /// The call was to do `action`.
 pub(super) fn not_answered(e: &Error, action: &CallAction) -> Refused {
     let (code, why) = match e {
-        Error::NeverSent(status) => ("not_sent", words::not_sent(action, *status)),
-        Error::NotPrepared => ("not_sent", words::not_prepared(action).to_owned()),
+        Error::NeverSent(status) => {
+            let said = words::not_sent(action, *status);
+            ("not_sent", words::and_ask_again(action, &said))
+        }
+        Error::NotPrepared => {
+            let said = words::not_prepared(action);
+            ("not_sent", words::and_ask_again(action, said))
+        }
         _ => ("uncertain", words::uncertain(action).to_owned()),
     };
     Refused::Coded(StatusCode::BAD_GATEWAY, code, why)
@@ -167,6 +219,7 @@ const fn budget(action: &CallAction) -> Budget {
         | CallAction::Push { .. } => Budget::Github,
         CallAction::Api { .. } => Budget::Api,
         CallAction::Ssh { .. } => Budget::Ssh,
+        CallAction::Commit {} => Budget::Commit,
     }
 }
 
@@ -204,9 +257,7 @@ impl Approved {
 /// is spent, so this only saves the work for one that cannot be.
 async fn approved(state: &AppState, named: &NamedCall) -> Result<(Operation, CallAccess), Refused> {
     let found = state.requests.operation_of_call(named).await;
-    let (op, access) = found
-        .map_err(not_told)?
-        .ok_or_else(|| not_spent(Unspent::NotApproved))?;
+    let (op, access) = found.map_err(not_told)?.ok_or_else(not_approved)?;
     let status = Ledger::new(state).status(&op).await.map_err(|e| {
         tracing::error!(error = %e, "where a launcher's call stands was not read");
         not_now()
@@ -218,7 +269,7 @@ async fn approved(state: &AppState, named: &NamedCall) -> Result<(Operation, Cal
         Some(Status::Uncertain | Status::Completed | Status::NeverSent(_)) => Unspent::Used,
         None => return Err(not_now()),
     };
-    Err(not_spent(why))
+    Err(not_spent(why, &access.action))
 }
 
 /// The scope while the call is sent, or `None` once its launch or its enrolment is over. This is
@@ -241,15 +292,19 @@ pub(super) async fn current_destination(
 ) -> Result<Digest, Refused> {
     let Approved { app, access, .. } = approved;
     let lookup = lookups.begin(app, usable_now(state)?).map_err(|full| {
-        let why =
-            format!("nothing was sent, and the approval can still be used while it lasts: {full}");
+        let why = {
+            let nothing = words::nothing(&access.action);
+            format!("{nothing}, and the approval can still be used while it lasts: {full}")
+        };
         Refused::Coded(StatusCode::TOO_MANY_REQUESTS, "busy", why)
     })?;
     let destination = in_time(destination_now(state, &access.repository, &access.action)).await;
     drop(lookup);
     match destination {
         Ok(Some(destination)) => Ok(destination),
-        Ok(None) | Err(PolicyError::NoGithubApp) => Err(not_spent(Unspent::Changed)),
+        Ok(None) | Err(PolicyError::NoGithubApp) => {
+            Err(not_spent(Unspent::Changed, &access.action))
+        }
         Err(e) => Err(unavailable(e)),
     }
 }
@@ -293,6 +348,10 @@ pub(in crate::api) async fn use_call(
             let answer = use_command(&state, &approved, places, &lookups, request).await?;
             Ok(Json(answer).into_response())
         }
+        CallAction::Commit {} => {
+            let answer = use_commit(&state, &approved, &bodies, &lookups, request).await?;
+            Ok(Json(answer).into_response())
+        }
     }
 }
 
@@ -307,7 +366,7 @@ pub(super) async fn not_the_call(state: &AppState, approved: &Approved, e: &Fail
             "the bytes that a launcher handed over do not make the call that was approved"
         );
     }
-    HANDED_OVER.refused(e)
+    handed_over(&approved.access.action).refused(e)
 }
 
 /// Spend the approval of the call `live`, which `bytes` make and which goes to `destination` now.
@@ -320,10 +379,10 @@ pub(super) async fn spend<'a>(
     let mut conn = state.pool.acquire().await.map_err(unavailable)?;
     let scope = live.at(&mut conn, destination).await.map_err(unavailable)?;
     drop(conn);
-    let scope = scope.ok_or_else(|| not_spent(Unspent::NotEnrolled))?;
+    let scope = scope.ok_or_else(|| not_spent(Unspent::NotEnrolled, &live.action))?;
     let budget = budget(&live.action);
     let spent = Ledger::new(state).consume_bytes(live.approved, &scope, bytes, budget);
-    spent.await.map_err(|e| not_begun(&e))
+    spent.await.map_err(|e| not_begun(&e, &live.action))
 }
 
 /// Send the call of GitHub that the body of `request` makes, once, if it is the `approved` one.

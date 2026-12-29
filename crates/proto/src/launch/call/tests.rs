@@ -16,9 +16,12 @@ const CREATE_PUSH: &str =
     include_str!("../../../../../fuzz/seeds/proxy_operation/create_call_push");
 const CREATE_API: &str = include_str!("../../../../../fuzz/seeds/proxy_operation/create_call_api");
 const CREATE_SSH: &str = include_str!("../../../../../fuzz/seeds/proxy_operation/create_call_ssh");
+const CREATE_COMMIT: &str =
+    include_str!("../../../../../fuzz/seeds/proxy_operation/create_call_commit");
 const ACCESS: &str = include_str!("../../../../../fuzz/seeds/proxy_operation/call_access");
 const ENVELOPE: &str = include_str!("../../../../../fuzz/seeds/proxy_operation/call");
 
+mod commit;
 mod git;
 mod service;
 mod ssh;

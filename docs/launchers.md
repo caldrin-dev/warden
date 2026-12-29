@@ -17,10 +17,10 @@ own](postgres.md#trusted-launchers).
 
 A **call** is one action that a launcher asks warden to make for a launch: a call of GitHub's
 API, one request of a [git fetch](#fetching-with-git) or a [git push](#pushing-with-git), a
-[call to a service](#calling-a-service) that warden has a credential for, or
-[one command over SSH](#running-a-command-over-ssh). The broker stores it as a request, and shows it wherever it shows requests:
+[call to a service](#calling-a-service) that warden has a credential for,
+[one command over SSH](#running-a-command-over-ssh), or [one signature on a commit](#signing-a-commit). The broker stores it as a request, and shows it wherever it shows requests:
 
-- **Pending**, while it waits: the app, whether the call can modify anything, the method and path, or `git fetch`, `list of branches for a git push` or `git push` with the branch, or the name of a service with the method and path, or `ssh` with the user and the target of a command, and the session
+- **Pending**, while it waits: the app, whether the call can modify anything, the method and path, or `git fetch`, `list of branches for a git push` or `git push` with the branch, or the name of a service with the method and path, or `ssh` with the user and the target of a command, or `commit signature`, and the session
   label that the launcher gave. **Review** opens [the page of the call](#deciding-a-call), and you can deny it there
   or on Pending.
 - **Access**, for an approved one that can still do something: you can revoke it there.
@@ -28,10 +28,12 @@ API, one request of a [git fetch](#fetching-with-git) or a [git push](#pushing-w
   repository, method, path, permissions and project label, and whether you approved with the passkey or a phone.
   For a call to a service the name of the service stands before the method, and as **Credential** in place of the
   permissions. The query, the headers and the body are not kept. A command is named by its user and its target alone, as
-  `ssh deploy@build-host`: the command and its input are not kept. For an approval that was used it says what became of the call, in the words
+  `ssh deploy@build-host`: the command and its input are not kept. A signature is `commit signature` for its repository, and neither the
+  commit nor the signature is kept. For an approval that was used it says what became of the call, in the words
   for the calls of agents: `Completed`, or what GitHub or the service answered instead; for a command, `The command ended
-  with exit code 3`; `Not sent: …`, or `The command never started: …` for a command; or that the outcome is
-  unknown.
+  with exit code 3`; for a signature, `Warden signed the commit`; `Not sent: …`, `The command never started: …` or `The
+  commit was not signed: …`; or that the outcome is
+  unknown. The launcher is told the same of a call that was not sent, and also that it can ask again.
 
 The launcher can withdraw its call, and a call also ends [in other ways](#watching-and-withdrawing-a-call). Removing the
 app, or its role `launcher`, cancels all its calls that wait. The end of one launch leaves a call whose stored
@@ -287,6 +289,9 @@ call](#asking-for-a-call) with the answer.
 - It changes nothing: it asks nobody, reads nothing from 1Password, and leaves no request and no entry in the audit log.
   It does not say whether the project is enrolled for the call either.
 
+Only calls of GitHub's API are described. Of every other kind, a [signature on a commit](#signing-a-commit) too, the
+launcher makes the `call` itself.
+
 [The agent protocol](agent-protocol.md#describing-a-call) has the fields, the limits and the errors.
 
 ### Asking for a call
@@ -317,7 +322,7 @@ sends 8 together gets `429` for most of them. It sends each again, with the same
 | Status and code | Why |
 | --- | --- |
 | `400` `invalid` | The body is not a call as warden describes it, is longer than 64 KiB or takes longer than 15 seconds to arrive, or has the ID of something else as its nonce |
-| `400` `not_configured` | Warden has no [GitHub App](github-app.md) to make the call with. Asking again changes nothing |
+| `400` `not_configured` | Warden has no [GitHub App](github-app.md) to make the call with, or not the service, the SSH target or the commit signing key that the call needs. Asking again changes nothing |
 | `401` `unauthorized` | No credential that warden knows, or more than [the credential](#the-credential) |
 | `403` `denied` | Warden does not take this call, its permissions or its body are not what warden finds, or a body that is not shown is larger than can be sent |
 | `403` `not_enrolled` | Nothing is enrolled for the project any more. This comes before the body is read, so also for a nonce that was used before |
@@ -357,7 +362,7 @@ ends in `(from the launcher)`: the call with its method, path and query, the lab
 project and the body. After that come the permissions that the call needs, and how warden knows them. The
 fingerprint and the buttons stay in view while you read a long call. If any part of the call is out of sight beside
 them when the page is opened or its width changes, a line above the call says "There is more of this call below.
-Scroll to read it." A change of only the height leaves the line as it was. On a screen that has no room for them
+Scroll to read it.", or "of this commit" for a signature. A change of only the height leaves the line as it was. On a screen that has no room for them
 beside a warning or the start of the call they come last, and that line says so. Warden writes line breaks, invisible
 characters, controls that change the direction of text and wide gaps in the launcher's words as `\u{…}`, so they
 cannot stand as lines of warden's own.
@@ -383,20 +388,29 @@ A command over SSH has **Command** in the place of the call, and **Input** in th
 the permissions it has **Access**, `ssh deploy@build-host`, and the **Address**, both from warden's own words. [Running
 a command over SSH](#running-a-command-over-ssh) says more.
 
-**Approving allows this one call, or this one command, once.** There is no duration, and warden has no rule for the calls of launchers.
+A signature has the **Message** and the **Author** of the commit in the place of the call. Above them the page says "Warden
+signs this commit. It does not check what the commit changes, and the signature is valid in any repository.", under the
+badge `Can sign one commit`. If the committer is not the one for whom warden's key signs, a warning right under that says
+so. After the author come the committer, if that is another one, and then warden's notes: that the commit is a merge or
+the first of a history, and that it carries the tag that it merged. An approver device has the same lines in the same
+order. Everything else about the commit is under **Details**, which you open with a tap: also the
+**Access**, `commit signature`, and the **Signing key**, by the fingerprint in warden's own configuration. [Signing a
+commit](#signing-a-commit) says more.
+
+**Approving allows this one call, this one command or this one signature, once.** There is no duration, and warden has no rule for the calls of launchers.
 Approve with the passkey on this page, or, for a call that it can [show in
 full](approver-devices.md#the-text-an-approver-device-shows), on an approver device. A call with a body that is not
-shown needs the passkey, and so does a command with an input that is not shown. You can deny any call on this page or on Pending.
+shown needs the passkey, and so does a command with an input that is not shown, or a commit that is not shown. You can deny any call on this page or on Pending.
 
 At the moment of the approval, warden checks again that the request still waits, that the launch is live and its app
 still holds the role `launcher`, that the project's enrolment is the one that covered the call, that the GitHub
-App that would make it, the service that it goes to or the SSH target of a command is the same, and that no approved call has its nonce. If not, nothing is approved and the page
+App that would make it, the service that it goes to, the SSH target of a command or the key that signs a commit is the same, and that no approved call has its nonce. If not, nothing is approved and the page
 says why. The approval cancels a call of another app that waits by the same nonce, as warden approves each nonce once.
 
 An approval lasts 5 minutes: the launcher is told `use_before`. It ends sooner if you revoke it on **Access**, if the
 launcher withdraws it, if the launch ends (closed, not renewed, the role gone or the app removed) or if the broker
-restarts. Changing the enrolment, the GitHub App, the service or the SSH target does not end it on **Access**, but [using
-it](#using-a-call) checks both again and then sends nothing. **Removing the approver device or the passkey that
+restarts. Changing the enrolment, the GitHub App, the service, the SSH target or the commit signing key does not end it on **Access**, but [using
+it](#using-a-call) checks both again and then sends and signs nothing. **Removing the approver device or the passkey that
 approved a call ends the approval**, also while warden prepares the call. That is stricter than for [what a device
 approved for agents](approver-devices.md#listing-and-removing), which lasts until you end it. Removing the approval
 screen app through which a device approved, or its role, does not end the approval: the device stays enrolled. Remove the
@@ -407,8 +421,8 @@ device too, or revoke the call on **Access**.
 The launcher sends an approved call with `POST /v1/launch/use/{operation}`: the ID of the operation in the path, the
 launch's credential, and as the body the exact bytes that it had [described](#describing-a-call), as
 `application/octet-stream`, at most 2 MiB. **One approval sends one call, once.** What differs for a
-[git fetch](#fetching-with-git), a [git push](#pushing-with-git), a [call to a service](#calling-a-service) and a [command
-over SSH](#running-a-command-over-ssh) is below.
+[git fetch](#fetching-with-git), a [git push](#pushing-with-git), a [call to a service](#calling-a-service), a [command
+over SSH](#running-a-command-over-ssh) and a [signature on a commit](#signing-a-commit) is below.
 
 Warden checks, in this order, and sends nothing if one of these fails:
 
@@ -452,12 +466,12 @@ followed, and counts as no answer. **Warden stores no answer**: an app that lose
 | --- | --- | --- |
 | `413` `too_large` | A request of a git fetch or push says that it is longer than 16 MiB. It is not read | Can still be used |
 | `505` `http_version` | A git fetch or push over a version of HTTP before 1.1, by the launcher or a proxy before warden. The body is not read | Can still be used |
-| `400` `invalid` | The bytes do not make the approved call, are longer than 2 MiB (16 MiB for a git fetch or push), or did not arrive in 15 seconds | Can still be used |
+| `400` `invalid` | The bytes do not make the approved call, are longer than 2 MiB (16 MiB for a git fetch or push, 256 KiB for a commit), or did not arrive in 15 seconds | Can still be used |
 | `401` `unauthorized` | No credential that warden knows | Can still be used |
 | `404` `not_found` | This launch asked for no such call | |
 | `409` `not_approved` | You have not approved it: it waits, or was denied or ended before an approval | |
 | `403` `not_enrolled` | What the project may ask for changed since the approval | Kept, and of no use for this call |
-| `409` `changed` | The GitHub App is another one, gone, or permits less than the call needs. Or the service of the call is gone, has another address, or its policy changed. Or the SSH target is gone, has another address or other host keys, or no longer takes the user | Can still be used, if the App, the service or the target is restored in time |
+| `409` `changed` | The GitHub App is another one, gone, or permits less than the call needs. Or the service of the call is gone, has another address, or its policy changed. Or the SSH target is gone, has another address or other host keys, or no longer takes the user. Or the commit signing key is another one, gone, or can no longer be used to sign | Can still be used, if the App, the service, the target or the key is restored in time |
 | `409` `ended` | The approval was revoked, withdrawn or ended otherwise, or the device or passkey that gave it was removed | Gone |
 | `409` `conflict` | It was used before: [the status](#watching-and-withdrawing-a-call) says what became of the call | Spent |
 | `410` `expired` | `use_before` is over | Gone |
@@ -465,8 +479,8 @@ followed, and counts as no answer. **Warden stores no answer**: an app that lose
 | `429` `busy` | A limit, which `error` names: try again later | Can still be used |
 | `503` `unavailable` | Warden could not check: the backend, the database or its clock. Try again | Can still be used |
 | `503` `unconfirmed` | **Nothing was sent**, but the database did not say whether the approval was spent: the status says so | Unknown |
-| `502` `not_sent` | **The call was never sent**: something failed after the approval was spent and before the call went out. `error` says whether GitHub refused the token, or one of warden's checks refused the call or warden could not prepare it. A service that changed after the approval was spent is such a check. For a call to a service also: warden could not connect to it, as its name was not found, nothing listened or its certificate was not trusted. For a command: warden could not log in to the target, or the target changed before the command started | Spent |
-| `502` `uncertain` | **Nobody knows whether the call was carried out** | Spent |
+| `502` `not_sent` | **The call was never sent**: something failed after the approval was spent and before the call went out. `error` says whether GitHub refused the token, or one of warden's checks refused the call or warden could not prepare it. A service that changed after the approval was spent is such a check. For a call to a service also: warden could not connect to it, as its name was not found, nothing listened or its certificate was not trusted. For a command: warden could not log in to the target, or the target changed before the command started. For a commit: it was not signed, as one of warden's checks refused it or the key could not be used | Spent |
+| `502` `uncertain` | **Nobody knows whether the call was carried out**. For a commit: it may have been signed, and nobody gets the signature | Spent |
 
 The limits, beside [those on reading the backend](#registering):
 
@@ -482,6 +496,11 @@ The limits, beside [those on reading the backend](#registering):
   8 above.
 - **So have commands over SSH**: as many a day as [one relay grant of an agent](configuration.md)
   (`WARDEN_RELAY_MAX_SESSIONS_PER_DAY`), counted for each app.
+- **And signatures on commits**: as many as one commit signing grant of an agent has for a day
+  (`WARDEN_COMMIT_SIGNING_MAX_PER_DAY`, 5000 by default), counted for each app over all its launches and projects. A
+  signature also counts among the 4 and 8 above, however short the commit is.
+
+  For services, commands and signatures of an app, a day is the last 24 hours. For the grants of agents it is a day in UTC.
 - **2 commands of one app running at once**, over all its launches, and 4 of all apps, until they end or warden closes
   their connection. They have these places for themselves, so long commands never keep an app from its other calls.
   So two apps with 2 long commands each keep every other app from running one, for up to 5 minutes.
@@ -500,6 +519,8 @@ The limits, beside [those on reading the backend](#registering):
 - **The same holds if the launcher gets no answer from warden at all**, such as after a timeout or a lost connection.
   Ask for [the status](#watching-and-withdrawing-a-call). `uncertain` there says that the call is being sent or that
   nobody knows. Closing the connection does not undo anything.
+- **A signature is the exception**: after `uncertain`, or without an answer, a launcher can ask for the same commit again,
+  with a new nonce. A signature that nobody got changes nothing.
 - **`not_sent`: nothing was changed.** The approval is spent, so ask again with a new nonce. GitHub refusing the token
   is likely to happen again until the App's installation is fixed.
 - A refusal that leaves the approval usable can be answered by another use of the same approval, before `use_before`.
@@ -738,6 +759,94 @@ approval has 1 minute. At `use_before` warden closes its connection, and the ans
 A launcher that used up its commands for the day, that has 2 running, or that finds no free place, gets `429` `busy` and
 keeps the approval.
 
+### Signing a commit
+
+A launcher can have warden sign one commit, with the [commit signing key](1password-items.md#commit-signing-key) that
+warden holds. The enrolment needs an entry of the kind `commit`, which has no other field. The launcher makes the call itself:
+`POST /v1/launch/describe` does not take a commit. It asks with `POST /v1/launch/create`, and hands the bytes over once
+you approved. **The bytes are the commit object itself**, as `git cat-file commit` prints one that is not signed: no JSON
+and no base64. For a small one, whose SHA-256 is also the `digest`, the `call` is:
+
+```text
+{"kind":"commit","object":{"bytes":220,
+ "sha256":"6c9710a183f18d92108d95b33849bfc6561518ebd258811b0997541b7cbc3602",
+ "text":"tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nparent 1111111111111111111111111111111111111111\nauthor Builder <builder@example.com> 1800000000 +0000\ncommitter Builder <builder@example.com> 1800000000 +0000\n\nFix the build\n"}}
+```
+
+- A commit object has 1 byte to 256 KiB.
+- Warden signs only a commit as git writes one, by [the rules for agents](agent-protocol.md#commit-signing-grants-kindcommit_signing).
+  A tag, the manifest of a release, a commit that has a signature already and anything else get `400` `invalid`.
+- **Only commits in UTF-8.** Git shows a commit in the encoding that its `encoding` header names, so it could show another
+  text than the page did. A commit with such a header gets `400` `invalid`, unless the header says `UTF-8` or `utf8`, in
+  any case. This is a rule for launchers only: agents and delegates can have such commits signed. Leave
+  `i18n.commitEncoding` as git has it.
+- A merge of a signed tag has that tag in its `mergetag` header. It is part of what is signed, and shown with the rest.
+- `text` can be left out, and has to be for a commit that has more than 8,192 bytes or that [could hide
+  something](proxy-operation.md#when-a-body-is-shown-as-text). The page then has its size and its SHA-256, and only the
+  passkey can approve it. Warden checks such a commit when it gets the bytes, its encoding too, and signs nothing that is
+  no commit.
+- Without a commit signing key, or with one that warden cannot use, asking gets `400` `not_configured`. You are not asked
+  then, and also not for a project without the entry.
+
+**What you approve.** Warden reads the page from the exact text that it will sign, and from nothing else that the launcher says:
+
+- **Message**: its first line, and then its paragraphs and lists. A line that starts with `- ` or `* ` is an item of a
+  list, and indented lines right under it belong to it. Everything else is shown as the characters that it is, links and HTML
+  too. A blank message is shown as "No message".
+- **Author**, and **Committer** if that is another name or address.
+- In warden's words: "Merges 2 commits" for a merge, "The first commit of a history" for a commit without a parent, and "The
+  committer is not …, for whom Warden's key signs." if the committer is not the one that the [commit signing
+  item](1password-items.md#commit-signing-key) names. The last one is a remark: warden signs the commit all the same. If the
+  item names nobody, warden cannot compare and says nothing.
+- **Details**, closed until you open it: the fingerprint of the key, what a signature means, the tree and the parents, both dates,
+  any other header, and all of the commit on one line in which each line feed is written as `\u{a}`.
+
+The message to read does not show how many blank lines are between two paragraphs, nor how wide a gap or an indent is, nor
+spaces at the end of a line. The commit under **Details** does.
+
+An approver device shows the same lines, and can approve a commit that is shown, without the passkey. One that is not
+shown, or is [too long for it](approver-devices.md#getting-a-statement), needs the passkey. The text for a device has the
+message twice, to read and in the whole commit, so a message of more than about 5 KiB can be too long.
+
+Warden checks that the bytes are one commit and nothing else, that they are the commit that you were shown, and that the
+key is the one that you were shown. It does **not** check:
+
+- **What the commit changes.** A commit names its files only by a hash, and warden does not have them.
+- **Who wrote it.** The author, the committer and the message are what the launcher wrote.
+- **Which repository it is for.** A commit does not say that. The page names the repository that the launcher asked for, and
+  **the signature is valid in any repository.**
+
+So the signature says only that this commit was signed with warden's key. It is the key that signs for
+[agents](agent-usage.md#signing-commits) and delegates too, and whoever verifies a signature cannot tell for whom
+it was made.
+
+The answer has the signature, the ID that git gives the commit with that signature in it, and the public key:
+
+```text
+{"signature":"-----BEGIN SSH SIGNATURE-----\n…","commit":"…","public_key":"ssh-ed25519 AAAA…"}
+```
+
+**The signature leaves warden only once it is in the audit log**, as `launch_commit_signed`, with the ID of the app, that of
+the operation, the fingerprint of the key and the SHA-256 of the commit object. That is the object without a signature,
+so it is not the commit's ID: to find the entry of a commit, take its signature header out and hash the rest. An entry can stand for
+a signature that nobody got, if the call was ended right after it.
+
+| What happened | The launcher gets | The status |
+| --- | --- | --- |
+| Warden signed the commit | `200` with the signature | `completed` |
+| The bytes are not the approved commit, the key is another one, or the app had its signatures for the day | `400` `invalid`, `409` `changed` or `429` `busy`: the approval can still be used | `approved` |
+| The key changed or could not be used after the approval was spent | `502` `not_sent`: nothing was signed, so it can ask again | `never_sent` |
+| The entry could not be written, or one of [these](#watching-and-withdrawing-a-call) ended the call | `502` `uncertain`, without a signature | `uncertain` |
+
+**A signature cannot be taken back.** Revoking the call on **Access** stops one that the launcher does not have yet.
+One that it has stays valid, and so it does if you remove the app or the entry. Only taking the public key
+from wherever it is trusted ends that, for every signature by the key.
+
+Warden reads the key when the launcher asks, when you approve and when the approval is used, and once more to sign. Each time it also reads the SSH CA
+key and every release signing key, as the key must be none of them. When the launcher asks, warden reads these a second time, for
+the name and the email address of the signer. For the [limit on lookups](#registering), asking and
+using count as one each, however many keys are read, and the read to sign does not count.
+
 ### Watching and withdrawing a call
 
 `POST /v1/launch/status` says where a call stands, and `POST /v1/launch/cancel` withdraws one that waits, or one that
@@ -761,11 +870,11 @@ credential with `401` `unauthorized`.
 | `pending` | | It waits for you |
 | `approved` | | [You approved it](#deciding-a-call). The answer has `use_before`, in Unix seconds |
 | `denied` | `owner` | You denied it, or an [approval screen](approver-devices.md#denying) did |
-| `completed` | | [It was used](#using-a-call), and GitHub or the service answered, whatever its status, or the command ended, whatever its exit code |
+| `completed` | | [It was used](#using-a-call), and GitHub or the service answered, whatever its status, the command ended, whatever its exit code, or the commit was signed |
 | `uncertain` | | Its approval was used, and no answer is on record: the call is being sent, or nobody knows what became of it |
 | `{"never_sent":{"status":422}}` | `login refused` | Its approval was used, and the call was never sent, as warden got no token from GitHub, could not connect to the service or could not log in to the SSH target. The number is that of GitHub's refusal, or `null` |
 | `{"never_sent":{"status":null}}` | `not prepared` | Its approval was used, and the call was never sent: one of warden's checks refused it, or warden could not prepare it |
-| `expired` | `not sent in time` | You approved it, and it was not sent before `use_before` |
+| `expired` | `not sent in time` | You approved it, and it was not sent, started or signed before `use_before`: `ended.reason` says which |
 | `revoked` | `owner` | You approved it, and revoked it on **Access** |
 | `revoked` | `approver removed` | You approved it, and then the device or passkey that approved it was removed before it was sent. Nothing that happens later changes that, unless warden's clock ran ahead at the removal, past `use_before`, and is set back later: the removal recorded nothing for the call then, so it can end otherwise, though it is still never sent |
 | `revoked` | `launch closed`, `launch not renewed`, `broker restarted` | You approved it, and then its launch ended or warden restarted |
@@ -797,6 +906,7 @@ answer after that.
 | Only the entry that covers the call is taken out, such as the prefix of a push | `409` `not_approved`; still `pending`, and you cannot approve it | `403` `not_enrolled`; still `approved` | `409` `conflict`; `uncertain` |
 | The service that the call goes to gets another address or policy, or is gone | `409` `not_approved`; still `pending`, and you cannot approve it | `409` `changed`; still `approved`. If it happens while warden prepares the call: `409` `conflict`; `never_sent` | Nothing changes |
 | The SSH target of a command gets another address or other host keys, does not take the user any more, or is gone | `409` `not_approved`; still `pending`, and you cannot approve it | `409` `changed`; still `approved`. If it happens before the command starts: `409` `conflict`; `never_sent` | Nothing changes |
+| The commit signing key is replaced, removed or cannot be used any more | `409` `not_approved`; still `pending`, and you cannot approve it | `409` `changed`; still `approved`. If it happens before the commit is signed: `409` `conflict`; `never_sent` | Nothing changes |
 | A call of another app with its nonce is approved | `409` `not_approved`; `cancelled`, `nonce used` | Does not happen | Does not happen |
 
 If the broker restarts while its clock is unusable, an approval that was not sent goes on until `use_before`. **History**

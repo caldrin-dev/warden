@@ -9,9 +9,9 @@ use tokio::sync::mpsc;
 use warden_broker::identity::IdentitySource;
 use warden_broker::notify::{Doorbell, Notifier, NotifyError};
 use warden_broker::policy::{
-    ApiSecretPolicy, CaKey, CommitSigner, CommitSigningKey, GithubAppKey, GithubPermissionPolicy,
-    PolicyError, RelayCredential, ReleaseAppKey, ReleaseSigningKey, SecretBackend, SecretValue,
-    SshTarget,
+    ApiSecretPolicy, CaKey, CommitSigner, CommitSigningKey, CommitSigningPolicy, GithubAppKey,
+    GithubPermissionPolicy, PolicyError, RelayCredential, ReleaseAppKey, ReleaseSigningKey,
+    SecretBackend, SecretValue, SshTarget,
 };
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{SecretName, TargetName};
@@ -128,7 +128,9 @@ impl SecretBackend for DemoBackend {
         Err(PolicyError::NoCommitSigningKey)
     }
 
-    async fn commit_signer(&self) -> Result<CommitSigner, PolicyError> {
+    async fn commit_signer_with_policy(
+        &self,
+    ) -> Result<(CommitSigningPolicy, Result<CommitSigner, PolicyError>), PolicyError> {
         Err(PolicyError::NoCommitSigningKey)
     }
 

@@ -2,12 +2,13 @@
 
 use maud::Html;
 
-use super::super::{access_page, automatic, history_filtered, pending_page};
-use super::{NOW, active_grants, history_entries, id, idle, pending_entries};
+use super::super::{access_page, automatic, history_filtered, operation_access, pending_page};
+use super::{NOW, active_grants, history_entries, id, idle, operation_fixtures, pending_entries};
 use crate::requests::automatic::{UnreadableRule, page_fixture};
 use crate::requests::history::{Filter, Limited};
 use crate::requests::{
-    ActiveGrants, ActiveOperations, LinkHosts, PendingList, UnreadableGrant, UnreadableRequest,
+    ActiveGrants, ActiveOperations, LinkHosts, OperationState, PendingList, UnreadableGrant,
+    UnreadableOperation, UnreadableRequest,
 };
 
 fn bot() -> warden_broker_proto::AgentName {
@@ -75,6 +76,33 @@ fn access() -> Html {
         0,
         &saved,
     )
+}
+
+/// Nothing tells whether a trusted app's call is to be sent, run or signed. An agent's is sent.
+#[test]
+fn a_call_that_cannot_be_read_does_not_say_what_was_to_be_done() {
+    for (is_app, said) in [
+        (true, "Approved, not used yet"),
+        (false, "Approved, not sent yet"),
+    ] {
+        let calls = ActiveOperations {
+            readable: Vec::new(),
+            unreadable: vec![UnreadableOperation {
+                request: Some(id(9)),
+                agent: Some(bot()),
+                is_app,
+                state: OperationState::Ready,
+                live_until: NOW + 60,
+            }],
+        };
+        let page = operation_fixtures::access(&calls, 1, NOW).into_string();
+        let line = format!("<p class=\"detail\">{said}</p>");
+        assert!(page.contains(&line), "{said}: {page}");
+        // The refresh of the page has the same words.
+        for (_, state, call) in calls.states() {
+            assert_eq!(operation_access::state_words(state, call), said);
+        }
+    }
 }
 
 fn pending(readable: usize, unreadable: Vec<UnreadableRequest>) -> Html {

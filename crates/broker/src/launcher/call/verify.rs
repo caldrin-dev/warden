@@ -4,7 +4,7 @@
 use warden_broker_proto::launch::call::{Call, CallAccess, CallAction, Shown};
 use warden_broker_proto::operation::Digest;
 
-use super::{read, service, ssh};
+use super::{commit, read, service, ssh};
 use crate::api::PROXY_BODY_LIMIT;
 use crate::upstream::failure::Failure;
 use crate::upstream::ssh::Command;
@@ -73,7 +73,8 @@ pub(crate) fn verify_service(
         | CallAction::Fetch {}
         | CallAction::PushRefs {}
         | CallAction::Push { .. }
-        | CallAction::Ssh { .. } => return Err(Failure::Invalid),
+        | CallAction::Ssh { .. }
+        | CallAction::Commit {} => return Err(Failure::Invalid),
     };
     let (call, with_text) = service::read(named, bytes)?;
     was_shown(call, with_text, (access, approved, bytes))
@@ -98,10 +99,25 @@ pub(crate) fn verify_command(
         | CallAction::Fetch {}
         | CallAction::PushRefs {}
         | CallAction::Push { .. }
-        | CallAction::Api { .. } => return Err(Failure::Invalid),
+        | CallAction::Api { .. }
+        | CallAction::Commit {} => return Err(Failure::Invalid),
     };
     let (command, with_text) = ssh::read(account, bytes)?;
     was_shown(command, with_text, (access, approved, bytes))
+}
+
+/// As [`verify`], for a signature: the bytes are the commit object itself, and nothing else. What the
+/// live scope has of it.
+///
+/// # Errors
+/// As for [`verify`].
+pub(crate) fn verify_commit(
+    access: &CallAccess,
+    approved: Option<&Digest>,
+    bytes: &[u8],
+) -> Result<Digest, Failure> {
+    let with_text = commit::read(bytes)?;
+    was_shown((), with_text, (access, approved, bytes)).map(|verified| verified.commitment)
 }
 
 /// `call`, which `bytes` make, if the owner was shown `with_text` or the same without the text of
@@ -113,7 +129,10 @@ fn was_shown<C>(
 ) -> Result<Verified<C>, Failure> {
     let mut without_text = with_text.clone();
     match &mut without_text {
-        Call::Github { body, .. } | Call::Api { body, .. } | Call::Ssh { stdin: body, .. } => {
+        Call::Github { body, .. }
+        | Call::Api { body, .. }
+        | Call::Ssh { stdin: body, .. }
+        | Call::Commit { object: body } => {
             body.text = None;
         }
         // They have no text.
@@ -143,7 +162,10 @@ pub(crate) fn verify_git(
     bytes: &[u8],
 ) -> Result<Digest, Failure> {
     let derived = match &access.action {
-        CallAction::Github { .. } | CallAction::Api { .. } | CallAction::Ssh { .. } => {
+        CallAction::Github { .. }
+        | CallAction::Api { .. }
+        | CallAction::Ssh { .. }
+        | CallAction::Commit {} => {
             return Err(Failure::Invalid);
         }
         CallAction::Fetch {} => {

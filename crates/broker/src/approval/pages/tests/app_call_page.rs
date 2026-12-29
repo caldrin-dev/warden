@@ -16,6 +16,7 @@ use crate::requests::call_outcome::{CallOutcome, Sent};
 use crate::requests::history::Details;
 use crate::requests::{ActiveOperation, ActiveOperations, ApprovedCall, Ended, OperationState};
 
+pub(super) mod commit;
 pub(super) mod service;
 pub(super) mod ssh;
 
@@ -161,8 +162,7 @@ fn outcomes() -> [(HistoryEntry, &'static str); 3] {
         (used(Sent::Answered(200)), "Completed"),
         (
             used(Sent::Refused(Some(422))),
-            "Not sent: GitHub refused warden's own login (422). Nothing was changed, and you can \
-             ask again.",
+            "Not sent: GitHub refused warden's own login (422). Nothing was changed.",
         ),
         (
             used(Sent::Unanswered),

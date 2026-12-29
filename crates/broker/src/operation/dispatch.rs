@@ -82,13 +82,20 @@ pub trait Answer {
     fn exit_status(&self) -> Option<u32> {
         None
     }
+
+    /// Whether warden made the answer itself, by signing. It then has no status of anybody, and its
+    /// `http_status` is on no record that a person reads.
+    fn is_signature(&self) -> bool {
+        false
+    }
 }
 
-/// What the ledger keeps of an answer.
+/// What the ledger keeps of an answer, and whether its entry in the audit log has a status.
 #[derive(Clone, Copy)]
 pub(super) struct Answered {
     pub(super) http: u16,
     pub(super) exit: Option<u32>,
+    pub(super) is_signature: bool,
 }
 
 /// Only what an adapter discloses of an answer ever leaves the broker.
@@ -259,6 +266,7 @@ impl Dispatch<'_> {
         let answered = Answered {
             http: value.http_status(),
             exit: value.exit_status(),
+            is_signature: value.is_signature(),
         };
         self.ledger
             .complete(&self.op, answered)

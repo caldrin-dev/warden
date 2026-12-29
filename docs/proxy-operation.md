@@ -676,14 +676,14 @@ The app first describes the call and names the SHA-256 of the bytes that make it
    action is the kind of call and, for GitHub, its method, path and permissions. For a git fetch it is
    `{"kind":"fetch"}` alone, for the list of branches before a push `{"kind":"push_refs"}`, and for a push it has the
    `branch` too. For a call to a service it has the `service`, the method and the path.
-   For a command over SSH it has the `target` and the `user`.
+   For a command over SSH it has the `target` and the `user`. For a signature on a commit it is `{"kind":"commit"}`.
 3. One frame for `Call`, what the owner is shown: the action again, the query, and the size,
    SHA-256 and text of the body. Without a text the field is left out. For a git fetch it is the
    action alone, so what it asks git for is bound only by the SHA-256 of its bytes in the first frame. The same holds for
    the list of branches. For a push it is the branch, the `old` and the `new` commit, and the size and SHA-256 of the
    `pack`, which never has a text. For a call to a service it is the action, the query, the `headers` in their order as
    pairs of name and value, and the body. For a command over SSH it is the action, all of the `command`, and the size,
-   SHA-256 and text of its `stdin`.
+   SHA-256 and text of its `stdin`. For a signature it is the size, SHA-256 and text of the commit `object`.
 
 Both are compact UTF-8 JSON in the field order of the vectors for [what is
 stored](../fuzz/seeds/proxy_operation/call_access) and [what is asked
@@ -733,7 +733,7 @@ has it then. `Ledger::consume_bytes` reads the launch, the role, the ledger row,
 write transaction that marks the row `consumed`, so an approval is spent once. The ledger's `used_at` and `budget`
 count the use. While the call is sent, the broker checks the launch, the role, the enrolment and the row several times a
 second and before each request to GitHub, and compares the GitHub App before each request. The row then becomes
-`completed`, with the HTTP status, or `revoked` with `ended_by` of `login refused`, or `not prepared` for a launcher's call, if the call was never sent. It stays
+`completed`, with the HTTP status, or, for a signature on a commit, with 200, which stands for no answer over HTTP and which nobody is told. Or it becomes `revoked` with `ended_by` of `login refused`, or `not prepared` for a launcher's call, if the call was never sent. It stays
 `consumed` if nobody knows what became of it. [Using a call](launchers.md#using-a-call) says what the app is told.
 
 A git fetch has nothing to derive but that its bytes only read, which the broker checks before it spends the approval.
@@ -818,7 +818,12 @@ A sixth is for a call to a service. The stored call has no `repository_id`, and 
 request](../fuzz/seeds/proxy_operation/create_call_api) also has the query, the headers and the body, and that of the
 scope is `2697044d8fe4d1b9a8362eb31cd6012c77d837ebdd247d800780e1d2d5623302`.
 
-The last is for a command over SSH. The stored call has no `repository_id`, and its action has the `target` and the
+A seventh is for a command over SSH. The stored call has no `repository_id`, and its action has the `target` and the
 `user` with the kind `ssh`. The `call` of [this request](../fuzz/seeds/proxy_operation/create_call_ssh) also has the
 `command` and its `stdin`, and that of the scope is
 `624337e24e9d3758a6d7b658003cdeb7d8a4a9d2fc2ccc8357813dbf8941e417`.
+
+The last is for a signature on a commit. The stored call has no `repository_id`, and its action is `{"kind":"commit"}`.
+The `call` of [this request](../fuzz/seeds/proxy_operation/create_call_commit) has the commit `object`, whose `sha256` is
+also the `digest`, as the bytes are the commit itself. That of the scope is
+`4a588eeeb8bccfdf50acf9ac6728186516ea2f1e6b0eeace6a89a6233960102d`.

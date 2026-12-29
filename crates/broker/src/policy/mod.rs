@@ -562,15 +562,25 @@ pub trait SecretBackend: Send + Sync + 'static {
         own.map(|()| key)
     }
 
-    /// Who signs commits with the key that [`SecretBackend::commit_signing_key_of_its_own`]
-    /// gives, from one read of its item. The backend reads the private key to derive the
-    /// public one, and drops it before this returns.
+    /// The policy of the key that [`SecretBackend::commit_signing_key_of_its_own`] gives, and
+    /// who signs commits with it, both from one read of its item. The backend reads the private
+    /// key to derive the public one, and drops it before this returns.
     ///
     /// # Errors
-    /// As [`SecretBackend::commit_signing_key_of_its_own`], and
-    /// [`PolicyError::CommitSigningKey`] naming the field if the item does not say who
+    /// As [`SecretBackend::commit_signing_key_of_its_own`]. The signer is
+    /// [`PolicyError::CommitSigningKey`], naming the field, if the item does not say who
     /// signs, or not in a form that can be used. No reason quotes a field.
-    async fn commit_signer(&self) -> Result<CommitSigner, PolicyError>;
+    async fn commit_signer_with_policy(
+        &self,
+    ) -> Result<(CommitSigningPolicy, Result<CommitSigner, PolicyError>), PolicyError>;
+
+    /// The signer of [`SecretBackend::commit_signer_with_policy`].
+    ///
+    /// # Errors
+    /// Both of those of that.
+    async fn commit_signer(&self) -> Result<CommitSigner, PolicyError> {
+        self.commit_signer_with_policy().await?.1
+    }
 
     /// Load the release App selected by the repository owner. Only the
     /// 1Password backend can hold release Apps.

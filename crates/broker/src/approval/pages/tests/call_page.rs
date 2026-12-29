@@ -20,6 +20,7 @@ use crate::launcher::words::{summary, told};
 use crate::notify::doorbell;
 use crate::requests::automatic::Eligibility;
 
+mod commit;
 mod git;
 mod service;
 mod ssh;
@@ -84,10 +85,12 @@ fn view_of(call: Call, repository: &str, label: SessionLabel, why: Goal) -> Pend
     let address = match call {
         Call::Api { .. } => Some(service::ADDRESS.to_owned()),
         Call::Ssh { .. } => Some(ssh::ADDRESS.to_owned()),
+        Call::Commit { .. } => Some(commit::FINGERPRINT.to_owned()),
         Call::Github { .. } | Call::Fetch {} | Call::PushRefs {} | Call::Push { .. } => None,
     };
+    let signer = matches!(call, Call::Commit { .. }).then(|| commit::SIGNER.to_owned());
     let capacity = Reviews::default().reserve_app(&access.app, NOW, 1).unwrap();
-    let held = Arc::new(AppCall::new(op, call, address, NOW + 240, capacity));
+    let held = Arc::new(AppCall::new(op, call, address, signer, NOW + 240, capacity));
     let request = CreateRequest {
         goal: why,
         access: Access::Call(Box::new(access)),
@@ -233,6 +236,7 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
     ];
     pages.extend(service::pages());
     pages.extend(ssh::pages());
+    pages.extend(commit::pages());
     pages
 }
 
@@ -243,7 +247,14 @@ fn lines_of(view: &PendingView) -> [Vec<(String, String)>; 2] {
         panic!("not a call");
     };
     let mut lines = Lines::default();
-    told(held.call(), held.address(), access, &view.request.goal).write(&mut lines);
+    told(
+        held.call(),
+        held.address(),
+        held.signer(),
+        access,
+        &view.request.goal,
+    )
+    .write(&mut lines);
     lines.parts()
 }
 
@@ -260,30 +271,39 @@ fn heading(label: &str) -> String {
 fn without_quoted(view: &PendingView, page: &str) -> String {
     let [_, quoted] = lines_of(view);
     let mut rest = page.to_owned();
-    for (label, value) in quoted {
+    // Of a commit, warden's notes on it stand among the launcher's lines, and have no box.
+    for (label, value) in quoted.into_iter().filter(|(label, _)| label != "detail") {
         assert!(label.ends_with(" (from the launcher)"), "{label}");
         let value = escaped(&value);
         // What is not shown has only its size and its hash as code.
-        let between = "that this page cannot show, with the";
+        let between = "not shown here, with the";
         let unshown = value
-            .split_once(&format!(" {between} SHA-256 "))
+            .split_once(&format!(", {between} SHA-256 "))
             .map(|(size, hash)| {
                 format!(
-                    "<div class=\"detail\"><code>{size}</code> {between} <span \
+                    "<div class=\"detail\"><code>{size}</code>, {between} <span \
                      class=\"nowrap\">SHA-256</span> <code>{hash}</code></div>"
                 )
             });
+        let read = |value: &str| format!("<bdo class=\"said\" dir=\"ltr\">{value}</bdo>");
         let boxed = [
             unshown.unwrap_or_default(),
             format!("<bdi class=\"said\">{value}</bdi>"),
-            format!(
-                "<code class=\"request-bytes\"><bdo class=\"said\" dir=\"ltr\">{value}</bdo></code>"
-            ),
+            format!("<code class=\"request-bytes\">{}</code>", read(&value)),
+            read(&value),
+            format!("<code>{}</code>", read(&value)),
         ];
-        let found = boxed
+        let headed = boxed
             .iter()
             .filter(|boxed| !boxed.is_empty())
-            .map(|boxed| format!("{}{boxed}", heading(&label)))
+            .map(|boxed| format!("{}{boxed}", heading(&label)));
+        // The lines of a message are under one heading, and the page draws the start of an item.
+        let of_message = (label == commit::MESSAGE)
+            .then(|| [Some(&*value), value.strip_prefix("- ")])
+            .into_iter()
+            .flatten();
+        let found = headed
+            .chain(of_message.flatten().map(read))
             .find(|line| rest.contains(line));
         let found = found.unwrap_or_else(|| panic!("{label}: {value}: {rest}"));
         rest = rest.replacen(&found, "", 1);
@@ -302,6 +322,7 @@ fn the_page_and_an_approver_device_have_the_same_lines() {
     views.push(longest());
     views.extend(service::calls().map(view));
     views.extend(ssh::calls().map(view));
+    views.extend(commit::calls().map(view));
     views.push(view(Call::Fetch {}));
     views.push(view(Call::PushRefs {}));
     views.push(view(push("topic/a", OLD)));
@@ -322,6 +343,7 @@ fn the_page_and_an_approver_device_have_the_same_lines() {
         let (to, once) = match access.action {
             CallAction::Api { .. } => ("send one call to status-api for", "One call"),
             CallAction::Ssh { .. } => ("run one command on build-host for", "One command"),
+            CallAction::Commit {} => ("sign one commit for", "One signature"),
             CallAction::Github { .. }
             | CallAction::Fetch {}
             | CallAction::PushRefs {}
@@ -458,9 +480,20 @@ fn the_page_has_its_lines_in_their_order() {
 /// finds that there is not. The panel stays pinned whatever the length of the call.
 #[test]
 fn a_long_call_scrolls_beside_its_decision() {
-    let said = "<div class=\"field target call-length\"><strong>There is more of this call \
-                below. Scroll to read it.</strong><span class=\"at-end\" hidden>Deny and Approve \
-                once are at the end.</span></div><div class=\"field reason\"><span>";
+    let said = |of: &str| {
+        format!(
+            "<div class=\"field target call-length\"><strong>There is more of this {of} below. \
+             Scroll to read it.</strong><span class=\"at-end\" hidden>Deny and Approve once are \
+             at the end.</span></div>"
+        )
+    };
+    // Warden's warning of a committer for whom it does not sign comes first.
+    let not_signer = format!(
+        "{}<p class=\"warning not-signer\">The committer is not {}, for whom Warden’s key \
+         signs.</p>",
+        commit::SIGNS,
+        escaped(commit::SIGNER)
+    );
     let mut found = 0;
     for (name, page) in pages() {
         let page = page.into_string();
@@ -470,13 +503,19 @@ fn a_long_call_scrolls_beside_its_decision() {
         let what = if name.starts_with("approve-app-call-ssh") {
             "Command (from the launcher)<"
         } else {
-            "Call (from the launcher)<"
+            match name {
+                "approve-app-call-commit-empty" => "Message<",
+                _ if name.starts_with("approve-app-call-commit") => "Message (from the launcher)<",
+                _ => "Call (from the launcher)<",
+            }
         };
         // Right after the badge, but for the line that some have between them.
         let after = match name {
             "approve-app-call-ssh"
             | "approve-app-call-ssh-input"
             | "approve-app-call-ssh-unshown" => ssh::RUNS,
+            "approve-app-call-commit-signer" => &not_signer,
+            _ if name.starts_with("approve-app-call-commit") => commit::SIGNS,
             "approve-app-call-ssh-long" => {
                 " as the user deploy_deploy_deploy_deploy_depl.</span></div>"
             }
@@ -486,10 +525,21 @@ fn a_long_call_scrolls_beside_its_decision() {
             "approve-app-call-push-long" => "What its commits contain is not shown.</span></div>",
             _ => "</strong>",
         };
-        let said = [after, said, what].concat();
+        // Of a commit that was not given, a warning says so instead.
+        let first = if name == "approve-app-call-commit-unshown" {
+            "<p class=\"danger-note\">".to_owned()
+        } else {
+            ["<div class=\"field reason\"><span>", what].concat()
+        };
+        let of = if name.starts_with("approve-app-call-commit") {
+            "commit"
+        } else {
+            "call"
+        };
+        let said = [after, &said(of), &first].concat();
         assert_eq!(page.contains(&said), is_call, "{name}: {page}");
     }
-    assert_eq!(found, 21);
+    assert_eq!(found, 30);
     let (_, watched) = SCRIPT.split_once("const WARNINGS = ").unwrap();
     let (watched, _) = watched.split_once(';').unwrap();
     assert!(watched.contains(".call-length"), "{watched}");
@@ -553,8 +603,8 @@ fn the_page_approves_one_call_and_no_rule() {
 fn an_unshown_body_is_said_in_words_and_never_reads_only() {
     let digest = Digest::of(&[b'x'; 9_000]);
     let size = format!(
-        "<div class=\"detail\"><code>8.7 KiB (9000 bytes)</code> that this page cannot show, with the <span \
-         class=\"nowrap\">SHA-256</span> <code>{digest}</code></div>"
+        "<div class=\"detail\"><code>8.7 KiB (9000 bytes)</code>, not shown here, with the \
+         <span class=\"nowrap\">SHA-256</span> <code>{digest}</code></div>"
     );
     for (path, right, can) in [
         (ISSUES, "issues:write", "Can modify: issues"),

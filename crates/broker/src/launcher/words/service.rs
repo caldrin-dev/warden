@@ -50,6 +50,7 @@ pub(super) fn told(
     let header =
         |(name, value): &(String, String)| Line::from_launcher(HEADER, &format!("{name}: {value}"));
     Told {
+        commit: None,
         can: modified.unwrap_or_else(|| READ_ONLY.to_owned()),
         warning: hides_body(held).then_some(Warning::Body(BODY_CLAIMED)),
         unseen: None,
@@ -58,7 +59,7 @@ pub(super) fn told(
         details,
         project: project(access),
         session: Line::from_launcher(SESSION, goal.as_str()),
-        call: Line::from_launcher(CALL, &call),
+        call: Some(Line::from_launcher(CALL, &call)),
         commits: Vec::new(),
         headers: headers.iter().map(header).collect(),
         // As the launcher wrote it: nothing says that it is JSON.

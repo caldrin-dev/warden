@@ -50,6 +50,10 @@ const fn other_destination(action: &CallAction) -> &'static str {
             "the target that this command runs on, or who can log in there, changed since the app \
              asked for it, so nothing was approved"
         }
+        CallAction::Commit {} => {
+            "the key that warden signs commits with changed since the app asked for this signature, \
+             so nothing was approved"
+        }
     }
 }
 
@@ -75,6 +79,7 @@ async fn destination_of(
             NoDestination::NoApp
             | NoDestination::NoService
             | NoDestination::NoTarget
+            | NoDestination::NoKey
             | NoDestination::Refused(_),
         ) => Err(refused(other_destination(&access.action))),
     }

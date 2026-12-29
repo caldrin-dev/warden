@@ -21,6 +21,15 @@ All notable changes to this project are recorded here. The format follows
   does not show, or a command that is too long for an approver device, needs the passkey. History has the target, the
   user and the exit code, never the command. An app has 2 commands running at once, and all apps 4. Revoking one that runs
   only closes its connection: it can go on running on the target. The audit entry `proxy_operation` has the new field `exit_status`.
+- A launcher can have the broker [sign one
+  commit](https://github.com/caldrin-dev/warden/blob/main/docs/launchers.md#signing-a-commit) with the commit signing key
+  that agents use too, if its project has an entry of the kind `commit`. You approve each signature once. The page shows
+  the message of the commit, set as paragraphs and lists, and its author, and says if it is a merge or if its committer is not the one
+  for whom the key signs. The hashes, the dates, the fingerprint of the key and the whole commit are under **Details**. The broker checks that it is one commit, and not what it changes. A signature is
+  valid in any repository and cannot be taken back, and the page says the first of these before anything else. A commit
+  that is not shown needs the passkey, and one in another encoding than UTF-8 is refused. An app has as many
+  signatures in 24 hours as `WARDEN_COMMIT_SIGNING_MAX_PER_DAY` says. The new audit entry `launch_commit_signed` has the
+  SHA-256 of the commit and the fingerprint of the key, and is written before the launcher gets the signature.
 
 ### Changed
 

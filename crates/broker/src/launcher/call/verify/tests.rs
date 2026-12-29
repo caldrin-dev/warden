@@ -8,6 +8,7 @@ use super::super::describe;
 use super::*;
 use crate::testkit::github_payload;
 
+mod commit;
 mod service;
 mod ssh;
 

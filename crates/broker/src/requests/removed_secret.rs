@@ -44,7 +44,8 @@ fn named(access: &Access) -> Option<&str> {
             CallAction::Github { .. }
             | CallAction::Fetch {}
             | CallAction::PushRefs {}
-            | CallAction::Push { .. } => None,
+            | CallAction::Push { .. }
+            | CallAction::Commit {} => None,
         },
     }
 }

@@ -22,15 +22,15 @@ mod checks;
 mod shown;
 
 pub use checks::{
-    is_branch, is_command, is_commit, is_headers, is_method, is_path, is_pushed_branch, is_query,
-    is_rights, is_service_query,
+    MAX_COMMIT_BYTES, is_branch, is_command, is_commit, is_headers, is_method, is_path,
+    is_pushed_branch, is_query, is_rights, is_service_query,
 };
 pub use shown::Shown;
 
 use checks::{
-    branch, check_branch, check_command, check_commit, check_headers, check_method, check_pack,
-    check_path, check_query, check_right, check_service_query, command, commit, headers, method,
-    pack, path, query, right, service_query, wait,
+    branch, check_branch, check_command, check_commit, check_headers, check_method, check_object,
+    check_pack, check_path, check_query, check_right, check_service_query, command, commit,
+    headers, method, object, pack, path, query, right, service_query, wait,
 };
 
 #[cfg(test)]
@@ -108,6 +108,14 @@ pub enum Call {
         /// What the command gets as its standard input.
         stdin: Shown,
     },
+    /// One signature on one commit, by the key that the broker has for it. Only the signature leaves
+    /// the broker.
+    Commit {
+        /// The commit object as git writes it, without a signature. These are the bytes that are
+        /// signed, so the digest of the call is that of the object.
+        #[serde(deserialize_with = "object")]
+        object: Shown,
+    },
 }
 
 impl Call {
@@ -162,6 +170,7 @@ impl Call {
                 check_command(command)?;
                 stdin.check()
             }
+            Self::Commit { object } => check_object(object),
         }
     }
 
@@ -198,6 +207,7 @@ impl Call {
                 target: target.clone(),
                 user: user.clone(),
             },
+            Self::Commit { .. } => CallAction::Commit {},
         }
     }
 }
@@ -234,10 +244,11 @@ pub enum CallAction {
         target: TargetName,
         user: UnixUser,
     },
+    Commit {},
 }
 
 impl CallAction {
-    /// Who gets the call, as a person knows it.
+    /// Who gets the call, as a person knows it. A signature is warden's own.
     #[must_use]
     pub fn provider_name(&self) -> &str {
         match self {
@@ -246,6 +257,7 @@ impl CallAction {
             }
             Self::Api { service, .. } => service.as_str(),
             Self::Ssh { target, .. } => target.as_str(),
+            Self::Commit {} => "Warden",
         }
     }
 
@@ -258,7 +270,7 @@ impl CallAction {
             Self::Fetch {} => Some("contents:read"),
             // GitHub gives the list of a push only to whoever may write.
             Self::PushRefs {} | Self::Push { .. } => Some("contents:write"),
-            Self::Api { .. } | Self::Ssh { .. } => None,
+            Self::Api { .. } | Self::Ssh { .. } | Self::Commit {} => None,
         }
     }
 }
@@ -339,7 +351,7 @@ pub struct CallStatus {
 }
 
 /// One call that a trusted app asks for, as its request stores it. It holds no query, header, body,
-/// command or credential.
+/// command, commit or credential.
 ///
 /// Its digest is still a plain SHA-256 of the call's bytes, without a salt, and it is stored and
 /// printed with `Debug`. Whoever sees it can confirm a guess of the bytes, so a body that is easy

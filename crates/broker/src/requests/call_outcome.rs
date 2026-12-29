@@ -183,6 +183,11 @@ impl CallOutcome {
     pub(crate) fn words_of(&self, access: &Access) -> Option<String> {
         match access {
             Access::Operation(call) => Some(self.words(call)),
+            Access::Call(call)
+                if matches!(self.sent, Sent::Answered(_)) && !words::has_status(&call.action) =>
+            {
+                Some(answered(call).to_owned())
+            }
             Access::Call(call) => Some(self.became(&Called {
                 provider: call.action.provider_name(),
                 deployment: false,
@@ -203,6 +208,9 @@ impl CallOutcome {
             doubt: may_have,
             never,
             not_yet,
+            // Access and whoever asked are told these.
+            ready: _,
+            lapsed: _,
         } = call.unanswered;
         let unanswered = |what: &str| match (self.over, self.restarted) {
             (false, _) => format!("{what} {under_way}"),

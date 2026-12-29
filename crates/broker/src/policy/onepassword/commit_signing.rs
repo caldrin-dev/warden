@@ -10,7 +10,9 @@ use super::{
 };
 use crate::policy::commit_signing_key::{compare_with_ca, compare_with_release_keys};
 use crate::policy::release_signing::parse_tagger;
-use crate::policy::{CaKey, CommitSigner, CommitSigningKey, PolicyError, Tagger};
+use crate::policy::{
+    CaKey, CommitSigner, CommitSigningKey, CommitSigningPolicy, PolicyError, Tagger,
+};
 
 /// The longest the reads for one commit signature may take together. Each request has
 /// its own timeout, but a slow Connect could answer each just within it: the agent's
@@ -122,9 +124,12 @@ impl OnePasswordConnect {
     }
 
     /// Whose commits the key signs, if it is a key of its own. The key is dropped here.
-    pub(super) async fn read_commit_signer(&self) -> Result<CommitSigner, PolicyError> {
+    pub(super) async fn read_commit_signer(
+        &self,
+    ) -> Result<(CommitSigningPolicy, Result<CommitSigner, PolicyError>), PolicyError> {
         let (CommitItem { key, tagger }, own) = self.keys_for_a_commit(true).await?.checked();
         own?;
-        CommitSigner::new(key.policy()?, tagger)
+        let policy = key.policy()?;
+        Ok((policy.clone(), CommitSigner::new(policy, tagger)))
     }
 }

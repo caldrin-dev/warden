@@ -47,6 +47,8 @@ pub struct AppCall {
     call: Call,
     /// The address of the service that it goes to. `op` is bound to the policy that it was read of.
     address: Option<String>,
+    /// For whom warden signs commits, if it is a signature on one and warden knows that.
+    signer: Option<String>,
     _capacity: AppCapacity,
 }
 
@@ -70,10 +72,17 @@ impl AppCall {
         self.address.as_deref()
     }
 
+    /// The name and the email address for whom warden signs commits, if it is a signature on one.
+    /// The launcher does not say this either.
+    pub(crate) fn signer(&self) -> Option<&str> {
+        self.signer.as_deref()
+    }
+
     pub(crate) const fn new(
         op: Operation,
         call: Call,
         address: Option<String>,
+        signer: Option<String>,
         waits_until: i64,
         capacity: AppCapacity,
     ) -> Self {
@@ -82,6 +91,7 @@ impl AppCall {
             op,
             call,
             address,
+            signer,
             _capacity: capacity,
         }
     }
@@ -155,7 +165,10 @@ mod tests {
         };
         let op = Operation::bind_bytes(&scope, &access.digest, NOW).unwrap();
         let capacity = reviews.reserve_app(app, NOW, 1).unwrap();
-        (AppCall::new(op, call, None, NOW + 30, capacity), access)
+        (
+            AppCall::new(op, call, None, None, NOW + 30, capacity),
+            access,
+        )
     }
 
     /// Room for calls of `app` with `size` bytes, until there is none.
