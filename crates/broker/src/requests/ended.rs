@@ -65,7 +65,10 @@ impl Ended {
             | EndedBy::LaunchClosed
             | EndedBy::LaunchNotRenewed
             | EndedBy::BrokerRestarted => "Cancelled",
-            EndedBy::AgentRevoked | EndedBy::Rule | EndedBy::KeyChanged => "Revoked",
+            EndedBy::AgentRevoked
+            | EndedBy::Rule
+            | EndedBy::KeyChanged
+            | EndedBy::ApproverRemoved => "Revoked",
             EndedBy::NoAnswer | EndedBy::NoRepositories | EndedBy::NotSent => "Expired",
             EndedBy::NotNotified => "Failed",
             EndedBy::LoginRefused => "Not sent",
@@ -102,6 +105,7 @@ impl Ended {
             EndedBy::NoRepositories => "It named no repositories, which warden no longer accepts.",
             EndedBy::NotSent => "It was not sent in time.",
             EndedBy::LoginRefused => "warden could not log in to the provider.",
+            EndedBy::ApproverRemoved => "The device or passkey that approved it was removed.",
         };
         said.to_owned()
     }
@@ -110,16 +114,17 @@ impl Ended {
     fn told_asker(self) -> proto::Ended {
         let reason = match self.by {
             EndedBy::Owner => "the owner denied it".to_owned(),
-            EndedBy::Agent => happened(self.by, self.of_app).to_owned(),
             EndedBy::NoAnswer => {
                 format!("the owner did not answer within {}", span(self.answer_secs))
             }
             EndedBy::NotNotified => "the owner could not be notified".to_owned(),
             EndedBy::NoRepositories => "it named no repositories".to_owned(),
             EndedBy::NotSent => NOT_SENT.to_owned(),
-            EndedBy::Rule | EndedBy::KeyChanged | EndedBy::LoginRefused => {
-                happened(self.by, self.of_app).to_owned()
-            }
+            EndedBy::Agent
+            | EndedBy::Rule
+            | EndedBy::KeyChanged
+            | EndedBy::LoginRefused
+            | EndedBy::ApproverRemoved => happened(self.by, self.of_app).to_owned(),
             by => format!("{} before the owner decided", happened(by, self.of_app)),
         };
         proto::Ended {
@@ -149,6 +154,7 @@ const fn happened(by: EndedBy, of_app: bool) -> &'static str {
             "this agent got a new key, which stopped the automatic approval rule behind it"
         }
         EndedBy::LoginRefused => "warden could not log in to the provider",
+        EndedBy::ApproverRemoved => "the device or passkey that approved it was removed",
         // These end a request that waits, or come from the time alone.
         EndedBy::NoAnswer | EndedBy::NotNotified | EndedBy::NoRepositories | EndedBy::NotSent => {
             "it is over"
@@ -164,9 +170,11 @@ const NOT_SENT: &str = "it was approved, and not sent in time";
 fn approval_ended(by: EndedBy, of_app: bool) -> proto::Ended {
     let reason = match by {
         EndedBy::NotSent => NOT_SENT.to_owned(),
-        EndedBy::Owner | EndedBy::Rule | EndedBy::KeyChanged | EndedBy::LoginRefused => {
-            happened(by, of_app).to_owned()
-        }
+        EndedBy::Owner
+        | EndedBy::Rule
+        | EndedBy::KeyChanged
+        | EndedBy::LoginRefused
+        | EndedBy::ApproverRemoved => happened(by, of_app).to_owned(),
         by => format!("{} after it was approved", happened(by, of_app)),
     };
     proto::Ended {
@@ -484,6 +492,7 @@ mod tests {
             EndedBy::Rule,
             EndedBy::KeyChanged,
             EndedBy::LoginRefused,
+            EndedBy::ApproverRemoved,
         ]
         .map(EndedBy::as_str);
         known.retain(|word| !of_calls.contains(word));

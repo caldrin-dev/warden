@@ -23,6 +23,7 @@ use super::StatusCode;
 use super::launches::{PROJECT, refused};
 use crate::native::github::{TOKEN as MINTED, api_of};
 
+mod approver;
 mod ended;
 mod hidden;
 mod logs;

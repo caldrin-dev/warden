@@ -9,7 +9,9 @@ use warden_broker_proto::{
     operation::{Operation, Principal},
 };
 
-use super::{Error, Ledger, Tx, entry, lease_over, principal, role_over, steps_left};
+use super::{
+    Error, Ledger, Tx, approver_over, entry, lease_over, principal, role_over, steps_left,
+};
 use crate::audit::{AuditEvent, Log};
 use crate::requests::launches::Ending;
 use crate::requests::revocation::{commit_ending, end_access};
@@ -45,11 +47,14 @@ pub(crate) enum EndedBy {
     NotSent,
     /// The provider refused warden's own login or setup, so the approved call was never sent.
     LoginRefused,
+    /// The approver device or the passkey that approved the call of a trusted app was removed. Never
+    /// stored: the row of the device or of the passkey says it.
+    ApproverRemoved,
 }
 
 impl EndedBy {
     /// Each of them. [`Self::of`] finds only what is here.
-    pub(crate) const ALL: [Self; 14] = [
+    pub(crate) const ALL: [Self; 15] = [
         Self::Owner,
         Self::Agent,
         Self::LaunchClosed,
@@ -64,6 +69,7 @@ impl EndedBy {
         Self::NoRepositories,
         Self::NotSent,
         Self::LoginRefused,
+        Self::ApproverRemoved,
     ];
 
     /// The one that `word` names.
@@ -89,6 +95,7 @@ impl EndedBy {
             Self::NoRepositories => "no repositories named",
             Self::NotSent => "not sent in time",
             Self::LoginRefused => "login refused",
+            Self::ApproverRemoved => "approver removed",
         }
     }
 }
@@ -167,7 +174,10 @@ pub(crate) async fn ending_of(
         "                THEN 'launch not renewed'
                      WHEN ",
         role_over!("$2"),
-        "                THEN 'launch closed' END
+        "                THEN 'launch closed'
+                     WHEN ",
+        approver_over!(),
+        "                THEN 'approver removed' END
          FROM proxy_operations o WHERE o.operation=$1"
     ))
     .bind(id.as_str())

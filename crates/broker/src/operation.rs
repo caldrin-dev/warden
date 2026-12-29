@@ -42,7 +42,8 @@ pub(crate) use ending::{
     stop_unsent_call,
 };
 pub(crate) use live::{
-    is_closed, is_launcher, is_over, lease_over, live_app_lease, role_over, steps_left,
+    approver_over, is_closed, is_launcher, is_over, lease_over, live_app_lease, role_over,
+    steps_left,
 };
 
 type Tx = crate::requests::WriteTx;

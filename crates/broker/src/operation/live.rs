@@ -68,6 +68,19 @@ macro_rules! role_over {
 }
 pub(crate) use role_over;
 
+/// SQL for whether the row `o` of `proxy_operations` is of a trusted app, and the approver device or
+/// the passkey that approved it was removed since. A removal takes the write lock, as the use of an
+/// approval does, so the later of the two finds the other.
+macro_rules! approver_over {
+    () => {
+        "(starts_with(o.principal, 'launcher:')
+          AND NOT EXISTS (SELECT 1 FROM approver_devices device
+                          WHERE device.id = o.approver_device_id AND device.removed_at IS NULL)
+          AND NOT EXISTS (SELECT 1 FROM passkeys passkey WHERE passkey.id = o.passkey_id))"
+    };
+}
+pub(crate) use approver_over;
+
 /// SQL for whether the answered row `o` of `proxy_operations` is a deployment that can still
 /// take steps. The provider accepted its plan, and its registration was neither refused nor
 /// left unsent: no other step follows such a one, so that one is then the only step.
@@ -83,8 +96,8 @@ pub(crate) use steps_left;
 
 /// SQL for whether nothing more can happen at `$now` by the approval in the row `o` of
 /// `proxy_operations`: it was answered and has no steps left, it was ended, its time is over,
-/// or its launch, its agent or the role of its app is. The ledger, Access and History all go by
-/// this. What is left of the name of a delegate or an app without six characters is no agent's.
+/// or its launch, its agent, the role of its app or the approver of its app's call is. The ledger,
+/// Access and History all go by this. What is left of the name of a delegate or an app without six characters is no agent's.
 macro_rules! is_over {
     ($now:literal) => {
         concat!(
@@ -100,6 +113,8 @@ macro_rules! is_over {
             $crate::operation::lease_over!("o.principal", "o.generation", $now),
             " OR ",
             $crate::operation::role_over!($now),
+            " OR ",
+            $crate::operation::approver_over!(),
             ")"
         )
     };

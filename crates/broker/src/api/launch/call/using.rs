@@ -68,7 +68,9 @@ fn not_spent(why: Unspent) -> Refused {
         Unspent::Ended => (
             StatusCode::CONFLICT,
             "ended",
-            "the approval of this call was taken back, so nothing was sent".to_owned(),
+            "the approval of this call was taken back, or the device or passkey that gave it was \
+                         removed, so nothing was sent: the status of the call says which"
+                            .to_owned(),
         ),
         Unspent::Late => (
             StatusCode::GONE,

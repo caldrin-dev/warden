@@ -7,7 +7,7 @@ use sqlx::{PgConnection, Row as _};
 use warden_broker_proto::operation::{Operation, Principal, Scope};
 use warden_broker_proto::{Access, CreateRequest, Id};
 
-use super::{Budget, Dispatch, Error, Ledger, Tx, event, live_app_lease, principal};
+use super::{Budget, Dispatch, Error, Ledger, Tx, approver_over, event, live_app_lease, principal};
 use crate::launcher::call::authority;
 use crate::launcher::enrolment;
 use crate::requests::begin;
@@ -28,7 +28,8 @@ pub enum Unspent {
     /// The approval was spent before. The call may have been sent.
     #[error("the approval was used")]
     Used,
-    /// The owner, the app or the end of its launch took the approval back.
+    /// The owner, the app or the end of its launch took the approval back, or the approver device or
+    /// passkey that gave it was removed.
     #[error("the approval was taken back")]
     Ended,
     #[error("the time to send the call is over")]
@@ -87,11 +88,13 @@ pub(super) async fn enrolled(
 /// What the ledger has of `op`, if it is approved and can be sent at `now`.
 async fn approved(tx: &mut Tx, op: &Operation, now: i64) -> Result<Approved, Error> {
     let scope = op.scope();
-    let row = sqlx::query(
-        "SELECT phase, stopped, ended_by, revision, live_until FROM proxy_operations
+    let row = sqlx::query(concat!(
+        "SELECT phase, stopped, ended_by, revision, live_until, ",
+        approver_over!(),
+        " AS approver_over FROM proxy_operations o
          WHERE operation = $1 AND principal = $2 AND generation = $3 AND nonce = $4
              AND envelope = $5 AND digest = $6",
-    )
+    ))
     .bind(scope.operation.as_str())
     .bind(principal(&scope.principal))
     .bind(scope.generation.as_str())
@@ -114,6 +117,9 @@ async fn approved(tx: &mut Tx, op: &Operation, now: i64) -> Result<Approved, Err
     let live_until = row.try_get("live_until")?;
     if now < scope.issued || now >= scope.dispatch_before.min(live_until) {
         return Err(Unspent::Late.into());
+    }
+    if row.try_get("approver_over")? {
+        return Err(Unspent::Ended.into());
     }
     Ok(Approved {
         revision: row.try_get("revision")?,

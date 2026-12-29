@@ -12,7 +12,7 @@ use warden_broker_proto::operation::{Digest, Operation, Principal, Scope};
 use warden_broker_proto::{Access, CreateRequest, Id, Window};
 
 use super::{TestBroker, TestLaunch, TestLauncher, TestResponse};
-use crate::approver::proof::Approver;
+
 use crate::operation::{Ledger, Origin, approved_event};
 use crate::requests::{ActingApp, Clock as _, RequestError, begin, commit_recorded};
 
@@ -246,6 +246,7 @@ impl TestLauncher<'_> {
     /// If it cannot be approved.
     pub async fn approve_call(&self, asked: &TestCall) {
         let (state, op) = (self.broker.state(), self.operation(asked));
+        let decider = self.broker.enrolled_passkey().await;
         let mut tx = begin(&state.pool).await.expect("a transaction");
         let approved = sqlx::query(
             "UPDATE requests SET status = 'approved', decided_at = $1
@@ -257,7 +258,7 @@ impl TestLauncher<'_> {
         .await
         .expect("approve the request");
         assert_eq!(approved.rows_affected(), 1, "it does not wait any more");
-        let decider = Approver::Passkey("test-passkey".to_owned());
+
         Ledger::new(state)
             .insert_approved(
                 &mut tx,
