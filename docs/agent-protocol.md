@@ -718,12 +718,12 @@ refused. The launch protocol of these routes is `3`. The
 | `POST /v1/launch/renew` | The launch's credential | `{}` | 200 `{"end_before":…}` |
 | `POST /v1/launch/close` | The launch's credential, or the app signing as itself | `{"generation":"…"}` | 204 |
 | `POST /v1/launch/describe` | The launch's credential | [A call](#describing-a-call) | 200 with its description |
-| `POST /v1/launch/create` | The launch's credential | That description, or [a git fetch](launchers.md#fetching-with-git) or [push](launchers.md#pushing-with-git), [a call to a service](launchers.md#calling-a-service) or [a command over SSH](launchers.md#running-a-command-over-ssh), with `generation` and `nonce` | 200 with [what became of it](launchers.md#asking-for-a-call) |
+| `POST /v1/launch/create` | The launch's credential | That description, or [a git fetch](launchers.md#fetching-with-git) or [push](launchers.md#pushing-with-git), [a call to a service](launchers.md#calling-a-service), [a command over SSH](launchers.md#running-a-command-over-ssh) or [a commit to sign](launchers.md#signing-a-commit), with `generation` and `nonce` | 200 with [what became of it](launchers.md#asking-for-a-call) |
 | `POST /v1/launch/status` | The launch's credential | `{"generation":"…","operation":"…","wait":30}`, `wait` optional | 200 with [where the call stands](launchers.md#watching-and-withdrawing-a-call), after a change or `wait` seconds |
 | `POST /v1/launch/cancel` | The launch's credential | As for `status` | The same, once the call is withdrawn |
-| `POST /v1/launch/use/{operation}` | The launch's credential | The exact bytes of the approved call, as `application/octet-stream`, at most 2 MiB, or 16 MiB for a git fetch or push | 200 with the `status` of GitHub or of the service, `headers`, `body_b64` and `redactions`, for a command over SSH with its exit code as `status`, `stdout_b64` and `stderr_b64`, or, for a git fetch or push, [git's answer as a stream](launchers.md#fetching-with-git), for which the request has to be HTTP/1.1 or later |
+| `POST /v1/launch/use/{operation}` | The launch's credential | The exact bytes of the approved call, as `application/octet-stream`, at most 2 MiB, or 16 MiB for a git fetch or push and 256 KiB for a commit | 200 with the `status` of GitHub or of the service, `headers`, `body_b64` and `redactions`, for a command over SSH with its exit code as `status`, `stdout_b64` and `stderr_b64`, for a commit with its `signature`, the ID of the signed `commit` and the `public_key`, or, for a git fetch or push, [git's answer as a stream](launchers.md#fetching-with-git), for which the request has to be HTTP/1.1 or later |
 
-`use` has [its own codes](launchers.md#using-a-call), of which `502` `uncertain` says never to send the call again, and `502`
+`use` has [its own codes](launchers.md#using-a-call), of which `502` `uncertain` says never to send the call again, unless it was a commit to sign, and `502`
 `not_sent` that nothing was sent, also as the service could not be connected to. After `429` `busy` the approval can still be used. The table of
 errors below is not for it.
 

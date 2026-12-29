@@ -1,5 +1,16 @@
 # Security assessment
 
+**2026-12-29, a launcher can have a commit signed.** `POST /v1/launch/create` takes one commit object, for the commit
+signing key of the broker. **This is the first time that a launcher can use a key that signs.** These bound it: the project
+has to be enrolled to sign commits; the owner approves each signature, once, and sees the whole commit and the
+fingerprint of the key; the broker signs only what parses strictly as a commit, by the rules for agents, so no tag and no
+manifest of a release, also if the launcher hid what it is and the owner approved it; and the bytes, the key and the enrolment
+are compared before the approval is spent, and the key once more by the signer. The audit log has the signature, as
+`launch_commit_signed`, before the app gets it. New points: the signature is valid in any repository, cannot be taken
+back, and looks like one for an agent or a delegate; the broker does not know what the commit changes, and the page says
+so; the author, the committer and the message are the launcher's; and a commit that is not shown is its claim, in red, and
+needs the passkey. The daily limit is counted for each app. No rating changes.
+
 **2026-12-29, a launcher can run a command over SSH.** `POST /v1/launch/create` takes one command for an SSH target of the
 backend and a user. **This is the first time that a launcher can make the broker run a command.** An approved one can do
 all that its user can do on that target, and nothing that the broker knows bounds it further. These bound what can be

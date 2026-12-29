@@ -131,17 +131,18 @@ change with any version.
 | Label | Value |
 |---|---|
 | `title` | Who asks, and for what. |
-| `access` | What the access is to. Of a launcher's calls only a command over SSH has this line, with the user and the target, as `title` names the service and the repository of the others. |
+| `access` | What the access is to. Of a launcher's calls only a command over SSH has this line, with the user and the target, and a signature on a commit, as `commit signature`: `title` names the service and the repository of the others. |
 | `can` | What it allows: it begins with `Read-only` when it can change nothing. |
 | `warning` | A danger, or something that approving ends. |
 | `permissions`, `beyond the default` | For GitHub tokens: what they can do, and which of it is not in your default. For a launcher's call of GitHub: the permissions that it needs. |
 | `credential`, `address` | For a launcher's call to a service: the service whose credential warden adds, and the scheme and host that warden sends the call to. Both are from the broker's own configuration. For a launcher's command over SSH, `address` is the host and the port that warden connects to. A `detail` says that the command can go on running after its connection is closed. |
+| `signing key` | For a launcher's signature on a commit: the fingerprint of the key that signs, from the broker's own configuration. A `detail` says that warden does not check what the commit changes. |
 | `then` | For a deployment: the call that follows the first one. |
 | `the agent gets back` | What the agent reads of the answer to a call. |
 | `detail` | Anything else that matters to the decision. |
 | `for` | How long, or how often, the asker wants the access. |
 | `reason`, `session`, `link`, `job`, `name`, `log`, `call`, `effects`, `sends`, `working directory`, each followed by ` (from the agent)` | What the agent wrote, or a sentence around it. `sends` has a line for each header and for the body of a call. |
-| `call` or `command`, `session`, `project`, `old commit`, `new commit`, `header`, `pack`, `body` or `input`, in this order, each followed by ` (from the launcher)` | What the [launcher](launchers.md#deciding-a-call) wrote in a call of its own. `header` has a line for each header of a call to a service. `command` has all of a command over SSH, and `input` what it reads. |
+| `call`, `command` or `commit`, `session`, `project`, `old commit`, `new commit`, `header`, `pack`, `body` or `input`, in this order, each followed by ` (from the launcher)` | What the [launcher](launchers.md#deciding-a-call) wrote in a call of its own. `header` has a line for each header of a call to a service. `command` has all of a command over SSH, and `input` what it reads. `commit` has all of a commit object, with its line feeds as `\u{a}`. |
 | `fingerprint` | The request's fingerprint, as words and as in the statement. Always the last line. |
 
 - **No value can end its line, hide a character or leave a wide gap.** These are written as `\u{…}`, with
@@ -163,12 +164,13 @@ change with any version.
   namespace, HTTP methods or a path prefix. Where the broker's own sentence is about something that the
   agent named freely, such as a job, it says `(named below)`.
 - **A launcher's call** has the labels that end in ` (from the launcher)` instead, and no line that the launcher
-  wrote has another. `title`, `can`, `access`, `permissions`, `credential`, `address`, `detail` and `for` are the broker's. `for` is `One call`, or
-  `One command` for a command over SSH. A body
+  wrote has another. `title`, `can`, `access`, `permissions`, `credential`, `address`, `signing key`, `detail` and `for` are the broker's. `for` is `One call`,
+  `One command` for a command over SSH, or `One signature` for a commit. A body
   of a call of GitHub is shown as the JSON that the broker wrote when it read the call, so its backslashes stay as they
   are. That of a call to a service is shown as the launcher wrote it, with a backslash as in every other value,
-  and so are a command over SSH and its input. A call
-  with a body, or a command with an input, that has only a size and a hash is not shown at all: it [needs the passkey](#getting-a-statement).
+  and so are a command over SSH, its input and a commit. A call
+  with a body, a command with an input, or a commit, that has only a size and a hash is not shown at all: it [needs the
+  passkey](#getting-a-statement). An approver device can approve a signature on a commit that it shows whole.
   A git push is the exception. Its text has the branch, the commits and the size and hash of the pack, which warden
   checks before it sends the push, and says that the content is not shown. The approval page does not show it either.
   The approval page has the same values under the same labels, and those of the launcher in the same order. Warden's
@@ -205,8 +207,8 @@ Reading a statement decides nothing and changes nothing.
 
 | `code` | Status | Meaning |
 |---|---|---|
-| `needs_passkey` | 409 | Only the passkey can approve this request, on the approval page: a release, trusting an app, a sensitive GitHub permission, a permission that would enable again a rule that was paused or needs review, a launcher's call with a body, or its command over SSH with an input, that the device cannot show (over 8,192 bytes, or one that [could hide something](proxy-operation.md#when-a-body-is-shown-as-text)), or a text over 16 KiB. A git push does not need it for its pack, which no page shows. It can still be [denied](#denying). |
-| `not_approvable` | 409 | The approval page would not approve it whole either (of a GitHub request it can approve a part): the policy no longer allows it, GitHub did not confirm every repository that it names, the GitHub App's installation lacks a permission that it asks for, or the launch of the call ran out or changed. For a launcher's call, also what its project may ask for, or the GitHub App that would make it or the service that it goes to, changed, or another call was approved by its nonce. This comes before `needs_passkey`. |
+| `needs_passkey` | 409 | Only the passkey can approve this request, on the approval page: a release, trusting an app, a sensitive GitHub permission, a permission that would enable again a rule that was paused or needs review, a launcher's call with a body, its command over SSH with an input, or its commit to sign, that the device cannot show (over 8,192 bytes, or one that [could hide something](proxy-operation.md#when-a-body-is-shown-as-text)), or a text over 16 KiB. A git push does not need it for its pack, which no page shows. It can still be [denied](#denying). |
+| `not_approvable` | 409 | The approval page would not approve it whole either (of a GitHub request it can approve a part): the policy no longer allows it, GitHub did not confirm every repository that it names, the GitHub App's installation lacks a permission that it asks for, or the launch of the call ran out or changed. For a launcher's call, also what its project may ask for, or the GitHub App that would make it, the service that it goes to or the key that would sign its commit, changed, or another call was approved by its nonce. This comes before `needs_passkey`. |
 | `not_found` | 404 | No such request is waiting. It was decided, withdrawn or expired, or never existed. |
 | `unavailable` | 503 | The broker has no [receipt key](#the-receipt-key), so approver devices are off. |
 

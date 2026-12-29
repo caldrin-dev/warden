@@ -351,7 +351,7 @@ pub struct CallStatus {
 }
 
 /// One call that a trusted app asks for, as its request stores it. It holds no query, header, body,
-/// command or credential.
+/// command, commit or credential.
 ///
 /// Its digest is still a plain SHA-256 of the call's bytes, without a salt, and it is stored and
 /// printed with `Debug`. Whoever sees it can confirm a guess of the bytes, so a body that is easy
