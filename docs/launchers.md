@@ -362,7 +362,7 @@ ends in `(from the launcher)`: the call with its method, path and query, the lab
 project and the body. After that come the permissions that the call needs, and how warden knows them. The
 fingerprint and the buttons stay in view while you read a long call. If any part of the call is out of sight beside
 them when the page is opened or its width changes, a line above the call says "There is more of this call below.
-Scroll to read it." A change of only the height leaves the line as it was. On a screen that has no room for them
+Scroll to read it.", or "of this commit" for a signature. A change of only the height leaves the line as it was. On a screen that has no room for them
 beside a warning or the start of the call they come last, and that line says so. Warden writes line breaks, invisible
 characters, controls that change the direction of text and wide gaps in the launcher's words as `\u{…}`, so they
 cannot stand as lines of warden's own.
@@ -390,7 +390,10 @@ a command over SSH](#running-a-command-over-ssh) says more.
 
 A signature has the **Message** and the **Author** of the commit in the place of the call. Above them the page says "Warden
 signs this commit. It does not check what the commit changes, and the signature is valid in any repository.", under the
-badge `Can sign one commit`. Everything else about the commit is under **Details**, which you open with a tap: also the
+badge `Can sign one commit`. If the committer is not the one for whom warden's key signs, a warning right under that says
+so. After the author come the committer, if that is another one, and then warden's notes: that the commit is a merge or
+the first of a history, and that it carries the tag that it merged. An approver device has the same lines in the same
+order. Everything else about the commit is under **Details**, which you open with a tap: also the
 **Access**, `commit signature`, and the **Signing key**, by the fingerprint in warden's own configuration. [Signing a
 commit](#signing-a-commit) says more.
 

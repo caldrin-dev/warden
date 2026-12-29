@@ -192,10 +192,13 @@ WCAG AA contrast in both modes.
   deploy.", and the command and its input are in the places of the call and the body. All of a command of two lines is in
   view beside the buttons at 320 × 568, unless its target and its user have long names or its input is not shown: the
   buttons then follow the call. That of a signature on a commit says there "Warden signs this commit. It does not check
-  what the commit changes, and the signature is valid in any repository.", under the badge "Can sign one commit". In the place of the
+  what the commit changes, and the signature is valid in any repository.", under the badge "Can sign one commit". Right under
+  that, if the committer is not the one for whom Warden's key signs, a plain warning says so (`.not-signer`), which is in view
+  like every warning. Its line about what is below says "this commit" and not "this call". In the place of the
   call it has the message (`.message`): its first line in bold, with paragraphs and lists under it, or "No message" in Warden's
   words. Then come the author, the committer if that is another one, and in plain lines without a bar "Merges 2 commits" or
-  "The first commit of a history", and that the committer is not the one for whom Warden's key signs. Its disclosure is called
+  "The first commit of a history", and "This commit carries the tag that it merged. It is in Details." An approver device has
+  these lines in the same order. Its disclosure is called
   Details, and has the access, the signing key, what a signature means, the tree, the parents, the dates and any other header, and all of the commit on one line with
   each line feed as `\u{a}`. Each `.unseen` line must show without scrolling on every
   screen. A size of a KiB or more is shown in that unit, or in MiB, with the exact bytes beside it. History says of an

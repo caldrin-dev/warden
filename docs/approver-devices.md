@@ -183,9 +183,11 @@ change with any version.
   that warden read, with their `detail` lines, after the body. For a git fetch the first `detail`, right after `can`,
   says that what it asks for is not shown, as the page does under its badge. For a git push it says that of the commits, and
   `can` names the branch. The two commits and the pack, by its size and hash, come after the project. The text has the label of the project and not its ID.
-  For a commit, `detail` lines right after the first one say that it is a merge or the first of a history, and that its committer is
-  not the one for whom the key signs. Its page has `access`, `signing key`, the other `detail` lines and the launcher's lines
-  after `project` only under **Details**.
+  For a commit, a `detail` line right after the first one says that its committer is not the one for whom the key signs. After
+  the launcher's `author` and `committer`, and before `session`, `detail` lines say that it is a merge or the first of a
+  history, and that it carries the tag that it merged: these lines of warden's stand among the launcher's, where the page has
+  them. The page has `access`, `signing key`, the other `detail` lines and the launcher's lines after `project` only under
+  **Details**.
   Under **Technical details**, or **Details** for a commit, the page also has the ID of the project, the digest of the operation, the SHA-256 of
   the bytes of the call, and the IDs of the session and of the launch.
 - The text has no time that passes, so it is the same bytes until the request or its destination
