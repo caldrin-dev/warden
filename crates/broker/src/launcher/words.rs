@@ -41,10 +41,6 @@ pub(crate) fn waiting(access: &CallAccess, held: Option<&Call>) -> Html {
 const ON_ITS_PAGE: &str = "Review opens its page, with its query and what the launcher gave of \
                            its body.";
 
-/// Why the page of a call has no button to approve it, and why nothing else approves it.
-pub(crate) const NOT_YET_APPROVABLE: &str = "This call cannot be approved yet: warden only shows \
-                                             it. You can deny it.";
-
 /// What the request of the call keeps, and what became of the `rest` of it. The permissions can be
 /// `claimed` by the launcher only.
 fn details(access: &CallAccess, claimed: bool, rest: &str) -> Html {

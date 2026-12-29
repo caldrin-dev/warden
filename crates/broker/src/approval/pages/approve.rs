@@ -73,14 +73,6 @@ fn app_call_in(view: &PendingView) -> Option<(&CallAccess, &AppCall)> {
     }
 }
 
-/// Why nobody can approve `view`, in the place of the choices for it.
-fn not_approvable(view: &PendingView) -> Option<Html> {
-    app_call_in(view).map_or_else(
-        || github_token::not_approvable(view),
-        |_| Some(call::not_approvable()),
-    )
-}
-
 /// Why `agent` says it needs what `request` asks for.
 pub(super) fn reason(agent: &AgentName, request: &CreateRequest) -> Html {
     html! {
@@ -148,7 +140,7 @@ pub(in crate::approval) fn for_identity(
     eligibility: Eligibility,
 ) -> Html {
     let remaining = (view.expires_at - now).max(0);
-    let not_approvable = not_approvable(view);
+    let not_approvable = github_token::not_approvable(view);
     let call = call_in(view);
     let reason = reason(&view.agent, &view.request);
     // The script sends data-target back when approval begins, binding
@@ -196,7 +188,7 @@ pub(in crate::approval) fn for_identity(
             div.col {
                 @if let Some(message) = &not_approvable {
                     (message)
-                } @else if call.is_some() {
+                } @else if call.is_some() || of_app.is_some() {
                     // The script sends the window of the request, which says nothing here.
                     input #grant-window type="hidden" value=(view.request.window);
                 } @else {

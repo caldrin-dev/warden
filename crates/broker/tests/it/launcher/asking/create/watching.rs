@@ -8,6 +8,7 @@ use warden_broker::testkit::CapturingNotifier;
 use super::*;
 use crate::common::still::StillClock;
 
+mod approving;
 mod ending;
 mod held;
 

@@ -10,7 +10,7 @@ use super::operation_details::{SEEN_WHOLE, asked};
 use super::words::ONE_CALL;
 use super::{app_call, icon, warning_icon};
 use crate::api::launch::AppCall;
-use crate::launcher::words::{NOT_YET_APPROVABLE, page_lines};
+use crate::launcher::words::page_lines;
 
 /// A label of a line, as the pages write one.
 fn heading(label: &str) -> Html {
@@ -77,9 +77,4 @@ pub(super) fn details(access: &CallAccess, held: &AppCall) -> Html {
             span { "Launch ID (from the launcher)" } code { (access.generation) }
         }
     }
-}
-
-/// In the place of the button to approve.
-pub(super) fn not_approvable() -> Html {
-    html! { p.cannot #cannot-approve role="alert" { (NOT_YET_APPROVABLE) } }
 }

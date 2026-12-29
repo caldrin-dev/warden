@@ -1,12 +1,13 @@
-//! A call that waits and that the broker holds, as the route makes it: nothing approves it, only its
-//! launch ends it, and whoever waits for it hears of any end.
+//! A call that waits and that the broker holds, as the route makes it: only the passkey on its own page
+//! approves it, and whoever waits for it hears of any end.
 
 use super::*;
 use crate::approver_decisions::refused_by_device;
 use crate::approver_display::{challenge, screen, show};
 
-/// Why nothing approves such a call.
-const CANNOT: &str = "This call cannot be approved yet: warden only shows it. You can deny it.";
+/// Why no rule is offered for such a call.
+const NO_RULE: &str =
+    "Warden has no rules for the calls of launchers yet, so it asks you each time.";
 
 /// A new call of `launch`, and the token of the link to its page.
 async fn held(broker: &TestBroker, launch: &TestLaunch) -> (Id, RequestId, String) {
@@ -24,7 +25,7 @@ async fn approved(broker: &TestBroker) -> i64 {
 }
 
 #[tokio::test]
-async fn a_held_call_cannot_be_approved() {
+async fn only_the_page_and_the_passkey_approve_a_held_call() {
     let broker = TestBroker::new().await;
     broker.add_agent(AGENT).await;
     let screen = screen(&broker, AGENT).await;
@@ -36,32 +37,19 @@ async fn a_held_call_cannot_be_approved() {
 
     let page = broker.get(&format!("/approve/{link}")).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
-    for shown in [CANNOT, "/repos/example/service/issues", "a new one"] {
+    for shown in [NO_RULE, "/repos/example/service/issues", "a new one"] {
         assert!(page.body.contains(shown), "{shown}: {}", page.body);
     }
-    assert!(!page.body.contains("id=\"approve\""), "{}", page.body);
-    let begin = broker.begin_approval(&link, Window::M15).await;
-    assert_eq!(begin.status, StatusCode::BAD_REQUEST, "{}", begin.body);
-    assert!(begin.body.contains(CANNOT), "{}", begin.body);
-    // Nor does a passkey that signed for all of it.
-    let begin = broker.force_begin(&link).await;
-    let (ceremony, credential) = TestBroker::sign(&mut passkey, &begin);
-    let finish = broker.finish_approval(&link, &ceremony, &credential).await;
-    assert_eq!(finish.status, StatusCode::CONFLICT, "{}", finish.body);
-    assert!(finish.body.contains(CANNOT), "{}", finish.body);
-    // What the owner signs for another request does not approve it either.
+    // What the owner signs for another request does not approve it.
     let begin = broker.begin_approval(&other, Window::M15).await;
     let (ceremony, credential) = TestBroker::sign(&mut passkey, &begin);
     let finish = broker.finish_approval(&link, &ceremony, &credential).await;
     assert!(finish.status.is_client_error(), "{}", finish.body);
 
     let display = show(&broker, &screen, &request).await;
-    assert_eq!(display.status, StatusCode::CONFLICT, "{}", display.body);
-    assert!(
-        display.body.contains("cannot be approved"),
-        "{}",
-        display.body
-    );
+    refused(&display, StatusCode::CONFLICT, "needs_passkey");
+    let why = "the call of a launcher is approved only with the passkey for now";
+    assert!(display.body.contains(why), "{}", display.body);
     // A device gets no challenge without that display. The IDs of these two are made up, so they
     // only show that the routes refuse what they never gave out.
     let digest = Digest::of(b"a display");
@@ -78,7 +66,7 @@ async fn a_held_call_cannot_be_approved() {
     // Nor one that it was given, and signed well.
     let rung = broker.capture.next().await;
     assert!(rung.title.contains("launch-app"), "{}", rung.title);
-    refused_by_device(&broker, &screen, &request, CANNOT).await;
+    refused_by_device(&broker, &screen, &request, "only with your passkey").await;
     // No rule can be made from it.
     for path in ["automatic", "choose"] {
         let page = broker.get(&format!("/approve/{link}/{path}")).await;
@@ -89,6 +77,13 @@ async fn a_held_call_cannot_be_approved() {
         );
         assert!(!page.status.is_success(), "{path}: {}", page.body);
     }
+    let rule = json!({"agent": "launch-app", "repositories": ["example/service"],
+                      "extras": null, "cap": "15m", "expires_at": null, "replace": null});
+    let input = json!({"rule": rule, "approval": {"token": link, "window": "15m"}});
+    let begin = json!({"input": input, "digest": Digest::of(b"a rule")});
+    let begin = broker.post_json("/automatic/begin", &begin).await;
+    assert_eq!(begin.status, StatusCode::BAD_REQUEST, "{}", begin.body);
+    assert!(begin.body.contains(NO_RULE), "{}", begin.body);
     assert_eq!(approved(&broker).await, 0);
     assert_eq!(
         told(&broker, &launch, &operation).await["status"],

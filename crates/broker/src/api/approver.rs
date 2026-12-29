@@ -18,11 +18,11 @@ use super::{ApiJson, Failure};
 use crate::AppState;
 use crate::approval::{Refusal, call_ended, check_policy};
 use crate::approver::challenge::{ApproverError, Chosen};
-use crate::approver::display::{Display, NoDisplay, display};
+use crate::approver::display::{Display, NeedsPasskey, NoDisplay, display};
 use crate::approver::enrolment::{EnrolmentError, Progress, label_shown};
 use crate::approver::{self, ReceiptKey, store};
 use crate::identity::{ApprovalScreen, WithRole};
-use crate::requests::{ActingApp, CLOCK_WRONG, PendingView, RequestError};
+use crate::requests::{ActingApp, CLOCK_WRONG, Destination, PendingView, RequestError};
 
 mod decision;
 
@@ -259,11 +259,15 @@ async fn described(state: &AppState, id: &Id) -> Result<(PendingView, Display), 
     if let Some(ended) = call_ended(state, &view).await {
         return Err(not_approvable(ended.message));
     }
+    let needs_passkey = |why: NeedsPasskey| {
+        let why = format!("{why}: open the request on the approval page");
+        Refused::Coded(StatusCode::CONFLICT, "needs_passkey", why)
+    };
+    if matches!(view.destination, Destination::Call(_)) {
+        return Err(needs_passkey(NeedsPasskey::AppCall));
+    }
     let shown = display(&view).map_err(|why| match why {
-        NoDisplay::NeedsPasskey(why) => {
-            let why = format!("{why}: open the request on the approval page");
-            Refused::Coded(StatusCode::CONFLICT, "needs_passkey", why)
-        }
+        NoDisplay::NeedsPasskey(why) => needs_passkey(why),
         NoDisplay::Inconsistent => {
             RequestError::Internal("a request does not match what it is for").into()
         }

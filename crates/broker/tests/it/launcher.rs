@@ -1,6 +1,7 @@
 //! Trusted apps with the role `launcher`.
 
 use axum::http::StatusCode;
+use sqlx::PgConnection;
 use warden_broker::testkit::wait::within_hang;
 use warden_broker::testkit::{TestBroker, TrustedAppKey, hold_write_lock};
 use warden_broker_proto::{AppRole, Window};
@@ -40,7 +41,17 @@ async fn open_means_not_closed(broker: &TestBroker) {
 
 /// What `call` gives if it waits for the write lock while `secs` pass on the broker's clock.
 async fn delayed<T>(broker: &TestBroker, secs: i64, call: impl Future<Output = T>) -> T {
-    let mut lock = hold_write_lock(&broker.state().pool).await;
+    overtaken(broker, call, async |_| broker.clock.advance(secs)).await
+}
+
+/// What `call` gives if it waits for the write lock while the operator of the host makes `change`,
+/// which is committed before `call` goes on.
+async fn overtaken<T>(
+    broker: &TestBroker,
+    call: impl Future<Output = T>,
+    change: impl AsyncFnOnce(&mut PgConnection),
+) -> T {
+    let mut lock = hold_write_lock(broker.operator()).await;
     let passing = async {
         within_hang("a call waiting for the write lock", async {
             let waiting = "SELECT EXISTS (SELECT 1 FROM pg_locks held JOIN pg_locks waits
@@ -56,7 +67,7 @@ async fn delayed<T>(broker: &TestBroker, secs: i64, call: impl Future<Output = T
             }
         })
         .await;
-        broker.clock.advance(secs);
+        change(&mut lock).await;
         lock.commit().await.unwrap();
     };
     let (done, ()) = tokio::join!(call, passing);

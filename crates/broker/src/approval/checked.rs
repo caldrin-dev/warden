@@ -5,14 +5,16 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use warden_broker_proto::approver::UnixSeconds;
-use warden_broker_proto::{Fingerprint, Id, Window};
+use warden_broker_proto::launch::call::CallAccess;
+use warden_broker_proto::{Access, Fingerprint, Id, Window};
 
 use super::decision::{call_ended, check_policy};
 
+use super::passkeys::Assertion;
 use super::refusal::{Refusal, not_approved, undecidable};
 use super::{DESTINATION_CHANGED, grant, permission, release, trusted_app};
 use crate::AppState;
-use crate::api::launch::Review;
+use crate::api::launch::{AppCall, Review};
 use crate::approver::Proof;
 use crate::approver::display::display;
 use crate::requests::automatic::RulePlan;
@@ -56,6 +58,10 @@ impl Checked {
     /// # Errors
     /// The refusal, which for a request without such a text is that only the passkey approves it.
     pub(crate) fn shows(&self, shown: &[u8; 32]) -> Result<(), Refusal> {
+        // No approver device is given one to show, so none can have shown it.
+        if matches!(self.view.destination, Destination::Call(_)) {
+            return Err(Refusal::from(&RequestError::PasskeyOnly));
+        }
         let now = display(&self.view).map_err(|_| Refusal::from(&RequestError::PasskeyOnly))?;
         if now.sha256() == *shown {
             return Ok(());
@@ -189,6 +195,16 @@ pub(crate) async fn record(
             }
             Proof::Device(_) => Err(RequestError::PasskeyOnly),
         }
+    } else if let (Access::Call(access), Destination::Call(held)) =
+        (&view.request.access, &view.destination)
+    {
+        match proof {
+            Proof::Passkey(assertion) => {
+                let held = held.clone();
+                record_app_call(state, (&link, &view.id), held, access, assertion).await
+            }
+            Proof::Device(_) => Err(RequestError::PasskeyOnly),
+        }
     } else {
         let grant = grant::build_grant(state, &view, binding.window, now).await?;
         let grant_id = grant.grant_id.clone();
@@ -220,6 +236,27 @@ pub(crate) async fn record(
     }
 }
 
+/// Approve `held`, the one call that a trusted app asks for with the request `id` behind `link`.
+async fn record_app_call(
+    state: &AppState,
+    (link, id): (&LinkHash, &Id),
+    held: Arc<AppCall>,
+    access: &CallAccess,
+    assertion: Assertion,
+) -> Result<Recorded, RequestError> {
+    state
+        .requests
+        .approve_call(state, (link, id), held, access, assertion)
+        .await?;
+    tracing::info!(request = %id, "the call of an app approved");
+    Ok(Recorded {
+        message: ONE_CALL.to_owned(),
+        gave: Gave::Call,
+    })
+}
+
+const ONE_CALL: &str = "Approved for one call.";
+
 /// Approve the one call of the request `id` behind `link`.
 async fn record_call(
     state: &AppState,
@@ -231,7 +268,7 @@ async fn record_call(
     let message = if review.deployment() {
         "Approved for one deployment."
     } else {
-        "Approved for one call."
+        ONE_CALL
     };
     state
         .requests

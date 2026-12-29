@@ -13,8 +13,10 @@ use super::super::{approve, pending as pending_page};
 use super::{Destination, LinkHosts, NOW, PendingEntry, PendingView, agent, goal, id, pending};
 use crate::api::launch::{AppCall, Reviews};
 use crate::approval::check_policy;
+use crate::approval::sets::check as check_in_set;
 use crate::approver::display::{NeedsPasskey, NoDisplay, display};
-use crate::launcher::words::{NOT_YET_APPROVABLE, page_lines};
+use crate::launcher::words::page_lines;
+use crate::requests::automatic::Eligibility;
 
 const ISSUES: &str = "/repos/example/service/issues";
 const BODY: &str =
@@ -292,17 +294,27 @@ fn the_page_is_bound_to_the_operation() {
 }
 
 #[test]
-fn the_page_has_no_way_to_approve() {
-    let refused = check_policy(&view(issue(Shown::of(BODY.as_bytes()))), None);
-    assert_eq!(refused, Err(NOT_YET_APPROVABLE.to_owned()));
+fn the_page_approves_one_call_and_no_rule() {
+    let view = view(issue(Shown::of(BODY.as_bytes())));
+    assert_eq!(check_policy(&view, None), Ok(()));
+    let in_a_set = "a launcher's call is approved on its own page".to_owned();
+    assert_eq!(check_in_set(&view, None), Err(in_a_set));
+    assert_eq!(Eligibility::of(&view, true), Eligibility::AppCall);
+    let no_rule = "Warden has no rules for the calls of launchers yet";
     for (name, page) in pages() {
         let page = page.into_string();
         if !name.starts_with("approve-") {
             continue;
         }
-        assert!(page.contains(NOT_YET_APPROVABLE), "{name}: {page}");
-        assert!(page.contains("id=\"deny\""), "{name}: {page}");
-        for id in ["approve", "set-up-rule", "grant-window"] {
+        assert!(page.contains(no_rule), "{name}: {page}");
+        assert!(page.contains("Approve once"), "{name}: {page}");
+        for id in ["approve", "deny", "grant-window"] {
+            assert!(
+                page.contains(&format!("id=\"{id}\"")),
+                "{name}: {id}: {page}"
+            );
+        }
+        for id in ["set-up-rule", "cannot-approve", "window-range"] {
             assert!(
                 !page.contains(&format!("id=\"{id}\"")),
                 "{name}: {id}: {page}"

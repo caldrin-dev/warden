@@ -63,6 +63,8 @@ pub(crate) enum NeedsPasskey {
     /// The owner paused the rule for the same calls, or warden stopped it for a review.
     #[error("a rule that was stopped is enabled again only with the passkey")]
     StoppedRule,
+    #[error("the call of a launcher is approved only with the passkey for now")]
+    AppCall,
     /// The launcher gave only the size and the hash of what the call sends.
     #[error("this call has bytes that an approver device cannot show")]
     NotShown,

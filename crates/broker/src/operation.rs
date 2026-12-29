@@ -428,6 +428,9 @@ async fn status_of(
 pub(crate) enum Origin<'a> {
     /// The owner approved this request.
     Request(&'a Id),
+    /// The owner approved this request of a trusted app, whose project may ask for the call by the
+    /// enrolment with this revision. The caller found both in the transaction of the row.
+    Call { request: &'a Id, revision: i64 },
     /// It is a step of this approved deployment.
     Deployment(&'a Id),
 }
@@ -486,9 +489,11 @@ impl<'a> Ledger<'a> {
         if !is_live {
             return Err(Error::Refused);
         }
-        let (request, parent) = match origin {
-            Origin::Request(id) => (Some(id.as_str()), None),
-            Origin::Deployment(id) => (None, Some(id.as_str())),
+        let (request, parent, rev) = match origin {
+            Origin::Request(id) => (Some(id.as_str()), None, rev),
+            // [`Ledger::check`] knows no revision of an app, so it refuses to send such a row.
+            Origin::Call { request, revision } => (Some(request.as_str()), None, revision),
+            Origin::Deployment(id) => (None, Some(id.as_str()), rev),
         };
         let inserted = sqlx::query(concat!(
             "INSERT INTO proxy_operations (operation,nonce,principal,generation,revision,envelope,
@@ -546,6 +551,23 @@ impl<'a> Ledger<'a> {
         self.insert_approved(tx, &review.op, origin, approver, live_until)
             .await?;
         Ok(live_until)
+    }
+
+    /// As [`Ledger::approve_in`], for the call `op` that a trusted app asks for by `origin`.
+    ///
+    /// # Errors
+    /// Those of [`Ledger::insert_approved`].
+    pub(crate) async fn approve_call_in(
+        self,
+        tx: &mut Tx,
+        op: &Operation,
+        origin: Origin<'_>,
+        approver: &Approver,
+    ) -> Result<(), Error> {
+        let live_until = self.now()?.saturating_add(LIVE_SECS);
+        let live_until = live_until.min(op.scope().end_before);
+        self.insert_approved(tx, op, origin, approver, live_until)
+            .await
     }
 
     /// What became of this exact operation since it was approved, or `None` if it was not.

@@ -6,6 +6,10 @@ use crate::requests::{Destination, PendingView, RequestError, Requests};
 /// Why no rule can be made of a request to trust an app.
 pub(crate) const PASSKEY_ONLY: &str = "Trusting an app needs your passkey each time.";
 
+/// Why no rule can be made of a call that a trusted app asks for.
+const NO_RULE_FOR_APPS: &str = "Warden has no rules for the calls of launchers yet, so it asks you \
+                                each time.";
+
 /// The command that a reason can name, which a page shows as code.
 pub(crate) const ENROLL_COMMAND: &str = "warden-server enroll";
 
@@ -20,6 +24,8 @@ pub(crate) enum Eligibility {
     NoPasskey,
     /// Only the passkey gives it, each time.
     PasskeyOnly,
+    /// A trusted app asks for it, and rules are for what agents ask for.
+    AppCall,
 }
 
 impl Eligibility {
@@ -34,14 +40,17 @@ impl Eligibility {
                 "No passkey is enrolled. Run {ENROLL_COMMAND} on the server."
             )),
             Self::PasskeyOnly => Some(PASSKEY_ONLY.to_owned()),
+            Self::AppCall => Some(NO_RULE_FOR_APPS.to_owned()),
         }
     }
 
     /// The answer for `view`, on a broker with or without a passkey. One reason is given:
     /// first what enrolling a passkey would not change.
     pub(crate) fn of(view: &PendingView, has_passkey: bool) -> Self {
-        if matches!(view.destination, Destination::TrustedApp(_)) {
-            return Self::PasskeyOnly;
+        match view.destination {
+            Destination::TrustedApp(_) => return Self::PasskeyOnly,
+            Destination::Call(_) => return Self::AppCall,
+            _ => {}
         }
         // A renewal without a part of the default is a part too.
         let whole = view.api.is_none()
