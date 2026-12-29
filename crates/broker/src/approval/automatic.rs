@@ -22,7 +22,7 @@ use super::{
 use crate::AppState;
 use crate::api::launch::AppCall;
 use crate::requests::automatic::{
-    Eligibility, REVIEWED_RULE_CHANGED, ReachKind, RuleInput, RuleList, RulePlan,
+    Eligibility, REVIEWED_RULE_CHANGED, ReachKind, Rule, RuleInput, RuleList, RulePlan,
 };
 use crate::requests::{
     AuditOutcome, Destination, Extent, LinkHash, PendingView, RequestError, is_unusable, sha256_hex,
@@ -162,6 +162,9 @@ pub(super) async fn page(State(state): State<AppState>, Query(form): Query<Setti
         .and_then(|id| rules.readable.iter().find(|rule| &rule.id == id));
     if form.edit.is_some() && edit.is_none() {
         return rule_gone();
+    }
+    if let Some(Err(e)) = edit.map(Rule::check_has_form) {
+        return request_error(&e);
     }
     pages::automatic::page(&rules.readable, agents, edit, now, entries.as_deref()).into_response()
 }

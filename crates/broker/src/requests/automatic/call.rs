@@ -12,9 +12,11 @@ use warden_broker_proto::{AgentName, Id, SecretName, TargetName, UnixUser, Windo
 
 use super::prepared::check_plan;
 use super::{
-    BoundKey, Replacement, Rule, RuleInput, RulePlan, RuleScope, RuleTarget, enrolled_key, refused,
+    BoundKey, Replacement, Rule, RuleInput, RulePlan, RuleScope, RuleTarget, UnreadableRule,
+    enrolled_key, refused,
 };
 use crate::launcher::enrolment::Enrolment;
+use crate::launcher::words::SAVED_WITH_A_CALL;
 use crate::operation::{is_launcher, principal};
 use crate::requests::{DailyUse, RequestError, Requests, sha256_hex};
 
@@ -331,6 +333,21 @@ impl CallScope {
     }
 }
 
+impl Rule {
+    /// Refuse to change the rule, or to enable it again, by a form. Those are for the rules of
+    /// agents. One for the calls of an app is saved only with the approval of such a call, which
+    /// checks the call, its enrolment and its destination.
+    ///
+    /// # Errors
+    /// [`RequestError::Rejected`] for the rule of an app.
+    pub(crate) fn check_has_form(&self) -> Result<(), RequestError> {
+        match self.scope.app() {
+            Some(_) => Err(refused(SAVED_WITH_A_CALL)),
+            None => Ok(()),
+        }
+    }
+}
+
 impl RuleScope {
     /// The trusted app whose calls the rule is for, if it is not for an agent.
     pub(super) fn app(&self) -> Option<&Id> {
@@ -391,49 +408,51 @@ impl RuleScope {
 }
 
 impl Requests {
-    /// The identity that the rule which `input` asks for is bound to: that of the app of the
-    /// `existing` rule for an app, else that of the agent.
+    /// The identity of the agent that the rule which `input` asks for is bound to.
     ///
     /// # Errors
     /// [`RequestError::Rejected`] if there is none any more; storage failures.
-    pub(super) async fn key_for(
-        &self,
-        input: &RuleInput,
-        existing: Option<&Rule>,
-    ) -> Result<String, RequestError> {
-        let mut conn = self.pool.acquire().await?;
+    pub(super) async fn key_for(&self, input: &RuleInput) -> Result<String, RequestError> {
         if input.reach.is_some() {
             // The plan of a rule that reaches so far is made of the call itself.
             return Err(refused(
                 "choose how far a rule reaches only for the call of a trusted app",
             ));
         }
-        let of_app = existing.map(|rule| &rule.scope);
-        let of_app = of_app.filter(|scope| scope.app().is_some());
-        let key = match of_app {
-            Some(scope) => scope.current_key(&mut conn).await?,
-            None => enrolled_key(&mut conn, &input.agent).await?,
-        };
+        let mut conn = self.pool.acquire().await?;
+        let key = enrolled_key(&mut conn, &input.agent).await?;
         key.ok_or_else(|| refused("choose an agent that is not revoked"))
     }
 
-    /// The rules of the app that no one stopped, in no order.
+    /// The rules of the app that no one stopped, by their IDs. One that cannot be read, or is not what
+    /// its index says, approves nothing: it is left out, so that the owner is asked, and the log
+    /// names it.
     async fn enabled_rules_of_app(&self, app: &Id) -> Result<Vec<Rule>, RequestError> {
-        let rows = sqlx::query(rules_where!("launcher_app = $1 AND state = 'enabled'"))
+        let enabled = rules_where!("launcher_app = $1 AND state = 'enabled' ORDER BY id");
+        let rows = sqlx::query(enabled)
             .bind(app.as_str())
             .fetch_all(&self.pool)
             .await?;
         let read = |row| {
             let rule = Rule::from_row(row)?;
             let index = (row.try_get("repository")?, row.try_get("extras")?);
-            if rule.scope.app() == Some(app) && rule.scope.target.slot()? == index {
-                Ok(rule)
-            } else {
-                let what = "the rule of an app does not match its index";
-                Err(RequestError::Corrupt(what.to_owned()))
-            }
+            let is_its_own = rule.scope.app() == Some(app) && rule.scope.target.slot()? == index;
+            Ok::<_, RequestError>(is_its_own.then_some(rule))
         };
-        rows.iter().map(read).collect()
+        let readable = rows.iter().filter_map(|row| {
+            let rule = read(row).ok().flatten();
+            if rule.is_none() {
+                // Without the error, which can quote the rule.
+                let rule = UnreadableRule::of(row).id;
+                let rule = rule.as_ref().map(Id::as_str);
+                tracing::warn!(
+                    rule,
+                    "a rule of an app cannot be read, so it approves nothing"
+                );
+            }
+            rule
+        });
+        Ok(readable.collect())
     }
 
     /// The plan that saves a rule for `covered`, of the app with the name `name`. It is a new version
@@ -462,9 +481,9 @@ impl Requests {
         scope.key_fingerprint = key.ok_or_else(|| refused("this app is not trusted any more"))?;
         let (slot, extras) = scope.target.slot()?;
         let row = sqlx::query(rules_where!(
-            "agent = $1 AND repository = $2 AND extras = $3 AND state != 'deleted'"
+            "launcher_app = $1 AND repository = $2 AND extras = $3 AND state != 'deleted'"
         ))
-        .bind(scope.holder())
+        .bind(scope.app().map(Id::as_str))
         .bind(slot)
         .bind(extras)
         .fetch_optional(&mut *conn)
@@ -483,14 +502,21 @@ impl Requests {
     /// that it covers goes. Returns the rule if not.
     ///
     /// # Errors
-    /// Storage failures.
+    /// Storage failures, and a rule that is for no such call, which is left as it is.
     pub(in crate::requests) async fn rule_going_to(
         &self,
         rule: Rule,
         now: &Digest,
     ) -> Result<Option<Rule>, RequestError> {
-        let is_same = matches!(&rule.scope.target, RuleTarget::Call(saved)
-            if saved.destination == *now);
+        let is_same = match &rule.scope.target {
+            RuleTarget::Call(saved) => saved.destination == *now,
+            RuleTarget::Installation { .. }
+            | RuleTarget::Github(_)
+            | RuleTarget::Exact(_)
+            | RuleTarget::Operation(_) => {
+                return Err(RequestError::Internal("a rule for no call of an app"));
+            }
+        };
         if is_same {
             return Ok(Some(rule));
         }
@@ -498,7 +524,8 @@ impl Requests {
         Ok(None)
     }
 
-    /// The enabled rule that covers `call`, the one with the narrowest reach if there are several.
+    /// The enabled rule that covers `call`: of several the one with the narrowest reach, and then with
+    /// the first ID.
     /// It does not read the backend, and does not say whether the app may ask for the call.
     ///
     /// A rule for one repository is stopped for review if what it needs in `enrolment`, which is that
@@ -507,7 +534,7 @@ impl Requests {
     /// tells one that was given again from one that is new.
     ///
     /// # Errors
-    /// Storage failures, and a rule of the app that cannot be read.
+    /// Storage failures.
     pub(crate) async fn rule_for_launch_call(
         &self,
         call: &CallAccess,
@@ -533,6 +560,8 @@ impl Requests {
                 is_live.then_some((reach, is_enrolled, rule))
             })
             .collect();
+        // Those that reach as far stay in the order of their IDs, so that it is always the same one
+        // that is taken, charged and stopped.
         covering.sort_by_key(|(reach, ..)| *reach);
         for (reach, is_enrolled, rule) in covering {
             if is_enrolled {
@@ -547,6 +576,10 @@ impl Requests {
 
     /// Take one of the uses that `rule` has today for a call of its app. If none is left, the owner
     /// is told so, once a day, and is asked about the call.
+    ///
+    /// The use is committed before the call's destination is read and before the transaction that
+    /// approves. It stays taken if either fails, or the rule then approves nothing: it is what allows
+    /// the call to read the backend without a place among those that wait for the owner.
     ///
     /// # Errors
     /// Storage failures.

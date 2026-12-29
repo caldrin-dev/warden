@@ -11,7 +11,7 @@ use super::{
     RulePlan, RuleScope, RuleTarget, refused, require_installation,
 };
 use crate::github_app;
-use crate::launcher::words::ASK_AGAIN;
+use crate::launcher::words::SAVED_WITH_A_CALL;
 use crate::policy::GithubTokenPolicy;
 use crate::requests::github_permissions::{check_extras, full_set, not_allowed_text};
 use crate::requests::github_scope::{self, Resolution, resolution_of};
@@ -46,11 +46,15 @@ impl Requests {
             if pending.is_some() || input.repositories.len() > 1 {
                 return Err(refused("edit one rule at a time"));
             }
-            Some(self.automatic_rule(id).await?)
+            {
+                let rule = self.automatic_rule(id).await?;
+                rule.check_has_form()?;
+                Some(rule)
+            }
         } else {
             None
         };
-        let key_fingerprint = self.key_for(input, existing.as_ref()).await?;
+        let key_fingerprint = self.key_for(input).await?;
         if pending.is_some_and(|view| view.agent != input.agent) {
             return Err(refused("the requesting agent changed"));
         }
@@ -220,10 +224,10 @@ impl Requests {
             // Stopped by a new agent key, or by a permission file that has gone since. The
             // rule does not name the account that finds its App, so the App cannot be read
             // again. If another App replaced it, the rule matches no request.
-            RuleTarget::Call(_) => return Err(refused(ASK_AGAIN)),
             RuleTarget::Installation { .. } => {
                 (target.clone().reviewed(), Some(CurrentSettings::NotRead))
             }
+            RuleTarget::Call(_) => return Err(refused(SAVED_WITH_A_CALL)),
         })
     }
 

@@ -27,6 +27,8 @@ use crate::common::saved_rule::save;
 mod bounds;
 mod endings;
 mod enrolled;
+mod forms;
+mod found;
 mod race;
 mod reach;
 

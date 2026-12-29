@@ -4,10 +4,12 @@ use warden_broker_proto::AgentName;
 
 use crate::requests::automatic::{CallPermission, CallReach, CallScope};
 
-/// What the owner is told of a rule in review: only a call says where it goes now.
-pub(crate) const ASK_AGAIN: &str = "where these calls go, by which credential, or what the \
-                                    launcher is enrolled for changed. The launcher's next such \
-                                    call asks you, and you can save the rule again with it";
+/// What the owner is told who would change such a rule, or enable it again, by itself: only a call
+/// says where it goes now, and by what its project may ask for it.
+pub(crate) const SAVED_WITH_A_CALL: &str = "this rule is for the calls of a launcher, so it is \
+                                            saved only when you approve such a call. To change \
+                                            it, pause or remove it: the launcher's next such call \
+                                            then asks you";
 
 /// What the rule of `scope` lets the launcher `app` do without asking, and for which launches.
 pub(crate) fn rule_lets(app: &AgentName, scope: &CallScope) -> String {

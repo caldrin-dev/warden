@@ -34,10 +34,11 @@ pub(super) async fn check_plan(
         let (slot, extras) = scope.target.slot()?;
         let other: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM automatic_rules
-                     WHERE agent = $1 AND repository = $2 AND extras = $3 AND state != 'deleted'
+                     WHERE CASE WHEN $5::text IS NULL THEN agent = $1 ELSE launcher_app = $5 END
+                     AND repository = $2 AND extras = $3 AND state != 'deleted'
                      AND id != $4)",
         )
-        .bind(scope.holder())
+        .bind(scope.agent.as_str())
         .bind(slot)
         .bind(extras)
         .bind(
@@ -45,6 +46,7 @@ pub(super) async fn check_plan(
                 .as_ref()
                 .map_or("", |prior| prior.id.as_str()),
         )
+        .bind(scope.app().map(Id::as_str))
         .fetch_one(&mut *conn)
         .await?;
         if other {
