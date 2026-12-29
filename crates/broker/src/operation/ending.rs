@@ -274,6 +274,33 @@ pub(crate) async fn stop_agent(
     Ok(stopped_events(&stopped, by)?)
 }
 
+/// Stop in `tx`, at `now`, the approved call that the launch `generation` of `who` asked for with
+/// `request` and gives up, if it was not sent. Returns the audit entry for that.
+///
+/// # Errors
+/// Storage failures.
+pub(crate) async fn stop_unsent_call(
+    tx: &mut Tx,
+    request: &Id,
+    (who, generation): (&Principal, &Id),
+    now: i64,
+) -> Result<Option<AuditEvent>, RequestError> {
+    let by = EndedBy::Agent;
+    let stopped = sqlx::query(stop_those!(
+        "phase='approved' AND request_id=$4 AND principal=$5 AND generation=$6"
+    ))
+    .bind(now)
+    .bind(over_by(now))
+    .bind(by.as_str())
+    .bind(request.as_str())
+    .bind(principal(who))
+    .bind(generation.as_str())
+    .fetch_optional(&mut **tx)
+    .await?;
+    let event = stopped.map(|row| stopped_event(&row, by)).transpose()?;
+    Ok(event)
+}
+
 /// Stop, in the transaction of `conn`, what the rule `rule` approved: calls that were not
 /// sent, those that run, and the steps that its deployments have left. Returns the entries.
 ///

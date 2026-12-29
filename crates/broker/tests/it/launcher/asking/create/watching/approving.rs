@@ -8,6 +8,7 @@ use warden_broker_proto::launch::LIVE_SECS;
 use super::*;
 
 mod changed;
+mod decided;
 
 /// How many calls the ledger has.
 async fn stored(broker: &TestBroker) -> i64 {

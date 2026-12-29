@@ -23,7 +23,7 @@ use crate::launcher::lookups::in_time;
 use crate::launcher::words::summary;
 use crate::load::AppLookups;
 use crate::notify::doorbell;
-use crate::operation::principal;
+use crate::operation::{Status, principal, status_of_request};
 use crate::policy::PolicyError;
 use warden_broker_proto::launch::LIVE_SECS;
 
@@ -138,8 +138,10 @@ impl Requests {
     async fn asked_before(&self, app: &Id, named: &Named) -> Result<Option<Decided>, NotAsked> {
         let read = async || {
             sqlx::query(
-                "SELECT id, dedupe_key, fingerprint, status, expires_at, call_description \
-                 FROM requests WHERE launcher_app = $1 AND call_nonce = $2",
+                "SELECT r.id, r.dedupe_key, r.fingerprint, r.status, r.expires_at, \
+                        r.call_description, o.live_until \
+                 FROM requests r LEFT JOIN proxy_operations o ON o.request_id = r.id \
+                 WHERE r.launcher_app = $1 AND r.call_nonce = $2",
             )
             .bind(app.as_str())
             .bind(named.nonce.as_str())
@@ -160,23 +162,37 @@ impl Requests {
         if row.try_get::<&str, _>("call_description").map_err(get)? != named.description.as_str() {
             return Err(NotAsked::Conflict);
         }
+        let operation = || {
+            let key: &str = row.try_get("dedupe_key").map_err(get)?;
+            let operation = key.rsplit('|').next().unwrap_or_default();
+            operation.parse().map_err(|_| {
+                let what = "the slot of a call names no operation".to_owned();
+                NotAsked::from(RequestError::Corrupt(what))
+            })
+        };
         match row.try_get::<&str, _>("status").map_err(get)? {
             // One that is not held was never handed out: the database did not confirm it.
             "pending" if self.reviews.app_call(&request).is_none() => {
                 Err(NotAsked::Over("was not handed out".to_owned()))
             }
-            "pending" => {
-                let key: &str = row.try_get("dedupe_key").map_err(get)?;
-                let operation = key.rsplit('|').next().unwrap_or_default();
-                let operation = operation.parse().map_err(|_| {
-                    RequestError::Corrupt("the slot of a call names no operation".to_owned())
-                })?;
-                Ok(Some(Decided::Waiting {
-                    operation,
-                    fingerprint: parse(&row, "fingerprint")?,
-                    expires_at,
-                    request,
-                }))
+            "pending" => Ok(Some(Decided::Waiting {
+                operation: operation()?,
+                fingerprint: parse(&row, "fingerprint")?,
+                expires_at,
+                request,
+            })),
+            "approved" => {
+                let status = status_of_request(&self.pool, &*self.clock, &request).await;
+                let use_before: Option<i64> = row.try_get("live_until").map_err(get)?;
+                match (status.map_err(RequestError::from)?, use_before) {
+                    (Some(Status::Approved), Some(use_before)) => Ok(Some(Decided::Approved {
+                        operation: operation()?,
+                        request,
+                        rule: None,
+                        use_before,
+                    })),
+                    _ => Err(NotAsked::Over("cannot be sent any more".to_owned())),
+                }
             }
             status => Err(NotAsked::Over(format!("does not wait any more ({status})"))),
         }
