@@ -2,7 +2,8 @@
 
 use std::slice;
 
-use warden_broker::requests::Clock as _;
+use warden_broker::requests::{Clock as _, remove_app};
+use warden_broker_proto::AppRole;
 use warden_broker_proto::launch::call::{CallAction, CheckedCall, RefusedCall};
 
 use super::super::git::{ADVERTISE, fetcher, fetching};
@@ -71,17 +72,28 @@ async fn told_truly(
 ) -> CheckedCall {
     let checked = told_of(broker, app, &checking(launch, &[asked.call.action()])).await;
     let answer = create(broker, launch, &never(asked)).await;
-    let became = match serde_json::from_value(answer.json()) {
-        Ok(Decided::Approved { rule, .. }) => covered_by(&rule.unwrap()),
-        Ok(Decided::Refused { reason }) => uncovered(Some(reason)),
-        Ok(Decided::Waiting { .. }) => panic!("the owner is asked"),
-        Err(_) => {
-            assert!(answer.status.is_client_error(), "{}", answer.body);
-            uncovered(None)
-        }
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let became = match serde_json::from_value(answer.json()).unwrap() {
+        Decided::Approved { rule, .. } => covered_by(&rule.unwrap()),
+        Decided::Refused { reason } => uncovered(Some(reason)),
+        Decided::Waiting { .. } => panic!("the owner is asked"),
     };
     assert_eq!(checked, slice::from_ref(&became), "{}", answer.body);
     became
+}
+
+/// As [`told_truly`], for what is not taken at all: asking for it gives an error with this status and
+/// code.
+async fn told_as_not_taken(
+    broker: &TestBroker,
+    (app, launch): (&TestLauncher<'_>, &TestLaunch),
+    asked: &CreateCall,
+    (status, code): (StatusCode, &str),
+) {
+    let checked = told_of(broker, app, &checking(launch, &[asked.call.action()])).await;
+    assert_eq!(checked, [uncovered(None)]);
+    let answer = create(broker, launch, &never(asked)).await;
+    refused(&answer, status, code);
 }
 
 #[tokio::test]
@@ -251,8 +263,8 @@ async fn a_call_that_is_not_taken_at_all_has_no_reason() {
     let (asked, _) = reading(&launch);
     always(&broker, &launch, &asked, "session").await;
     broker.backend.remove_api_secret("status-api");
-    let told = told_truly(&broker, (&app, &launch), &asked).await;
-    assert_eq!(told, uncovered(None));
+    let error = (StatusCode::BAD_REQUEST, "not_configured");
+    told_as_not_taken(&broker, (&app, &launch), &asked, error).await;
 
     let (broker, _upstream) = at_github(10).await;
     let (app, launch) = launcher(&broker, APP, &["issues:write"]).await;
@@ -260,8 +272,49 @@ async fn a_call_that_is_not_taken_at_all_has_no_reason() {
     always(&broker, &launch, &asked, "session").await;
     // The rule and the enrolment are for this right, which is not the one that the call needs.
     let false_right = but(&asked, &json!({"path": "/repos/example/service/pulls"}));
-    let told = told_truly(&broker, (&app, &launch), &false_right).await;
-    assert_eq!(told, uncovered(None));
+    let error = (StatusCode::FORBIDDEN, "denied");
+    told_as_not_taken(&broker, (&app, &launch), &false_right, error).await;
+}
+
+/// The key of a trusted app alone is not enough. As on every route, that has no code.
+#[tokio::test]
+async fn only_a_launcher_can_check() {
+    let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    let (app, launch) = reader(&broker, &upstream).await;
+    let body = checking(&launch, &[reading(&launch).0.call.action()]);
+    told_of(&broker, &app, &body).await;
+    let (pool, now) = (&broker.state().pool, broker.clock.now());
+    remove_app(pool, &APP.parse().unwrap(), Some(AppRole::Launcher), now)
+        .await
+        .unwrap();
+    // It is an approval screen still.
+    let answer = app.post(CHECK, &body).await;
+    assert_eq!(answer.status, StatusCode::FORBIDDEN, "{}", answer.body);
+    assert_eq!(answer.json(), json!({"error": "forbidden"}));
+}
+
+/// 20 calls with the longest paths and rights are longer than the bodies of other routes can be.
+#[tokio::test]
+async fn a_check_has_room_for_64_kib() {
+    let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    let (app, launch) = reader(&broker, &upstream).await;
+    let mut longest = json!(reading(&launch).0.call.action());
+    longest["path"] = json!(format!("/v1/status/{}", "a".repeat(501)));
+    let longest: CallAction = serde_json::from_value(longest).unwrap();
+    let body = checking(&launch, &vec![longest; 20]).to_string();
+    for (bytes, status) in [
+        (64 * 1024, StatusCode::OK),
+        (64 * 1024 + 1, StatusCode::PAYLOAD_TOO_LARGE),
+    ] {
+        // Space after the body is a part of it.
+        let sent = body.clone() + &" ".repeat(bytes - body.len());
+        let answer = broker
+            .api_signed(&app.app.key, APP, "POST", CHECK, sent.as_bytes())
+            .await;
+        assert_eq!(answer.status, status, "{}", answer.body);
+    }
 }
 
 /// A check of what a rule covers reads where the call goes, as asking does, so it takes from the same
@@ -313,13 +366,8 @@ async fn a_check_that_cannot_be_made_says_nothing_of_any_call() {
         let answer = app.post(CHECK, &body).await;
         refused(&answer, StatusCode::BAD_REQUEST, "invalid");
     }
-    // 20 with the longest path have room.
-    let mut longest = json!(action);
-    longest["path"] = json!(format!("/v1/status/{}", "a".repeat(501)));
-    let longest: CallAction = serde_json::from_value(longest).unwrap();
-    let mut body = checking(&launch, &vec![longest; 20]);
-    let told = told_of(&broker, &app, &body).await;
-    assert_eq!(told, vec![uncovered(Some(RefusedCall::NoRule)); 20]);
+    let mut body = checking(&launch, &vec![action; 20]);
+    told_of(&broker, &app, &body).await;
     body["note"] = json!("more");
     let answer = app.post(CHECK, &body).await;
     refused(&answer, StatusCode::BAD_REQUEST, "invalid");
