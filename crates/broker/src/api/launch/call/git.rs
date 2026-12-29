@@ -8,7 +8,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use axum::http::header;
+use axum::http::{Version, header};
 use tokio::sync::{mpsc, oneshot};
 use warden_broker_proto::launch::call::CallAction;
 
@@ -61,6 +61,19 @@ fn too_large() -> Refused {
     let why = "a request of git can have 16 MiB: nothing was sent, and the approval can still be \
                used";
     Refused::Coded(StatusCode::PAYLOAD_TOO_LARGE, "too_large", why.to_owned())
+}
+
+/// The answer to a request below HTTP/1.1. There the end of the connection is the end of any answer,
+/// so one that was cut would look whole.
+fn no_last_chunk() -> Refused {
+    let why = "a fetch is answered only over HTTP/1.1, as nothing in an older version says that an \
+               answer was cut. The app, or a proxy between it and warden, used an older one: \
+               nothing was sent, and the approval can still be used";
+    Refused::Coded(
+        StatusCode::HTTP_VERSION_NOT_SUPPORTED,
+        "http_version",
+        why.to_owned(),
+    )
 }
 
 /// The answer to an app whose approval was spent and that got nothing of git, because of `e`.
@@ -155,6 +168,9 @@ pub(super) async fn use_fetch(
     lookups: &AppLookups,
     request: Request,
 ) -> Result<Response, Refused> {
+    if request.version() < Version::HTTP_11 {
+        return Err(no_last_chunk());
+    }
     let place = reserve(used, &approved.launch, USE_LIMIT)?;
     let (bytes, room) = bodies.read(&approved.launch, request).await?;
     let scope = approved.op.scope();

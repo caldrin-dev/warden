@@ -25,6 +25,7 @@ use crate::native::github::TOKEN as MINTED;
 mod cut;
 mod limits;
 mod refusals;
+mod wire;
 
 /// Asks which branches and tags there are.
 pub(super) const ADVERTISE: &[u8] = b"advertise";
