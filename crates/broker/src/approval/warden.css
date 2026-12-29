@@ -399,6 +399,14 @@ main.split>.col:last-child{position:sticky;bottom:0;margin:auto -20px -28px;
 .split .unseen+.call-length+.reason{margin-top:0}
 .split .unseen+.call-length+.reason>span{margin-bottom:0}
 }
+/* The message of a commit: its first line leads, and its lines end where it ends them. */
+.message{display:flex;flex-direction:column;gap:8px}
+.message>p,.message>ul{margin:0}
+.message>:not(.subject){font-size:16px;letter-spacing:normal;line-height:1.45}
+.message>ul{padding-left:1.2em;display:flex;flex-direction:column;gap:4px}
+.message .said{display:block}
+.message>.subject{font-weight:700}
+.split .reason>.no-message{color:var(--ink);font-size:inherit}
 /* Names too long for that: the decision follows everything else, and nothing is under it. */
 main.split.unpinned{display:flex;max-width:600px;min-height:0}
 main.split.unpinned>.col:last-child{position:static;max-height:none}

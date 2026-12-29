@@ -1,10 +1,21 @@
-//! What the owner is told of a signature on a commit: the whole commit object, or its size and its
-//! hash, and what a signature says and does not say.
+//! What the owner is told of a signature on a commit: its message and who made it, to read, and all of
+//! the commit object in the details, or its size and its hash, and what a signature says and does not
+//! say.
 
+use std::iter;
+
+use jiff::Timestamp;
+use jiff::tz::Offset;
 use warden_broker_proto::Goal;
 use warden_broker_proto::launch::call::{CallAccess, Shown};
 
-use super::{Body, Line, SESSION, Told, Unanswered, Unshown, Warning, permissions, project};
+use self::message::MESSAGE;
+use super::{Body, Line, Lines, SESSION, Told, Unanswered, Unshown, Warning, permissions, project};
+use crate::commit_signing::payload;
+
+mod message;
+
+pub(crate) use self::message::{Block, Message};
 
 /// What it is called in lists and notifications.
 pub(super) const SIGNATURE: &str = "commit signature";
@@ -74,17 +85,159 @@ pub(super) const UNCERTAIN: &str = "warden may have signed this commit, but it g
 pub(super) const NOT_SIGNED: &str = "The commit was not signed: one of warden's checks refused it, \
                                      or warden could not use its signing key.";
 
-/// What is told of `object`, which is signed with the key that has this `fingerprint`.
+/// Of a commit whose message is blank.
+const NO_MESSAGE: &str = "No message";
+
+/// Of one that follows no other.
+const FIRST: &str = "The first commit of a history";
+
+/// Who wrote it, and who made the commit of it.
+const AUTHOR: &str = "author";
+const COMMITTER: &str = "committer";
+
+/// The lines of a commit that no decision needs.
+const TREE: &str = "tree";
+const PARENT: &str = "parent";
+const AUTHOR_DATE: &str = "author date";
+const COMMITTER_DATE: &str = "committer date";
+
+/// A commit that is shown, read by the parser of what is signed from the text of exactly the bytes
+/// that are signed.
+pub(crate) struct Commit {
+    /// `None` if it is blank.
+    pub(crate) message: Option<Message>,
+    pub(crate) author: Line,
+    /// The committer, if that is not the author.
+    pub(crate) committer: Option<Line>,
+    /// What warden says of its parents and its committer.
+    pub(crate) notes: Vec<String>,
+    /// Its other parts, which a page has only in its details.
+    pub(crate) parts: Vec<Line>,
+    /// All of it, with each line feed written out.
+    pub(crate) whole: Line,
+}
+
+/// The name and the email address in the header `value`, and when that was.
+fn who_and_when(value: &str) -> (&str, &str) {
+    value
+        .rfind('>')
+        .and_then(|end| value.split_at_checked(end + 1))
+        .map_or((value, ""), |(who, when)| (who, when.trim_start()))
+}
+
+/// The date that git wrote as `when`, seconds and an offset, as it was on the clock there. Without a
+/// date for it, it stays as it is.
+fn date(when: &str) -> String {
+    let read = || {
+        let (seconds, zone) = when.split_once(' ')?;
+        let at = Timestamp::from_second(seconds.parse().ok()?).ok()?;
+        let (sign, digits) = zone.split_at_checked(1)?;
+        let (hours, minutes) = digits.split_at_checked(2)?;
+        let ahead = hours.parse::<i32>().ok()? * 3600 + minutes.parse::<i32>().ok()? * 60;
+        let offset = Offset::from_seconds(if sign == "-" { -ahead } else { ahead }).ok()?;
+        let clock = offset.to_datetime(at).strftime("%Y-%m-%d %H:%M:%S");
+        Some(format!("{clock} {zone}"))
+    };
+    read().unwrap_or_else(|| when.to_owned())
+}
+
+/// Each of the `headers`: its name, and its value without the space that git starts a further line of
+/// it with.
+fn each_header(headers: &str) -> Vec<(&str, String)> {
+    let mut found: Vec<(&str, String)> = Vec::new();
+    for line in headers.lines() {
+        if let (Some(more), Some((_, value))) = (line.strip_prefix(' '), found.last_mut()) {
+            value.push('\n');
+            value.push_str(more);
+        } else if let Some((name, value)) = line.split_once(' ') {
+            found.push((name, value.to_owned()));
+        }
+    }
+    found
+}
+
+impl Commit {
+    /// The commit that `text` is, which warden signs for `signer`, if it knows who that is.
+    fn of(text: &str, signer: Option<&str>) -> Option<Self> {
+        let parsed = payload::parse(text.as_bytes()).ok()?;
+        let (author, written) = who_and_when(&parsed.author);
+        let (committer, made) = who_and_when(&parsed.committer);
+        let mut notes = Vec::new();
+        match parsed.parents.len() {
+            0 => notes.push(FIRST.to_owned()),
+            1 => {}
+            merged => notes.push(format!("Merges {merged} commits")),
+        }
+        if let Some(signer) = signer.filter(|signer| *signer != committer) {
+            notes.push(format!(
+                "The committer is not {signer}, for whom Warden’s key signs."
+            ));
+        }
+        let parents = parsed.parents.iter().map(|id| (PARENT, id.clone()));
+        let parts = iter::once((TREE, parsed.tree.clone()))
+            .chain(parents)
+            .chain([(AUTHOR_DATE, date(written)), (COMMITTER_DATE, date(made))])
+            .chain(each_header(parsed.other_headers(text)));
+        Some(Self {
+            message: Message::of(parsed.message(text)),
+            author: Line::from_launcher(AUTHOR, author),
+            committer: (committer != author).then(|| Line::from_launcher(COMMITTER, committer)),
+            notes,
+            parts: parts
+                .map(|(what, value)| Line::from_launcher(what, &value))
+                .collect(),
+            whole: Line::from_launcher(COMMIT, text),
+        })
+    }
+
+    /// What stands for a message that is blank, in warden's words.
+    pub(crate) fn no_message() -> Line {
+        Line::said(MESSAGE, NO_MESSAGE)
+    }
+
+    /// Warden's lines of it for an approver device.
+    pub(super) fn say(&self, out: &mut Lines) {
+        if self.message.is_none() {
+            out.push_said(&Self::no_message());
+        }
+        for note in &self.notes {
+            out.say("detail", note);
+        }
+    }
+
+    /// The lines of the launcher's that a person needs to decide.
+    pub(super) fn quote(&self, out: &mut Lines) {
+        if let Some(message) = &self.message {
+            message.quote(out);
+        }
+        for line in iter::once(&self.author).chain(&self.committer) {
+            out.push_quoted(line);
+        }
+    }
+
+    /// The rest of them, as a page has them in its details.
+    pub(super) fn quote_details(&self, out: &mut Lines) {
+        for line in self.parts.iter().chain([&self.whole]) {
+            out.push_quoted(line);
+        }
+    }
+}
+
+/// What is told of `object`, which is signed with the key that has this `fingerprint`, for `signer`.
 pub(super) fn told(
     object: &Shown,
-    fingerprint: Option<&str>,
+    (fingerprint, signer): (Option<&str>, Option<&str>),
     access: &CallAccess,
     goal: &Goal,
 ) -> Told {
-    // An object always has bytes, so one without a text is hidden.
-    let (call, warning, body) = match &object.text {
-        Some(text) => (Some(Line::from_launcher(COMMIT, text)), None, None),
-        // Warden's line of the access says that it is a signature, and the launcher said no more.
+    let text = object.text.as_deref();
+    let commit = text.and_then(|text| Commit::of(text, signer));
+    let (call, warning, body) = match text {
+        // Nobody is asked about a text that is no commit. It would be shown as it is.
+        Some(text) if commit.is_none() => (Some(Line::from_launcher(COMMIT, text)), None, None),
+        Some(_) => (None, None, None),
+        // An object always has bytes, so one without a text is hidden. Warden's line of the access
+        // says that it is a signature, and the launcher said no more.
         None => (
             None,
             Some(Warning::Body(OBJECT_CLAIMED)),
@@ -92,6 +245,7 @@ pub(super) fn told(
         ),
     };
     Told {
+        commit,
         can: CAN_SIGN.to_owned(),
         warning,
         unseen: Some(SIGNS.to_owned()),

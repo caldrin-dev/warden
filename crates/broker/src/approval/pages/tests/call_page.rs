@@ -88,8 +88,9 @@ fn view_of(call: Call, repository: &str, label: SessionLabel, why: Goal) -> Pend
         Call::Commit { .. } => Some(commit::FINGERPRINT.to_owned()),
         Call::Github { .. } | Call::Fetch {} | Call::PushRefs {} | Call::Push { .. } => None,
     };
+    let signer = matches!(call, Call::Commit { .. }).then(|| commit::SIGNER.to_owned());
     let capacity = Reviews::default().reserve_app(&access.app, NOW, 1).unwrap();
-    let held = Arc::new(AppCall::new(op, call, address, NOW + 240, capacity));
+    let held = Arc::new(AppCall::new(op, call, address, signer, NOW + 240, capacity));
     let request = CreateRequest {
         goal: why,
         access: Access::Call(Box::new(access)),
@@ -246,7 +247,14 @@ fn lines_of(view: &PendingView) -> [Vec<(String, String)>; 2] {
         panic!("not a call");
     };
     let mut lines = Lines::default();
-    told(held.call(), held.address(), access, &view.request.goal).write(&mut lines);
+    told(
+        held.call(),
+        held.address(),
+        held.signer(),
+        access,
+        &view.request.goal,
+    )
+    .write(&mut lines);
     lines.parts()
 }
 
@@ -276,17 +284,25 @@ fn without_quoted(view: &PendingView, page: &str) -> String {
                      class=\"nowrap\">SHA-256</span> <code>{hash}</code></div>"
                 )
             });
+        let read = |value: &str| format!("<bdo class=\"said\" dir=\"ltr\">{value}</bdo>");
         let boxed = [
             unshown.unwrap_or_default(),
             format!("<bdi class=\"said\">{value}</bdi>"),
-            format!(
-                "<code class=\"request-bytes\"><bdo class=\"said\" dir=\"ltr\">{value}</bdo></code>"
-            ),
+            format!("<code class=\"request-bytes\">{}</code>", read(&value)),
+            read(&value),
+            format!("<code>{}</code>", read(&value)),
         ];
-        let found = boxed
+        let headed = boxed
             .iter()
             .filter(|boxed| !boxed.is_empty())
-            .map(|boxed| format!("{}{boxed}", heading(&label)))
+            .map(|boxed| format!("{}{boxed}", heading(&label)));
+        // The lines of a message are under one heading, and the page draws the start of an item.
+        let of_message = (label == commit::MESSAGE)
+            .then(|| [Some(&*value), value.strip_prefix("- ")])
+            .into_iter()
+            .flatten();
+        let found = headed
+            .chain(of_message.flatten().map(read))
             .find(|line| rest.contains(line));
         let found = found.unwrap_or_else(|| panic!("{label}: {value}: {rest}"));
         rest = rest.replacen(&found, "", 1);
@@ -476,9 +492,8 @@ fn a_long_call_scrolls_beside_its_decision() {
             "Command (from the launcher)<"
         } else {
             match name {
-                "approve-app-call-commit"
-                | "approve-app-call-commit-long"
-                | "approve-app-call-commit-merge" => "Commit (from the launcher)<",
+                "approve-app-call-commit-empty" => "Message<",
+                _ if name.starts_with("approve-app-call-commit") => "Message (from the launcher)<",
                 _ => "Call (from the launcher)<",
             }
         };
@@ -487,10 +502,7 @@ fn a_long_call_scrolls_beside_its_decision() {
             "approve-app-call-ssh"
             | "approve-app-call-ssh-input"
             | "approve-app-call-ssh-unshown" => ssh::RUNS,
-            "approve-app-call-commit"
-            | "approve-app-call-commit-long"
-            | "approve-app-call-commit-merge"
-            | "approve-app-call-commit-unshown" => commit::SIGNS,
+            _ if name.starts_with("approve-app-call-commit") => commit::SIGNS,
             "approve-app-call-ssh-long" => {
                 " as the user deploy_deploy_deploy_deploy_depl.</span></div>"
             }
@@ -509,7 +521,7 @@ fn a_long_call_scrolls_beside_its_decision() {
         let said = [after, said, &first].concat();
         assert_eq!(page.contains(&said), is_call, "{name}: {page}");
     }
-    assert_eq!(found, 25);
+    assert_eq!(found, 29);
     let (_, watched) = SCRIPT.split_once("const WARNINGS = ").unwrap();
     let (watched, _) = watched.split_once(';').unwrap();
     assert!(watched.contains(".call-length"), "{watched}");

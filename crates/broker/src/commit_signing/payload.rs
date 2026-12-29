@@ -77,9 +77,25 @@ pub struct ParsedCommit {
     /// The `encoding` header's value, if there is one: the encoding that git reads the headers and
     /// the message in to show them.
     pub encoding: Option<String>,
+    /// Offset of the line after the `committer` header.
+    after_committer: usize,
     /// Offset of the blank line that ends the headers. The signature header goes
     /// right there.
     pub(super) end_of_headers: usize,
+}
+
+impl ParsedCommit {
+    /// The headers after the `committer`, in `payload`, the text that this was read from: each on a
+    /// line of its own, and the rest of a long one on lines that start with a space.
+    pub(crate) fn other_headers<'a>(&self, payload: &'a str) -> &'a str {
+        let headers = payload.get(self.after_committer..self.end_of_headers);
+        headers.unwrap_or_default()
+    }
+
+    /// The message, in `payload`, the text that this was read from.
+    pub(crate) fn message<'a>(&self, payload: &'a str) -> &'a str {
+        payload.get(self.end_of_headers + 1..).unwrap_or_default()
+    }
 }
 
 fn is_object_id(text: &str, format: ObjectFormat) -> bool {
@@ -208,6 +224,7 @@ pub fn parse(payload: &[u8]) -> Result<ParsedCommit, PayloadRefusal> {
         author,
         committer,
         encoding,
+        after_committer: at,
         end_of_headers,
     })
 }

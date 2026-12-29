@@ -72,6 +72,9 @@ pub(crate) struct Destination {
     /// fingerprint of the key that signs, by the policy that `digest` is of. The page of a call of
     /// GitHub names no address: it is the same for every one.
     pub(crate) address: Option<String>,
+    /// For whom the key of a signature on a commit signs, if warden knows that. The approval is not
+    /// bound to it.
+    pub(crate) signer: Option<String>,
 }
 
 /// Where `call` on `repository` would go, by what the backend has now. A service must take the call:
@@ -96,6 +99,7 @@ pub(crate) async fn destination_to_ask(
             Ok(Destination {
                 digest: destination(api, &call.action(), &policy),
                 address: None,
+                signer: None,
             })
         }
         Call::Api {
@@ -114,6 +118,7 @@ pub(crate) async fn destination_to_ask(
             Ok(Destination {
                 digest: destination(api, &call.action(), &policy.destination_digest()),
                 address: Some(policy.origin.ascii_serialization()),
+                signer: None,
             })
         }
         Call::Ssh { target, user, .. } => {
@@ -122,14 +127,18 @@ pub(crate) async fn destination_to_ask(
             Ok(Destination {
                 digest: destination(api, &call.action(), &found.destination_digest()),
                 address: Some(host_and_port(&found.host, found.port)),
+                signer: None,
             })
         }
         Call::Commit { .. } => {
-            let policy = in_time(commit::policy(state)).await?;
+            let reading =
+                async { Ok((commit::policy(state).await?, commit::signer(state).await?)) };
+            let (policy, signer) = in_time(reading).await?;
             let policy = policy.ok_or(NoDestination::NoKey)?;
             Ok(Destination {
                 digest: destination(api, &call.action(), &policy.destination_digest()),
                 address: Some(policy.key_fingerprint),
+                signer,
             })
         }
     }

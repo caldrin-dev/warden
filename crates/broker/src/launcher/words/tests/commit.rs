@@ -7,6 +7,8 @@ use super::super::{
 use super::*;
 use warden_broker_proto::launch::call::CallAction;
 
+mod lines;
+
 const FINGERPRINT: &str = "SHA256:example/of+a+fingerprint";
 const SIGNS: &str = "Warden signs this commit. It does not check what the commit changes, and the \
                      signature is valid in any repository.";
@@ -33,7 +35,7 @@ fn commit(object: Shown) -> Call {
 fn assert_lines(call: &Call, said: &[(&str, &str)], quoted: &[(&str, &str)]) {
     let mut out = Lines::default();
     let goal = "fix the build".parse().unwrap();
-    told(call, Some(FINGERPRINT), &stored(call), &goal).write(&mut out);
+    told(call, Some(FINGERPRINT), None, &stored(call), &goal).write(&mut out);
     let owned = |lines: &[(&str, &str)]| -> Vec<(String, String)> {
         let owned = |(label, value): &(&str, &str)| ((*label).to_owned(), (*value).to_owned());
         lines.iter().map(owned).collect()
@@ -41,9 +43,10 @@ fn assert_lines(call: &Call, said: &[(&str, &str)], quoted: &[(&str, &str)]) {
     assert_eq!(out.parts(), [owned(said), owned(quoted)]);
 }
 
-/// All of it is one line, with each line feed written out. The key is warden's own word.
+/// Its message and its author come first, to read, and all of it last, on one line with each line
+/// feed written out. The key is warden's own word.
 #[test]
-fn a_commit_is_whole_and_says_first_what_is_not_checked() {
+fn a_commit_is_read_first_and_whole_last() {
     let call = commit(Shown::of(object("Fix the build\n\nIt was red.").as_bytes()));
     let who = "Builder <builder@example.com> 1800000000 +0000";
     let whole = format!(
@@ -63,9 +66,25 @@ fn a_commit_is_whole_and_says_first_what_is_not_checked() {
             ("detail", ONCE),
         ],
         &[
-            ("commit (from the launcher)", &whole),
+            ("message (from the launcher)", "Fix the build"),
+            ("message (from the launcher)", "It was red."),
+            (
+                "author (from the launcher)",
+                "Builder <builder@example.com>",
+            ),
             ("session (from the launcher)", "fix the build"),
             ("project (from the launcher)", "service"),
+            ("tree (from the launcher)", &"1a".repeat(20)),
+            ("parent (from the launcher)", &"2b".repeat(20)),
+            (
+                "author date (from the launcher)",
+                "2027-01-15 08:00:00 +0000",
+            ),
+            (
+                "committer date (from the launcher)",
+                "2027-01-15 08:00:00 +0000",
+            ),
+            ("commit (from the launcher)", &whole),
         ],
     );
 }

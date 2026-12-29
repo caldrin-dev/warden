@@ -6,7 +6,7 @@ use warden_broker_proto::launch::call::{Call, Shown};
 
 use crate::AppState;
 use crate::commit_signing::payload::{self, ParsedCommit};
-use crate::policy::{CommitSigningPolicy, PolicyError};
+use crate::policy::{CommitSigner, CommitSigningPolicy, PolicyError};
 use crate::upstream::failure::Failure;
 
 /// The key that warden signs commits with, if there is one that it can use for nothing else.
@@ -23,6 +23,19 @@ pub(super) async fn policy(state: &AppState) -> Result<Option<CommitSigningPolic
             tracing::warn!(error = %e, "no commit is signed for a launcher");
             Ok(None)
         }
+        Err(e) => Err(e),
+    }
+}
+
+/// The name and the email address for whom that key signs, as a commit has them, if its item says so.
+///
+/// # Errors
+/// Those of the backend.
+pub(super) async fn signer(state: &AppState) -> Result<Option<String>, PolicyError> {
+    match state.backend.commit_signer().await {
+        Ok(CommitSigner { name, email, .. }) => Ok(Some(format!("{name} <{email}>"))),
+        // The registration of a launch logs why.
+        Err(PolicyError::NoCommitSigningKey | PolicyError::CommitSigningKey(_)) => Ok(None),
         Err(e) => Err(e),
     }
 }

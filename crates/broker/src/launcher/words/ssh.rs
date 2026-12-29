@@ -88,6 +88,7 @@ pub(super) fn told(
         details.push(NO_INPUT);
     }
     Told {
+        commit: None,
         can: modify(SSH_MODIFIES),
         warning: is_hidden(stdin).then_some(Warning::Body(INPUT_CLAIMED)),
         unseen: Some(format!(

@@ -25,7 +25,7 @@ fn ssh(command: &str, stdin: Shown) -> Call {
 fn assert_lines(call: &Call, said: &[(&str, &str)], quoted: &[(&str, &str)]) {
     let mut out = Lines::default();
     let goal = "fix the build".parse().unwrap();
-    told(call, Some(ADDRESS), &stored(call), &goal).write(&mut out);
+    told(call, Some(ADDRESS), None, &stored(call), &goal).write(&mut out);
     let owned = |lines: &[(&str, &str)]| -> Vec<(String, String)> {
         let owned = |(label, value): &(&str, &str)| ((*label).to_owned(), (*value).to_owned());
         lines.iter().map(owned).collect()
@@ -79,7 +79,7 @@ fn a_command_of_several_lines_is_whole_and_on_one_line() {
     let long = "a".repeat(32 * 1024);
     let call = ssh(&long, Shown::of(b""));
     let goal = "fix the build".parse().unwrap();
-    let shown = told(&call, Some(ADDRESS), &stored(&call), &goal).call;
+    let shown = told(&call, Some(ADDRESS), None, &stored(&call), &goal).call;
     assert_eq!(shown.unwrap().value, long);
 }
 

@@ -19,6 +19,7 @@ mod outcome;
 mod service;
 mod ssh;
 
+pub(crate) use commit::{Block, Commit, Message};
 pub(crate) use outcome::{
     CALL_NOT_PREPARED, READY_UNREAD, UNANSWERED_CALL, Unanswered, and_ask_again, has_status,
     not_prepared, not_sent, nothing, unanswered, uncertain,
@@ -543,9 +544,10 @@ pub(crate) struct Told {
     pub(crate) details: Vec<&'static str>,
     pub(crate) project: Line,
     pub(crate) session: Line,
-    /// The method, the path and the query, or what is asked of git, or all of a command or a commit.
-    /// `None` for a commit that was not given, of which `body` has all that the launcher said.
+    /// The method, the path and the query, or what is asked of git, or all of a command. `None` for a
+    /// commit, which `commit` has. Of one that was not given, `body` has all that the launcher said.
     pub(crate) call: Option<Line>,
+    pub(crate) commit: Option<Commit>,
     /// Between which commits a push moves its branch.
     pub(crate) commits: Vec<Line>,
     /// Each header that a service gets from the launcher.
@@ -567,6 +569,7 @@ impl Told {
             project,
             session,
             call,
+            commit,
             commits,
             headers,
             body,
@@ -578,6 +581,9 @@ impl Told {
         if let Some(warning) = warning {
             out.say("warning", warning.text());
         }
+        if let Some(commit) = commit {
+            commit.say(out);
+        }
         if let Permissions::Read(line) = permissions {
             out.push_said(line);
         }
@@ -588,6 +594,9 @@ impl Told {
             out.say("detail", detail);
         }
         // In the order of the approval page: the device signs over its text.
+        if let Some(commit) = commit {
+            commit.quote(out);
+        }
         let named = call.iter().chain([session, project]);
         for line in named.chain(commits).chain(headers) {
             out.push_quoted(line);
@@ -600,13 +609,22 @@ impl Told {
         if let Permissions::Claimed(line) = permissions {
             out.push_quoted(line);
         }
+        if let Some(commit) = commit {
+            commit.quote_details(out);
+        }
     }
 }
 
 /// What is told of `call`, which its request stores as `access` and which goes to `address`, if it
-/// has one, or is signed with the key that `address` is the fingerprint of. `goal` is that of its
-/// request, by which the launcher names its session.
-pub(crate) fn told(call: &Call, address: Option<&str>, access: &CallAccess, goal: &Goal) -> Told {
+/// has one, or is signed for `signer` with the key that `address` is the fingerprint of. `goal` is
+/// that of its request, by which the launcher names its session.
+pub(crate) fn told(
+    call: &Call,
+    address: Option<&str>,
+    signer: Option<&str>,
+    access: &CallAccess,
+    goal: &Goal,
+) -> Told {
     let (method, path, query, right, body) = match call {
         Call::Github {
             method,
@@ -629,7 +647,7 @@ pub(crate) fn told(call: &Call, address: Option<&str>, access: &CallAccess, goal
             command,
             stdin,
         } => return ssh::told((target, user), address, access, goal, (command, stdin)),
-        Call::Commit { object } => return commit::told(object, address, access, goal),
+        Call::Commit { object } => return commit::told(object, (address, signer), access, goal),
         Call::Push { old, new, pack, .. } => {
             let (old, details): (_, &[_]) = if is_no_commit(old) {
                 (NO_COMMIT, &[PUSH_CREATES, PUSH_CHECKED])
@@ -677,6 +695,7 @@ pub(crate) fn told(call: &Call, address: Option<&str>, access: &CallAccess, goal
             CALL,
             &format!("{method} {path}{mark}{query}"),
         )),
+        commit: None,
         commits: Vec::new(),
         headers: Vec::new(),
         body: body_of(BODY, body, Line::json_from_launcher),
@@ -742,6 +761,7 @@ fn told_git(
     details: &[&'static str],
 ) -> Told {
     Told {
+        commit: None,
         can: modifies(access, None).unwrap_or_else(|| READ_ONLY.to_owned()),
         warning: None,
         unseen: Some(unseen.to_owned()),

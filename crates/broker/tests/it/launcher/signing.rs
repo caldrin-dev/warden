@@ -308,6 +308,30 @@ async fn a_commit_in_another_encoding_is_not_signed() {
     assert_signed(&answer, &bytes, &broker.backend.commit_signing_public_key());
 }
 
+/// The page compares the committer with the one that warden's own item names, if it names any.
+#[tokio::test]
+async fn the_owner_is_told_that_the_committer_is_not_the_signer() {
+    let broker = TestBroker::new().await;
+    let (_launcher, launch) = signer(&broker).await;
+    let other =
+        "The committer is not Release Bot &lt;bot@example.com&gt;, for whom Warden’s key signs.";
+    for (tagger, is_said) in [
+        (None, false),
+        (Some(("Builder", "builder@example.com")), false),
+        (Some(("Release Bot", "bot@example.com")), true),
+    ] {
+        if let Some((name, email)) = tagger {
+            broker.backend.set_commit_tagger(name, email);
+        }
+        let (asked, _) = a_commit(&launch);
+        let (_, link) = wait_for_owner(&broker, &launch, &asked).await;
+        let page = broker.get(&format!("/approve/{link}")).await.body;
+        assert!(page.contains("Fix the build"), "{page}");
+        assert_eq!(page.contains(other), is_said, "{tagger:?}: {page}");
+        assert_eq!(page.contains("for whom Warden’s key"), is_said, "{page}");
+    }
+}
+
 /// The page and what refreshes it say the same of one that is approved.
 #[tokio::test]
 async fn access_does_not_say_that_a_signature_is_sent() {

@@ -40,7 +40,14 @@ fn stored(call: &Call) -> CallAccess {
 /// The lines of `call`, those of warden and those of the launcher.
 fn of(call: &Call) -> [Vec<(String, String)>; 2] {
     let mut out = Lines::default();
-    told(call, None, &stored(call), &"fix the build".parse().unwrap()).write(&mut out);
+    told(
+        call,
+        None,
+        None,
+        &stored(call),
+        &"fix the build".parse().unwrap(),
+    )
+    .write(&mut out);
     out.parts()
 }
 
