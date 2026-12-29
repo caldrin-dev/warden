@@ -9,6 +9,7 @@ use super::*;
 
 mod changed;
 mod decided;
+mod device;
 
 /// How many calls the ledger has.
 async fn stored(broker: &TestBroker) -> i64 {

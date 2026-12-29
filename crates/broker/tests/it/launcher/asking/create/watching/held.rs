@@ -47,11 +47,9 @@ async fn only_the_page_and_the_passkey_approve_a_held_call() {
     assert!(finish.status.is_client_error(), "{}", finish.body);
 
     let display = show(&broker, &screen, &request).await;
-    refused(&display, StatusCode::CONFLICT, "needs_passkey");
-    let why = "the call of a launcher is approved only with the passkey for now";
-    assert!(display.body.contains(why), "{}", display.body);
-    // A device gets no challenge without that display. The IDs of these two are made up, so they
-    // only show that the routes refuse what they never gave out.
+    assert_eq!(display.status, StatusCode::OK, "{}", display.body);
+    // The IDs of these two are made up, so they only show that the routes refuse what they never
+    // gave out.
     let digest = Digest::of(b"a display");
     let asked = json!({"device": Id::random(), "request": request, "window": "15m",
                        "scope": "once", "display": digest});

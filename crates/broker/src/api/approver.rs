@@ -22,7 +22,7 @@ use crate::approver::display::{Display, NeedsPasskey, NoDisplay, display};
 use crate::approver::enrolment::{EnrolmentError, Progress, label_shown};
 use crate::approver::{self, ReceiptKey, store};
 use crate::identity::{ApprovalScreen, WithRole};
-use crate::requests::{ActingApp, CLOCK_WRONG, Destination, PendingView, RequestError};
+use crate::requests::{ActingApp, CLOCK_WRONG, PendingView, RequestError};
 
 mod decision;
 
@@ -263,9 +263,6 @@ async fn described(state: &AppState, id: &Id) -> Result<(PendingView, Display), 
         let why = format!("{why}: open the request on the approval page");
         Refused::Coded(StatusCode::CONFLICT, "needs_passkey", why)
     };
-    if matches!(view.destination, Destination::Call(_)) {
-        return Err(needs_passkey(NeedsPasskey::AppCall));
-    }
     let shown = display(&view).map_err(|why| match why {
         NoDisplay::NeedsPasskey(why) => needs_passkey(why),
         NoDisplay::Inconsistent => {

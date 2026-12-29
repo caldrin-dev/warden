@@ -27,18 +27,18 @@ pub(crate) use self::refuses::refused_by_device;
 const SETUP: &str = "build-agent";
 /// Who asks for access.
 const AGENT: &str = "bot";
-const DECISIONS: &str = "/v1/approver/decisions";
+pub(crate) const DECISIONS: &str = "/v1/approver/decisions";
 
 /// An approver device that the owner enrolled, and what it knows of the broker.
-struct Phone {
-    key: SoftDevice,
-    id: Id,
+pub(crate) struct Phone {
+    pub(crate) key: SoftDevice,
+    pub(crate) id: Id,
     receipt: VerifyingKey,
 }
 
 impl Phone {
     /// A new one, enrolled through `app`. The notification about it is taken.
-    async fn enrol(broker: &TestBroker, app: &TrustedAppKey) -> Self {
+    pub(crate) async fn enrol(broker: &TestBroker, app: &TrustedAppKey) -> Self {
         let key = SoftDevice::new();
         let started = key.wait_for_owner(broker, app).await;
         let confirmed = broker.confirm_device(&key.code(&started)).await;
@@ -73,14 +73,14 @@ async fn waiting(broker: &TestBroker, goal: &str, window: Window) -> (Id, String
 /// A challenge that the broker gave, and the lines that the approver device signs under it, but
 /// for the time.
 #[derive(Clone)]
-struct Begun {
-    id: String,
+pub(crate) struct Begun {
+    pub(crate) id: String,
     lines: Vec<(&'static str, String)>,
 }
 
 impl Begun {
     /// The same with `value` in the line `name`.
-    fn with(&self, name: &str, value: &str) -> Self {
+    pub(crate) fn with(&self, name: &str, value: &str) -> Self {
         let mut changed = self.clone();
         let found = changed.lines.iter_mut().find(|(line, _)| *line == name);
         let (_, old) = found.unwrap();
@@ -95,7 +95,7 @@ impl Begun {
     }
 
     /// The message that an approver device signs at `signed_at`.
-    fn message(&self, signed_at: i64) -> String {
+    pub(crate) fn message(&self, signed_at: i64) -> String {
         let mut message = "warden-device-decision-v1\n".to_owned();
         for (name, value) in &self.lines {
             writeln!(message, "{name}: {value}").unwrap();
@@ -106,7 +106,7 @@ impl Begun {
 }
 
 /// What `phone` signs to approve `request` for `window`, once it showed the request.
-async fn begin(
+pub(crate) async fn begin(
     broker: &TestBroker,
     app: &TrustedAppKey,
     phone: &Phone,
@@ -139,7 +139,7 @@ async fn begin(
 
 /// Send the signature of `message`, by `signer`, under the challenge `begun`, signed at
 /// `signed_at` by its own word.
-async fn send(
+pub(crate) async fn send(
     broker: &TestBroker,
     app: &TrustedAppKey,
     begun: &Begun,
@@ -153,7 +153,7 @@ async fn send(
 }
 
 /// Approve what `begun` is about, now.
-async fn decide(
+pub(crate) async fn decide(
     broker: &TestBroker,
     app: &TrustedAppKey,
     phone: &Phone,
@@ -166,7 +166,7 @@ async fn decide(
 /// The receipt in `answer`, which has to be the broker's about the decision `begun` of `phone`,
 /// and what the owner is told.
 #[track_caller]
-fn receipt(phone: &Phone, begun: &Begun, answer: &TestResponse) -> (String, String) {
+pub(crate) fn receipt(phone: &Phone, begun: &Begun, answer: &TestResponse) -> (String, String) {
     let answer = shown(answer);
     let receipt = text(&answer, "receipt").to_owned();
     let signature = STANDARD.decode(text(&answer, "signature")).unwrap();
@@ -188,7 +188,7 @@ fn receipt(phone: &Phone, begun: &Begun, answer: &TestResponse) -> (String, Stri
 
 /// `answer` says, signed, that the decision approved nothing, and why.
 #[track_caller]
-fn assert_refused_with(phone: &Phone, begun: &Begun, answer: &TestResponse, why: &str) {
+pub(crate) fn assert_refused_with(phone: &Phone, begun: &Begun, answer: &TestResponse, why: &str) {
     let (receipt, told) = receipt(phone, begun, answer);
     for (name, value) in [("outcome", "refused"), ("rule", "none"), ("until", "none")] {
         assert_eq!(line(&receipt, name), value, "{receipt}");
@@ -231,7 +231,7 @@ async fn app_id(broker: &TestBroker, name: &str) -> Id {
 }
 
 /// `n` bytes of an ID, a digest or a challenge that nobody has, in hex.
-fn some_hex(n: usize) -> String {
+pub(crate) fn some_hex(n: usize) -> String {
     hex::encode(&SoftDevice::new().nonce[..n])
 }
 
