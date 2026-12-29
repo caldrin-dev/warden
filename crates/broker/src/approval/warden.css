@@ -393,12 +393,15 @@ main.split>.col:last-child{position:sticky;bottom:0;margin:auto -20px -28px;
 /* That the content of a call is not shown, and that there is more below: close together, so that the
    call is in view under both at 320 x 568. */
 @media (max-height:700px){
-.split .unseen,.split .unseen+.call-length{line-height:1.3}
-.split .unseen+.call-length{margin-top:-5px}
+.split .unseen,.split .unseen+.call-length,.split .not-signer+.call-length{line-height:1.3}
+.split .unseen+.call-length,.split .not-signer+.call-length{margin-top:-5px}
 /* So that two lines of a command are in view there. */
-.split .unseen+.call-length+.reason{margin-top:0}
-.split .unseen+.call-length+.reason>span{margin-bottom:0}
+.split .unseen+.call-length+.reason,.split .not-signer+.call-length+.reason{margin-top:0}
+.split .unseen+.call-length+.reason>span,.split .not-signer+.call-length+.reason>span{margin-bottom:0}
 }
+/* That warden does not sign for the committer of a commit: a warning of its own among the parts of
+   the page, and small, so that the message is in view under it. */
+.warning.not-signer{margin:0;width:auto;max-width:none;padding:6px 10px;font-size:14px;line-height:1.3}
 /* The message of a commit: its first line leads, and its lines end where it ends them. */
 .message{display:flex;flex-direction:column;gap:8px}
 .message>p,.message>ul{margin:0}

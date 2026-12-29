@@ -32,9 +32,11 @@ fn message_of(message: &str) -> Vec<String> {
 
 /// What warden says of the commit alone.
 fn notes(text: &str, signer: Option<&str>) -> Vec<String> {
-    let [said, _] = lines_of(text, signer);
+    let [said, quoted] = lines_of(text, signer);
     let of_every_commit = [SIGNS, MEANING, CLAIMS, ONCE];
-    let notes = labelled(&said, "detail").into_iter();
+    let notes = labelled(&said, "detail")
+        .into_iter()
+        .chain(labelled(&quoted, "detail"));
     notes
         .filter(|note| !of_every_commit.contains(note))
         .map(str::to_owned)
@@ -221,6 +223,41 @@ fn a_merge_and_a_first_commit_are_said_in_words() {
         let text = with_headers(&[&*parents, &who].concat());
         assert_eq!(notes(&text, Some(WHO)), said);
     }
+}
+
+/// The device signs over its text, so warden's lines of a commit stand where the page has them: the
+/// committer for whom it does not sign before the message, and the rest after who made it.
+#[test]
+fn wardens_notes_of_a_commit_stand_where_a_person_reads_them() {
+    let text = with_headers(&format!(
+        "parent {ID}\nparent {ID}\nauthor {WHO} 1800000000 +0000\ncommitter {WHO} 1800000000 \
+         +0000\nmergetag object {ID}\n type commit\n tag v1\n"
+    ));
+    let [said, quoted] = lines_of(&text, Some(BOT));
+    let at = |lines: &[(String, String)], value: &str| {
+        let found = lines.iter().position(|(_, line)| line.starts_with(value));
+        found.unwrap_or_else(|| panic!("{value}: {lines:?}"))
+    };
+    let signs = at(&said, "Warden signs this commit.");
+    assert_eq!(at(&said, "The committer is not "), signs + 1);
+    let lines: Vec<_> = quoted
+        .iter()
+        .take(5)
+        .map(|(label, value)| (label.as_str(), value.as_str()))
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            ("message (from the launcher)", "Fix the build"),
+            ("author (from the launcher)", WHO),
+            ("detail", "Merges 2 commits"),
+            (
+                "detail",
+                "This commit carries the tag that it merged. It is in Details."
+            ),
+            ("session (from the launcher)", "fix the build"),
+        ]
+    );
 }
 
 /// None of these is in view before the details are open.

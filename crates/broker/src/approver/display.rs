@@ -271,6 +271,11 @@ impl Lines {
         push_line(&mut self.agent, line);
     }
 
+    /// A line of warden's that has its place among the launcher's, as a page has it.
+    pub(crate) fn say_among_quoted(&mut self, label: &'static str, value: &str) {
+        push_line(&mut self.agent, &Line::said(label, value));
+    }
+
     /// A line of what the asker wrote.
     pub(crate) fn quote(&mut self, what: &'static str, value: impl AsRef<str>) {
         self.quote_as(Form::Plain, what, value.as_ref());

@@ -55,7 +55,7 @@ LARGE = 1.5
 # The names of the warnings that are out of sight although a button that approves is not.
 UNSEEN = """() => {
   const WARNINGS = '.danger-note, .badge.modify, .sensitive-line, .sensitive-note[role="note"], .replaces, '
-    + '.app-key, .app-standing, .call-length';
+    + '.app-key, .app-standing, .call-length, .not-signer';
   const seen = (node, points) => {
     const box = node.getBoundingClientRect();
     return points.every(([x, y]) => {
@@ -91,7 +91,7 @@ UNSAID = """() => {
   const atEnd = document.querySelector('.call-length .at-end');
   const wrong = [];
   const parts = [...end.parentElement.children].filter((part) =>
-    part.matches('.field, .danger-note, .badge') && part !== notice && part.checkVisibility());
+    part.matches('.field, .danger-note, .badge, .not-signer') && part !== notice && part.checkVisibility());
   const out = parts.filter((part) => box(part).bottom > fold).map((part) => part.innerText);
   if (out.length && !(shows(notice) && (!pinned || box(notice).bottom <= fold))) wrong.push(['nothing says that this is out of sight', out]);
   if (!out.length && shows(notice)) wrong.push('it says that there is more, and there is not');
@@ -243,8 +243,11 @@ COMMIT = """(large) => {
   const unshown = part('Commit (from the launcher)');
   const note = (said) => parts.some((node) => said.test(node.textContent));
   const merges = note(/^Merges \\d+ commits$/);
-  const kind = unshown ? 'not shown' : blank ? 'without a message' : merges ? 'of a merge'
-    : note(/^The committer is not .+, for whom Warden’s key signs\\.$/) ? 'not for the signer'
+  const notSigner = document.querySelector('#approval > .col > .not-signer');
+  const kind = unshown ? 'not shown' : blank ? 'without a message'
+    : note(/^This commit carries the tag that it merged\\. It is in Details\\.$/) ? 'with a merged tag'
+    : merges ? 'of a merge'
+    : /^The committer is not .+, for whom Warden’s key signs\\.$/.test(notSigner?.textContent ?? '') ? 'not for the signer'
     : part('Committer (from the launcher)') ? 'by another committer'
     : message?.querySelector('li') ? 'with a list' : 'shown';
   const wrong = [];
@@ -293,8 +296,8 @@ COMMIT = """(large) => {
 }"""
 
 # What `COMMIT` has to find at least one page of.
-COMMIT_KINDS = ("shown", "with a list", "of a merge", "by another committer", "not for the signer",
-                "without a message", "not shown")
+COMMIT_KINDS = ("shown", "with a list", "of a merge", "with a merged tag", "by another committer",
+                "not for the signer", "without a message", "not shown")
 
 
 # The parts of the call of which the pinned panel hides a first line although something of them shows

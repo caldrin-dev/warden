@@ -56,10 +56,19 @@ fn permissions(permissions: &Permissions, address: Option<&Line>, details: &[&st
 /// Says that a part of the call is out of sight beside the buttons. Only the script can tell, so
 /// it is on every page until the script finds all of the call in view. The script also shows where
 /// the buttons are once it has them follow the call.
-fn more_below() -> Html {
+fn more_below(access: &CallAccess) -> Html {
+    let of = match access.action {
+        CallAction::Commit {} => "commit",
+        CallAction::Github { .. }
+        | CallAction::Fetch {}
+        | CallAction::PushRefs {}
+        | CallAction::Push { .. }
+        | CallAction::Api { .. }
+        | CallAction::Ssh { .. } => "call",
+    };
     html! {
         div.field.target.call-length {
-            strong { "There is more of this call below. Scroll to read it." }
+            strong { "There is more of this " (of) " below. Scroll to read it." }
             span.at-end hidden { "Deny and Approve once are at the end." }
         }
     }
@@ -185,7 +194,10 @@ pub(super) fn request(access: &CallAccess, held: &AppCall, goal: &Goal) -> Html 
     html! {
         (app_call::warning(access, Some(held.call())))
         @if let Some(unseen) = unseen { div.field.target.unseen { span { (unseen) } } }
-        (more_below())
+        @if let Some(said) = commit.as_ref().and_then(|commit| commit.not_signer.as_ref()) {
+            p.warning.not-signer { (said) }
+        }
+        (more_below(access))
         @if let Some(call) = &call { (sent(call)) }
         @if let Some(commit) = &commit { (commit_to_read(commit)) }
         @if let Some(warning) = &warning { (danger(warning)) }

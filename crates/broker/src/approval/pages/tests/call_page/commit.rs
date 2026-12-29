@@ -88,9 +88,21 @@ fn merge() -> Call {
     ))
 }
 
+/// A merge of a tag, which git writes into the commit.
+fn merged_tag() -> Call {
+    let [first, second] = ["2b".repeat(20), "3c".repeat(20)];
+    let object = written(&[&first, &second], [SIGNER; 2], "Merge the tag v1").replacen(
+        "\n\n",
+        &format!("\nmergetag object {second}\n type commit\n tag v1\n \n Release\n\n"),
+        1,
+    );
+    shown(&object)
+}
+
 /// The commits that an approver device can show.
-pub(super) fn calls() -> [Call; 8] {
+pub(super) fn calls() -> [Call; 9] {
     [
+        merged_tag(),
         commit("Fix the build"),
         commit("Fix <b>the</b> build"),
         long(),
@@ -109,6 +121,7 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
         ("approve-app-call-commit-long", of(long())),
         ("approve-app-call-commit-list", of(list())),
         ("approve-app-call-commit-merge", of(merge())),
+        ("approve-app-call-commit-mergetag", of(merged_tag())),
         (
             "approve-app-call-commit-committer",
             of(made_by([OTHER, SIGNER], "Fix the build")),
@@ -202,6 +215,40 @@ fn the_page_of_a_signature_begins_with_what_a_person_reads() {
     }
 }
 
+/// Warden's own lines of a commit stand where a person looks: a committer for whom it does not sign
+/// right under the badge's line, and the rest after who made it.
+#[test]
+fn wardens_notes_of_a_commit_are_in_the_first_view() {
+    let not_signer = format!(
+        "<p class=\"warning not-signer\">The committer is not {}, for whom Warden’s key signs.</p>",
+        escaped(SIGNER)
+    );
+    let signer_page = page_of(&view(made_by([OTHER; 2], "Fix the build"))).into_string();
+    let (first, _) = first_view_and_details(&signer_page);
+    assert_in_order(
+        first,
+        &[
+            &[SIGNS, &not_signer].concat(),
+            "There is more of this commit below.",
+            "<span>Message (from the launcher)</span>",
+            "<span>Session (from the launcher)</span>",
+        ],
+    );
+
+    let page = page_of(&view(merged_tag())).into_string();
+    let (first, _) = first_view_and_details(&page);
+    assert_in_order(
+        first,
+        &[
+            "<span>Author (from the launcher)</span>",
+            "<span>Merges 2 commits</span>",
+            "<span>This commit carries the tag that it merged. It is in Details.</span>",
+            "<span>Session (from the launcher)</span>",
+        ],
+    );
+    assert!(!page.contains("not-signer"), "{page}");
+}
+
 /// The form is the page's, and nothing of the text is one.
 #[test]
 fn a_message_is_set_as_paragraphs_and_a_list() {
@@ -242,17 +289,32 @@ fn a_message_is_set_as_paragraphs_and_a_list() {
     }
 }
 
-/// The device signs over its text, so the launcher's lines come in the order of the page.
+/// The device signs over its text, so its lines of a commit, warden's notes too, come in the order
+/// of the page. What every commit has in the page's details is left aside.
 #[test]
 fn the_page_and_an_approver_device_have_a_commit_in_one_order() {
+    let of_details = [
+        "The signature says",
+        "The author, the committer",
+        "Warden checks that this is",
+    ];
     for call in calls() {
         let view = view(call);
-        let [_, quoted] = lines_of(&view);
+        let [said, quoted] = lines_of(&view);
         let page = page_of(&view).into_string();
         let mut rest = page.as_str();
         let mut above = String::new();
-        for (label, value) in quoted {
-            if label != above || label.starts_with("parent") {
+        let read = said
+            .into_iter()
+            .chain(quoted)
+            .skip_while(|(_, value)| !value.starts_with("Warden signs this commit."))
+            .filter(|(label, value)| match label.as_str() {
+                "detail" => !of_details.iter().any(|start| value.starts_with(start)),
+                "message" => true,
+                label => label.ends_with(" (from the launcher)"),
+            });
+        for (label, value) in read {
+            if label != "detail" && (label != above || label.starts_with("parent")) {
                 let part = heading(&label);
                 let (_, after) = rest
                     .split_once(&part)

@@ -91,6 +91,10 @@ const NO_MESSAGE: &str = "No message";
 /// Of one that follows no other.
 const FIRST: &str = "The first commit of a history";
 
+/// The header with which git writes a tag that a commit merged, and what is said of one with it.
+const MERGED_TAG: &str = "mergetag";
+const CARRIES_TAG: &str = "This commit carries the tag that it merged. It is in Details.";
+
 /// Who wrote it, and who made the commit of it.
 const AUTHOR: &str = "author";
 const COMMITTER: &str = "committer";
@@ -109,7 +113,9 @@ pub(crate) struct Commit {
     pub(crate) author: Line,
     /// The committer, if that is not the author.
     pub(crate) committer: Option<Line>,
-    /// What warden says of its parents and its committer.
+    /// That its committer is not the one for whom warden signs, which comes before all of it.
+    pub(crate) not_signer: Option<String>,
+    /// What warden says of it after who made it: of its parents, and of a tag that it carries.
     pub(crate) notes: Vec<String>,
     /// Its other parts, which a page has only in its details.
     pub(crate) parts: Vec<Line>,
@@ -168,20 +174,23 @@ impl Commit {
             1 => {}
             merged => notes.push(format!("Merges {merged} commits")),
         }
-        if let Some(signer) = signer.filter(|signer| *signer != committer) {
-            notes.push(format!(
-                "The committer is not {signer}, for whom Warden’s key signs."
-            ));
+        let headers = each_header(parsed.other_headers(text));
+        if headers.iter().any(|(name, _)| *name == MERGED_TAG) {
+            notes.push(CARRIES_TAG.to_owned());
         }
+        let not_signer = signer
+            .filter(|signer| *signer != committer)
+            .map(|signer| format!("The committer is not {signer}, for whom Warden’s key signs."));
         let parents = parsed.parents.iter().map(|id| (PARENT, id.clone()));
         let parts = iter::once((TREE, parsed.tree.clone()))
             .chain(parents)
             .chain([(AUTHOR_DATE, date(written)), (COMMITTER_DATE, date(made))])
-            .chain(each_header(parsed.other_headers(text)));
+            .chain(headers);
         Some(Self {
             message: Message::of(parsed.message(text)),
             author: Line::from_launcher(AUTHOR, author),
             committer: (committer != author).then(|| Line::from_launcher(COMMITTER, committer)),
+            not_signer,
             notes,
             parts: parts
                 .map(|(what, value)| Line::from_launcher(what, &value))
@@ -195,23 +204,27 @@ impl Commit {
         Line::said(MESSAGE, NO_MESSAGE)
     }
 
-    /// Warden's lines of it for an approver device.
+    /// Warden's lines of it that an approver device has before the launcher's.
     pub(super) fn say(&self, out: &mut Lines) {
+        if let Some(said) = &self.not_signer {
+            out.say("detail", said);
+        }
         if self.message.is_none() {
             out.push_said(&Self::no_message());
         }
-        for note in &self.notes {
-            out.say("detail", note);
-        }
     }
 
-    /// The lines of the launcher's that a person needs to decide.
+    /// The lines that a person needs to decide, after those: what the launcher wrote of it, and
+    /// what warden says of it after who made it.
     pub(super) fn quote(&self, out: &mut Lines) {
         if let Some(message) = &self.message {
             message.quote(out);
         }
         for line in iter::once(&self.author).chain(&self.committer) {
             out.push_quoted(line);
+        }
+        for note in &self.notes {
+            out.say_among_quoted("detail", note);
         }
     }
 

@@ -271,7 +271,8 @@ fn heading(label: &str) -> String {
 fn without_quoted(view: &PendingView, page: &str) -> String {
     let [_, quoted] = lines_of(view);
     let mut rest = page.to_owned();
-    for (label, value) in quoted {
+    // Of a commit, warden's notes on it stand among the launcher's lines, and have no box.
+    for (label, value) in quoted.into_iter().filter(|(label, _)| label != "detail") {
         assert!(label.ends_with(" (from the launcher)"), "{label}");
         let value = escaped(&value);
         // What is not shown has only its size and its hash as code.
@@ -479,9 +480,20 @@ fn the_page_has_its_lines_in_their_order() {
 /// finds that there is not. The panel stays pinned whatever the length of the call.
 #[test]
 fn a_long_call_scrolls_beside_its_decision() {
-    let said = "<div class=\"field target call-length\"><strong>There is more of this call \
-                below. Scroll to read it.</strong><span class=\"at-end\" hidden>Deny and Approve \
-                once are at the end.</span></div>";
+    let said = |of: &str| {
+        format!(
+            "<div class=\"field target call-length\"><strong>There is more of this {of} below. \
+             Scroll to read it.</strong><span class=\"at-end\" hidden>Deny and Approve once are \
+             at the end.</span></div>"
+        )
+    };
+    // Warden's warning of a committer for whom it does not sign comes first.
+    let not_signer = format!(
+        "{}<p class=\"warning not-signer\">The committer is not {}, for whom Warden’s key \
+         signs.</p>",
+        commit::SIGNS,
+        escaped(commit::SIGNER)
+    );
     let mut found = 0;
     for (name, page) in pages() {
         let page = page.into_string();
@@ -502,6 +514,7 @@ fn a_long_call_scrolls_beside_its_decision() {
             "approve-app-call-ssh"
             | "approve-app-call-ssh-input"
             | "approve-app-call-ssh-unshown" => ssh::RUNS,
+            "approve-app-call-commit-signer" => &not_signer,
             _ if name.starts_with("approve-app-call-commit") => commit::SIGNS,
             "approve-app-call-ssh-long" => {
                 " as the user deploy_deploy_deploy_deploy_depl.</span></div>"
@@ -518,10 +531,15 @@ fn a_long_call_scrolls_beside_its_decision() {
         } else {
             ["<div class=\"field reason\"><span>", what].concat()
         };
-        let said = [after, said, &first].concat();
+        let of = if name.starts_with("approve-app-call-commit") {
+            "commit"
+        } else {
+            "call"
+        };
+        let said = [after, &said(of), &first].concat();
         assert_eq!(page.contains(&said), is_call, "{name}: {page}");
     }
-    assert_eq!(found, 29);
+    assert_eq!(found, 30);
     let (_, watched) = SCRIPT.split_once("const WARNINGS = ").unwrap();
     let (watched, _) = watched.split_once(';').unwrap();
     assert!(watched.contains(".call-length"), "{watched}");
