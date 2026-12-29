@@ -11,7 +11,7 @@ use warden_broker_proto::{ProxyRequest, SecretName};
 use super::authority::Step;
 use super::{Failure, Use};
 use crate::policy::ApiSecretPolicy;
-use crate::proxy::{self, Prepared, Refusal};
+use crate::proxy::{self, Prepared, ProxyError, Refusal};
 
 /// What the payload of a call says. Its secret, its method and its path are in what was approved.
 #[derive(Deserialize)]
@@ -128,7 +128,10 @@ pub(crate) async fn execute(
         .await
         .map_err(|error| {
             if !progress.sent() {
-                grant.not_connected(&error);
+                match error {
+                    ProxyError::Unreachable | ProxyError::Timeout => grant.not_connected(&error),
+                    _ => grant.not_prepared(&error),
+                }
             }
             Failure::Unavailable
         })?;

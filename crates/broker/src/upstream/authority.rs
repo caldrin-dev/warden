@@ -146,6 +146,16 @@ impl Use<'_> {
         }
     }
 
+    /// Note that the call of a trusted app to a service could not be made ready to send, though
+    /// [`Step::Call`] was taken and before any connection. A controller is told so by the failure
+    /// alone.
+    pub(crate) fn not_prepared(&self, error: &impl std::fmt::Display) {
+        match self {
+            Self::Delegate(_) => {}
+            Self::Launch(own) => own.not_prepared(error),
+        }
+    }
+
     /// The repository ID and the exact rights of a GitHub call, read from the ceiling now.
     pub(crate) async fn github(&self) -> Result<GithubNeed, Failure> {
         match self {

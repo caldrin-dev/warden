@@ -388,6 +388,14 @@ impl LaunchUse<'_> {
         tracing::warn!(%app, %operation, %error, "connecting to a service for a launcher's call failed");
     }
 
+    /// `error` says nothing that the service sent, as nothing was sent to it. As for
+    /// [`Self::not_connected`], only the step itself has marked the call.
+    pub(super) fn not_prepared(&self, error: &impl std::fmt::Display) {
+        self.progress.is_unknown.store(false, Ordering::SeqCst);
+        let (app, operation) = self.names();
+        tracing::warn!(%app, %operation, %error, "preparing a launcher's call to a service failed");
+    }
+
     /// The app and the operation.
     fn names(&self) -> (&Id, &Id) {
         (&self.access.app, &self.guard.scope().operation)

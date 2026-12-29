@@ -411,6 +411,28 @@ async fn a_service_that_is_not_reached_is_not_sent_the_call() {
     }
 }
 
+/// A credential that no header can carry stops the call before any connection is tried, so the
+/// app is not told of a connection.
+#[tokio::test]
+async fn a_service_call_that_cannot_be_prepared_blames_no_connection() {
+    let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    let policy = upstream.policy(SERVICE);
+    broker.backend.set_api_secret(policy, "canary\n4f1d7c");
+    let (_launcher, launch) = reader(&broker).await;
+    let (operation, bytes) = approved_reading(&broker, &launch).await;
+    let answer = hand_over(&broker, &launch, operation.as_str(), bytes).await;
+    refused(&answer, StatusCode::BAD_GATEWAY, "not_sent");
+    let why = "Not sent: one of warden's checks refused the call, or warden could not prepare it. \
+               Nothing was changed, and you can ask again.";
+    assert_eq!(answer.json()["error"], why);
+    assert_eq!(phase(&broker).await, "revoked");
+    let status = told(&broker, &launch, &operation).await;
+    let never = json!({"never_sent": {"status": null}});
+    assert_eq!(status["status"], never);
+    assert!(upstream.received().is_empty());
+}
+
 /// The service had the whole request, so nobody knows what it did with it.
 #[tokio::test]
 async fn a_service_call_that_gets_no_whole_answer_is_uncertain() {
