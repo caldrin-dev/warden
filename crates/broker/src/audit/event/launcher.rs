@@ -39,6 +39,22 @@ pub struct LaunchRegistered {
     pub end_before: i64,
 }
 
+/// The fields of [`super::AuditEvent::CallsRefused`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CallsRefused {
+    /// The ID of the app, which no later app with its name has.
+    pub app_id: Id,
+    /// Its name.
+    pub app: AppName,
+    /// Refused because the project may not ask for them.
+    pub not_enrolled: u64,
+    /// Refused because too many calls of the launch or the app were waiting.
+    pub waiting: u64,
+    /// Refused because the app asked for too many in a short time.
+    pub rate: u64,
+}
+
 /// The fields of [`super::AuditEvent::LaunchRenewed`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

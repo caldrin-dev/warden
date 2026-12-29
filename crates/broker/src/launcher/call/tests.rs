@@ -5,8 +5,9 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 use warden_broker_proto::launch::call::{Call, Shown};
 
-use super::describe;
+use super::{check, describe, takes_json};
 use crate::upstream::failure::Failure;
+use warden_broker_proto::release::RepoName;
 
 const ISSUES: &str = "/repos/example/service/issues";
 
@@ -60,6 +61,104 @@ fn a_body_that_hides_something_is_described_by_size_and_hash() {
     let Call::Github { body, .. } = described(&creating(sent)).unwrap();
     assert_eq!(body.text, None);
     assert!(body == Shown::of(sent.as_bytes()));
+}
+
+/// The owner is not shown in which form GitHub answers, so there is only one.
+#[test]
+fn a_call_that_asks_for_another_answer_has_no_description() {
+    let mut payload = json!({"repository": "example/service", "method": "GET",
+                             "path": "/repos/example/service/pulls/1"});
+    let takes_it = |payload: &Value| takes_json(payload.to_string().as_bytes());
+    assert!(takes_it(&payload));
+    let plain = described(&payload).unwrap();
+    for json in ["", "*/*", "application/json", "application/vnd.github+json"] {
+        payload["accept"] = json!(json);
+        assert!(takes_it(&payload), "{json}");
+        assert!(described(&payload).unwrap() == plain, "{json}");
+    }
+    for other in [
+        "application/vnd.github.diff",
+        "application/vnd.github.v3.patch",
+        "application/vnd.github.raw",
+        "text/html",
+    ] {
+        payload["accept"] = json!(other);
+        assert!(!takes_it(&payload), "{other}");
+        assert!(described(&payload).is_err(), "{other}");
+    }
+    assert!(takes_json(b"{"));
+}
+
+fn service() -> RepoName {
+    "example/service".parse().unwrap()
+}
+
+/// What `describe` says can be asked for, whether the body is shown or not.
+#[test]
+fn what_is_described_can_be_asked_for() {
+    let comment = |body: &str| {
+        json!({
+            "query": "mutation($input:AddCommentInput!){addComment(input:$input){commentEdge{node{url}}}}",
+            "variables": {"input": {"subjectId": "I_one", "body": body}},
+        })
+        .to_string()
+    };
+    let read = json!({
+        "query": "query{repository(owner:\"example\",name:\"service\"){issues(first:5){nodes{title}}}}",
+    })
+    .to_string();
+    let long = "long ".repeat(2_000);
+    let mut calls = vec![
+        json!({"repository": "example/service", "method": "GET", "path": ISSUES,
+               "query": "state=open"}),
+        creating(r#"{ "title": "t", "body": "b" }"#),
+        creating(&json!({"title": "t", "body": long}).to_string()),
+        creating("{\"title\":\"one\u{200b}two\"}"),
+    ];
+    for body in [read, comment("done"), comment(&long)] {
+        let mut call = creating(&body);
+        call["path"] = json!("/graphql");
+        calls.push(call);
+    }
+    for payload in calls {
+        let call = described(&payload).unwrap();
+        assert!(check(&service(), &call).is_ok(), "{payload:.200}");
+    }
+}
+
+/// The app cannot have the owner asked about something else than what the bytes could do.
+#[test]
+fn what_could_not_be_described_cannot_be_asked_for() {
+    let shown = described(&creating(r#"{"title":"t"}"#)).unwrap();
+    let hidden = described(&creating("{\"title\":\"one\u{200b}two\"}")).unwrap();
+    for call in [shown, hidden] {
+        assert!(check(&service(), &call).is_ok());
+        let other = "example/other".parse().unwrap();
+        assert!(check(&other, &call).is_err(), "another repository");
+        let cases: [(&str, &str, &str); 6] = [
+            ("right", "right", "issues:read"),
+            ("more rights", "right", "issues:write,metadata:read"),
+            ("another route", "path", "/repos/example/service/hooks"),
+            ("an empty segment", "path", "/repos/example/service//issues"),
+            ("a dot segment", "path", "/repos/example/service/./issues"),
+            ("a query", "query", "state=open"),
+        ];
+        for (what, field, value) in cases {
+            let mut changed = serde_json::to_value(&call).unwrap();
+            changed[field] = json!(value);
+            let changed: Call = serde_json::from_value(changed).unwrap();
+            assert!(check(&service(), &changed).is_err(), "{what}");
+        }
+    }
+    // The hash is that of no body, but the size is not.
+    let mut read = serde_json::to_value(
+        described(&json!({"repository": "example/service", "method": "GET", "path": ISSUES}))
+            .unwrap(),
+    )
+    .unwrap();
+    read["body"] = json!({"bytes": 9_000, "sha256": Shown::of(b"").sha256});
+    let read: Call = serde_json::from_value(read).unwrap();
+    assert!(check(&service(), &read).is_err(), "a read with a body");
 }
 
 #[test]

@@ -320,18 +320,18 @@ async fn a_clean_stop_stores_what_waits_in_memory_once() {
 
 #[tokio::test]
 async fn access_ends_with_a_refused_chain() {
-    all_end(Fault::Refused, &EVERY).await;
+    Box::pin(all_end(Fault::Refused, &EVERY)).await;
 }
 
 #[tokio::test]
 async fn access_ends_when_inserts_into_the_log_are_refused() {
-    all_end(Fault::Insert, &EVERY).await;
+    Box::pin(all_end(Fault::Insert, &EVERY)).await;
 }
 
 /// Nothing expires by an unusable clock, as it would only until that is repaired.
 #[tokio::test]
 async fn access_ends_with_an_unusable_clock() {
-    all_end(Fault::Clock, &EVERY[..5]).await;
+    Box::pin(all_end(Fault::Clock, &EVERY[..5])).await;
 }
 
 /// Two appends hang one after the other for as long as the test wants, each with the write

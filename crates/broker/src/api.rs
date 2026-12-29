@@ -60,6 +60,9 @@ const PROXY_BODY_LIMIT: usize = 2 * 1024 * 1024;
 /// The bytes of payloads that are described at once, as of those that delegates have classified.
 const DESCRIBED_AT_ONCE: usize = 8 * 1024 * 1024;
 
+/// The bytes of what apps say of the calls that they ask for at once.
+const ASKED_AT_ONCE: usize = 8 * 1024 * 1024;
+
 /// What the agent is told when the secret's policy no longer matches its
 /// grant (or the secret is gone).
 const POLICY_CHANGED: &str = "policy changed; request access again";
@@ -196,7 +199,9 @@ fn launch_routes(
         )
         .route(
             "/v1/launch/create",
-            agent(post(launch::create), PROXY_BODY_LIMIT),
+            // An app's body is read within this budget, once its credential is checked.
+            agent(post(launch::call::create), PROXY_BODY_LIMIT)
+                .layer(Extension(BodyBudget::new(ASKED_AT_ONCE))),
         )
         .route(
             "/v1/launch/deploy",
@@ -271,7 +276,7 @@ async fn no_store(mut resp: Response) -> Response {
 }
 
 /// Why an API call failed, rendered as an [`ApiError`] body.
-enum Failure {
+pub(crate) enum Failure {
     /// A lifecycle error; see [`status_of`] for how it maps.
     Request(RequestError),
     /// A malformed call, already described for the agent.
@@ -322,7 +327,9 @@ const fn status_of(e: &RequestError) -> Option<StatusCode> {
         | RequestError::PasskeyOnly
         | RequestError::PasskeyEachTime => Some(StatusCode::CONFLICT),
         RequestError::AgentRevoked => Some(StatusCode::UNAUTHORIZED),
-        RequestError::Limited(_) => Some(StatusCode::TOO_MANY_REQUESTS),
+        RequestError::Limited(_) | RequestError::CallLimited(_) => {
+            Some(StatusCode::TOO_MANY_REQUESTS)
+        }
         RequestError::Unavailable(_)
         | RequestError::GithubUnavailable
         | RequestError::ReleaseUnavailable

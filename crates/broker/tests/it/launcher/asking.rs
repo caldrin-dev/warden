@@ -21,6 +21,8 @@ use warden_broker_proto::{AppRole, Id};
 use super::launches::{LEASE, OTHER_PROJECT, PROJECT, commits_in, refused};
 use super::{StatusCode, trust};
 
+mod create;
+
 const DESCRIBE: &str = "/v1/launch/describe";
 const CLASSIFY: &str = "/v1/delegate/classify";
 const ISSUES: &str = "/repos/example/service/issues";
@@ -144,11 +146,6 @@ async fn what_is_not_classified_is_not_described() {
         (
             "an unknown parameter",
             github_payload("GET", ISSUES, "access=1", "").to_string(),
-            "denied",
-        ),
-        (
-            "an unknown media type",
-            changed("accept", json!("text/html")),
             "denied",
         ),
     ] {

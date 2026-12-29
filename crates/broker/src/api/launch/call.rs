@@ -1,21 +1,30 @@
-//! What a trusted app asks for by one of its launches: a call that the broker makes. For now the
-//! broker only describes one, and nobody can ask for it yet.
+//! What a trusted app asks for by one of its launches: a call that the broker makes. The broker
+//! describes it from its bytes, and then asks the owner about what it described. Nobody can approve
+//! one yet, so none is made.
 
-use axum::extract::Request;
+use axum::extract::{Request, State};
+use axum::handler::Handler as _;
 use axum::http::StatusCode;
+use axum::response::Response;
 use axum::{Extension, Json};
 use serde::Serialize;
-use warden_broker_proto::launch::call::Call;
+use warden_broker_proto::launch::call::{Call, CreateCall, Decided};
 use warden_broker_proto::operation::Digest;
 use warden_broker_proto::release::RepoName;
 
-use super::auth::{AppLaunch, not_now};
+use super::auth::{AppLaunch, not_now, unavailable};
+use super::{is_by_launch, operation};
+use crate::AppState;
 use crate::api::PROXY_BODY_LIMIT;
 use crate::api::coded::{Refused, invalid};
 use crate::delegate::api::body;
 use crate::launcher::call;
 use crate::load::BodyBudget;
+use crate::requests::{NotAsked, RequestError};
 use crate::upstream::failure::Failure;
+
+/// The longest description of a call that is asked for: a body is shown up to 8 KiB.
+const CREATE_LIMIT: usize = 64 * 1024;
 
 /// A call as its app must describe it to ask for it.
 #[derive(Serialize)]
@@ -54,10 +63,75 @@ pub(in crate::api) async fn describe(
 ) -> Result<Json<Described>, Refused> {
     let read = body(&room, request, PROXY_BODY_LIMIT).await;
     let (bytes, _held) = read.map_err(|failure| refused(&failure))?;
+    if !call::takes_json(&bytes) {
+        let why = "warden asks GitHub for JSON only: leave out `accept`";
+        let status = StatusCode::BAD_REQUEST;
+        return Err(Refused::Coded(status, "media_type", why.to_owned()));
+    }
     let (repository, call) = call::describe(&bytes).map_err(|failure| refused(&failure))?;
     Ok(Json(Described {
         repository,
         call,
         digest: Digest::of(&bytes),
     }))
+}
+
+/// `POST /v1/launch/create`: by the credential of an app's launch, or by an agent.
+pub(in crate::api) async fn create(State(state): State<AppState>, request: Request) -> Response {
+    if is_by_launch(&request) {
+        create_by_launch.call(request, state).await
+    } else {
+        operation::create.call(request, state).await
+    }
+}
+
+/// Ask the owner for the call that the body describes. Asking again with the same nonce asks nobody
+/// twice.
+async fn create_by_launch(
+    State(state): State<AppState>,
+    launch: AppLaunch,
+    Extension(room): Extension<BodyBudget>,
+    request: Request,
+) -> Result<Json<Decided>, Refused> {
+    let read = body(&room, request, CREATE_LIMIT).await;
+    let (bytes, _held) = read.map_err(|failure| refused(&failure))?;
+    // What serde says can have a part of the call in it.
+    let asked: CreateCall = serde_json::from_slice(&bytes)
+        .map_err(|_| invalid("this is not a call as warden describes it".to_owned()))?;
+    if asked.generation != *launch.generation() {
+        let why = "no such launch".to_owned();
+        return Err(Refused::Coded(StatusCode::NOT_FOUND, "not_found", why));
+    }
+    if [launch.generation(), launch.session(), launch.project()].contains(&&asked.nonce) {
+        let why = "the nonce must be random, and not the ID of something else";
+        return Err(invalid(why.to_owned()));
+    }
+    call::check(&asked.repository, &asked.call).map_err(|failure| refused(&failure))?;
+    match state.requests.create_call(&state, &launch, asked).await {
+        Ok(decided) => Ok(Json(decided)),
+        // The launch, its role or its enrolment changed meanwhile. If it did not end, the same call
+        // can be asked for again.
+        Err(NotAsked::Failed(RequestError::Rejected(_))) => {
+            launch.confirm(&state).await?;
+            Err(not_now())
+        }
+        Err(e) => Err(not_asked(e)),
+    }
+}
+
+/// The answer to an app whose call the owner is not asked about because of `e`.
+fn not_asked(e: NotAsked) -> Refused {
+    let why = e.to_string();
+    match e {
+        NotAsked::Conflict => Refused::Coded(StatusCode::CONFLICT, "conflict", why),
+        NotAsked::Over(_) => Refused::Coded(StatusCode::CONFLICT, "decided", why),
+        NotAsked::Failed(RequestError::CallLimited(_)) => {
+            Refused::Coded(StatusCode::TOO_MANY_REQUESTS, "busy", why)
+        }
+        NotAsked::Failed(RequestError::Audit(cause)) if cause.is_unconfirmed() => {
+            let why = format!("{cause}. Ask again with a new nonce");
+            Refused::Coded(StatusCode::SERVICE_UNAVAILABLE, "unconfirmed", why)
+        }
+        NotAsked::Failed(e) => unavailable(e),
+    }
 }

@@ -82,6 +82,25 @@ impl Call {
     }
 }
 
+/// Whether a call with this `accept`, which is empty if it has none, is sent with GitHub's own JSON
+/// type.
+pub(crate) fn is_json(accept: &str) -> bool {
+    matches!(
+        accept,
+        "" | "*/*"
+            | "application/json"
+            | "application/vnd.github+json"
+            | "application/vnd.github.v3+json"
+            | "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview"
+    )
+}
+
+/// The right that a call which writes needs, when its body is not known: `None` for a route that no
+/// body makes one of those that are taken.
+pub(crate) fn right_to_write(repo: &RepoName, method: &str, path: &str) -> Option<&'static str> {
+    rest::right_to_write(repo, method, path)
+}
+
 /// The call in `data`, with the rights it needs. Whether it is approved is for [`execute`].
 pub(crate) fn parse(data: &[u8]) -> Result<Call, Failure> {
     let wire: Wire = serde_json::from_slice(data).map_err(|_| Failure::Invalid)?;
@@ -112,14 +131,7 @@ pub(crate) fn parse(data: &[u8]) -> Result<Call, Failure> {
             (right.into(), payload, Binding::Direct)
         };
     let accept = match wire.accept.as_str() {
-        ""
-        | "*/*"
-        | "application/json"
-        | "application/vnd.github+json"
-        | "application/vnd.github.v3+json"
-        | "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview" => {
-            github_http::JSON
-        }
+        accept if is_json(accept) => github_http::JSON,
         "application/vnd.github.v3.diff" | "application/vnd.github.diff"
             if method == Method::GET =>
         {

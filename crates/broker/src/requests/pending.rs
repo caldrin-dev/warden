@@ -158,8 +158,8 @@ fn read_pending(row: &PgRow) -> Result<PendingEntry, RequestError> {
 
 impl Requests {
     /// Every request still waiting for a decision, soonest expiry first. The pending limit
-    /// bounds those of each agent. Nothing bounds the calls of trusted apps: no route makes
-    /// one yet, and the one that will must bring their limits. One past its expiry that
+    /// bounds those of each agent, and the room that they are held in the calls of each trusted
+    /// app: see [`CallLimit`](super::CallLimit). One past its expiry that
     /// no sweep has reached yet is left out, except by an unusable clock, which cannot
     /// tell. One that cannot be read does not hide the others: it is listed apart.
     ///

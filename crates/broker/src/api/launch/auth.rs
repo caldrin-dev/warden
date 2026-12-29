@@ -9,7 +9,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use sqlx::Row as _;
 use warden_broker_proto::operation::Principal;
-use warden_broker_proto::{AppName, Id};
+use warden_broker_proto::{AppName, Id, SessionLabel};
 
 use crate::AppState;
 use crate::agents::key_hash;
@@ -18,7 +18,7 @@ use crate::audit::{AuditError, AuditEvent};
 use crate::launcher::enrolment;
 use crate::operation::{is_closed, is_launcher, live_app_lease};
 use crate::requests::launches::Ending;
-use crate::requests::{RequestError, WriteTx, begin_recorded, commit_recorded, parse};
+use crate::requests::{ActingApp, RequestError, WriteTx, begin_recorded, commit_recorded, parse};
 use crate::signed::has_signing_headers;
 
 /// The scheme of `Authorization` for a credential of a launch.
@@ -35,10 +35,20 @@ pub(super) const PREFIX: &str = "wdl_";
 /// only [`AppLaunch::confirm`] makes.
 ///
 /// Whoever shows no credential of a launch gets 401, without being told what was wrong with it.
-pub(in crate::api) struct AppLaunch {
+pub(crate) struct AppLaunch {
     launch: AnyLaunch,
     project: Id,
+    labels: Labels,
     end_before: i64,
+}
+
+/// What its app said of a launch when it registered it, which it cannot change since.
+struct Labels {
+    session: Id,
+    /// The name of the project, for the owner.
+    of_project: SessionLabel,
+    /// The name of the session, for the owner.
+    of_session: SessionLabel,
 }
 
 /// Extractor: which launch the credential is of, also if that is over or not enrolled any more.
@@ -95,9 +105,39 @@ pub(super) struct Confirmed {
 }
 
 impl AppLaunch {
-    /// When its lease ended as it was read, for an answer that changes nothing.
-    pub(super) const fn end_before(&self) -> i64 {
+    /// When its lease ended as it was read. It can have been renewed or ended since.
+    pub(crate) const fn end_before(&self) -> i64 {
         self.end_before
+    }
+
+    /// Its app, as whoever makes a request.
+    pub(crate) fn app(&self) -> ActingApp {
+        ActingApp {
+            id: self.launch.app.clone(),
+            name: self.launch.name.clone(),
+        }
+    }
+
+    /// Which launch of the app it is.
+    pub(crate) const fn generation(&self) -> &Id {
+        &self.launch.generation
+    }
+
+    /// The session that it is of.
+    pub(crate) const fn session(&self) -> &Id {
+        &self.labels.session
+    }
+
+    pub(crate) const fn project(&self) -> &Id {
+        &self.project
+    }
+
+    pub(crate) const fn project_label(&self) -> &SessionLabel {
+        &self.labels.of_project
+    }
+
+    pub(crate) const fn session_label(&self) -> &SessionLabel {
+        &self.labels.of_session
     }
 
     /// Check the launch again in a write transaction of its own, by the time after the wait for
@@ -241,6 +281,7 @@ fn shown(parts: &Parts) -> Option<String> {
 struct Found {
     launch: AnyLaunch,
     project: Id,
+    labels: Labels,
     end_before: i64,
     /// Its app is no launcher.
     has_no_role: bool,
@@ -254,6 +295,7 @@ async fn find(parts: &Parts, state: &AppState, now: i64) -> Result<Found, Refuse
     let hash = shown(parts).ok_or_else(unauthorized)?;
     let row = sqlx::query(concat!(
         "SELECT t.id, t.name, l.generation, l.project, l.confirmed_before,
+             l.session_id, l.project_label, l.session_label,
              l.confirmed_before <= $2 AS is_lapsed, l.started <= $2 AS has_begun, ",
         is_closed!("l"),
         " AS was_closed, NOT ",
@@ -280,6 +322,11 @@ async fn find(parts: &Parts, state: &AppState, now: i64) -> Result<Found, Refuse
                 was_closed: row.try_get("was_closed")?,
             },
             project: parse(&row, "project")?,
+            labels: Labels {
+                session: parse(&row, "session_id")?,
+                of_project: parse(&row, "project_label")?,
+                of_session: parse(&row, "session_label")?,
+            },
             end_before: row.try_get("confirmed_before")?,
             has_no_role: row.try_get("has_no_role")?,
             is_lapsed: row.try_get("is_lapsed")?,
@@ -329,6 +376,7 @@ impl FromRequestParts<AppState> for AppLaunch {
         Ok(Self {
             launch,
             project,
+            labels: found.labels,
             end_before: found.end_before,
         })
     }

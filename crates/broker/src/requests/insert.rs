@@ -6,6 +6,7 @@ use warden_broker_proto::{
     Access, AgentName, CreateRequest, CreatedResponse, Fingerprint, Id, TargetName, fingerprint,
 };
 
+use super::call_limits::Admitted;
 use super::github_permissions::{self, StoredPermissions};
 use super::github_scope::{Resolution, resolution_event};
 use super::limits::{self, Asker, Place};
@@ -50,6 +51,8 @@ pub(super) struct AskedBy<'a> {
     pub nonce: &'a Id,
     /// The SHA-256 of its description, which tells whether a repeated nonce is for the same call.
     pub description: &'a Digest,
+    /// What let it in, which must still hold. Only the test kit stores a call without.
+    pub admitted: Option<&'a Admitted>,
 }
 
 /// What storing a request for a call depends on.
@@ -303,6 +306,11 @@ impl Requests {
             };
             if !is_open {
                 return Err(RequestError::Rejected("the launch ended".to_owned()));
+            }
+            if let (Some(admitted), Access::Call(of)) =
+                (app.and_then(|by| by.admitted), &req.access)
+            {
+                admitted.check(&mut tx, &self.call_places, of, now).await?;
             }
             expires_at = expires_at.min(call.waits_until);
         }

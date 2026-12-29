@@ -19,7 +19,7 @@ pub use self::github_token::{
     GithubGrantUnusedEnded, GithubRepositoriesResolved, GithubTokenGrantReplaced,
     GithubTokenMinted, GithubTokenRefusalsHeld, GithubTokenRefused, GithubUnscopedEnded,
 };
-pub use self::launcher::{LaunchRegistered, LaunchRenewed, LauncherEnrolment};
+pub use self::launcher::{CallsRefused, LaunchRegistered, LaunchRenewed, LauncherEnrolment};
 pub use self::operation::{
     NativeClosed, NativeCommitSigned, NativeOperation, NativeRefusalsHeld, ProxyOperation,
 };
@@ -670,6 +670,9 @@ pub enum AuditEvent {
     LaunchRegistered(LaunchRegistered),
     /// The lease of such a launch was renewed.
     LaunchRenewed(LaunchRenewed),
+    /// Calls that a trusted app asked for were refused, and the owner was not asked. Written for the
+    /// first refusal, then at most once a minute.
+    CallsRefused(CallsRefused),
     /// A proxy operation changed state. The request bytes stay out of the log.
     ProxyOperation(ProxyOperation),
     /// The Tailscale identity that warden makes for one approved call. Its token is never here.

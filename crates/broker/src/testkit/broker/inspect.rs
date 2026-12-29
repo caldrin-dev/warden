@@ -39,10 +39,12 @@ impl TestBroker {
         &self.api_load
     }
 
-    /// Whether the broker holds the bytes of any call through `warden launch`.
+    /// Whether the broker holds the bytes of any call through `warden launch`, or what a trusted
+    /// app said of one.
     #[must_use]
     pub fn holds_calls(&self) -> bool {
-        !self.state.requests.reviews.agents().is_empty()
+        let held = &self.state.requests.reviews;
+        !held.agents().is_empty() || !held.app_launches().is_empty()
     }
 
     /// The bytes `(to the target, from the target)` of each live relay

@@ -213,6 +213,7 @@ impl Requests {
     /// Storage failures.
     pub async fn sweep_launches(&self) -> Result<usize, RequestError> {
         self.forget_revoked_agents().await?;
+        self.forget_closed_apps().await?;
         self.note_approvals().await?;
         let Some(now) = self.clock.usable_now() else {
             return Ok(0);
@@ -292,6 +293,24 @@ impl Requests {
         for row in &approved {
             if let Some(review) = held.get(&parse(row, "request_id")?) {
                 review.approved_until(row.try_get("live_until")?);
+            }
+        }
+        Ok(())
+    }
+
+    /// Forget the calls of apps whose launch another process ended, such as the one that removes an
+    /// app: this one still holds them.
+    async fn forget_closed_apps(&self) -> Result<(), RequestError> {
+        for (who, generation) in self.reviews.app_launches() {
+            let is_closed: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM proxy_closed WHERE principal = $1 AND generation = $2)",
+            )
+            .bind(principal(&who))
+            .bind(generation.as_str())
+            .fetch_one(&self.pool)
+            .await?;
+            if is_closed {
+                self.reviews.end_launch(&who, &generation);
             }
         }
         Ok(())
