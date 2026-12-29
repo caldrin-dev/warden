@@ -133,6 +133,12 @@ async fn a_check_reads_the_rules_of_its_app_once() {
     let told = told_of(&broker, &app, &body).await;
     assert_eq!(told, vec![uncovered(Some(RefusedCall::NoRule)); 20]);
     assert_eq!(logs.count("a rule of an app cannot be read"), 1);
+    // The check itself is only in this log.
+    let line = logs.line_with("calls of a trusted app checked").unwrap();
+    for part in ["app=desk-app", "calls=20", "covered=0"] {
+        assert!(line.contains(part), "{line}");
+    }
+    assert!(!line.contains("/v1/status"), "{line}");
 }
 
 #[tokio::test]
