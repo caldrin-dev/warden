@@ -20,6 +20,10 @@ use crate::launcher::words::{summary, told};
 use crate::notify::doorbell;
 use crate::requests::automatic::Eligibility;
 
+mod git;
+
+use git::{FETCH_UNSEEN, OLD, PUSH_REFS_ONLY, PUSH_UNSEEN, long_branch, push};
+
 const ISSUES: &str = "/repos/example/service/issues";
 const BODY: &str =
     r#"{"body":"It says \"no route\".\nSeen twice.","title":"The nightly build fails"}"#;
@@ -37,13 +41,6 @@ fn github(method: &str, path: &str, query: &str, right: &str, body: Shown) -> Ca
 
 fn issue(body: Shown) -> Call {
     github("POST", ISSUES, "", "issues:write", body)
-}
-
-/// A body of which the launcher gave the size and the hash.
-fn hidden(bytes: &[u8]) -> Shown {
-    let mut body = Shown::of(bytes);
-    body.text = None;
-    body
 }
 
 /// What the approval page shows of `call` on `repository`, for the project `label` and because of
@@ -171,8 +168,32 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
         ("approve-app-call-fetch", page_of(&view(Call::Fetch {}))),
         ("pending-app-call-fetch-held", waiting(view(Call::Fetch {}))),
         (
+            "approve-app-call-push-refs",
+            page_of(&view(Call::PushRefs {})),
+        ),
+        (
+            "pending-app-call-push-refs-held",
+            waiting(view(Call::PushRefs {})),
+        ),
+        (
+            "approve-app-call-push",
+            page_of(&view(push("topic/a", OLD))),
+        ),
+        (
+            "pending-app-call-push-held",
+            waiting(view(push("topic/a", OLD))),
+        ),
+        (
+            "approve-app-call-push-creates",
+            page_of(&view(push("topic/a", &"0".repeat(40)))),
+        ),
+        (
+            "approve-app-call-push-long",
+            page_of(&view(push(&long_branch(), OLD))),
+        ),
+        (
             "approve-app-call-unshown",
-            page_of(&view(issue(hidden(&[b'x'; 9_000])))),
+            page_of(&view(issue(Shown::unshown(&[b'x'; 9_000])))),
         ),
         (
             "approve-app-call-graphql",
@@ -180,7 +201,7 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
         ),
         (
             "approve-app-call-graphql-unshown",
-            page_of(&view(graphql(hidden(&[b'x'; 9_000])))),
+            page_of(&view(graphql(Shown::unshown(&[b'x'; 9_000])))),
         ),
         (
             "approve-app-call-graphql-unshown-long-right",
@@ -189,7 +210,7 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
                 "/graphql",
                 "",
                 "repository_custom_properties:write,secret_scanning_alerts:write",
-                hidden(&[b'x'; 9_000]),
+                Shown::unshown(&[b'x'; 9_000]),
             ))),
         ),
         ("approve-app-call-long", page_of(&longest())),
@@ -200,7 +221,7 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
         ),
         (
             "pending-app-call-graphql-unshown",
-            waiting(view(graphql(hidden(&[b'x'; 9_000])))),
+            waiting(view(graphql(Shown::unshown(&[b'x'; 9_000])))),
         ),
     ]
 }
@@ -232,7 +253,18 @@ fn without_quoted(view: &PendingView, page: &str) -> String {
     for (label, value) in quoted {
         assert!(label.ends_with(" (from the launcher)"), "{label}");
         let value = escaped(&value);
+        // What is not shown has only its size and its hash as code.
+        let between = "that this page cannot show, with the";
+        let unshown = value
+            .split_once(&format!(" {between} SHA-256 "))
+            .map(|(size, hash)| {
+                format!(
+                    "<div class=\"detail\"><code>{size}</code> {between} <span \
+                     class=\"nowrap\">SHA-256</span> <code>{hash}</code></div>"
+                )
+            });
         let boxed = [
+            unshown.unwrap_or_default(),
             format!("<bdi class=\"said\">{value}</bdi>"),
             format!(
                 "<code class=\"request-bytes\"><bdo class=\"said\" dir=\"ltr\">{value}</bdo></code>"
@@ -240,6 +272,7 @@ fn without_quoted(view: &PendingView, page: &str) -> String {
         ];
         let found = boxed
             .iter()
+            .filter(|boxed| !boxed.is_empty())
             .map(|boxed| format!("{}{boxed}", heading(&label)))
             .find(|line| rest.contains(line));
         let found = found.unwrap_or_else(|| panic!("{label}: {value}: {rest}"));
@@ -258,6 +291,9 @@ fn the_page_and_an_approver_device_have_the_same_lines() {
     views.push(view(github("POST", "/graphql", "", right, mutation)));
     views.push(longest());
     views.push(view(Call::Fetch {}));
+    views.push(view(Call::PushRefs {}));
+    views.push(view(push("topic/a", OLD)));
+    views.push(view(push(&long_branch(), &"0".repeat(40))));
     for view in views {
         let text = display(&view).unwrap().text;
         let [said, quoted] = lines_of(&view);
@@ -293,8 +329,19 @@ fn the_page_and_an_approver_device_have_the_same_lines() {
 #[test]
 fn the_page_and_an_approver_device_have_the_launchers_lines_in_one_order() {
     let body = || Shown::of(BODY.as_bytes());
-    let claimed = github("POST", "/graphql", "", "issues:write", hidden(b"nine byte"));
-    for call in [issue(body()), issue(hidden(b"nine byte")), claimed] {
+    let claimed = github(
+        "POST",
+        "/graphql",
+        "",
+        "issues:write",
+        Shown::unshown(b"nine byte"),
+    );
+    for call in [
+        issue(body()),
+        issue(Shown::unshown(b"nine byte")),
+        claimed,
+        push("topic/a", OLD),
+    ] {
         let view = view(call);
         let [_, quoted] = lines_of(&view);
         let page = page_of(&view).into_string();
@@ -339,11 +386,21 @@ fn the_page_is_bound_to_the_operation() {
 /// What the call is comes first, and what only warden's technical details need comes last.
 #[test]
 fn the_page_has_its_lines_in_their_order() {
-    let hidden_mutation = github("POST", "/graphql", "", "issues:write", hidden(b"nine byte"));
+    let hidden_mutation = github(
+        "POST",
+        "/graphql",
+        "",
+        "issues:write",
+        Shown::unshown(b"nine byte"),
+    );
     let (warning, claimed) = ("class=\"danger-note\"", "Permissions (from the launcher)");
     for (call, warning, permissions) in [
         (issue(Shown::of(BODY.as_bytes())), None, ">Permissions<"),
-        (issue(hidden(b"nine byte")), Some(warning), ">Permissions<"),
+        (
+            issue(Shown::unshown(b"nine byte")),
+            Some(warning),
+            ">Permissions<",
+        ),
         (hidden_mutation, Some(warning), claimed),
     ] {
         let page = page_of(&view(call)).into_string();
@@ -390,15 +447,17 @@ fn a_long_call_scrolls_beside_its_decision() {
         let is_call = name.starts_with("approve-");
         found += usize::from(is_call);
         // Right after the badge, but for the line that a fetch has between them.
-        let after = if name.contains("fetch") {
-            FETCH_UNSEEN
-        } else {
-            "</strong>"
+        let after = match name {
+            "approve-app-call-fetch" => FETCH_UNSEEN,
+            "approve-app-call-push-refs" => PUSH_REFS_ONLY,
+            "approve-app-call-push" | "approve-app-call-push-creates" => PUSH_UNSEEN,
+            "approve-app-call-push-long" => "What its commits contain is not shown.</span></div>",
+            _ => "</strong>",
         };
         let said = [after, said].concat();
         assert_eq!(page.contains(&said), is_call, "{name}: {page}");
     }
-    assert_eq!(found, 9);
+    assert_eq!(found, 13);
     let (_, watched) = SCRIPT.split_once("const WARNINGS = ").unwrap();
     let (watched, _) = watched.split_once(';').unwrap();
     assert!(watched.contains(".call-length"), "{watched}");
@@ -406,55 +465,11 @@ fn a_long_call_scrolls_beside_its_decision() {
     assert!(SCRIPT.contains(measured));
 }
 
-/// What the page of a fetch says right under its badge, above all that can be out of sight.
-const FETCH_UNSEEN: &str = " Read-only</strong><div class=\"field target unseen\"><span>What it \
-                            asks git for is not shown. Warden checks that it only \
-                            reads.</span></div>";
-
-/// Its owner approves it without its content, on the page and on Pending.
-#[test]
-fn the_pages_of_a_fetch_say_what_it_can_read_and_that_the_rest_is_not_shown() {
-    let view = view(Call::Fetch {});
-    let page = page_of(&view).into_string();
-    let card = waiting(view).into_string();
-    let first = "Read-only</strong>";
-    for (what, html, said) in [
-        ("page", &page, FETCH_UNSEEN),
-        (
-            "page",
-            &page,
-            "What this request asks git for is not shown here. It can be anything in this \
-             repository.",
-        ),
-        ("page", &page, "A whole fetch takes several."),
-        (
-            "page",
-            &page,
-            "<bdo class=\"said\" dir=\"ltr\">git fetch</bdo>",
-        ),
-        ("card", &card, first),
-        ("card", &card, "<code><bdi>git fetch</bdi></code>"),
-        (
-            "card",
-            &card,
-            "Review opens its page, which says what Warden knows of it.",
-        ),
-        ("card", &card, "contents:read"),
-    ] {
-        assert!(html.contains(said), "{what}: {said}: {html}");
-    }
-    for (what, html) in [("page", &page), ("card", &card)] {
-        for wrong in ["Can modify", "Body", "its body", "query"] {
-            assert!(!html.contains(wrong), "{what}: {wrong}: {html}");
-        }
-    }
-}
-
 /// What only the launcher says is in the warning, which is in view beside the buttons.
 #[test]
 fn the_warning_of_a_hidden_body_names_what_is_claimed() {
     let right = "issues:write,pull_requests:read";
-    let call = github("POST", "/graphql", "", right, hidden(b"nine byte"));
+    let call = github("POST", "/graphql", "", right, Shown::unshown(b"nine byte"));
     let page = page_of(&view(call)).into_string();
     let (_, warning) = page.split_once("<p class=\"danger-note\">").unwrap();
     let (warning, _) = warning.split_once("</p>").unwrap();
@@ -466,7 +481,7 @@ fn the_warning_of_a_hidden_body_names_what_is_claimed() {
     ] {
         assert!(warning.contains(said), "{said}: {warning}");
     }
-    let page = page_of(&view(issue(hidden(b"nine byte")))).into_string();
+    let page = page_of(&view(issue(Shown::unshown(b"nine byte")))).into_string();
     assert!(page.contains("What the body does is the launcher’s claim."));
 }
 
@@ -506,7 +521,7 @@ fn the_page_approves_one_call_and_no_rule() {
 fn an_unshown_body_is_said_in_words_and_never_reads_only() {
     let digest = Digest::of(&[b'x'; 9_000]);
     let size = format!(
-        "<div class=\"detail\"><code>9000 bytes</code> that this page cannot show, with the <span \
+        "<div class=\"detail\"><code>8.7 KiB (9000 bytes)</code> that this page cannot show, with the <span \
          class=\"nowrap\">SHA-256</span> <code>{digest}</code></div>"
     );
     for (path, right, can) in [
@@ -514,7 +529,13 @@ fn an_unshown_body_is_said_in_words_and_never_reads_only() {
         ("/graphql", "issues:read", "Can modify: unverified scope"),
         ("/graphql", "issues:write", "Can modify: unverified scope"),
     ] {
-        let view = view(github("POST", path, "", right, hidden(&[b'x'; 9_000])));
+        let view = view(github(
+            "POST",
+            path,
+            "",
+            right,
+            Shown::unshown(&[b'x'; 9_000]),
+        ));
         let page = page_of(&view).into_string();
         let card = waiting(view.clone()).into_string();
         for (what, html) in [("page", &page), ("card", &card)] {

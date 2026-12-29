@@ -16,7 +16,7 @@ use warden_broker_proto::operation::{Operation, Scope};
 use warden_broker_proto::{Id, launch::LIVE_SECS};
 
 use super::super::auth::{launch_over, usable_now};
-use super::git::{GitBodies, use_fetch};
+use super::git::{GitBodies, use_git};
 use super::{
     AppBodies, AppLaunch, AppLookups, AppState, DESCRIBE_LIMIT, Digest, Extension, Json, NamedCall,
     Refused, Request, Response, State, StatusCode, Told, no_call, not_now, not_told, unavailable,
@@ -136,7 +136,7 @@ pub(super) fn not_answered(e: &Error, unknown: &str) -> Refused {
 }
 
 /// Of a call that may have changed something.
-const MAY_BE_DONE: &str = "warden does not know what became of this call: it may have been carried \
+pub(super) const MAY_BE_DONE: &str = "warden does not know what became of this call: it may have been carried \
                            out. Never send it again: look at GitHub first";
 
 /// A call that the owner approved, and the launch that asked for it and now uses it.
@@ -246,8 +246,8 @@ pub(in crate::api) async fn use_call(
             let answer = use_github(&state, &approved, &bodies, &lookups, request).await?;
             Ok(Json(answer).into_response())
         }
-        CallAction::Fetch {} => {
-            use_fetch(state, approved, (&bodies, &of_git), &lookups, request).await
+        CallAction::Fetch {} | CallAction::PushRefs {} | CallAction::Push { .. } => {
+            use_git(state, approved, (&bodies, &of_git), &lookups, request).await
         }
     }
 }

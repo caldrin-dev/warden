@@ -51,7 +51,7 @@ async fn finds_no_place(broker: &TestBroker, launch: &TestLaunch) {
 
 /// That the app of `launch` can send as many calls at once as if there never was another, and no
 /// more.
-pub(super) async fn every_place_is_free(
+pub(in crate::launcher) async fn every_place_is_free(
     broker: &TestBroker,
     upstream: &HttpsUpstream,
     launch: &TestLaunch,

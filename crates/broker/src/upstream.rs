@@ -9,7 +9,7 @@ pub(crate) mod git;
 pub(crate) mod github;
 pub(crate) mod nomad;
 use authority::Step;
-pub(crate) use authority::{GithubNeed, Use, send_fetch, send_github};
+pub(crate) use authority::{GithubNeed, Use, send_git, send_github};
 use failure::Failure;
 pub(crate) use github::app_for;
 pub(crate) use nomad::{agent_login, management_login, read_health};

@@ -275,6 +275,10 @@ fn inexpressible() -> Vec<(Value, &'static str)> {
         ),
         (bound(scope(id, &fetch), true), "session"),
         (
+            scope(id, &json!({"kind":"push","prefix":"release/"})),
+            "push to no branch",
+        ),
+        (
             with(
                 scope(Some(1 << 63), &fetch),
                 "repository",

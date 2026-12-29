@@ -14,7 +14,7 @@ use crate::delegate::intent::Action;
 use crate::github_http;
 use crate::policy::GithubTokenPolicy;
 use crate::upstream::failure::Failure;
-use crate::upstream::github;
+use crate::upstream::{git, github};
 
 pub(crate) mod live;
 #[cfg(test)]
@@ -30,6 +30,8 @@ pub(crate) enum NotDescribed {
     /// It names the form of the answer, and not GitHub's JSON. The owner is not shown an `accept`,
     /// which can have a `GET` answered with a diff, a patch or a raw file.
     MediaType,
+    /// It is a push that no bytes make which are sent.
+    Push,
     Failed(Failure),
 }
 
@@ -93,8 +95,11 @@ fn read(bytes: &[u8]) -> Result<(github::Call, Call), NotDescribed> {
 /// body are known, the route says the permissions. Those of a GraphQL call are in its body, so then they are the
 /// word of the app, until it hands over the bytes.
 ///
+/// Of a push all that is described is compared with its bytes once they are handed over. Here it is
+/// only refused if none could make it.
+///
 /// # Errors
-/// [`Failure::Denied`], or [`Failure::Invalid`] for a body that no call has.
+/// [`Failure::Denied`], [`NotDescribed::Push`], or [`Failure::Invalid`] for a body that no call has.
 pub(crate) fn check(repository: &RepoName, call: &Call) -> Result<(), NotDescribed> {
     call.check().map_err(|_| Failure::Invalid)?;
     let (method, path, query, right, body) = match call {
@@ -105,8 +110,22 @@ pub(crate) fn check(repository: &RepoName, call: &Call) -> Result<(), NotDescrib
             right,
             body,
         } => (method, path, query, right, body),
-        // Nothing of a fetch is described. Its bytes are read once they are handed over.
-        Call::Fetch {} => return Ok(()),
+        // Nothing of these is described. Their bytes are read once they are handed over.
+        Call::Fetch {} | Call::PushRefs {} => return Ok(()),
+        Call::Push {
+            branch,
+            old,
+            new,
+            pack,
+        } => {
+            let fits = usize::try_from(pack.bytes)
+                .is_ok_and(|bytes| (git::MIN_PACK..=git::max_pack(branch)).contains(&bytes));
+            return if fits && git::is_change(old, new, branch) {
+                Ok(())
+            } else {
+                Err(NotDescribed::Push)
+            };
+        }
     };
     let is_taken = if body.bytes == 0 || body.text.is_some() {
         let sent = body.text.as_deref().unwrap_or_default();
@@ -174,6 +193,9 @@ impl Bound {
                 json!(["warden-launcher-github-output-v1", github_http::JSON])
             }
             CallAction::Fetch {} => json!(["warden-launcher-git-output-v1", "git-upload-pack"]),
+            CallAction::PushRefs {} | CallAction::Push { .. } => {
+                json!(["warden-launcher-git-output-v1", "git-receive-pack"])
+            }
         };
         Self {
             destination,
@@ -201,6 +223,9 @@ pub(crate) fn authority(enrolled: &Enrolled, action: &CallAction) -> Digest {
         CallAction::Github { right, .. } => right,
         // No list of permissions, each of which has a colon.
         CallAction::Fetch {} => "fetch",
+        CallAction::PushRefs {} => "push_refs",
+        // The prefix is that of the revision, and the branch is in the call.
+        CallAction::Push { .. } => "push",
     };
     let parts = json!([
         "warden-launcher-github-authority-v1",

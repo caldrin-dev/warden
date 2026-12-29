@@ -135,8 +135,9 @@ for every app:
 The operator of the server enrols what an app with the role `launcher` may ask for: a list of projects, with
 the permissions of each. This is its enrolment. A launch of a project that is not on the list is refused.
 **A call outside the list is refused without asking you.** An entry gives no access by itself: a call inside it waits for
-your answer. For now a launcher can ask only for calls of GitHub, the kind `github`, and for
-[git fetches](launchers.md#fetching-with-git), the kind `fetch`.
+your answer. For now a launcher can ask only for calls of GitHub, the kind `github`, for [git
+fetches](launchers.md#fetching-with-git), the kind `fetch`, and for [git pushes](launchers.md#pushing-with-git), the kind
+`push`.
 
 Only this command changes it, on the server and as the schema owner. No page and no API call does. It reads
 the whole list from standard input, and puts it in place of the one before:
@@ -170,15 +171,19 @@ project, never for one session. It has one permission:
 |---|---|---|
 | `github` | `right` | The [GitHub calls that Warden classifies](native-controller.md#operator-setup) as needing this right, such as `issues:write`, the same as a delegate's `github`. A sensitive one is refused. |
 | `fetch` | | Fetching from the repository. |
-| `push` | `prefix` | Pushing to the branches that start with `prefix`, such as `topic/`. |
+| `push` | `prefix` | Pushing to the branches that start with `prefix`, such as `topic/`, and listing the repository's branches and tags for that. |
 | `api` | `service`, `method`, `prefix` | Calls of an API secret with one method, at the path `prefix` and below. |
 | `ssh` | `target`, `user` | Commands on an SSH target as one user, never `root`. |
 | `commit` | | Signing commits. |
 
 - **The `prefix` of `push`** ends in `/` and does not start with it. Each segment has only ASCII letters,
-  digits, `-` and `_`, and none is empty. It has at most 160 bytes.
-- **The fixed limits of a delegate's `push` will hold for a launcher too:** one branch update that deletes
-  nothing, no tags, not the default branch, not protected branches, no branch rules and no push options.
+  digits, `-` and `_`, and none is empty. It has at most 119 bytes, as a launcher can push to a branch of at most
+  120 characters. A prefix that no such branch can have is refused: one that starts with `-`, or is `main/`, `master/`,
+  `trunk/`, `production/`, `release/`, `releases/` or `stable/`, in any case, or below one of these.
+- **The fixed limits of a delegate's `push` hold for a launcher too:** one branch update that deletes
+  nothing, no tags, not the default branch, not protected branches, no branch rules and no push options. Of a
+  branch that the push creates, warden sees the rules but not a protection: see
+  [Pushing with git](launchers.md#pushing-with-git).
 - **The `method` of `api`** is `GET`, `HEAD`, `POST`, `PUT`, `PATCH` or `DELETE`.
 - **The `prefix` of `api`** starts with `/`. It is printable ASCII without spaces, `%`, `?`, `#`, `;` or `\`,
   and has no `//` and no segment `.` or `..`. It has at most 512 bytes.

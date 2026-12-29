@@ -23,8 +23,8 @@ use super::github::{
 use super::launches::{PROJECT, refused};
 use crate::native::github::TOKEN as MINTED;
 
-mod cut;
-mod limits;
+pub(super) mod cut;
+pub(super) mod limits;
 mod refusals;
 mod wire;
 
@@ -37,7 +37,7 @@ const REFS_MEDIA: &str = "application/x-git-upload-pack-advertisement";
 const PACK_MEDIA: &str = "application/x-git-upload-pack-result";
 
 /// More than the broker holds back of a stream, so that the app gets the start of it.
-const START: usize = 300 * 1024;
+pub(super) const START: usize = 300 * 1024;
 
 /// What a project is enrolled for that may fetch and create issues.
 pub(super) fn may_fetch() -> Value {
@@ -96,10 +96,10 @@ fn answers(broker: &TestBroker, upstream: &HttpsUpstream, answer: Scripted) {
 }
 
 /// A stream that git holds back in its middle.
-struct Held {
+pub(super) struct Held {
     gate: Gate,
     /// Opens once git is done with it, or its connection was closed.
-    done: Gate,
+    pub(super) done: Gate,
     /// Holds back the end after the rest. It is `gate`, unless git never ends.
     end: Gate,
 }
@@ -112,13 +112,13 @@ impl Held {
     }
 
     /// One that git never ends, so that only a closed connection makes it `done`.
-    fn endless() -> Self {
+    pub(super) fn endless() -> Self {
         let end = Gate::new();
         Self { end, ..Self::new() }
     }
 
     /// `size` bytes, and `rest` once the gate opens.
-    fn answer(&self, size: usize, rest: impl Into<Vec<u8>>) -> Scripted {
+    pub(super) fn answer(&self, size: usize, rest: impl Into<Vec<u8>>) -> Scripted {
         let rest = Rest {
             gate: self.gate.clone(),
             done: self.done.clone(),
@@ -130,7 +130,7 @@ impl Held {
 }
 
 /// The start of the stream in `response`, which has its head.
-async fn started(response: Response) -> Body {
+pub(super) async fn started(response: Response) -> Body {
     assert_eq!(response.status(), StatusCode::OK);
     let mut body = response.into_body();
     let first = within_hang("the first bytes", body.frame()).await;
@@ -140,7 +140,7 @@ async fn started(response: Response) -> Body {
 }
 
 /// How the ledger has the one operation: its phase and the HTTP status of its answer.
-async fn ledger(broker: &TestBroker, operation: &Id) -> (String, Option<i64>) {
+pub(super) async fn ledger(broker: &TestBroker, operation: &Id) -> (String, Option<i64>) {
     let row = sqlx::query("SELECT phase, http_status FROM proxy_operations WHERE operation = $1")
         .bind(operation.as_str())
         .fetch_one(&broker.state().pool)

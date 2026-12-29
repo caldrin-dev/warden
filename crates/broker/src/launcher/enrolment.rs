@@ -11,7 +11,7 @@ use sha2::{Digest as _, Sha256};
 use sqlx::{PgConnection, PgPool};
 use warden_broker_proto::github_permissions::{Level, Permission};
 pub(crate) use warden_broker_proto::launch::call::is_method as method;
-use warden_broker_proto::launch::call::{CallAction, is_path};
+use warden_broker_proto::launch::call::{CallAction, is_path, is_pushed_branch};
 use warden_broker_proto::release::RepoName;
 use warden_broker_proto::{AppName, AppRole, Id, SecretName, TargetName, UnixUser};
 
@@ -20,6 +20,7 @@ use crate::identity::is_held;
 use crate::policy::check_path_prefix;
 use crate::requests::revocation::{commit_ending, end_access};
 use crate::requests::{Clock, RequestError, StoredEntries, begin, begin_recorded, commit_recorded};
+use crate::upstream::git::is_reserved;
 
 #[cfg(test)]
 mod tests;
@@ -69,7 +70,7 @@ impl MayAsk {
             Self::Push { prefix } => (
                 branch_prefix(prefix),
                 "prefix must be the start of a branch name that ends in / and does not start with \
-                 it, such as topic/: at most 160 bytes, with only ASCII letters, digits, - and _ \
+                 it, such as topic/: at most 119 bytes, with only ASCII letters, digits, - and _ \
                  in each segment",
             ),
             Self::Api {
@@ -129,6 +130,26 @@ impl Entry {
     }
 }
 
+/// Refuse the prefix of a push that no branch has which a launcher can push to. [`Entry::check`]
+/// takes one, as it also reads what is stored: such a row lets nobody push, and refusing it there
+/// would end all that its project may ask for.
+pub(crate) fn check_given(permission: &MayAsk) -> Result<(), &'static str> {
+    let MayAsk::Push { prefix } = permission else {
+        return Ok(());
+    };
+    // The prefix ends in `/`, so if any branch has it, this one does.
+    let shortest = format!("{prefix}a");
+    if is_pushed_branch(&shortest) && !is_reserved(&shortest) {
+        Ok(())
+    } else {
+        Err(
+            "a launcher can push to no branch with this prefix: it must be at most 119 bytes, not \
+             start with -, and not be main/, master/, trunk/, production/, release/, releases/ or \
+             stable/, or below one of these",
+        )
+    }
+}
+
 /// The entries of `input`, all of them valid and none of them twice.
 fn parse(input: &[u8]) -> Result<Vec<Entry>> {
     ensure!(
@@ -144,6 +165,9 @@ fn parse(input: &[u8]) -> Result<Vec<Entry>> {
         )
     })?;
     check(&entries)?;
+    for (number, entry) in (1..).zip(&entries) {
+        check_given(&entry.permission).map_err(|why| anyhow!("entry {number}: {why}"))?;
+    }
     Ok(entries)
 }
 
@@ -214,8 +238,8 @@ pub(super) fn listing(entries: &[Entry]) -> serde_json::Result<String> {
 /// list there, it needs no live role: what a role that ended left is stored all the same.
 ///
 /// # Errors
-/// No trusted app has the name, a row cannot be read or could not be enrolled now, or the
-/// database failed.
+/// No trusted app has the name, a row cannot be read, the rows are not valid together, or the
+/// database failed. A `push` prefix that [`configure`] would now refuse is no error.
 pub async fn show(pool: &PgPool, app: &AppName) -> Result<Vec<Entry>> {
     let mut conn = pool.acquire().await?;
     let id = trusted(&mut conn, app).await?;
@@ -232,7 +256,8 @@ pub async fn show(pool: &PgPool, app: &AppName) -> Result<Vec<Entry>> {
 /// A row of an app: the project, the repository, its ID and the permission.
 type Row = (String, String, Option<i64>, String);
 
-/// The entries that `rows` hold, all of which could be enrolled together now.
+/// The entries that `rows` hold, valid together. [`check_given`] is not asked of them: a stored
+/// `push` prefix that it refuses is kept.
 fn entries(rows: Vec<Row>) -> Result<Vec<Entry>> {
     let entries = rows
         .into_iter()
@@ -288,20 +313,22 @@ impl Enrolment {
         if of_it.clone().next().is_none() {
             return Err(NotEnrolled::Repository);
         }
-        let row_of = |needed: &str| {
-            of_it
-                .clone()
-                .find(|e| matches!(&e.may_ask, MayAsk::Github { right } if right == needed))
-        };
+        let first = |lets: &dyn Fn(&MayAsk) -> bool| of_it.clone().find(|e| lets(&e.may_ask));
         let row = match action {
             CallAction::Github { right, .. } => {
+                let row_of = |needed: &str| {
+                    first(&|may| matches!(may, MayAsk::Github { right } if right == needed))
+                };
                 let rows: Option<Vec<_>> = right.split(',').map(row_of).collect();
                 rows.and_then(|rows| rows.into_iter().max_by_key(|row| row.revision))
             }
-            // Not by the permission to read the contents, which is for calls of the API.
-            CallAction::Fetch {} => of_it
-                .clone()
-                .find(|e| matches!(e.may_ask, MayAsk::Fetch {})),
+            // These are not by a permission on the contents, which is for calls of the API.
+            CallAction::Fetch {} => first(&|may| matches!(may, MayAsk::Fetch {})),
+            CallAction::PushRefs {} => first(&|may| matches!(may, MayAsk::Push { .. })),
+            // A prefix ends in `/`, so it is of whole segments.
+            CallAction::Push { branch } => first(
+                &|may| matches!(may, MayAsk::Push { prefix } if branch.starts_with(prefix.as_str())),
+            ),
         };
         row.ok_or(NotEnrolled::Permission)
     }

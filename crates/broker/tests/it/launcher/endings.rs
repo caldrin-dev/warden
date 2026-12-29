@@ -15,6 +15,7 @@ use warden_broker_proto::launch::call::CreateCall;
 use super::git::{ADVERTISE, fetcher, fetching};
 use super::github::approver::{Approver, approved_call_on};
 use super::github::held::{holds_the_call, owner_revokes, until_called};
+use super::push::{listing, pack, pusher, pushing};
 use super::{StatusCode, overtaken};
 
 use super::github::{
@@ -269,8 +270,8 @@ async fn everything_that_ends_an_agents_call_ends_an_apps_call() {
     let mut cells = Vec::new();
     for (cause, states) in MATRIX {
         for (state, left) in states {
-            for kind in [Kind::Issue, Kind::Fetch] {
-                if kind == Kind::Fetch && *state == State::Sent {
+            for kind in [Kind::Issue, Kind::Fetch, Kind::PushRefs, Kind::Push] {
+                if kind != Kind::Issue && *state == State::Sent {
                     continue;
                 }
                 cells.push((
@@ -320,11 +321,15 @@ struct Scene {
 
 /// Which call it happens to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     Issue,
     /// Its answer is a stream, so its state [`State::Sent`] is in `launcher::git::cut`, with what a
     /// later use and the status answer after each ending.
     Fetch,
+    /// It is sent as a fetch is.
+    PushRefs,
+    /// As for a fetch, its state [`State::Sent`] is in `launcher::push::cut`.
+    Push,
 }
 
 /// The call of `kind` that `launch` asks for.
@@ -332,6 +337,8 @@ async fn asking(kind: Kind, broker: &TestBroker, launch: &TestLaunch) -> CreateC
     match kind {
         Kind::Issue => launch.asking(broker, &issue("a new one")).await,
         Kind::Fetch => fetching(launch, ADVERTISE),
+        Kind::PushRefs => listing(launch),
+        Kind::Push => pushing(launch, &pack()),
     }
 }
 
@@ -341,6 +348,7 @@ async fn brought(kind: Kind, cause: Cause, state: State) -> Scene {
     let (launcher, launch) = match kind {
         Kind::Issue => launcher(&broker, APP, &["issues:write"]).await,
         Kind::Fetch => fetcher(&broker, APP).await,
+        Kind::PushRefs | Kind::Push => pusher(&broker, APP).await,
     };
     if cause == Cause::LaunchLapsed {
         // So that the approval outlives the lease.
@@ -623,7 +631,8 @@ async fn is_left(
 ) {
     let bytes = match kind {
         Kind::Issue => issue("a new one").to_string().into_bytes(),
-        Kind::Fetch => ADVERTISE.to_vec(),
+        Kind::Fetch | Kind::PushRefs => ADVERTISE.to_vec(),
+        Kind::Push => pack(),
     };
     for _ in 0..2 {
         let answer = hand_over(broker, launch, operation.as_str(), bytes.clone()).await;
@@ -641,6 +650,19 @@ async fn is_left(
         let (state, by) = stored(broker, operation).await;
         assert_eq!((state.as_str(), by.as_deref()), left.stored);
     }
+}
+
+/// That what the matrix says is left of a call of `kind` that was being sent when `cause` happened.
+pub(super) async fn is_left_sent(
+    kind: Kind,
+    broker: &TestBroker,
+    named: (&TestLaunch, &Id),
+    cause: Cause,
+) {
+    let (_, states) = MATRIX.iter().find(|(of, _)| *of == cause).unwrap();
+    let mut states = states.iter();
+    let (_, left) = states.find(|(state, _)| *state == State::Sent).unwrap();
+    is_left(kind, broker, named, *left).await;
 }
 
 /// How the database has the call `operation`.

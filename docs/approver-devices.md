@@ -140,7 +140,7 @@ change with any version.
 | `detail` | Anything else that matters to the decision. |
 | `for` | How long, or how often, the asker wants the access. |
 | `reason`, `session`, `link`, `job`, `name`, `log`, `call`, `effects`, `sends`, `working directory`, each followed by ` (from the agent)` | What the agent wrote, or a sentence around it. `sends` has a line for each header and for the body of a call. |
-| `call`, `session`, `project`, `body`, in this order, each followed by ` (from the launcher)` | What the [launcher](launchers.md#deciding-a-call) wrote in a call of its own. |
+| `call`, `session`, `project`, `old commit`, `new commit`, `pack`, `body`, in this order, each followed by ` (from the launcher)` | What the [launcher](launchers.md#deciding-a-call) wrote in a call of its own. |
 | `fingerprint` | The request's fingerprint, as words and as in the statement. Always the last line. |
 
 - **No value can end its line, hide a character or leave a wide gap.** These are written as `\u{…}`, with
@@ -165,10 +165,13 @@ change with any version.
   wrote has another. `title`, `can`, `permissions`, `detail` and `for` are the broker's. `for` is `One call`. A body
   is shown as the JSON that the broker wrote when it read the call, so its backslashes stay as they are. A call
   with a body that has only a size and a hash is not shown at all: it [needs the passkey](#getting-a-statement).
+  A git push is the exception. Its text has the branch, the commits and the size and hash of the pack, which warden
+  checks before it sends the push, and says that the content is not shown. The approval page does not show it either.
   The approval page has the same values under the same labels, and those of the launcher in the same order. Warden's
   own lines do not all stand where they do here: the page has the `warning` right after the call, and the permissions
   that warden read, with their `detail` lines, after the body. For a git fetch the first `detail`, right after `can`,
-  says that what it asks for is not shown, as the page does under its badge. The text has the label of the project and not its ID.
+  says that what it asks for is not shown, as the page does under its badge. For a git push it says that of the commits, and
+  `can` names the branch. The two commits and the pack, by its size and hash, come after the project. The text has the label of the project and not its ID.
   Under **Technical details** the page also has the ID of the project, the digest of the operation, the SHA-256 of
   the bytes of the call, and the IDs of the session and of the launch.
 - The text has no time that passes, so it is the same bytes until the request or its destination
@@ -198,7 +201,7 @@ Reading a statement decides nothing and changes nothing.
 
 | `code` | Status | Meaning |
 |---|---|---|
-| `needs_passkey` | 409 | Only the passkey can approve this request, on the approval page: a release, trusting an app, a sensitive GitHub permission, a permission that would enable again a rule that was paused or needs review, a launcher's call with a body that the device cannot show (over 8,192 bytes, or one that [could hide something](proxy-operation.md#when-a-body-is-shown-as-text)), or a text over 16 KiB. It can still be [denied](#denying). |
+| `needs_passkey` | 409 | Only the passkey can approve this request, on the approval page: a release, trusting an app, a sensitive GitHub permission, a permission that would enable again a rule that was paused or needs review, a launcher's call with a body that the device cannot show (over 8,192 bytes, or one that [could hide something](proxy-operation.md#when-a-body-is-shown-as-text)), or a text over 16 KiB. A git push does not need it for its pack, which no page shows. It can still be [denied](#denying). |
 | `not_approvable` | 409 | The approval page would not approve it whole either (of a GitHub request it can approve a part): the policy no longer allows it, GitHub did not confirm every repository that it names, the GitHub App's installation lacks a permission that it asks for, or the launch of the call ran out or changed. For a launcher's call, also what its project may ask for, or the GitHub App that would make it, changed, or another call was approved by its nonce. This comes before `needs_passkey`. |
 | `not_found` | 404 | No such request is waiting. It was decided, withdrawn or expired, or never existed. |
 | `unavailable` | 503 | The broker has no [receipt key](#the-receipt-key), so approver devices are off. |

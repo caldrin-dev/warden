@@ -19,8 +19,15 @@ use tokio::sync::mpsc;
 use tokio_stream::{StreamExt as _, wrappers::ReceiverStream};
 use zeroize::Zeroizing;
 
+#[cfg(test)]
+mod tests;
+
 /// Asks which branches and tags there are.
 const ADVERTISE: &[u8] = b"advertise";
+/// The longest request, for an agent and for a launch.
+pub(crate) const MAX_REQUEST: usize = 16 * 1024 * 1024;
+/// The shortest pack: its header and its checksum.
+pub(crate) const MIN_PACK: usize = 32;
 const MAX_RESULT: usize = 512 * 1024 * 1024;
 const CHUNK: usize = 128 * 1024;
 const ZERO: &str = "0000000000000000000000000000000000000000";
@@ -78,10 +85,47 @@ fn fetch(mut bytes: &[u8]) -> Result<(), Failure> {
     Err(Failure::Invalid)
 }
 
-struct Change<'a> {
-    old: &'a str,
-    branch: &'a str,
+/// The one update that a push makes.
+pub(crate) struct Change<'a> {
+    pub(crate) old: &'a str,
+    pub(crate) new: &'a str,
+    pub(crate) branch: &'a str,
+    pub(crate) pack: &'a [u8],
 }
+
+/// Whether a push may have an update of `branch` from the commit `old` to `new`, whoever it is for:
+/// it deletes nothing, and the branch is none that commonly is protected.
+pub(crate) fn is_change(old: &str, new: &str, branch: &str) -> bool {
+    github::rest::oid(old)
+        && github::rest::oid(new)
+        && new != ZERO
+        && new != old
+        && github::rest::branch(branch)
+        && !is_reserved(branch)
+}
+
+/// Whether `branch` is one that commonly is protected, or below one: nobody can push to it.
+pub(crate) fn is_reserved(branch: &str) -> bool {
+    let first = branch.split('/').next().unwrap_or("");
+    matches!(
+        first.to_ascii_lowercase().as_str(),
+        "main" | "master" | "trunk" | "production" | "release" | "releases" | "stable"
+    )
+}
+
+/// The longest pack that a push to `branch` has room for in [`MAX_REQUEST`], behind the shortest
+/// command that is taken for it.
+pub(crate) fn max_pack(branch: &str) -> usize {
+    // Four characters each are its length and the packet that ends the commands.
+    let command = format!("rpc\n00000000{ZERO} {ZERO} refs/heads/{branch}\0");
+    MAX_REQUEST.saturating_sub(command.len())
+}
+
+/// Whether a commit is the one before a branch exists.
+pub(crate) fn is_no_commit(id: &str) -> bool {
+    id == ZERO
+}
+
 #[cfg(feature = "fuzzing")]
 pub(crate) fn packet_directions(data: &[u8]) -> (bool, Option<&str>) {
     (
@@ -123,27 +167,19 @@ fn push(mut bytes: &[u8]) -> Result<Change<'_>, Failure> {
     let branch = reference
         .strip_prefix("refs/heads/")
         .ok_or(Failure::Denied)?;
-    if !github::rest::oid(old)
-        || !github::rest::oid(new)
-        || new == ZERO
-        || new == old
-        || !github::rest::branch(branch)
-        || matches!(
-            branch
-                .split('/')
-                .next()
-                .unwrap_or("")
-                .to_ascii_lowercase()
-                .as_str(),
-            "main" | "master" | "trunk" | "production" | "release" | "releases" | "stable"
-        )
+    if !is_change(old, new, branch)
         || !matches!(packet(&mut bytes)?, Packet::Flush)
         || !bytes.starts_with(b"PACK")
-        || bytes.len() < 32
+        || bytes.len() < MIN_PACK
     {
         return Err(Failure::Denied);
     }
-    Ok(Change { old, branch })
+    Ok(Change {
+        old,
+        new,
+        branch,
+        pack: bytes,
+    })
 }
 
 async fn get(
@@ -242,7 +278,7 @@ async fn authorize(grant: &Use<'_>, data: &[u8], read: bool) -> Result<Installat
     if read {
         check_fetch(data)?;
     } else if data != ADVERTISE {
-        let update = push(packets(data)?)?;
+        let update = change_of(data)?;
         grant.writable(update.branch).await?;
         change = Some(update);
     }
@@ -257,9 +293,19 @@ fn packets(data: &[u8]) -> Result<&[u8], Failure> {
     data.strip_prefix(b"rpc\n").ok_or(Failure::Invalid)
 }
 
+/// The update that the push `data` makes.
+pub(crate) fn change_of(data: &[u8]) -> Result<Change<'_>, Failure> {
+    push(packets(data)?)
+}
+
+/// Whether `data` asks for the branches and tags, of a fetch or of a push.
+pub(crate) fn is_advertise(data: &[u8]) -> bool {
+    data == ADVERTISE
+}
+
 /// Refuse `data` unless it is a request that only reads.
 pub(crate) fn check_fetch(data: &[u8]) -> Result<(), Failure> {
-    if data == ADVERTISE {
+    if is_advertise(data) {
         Ok(())
     } else {
         fetch(packets(data)?)
