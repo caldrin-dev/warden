@@ -302,7 +302,7 @@ sends 8 together gets `429` for most of them. It sends each again, with the same
 | `409` `decided` | The call with this nonce does not wait any more. Ask again with a new one |
 | `410` `launch_over` | The launch ended, or the app is no launcher any more |
 | `429` `busy` | A limit below is reached, which `error` names |
-| `503` `unavailable` | Nothing was stored, also while warden's clock is unusable or the secret backend fails. Ask again |
+| `503` `unavailable` | Nothing was stored, also while warden's clock is unusable or the secret backend fails or takes longer than 20 seconds. Ask again |
 | `503` `unconfirmed` | The database did not say whether the call was stored. Ask again with a new nonce |
 
 The limits, each with `429` `busy`:

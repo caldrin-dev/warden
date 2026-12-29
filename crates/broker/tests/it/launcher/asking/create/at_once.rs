@@ -3,15 +3,18 @@
 
 use std::convert::Infallible;
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::body::Bytes;
 use futures_util::future::BoxFuture;
 use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt as _, StreamExt as _, stream};
 use tokio::sync::Notify;
-use warden_broker::load::{LOOKUPS_PER_APP, RECENT_LOOKUPS};
+use warden_broker::load::{LOOKUPS, LOOKUPS_PER_APP, RECENT_LOOKUPS};
 
 use super::*;
+use crate::common::still::StillClock;
+use crate::launcher::launches::REGISTER;
 
 /// Wait until the GitHub App was read `count` times in all.
 async fn until_read(broker: &TestBroker, count: usize) {
@@ -88,6 +91,53 @@ async fn a_call_under_way_has_a_place_of_its_launch() {
     let (answer, ()) = tokio::join!(create(&broker, &launch, &last), next);
     waiting(&answer);
     assert_eq!(refusals(&broker).await[0]["waiting"], 1);
+}
+
+/// A backend that hangs holds neither the call nor its place among the lookups of all apps.
+#[tokio::test]
+async fn a_call_whose_read_takes_20_seconds_is_given_up() {
+    let broker = TestBroker::new().await;
+    let (_, launch) = with_calls(&broker, "desk-app").await;
+    let (_, other) = with_calls(&broker, "other-app").await;
+    let (third, _) = with_calls(&broker, "third-app").await;
+    let mut asked = Vec::new();
+    for launch in [&launch, &launch, &other, &other] {
+        asked.push((
+            launch,
+            launch.asking(&broker, &issue("a slow backend")).await,
+        ));
+    }
+    let before = left(&broker).await;
+    let held = broker.backend.hold_policy_reads();
+    let still = StillClock::new();
+    let mut answers: FuturesUnordered<_> = asked
+        .iter()
+        .map(|(launch, asked)| create(&broker, launch, asked))
+        .collect();
+    tokio::select! {
+        biased;
+        _ = answers.next() => panic!("answered while the backend hangs"),
+        () = until_read(&broker, before.backend_reads + LOOKUPS) => {}
+    }
+    let registration = third.registration(&Id::random());
+    let answer = third.post(REGISTER, &registration).await;
+    refused(&answer, StatusCode::TOO_MANY_REQUESTS, "busy");
+
+    // A timer rounds its end up.
+    tokio::time::advance(Duration::from_secs(21)).await;
+    drop(still);
+    for _ in 0..LOOKUPS {
+        let answer = within_hang("a call that is given up", answers.next()).await;
+        let answer = answer.unwrap();
+        refused(&answer, StatusCode::SERVICE_UNAVAILABLE, "unavailable");
+    }
+    assert_eq!(requests(&broker).await, before.requests);
+    assert!(!broker.holds_calls());
+    // The backend still hangs: the places are free all the same.
+    let answer = third.post(REGISTER, &registration).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    drop(held);
+    waiting(&create(&broker, &launch, &asked[0].1).await);
 }
 
 /// Whoever gives up a call gives its place back, though it counts for the app for a minute.

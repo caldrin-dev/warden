@@ -19,6 +19,7 @@ use crate::api::launch::{AppCall, AppLaunch};
 use crate::audit::AuditError;
 use crate::launcher::call::Bound;
 use crate::launcher::enrolment::{self, Enrolled};
+use crate::launcher::lookups::in_time;
 use crate::launcher::words::summary;
 use crate::load::AppLookups;
 use crate::notify::doorbell;
@@ -208,7 +209,7 @@ impl Requests {
                 return Err(RequestError::CallLimited(CallLimit::Lookups(full)).into());
             }
         };
-        let github = self.backend.github_app(asked.repository.owner()).await;
+        let github = in_time(self.backend.github_app(asked.repository.owner())).await;
         drop(lookup);
         let github = github.map_err(|e| match e {
             PolicyError::NoGithubApp => NotAsked::NotConfigured,
