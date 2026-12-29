@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use maud::{Html, html};
-use warden_broker_proto::launch::call::{Call, CallAccess, Shown};
+use warden_broker_proto::launch::call::{Call, CallAccess, CallAction, Shown};
 use warden_broker_proto::operation::{Digest, Operation, Principal, Scope};
 use warden_broker_proto::signing::Audience;
 use warden_broker_proto::{Access, CreateRequest, Goal, SessionLabel, Window, is_hidden_char};
@@ -21,6 +21,8 @@ use crate::notify::doorbell;
 use crate::requests::automatic::Eligibility;
 
 mod git;
+mod service;
+mod ssh;
 
 use git::{FETCH_UNSEEN, OLD, PUSH_REFS_ONLY, PUSH_UNSEEN, long_branch, push};
 
@@ -79,8 +81,13 @@ fn view_of(call: Call, repository: &str, label: SessionLabel, why: Goal) -> Pend
         end_before: NOW + 240,
     };
     let op = Operation::bind_bytes(&scope, &access.digest, NOW).unwrap();
+    let address = match call {
+        Call::Api { .. } => Some(service::ADDRESS.to_owned()),
+        Call::Ssh { .. } => Some(ssh::ADDRESS.to_owned()),
+        Call::Github { .. } | Call::Fetch {} | Call::PushRefs {} | Call::Push { .. } => None,
+    };
     let capacity = Reviews::default().reserve_app(&access.app, NOW, 1).unwrap();
-    let held = Arc::new(AppCall::new(op, call, NOW + 240, capacity));
+    let held = Arc::new(AppCall::new(op, call, address, NOW + 240, capacity));
     let request = CreateRequest {
         goal: why,
         access: Access::Call(Box::new(access)),
@@ -159,7 +166,7 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
         "issues:read",
         Shown::of(b""),
     );
-    vec![
+    let mut pages = vec![
         (
             "approve-app-call",
             page_of(&view(issue(Shown::of(BODY.as_bytes())))),
@@ -223,7 +230,10 @@ pub(super) fn pages() -> Vec<(&'static str, Html)> {
             "pending-app-call-graphql-unshown",
             waiting(view(graphql(Shown::unshown(&[b'x'; 9_000])))),
         ),
-    ]
+    ];
+    pages.extend(service::pages());
+    pages.extend(ssh::pages());
+    pages
 }
 
 /// The label and the value of every line of the call and of its reason.
@@ -233,7 +243,7 @@ fn lines_of(view: &PendingView) -> [Vec<(String, String)>; 2] {
         panic!("not a call");
     };
     let mut lines = Lines::default();
-    told(held.call(), access, &view.request.goal).write(&mut lines);
+    told(held.call(), held.address(), access, &view.request.goal).write(&mut lines);
     lines.parts()
 }
 
@@ -290,6 +300,8 @@ fn the_page_and_an_approver_device_have_the_same_lines() {
     let right = "issues:write,pull_requests:read";
     views.push(view(github("POST", "/graphql", "", right, mutation)));
     views.push(longest());
+    views.extend(service::calls().map(view));
+    views.extend(ssh::calls().map(view));
     views.push(view(Call::Fetch {}));
     views.push(view(Call::PushRefs {}));
     views.push(view(push("topic/a", OLD)));
@@ -307,9 +319,17 @@ fn the_page_and_an_approver_device_have_the_same_lines() {
             panic!("not a call");
         };
         let fingerprint = format!("{} ({})", view.fingerprint.words(), view.fingerprint);
+        let (to, once) = match access.action {
+            CallAction::Api { .. } => ("send one call to status-api for", "One call"),
+            CallAction::Ssh { .. } => ("run one command on build-host for", "One command"),
+            CallAction::Github { .. }
+            | CallAction::Fetch {}
+            | CallAction::PushRefs {}
+            | CallAction::Push { .. } => ("send one call to GitHub on", "One call"),
+        };
         let expected = format!(
-            "warden-display-v1\ntitle: desk-app asks to send one call to GitHub on {}\n{}for: One \
-             call\n{}fingerprint: {fingerprint}\n",
+            "warden-display-v1\ntitle: desk-app asks to {to} {}\n{}for: {once}\n{}fingerprint: \
+                         {fingerprint}\n",
             access.repository,
             written(&said),
             written(&quoted),
@@ -320,6 +340,8 @@ fn the_page_and_an_approver_device_have_the_same_lines() {
         for (_, value) in &said {
             assert!(page.contains(&escaped(value)), "{value}: {page}");
         }
+        let approves = format!("Approves<strong>{once}</strong>");
+        assert!(page.contains(&approves), "{approves}: {page}");
         without_quoted(&view, &page);
     }
 }
@@ -438,26 +460,36 @@ fn the_page_has_its_lines_in_their_order() {
 fn a_long_call_scrolls_beside_its_decision() {
     let said = "<div class=\"field target call-length\"><strong>There is more of this call \
                 below. Scroll to read it.</strong><span class=\"at-end\" hidden>Deny and Approve \
-                once are at the end.</span></div><div class=\"field reason\"><span>Call (from the \
-                launcher)<";
+                once are at the end.</span></div><div class=\"field reason\"><span>";
     let mut found = 0;
     for (name, page) in pages() {
         let page = page.into_string();
         assert!(!page.contains("unpinned"), "{name}");
         let is_call = name.starts_with("approve-");
         found += usize::from(is_call);
-        // Right after the badge, but for the line that a fetch has between them.
+        let what = if name.starts_with("approve-app-call-ssh") {
+            "Command (from the launcher)<"
+        } else {
+            "Call (from the launcher)<"
+        };
+        // Right after the badge, but for the line that some have between them.
         let after = match name {
+            "approve-app-call-ssh"
+            | "approve-app-call-ssh-input"
+            | "approve-app-call-ssh-unshown" => ssh::RUNS,
+            "approve-app-call-ssh-long" => {
+                " as the user deploy_deploy_deploy_deploy_depl.</span></div>"
+            }
             "approve-app-call-fetch" => FETCH_UNSEEN,
             "approve-app-call-push-refs" => PUSH_REFS_ONLY,
             "approve-app-call-push" | "approve-app-call-push-creates" => PUSH_UNSEEN,
             "approve-app-call-push-long" => "What its commits contain is not shown.</span></div>",
             _ => "</strong>",
         };
-        let said = [after, said].concat();
+        let said = [after, said, what].concat();
         assert_eq!(page.contains(&said), is_call, "{name}: {page}");
     }
-    assert_eq!(found, 13);
+    assert_eq!(found, 21);
     let (_, watched) = SCRIPT.split_once("const WARNINGS = ").unwrap();
     let (watched, _) = watched.split_once(';').unwrap();
     assert!(watched.contains(".call-length"), "{watched}");

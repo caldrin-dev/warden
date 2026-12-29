@@ -36,6 +36,7 @@ pub mod tailscale;
 pub use app_call::Unspent;
 pub use budget::Budget;
 pub(crate) use by_rule::approved_by_rule;
+use dispatch::Answered;
 pub use dispatch::{Answer, Dispatch, Guard, Reply, Sent};
 pub(crate) use ending::{
     EndedBy, ending_of, keeps_causes, stop_agent, stop_launch, stop_of_changed_key, stop_of_rule,
@@ -213,11 +214,15 @@ fn event(op: &Operation, outcome: &str, approver: Option<&Approver>) -> AuditEve
     entry(op, outcome, approver, None, None)
 }
 
-/// The entry for the provider's answer to `op`, with the HTTP status `answered`.
-fn answered_event(op: &Operation, answered: u16) -> AuditEvent {
+/// The entry for the provider's answer to `op`, with the HTTP status `answered`, or for the end of
+/// a command, with its exit status.
+fn answered_event(op: &Operation, answered: Answered) -> AuditEvent {
     let mut event = event(op, "completed", None);
     if let AuditEvent::ProxyOperation(changed) = &mut event {
-        changed.http_status = Some(answered);
+        match answered.exit {
+            Some(exit) => changed.exit_status = Some(exit),
+            None => changed.http_status = Some(answered.http),
+        }
     }
     event
 }
@@ -248,6 +253,7 @@ fn entry(
         rule_id: None,
         revision: None,
         http_status: None,
+        exit_status: None,
     })
 }
 
@@ -584,7 +590,7 @@ impl<'a> Ledger<'a> {
         self,
         tx: &mut Tx,
         op: &Operation,
-        answered: Option<u16>,
+        answered: Option<Answered>,
     ) -> Result<i64, Error> {
         let (from, to) = match answered {
             None => ("approved", "consumed"),
@@ -592,14 +598,15 @@ impl<'a> Ledger<'a> {
         };
         let live_until = self.check(tx, op, from).await?;
         let updated = sqlx::query(
-            "UPDATE proxy_operations SET phase=$1, changed=$2, http_status=$3
+            "UPDATE proxy_operations SET phase=$1, changed=$2, http_status=$3, exit_status=$6
                 WHERE operation=$4 AND phase=$5 AND NOT stopped",
         )
         .bind(to)
         .bind(self.now()?)
-        .bind(answered.map(i64::from))
+        .bind(answered.map(|answered| i64::from(answered.http)))
         .bind(op.scope().operation.as_str())
         .bind(from)
+        .bind(answered.and_then(|answered| answered.exit).map(i64::from))
         .execute(&mut **tx)
         .await?;
         if updated.rows_affected() != 1 {
@@ -610,7 +617,7 @@ impl<'a> Ledger<'a> {
 
     /// Record that `op`, which was sent, is over, and the HTTP status that the provider
     /// `answered`. It gives nothing more, so this does not depend on the audit log.
-    async fn complete(self, op: &Operation, answered: u16) -> Result<(), Error> {
+    async fn complete(self, op: &Operation, answered: Answered) -> Result<(), Error> {
         end_access(&self.0.audit, |log| self.complete_once(log, op, answered))
             .await
             .unwrap_or(Err(Error::Unavailable))
@@ -620,7 +627,7 @@ impl<'a> Ledger<'a> {
         self,
         log: Log,
         op: &Operation,
-        answered: u16,
+        answered: Answered,
     ) -> Result<Result<(), Error>, RequestError> {
         let mut tx = begin(&self.0.pool).await?;
         if let Err(refused) = self.advance(&mut tx, op, Some(answered)).await {

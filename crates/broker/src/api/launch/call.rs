@@ -24,14 +24,16 @@ use crate::api::coded::{CodedJson, Refused, invalid};
 use crate::delegate::api::read_body;
 use crate::identity::clock_wrong;
 use crate::launcher::call::{self, NotDescribed};
-use crate::load::{AppBodies, AppBody, AppLookups, LaunchWaits, WaitSlots};
+use crate::load::{AppBodies, AppBody, AppCommands, AppLookups, LaunchWaits, WaitSlots};
 use crate::requests::{NamedCall, NotAsked, RequestError};
 use crate::upstream::failure::Failure;
 
 mod git;
+mod service;
+mod ssh;
 mod using;
-pub(in crate::api) use git::git_bodies;
-pub(in crate::api) use using::{use_call, used_bodies};
+
+pub(in crate::api) use using::{UsePlaces, use_call};
 
 /// The longest payload that is described, as for a delegate.
 const DESCRIBE_LIMIT: usize = PROXY_BODY_LIMIT;
@@ -68,20 +70,29 @@ pub(in crate::api) struct Described {
 struct Told {
     invalid: &'static str,
     denied: &'static str,
+    /// That there is no room for it.
+    busy: &'static str,
 }
+
+/// Of a body that belongs to no approval yet.
+const BEING_READ: &str = "too many bodies of this launcher, or of all, are being read: try again in \
+                          a moment";
 
 /// Of the bytes of a call.
 const PAYLOAD: Told = Told {
     invalid: "the payload is not a call of GitHub in the form that warden reads, or too large",
     denied: "warden does not classify this call, so nobody can approve it",
+    busy: BEING_READ,
 };
 
 /// Of the description of one that is asked for.
 const DESCRIPTION: Told = Told {
     invalid: "this is not a call as warden describes it (the branch of a push has at most 120 \
-              characters), or longer than 64 KiB, or it did not arrive in 15 seconds",
+              characters, and a command at most 32 KiB of text in which each character shows as \
+              itself), or longer than 64 KiB, or it did not arrive in 15 seconds",
     denied: "warden describes no call like this: have the bytes of the call described, and ask \
              for that",
+    busy: BEING_READ,
 };
 
 /// Of the description of a push that nobody can approve.
@@ -111,6 +122,17 @@ impl Told {
                 Refused::Coded(StatusCode::BAD_REQUEST, "media_type", why.to_owned())
             }
             NotDescribed::Push => invalid(NOT_PUSHED.to_owned()),
+            NotDescribed::Service => {
+                let why = "a call to a service has a path without an empty or a dot segment, and \
+                           at most 1.5 MiB of body, whose size and SHA-256 are its own";
+                invalid(why.to_owned())
+            }
+            NotDescribed::Command => {
+                let why = "a command and its input, whose size and SHA-256 are its own, fit \
+                           into 2 MiB together as the JSON that is handed over, in which the input \
+                           is base64";
+                invalid(why.to_owned())
+            }
             NotDescribed::Failed(failure) => self.refused(failure),
         }
     }
@@ -124,21 +146,24 @@ impl Told {
         request: Request,
         limit: usize,
     ) -> Result<(Bytes, AppBody), Refused> {
-        let room = reserve(bodies, launch, limit)?;
+        let room = self.reserve(bodies, launch, limit)?;
         let read = read_body(request, limit).await;
         Ok((read.map_err(|failure| self.refused(&failure))?, room))
     }
-}
 
-/// Room in `bodies` for `bytes` of `launch`.
-fn reserve(bodies: &AppBodies, launch: &AppLaunch, bytes: usize) -> Result<AppBody, Refused> {
-    bodies
-        .try_reserve(&launch.app().name, bytes)
-        .ok_or_else(|| {
-            let why = "too many bodies of this launcher, or of all, are being read: try again in a \
-                       moment";
-            Refused::Coded(StatusCode::TOO_MANY_REQUESTS, "busy", why.to_owned())
-        })
+    /// Room in `bodies` for `bytes` of `launch`.
+    fn reserve(
+        &self,
+        bodies: &AppBodies,
+        launch: &AppLaunch,
+        bytes: usize,
+    ) -> Result<AppBody, Refused> {
+        bodies
+            .try_reserve(&launch.app().name, bytes)
+            .ok_or_else(|| {
+                Refused::Coded(StatusCode::TOO_MANY_REQUESTS, "busy", self.busy.to_owned())
+            })
+    }
 }
 
 /// `POST /v1/launch/describe`, by the credential: the call that the body makes, read as for a
@@ -315,7 +340,10 @@ fn not_asked(e: NotAsked) -> Refused {
     let why = e.to_string();
     match e {
         // As an agent is told that asks for a GitHub token. Asking again changes nothing.
-        NotAsked::NotConfigured => Refused::Coded(StatusCode::BAD_REQUEST, "not_configured", why),
+        NotAsked::NotConfigured | NotAsked::NoService | NotAsked::NoTarget => {
+            Refused::Coded(StatusCode::BAD_REQUEST, "not_configured", why)
+        }
+        NotAsked::NotTaken(_) => Refused::Coded(StatusCode::FORBIDDEN, "denied", why),
         NotAsked::Conflict => Refused::Coded(StatusCode::CONFLICT, "conflict", why),
         NotAsked::Over(_) => Refused::Coded(StatusCode::CONFLICT, "decided", why),
         NotAsked::Failed(RequestError::CallLimited(_)) => {

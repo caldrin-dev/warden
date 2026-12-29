@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use http::StatusCode;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
-use warden_broker_proto::{AgentName, DelegateName, Id};
+use warden_broker_proto::{AgentName, Id};
 
 /// Why a call got no slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -175,7 +175,8 @@ impl LiveCall {
 struct Counts {
     total: usize,
     per_agent: HashMap<AgentName, usize>,
-    controllers: HashMap<DelegateName, usize>,
+    /// By principal: a delegate and a trusted app can have the same name.
+    controllers: HashMap<String, usize>,
     calls: BTreeMap<u64, LiveCall>,
     next: u64,
 }
@@ -192,14 +193,14 @@ pub struct CallSlots {
 /// synthetic agent or a reusable grant. Revocation uses the native nonce.
 pub(crate) struct ControllerSlot {
     slots: Arc<CallSlots>,
-    name: DelegateName,
+    principal: String,
 }
 
 impl Drop for ControllerSlot {
     fn drop(&mut self) {
         let mut counts = self.slots.lock();
         counts.total = counts.total.saturating_sub(1);
-        if let Entry::Occupied(mut held) = counts.controllers.entry(self.name.clone()) {
+        if let Entry::Occupied(mut held) = counts.controllers.entry(self.principal.clone()) {
             if *held.get() <= 1 {
                 held.remove();
             } else {
@@ -210,21 +211,23 @@ impl Drop for ControllerSlot {
 }
 
 impl CallSlots {
+    /// Take a slot for a call of the delegate or the trusted app that `principal` names, as the
+    /// ledger writes it, without waiting. Each has as many of its own as an agent.
     pub(crate) fn try_controller(
         self: &Arc<Self>,
-        name: &DelegateName,
+        principal: &str,
     ) -> Result<ControllerSlot, TooManyCalls> {
         let mut counts = self.lock();
-        if counts.total >= self.max_total
-            || counts.controllers.get(name).copied().unwrap_or_default() >= self.max_per_agent
-        {
+        let held = counts.controllers.get(principal).copied();
+        if counts.total >= self.max_total || held.unwrap_or_default() >= self.max_per_agent {
             return Err(TooManyCalls);
         }
         counts.total += 1;
-        *counts.controllers.entry(name.clone()).or_default() += 1;
+        let principal = principal.to_owned();
+        *counts.controllers.entry(principal.clone()).or_default() += 1;
         Ok(ControllerSlot {
             slots: self.clone(),
-            name: name.clone(),
+            principal,
         })
     }
 
@@ -440,6 +443,19 @@ mod tests {
         assert!(slots.lock().per_agent.is_empty());
         assert_eq!(slots.lock().total, 0);
         assert!(slots.try_acquire(&a, info("/")).is_ok());
+    }
+
+    #[test]
+    fn controllers_have_slots_of_their_own_by_principal() {
+        let slots = CallSlots::new(1, 3);
+        let held = slots.try_controller("delegate:desk-app").unwrap();
+        assert!(slots.try_controller("delegate:desk-app").is_err());
+        let _app = slots.try_controller("launcher:desk-app").unwrap();
+        let _agent = slots.try_acquire(&agent("desk-app"), info("/")).unwrap();
+        assert!(slots.try_controller("launcher:other").is_err());
+        drop(held);
+        assert_eq!(slots.lock().controllers.len(), 1);
+        assert!(slots.try_controller("launcher:other").is_ok());
     }
 
     #[test]

@@ -6,11 +6,10 @@ use maud::{Html, html};
 use warden_broker_proto::Goal;
 use warden_broker_proto::launch::call::CallAccess;
 
-use super::words::ONE_CALL;
 use super::{app_call, icon, warning_icon};
 use crate::api::launch::AppCall;
 use crate::approver::display::Line;
-use crate::launcher::words::{Body, Permissions, Told, Warning, told};
+use crate::launcher::words::{Body, Permissions, Told, Warning, extent, told};
 
 /// A name that the launcher gave.
 fn named(line: &Line) -> Html {
@@ -28,13 +27,18 @@ fn sent(line: &Line) -> Html {
     }
 }
 
-/// Which permissions the call needs, and how warden knows them.
-fn permissions(permissions: &Permissions, details: &[&str]) -> Html {
+/// Which permissions the call needs or whose credential it gets, the `address` that it goes to, and
+/// how warden knows them.
+fn permissions(permissions: &Permissions, address: Option<&Line>, details: &[&str]) -> Html {
+    let read = match permissions {
+        Permissions::Read(line) => Some(line),
+        Permissions::Claimed(_) => None,
+    };
     html! {
         @if let Permissions::Claimed(line) = permissions { (sent(line)) }
-        @if matches!(permissions, Permissions::Read(_)) || !details.is_empty() {
+        @if read.is_some() || !details.is_empty() {
             div.field.tight {
-                @if let Permissions::Read(line) = permissions {
+                @for line in read.into_iter().chain(address) {
                     strong { (line.heading()) }
                     code { bdi { (line.value) } }
                 }
@@ -84,13 +88,15 @@ pub(super) fn request(access: &CallAccess, held: &AppCall, goal: &Goal) -> Html 
         warning,
         unseen,
         permissions: needed,
+        address,
         details,
         project,
         session,
         call,
         commits,
+        headers,
         body,
-    } = told(held.call(), access, goal);
+    } = told(held.call(), held.address(), access, goal);
     html! {
         (app_call::warning(access, Some(held.call())))
         @if let Some(unseen) = unseen { div.field.target.unseen { span { (unseen) } } }
@@ -99,7 +105,7 @@ pub(super) fn request(access: &CallAccess, held: &AppCall, goal: &Goal) -> Html 
         @if let Some(warning) = &warning { (danger(warning)) }
         (named(&session))
         (named(&project))
-        @for commit in &commits { (sent(commit)) }
+        @for line in commits.iter().chain(&headers) { (sent(line)) }
         @match &body {
             Some(Body::Shown(line)) => (sent(line)),
             Some(Body::Hidden(unshown)) => {
@@ -108,8 +114,8 @@ pub(super) fn request(access: &CallAccess, held: &AppCall, goal: &Goal) -> Html 
             }
             None => {}
         }
-        (permissions(&needed, &details))
-        p.receipt-row { "Approves" strong { (ONE_CALL) } }
+        (permissions(&needed, address.as_ref(), &details))
+        p.receipt-row { "Approves" strong { (extent(access)) } }
     }
 }
 

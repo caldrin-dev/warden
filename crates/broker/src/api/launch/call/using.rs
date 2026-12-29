@@ -11,22 +11,26 @@ use axum::extract::Path;
 use axum::response::IntoResponse as _;
 use serde_json::Value;
 use warden_broker_proto::launch::call::{CallAccess, CallAction};
-use warden_broker_proto::launch::not_sent;
+
 use warden_broker_proto::operation::{Operation, Scope};
 use warden_broker_proto::{Id, launch::LIVE_SECS};
 
 use super::super::auth::{launch_over, usable_now};
-use super::git::{GitBodies, use_git};
+use super::git::{GitBodies, git_bodies, use_git};
+use super::service::use_service;
+use super::ssh::use_command;
 use super::{
-    AppBodies, AppLaunch, AppLookups, AppState, DESCRIBE_LIMIT, Digest, Extension, Json, NamedCall,
-    Refused, Request, Response, State, StatusCode, Told, no_call, not_now, not_told, unavailable,
+    AppBodies, AppCommands, AppLaunch, AppLookups, AppState, DESCRIBE_LIMIT, Digest, Extension,
+    Json, NamedCall, Refused, Request, Response, State, StatusCode, Told, no_call, not_now,
+    not_told, unavailable,
 };
-use crate::launcher::call::live::{LiveCall, destination_now};
+use crate::launcher::call::destination::destination_now;
+use crate::launcher::call::live::LiveCall;
 use crate::launcher::call::verify::{Verified, verify};
 use crate::launcher::lookups::in_time;
+use crate::launcher::words;
 use crate::operation::{Budget, Dispatch, Error, Guard, Ledger, Status, Unspent, live_app_lease};
 use crate::policy::PolicyError;
-use crate::requests::call_outcome::NOT_PREPARED;
 use crate::upstream::failure::Failure;
 use crate::upstream::send_github;
 
@@ -36,11 +40,27 @@ pub(super) const USE_LIMIT: usize = DESCRIBE_LIMIT;
 /// The bytes of payloads that are handed over at once.
 const USED_AT_ONCE: usize = 8 * USE_LIMIT;
 
-/// The room for payloads until their calls are answered: one app has four of its own at a time.
-/// Each takes the room of the longest, however short it is, as this is also what limits how many
-/// calls are sent at once, and so how often the backend is read for them.
-pub(in crate::api) fn used_bodies() -> AppBodies {
-    AppBodies::new(USED_AT_ONCE, 4 * USE_LIMIT)
+/// What the calls that apps use at once have together.
+#[derive(Clone)]
+pub(in crate::api) struct UsePlaces {
+    /// The room for payloads until their calls are answered, or until a command starts: one app has
+    /// four of its own at a time. Each takes the room of the longest, however short it is, as this
+    /// is also what limits how many calls are sent at once, and so how often the backend is read for
+    /// them.
+    bodies: AppBodies,
+    of_git: GitBodies,
+    /// The commands that run, which can take minutes.
+    commands: AppCommands,
+}
+
+impl UsePlaces {
+    pub(in crate::api) fn new() -> Self {
+        Self {
+            bodies: AppBodies::new(USED_AT_ONCE, 4 * USE_LIMIT),
+            of_git: git_bodies(),
+            commands: AppCommands::default(),
+        }
+    }
 }
 
 /// Of the bytes of an approved call.
@@ -48,6 +68,9 @@ pub(super) const HANDED_OVER: Told = Told {
     invalid: "these bytes do not make the call that was approved, or they did not arrive in 15 \
               seconds: nothing was sent, and the approval can still be used",
     denied: "warden does not take this call",
+    busy: "as many calls of this launcher, or of all, are being read or sent as there may be: \
+           nothing was sent, and the approval can still be used while it lasts. Try again in a \
+           moment",
 };
 
 /// The answer to an app whose call was not sent because of `why`. Its approval was not spent by
@@ -94,15 +117,15 @@ fn not_spent(why: Unspent) -> Refused {
         Unspent::Changed => (
             StatusCode::CONFLICT,
             "changed",
-            "the GitHub App that would make this call, or what it permits, is not what it was when \
-             the call was asked for, so nothing was sent"
+            "the GitHub App, the service or the SSH target of this call, or what it permits, is \
+             not what it was when the call was asked for, so nothing was sent"
                 .to_owned(),
         ),
         Unspent::Busy => (
             StatusCode::TOO_MANY_REQUESTS,
             "busy",
-            "this launcher used as many calls of GitHub as it may in an hour: the approval can \
-             still be used while it lasts"
+            "this launcher used as many calls of GitHub as it may in an hour, or of services or \
+             commands in a day: the approval can still be used while it lasts"
                 .to_owned(),
         ),
     };
@@ -125,19 +148,27 @@ fn not_begun(e: &Error) -> Refused {
 }
 
 /// The answer to an app whose approval was spent and whose call has no answer, because of `e`.
-/// `unknown` is what it is told if nobody knows what became of the call.
-pub(super) fn not_answered(e: &Error, unknown: &str) -> Refused {
+/// The call was to do `action`.
+pub(super) fn not_answered(e: &Error, action: &CallAction) -> Refused {
     let (code, why) = match e {
-        Error::NeverSent(status) => ("not_sent", not_sent("GitHub", *status)),
-        Error::NotPrepared => ("not_sent", NOT_PREPARED.to_owned()),
-        _ => ("uncertain", unknown.to_owned()),
+        Error::NeverSent(status) => ("not_sent", words::not_sent(action, *status)),
+        Error::NotPrepared => ("not_sent", words::not_prepared(action).to_owned()),
+        _ => ("uncertain", words::uncertain(action).to_owned()),
     };
     Refused::Coded(StatusCode::BAD_GATEWAY, code, why)
 }
 
-/// Of a call that may have changed something.
-pub(super) const MAY_BE_DONE: &str = "warden does not know what became of this call: it may have been carried \
-                           out. Never send it again: look at GitHub first";
+/// The limit that a call which does `action` counts for.
+const fn budget(action: &CallAction) -> Budget {
+    match action {
+        CallAction::Github { .. }
+        | CallAction::Fetch {}
+        | CallAction::PushRefs {}
+        | CallAction::Push { .. } => Budget::Github,
+        CallAction::Api { .. } => Budget::Api,
+        CallAction::Ssh { .. } => Budget::Ssh,
+    }
+}
 
 /// A call that the owner approved, and the launch that asked for it and now uses it.
 pub(super) struct Approved {
@@ -228,11 +259,15 @@ pub(in crate::api) async fn use_call(
     State(state): State<AppState>,
     launch: AppLaunch,
     Path(operation): Path<String>,
-    Extension(bodies): Extension<AppBodies>,
-    Extension(of_git): Extension<GitBodies>,
+    Extension(places): Extension<UsePlaces>,
     Extension(lookups): Extension<AppLookups>,
     request: Request,
 ) -> Result<Response, Refused> {
+    let UsePlaces {
+        bodies,
+        of_git,
+        commands,
+    } = places;
     let operation = operation.parse().map_err(|_| no_call())?;
     let (op, access) = approved(&state, &launch.call(operation)).await?;
     let approved = Approved {
@@ -248,6 +283,15 @@ pub(in crate::api) async fn use_call(
         }
         CallAction::Fetch {} | CallAction::PushRefs {} | CallAction::Push { .. } => {
             use_git(state, approved, (&bodies, &of_git), &lookups, request).await
+        }
+        CallAction::Api { .. } => {
+            let answer = use_service(&state, &approved, &bodies, &lookups, request).await?;
+            Ok(Json(answer).into_response())
+        }
+        CallAction::Ssh { .. } => {
+            let places = (&bodies, &commands);
+            let answer = use_command(&state, &approved, places, &lookups, request).await?;
+            Ok(Json(answer).into_response())
         }
     }
 }
@@ -277,7 +321,8 @@ pub(super) async fn spend<'a>(
     let scope = live.at(&mut conn, destination).await.map_err(unavailable)?;
     drop(conn);
     let scope = scope.ok_or_else(|| not_spent(Unspent::NotEnrolled))?;
-    let spent = Ledger::new(state).consume_bytes(live.approved, &scope, bytes, Budget::Github);
+    let budget = budget(&live.action);
+    let spent = Ledger::new(state).consume_bytes(live.approved, &scope, bytes, budget);
     spent.await.map_err(|e| not_begun(&e))
 }
 
@@ -306,5 +351,7 @@ async fn use_github(
     let dispatch = spend(state, &live, destination, &bytes).await?;
     let send = async |guard: Guard<'_>| send_github(guard, access, call).await;
     let outcome = dispatch.run(|| still_live(state, &live), send).await;
-    Ok(outcome.map_err(|e| not_answered(&e, MAY_BE_DONE))?.answer)
+    Ok(outcome
+        .map_err(|e| not_answered(&e, &approved.access.action))?
+        .answer)
 }

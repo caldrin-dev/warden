@@ -67,6 +67,53 @@ pub(super) fn asks_for_home_api() -> String {
     r#"{"kind":"api","service":"home-api","method":"GET","prefix":"/"}"#.to_owned()
 }
 
+pub(super) fn service_call(service: &str) -> Value {
+    json!({"kind": "api", "service": service, "method": "GET", "path": "/v1/status"})
+}
+
+fn command(target: &str) -> Value {
+    json!({"kind": "ssh", "target": target, "user": "deploy"})
+}
+
+/// What the request of a trusted app for the call `action` stores. Its IDs are those of no row: a
+/// removal goes by the action alone.
+fn call_body(action: &Value) -> String {
+    let id = "0".repeat(32);
+    body(&json!({
+        "kind": "call", "app": id, "project": id, "project_label": "service",
+        "repository": "org/repo", "session": id, "generation": id, "action": action,
+        "digest": "0".repeat(64),
+    }))
+}
+
+/// The request `request` of the trusted app `app` for a call, with `body` and `status`.
+fn call_request(app: &str, request: &str, status: &str, body: &str) -> String {
+    format!(
+        "INSERT INTO requests(id,agent,launcher_app,call_nonce,call_description,fingerprint,
+             dedupe_key,body,approval_token_hash,status,created_at,expires_at)
+             VALUES('{request}','launcher:id-{app}','id-{app}','{request}','d','f','{request}',
+                 '{body}','{request}','{status}',1,{LATER})"
+    )
+}
+
+/// The call `action` of the trusted app `app`, which waits for the owner.
+pub(super) fn waiting_call(app: &str, request: &str, action: &Value) -> String {
+    call_request(app, request, "pending", &call_body(action))
+}
+
+/// The call `action` of the trusted app `app`, approved and not sent.
+pub(super) fn approved_call(app: &str, request: &str, action: &Value) -> String {
+    let asked = call_request(app, request, "approved", &call_body(action));
+    format!(
+        "{asked};
+         INSERT INTO proxy_operations(operation,nonce,principal,generation,revision,envelope,digest,
+             phase,changed,passkey_id,request_id,live_until,deployment)
+             VALUES('{request}','{request}','launcher:id-{app}','g',1,'x','{}','approved',1,'key',
+                 '{request}',{LATER},false)",
+        "0".repeat(64)
+    )
+}
+
 /// How a test ends what refuses a removal.
 enum End {
     Sql(&'static str),
@@ -149,6 +196,45 @@ async fn what_still_names_it_refuses_the_removal() {
             ),
             "the trusted app desk-app is enrolled to ask for calls with \"home-api\"",
             End::Sql("UPDATE trusted_apps SET removed_at = 1"),
+        ),
+    ];
+    refused_until(&deployment, cases).await;
+}
+
+/// A launcher can name a service or an SSH target. Its app is enrolled for nothing here, so only
+/// the call itself refuses.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_of_a_launcher_that_names_it_refuses_the_removal() {
+    let deployment = two_secrets().await;
+    run_sql(&deployment, trusted_app("desk-app", "NULL")).await;
+    let cases = vec![
+        (
+            waiting_call("desk-app", "asked-api", &service_call("home-api")),
+            "the request asked-api waits for an answer and names \"home-api\"",
+            End::Sql("UPDATE requests SET expires_at = 1 WHERE id = 'asked-api'"),
+        ),
+        (
+            waiting_call("desk-app", "asked-ssh", &command("home-api")),
+            "the request asked-ssh waits for an answer and names \"home-api\"",
+            End::Sql("UPDATE requests SET expires_at = 1 WHERE id = 'asked-ssh'"),
+        ),
+        (
+            approved_call("desk-app", "allowed-api", &service_call("home-api")),
+            "the call allowed-api of a trusted app is approved, was not sent and names \"home-api\"",
+            End::Sql("UPDATE proxy_operations SET live_until = 1"),
+        ),
+        (
+            approved_call("desk-app", "allowed-ssh", &command("home-api")),
+            "the call allowed-ssh of a trusted app is approved, was not sent and names \"home-api\"",
+            // It was sent, which spends the approval.
+            End::Sql("UPDATE proxy_operations SET phase = 'consumed'"),
+        ),
+        (
+            approved_call("desk-app", "garbled", &json!({"kind": "unknown"})),
+            "the approved call garbled cannot be read",
+            End::Sql(
+                "UPDATE proxy_operations SET phase = 'revoked', stopped = true, ended_by = 'owner'",
+            ),
         ),
     ];
     refused_until(&deployment, cases).await;

@@ -14,8 +14,7 @@ use super::{
     window_words,
 };
 use crate::approval::api_scope;
-use crate::approval::words::ONE_CALL;
-use crate::launcher::words::{session_heading, summary as call_summary, waiting};
+use crate::launcher::words::{extent, session_heading, summary as call_summary, waiting};
 use crate::operation::permission::{Permission, summary, summary_ahead};
 use crate::requests::{Destination, LinkHosts, PendingEntry, PendingList, PendingSet, is_unusable};
 
@@ -144,8 +143,8 @@ fn card(entry: &PendingEntry, hosts: &LinkHosts, now: i64) -> Html {
             div.meta {
                 @if let Access::Operation(call) = &entry.request.access {
                     span { (operation_details::extent(call)) }
-                } @else if is_of_app(&entry.request.access) {
-                    span { (ONE_CALL) }
+                } @else if let Access::Call(call) = &entry.request.access {
+                    span { (extent(call)) }
                 } @else {
                     span { "Asks for " (window_words(entry.request.window)) }
                 }

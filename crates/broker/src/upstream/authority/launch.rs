@@ -10,20 +10,22 @@ use std::time::Duration;
 use axum::body::Bytes;
 use serde_json::Value;
 use tokio::sync::mpsc;
-use warden_broker_proto::Id;
 use warden_broker_proto::github_permissions::PermissionSet;
 use warden_broker_proto::launch::call::{CallAccess, CallAction};
+use warden_broker_proto::operation::Digest;
 use warden_broker_proto::release::RepoName;
+use warden_broker_proto::{AgentName, Id};
 
 use super::{Check, Failure, GithubNeed, Step, Use};
 use crate::AppState;
 use crate::delegate::intent::Action;
 use crate::github_app::MintError;
+use crate::launcher::call::destination::destination;
 use crate::launcher::lookups::in_time;
 use crate::launcher::{call, enrolment};
 use crate::operation::{Answer, Error, Guard, Sent};
 use crate::policy::GithubAppKey;
-use crate::upstream::{git, github};
+use crate::upstream::{api, git, github, ssh};
 
 /// One spent approval of a launch's call.
 pub(crate) struct LaunchUse<'a> {
@@ -58,13 +60,21 @@ impl Progress {
     }
 }
 
-/// GitHub's answer, as the app gets it.
-pub(crate) struct GithubAnswer {
+/// The answer of GitHub's API or of a service, as the app gets it.
+pub(crate) struct HttpAnswer {
     status: u16,
     pub(crate) answer: Value,
 }
 
-impl Answer for GithubAnswer {
+impl HttpAnswer {
+    fn of(answer: Value) -> Result<Self, Failure> {
+        let status = answer["status"].as_u64().and_then(|s| s.try_into().ok());
+        let status = status.ok_or(Failure::Unavailable)?;
+        Ok(Self { status, answer })
+    }
+}
+
+impl Answer for HttpAnswer {
     fn http_status(&self) -> u16 {
         self.status
     }
@@ -76,19 +86,103 @@ pub(crate) async fn send_github(
     guard: Guard<'_>,
     access: Arc<CallAccess>,
     call: github::Call,
-) -> Sent<GithubAnswer> {
+) -> Sent<HttpAnswer> {
     let progress = Arc::new(Progress::default());
     let grant = Use::Launch(LaunchUse {
         guard,
         access,
         progress: progress.clone(),
     });
-    let result = github::execute(&grant, call).await.and_then(|answer| {
-        let status = answer["status"].as_u64().and_then(|s| s.try_into().ok());
-        let status = status.ok_or(Failure::Unavailable)?;
-        Ok(GithubAnswer { status, answer })
+    let result = github::execute(&grant, call).await;
+    progress.sent(result.and_then(HttpAnswer::of))
+}
+
+/// Send `call` to a service once, for the approval that `guard` watches and whose request stores
+/// `access`, which says the service, the method and the path.
+pub(crate) async fn send_service(
+    guard: Guard<'_>,
+    access: Arc<CallAccess>,
+    call: api::Call,
+) -> Sent<HttpAnswer> {
+    let progress = Arc::new(Progress::default());
+    let grant = Use::Launch(LaunchUse {
+        guard,
+        access: access.clone(),
+        progress: progress.clone(),
     });
+    let exchange = async {
+        let (secret, method, path) = match &access.action {
+            CallAction::Api {
+                service,
+                method,
+                path,
+            } => (service, method, path),
+            CallAction::Github { .. }
+            | CallAction::Fetch {}
+            | CallAction::PushRefs {}
+            | CallAction::Push { .. }
+            | CallAction::Ssh { .. } => return Err(Failure::Denied),
+        };
+        // What is sent is read from `access`, and `api` compares where it goes with the scope.
+        if access.repository != *grant.repository() {
+            return Err(Failure::Denied);
+        }
+        api::execute(&grant, secret, method, path, call).await
+    };
+    let result = exchange.await.and_then(HttpAnswer::of);
     progress.sent(result)
+}
+
+/// What a command that ran leaves: its exit status, its output and its errors.
+pub(crate) struct CommandAnswer {
+    exit: u32,
+    pub(crate) answer: Value,
+}
+
+impl Answer for CommandAnswer {
+    /// There is none: the ledger needs one of whatever was answered. Whoever reads its row has to look
+    /// at the exit status first, and nobody is told of this one.
+    fn http_status(&self) -> u16 {
+        200
+    }
+
+    fn exit_status(&self) -> Option<u32> {
+        Some(self.exit)
+    }
+}
+
+/// Run `command` once, for the approval that `guard` watches and whose request stores `access`,
+/// which says the target and the user.
+pub(crate) async fn send_command(
+    guard: Guard<'_>,
+    access: Arc<CallAccess>,
+    command: ssh::Command,
+) -> Sent<CommandAnswer> {
+    let progress = Arc::new(Progress::default());
+    let grant = Use::Launch(LaunchUse {
+        guard,
+        access: access.clone(),
+        progress: progress.clone(),
+    });
+    let exchange = async {
+        let (target, user) = match &access.action {
+            CallAction::Ssh { target, user } => (target, user),
+            CallAction::Github { .. }
+            | CallAction::Fetch {}
+            | CallAction::PushRefs {}
+            | CallAction::Push { .. }
+            | CallAction::Api { .. } => return Err(Failure::Denied),
+        };
+        // As for a service.
+        if access.repository != *grant.repository() {
+            return Err(Failure::Denied);
+        }
+        let answer = ssh::execute(&grant, target, user, command).await?;
+        let exit = answer["status"].as_u64().and_then(|s| s.try_into().ok());
+        let exit = exit.ok_or(Failure::Unavailable)?;
+        Ok(CommandAnswer { exit, answer })
+    };
+    progress.sent(exchange.await)
 }
 
 /// Send the request of git that `data` makes once, for the approval that `guard` watches and whose
@@ -107,7 +201,7 @@ pub(crate) async fn send_git(
 ) -> Sent<u16> {
     let progress = Arc::new(Progress::default());
     let service = match &access.action {
-        CallAction::Github { .. } => None,
+        CallAction::Github { .. } | CallAction::Api { .. } | CallAction::Ssh { .. } => None,
         CallAction::Fetch {} => Some((git::Direction::Fetch, Action::Fetch {})),
         CallAction::PushRefs {} | CallAction::Push { .. } => {
             Some((git::Direction::Push, Action::Push {}))
@@ -151,9 +245,11 @@ impl LaunchUse<'_> {
         &self.guard.scope().repository
     }
 
-    /// Whether the GitHub App whose policy has this digest makes the approved call where it goes.
-    pub(super) fn is_destination(&self, app: &str) -> bool {
-        call::destination(self.state().github.base(), app) == self.guard.scope().destination
+    /// Whether the GitHub App or the service whose policy has this digest is that of the approved
+    /// call, where it goes.
+    pub(super) fn is_destination(&self, policy: &str) -> bool {
+        let now = destination(self.state().github.base(), &self.access.action, policy);
+        now == self.guard.scope().destination
     }
 
     pub(super) fn is_payload(&self, digest: &str) -> bool {
@@ -183,6 +279,8 @@ impl LaunchUse<'_> {
             CallAction::Fetch {} => Action::Fetch {},
             // Neither says to which branch: `writable` does.
             CallAction::PushRefs {} | CallAction::Push { .. } => Action::Push {},
+            // Nothing that is sent for these comes with an action of its own to compare.
+            CallAction::Api { .. } | CallAction::Ssh { .. } => return false,
         };
         *repository == self.access.repository
             && *repository == *self.repository()
@@ -195,7 +293,9 @@ impl LaunchUse<'_> {
         let CallAccess {
             repository, action, ..
         } = &*self.access;
-        let reading = github::app_for(self.state(), repository, action.rights());
+        // A service is no use of the App.
+        let rights = action.rights().ok_or(Failure::Denied)?;
+        let reading = github::app_for(self.state(), repository, rights);
         in_time(reading).await?.ok_or(Failure::Denied)
     }
 
@@ -207,7 +307,9 @@ impl LaunchUse<'_> {
             CallAction::Push { .. }
             | CallAction::PushRefs {}
             | CallAction::Fetch {}
-            | CallAction::Github { .. } => Err(Failure::Denied),
+            | CallAction::Github { .. }
+            | CallAction::Api { .. }
+            | CallAction::Ssh { .. } => Err(Failure::Denied),
         }
     }
 
@@ -260,6 +362,38 @@ impl LaunchUse<'_> {
                 "what a launcher's call names is not in the approved repository"
             ),
         }
+    }
+
+    /// The app by a name of its own, as `ctl-` is of a controller, and the operation.
+    pub(super) fn certificate_id(&self) -> Result<(AgentName, Id), Failure> {
+        let (app, operation) = self.names();
+        let app = Digest::of(format!("launcher:{app}").as_bytes());
+        let agent = AgentName::try_from(format!("ctl-{}", &app.as_str()[..24]));
+        Ok((agent.map_err(|_| Failure::Invalid)?, operation.clone()))
+    }
+
+    /// `error` says nothing that the target sent.
+    pub(super) fn login_failed(&self, error: &impl std::fmt::Display) {
+        self.progress.login.get_or_init(|| None);
+        let (app, operation) = self.names();
+        tracing::warn!(%app, %operation, %error, "logging in for a launcher's command failed");
+    }
+
+    /// `error` says nothing that the service sent, as there was no connection to it. An approval that
+    /// ended before [`Step::Call`] refused that step, so only the step itself has marked the call.
+    pub(super) fn not_connected(&self, error: &impl std::fmt::Display) {
+        self.progress.is_unknown.store(false, Ordering::SeqCst);
+        self.progress.login.get_or_init(|| None);
+        let (app, operation) = self.names();
+        tracing::warn!(%app, %operation, %error, "connecting to a service for a launcher's call failed");
+    }
+
+    /// `error` says nothing that the service sent, as nothing was sent to it. As for
+    /// [`Self::not_connected`], only the step itself has marked the call.
+    pub(super) fn not_prepared(&self, error: &impl std::fmt::Display) {
+        self.progress.is_unknown.store(false, Ordering::SeqCst);
+        let (app, operation) = self.names();
+        tracing::warn!(%app, %operation, %error, "preparing a launcher's call to a service failed");
     }
 
     /// The app and the operation.

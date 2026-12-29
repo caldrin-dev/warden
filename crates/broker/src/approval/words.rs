@@ -5,6 +5,7 @@ use std::fmt;
 
 use warden_broker_proto::github_permissions::{Level, PermissionSet};
 use warden_broker_proto::github_token::AutomaticCaller;
+use warden_broker_proto::launch::call::CallAction;
 use warden_broker_proto::operation::OperationAccess;
 use warden_broker_proto::{Access, UnixUser};
 
@@ -12,7 +13,7 @@ use crate::operation::permission::Reach;
 
 /// What a request asks to be allowed to do, after the name of its agent.
 pub(crate) struct Asks<'a> {
-    pub(crate) before: [&'static str; 3],
+    pub(crate) before: [&'a str; 3],
     /// What the request names, which the pages emphasise.
     pub(crate) name: Option<&'a str>,
     pub(crate) after: [&'static str; 2],
@@ -51,11 +52,17 @@ pub(crate) fn asks(access: &Access, is_unmerged: bool) -> Asks<'_> {
             };
             (before, Some(call.target.as_str()), ["", ""])
         }
-        Access::Call(call) => (
-            " to send one call to ",
-            Some(call.repository.as_str()),
-            ["", ""],
-        ),
+        Access::Call(call) => {
+            let before = match call.action {
+                CallAction::Github { .. }
+                | CallAction::Fetch {}
+                | CallAction::PushRefs {}
+                | CallAction::Push { .. }
+                | CallAction::Api { .. } => " to send one call to ",
+                CallAction::Ssh { .. } => " to run one command on ",
+            };
+            (before, Some(call.repository.as_str()), ["", ""])
+        }
         Access::TrustedApp(asked) => (
             " to have ",
             Some(asked.app.as_str()),
@@ -63,7 +70,16 @@ pub(crate) fn asks(access: &Access, is_unmerged: bool) -> Asks<'_> {
         ),
     };
     let to = match access {
-        Access::Call(call) => [call.action.provider_name(), " on "],
+        Access::Call(call) => {
+            let relation = match call.action {
+                CallAction::Github { .. }
+                | CallAction::Fetch {}
+                | CallAction::PushRefs {}
+                | CallAction::Push { .. } => " on ",
+                CallAction::Api { .. } | CallAction::Ssh { .. } => " for ",
+            };
+            [call.action.provider_name(), relation]
+        }
         _ => ["", ""],
     };
     Asks {
@@ -75,10 +91,16 @@ pub(crate) fn asks(access: &Access, is_unmerged: bool) -> Asks<'_> {
 
 /// `ssh user@target (host:port)`: an account and the address it is reached at.
 pub(crate) fn ssh_line(user: &UnixUser, target: &str, host: &str, port: u16) -> String {
+    format!("ssh {user}@{target} ({})", host_and_port(host, port))
+}
+
+/// Where an SSH target is reached. An IPv6 address has brackets, as its colons are not that of the
+/// port.
+pub(crate) fn host_and_port(host: &str, port: u16) -> String {
     if host.contains(':') {
-        format!("ssh {user}@{target} ([{host}]:{port})")
+        format!("[{host}]:{port}")
     } else {
-        format!("ssh {user}@{target} ({host}:{port})")
+        format!("{host}:{port}")
     }
 }
 

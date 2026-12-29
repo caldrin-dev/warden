@@ -18,13 +18,13 @@ use crate::AppState;
 use crate::api::launch::{AppCall, AppLaunch};
 use crate::audit::AuditError;
 use crate::launcher::call::Bound;
+use crate::launcher::call::destination::{NoDestination, destination_to_ask};
 use crate::launcher::enrolment::{self, Enrolled};
-use crate::launcher::lookups::in_time;
 use crate::launcher::words::summary;
 use crate::load::AppLookups;
 use crate::notify::doorbell;
 use crate::operation::{Status, principal, status_of_request};
-use crate::policy::PolicyError;
+use crate::proxy::Refusal;
 use warden_broker_proto::launch::LIVE_SECS;
 
 /// Why there is no answer to an app that asks for a call.
@@ -39,6 +39,20 @@ pub(crate) enum NotAsked {
     /// The broker has no GitHub App to make it with.
     #[error("{}", warden_broker_proto::github_token::NOT_CONFIGURED)]
     NotConfigured,
+    /// The broker has no service of that name, or it has a provider of AWS or Nomad by it.
+    #[error(
+        "warden has no service of this name that a launcher can call: asking again does not help"
+    )]
+    NoService,
+    /// The broker has no SSH target of that name, or none where it can log in as that user.
+    #[error(
+        "warden has no SSH target of this name where it can log in as this user: asking again does \
+         not help"
+    )]
+    NoTarget,
+    /// The service does not take the call, whoever approves it.
+    #[error("{0}")]
+    NotTaken(Refusal),
     #[error(transparent)]
     Failed(#[from] RequestError),
 }
@@ -256,11 +270,14 @@ impl Requests {
                 return Err(RequestError::CallLimited(CallLimit::Lookups(full)).into());
             }
         };
-        let github = in_time(self.backend.github_app(asked.repository.owner())).await;
+        let destination = destination_to_ask(state, &asked.repository, &asked.call).await;
         drop(lookup);
-        let github = github.map_err(|e| match e {
-            PolicyError::NoGithubApp => NotAsked::NotConfigured,
-            e => RequestError::from(e).into(),
+        let destination = destination.map_err(|why| match why {
+            NoDestination::NoApp => NotAsked::NotConfigured,
+            NoDestination::NoService => NotAsked::NoService,
+            NoDestination::NoTarget => NotAsked::NoTarget,
+            NoDestination::Refused(why) => NotAsked::NotTaken(why),
+            NoDestination::Failed(e) => RequestError::from(e).into(),
         })?;
         let access = CallAccess {
             app: app.id.clone(),
@@ -277,7 +294,7 @@ impl Requests {
         let waits_until = self.pending_until(now).min(launch.end_before());
         // Even one approved at the last moment has its whole time.
         let ends = waits_until.saturating_add(LIVE_SECS);
-        let bound = Bound::new(state.github.base(), &github.policy(), row, &access.action);
+        let bound = Bound::at(destination.digest, row, &access.action);
         let no_call = |_| RequestError::Internal("a call that no operation can be made of");
         let scope = CallScope {
             audience: state.audience.clone(),
@@ -312,7 +329,7 @@ impl Requests {
                 session: None,
                 link: None,
             },
-            held: AppCall::new(op, asked.call, waits_until, capacity),
+            held: AppCall::new(op, asked.call, destination.address, waits_until, capacity),
             app,
             named,
             admitted,

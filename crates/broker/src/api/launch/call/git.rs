@@ -12,15 +12,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::http::{Version, header};
 use tokio::sync::{mpsc, oneshot};
-use warden_broker_proto::launch::call::CallAction;
 
 use super::using::{
-    Approved, HANDED_OVER, MAY_BE_DONE, USE_LIMIT, current_destination, not_answered, not_the_call,
-    spend, still_live,
+    Approved, HANDED_OVER, USE_LIMIT, current_destination, not_answered, not_the_call, spend,
+    still_live,
 };
 use super::{
     AppBodies, AppBody, AppLaunch, AppLookups, AppState, Bytes, Digest, Refused, Request, Response,
-    StatusCode, reserve,
+    StatusCode,
 };
 use crate::launcher::call::verify::verify_git;
 use crate::operation::{Error, Guard};
@@ -33,7 +32,7 @@ pub(in crate::api) struct GitBodies(AppBodies);
 
 /// Two of the longest at once, each of another app. Most are short, and each takes the room of the
 /// size that it says it has.
-pub(in crate::api) fn git_bodies() -> GitBodies {
+pub(super) fn git_bodies() -> GitBodies {
     GitBodies(AppBodies::new(2 * MAX_REQUEST, MAX_REQUEST))
 }
 
@@ -73,25 +72,6 @@ fn no_last_chunk() -> Refused {
         "http_version",
         why.to_owned(),
     )
-}
-
-/// What an app is told that got nothing of git, if nobody knows what became of its call.
-const fn unknown(action: &CallAction) -> &'static str {
-    match action {
-        CallAction::Github { .. } => MAY_BE_DONE,
-        CallAction::Fetch {} => {
-            "git gave no answer that warden passes on, or the call was ended before that. A fetch \
-             changes nothing: to ask again, use a new nonce"
-        }
-        CallAction::PushRefs {} => {
-            "git gave no answer that warden passes on, or the call was ended before that. The list \
-             of branches changes nothing: to ask again, use a new nonce"
-        }
-        CallAction::Push { .. } => {
-            "warden does not know what became of this push: the branch may have been updated. Never \
-             send it again: look at GitHub first"
-        }
-    }
 }
 
 /// What the app gets before the first byte.
@@ -172,7 +152,7 @@ impl Exchange {
         let send = async |guard: Guard<'_>| send_git(guard, access, bytes, began, &frames).await;
         let done = dispatch.run(|| still_live(state, &live), send).await;
         done.map(drop)
-            .map_err(|e| not_answered(&e, unknown(&approved.access.action)))
+            .map_err(|e| not_answered(&e, &approved.access.action))
     }
 }
 
@@ -189,7 +169,7 @@ pub(super) async fn use_git(
     if request.version() < Version::HTTP_11 {
         return Err(no_last_chunk());
     }
-    let place = reserve(used, &approved.launch, USE_LIMIT)?;
+    let place = HANDED_OVER.reserve(used, &approved.launch, USE_LIMIT)?;
     let (bytes, room) = bodies.read(&approved.launch, request).await?;
     let scope = approved.op.scope();
     let commitment = match verify_git(&approved.access, scope.call.as_ref(), &bytes) {
@@ -222,7 +202,7 @@ pub(super) async fn use_git(
     }));
 
     let begun = begun.await;
-    let lost = |_| not_answered(&Error::Uncertain, unknown(&access.action));
+    let lost = |_| not_answered(&Error::Uncertain, &access.action);
     let Head { media, expires } = begun.map_err(lost)??;
     Ok(git::response(&media, taken, move || {
         let is_live = !is_cut.load(Ordering::SeqCst) && state.clock.now() < expires;

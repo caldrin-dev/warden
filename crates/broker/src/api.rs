@@ -177,12 +177,11 @@ fn launch_routes(
     Router::new()
         .route(
             "/v1/launch/use/{operation}",
-            // As for describing a call. The room is held until the call is answered.
-            // The route reads its body itself, and a request of git can be longer than this.
-            ending(post(launch::call::use_call), PROXY_BODY_LIMIT).layer((
-                Extension(launch::call::used_bodies()),
-                Extension(launch::call::git_bodies()),
-            )),
+            // As for describing a call. The room is held until the call is answered, or
+            // until a command starts. The route reads its body itself, and a request of
+            // git can be longer than this.
+            ending(post(launch::call::use_call), PROXY_BODY_LIMIT)
+                .layer(Extension(launch::call::UsePlaces::new())),
         )
         .route(
             "/v1/launch/register",

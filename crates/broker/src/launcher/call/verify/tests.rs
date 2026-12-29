@@ -8,6 +8,9 @@ use super::super::describe;
 use super::*;
 use crate::testkit::github_payload;
 
+mod service;
+mod ssh;
+
 const ISSUES: &str = "/repos/example/service/issues";
 
 /// Hand over `bytes` for the call that an app described as `claimed` on `repository`, with their

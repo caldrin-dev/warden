@@ -3,6 +3,7 @@
 
 use warden_broker::approval::passkeys;
 use warden_broker::testkit::upstream::Gate;
+use warden_broker_proto::launch::call::Call;
 
 use super::super::{AGENT, overtaken};
 use super::*;
@@ -65,7 +66,12 @@ pub(in crate::launcher) async fn approved_call_on(
     let request: Id = serde_json::from_value(status["request"].clone()).unwrap();
     let begun = begin(broker, &screen, &phone, (&request, "none")).await;
     let answer = decide(broker, &screen, &phone, &begun).await;
-    assert_eq!(receipt(&phone, &begun, &answer).1, "Approved for one call.");
+    let once = if matches!(asked.call, Call::Ssh { .. }) {
+        "Approved for one command."
+    } else {
+        "Approved for one call."
+    };
+    assert_eq!(receipt(&phone, &begun, &answer).1, once);
     assert_eq!(told(broker, launch, &operation).await["status"], "approved");
     (operation, Approver::Device(phone.id.clone()))
 }

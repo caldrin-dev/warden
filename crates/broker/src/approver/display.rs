@@ -332,7 +332,8 @@ pub(crate) fn display(view: &PendingView) -> Result<Display, NoDisplay> {
             if launcher::words::hides_body(held.call()) {
                 return Err(NeedsPasskey::NotShown.into());
             }
-            launcher::words::told(held.call(), access, &request.goal).write(&mut lines);
+            launcher::words::told(held.call(), held.address(), access, &request.goal)
+                .write(&mut lines);
         }
         (Access::Release { .. }, _) => return Err(NeedsPasskey::Release.into()),
         (Access::TrustedApp(_), _) => return Err(NeedsPasskey::TrustedApp.into()),
@@ -397,7 +398,7 @@ fn windows(view: &PendingView) -> Vec<DecidedWindow> {
 fn asked_for(view: &PendingView) -> String {
     match &view.request.access {
         Access::Operation(call) => return words::extent(call).to_owned(),
-        Access::Call(_) => return words::ONE_CALL.to_owned(),
+        Access::Call(call) => return launcher::words::extent(call).to_owned(),
         _ => {}
     }
     let (asked, longest) = (view.request.window, longest(view));

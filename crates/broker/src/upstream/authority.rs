@@ -14,7 +14,7 @@ use warden_broker_proto::{AgentName, Id, github_permissions::PermissionSet, rele
 
 mod launch;
 use launch::LaunchUse;
-pub(crate) use launch::{send_git, send_github};
+pub(crate) use launch::{send_command, send_git, send_github, send_service};
 
 /// Who one upstream call is sent for. An adapter shared between authorities never asks
 /// which: it reads the facts and calls [`Use::before_send`] or [`Use::before_checked_send`]
@@ -124,8 +124,35 @@ impl Use<'_> {
     pub(crate) fn certificate_id(&self) -> Result<(AgentName, Id), Failure> {
         match self {
             Self::Delegate(own) => own.certificate_id(),
-            // No call of a launch is one of SSH.
-            Self::Launch(_) => Err(Failure::Denied),
+            Self::Launch(own) => own.certificate_id(),
+        }
+    }
+
+    /// Note that warden could not log in to the target of a trusted app's command, so that nothing
+    /// ran. A controller is told so by the failure alone.
+    pub(crate) fn login_failed(&self, error: &impl std::fmt::Display) {
+        match self {
+            Self::Delegate(_) => {}
+            Self::Launch(own) => own.login_failed(error),
+        }
+    }
+
+    /// Note that there was no connection on which the call of a trusted app to a service could be
+    /// sent, though [`Step::Call`] was taken. A controller is told so by the failure alone.
+    pub(crate) fn not_connected(&self, error: &impl std::fmt::Display) {
+        match self {
+            Self::Delegate(_) => {}
+            Self::Launch(own) => own.not_connected(error),
+        }
+    }
+
+    /// Note that the call of a trusted app to a service could not be made ready to send, though
+    /// [`Step::Call`] was taken and before any connection. A controller is told so by the failure
+    /// alone.
+    pub(crate) fn not_prepared(&self, error: &impl std::fmt::Display) {
+        match self {
+            Self::Delegate(_) => {}
+            Self::Launch(own) => own.not_prepared(error),
         }
     }
 

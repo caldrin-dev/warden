@@ -182,11 +182,14 @@ WCAG AA contrast in both modes.
   shown.", under a badge that names the branch, and has the two commits and the pack after the project. Its details say
   that it can also remove commits from the branch, unless it creates the branch. That of the list of
   branches says "It only lists the branches and tags. The push
-  itself needs its own approval." Each must show without scrolling on every
+  itself needs its own approval." That of a command over SSH says there "This runs a command on build-host as the user
+  deploy.", and the command and its input are in the places of the call and the body. All of a command of two lines is in
+  view beside the buttons at 320 × 568, unless its target and its user have long names or its input is not shown: the
+  buttons then follow the call. Each must show without scrolling on every
   screen. A size of a KiB or more is shown in that unit, or in MiB, with the exact bytes beside it. History says of an
   answered push that Git answered, and not that the push is completed. Then the permissions with how warden
   knows them, which have the bar too when they are only the launcher's claim: a GraphQL call with a hidden body.
-  Then **Approves** "One call", and Technical details with the digests and IDs. The decision panel has no duration
+  Then **Approves** "One call", or "One command", and Technical details with the digests and IDs. The decision panel has no duration
   and no rule, only the fingerprint, Deny, Approve once and why there is no rule. The line "There is more of
   this call below. Scroll to read it." (`.call-length`) is right above the call. The page decides whether it shows
   when it is opened and when its width changes, not when only its height does: it shows then if, and only if, any

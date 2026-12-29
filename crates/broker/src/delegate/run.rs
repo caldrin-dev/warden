@@ -7,12 +7,14 @@ use super::{
     requests::{self, Entry},
 };
 use crate::audit::{AuditEvent, NativeCommitSigned};
+use crate::operation::principal;
 use crate::upstream::{GithubNeed, Use, api, aws, git, github, nomad, sign, ssh};
 use crate::{AppState, github_app::MintError, load::BodyReservation};
 use axum::{body::Bytes, response::Response};
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::sync::mpsc;
+use warden_broker_proto::operation::Principal;
 use warden_broker_proto::{AgentName, DelegateName, Id};
 
 pub(super) enum Reply {
@@ -141,7 +143,7 @@ pub(super) async fn run(
                 state
                     .requests
                     .proxy_calls()
-                    .try_controller(delegate)
+                    .try_controller(&principal(&Principal::Delegate(delegate.clone())))
                     .map_err(|_| Failure::Busy)?,
             ),
             None,
@@ -181,12 +183,14 @@ pub(super) async fn run(
                 path,
             } => nomad::api(&own, target, rights, method, path, &bytes).await,
             Action::Commit {} => own.commit(bytes).await,
-            Action::Ssh { target, user } => ssh::execute(&grant, target, user, &bytes).await,
+            Action::Ssh { target, user } => {
+                ssh::execute(&grant, target, user, ssh::Command::read(&bytes)?).await
+            }
             Action::Api {
                 secret,
                 method,
                 path,
-            } => api(&grant, secret, method, path, &bytes).await,
+            } => api::execute(&grant, secret, method, path, api::Call::read(&bytes)?).await,
             action @ Action::GithubRest { .. } => {
                 let call = github::repository_call(&entry.intent.repository, action, &bytes)?;
                 github::execute(&grant, call).await

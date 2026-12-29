@@ -1,5 +1,35 @@
 # Security assessment
 
+**2026-12-29, a launcher can run a command over SSH.** `POST /v1/launch/create` takes one command for an SSH target of the
+backend and a user. **This is the first time that a launcher can make the broker run a command.** An approved one can do
+all that its user can do on that target, and nothing that the broker knows bounds it further. These bound what can be
+asked and approved: the project has to be enrolled for the target and the user, and `root` is refused; the owner sees the
+whole command, up to 32 KiB, with the target, the user and the address from the broker's own configuration, and always that
+it can modify files and services; the approval is for one command, once, and ends after 5 minutes; and a target with
+another address or other host keys is not used. The broker compares it when the owner approves, before the approval is
+spent, before it logs in and right before the command starts. A certificate for it is made for a key of this one use, and
+names the app by a hash and the operation as its grant ID, so that the target's log leads to the audit log, which has the
+exit status and never the command. New points: an input that the launcher gave only as size and SHA-256 is its claim, in
+red, and needs the passkey, as it can decide what the command does; the app gets the output, and with it any secret that
+the user can read there; ending a call only closes the connection: it undoes nothing, and the command itself can go on
+running on the target, as the approval page, **Access** and the message after a revocation say; and a command whose end the broker did not see is never run again. The daily limit is counted for each app. An app has 2
+commands running at once and all apps have 4, so that at the default of 16 the agents keep 12 relayed sessions, and running
+commands take no room from the other calls of apps. No rating changes.
+
+**2026-12-29, a launcher can call a service.** `POST /v1/launch/create` takes a call to one of the API secrets of the
+backend, by its name. **This is the first time that a launcher can use a credential that is not GitHub's.** The project
+has to be enrolled for the service, the method and a prefix of the path, and the owner approves each call: the service,
+the address that it has in the broker's configuration, the method, path, query, each header and the body. The credential
+goes to that address alone, and a service that changed is not called: the broker compares it when the owner approves,
+before the approval is spent and right before the call is sent. The app can set the headers that an agent can: not the
+one that carries the credential, and none that changes where the request goes. The credential is taken out of the answer by the rules for
+the calls of agents. New points: what the call does is known by its method alone, so one marked `Read-only` can change
+something at a service that lets a read do that, and the page says so; a body that the launcher gave only as size and
+SHA-256 is its claim, in red, and needs the passkey; a service that sends the credential back in a form that the broker
+does not know could give it to the app, as to an agent; a call that is cut may have been carried out, and is never sent
+again, so one that broke off is said not to have been sent only if there was no connection to the service; and the app can set
+headers that a service may obey, such as `cookie` or one to act as someone else, which the page shows whole. The daily limit is counted for each app, and the places are shared with the API calls of agents. No rating changes.
+
 **2026-12-29, release 0.40.0: launchers get access.** Reviewed the changes since 0.39.0. The entries
 below, down to the one for release 0.39.0, are part of this release. A trusted app with the role `launcher`
 can now ask for GitHub calls, git fetches and git pushes, and have each sent once after the owner approves

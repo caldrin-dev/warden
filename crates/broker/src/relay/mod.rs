@@ -16,7 +16,7 @@ mod read_ahead;
 mod server;
 mod session;
 pub(crate) use onward::{Login, connect_with};
-pub(crate) use session::{Program, SessionSlots};
+pub(crate) use session::{Program, SessionSlots, SlotHolder};
 
 pub use server::{RelayLimits, RelayServer};
 pub use session::Pace;

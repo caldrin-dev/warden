@@ -8,14 +8,8 @@ use warden_broker_proto::launch::{not_sent, not_sent_call};
 use warden_broker_proto::operation::OperationAccess;
 
 use super::RequestError;
-use crate::launcher::words::answered;
+use crate::launcher::words::{self, CALL_NOT_PREPARED, UNANSWERED_CALL, Unanswered, answered};
 use crate::operation::EndedBy;
-
-/// What History and the app say of a call of the app that was never sent, though warden's own login
-/// did not fail.
-pub(crate) const NOT_PREPARED: &str = "Not sent: one of warden's checks refused the call, or \
-                                       warden could not prepare it. Nothing was changed, and you \
-                                       can ask again.";
 
 /// What is said of a call that was answered with success, if the answer means that it was done.
 pub(crate) const COMPLETED: &str = "Completed";
@@ -28,6 +22,10 @@ struct Called<'a> {
     answered: &'static str,
     /// That warden's own login failed, with the HTTP status that the provider gave if it did.
     not_sent: &'a dyn Fn(Option<u16>) -> String,
+    /// That it was never sent for another reason.
+    not_prepared: &'static str,
+    /// What is said without an answer.
+    unanswered: &'static Unanswered,
 }
 
 /// What became of an approved call.
@@ -65,6 +63,8 @@ pub(crate) enum Sent {
     NotPrepared,
     /// The provider answered with this HTTP status.
     Answered(u16),
+    /// It is a command, which ended with this exit status.
+    Exited(i64),
 }
 
 impl Sent {
@@ -141,12 +141,15 @@ impl CallOutcome {
         Ok(Some(Self {
             missing: row.try_get("missing")?,
             token_until: token_until.filter(|until| *until > now),
-            sent: Sent::of(
-                phase,
-                row.try_get("http_status")?,
-                row.try_get("call_ended_by")?,
-                row.try_get("login_status")?,
-            )?,
+            sent: match row.try_get("exit_status")? {
+                Some(status) => Sent::Exited(status),
+                None => Sent::of(
+                    phase,
+                    row.try_get("http_status")?,
+                    row.try_get("call_ended_by")?,
+                    row.try_get("login_status")?,
+                )?,
+            },
             over: row.try_get("call_over")?,
             restarted: row.try_get("restarted")?,
             registration,
@@ -163,6 +166,8 @@ impl CallOutcome {
             deployment: call.deployment,
             answered: COMPLETED,
             not_sent: &|status| not_sent_call(&call.provider, &call.path, status),
+            not_prepared: CALL_NOT_PREPARED,
+            unanswered: &UNANSWERED_CALL,
         });
         let until = self.token_until.map(jiff::Timestamp::from_second);
         let Some(Ok(until)) = until else {
@@ -178,27 +183,33 @@ impl CallOutcome {
     pub(crate) fn words_of(&self, access: &Access) -> Option<String> {
         match access {
             Access::Operation(call) => Some(self.words(call)),
-            Access::Call(call) => {
-                let provider = call.action.provider_name();
-                Some(self.became(&Called {
-                    provider,
-                    deployment: false,
-                    answered: answered(call),
-                    not_sent: &|status| not_sent(provider, status),
-                }))
-            }
+            Access::Call(call) => Some(self.became(&Called {
+                provider: call.action.provider_name(),
+                deployment: false,
+                answered: answered(call),
+                not_sent: &|status| words::not_sent(&call.action, status),
+                not_prepared: words::not_prepared(&call.action),
+                unanswered: words::unanswered(&call.action),
+            })),
             _ => None,
         }
     }
 
     fn became(&self, call: &Called<'_>) -> String {
         let provider = call.provider;
+        let Unanswered {
+            what,
+            under_way,
+            doubt: may_have,
+            never,
+            not_yet,
+        } = call.unanswered;
         let unanswered = |what: &str| match (self.over, self.restarted) {
-            (false, _) => format!("{what} started, no answer yet"),
-            (true, false) => format!("{what} outcome unknown: it may have been carried out"),
-            (true, true) => format!(
-                "{what} outcome unknown, and the broker restarted: it may have been carried out"
-            ),
+            (false, _) => format!("{what} {under_way}"),
+            (true, false) => format!("{what} outcome unknown: {may_have}"),
+            (true, true) => {
+                format!("{what} outcome unknown, and the broker restarted: {may_have}")
+            }
         };
         match (self.sent, self.registration) {
             (Sent::Refused(status), _) => match &self.missing {
@@ -208,8 +219,12 @@ impl CallOutcome {
                 ),
                 None => (call.not_sent)(status),
             },
+            // No step of a deployment is a command.
+            (Sent::Exited(status), _) | (_, Sent::Exited(status)) => {
+                format!("The command ended with exit code {status}")
+            }
             // No step of a deployment ends so.
-            (Sent::NotPrepared, _) | (_, Sent::NotPrepared) => NOT_PREPARED.to_owned(),
+            (Sent::NotPrepared, _) | (_, Sent::NotPrepared) => call.not_prepared.to_owned(),
             (_, Sent::Refused(status)) => format!("Registration: {}", not_sent(provider, status)),
             (_, Sent::Unanswered) => unanswered("Registration"),
             (_, Sent::Answered(status)) => match (refusal(provider, status), self.reads) {
@@ -217,8 +232,8 @@ impl CallOutcome {
                 (None, 1) => "Registration completed, then 1 read".to_owned(),
                 (None, reads) => format!("Registration completed, then {reads} reads"),
             },
-            (Sent::No, _) if self.over => "Never sent".to_owned(),
-            (Sent::No, _) => "Not sent yet".to_owned(),
+            (Sent::No, _) if self.over => (*never).to_owned(),
+            (Sent::No, _) => (*not_yet).to_owned(),
             // Only an answered plan allows the registration. A plan itself changes nothing.
             (Sent::Unanswered, _) if call.deployment && self.over => {
                 let restarted = if self.restarted {
@@ -229,7 +244,7 @@ impl CallOutcome {
                 format!("Plan outcome unknown{restarted}, job never registered")
             }
             (Sent::Unanswered, _) if call.deployment => unanswered("Plan"),
-            (Sent::Unanswered, _) => unanswered("Call"),
+            (Sent::Unanswered, _) => unanswered(what),
             (Sent::Answered(status), _) => match refusal(provider, status) {
                 Some(refused) if call.deployment => {
                     format!("Plan: {refused}, job never registered")

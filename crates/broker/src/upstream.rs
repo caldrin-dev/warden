@@ -1,7 +1,8 @@
 //! The calls made upstream with an approved operation.
 //! Each adapter constructs its own upstream call. No endpoint returns a key.
-use crate::{commit_signing, proxy};
+use crate::commit_signing;
 use axum::body::Bytes;
+pub(crate) mod api;
 pub(crate) mod authority;
 pub(crate) mod aws;
 pub(crate) mod failure;
@@ -9,15 +10,14 @@ pub(crate) mod git;
 pub(crate) mod github;
 pub(crate) mod nomad;
 use authority::Step;
-pub(crate) use authority::{GithubNeed, Use, send_git, send_github};
+pub(crate) use authority::{GithubNeed, Use, send_command, send_git, send_github, send_service};
 use failure::Failure;
 pub(crate) use github::app_for;
 pub(crate) use nomad::{agent_login, management_login, read_health};
 pub(crate) mod ssh;
-use serde::Deserialize;
-use serde_json::{Value, json};
+
 use sha2::{Digest as _, Sha256};
-use warden_broker_proto::ProxyRequest;
+
 #[cfg(feature = "fuzzing")]
 pub(crate) use {git::packet_directions, github::graph_right};
 
@@ -56,72 +56,4 @@ pub(crate) async fn sign(grant: &Use<'_>, bytes: Bytes) -> Result<Signed, Failur
         key_fingerprint: policy.key_fingerprint,
         payload_sha256,
     })
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Call {
-    query: Option<String>,
-    headers: Vec<(String, String)>,
-    body_b64: Option<String>,
-}
-
-/// Call the API of the secret `name`. The caller passes the `name`, `method` and `path` that
-/// were approved, and has compared `bytes` with the approved digest: only the destination is
-/// compared here.
-pub(crate) async fn api(
-    grant: &Use<'_>,
-    name: &warden_broker_proto::SecretName,
-    method: &str,
-    path: &str,
-    bytes: &[u8],
-) -> Result<Value, Failure> {
-    let call: Call = serde_json::from_slice(bytes).map_err(|_| Failure::Invalid)?;
-    let (policy, secret) = grant.state().backend.api_secret_with_value(name).await?;
-    if &policy.name != name {
-        return Err(Failure::Denied);
-    }
-    let compared = grant.same_destination(&policy.destination_digest())?;
-    let mut url = format!("{}{path}", policy.origin.ascii_serialization());
-    if let Some(query) = call.query {
-        if query.len() > 4096
-            || !query
-                .bytes()
-                .all(|b| b.is_ascii_graphic() && !matches!(b, b'#' | b'\\'))
-        {
-            return Err(Failure::Invalid);
-        }
-        url.push('?');
-        url.push_str(&query);
-    }
-    let req = ProxyRequest {
-        url,
-        method: method.to_owned(),
-        headers: call.headers,
-        body_b64: call.body_b64,
-    };
-    let limits = grant.state().config.proxy;
-    let prepared =
-        proxy::check(&policy, &req, limits.max_request_bytes).map_err(|_| Failure::Denied)?;
-    if prepared.url.path() != path
-        || prepared.url.scheme() != "https"
-        || prepared.method.as_str() != method
-    {
-        return Err(Failure::Denied);
-    }
-    let needles = proxy::Needles::new(secret.expose(), &policy.format.render(secret.expose()));
-    grant.before_checked_send(Step::Call, &compared).await?;
-    let response = proxy::forward(
-        &policy,
-        &secret,
-        prepared,
-        &limits,
-        &std::sync::Arc::default(),
-    )
-    .await
-    .map_err(|_| Failure::Unavailable)?;
-    drop(secret);
-    tokio::task::spawn_blocking(move || json!(proxy::redact_response(&response, &needles)))
-        .await
-        .map_err(|_| Failure::Unavailable)
 }

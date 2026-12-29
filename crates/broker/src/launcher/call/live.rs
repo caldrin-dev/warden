@@ -5,32 +5,11 @@ use sqlx::PgConnection;
 use warden_broker_proto::Id;
 use warden_broker_proto::launch::call::CallAction;
 use warden_broker_proto::operation::{Digest, Operation, Principal, Scope};
-use warden_broker_proto::release::RepoName;
 use warden_broker_proto::signing::Audience;
 
-use super::{Bound, destination};
-use crate::AppState;
+use super::Bound;
 use crate::launcher::enrolment::{self, Enrolled};
-use crate::policy::PolicyError;
 use crate::requests::RequestError;
-use crate::upstream::app_for;
-
-/// Where a call of `repository` that does `action` goes, and as which GitHub App, by what the
-/// backend has now. `None` when the App of its owner does not permit what the call needs.
-///
-/// # Errors
-/// Those of the backend.
-pub(crate) async fn destination_now(
-    state: &AppState,
-    repository: &RepoName,
-    action: &CallAction,
-) -> Result<Option<Digest>, PolicyError> {
-    let github = app_for(state, repository, action.rights()).await?;
-    Ok(github.map(|(github, _)| {
-        let github = github.policy().destination_digest();
-        destination(state.github.base(), &github)
-    }))
-}
 
 /// What the scope of an approved call is made of again: the launch that hands it over, and the call
 /// that its bytes make.

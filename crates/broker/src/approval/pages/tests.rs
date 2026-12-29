@@ -488,6 +488,8 @@ fn kind_pages() -> impl Iterator<Item = (&'static str, Html)> {
         .chain(release_fixtures::release_pages())
         .chain(trusted_app_page::pages())
         .chain(app_call_page::pages())
+        .chain(app_call_page::service::pages())
+        .chain(app_call_page::ssh::pages())
         .chain(call_page::pages())
         .chain(apps_page::pages())
         .chain(devices_page::pages())

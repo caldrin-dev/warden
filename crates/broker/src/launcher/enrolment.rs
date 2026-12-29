@@ -338,6 +338,33 @@ impl Enrolment {
             CallAction::Push { branch } => first(
                 &|may| matches!(may, MayAsk::Push { prefix } if branch.starts_with(prefix.as_str())),
             ),
+            CallAction::Api {
+                service: called,
+                method: by,
+                path: at,
+            } => first(&|may| match may {
+                MayAsk::Api {
+                    service,
+                    method,
+                    prefix,
+                } => service == called && method == by && path(at) && under(at, prefix),
+                MayAsk::Github { .. }
+                | MayAsk::Fetch {}
+                | MayAsk::Push { .. }
+                | MayAsk::Ssh { .. }
+                | MayAsk::Commit {} => false,
+            }),
+            CallAction::Ssh {
+                target: on,
+                user: login,
+            } => first(&|may| match may {
+                MayAsk::Ssh { target, user } => target == on && user == login,
+                MayAsk::Github { .. }
+                | MayAsk::Fetch {}
+                | MayAsk::Push { .. }
+                | MayAsk::Api { .. }
+                | MayAsk::Commit {} => false,
+            }),
         };
         row.ok_or(NotEnrolled::Permission)
     }

@@ -271,7 +271,7 @@ async fn ends(ending: Ending, fault: Fault) {
 
 async fn all_end(fault: Fault, endings: &[Ending]) {
     for ending in endings {
-        ends(*ending, fault).await;
+        Box::pin(ends(*ending, fault)).await;
     }
 }
 

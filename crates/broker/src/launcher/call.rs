@@ -3,7 +3,6 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::json;
-use url::Url;
 use warden_broker_proto::launch::call::{Call, CallAction, Shown};
 use warden_broker_proto::operation::Digest;
 use warden_broker_proto::release::RepoName;
@@ -12,11 +11,13 @@ use super::enrolment::Enrolled;
 use crate::api::PROXY_BODY_LIMIT;
 use crate::delegate::intent::Action;
 use crate::github_http;
-use crate::policy::GithubTokenPolicy;
 use crate::upstream::failure::Failure;
 use crate::upstream::{git, github};
 
+pub(crate) mod destination;
 pub(crate) mod live;
+mod service;
+mod ssh;
 #[cfg(test)]
 mod tests;
 pub(crate) mod verify;
@@ -32,7 +33,16 @@ pub(crate) enum NotDescribed {
     MediaType,
     /// It is a push that no bytes make which are sent.
     Push,
+    /// It is a call to a service that no bytes make which are sent.
+    Service,
+    /// It is a command that no bytes make which are taken.
+    Command,
     Failed(Failure),
+}
+
+/// Whether `body` can be of so many bytes: its hash is that of none if it says that it has none.
+fn is_sized(body: &Shown) -> bool {
+    body.bytes != 0 || *body == Shown::of(b"")
 }
 
 impl From<Failure> for NotDescribed {
@@ -126,6 +136,20 @@ pub(crate) fn check(repository: &RepoName, call: &Call) -> Result<(), NotDescrib
                 Err(NotDescribed::Push)
             };
         }
+        Call::Api { path, body, .. } => {
+            return if service::is_possible(path, body) {
+                Ok(())
+            } else {
+                Err(NotDescribed::Service)
+            };
+        }
+        Call::Ssh { command, stdin, .. } => {
+            return if ssh::is_possible(command, stdin) {
+                Ok(())
+            } else {
+                Err(NotDescribed::Command)
+            };
+        }
     };
     let is_taken = if body.bytes == 0 || body.text.is_some() {
         let sent = body.text.as_deref().unwrap_or_default();
@@ -172,21 +196,7 @@ pub(crate) struct Bound {
 }
 
 impl Bound {
-    /// For `action`, which the project may ask for by `enrolled`, at GitHub's API at `api` as `app`.
-    pub(crate) fn new(
-        api: &Url,
-        app: &GithubTokenPolicy,
-        enrolled: &Enrolled,
-        action: &CallAction,
-    ) -> Self {
-        Self::at(
-            destination(api, &app.destination_digest()),
-            enrolled,
-            action,
-        )
-    }
-
-    /// As [`Self::new`], for a `destination` that is known.
+    /// For `action`, which the project may ask for by `enrolled`, at `destination`.
     pub(crate) fn at(destination: Digest, enrolled: &Enrolled, action: &CallAction) -> Self {
         let output = match action {
             CallAction::Github { .. } => {
@@ -195,6 +205,11 @@ impl Bound {
             CallAction::Fetch {} => json!(["warden-launcher-git-output-v1", "git-upload-pack"]),
             CallAction::PushRefs {} | CallAction::Push { .. } => {
                 json!(["warden-launcher-git-output-v1", "git-receive-pack"])
+            }
+            // The answer as the proxy gives it, without the credential.
+            CallAction::Api { .. } => json!(["warden-launcher-service-output-v1", "redacted"]),
+            CallAction::Ssh { .. } => {
+                json!(["warden-launcher-ssh-output-v1", "status, stdout and stderr"])
             }
         };
         Self {
@@ -205,22 +220,14 @@ impl Bound {
     }
 }
 
-/// [`Bound::destination`] alone: GitHub's API at `api`, as the App whose policy has the
-/// [`destination_digest`](GithubTokenPolicy::destination_digest) `app`.
-pub(crate) fn destination(api: &Url, app: &str) -> Digest {
-    let parts = json!([
-        "warden-launcher-github-destination-v1",
-        api.as_str(),
-        github_http::API_VERSION,
-        app,
-    ]);
-    Digest::of(parts.to_string().as_bytes())
-}
-
 /// [`Bound::authority`] alone, which needs nothing of the backend.
 pub(crate) fn authority(enrolled: &Enrolled, action: &CallAction) -> Digest {
     let asked = match action {
         CallAction::Github { right, .. } => right,
+        // The method and the prefix are those of the revision, and the path is in the call.
+        CallAction::Api { .. } => "api",
+        // The target and the user are those of the revision.
+        CallAction::Ssh { .. } => "ssh",
         // No list of permissions, each of which has a colon.
         CallAction::Fetch {} => "fetch",
         CallAction::PushRefs {} => "push_refs",

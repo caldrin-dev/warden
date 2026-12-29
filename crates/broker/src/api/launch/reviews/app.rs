@@ -45,6 +45,8 @@ pub struct AppCall {
     pub(crate) waits_until: i64,
     pub(crate) op: Operation,
     call: Call,
+    /// The address of the service that it goes to. `op` is bound to the policy that it was read of.
+    address: Option<String>,
     _capacity: AppCapacity,
 }
 
@@ -63,9 +65,15 @@ impl AppCall {
         &self.call
     }
 
+    /// Where warden sends it, if it goes to a service. The launcher does not say this.
+    pub(crate) fn address(&self) -> Option<&str> {
+        self.address.as_deref()
+    }
+
     pub(crate) const fn new(
         op: Operation,
         call: Call,
+        address: Option<String>,
         waits_until: i64,
         capacity: AppCapacity,
     ) -> Self {
@@ -73,6 +81,7 @@ impl AppCall {
             waits_until,
             op,
             call,
+            address,
             _capacity: capacity,
         }
     }
@@ -146,7 +155,7 @@ mod tests {
         };
         let op = Operation::bind_bytes(&scope, &access.digest, NOW).unwrap();
         let capacity = reviews.reserve_app(app, NOW, 1).unwrap();
-        (AppCall::new(op, call, NOW + 30, capacity), access)
+        (AppCall::new(op, call, None, NOW + 30, capacity), access)
     }
 
     /// Room for calls of `app` with `size` bytes, until there is none.

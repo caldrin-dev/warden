@@ -28,13 +28,55 @@ struct Input {
     stdin_b64: Option<String>,
 }
 
+/// A command and what it reads, as every caller hands them over.
+pub(crate) struct Command {
+    text: String,
+    stdin: Vec<u8>,
+}
+
+impl Command {
+    /// The command that `bytes` make.
+    ///
+    /// # Errors
+    /// [`Failure::Invalid`] if they make none that may run.
+    pub(crate) fn read(bytes: &[u8]) -> Result<Self, Failure> {
+        let input: Input = serde_json::from_slice(bytes).map_err(|_| Failure::Invalid)?;
+        if input.command.trim().is_empty()
+            || input.command.len() > 32 * 1024
+            || input.command.contains('\0')
+        {
+            return Err(Failure::Invalid);
+        }
+        let stdin = STANDARD
+            .decode(input.stdin_b64.unwrap_or_default())
+            .map_err(|_| Failure::Invalid)?;
+        Ok(Self {
+            text: input.command,
+            stdin,
+        })
+    }
+
+    pub(crate) fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub(crate) fn stdin(&self) -> &[u8] {
+        &self.stdin
+    }
+}
+
+/// Whether warden can log in to `target`, which was asked for as `name`, as `user`.
+pub(crate) fn takes(target: &SshTarget, name: &TargetName, user: &UnixUser) -> bool {
+    &target.name == name && target.users.contains(user) && !target.host_keys.is_empty()
+}
+
 fn check<'a>(
     grant: &'a Use<'_>,
     target: &SshTarget,
     name: &TargetName,
     user: &UnixUser,
 ) -> Result<Compared<'a>, Failure> {
-    if &target.name != name || !target.users.contains(user) || target.host_keys.is_empty() {
+    if !takes(target, name, user) {
         return Err(Failure::Denied);
     }
     grant.same_destination(&target.destination_digest())
@@ -76,42 +118,31 @@ async fn login(
 }
 
 /// Run one command on the target `name` as `user`. The caller passes the `name` and `user`
-/// that were approved, and has compared `bytes` with the approved digest: only the
-/// destination is compared here.
+/// that were approved, and has compared the bytes of `command` with what was approved: only
+/// the destination is compared here.
 pub(crate) async fn execute(
     grant: &Use<'_>,
     name: &TargetName,
     user: &UnixUser,
-    bytes: &[u8],
+    command: Command,
 ) -> Result<Value, Failure> {
-    let input: Input = serde_json::from_slice(bytes).map_err(|_| Failure::Invalid)?;
-    if input.command.trim().is_empty()
-        || input.command.len() > 32 * 1024
-        || input.command.contains('\0')
-    {
-        return Err(Failure::Invalid);
-    }
-    let stdin = STANDARD
-        .decode(input.stdin_b64.unwrap_or_default())
-        .map_err(|_| Failure::Invalid)?;
+    let Command { text, stdin } = command;
     let (target, credential) = login(grant, name, user).await?;
     // The login compared it before it read the secret, and could keep no proof of that.
     let compared = check(grant, &target, name, user)?;
     grant.before_checked_send(Step::Before, &compared).await?;
     let connection = relay::connect_with(&target, user, credential, TIMEOUT)
         .await
-        .map_err(|_| Failure::Unavailable)?;
+        .map_err(|error| {
+            grant.login_failed(&error);
+            Failure::Unavailable
+        })?;
     let _cutoff = connection.on_cancel();
     let current = grant.state().backend.ssh_target(name).await?;
     let compared = check(grant, &current, name, user)?;
     grant.before_checked_send(Step::Call, &compared).await?;
     let started = connection
-        .start(
-            None,
-            &[],
-            &Program::Exec(input.command.into_bytes()),
-            TIMEOUT,
-        )
+        .start(None, &[], &Program::Exec(text.into_bytes()), TIMEOUT)
         .await
         .map_err(|_| Failure::Unavailable)?;
     let (channel, mut early, _cut, hangup) = started.into_parts();

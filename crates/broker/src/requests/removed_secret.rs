@@ -26,8 +26,8 @@ mod tests;
 /// Who the grant of a removed entry is revoked by.
 const REMOVED: &str = "catalog entry removed";
 
-/// The name that `access` looks a catalog entry up by. A GitHub token, a release and a call
-/// name a repository, never an entry.
+/// The name that `access` looks a catalog entry up by. A GitHub token, a release and a call of
+/// GitHub name a repository, never an entry.
 fn named(access: &Access) -> Option<&str> {
     match access {
         Access::Ssh { target, .. } => Some(target.as_str()),
@@ -38,7 +38,9 @@ fn named(access: &Access) -> Option<&str> {
         | Access::GithubToken(_)
         | Access::Release { .. }
         | Access::TrustedApp(_) => None,
-        Access::Call(call) => match call.action {
+        Access::Call(call) => match &call.action {
+            CallAction::Api { service, .. } => Some(service.as_str()),
+            CallAction::Ssh { target, .. } => Some(target.as_str()),
             CallAction::Github { .. }
             | CallAction::Fetch {}
             | CallAction::PushRefs {}
@@ -70,6 +72,11 @@ fn named_by_grant(view: &GrantView) -> Option<&str> {
 /// What names a removed entry and cannot be ended with it.
 pub(crate) enum StillNamed {
     Request {
+        id: String,
+        name: String,
+    },
+    /// An approved call of a trusted app that was not sent.
+    Approved {
         id: String,
         name: String,
     },
@@ -123,6 +130,13 @@ impl fmt::Display for StillNamed {
                 f,
                 "the request {} waits for an answer and names \"{}\". Deny it, or let it expire, \
                  then run this again",
+                shown(id),
+                shown(name)
+            ),
+            Self::Approved { id, name } => write!(
+                f,
+                "the call {} of a trusted app is approved, was not sent and names \"{}\". Its \
+                 approval ends within 5 minutes: run this again then",
                 shown(id),
                 shown(name)
             ),
@@ -352,6 +366,7 @@ pub(crate) async fn what_names(
         })
         .collect();
     held.extend(waiting(&mut *conn, names, now, &all).await?);
+    held.extend(approved_calls(&mut *conn, names, now, &all).await?);
     held.extend(set_offline(&mut *conn, names, &all).await?);
     held.extend(enrolled(conn, names, &all).await?);
     Ok(if held.is_empty() {
@@ -419,6 +434,48 @@ async fn waiting(
         if let Some(name) = intent.action.named().filter(|name| names.contains(name)) {
             held.push(StillNamed::Native {
                 delegate,
+                name: name.to_owned(),
+            });
+        }
+    }
+    Ok(held)
+}
+
+/// The calls of trusted apps that are approved, can still be sent and name one of `names`. The app
+/// has the bytes, and a broker that starts while its clock is unusable does not end them. Those of
+/// agents name no API secret, and end with the broker.
+async fn approved_calls(
+    conn: &mut PgConnection,
+    names: &BTreeSet<&str>,
+    now: i64,
+    all: &str,
+) -> Result<Vec<StillNamed>, sqlx::Error> {
+    // One without its request says as little as one whose request cannot be read.
+    let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT coalesce(r.id, o.operation), r.body
+         FROM proxy_operations o LEFT JOIN requests r ON r.id = o.request_id
+         WHERE starts_with(o.principal, 'launcher:') AND o.phase = 'approved' AND NOT o.stopped
+             AND o.live_until > $1 ORDER BY o.operation",
+    )
+    .bind(over_by(now))
+    .fetch_all(conn)
+    .await?;
+    let mut held = Vec::new();
+    for (id, body) in rows {
+        let request = body.and_then(|stored| serde_json::from_str::<CreateRequest>(&stored).ok());
+        let Some(request) = request else {
+            let way_out = "Its approval ends within 5 minutes: run this again then".to_owned();
+            held.push(StillNamed::unreadable(
+                "the approved call",
+                id,
+                all,
+                way_out,
+            ));
+            continue;
+        };
+        if let Some(name) = named(&request.access).filter(|name| names.contains(name)) {
+            held.push(StillNamed::Approved {
+                id,
                 name: name.to_owned(),
             });
         }

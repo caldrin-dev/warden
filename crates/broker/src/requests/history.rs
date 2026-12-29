@@ -184,7 +184,7 @@ macro_rules! select_history {
            CASE WHEN json_valid(g.view) THEN json_extract(g.view, '$.access.permissions') END
                AS permissions,
            NOT json_valid(g.view) AS view_damaged, t.withheld,
-           o.phase AS call_phase, o.http_status, e.is_over AS call_over,
+           o.phase AS call_phase, o.http_status, o.exit_status, e.is_over AS call_over,
            o.ended_by IS NOT DISTINCT FROM 'broker restarted' AS restarted,
            s.steps, s.steps_answered, s.last_step, s.step_status,
            o.ended_by AS call_ended_by, o.login_status, s.step_ended_by, s.step_login_status,

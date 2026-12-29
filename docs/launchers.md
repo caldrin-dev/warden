@@ -15,17 +15,22 @@ own](postgres.md#trusted-launchers).
 
 ## Calls
 
-A **call** is one action that a launcher asks warden to make for a launch, either a call of GitHub's
-API, or one request of a [git fetch](#fetching-with-git) or a [git push](#pushing-with-git). The broker stores it as a request, and shows it wherever it shows requests:
+A **call** is one action that a launcher asks warden to make for a launch: a call of GitHub's
+API, one request of a [git fetch](#fetching-with-git) or a [git push](#pushing-with-git), a
+[call to a service](#calling-a-service) that warden has a credential for, or
+[one command over SSH](#running-a-command-over-ssh). The broker stores it as a request, and shows it wherever it shows requests:
 
-- **Pending**, while it waits: the app, whether the call can modify anything, the method and path, or `git fetch`, `list of branches for a git push` or `git push` with the branch, and the session
+- **Pending**, while it waits: the app, whether the call can modify anything, the method and path, or `git fetch`, `list of branches for a git push` or `git push` with the branch, or the name of a service with the method and path, or `ssh` with the user and the target of a command, and the session
   label that the launcher gave. **Review** opens [the page of the call](#deciding-a-call), and you can deny it there
   or on Pending.
 - **Access**, for an approved one that can still do something: you can revoke it there.
 - **History**, afterwards, and filtered by the app's name. "Trusted app" stands with that name. It shows the
   repository, method, path, permissions and project label, and whether you approved with the passkey or a phone.
-  The query and the body are not kept. For an approval that was used it says what became of the call, in the words
-  for the calls of agents: `Completed`, or what GitHub answered instead; `Not sent: …`; or that the outcome is
+  For a call to a service the name of the service stands before the method, and as **Credential** in place of the
+  permissions. The query, the headers and the body are not kept. A command is named by its user and its target alone, as
+  `ssh deploy@build-host`: the command and its input are not kept. For an approval that was used it says what became of the call, in the words
+  for the calls of agents: `Completed`, or what GitHub or the service answered instead; for a command, `The command ended
+  with exit code 3`; `Not sent: …`, or `The command never started: …` for a command; or that the outcome is
   unknown.
 
 The launcher can withdraw its call, and a call also ends [in other ways](#watching-and-withdrawing-a-call). Removing the
@@ -94,7 +99,8 @@ classifies](native-controller.md#operator-setup) as needing that one right, not 
 take with it. A right covers exactly itself: `issues:write` does not cover a call that needs `issues:read`, so
 enrol each right that the launcher's calls need. The fixed limits of a delegate's `push` hold for a launcher too: one
 branch update that deletes nothing, no tags, not the default branch, not protected branches, no branch rules and no
-push options.
+push options. Of a branch that the push creates, warden [can check only the rules](#pushing-with-git), not whether a
+branch protection will cover it.
 
 [What a launcher may ask for](trusted-apps.md#what-a-launcher-may-ask-for) has the rules for each field, the
 limits, and what happens to the list when the role ends.
@@ -368,19 +374,28 @@ does not hold any more, say of every GraphQL call "May modify: not known without
 as **not confirmed here**. That does not say whether you were shown the body. The permissions of any other call come
 from its method and its path.
 
-**Approving allows this one call, once.** There is no duration, and warden has no rule for the calls of launchers.
+A call to a service has its headers after the label of the project, one line for each. In place of the permissions the
+page says whose **Credential** the call gets and the **Address** that warden sends it to, both from warden's own
+configuration. [Calling a service](#calling-a-service) says more.
+
+A command over SSH has **Command** in the place of the call, and **Input** in that of the body. Above them the page says
+"This runs a command on build-host as the user deploy.", and always that it can modify files and services. In place of
+the permissions it has **Access**, `ssh deploy@build-host`, and the **Address**, both from warden's own words. [Running
+a command over SSH](#running-a-command-over-ssh) says more.
+
+**Approving allows this one call, or this one command, once.** There is no duration, and warden has no rule for the calls of launchers.
 Approve with the passkey on this page, or, for a call that it can [show in
 full](approver-devices.md#the-text-an-approver-device-shows), on an approver device. A call with a body that is not
-shown needs the passkey. You can deny any call on this page or on Pending.
+shown needs the passkey, and so does a command with an input that is not shown. You can deny any call on this page or on Pending.
 
 At the moment of the approval, warden checks again that the request still waits, that the launch is live and its app
 still holds the role `launcher`, that the project's enrolment is the one that covered the call, that the GitHub
-App that would make it is the same, and that no approved call has its nonce. If not, nothing is approved and the page
+App that would make it, the service that it goes to or the SSH target of a command is the same, and that no approved call has its nonce. If not, nothing is approved and the page
 says why. The approval cancels a call of another app that waits by the same nonce, as warden approves each nonce once.
 
 An approval lasts 5 minutes: the launcher is told `use_before`. It ends sooner if you revoke it on **Access**, if the
 launcher withdraws it, if the launch ends (closed, not renewed, the role gone or the app removed) or if the broker
-restarts. Changing the enrolment or the GitHub App does not end it on **Access**, but [using
+restarts. Changing the enrolment, the GitHub App, the service or the SSH target does not end it on **Access**, but [using
 it](#using-a-call) checks both again and then sends nothing. **Removing the approver device or the passkey that
 approved a call ends the approval**, also while warden prepares the call. That is stricter than for [what a device
 approved for agents](approver-devices.md#listing-and-removing), which lasts until you end it. Removing the approval
@@ -392,7 +407,8 @@ device too, or revoke the call on **Access**.
 The launcher sends an approved call with `POST /v1/launch/use/{operation}`: the ID of the operation in the path, the
 launch's credential, and as the body the exact bytes that it had [described](#describing-a-call), as
 `application/octet-stream`, at most 2 MiB. **One approval sends one call, once.** What differs for a
-[git fetch](#fetching-with-git) and a [git push](#pushing-with-git) is below.
+[git fetch](#fetching-with-git), a [git push](#pushing-with-git), a [call to a service](#calling-a-service) and a [command
+over SSH](#running-a-command-over-ssh) is below.
 
 Warden checks, in this order, and sends nothing if one of these fails:
 
@@ -441,7 +457,7 @@ followed, and counts as no answer. **Warden stores no answer**: an app that lose
 | `404` `not_found` | This launch asked for no such call | |
 | `409` `not_approved` | You have not approved it: it waits, or was denied or ended before an approval | |
 | `403` `not_enrolled` | What the project may ask for changed since the approval | Kept, and of no use for this call |
-| `409` `changed` | The GitHub App is another one, gone, or permits less than the call needs | Can still be used, if the App is restored in time |
+| `409` `changed` | The GitHub App is another one, gone, or permits less than the call needs. Or the service of the call is gone, has another address, or its policy changed. Or the SSH target is gone, has another address or other host keys, or no longer takes the user | Can still be used, if the App, the service or the target is restored in time |
 | `409` `ended` | The approval was revoked, withdrawn or ended otherwise, or the device or passkey that gave it was removed | Gone |
 | `409` `conflict` | It was used before: [the status](#watching-and-withdrawing-a-call) says what became of the call | Spent |
 | `410` `expired` | `use_before` is over | Gone |
@@ -449,17 +465,28 @@ followed, and counts as no answer. **Warden stores no answer**: an app that lose
 | `429` `busy` | A limit, which `error` names: try again later | Can still be used |
 | `503` `unavailable` | Warden could not check: the backend, the database or its clock. Try again | Can still be used |
 | `503` `unconfirmed` | **Nothing was sent**, but the database did not say whether the approval was spent: the status says so | Unknown |
-| `502` `not_sent` | **The call was never sent**: something failed after the approval was spent and before the call went out. `error` says whether GitHub refused the token, or one of warden's checks refused the call or warden could not prepare it | Spent |
+| `502` `not_sent` | **The call was never sent**: something failed after the approval was spent and before the call went out. `error` says whether GitHub refused the token, or one of warden's checks refused the call or warden could not prepare it. A service that changed after the approval was spent is such a check. For a call to a service also: warden could not connect to it, as its name was not found, nothing listened or its certificate was not trusted. For a command: warden could not log in to the target, or the target changed before the command started | Spent |
 | `502` `uncertain` | **Nobody knows whether the call was carried out** | Spent |
 
 The limits, beside [those on reading the backend](#registering):
 
-- **60 uses of one app in an hour**, over all its launches: the limit on GitHub tokens of one agent, counted for each
+- **60 uses of one app in an hour** for GitHub and git, over all its launches: the limit on GitHub tokens of one agent, counted for each
   app by itself. A use counts from the moment the approval is spent, also if the call was not sent then.
 - **4 calls of one app being sent**, and 8 of all apps, counted from when warden reads the bytes until it has
-  answered. A request of git counts until warden handed its last byte to the connection, or it was cut. So two apps with 4
+  answered. A command counts only until it starts. A request of git counts until warden handed its last byte to the connection, or it was cut. So two apps with 4
   slow requests of git each take all 8 places, and every other app gets `429` `busy` for its calls, those of GitHub's API too,
   until one ends: after 5 minutes at the latest.
+- **Calls to services have limits of their own**: as many a day as [one API grant of an agent](configuration.md)
+  (`WARDEN_PROXY_MAX_CALLS_PER_DAY`), counted for each app, and as many at once as one agent
+  (`WARDEN_PROXY_MAX_CALLS_PER_AGENT`), out of the places for the API calls of everybody. They also count among the 4 and
+  8 above.
+- **So have commands over SSH**: as many a day as [one relay grant of an agent](configuration.md)
+  (`WARDEN_RELAY_MAX_SESSIONS_PER_DAY`), counted for each app.
+- **2 commands of one app running at once**, over all its launches, and 4 of all apps, until they end or warden closes
+  their connection. They have these places for themselves, so long commands never keep an app from its other calls.
+  So two apps with 2 long commands each keep every other app from running one, for up to 5 minutes.
+  Each also takes one of the places for relayed sessions (`WARDEN_RELAY_MAX_SESSIONS`), which the sessions of agents
+  take too, so a command can find no place although fewer than 4 run.
 - **16 MiB of git requests of one app**, and 32 MiB of all, until git has answered them. A request counts with the
   length that it declares, and with 16 MiB if it declares none.
 
@@ -589,6 +616,128 @@ what ends a push that is being sent does not take it back. Do not send it again:
 for a new push only if it is still at the old commit. The list of branches changes nothing, so a launcher can ask for it again with
 a new nonce.
 
+### Calling a service
+
+A launcher can call the API of a service that warden holds a credential for, by the name of its API secret. The enrolment
+needs an entry of the kind `api` with that name, the method, and a prefix of the path. The launcher makes the call itself, so
+there is nothing to describe: it asks with `POST /v1/launch/create`, and hands the bytes over once you approved. For a
+`POST` to `/v1/status/a` of the service `status-api`, these are:
+
+```text
+{"query":"limit=5","headers":[["accept","application/json"]],"body_b64":"eyJzdGF0ZSI6Im9uIn0="}
+```
+
+`query` and `body_b64`, in standard base64, can be left out. The `call` says what the bytes do, and `digest` is the
+SHA-256 of the exact bytes:
+
+```text
+{"kind":"api","service":"status-api","method":"POST","path":"/v1/status/a","query":"limit=5",
+ "headers":[["accept","application/json"]],
+ "body":{"bytes":14,"sha256":"1ad7622f40753fc09b10d43a65ecb1770b5233a051cf82787996486ae48e93ec","text":"{\"state\":\"on\"}"}}
+```
+
+- The service, the method and the path are not in the bytes. They are what you approved, and warden sends to these alone.
+- A path with an empty segment, `.` or `..`, also when it is written with `%2e`, is refused with `400` `invalid`.
+- What the policy of the service or the proxy does not take is refused with `403` `denied`. A launcher can set the headers
+  that an agent can: not the one that carries the credential, and none that frames, routes or overrides the request, such
+  as `host`, `x-forwarded-for` or `x-http-method-override`. It can set any other, such as `cookie`, an `authorization`
+  that is not the header of the credential, or one by which a service lets a caller act as someone else. The page shows
+  each with its whole value, so look at them: what a service does with such a header, warden does not know. A name that warden has no service by gets `400` `not_configured`. You are not asked in either case.
+- `text` can be left out of a body. Its page then has the size and the SHA-256, and only the passkey can approve it.
+
+**What you approve.** The page names the service, the method and the path, says whether the method can modify anything, and
+shows the query, each header and the body. `Read-only` means that the method is one that reads: warden does not know
+what the service does with the call. **Address** is the scheme and the host that warden sends the call to. It comes from
+the item of the service in warden's own configuration, and the launcher cannot name another. An approver device shows the
+same lines. If the address or the policy of the service changes after the launcher asked, you cannot approve the call,
+and an approved one is not sent.
+
+Warden adds the credential, follows no redirect, and takes the credential out of the answer. The answer has the fields of
+[one to an agent](agent-protocol.md). Any answer of the service ends the call as `completed`, and **History** has its
+status. If warden could not connect to the service, the answer is `502` `not_sent`: nothing left warden, and the launcher can
+ask again. Once there was a connection, a call without a whole answer is `uncertain`. It may have been carried out: look at
+the service, and do not send it again.
+
+These calls count for the daily limit of API calls, not for the hourly one of GitHub calls. A launcher that used it up, or
+that has too many of them under way, gets `429` `busy` and keeps the approval.
+
+**Removing the service.** The operator can [take its API secret out of the
+catalog](postgres.md#removing-from-a-pinned-catalog) while the broker is stopped. That is refused, and changes nothing,
+while an app is enrolled to ask for calls with that name or a call with it waits for you or is approved and was not sent.
+The refusal names each. So take the entry out of the enrolment first with `warden-server launcher configure`, and deny the
+call or let it expire: an approval ends within 5 minutes. The name counts also as that of an SSH target. SSH targets
+themselves cannot be removed this way.
+
+### Running a command over SSH
+
+A launcher can have warden run one command on an SSH target that warden can log in to. The enrolment needs an entry of the
+kind `ssh` with the name of the target and the user, which can be any but `root`. The launcher makes the call itself, so
+there is nothing to describe: it asks with `POST /v1/launch/create`, and hands the bytes over once you approved. To run
+`systemctl restart app` with the input `y` and a line feed, these are:
+
+```text
+{"command":"systemctl restart app","stdin_b64":"eQo="}
+```
+
+`stdin_b64`, in standard base64, can be left out for a command without an input. The `call` says what the bytes do, and
+`digest` is the SHA-256 of the exact bytes, here
+`00095957a84b5bf18ab9a6c0ed03f95ce00934e458cd68e1eb4e50b6e51f21f2`:
+
+```text
+{"kind":"ssh","target":"build-host","user":"deploy","command":"systemctl restart app",
+ "stdin":{"bytes":2,"sha256":"3bb2abb69ebb27fbfe63c7639624c6ec5e331b841a5bc8c3ebc10b9285e90877","text":"y\n"}}
+```
+
+- The target and the user are not in the bytes. They are what you approved, and warden logs in to these alone.
+- A command has at most 32 KiB. It cannot be blank, and one with a character that does not show is refused with `400`
+  `invalid`, by [the rule for a body that is shown as text](proxy-operation.md#when-a-body-is-shown-as-text). There is no
+  way to leave the command out. The command and its input together have to fit in the 2 MiB of the bytes.
+- `text` can be left out of `stdin`, and has to be for an input that is no such text or has more than 8,192 bytes. The
+  page then has its size and its SHA-256, and only the passkey can approve it.
+- A target that warden does not have, or a user that the target does not take, gets `400` `not_configured`. You are not
+  asked then, and also not about a target or a user outside the enrolment.
+
+**What you approve.** The page says that it runs a command, where and as whom, and has all of the command and of the input
+that the launcher gave. It always says `Can modify: files and services`: warden does not know what a command does.
+**Address** is the host and the port that warden connects to. It comes from the item of the target in warden's own
+configuration, and the launcher cannot name another. An approver device shows the same lines. What is [too long for
+it](approver-devices.md#getting-a-statement), 16 KiB for all of its text, needs the passkey. If the address, the host keys or the users of the target change after
+the launcher asked, you cannot approve the command, and an approved one does not run.
+
+Warden logs in for this one command, with a key or a password that it holds or with a certificate that it makes for a new
+key, and only to a host with one of the enrolled host keys. **The app never gets the login.** A certificate is valid until
+the approval ends. Its key ID, which the log of the target has, is `warden:ctl-<24 hex digits>:<operation>`. To find
+the app, take the SHA-256 of the text `launcher:<app ID>` for each app and compare its first 24 hex digits. The last part is
+the ID of the operation, by which the audit log has the command as `proxy_operation`.
+
+The answer comes once the command ended, with all of its output:
+
+```text
+{"status":3,"stdout_b64":"…","stderr_b64":"…"}
+```
+
+`status` is the exit code. **A code other than 0 is an answer too**: the call is `completed`, **History** says `The command
+ended with exit code 3`, and the audit log has it as `exit_status`. What the command writes is not stored, and warden
+takes nothing out of it: a command can print any secret that its user can read.
+
+| What happened | The launcher gets | The status |
+| --- | --- | --- |
+| The command ended | `200` with its exit code | `completed` |
+| Warden could not connect or log in, the host has another key, or the target changed before the start | `502` `not_sent`: nothing ran, so it can ask again | `never_sent` |
+| The connection was lost, the command was ended by a signal, it wrote more than 4 MiB in all to its output and its errors, or one of [these](#watching-and-withdrawing-a-call) ended the call | `502` `uncertain`: it may have run | `uncertain` |
+
+Warden answers `uncertain` too when something ends the call while it logs in, though the command did not start then. **After
+`uncertain`, never run it again by yourself**: look at the target first. **Ending a running command only closes its
+connection**, whatever ends it: you revoke it, the launch ends, or it wrote too much. Warden sends it no signal, so the command
+itself can go on running on the target, and so can what it started. What it did stays done. To stop it, stop it on the
+target.
+
+**A command has at most 5 minutes, counted from the approval** and not from its start: one that starts 4 minutes after the
+approval has 1 minute. At `use_before` warden closes its connection, and the answer is `uncertain`.
+
+A launcher that used up its commands for the day, that has 2 running, or that finds no free place, gets `429` `busy` and
+keeps the approval.
+
 ### Watching and withdrawing a call
 
 `POST /v1/launch/status` says where a call stands, and `POST /v1/launch/cancel` withdraws one that waits, or one that
@@ -612,9 +761,9 @@ credential with `401` `unauthorized`.
 | `pending` | | It waits for you |
 | `approved` | | [You approved it](#deciding-a-call). The answer has `use_before`, in Unix seconds |
 | `denied` | `owner` | You denied it, or an [approval screen](approver-devices.md#denying) did |
-| `completed` | | [It was used](#using-a-call), and GitHub answered, whatever its status |
+| `completed` | | [It was used](#using-a-call), and GitHub or the service answered, whatever its status, or the command ended, whatever its exit code |
 | `uncertain` | | Its approval was used, and no answer is on record: the call is being sent, or nobody knows what became of it |
-| `{"never_sent":{"status":422}}` | `login refused` | Its approval was used, and the call was never sent, as warden got no token from GitHub. The number is that of GitHub's refusal, or `null` |
+| `{"never_sent":{"status":422}}` | `login refused` | Its approval was used, and the call was never sent, as warden got no token from GitHub, could not connect to the service or could not log in to the SSH target. The number is that of GitHub's refusal, or `null` |
 | `{"never_sent":{"status":null}}` | `not prepared` | Its approval was used, and the call was never sent: one of warden's checks refused it, or warden could not prepare it |
 | `expired` | `not sent in time` | You approved it, and it was not sent before `use_before` |
 | `revoked` | `owner` | You approved it, and revoked it on **Access** |
@@ -646,6 +795,8 @@ answer after that.
 | The approval screen app of the device that approved it is removed, or its role | Does not apply | Nothing changes: it can be used until `use_before` | Nothing changes |
 | The project is taken out of the enrolment | `403` `not_enrolled`; still `pending`, and you cannot approve it | `403` `not_enrolled`; still `approved` | `403` `not_enrolled`; `uncertain` |
 | Only the entry that covers the call is taken out, such as the prefix of a push | `409` `not_approved`; still `pending`, and you cannot approve it | `403` `not_enrolled`; still `approved` | `409` `conflict`; `uncertain` |
+| The service that the call goes to gets another address or policy, or is gone | `409` `not_approved`; still `pending`, and you cannot approve it | `409` `changed`; still `approved`. If it happens while warden prepares the call: `409` `conflict`; `never_sent` | Nothing changes |
+| The SSH target of a command gets another address or other host keys, does not take the user any more, or is gone | `409` `not_approved`; still `pending`, and you cannot approve it | `409` `changed`; still `approved`. If it happens before the command starts: `409` `conflict`; `never_sent` | Nothing changes |
 | A call of another app with its nonce is approved | `409` `not_approved`; `cancelled`, `nonce used` | Does not happen | Does not happen |
 
 If the broker restarts while its clock is unusable, an approval that was not sent goes on until `use_before`. **History**

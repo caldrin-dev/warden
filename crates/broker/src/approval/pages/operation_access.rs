@@ -4,6 +4,7 @@ use maud::{Html, html};
 use warden_broker_proto::Id;
 
 use super::{app_call, automatic, clock, fingerprint_forms, operation_details, server_clock};
+use crate::approval::words::ONE_CALL;
 use crate::launcher::words;
 use crate::requests::{ActiveOperation, ApprovedCall, OperationState, is_unusable};
 
@@ -49,9 +50,13 @@ pub(super) fn end(live_until: i64, now: i64) -> Html {
 pub(super) fn card(call: &ActiveOperation, now: i64) -> Html {
     let id = &call.request;
     let (who, named) = (format!("agent-{id}"), format!("request-{id}"));
-    let (deployment, target, access, details, revokes) = match &call.access {
+    let (extent, target, access, details, revokes) = match &call.access {
         ApprovedCall::Launch(stored) => (
-            stored.deployment,
+            if stored.deployment {
+                "One deployment"
+            } else {
+                ONE_CALL
+            },
             stored.target.as_str(),
             html! {
                 (operation_details::stored_warning(stored))
@@ -61,7 +66,7 @@ pub(super) fn card(call: &ActiveOperation, now: i64) -> Html {
             REVOKES,
         ),
         ApprovedCall::App(stored) => (
-            false,
+            words::extent(stored),
             stored.repository.as_str(),
             html! { (app_call::warning(stored, None))(app_call::access(stored)) },
             words::kept(stored),
@@ -71,7 +76,7 @@ pub(super) fn card(call: &ActiveOperation, now: i64) -> Html {
     html! {
         section.card.grant {
             div.meta {
-                span.chip { @if deployment { "One deployment" } @else { "One call" } }
+                span.chip { (extent) }
                 @if let Some(linked) = &call.automatic_rule {
                     (automatic::mark(linked, call.auto_approved))
                 }

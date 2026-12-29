@@ -8,16 +8,29 @@
 //! approved with [`Operation::verify_bytes`](crate::operation::Operation::verify_bytes). See
 //! `docs/proxy-operation.md`.
 
-use serde::{Deserialize, Deserializer, Serialize, de};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use super::Status;
 use crate::{
-    Ended, Fingerprint, Id, ParseError, SessionLabel,
-    free_text::shows_exactly,
-    github_permissions::Permission,
+    Ended, Fingerprint, Id, ParseError, SecretName, SessionLabel, TargetName, UnixUser,
     operation::{Digest, frame},
     release::RepoName,
+};
+
+mod checks;
+mod shown;
+
+pub use checks::{
+    is_branch, is_command, is_commit, is_headers, is_method, is_path, is_pushed_branch, is_query,
+    is_rights, is_service_query,
+};
+pub use shown::Shown;
+
+use checks::{
+    branch, check_branch, check_command, check_commit, check_headers, check_method, check_pack,
+    check_path, check_query, check_right, check_service_query, command, commit, headers, method,
+    pack, path, query, right, service_query, wait,
 };
 
 #[cfg(test)]
@@ -25,309 +38,6 @@ mod tests;
 
 const fn invalid(reason: &'static str) -> ParseError {
     ParseError::new("call", reason)
-}
-
-/// Bytes as a person is shown them: their exact text, or only their size and hash.
-///
-/// They are text if they are at most [`Self::MAX`] bytes of UTF-8 and each character shows as
-/// itself. Otherwise a body could show as one thing and be another. Beside line feeds and tabs,
-/// a text holds no:
-///
-/// - control character, and nothing else that [`is_hidden_char`](crate::is_hidden_char) names:
-///   invisible, blank and unassigned characters, and line and paragraph separators;
-/// - combining mark (Mn, Mc, Me), and so no presentation selector (U+FE0E, U+FE0F), not even
-///   after an emoji;
-/// - space (general category Zs) but U+0020;
-/// - private-use character (Co).
-///
-/// Text in a script that needs marks, and an accent written as a character of its own, are so
-/// shown as size and hash.
-///
-/// `docs/proxy-operation.md` has the exact code points. Whoever shows the text still escapes it
-/// for its screen, and keeps its line breaks and gaps from passing for the screen's own words.
-/// It also forces left-to-right order: right-to-left letters are in the text as they are, and
-/// can reorder the digits and punctuation beside them without any control character.
-///
-/// [`Self::of`] alone makes one with a text. One that is read has the text of its size and hash, or none.
-/// Without a text nothing about it is checked. The size can be false, and an app can leave out a
-/// text that could be shown. So the broker compares it with [`Self::of`] the real bytes before
-/// anyone is asked.
-///
-/// It has no `Debug`, as it can hold secrets. So have the types that hold one.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(try_from = "Claimed")]
-#[non_exhaustive]
-pub struct Shown {
-    pub bytes: u64,
-    pub sha256: Digest,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub text: Option<String>,
-}
-
-impl Shown {
-    /// The longest text, in bytes.
-    pub const MAX: usize = 8 * 1024;
-
-    #[must_use]
-    pub fn of(bytes: &[u8]) -> Self {
-        let text = (bytes.len() <= Self::MAX)
-            .then(|| std::str::from_utf8(bytes).ok())
-            .flatten()
-            .filter(|text| shows_exactly(text));
-        Self {
-            text: text.map(str::to_owned),
-            ..Self::unshown(bytes)
-        }
-    }
-
-    /// `bytes` by their size and hash alone, also if their text could be shown.
-    #[must_use]
-    pub fn unshown(bytes: &[u8]) -> Self {
-        Self {
-            // No platform has a longer slice than a u64 counts.
-            bytes: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
-            sha256: Digest::of(bytes),
-            text: None,
-        }
-    }
-
-    /// Checks that a text, if there is one, is what [`Self::of`] gives for its bytes.
-    fn check(&self) -> Result<(), ParseError> {
-        let text = self.text.as_ref();
-        if text.is_none_or(|text| Self::of(text.as_bytes()) == *self) {
-            Ok(())
-        } else {
-            Err(invalid(
-                "the text is not that of the bytes, or not one to show",
-            ))
-        }
-    }
-}
-
-/// A [`Shown`] as someone else wrote it.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Claimed {
-    bytes: u64,
-    sha256: Digest,
-    #[serde(default)]
-    text: Option<String>,
-}
-
-impl TryFrom<Claimed> for Shown {
-    type Error = ParseError;
-
-    fn try_from(claimed: Claimed) -> Result<Self, Self::Error> {
-        let Claimed {
-            bytes,
-            sha256,
-            text,
-        } = claimed;
-        let shown = Self {
-            bytes,
-            sha256,
-            text,
-        };
-        shown.check()?;
-        Ok(shown)
-    }
-}
-
-/// Longest path of a call, in bytes.
-const PATH_MAX: usize = 512;
-/// Longest query of a call, in bytes.
-const QUERY_MAX: usize = 4096;
-/// Longest list of rights of a call, in bytes.
-const RIGHTS_MAX: usize = 1024;
-/// Longest name of a branch, in bytes.
-const BRANCH_MAX: usize = 240;
-/// Longest that an answer about a call is held back, in seconds.
-const WAIT_MAX: u8 = 30;
-/// Longest name of the branch of a push that an app describes, in bytes: with a longer one an
-/// approval page has no room beside its buttons to say that the commits are not shown.
-const PUSHED_MAX: usize = 120;
-
-// The broker's own checks of a call start with those that follow, and add their stricter rules.
-
-/// Whether a call of GitHub's API can have this method.
-#[must_use]
-pub fn is_method(method: &str) -> bool {
-    matches!(method, "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE")
-}
-
-/// Whether `path` has the form of the path of a call. The broker takes fewer: none with an empty
-/// or a dot segment.
-#[must_use]
-pub fn is_path(path: &str) -> bool {
-    path.len() <= PATH_MAX
-        && path.starts_with('/')
-        && path
-            .bytes()
-            .all(|b| b.is_ascii_graphic() && !b"?#\\;%".contains(&b))
-}
-
-/// Whether `query`, without the question mark, has the form of the query of a call. The broker
-/// takes fewer: only parameters that it knows, each once.
-#[must_use]
-pub fn is_query(query: &str) -> bool {
-    query.len() <= QUERY_MAX
-        && query
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"-._~=&%+,:/".contains(&b))
-}
-
-/// Whether `rights` are GitHub permissions with a comma between them, sorted and each once. Each
-/// is compared as its whole `name:level` string, byte by byte: `a0:read` comes before `a:read`,
-/// and `issues:read,issues:write` is taken. The broker takes fewer: none that is sensitive, and
-/// none that does not go with the method.
-#[must_use]
-pub fn is_rights(rights: &str) -> bool {
-    let mut last = "";
-    rights.len() <= RIGHTS_MAX
-        && rights.split(',').all(|right| {
-            let follows = last < right && right.parse::<Permission>().is_ok();
-            last = right;
-            follows
-        })
-}
-
-/// Whether `branch` has the form of the name of a branch, without `refs/heads/`. The push that an
-/// app describes has a shorter one, and the broker takes none that starts as a main or a release
-/// branch does.
-#[must_use]
-pub fn is_branch(branch: &str) -> bool {
-    branch.len() <= BRANCH_MAX
-        && !branch.ends_with('.')
-        && !branch.contains("..")
-        && !branch.eq_ignore_ascii_case("HEAD")
-        && !branch.starts_with('-')
-        && branch.split('/').all(|part| {
-            !part.is_empty()
-                && !part.starts_with('.')
-                && !part.to_ascii_lowercase().ends_with(".lock")
-                && part
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        })
-}
-
-/// Whether the push that an app describes can be to `branch`, as far as its form says.
-#[must_use]
-pub fn is_pushed_branch(branch: &str) -> bool {
-    branch.len() <= PUSHED_MAX && is_branch(branch)
-}
-
-/// Whether `id` has the form of the ID of a commit, 40 lower-case hexadecimal characters. That of
-/// no commit, 40 zeros, has it too.
-#[must_use]
-pub fn is_commit(id: &str) -> bool {
-    id.len() == 40
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-}
-
-/// The error if a part does not hold says `why`, without the part.
-const fn check(holds: bool, why: &'static str) -> Result<(), ParseError> {
-    if holds { Ok(()) } else { Err(invalid(why)) }
-}
-
-fn check_method(method: &str) -> Result<(), ParseError> {
-    check(
-        is_method(method),
-        "method must be GET, HEAD, POST, PUT, PATCH or DELETE",
-    )
-}
-
-fn check_path(path: &str) -> Result<(), ParseError> {
-    check(
-        is_path(path),
-        "path must start with / and be at most 512 printable ASCII characters without ?, #, \\, \
-         ; or %",
-    )
-}
-
-fn check_query(query: &str) -> Result<(), ParseError> {
-    check(
-        is_query(query),
-        "query must be at most 4096 ASCII letters, digits or -._~=&%+,:/",
-    )
-}
-
-fn check_right(right: &str) -> Result<(), ParseError> {
-    check(
-        is_rights(right),
-        "right must be GitHub permissions such as issues:write, sorted and each once, in at most \
-         1024 bytes",
-    )
-}
-
-fn check_branch(branch: &str) -> Result<(), ParseError> {
-    check(
-        is_pushed_branch(branch),
-        "branch must be the name of a branch: at most 120 ASCII letters, digits or ._-/, and one \
-             that git takes",
-    )
-}
-
-fn check_commit(id: &str) -> Result<(), ParseError> {
-    check(
-        is_commit(id),
-        "old and new must be 40 lower-case hexadecimal characters",
-    )
-}
-
-fn check_pack(pack: &Shown) -> Result<(), ParseError> {
-    check(pack.text.is_none(), "a pack has no text")
-}
-
-/// Reads a string that passes `check`.
-fn read<'de, D: Deserializer<'de>>(
-    input: D,
-    check: fn(&str) -> Result<(), ParseError>,
-) -> Result<String, D::Error> {
-    let text = String::deserialize(input)?;
-    check(&text).map_err(de::Error::custom)?;
-    Ok(text)
-}
-
-fn method<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
-    read(input, check_method)
-}
-
-fn path<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
-    read(input, check_path)
-}
-
-fn query<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
-    read(input, check_query)
-}
-
-fn right<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
-    read(input, check_right)
-}
-
-fn branch<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
-    read(input, check_branch)
-}
-
-fn commit<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
-    read(input, check_commit)
-}
-
-fn pack<'de, D: Deserializer<'de>>(input: D) -> Result<Shown, D::Error> {
-    let pack = Shown::deserialize(input)?;
-    check_pack(&pack).map_err(de::Error::custom)?;
-    Ok(pack)
-}
-
-fn wait<'de, D: Deserializer<'de>>(input: D) -> Result<u8, D::Error> {
-    let seconds = u8::deserialize(input)?;
-    if seconds <= WAIT_MAX {
-        Ok(seconds)
-    } else {
-        Err(de::Error::custom(invalid("wait must be 0 to 30 seconds")))
-    }
 }
 
 /// All that a person is shown of what a call does.
@@ -372,6 +82,32 @@ pub enum Call {
         #[serde(deserialize_with = "pack")]
         pack: Shown,
     },
+    /// One call of a service, with the credential that the broker has for it.
+    Api {
+        service: SecretName,
+        #[serde(deserialize_with = "method")]
+        method: String,
+        /// Without the query.
+        #[serde(deserialize_with = "path")]
+        path: String,
+        /// Without the question mark. Empty if there is none.
+        #[serde(deserialize_with = "service_query")]
+        query: String,
+        /// Each a name and a value, in the order in which they are sent.
+        #[serde(deserialize_with = "headers")]
+        headers: Vec<(String, String)>,
+        body: Shown,
+    },
+    /// One command on an SSH target, by the login that the broker has for it.
+    Ssh {
+        target: TargetName,
+        user: UnixUser,
+        /// All of it, as it is what runs.
+        #[serde(deserialize_with = "command")]
+        command: String,
+        /// What the command gets as its standard input.
+        stdin: Shown,
+    },
 }
 
 impl Call {
@@ -408,6 +144,24 @@ impl Call {
                 check_commit(new)?;
                 check_pack(pack)
             }
+            Self::Api {
+                service: _,
+                method,
+                path,
+                query,
+                headers,
+                body,
+            } => {
+                check_method(method)?;
+                check_path(path)?;
+                check_service_query(query)?;
+                check_headers(headers)?;
+                body.check()
+            }
+            Self::Ssh { command, stdin, .. } => {
+                check_command(command)?;
+                stdin.check()
+            }
         }
     }
 
@@ -429,6 +183,20 @@ impl Call {
             Self::PushRefs {} => CallAction::PushRefs {},
             Self::Push { branch, .. } => CallAction::Push {
                 branch: branch.clone(),
+            },
+            Self::Api {
+                service,
+                method,
+                path,
+                ..
+            } => CallAction::Api {
+                service: service.clone(),
+                method: method.clone(),
+                path: path.clone(),
+            },
+            Self::Ssh { target, user, .. } => CallAction::Ssh {
+                target: target.clone(),
+                user: user.clone(),
             },
         }
     }
@@ -454,27 +222,43 @@ pub enum CallAction {
         #[serde(deserialize_with = "branch")]
         branch: String,
     },
+    Api {
+        service: SecretName,
+        #[serde(deserialize_with = "method")]
+        method: String,
+        /// Without the query.
+        #[serde(deserialize_with = "path")]
+        path: String,
+    },
+    Ssh {
+        target: TargetName,
+        user: UnixUser,
+    },
 }
 
 impl CallAction {
     /// Who gets the call, as a person knows it.
     #[must_use]
-    pub const fn provider_name(&self) -> &'static str {
+    pub fn provider_name(&self) -> &str {
         match self {
             Self::Github { .. } | Self::Fetch {} | Self::PushRefs {} | Self::Push { .. } => {
                 "GitHub"
             }
+            Self::Api { service, .. } => service.as_str(),
+            Self::Ssh { target, .. } => target.as_str(),
         }
     }
 
-    /// The GitHub permissions that it needs, such as `contents:read,issues:write`.
+    /// The GitHub permissions that it needs, such as `contents:read,issues:write`. `None` if it
+    /// does not go to GitHub.
     #[must_use]
-    pub fn rights(&self) -> &str {
+    pub fn rights(&self) -> Option<&str> {
         match self {
-            Self::Github { right, .. } => right,
-            Self::Fetch {} => "contents:read",
+            Self::Github { right, .. } => Some(right),
+            Self::Fetch {} => Some("contents:read"),
             // GitHub gives the list of a push only to whoever may write.
-            Self::PushRefs {} | Self::Push { .. } => "contents:write",
+            Self::PushRefs {} | Self::Push { .. } => Some("contents:write"),
+            Self::Api { .. } | Self::Ssh { .. } => None,
         }
     }
 }
@@ -554,7 +338,7 @@ pub struct CallStatus {
     pub use_before: Option<i64>,
 }
 
-/// One call that a trusted app asks for, as its request stores it. It holds no query, body,
+/// One call that a trusted app asks for, as its request stores it. It holds no query, header, body,
 /// command or credential.
 ///
 /// Its digest is still a plain SHA-256 of the call's bytes, without a salt, and it is stored and

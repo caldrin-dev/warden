@@ -77,6 +77,18 @@ impl<'a> Guard<'a> {
 pub trait Answer {
     /// The HTTP status of the provider's answer, which the ledger keeps.
     fn http_status(&self) -> u16;
+
+    /// The exit status of the command that was run, if it was one.
+    fn exit_status(&self) -> Option<u32> {
+        None
+    }
+}
+
+/// What the ledger keeps of an answer.
+#[derive(Clone, Copy)]
+pub(super) struct Answered {
+    pub(super) http: u16,
+    pub(super) exit: Option<u32>,
 }
 
 /// Only what an adapter discloses of an answer ever leaves the broker.
@@ -244,8 +256,12 @@ impl Dispatch<'_> {
             .await
             .map_err(|_| Error::Uncertain)?
             .map_err(|_| Error::Uncertain)?;
+        let answered = Answered {
+            http: value.http_status(),
+            exit: value.exit_status(),
+        };
         self.ledger
-            .complete(&self.op, value.http_status())
+            .complete(&self.op, answered)
             .await
             .map_err(|_| Error::Uncertain)?;
         Ok(value)

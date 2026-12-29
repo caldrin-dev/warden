@@ -97,6 +97,58 @@ fn a_push_needs_a_row_whose_prefix_the_branch_has() {
     assert_eq!(covered(CallAction::PushRefs {}), Ok(3));
 }
 
+/// By the service, the method and the whole segments of the path. A path with a second spelling is
+/// below no prefix, as the service could read it as another one.
+#[test]
+fn a_call_to_a_service_needs_a_row_of_its_method_and_prefix() {
+    let may = |service: &str, method: &str, prefix: &str| MayAsk::Api {
+        service: service.parse().unwrap(),
+        method: method.to_owned(),
+        prefix: prefix.to_owned(),
+    };
+    let enrolled = enrolment(vec![
+        (SERVICE, github("contents:write")),
+        (SERVICE, may("status-api", "GET", "/v1/status")),
+        (SERVICE, may("status-api", "POST", "/v1/notes/")),
+        (SERVICE, may("home-api", "GET", "/v1/home")),
+        (WEBSITE, may("home-api", "DELETE", "/v1")),
+    ]);
+    let refused = Err(NotEnrolled::Permission);
+    for (service, method, path, revision) in [
+        ("status-api", "GET", "/v1/status", Ok(2)),
+        ("status-api", "GET", "/v1/status/a", Ok(2)),
+        ("status-api", "POST", "/v1/notes/a", Ok(3)),
+        ("home-api", "GET", "/v1/home/a", Ok(4)),
+        ("status-api", "POST", "/v1/status", refused),
+        ("status-api", "HEAD", "/v1/status", refused),
+        ("status-api", "get", "/v1/status", refused),
+        ("status-api", "GET", "/v1/statusx", refused),
+        ("status-api", "GET", "/v1/Status", refused),
+        ("status-api", "GET", "/v1", refused),
+        ("status-api", "GET", "/", refused),
+        ("status-api", "POST", "/v1/notes", refused),
+        ("status-api", "GET", "/v1/home", refused),
+        ("home-api", "GET", "/v1/status", refused),
+        ("home-api", "DELETE", "/v1/home", refused),
+        ("other-api", "GET", "/v1/status", refused),
+        ("status-api", "GET", "/v1/status/../admin", refused),
+        ("status-api", "GET", "/v1/status/./a", refused),
+        ("status-api", "GET", "/v1/status/%2e%2e/admin", refused),
+        ("status-api", "GET", "/v1/status/%2e", refused),
+        ("status-api", "GET", "/v1/status//a", refused),
+        ("status-api", "GET", "/v1/status/a?all=1", refused),
+    ] {
+        let action = CallAction::Api {
+            service: service.parse().unwrap(),
+            method: method.to_owned(),
+            path: path.to_owned(),
+        };
+        let row = enrolled.covers(&repository(SERVICE), &action);
+        let found = row.map(|row| row.revision);
+        assert_eq!(found, revision, "{service} {method} {path}");
+    }
+}
+
 /// No branch that a launcher can push to has such a prefix, so it would let the project ask for
 /// nothing. A row that was stored before this was refused takes nothing from the others of its app.
 #[test]
