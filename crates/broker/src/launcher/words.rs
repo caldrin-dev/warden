@@ -115,11 +115,14 @@ pub(crate) fn kept(access: &CallAccess) -> Html {
     details(access, None, rest)
 }
 
-/// What revoking the approved call does, if that is not what it does to a call that can change
-/// something.
+/// What revoking the approved call does, if that is not what it does to a call of GitHub's API.
 pub(crate) fn revoking(access: &CallAccess) -> Option<&'static str> {
     match access.action {
-        CallAction::Github { .. } | CallAction::Api { .. } => None,
+        CallAction::Github { .. } => None,
+        CallAction::Api { .. } => Some(
+            "Revoke stops the call if it is not sent yet. One that was sent may still be carried \
+             out by the service.",
+        ),
         CallAction::Fetch {} => Some(
             "Revoke ends the fetch, also while git answers. The launcher keeps what it already got \
              of the answer.",
@@ -136,10 +139,13 @@ pub(crate) fn revoking(access: &CallAccess) -> Option<&'static str> {
 }
 
 /// What the owner is told once the approved call is revoked, if that is not what is said of a call
-/// of GitHub's API or of a service that can change something.
+/// of GitHub's API.
 pub(crate) fn revoked(access: &CallAccess) -> Option<&'static str> {
     match access.action {
-        CallAction::Github { .. } | CallAction::Api { .. } => None,
+        CallAction::Github { .. } => None,
+        CallAction::Api { .. } => {
+            Some("Revoked. If the call was already sent, the service may have carried it out.")
+        }
         CallAction::Fetch {} => Some(
             "Revoked. The fetch is ended. The launcher keeps what it already got of the answer.",
         ),
@@ -453,6 +459,8 @@ pub(crate) struct Told {
     /// page, or that it is not the push itself. An approval page has it in view beside its buttons.
     pub(crate) unseen: Option<&'static str>,
     pub(crate) permissions: Permissions,
+    /// The scheme and the host of a service, which warden read in its own configuration.
+    pub(crate) address: Option<Line>,
     /// How warden knows the permissions, and what it does not know.
     pub(crate) details: Vec<&'static str>,
     pub(crate) project: Line,
@@ -475,6 +483,7 @@ impl Told {
             warning,
             unseen,
             permissions,
+            address,
             details,
             project,
             session,
@@ -491,6 +500,9 @@ impl Told {
             out.say("warning", warning.text());
         }
         if let Permissions::Read(line) = permissions {
+            out.push_said(line);
+        }
+        if let Some(line) = address {
             out.push_said(line);
         }
         for detail in details {
@@ -512,9 +524,9 @@ impl Told {
     }
 }
 
-/// What is told of `call`, which its request stores as `access`. `goal` is that of its request, by
-/// which the launcher names its session.
-pub(crate) fn told(call: &Call, access: &CallAccess, goal: &Goal) -> Told {
+/// What is told of `call`, which its request stores as `access` and which goes to `address` if it is
+/// one to a service. `goal` is that of its request, by which the launcher names its session.
+pub(crate) fn told(call: &Call, address: Option<&str>, access: &CallAccess, goal: &Goal) -> Told {
     let (method, path, query, right, body) = match call {
         Call::Github {
             method,
@@ -530,7 +542,7 @@ pub(crate) fn told(call: &Call, access: &CallAccess, goal: &Goal) -> Told {
             headers,
             body,
             ..
-        } => return service::told(call, access, goal, (query, headers, body)),
+        } => return service::told(call, address, access, goal, (query, headers, body)),
         Call::Push { old, new, pack, .. } => {
             let (old, details): (_, &[_]) = if is_no_commit(old) {
                 (NO_COMMIT, &[PUSH_CREATES, PUSH_CHECKED])
@@ -570,6 +582,7 @@ pub(crate) fn told(call: &Call, access: &CallAccess, goal: &Goal) -> Told {
         warning,
         unseen: None,
         permissions,
+        address: None,
         details,
         project: project(access),
         session: Line::from_launcher(SESSION, goal.as_str()),
@@ -643,6 +656,7 @@ fn told_git(
         warning: None,
         unseen: Some(unseen),
         permissions: Permissions::Read(Line::said(PERMISSIONS, &listed(access))),
+        address: None,
         details: details.to_vec(),
         project: project(access),
         session: Line::from_launcher(SESSION, goal.as_str()),

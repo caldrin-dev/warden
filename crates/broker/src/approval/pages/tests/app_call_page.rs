@@ -16,6 +16,8 @@ use crate::requests::call_outcome::{CallOutcome, Sent};
 use crate::requests::history::Details;
 use crate::requests::{ActiveOperation, ActiveOperations, ApprovedCall, Ended, OperationState};
 
+pub(super) mod service;
+
 const APP: &str = "desk-app";
 const WHY: &str = "File the bug that the nightly build found";
 

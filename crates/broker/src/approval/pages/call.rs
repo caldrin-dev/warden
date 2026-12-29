@@ -28,13 +28,18 @@ fn sent(line: &Line) -> Html {
     }
 }
 
-/// Which permissions the call needs, and how warden knows them.
-fn permissions(permissions: &Permissions, details: &[&str]) -> Html {
+/// Which permissions the call needs or whose credential it gets, the `address` that it goes to, and
+/// how warden knows them.
+fn permissions(permissions: &Permissions, address: Option<&Line>, details: &[&str]) -> Html {
+    let read = match permissions {
+        Permissions::Read(line) => Some(line),
+        Permissions::Claimed(_) => None,
+    };
     html! {
         @if let Permissions::Claimed(line) = permissions { (sent(line)) }
-        @if matches!(permissions, Permissions::Read(_)) || !details.is_empty() {
+        @if read.is_some() || !details.is_empty() {
             div.field.tight {
-                @if let Permissions::Read(line) = permissions {
+                @for line in read.into_iter().chain(address) {
                     strong { (line.heading()) }
                     code { bdi { (line.value) } }
                 }
@@ -84,6 +89,7 @@ pub(super) fn request(access: &CallAccess, held: &AppCall, goal: &Goal) -> Html 
         warning,
         unseen,
         permissions: needed,
+        address,
         details,
         project,
         session,
@@ -91,7 +97,7 @@ pub(super) fn request(access: &CallAccess, held: &AppCall, goal: &Goal) -> Html 
         commits,
         headers,
         body,
-    } = told(held.call(), access, goal);
+    } = told(held.call(), held.address(), access, goal);
     html! {
         (app_call::warning(access, Some(held.call())))
         @if let Some(unseen) = unseen { div.field.target.unseen { span { (unseen) } } }
@@ -109,7 +115,7 @@ pub(super) fn request(access: &CallAccess, held: &AppCall, goal: &Goal) -> Html 
             }
             None => {}
         }
-        (permissions(&needed, &details))
+        (permissions(&needed, address.as_ref(), &details))
         p.receipt-row { "Approves" strong { (ONE_CALL) } }
     }
 }

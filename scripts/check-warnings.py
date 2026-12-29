@@ -16,6 +16,10 @@ says there that it is one and that its commits are not shown, under a badge that
 of the list for a push says there that it only lists the branches. The run fails if it found no page of
 one of the three.
 
+The page of a call to a service shows its badge and its service, method and path without scrolling. Of a
+long path it shows at least the first line. The run fails if it found no such page of a read or none of
+a change.
+
 Where the buttons of the page of a launcher's call are pinned, their panel cuts no first line as the
 page opens: a labelled part of the call that shows at all shows the whole first line of its label and
 of its value. The run fails if it found no such page to check. Agents' pinned pages are not held to
@@ -125,6 +129,44 @@ UNSHOWN = """() => {
 GIT_KINDS = ("fetch", "list for a push", "push")
 
 
+# Whether the page of a launcher's call to a service is of a read or of a change, and what of it is out
+# of sight as the page opens, or null on any other page. In view are the badge, which says which of the
+# two it is, and the call: its service, its method and its path. Of one that is longer than a few lines
+# the start is, up to the first line of the path, and the page says that there is more below.
+SERVICE = """() => {
+  if (!document.getElementById('approve')) return null;
+  const calls = [...document.querySelectorAll('#approval .request-bytes')];
+  const call = calls.find((node) => /^[\\w.-]+: [A-Z]+ \\//.test(node.innerText.trim()));
+  if (!call) return null;
+  const text = call.innerText.trim();
+  const method = text.split(' ')[1];
+  const kind = ['GET', 'HEAD', 'OPTIONS'].includes(method) ? 'read' : 'change';
+  const badge = document.querySelector('#approval .badge');
+  const says = kind === 'read' ? 'Read-only' : `Can modify: ${method}`;
+  if (!badge || badge.innerText.trim() !== says) return { kind, wrong: [`no badge says: ${says}`] };
+  const inView = (box) => [0, 0.5, 1].every((y) => {
+    const at = document.elementFromPoint(box.left + Math.min(box.width * 0.1, 10), box.top + 1 + (box.height - 2) * y);
+    return at !== null && document.getElementById('approval').firstElementChild.contains(at);
+  });
+  const range = document.createRange();
+  range.selectNodeContents(call);
+  if (text.length > 80) {
+    const texts = document.createTreeWalker(call, NodeFilter.SHOW_TEXT);
+    let node = texts.nextNode();
+    while (node && !node.data.includes('/')) node = texts.nextNode();
+    range.setEnd(node, node.data.indexOf('/') + 1);
+  }
+  const lines = [...range.getClientRects()].filter((rect) => rect.width && rect.height);
+  const wrong = [];
+  if (!inView(badge.getBoundingClientRect())) wrong.push('the badge is out of sight');
+  if (!lines.length || !lines.every(inView)) wrong.push('the service, the method or the path is out of sight');
+  return { kind, wrong };
+}"""
+
+# What `SERVICE` has to find at least one page of.
+SERVICE_KINDS = ("read", "change")
+
+
 # The parts of the call of which the pinned panel hides a first line although something of them shows
 # above it, or null on a page without a pinned panel. A part is its label and then its value.
 CUT = """() => {
@@ -179,6 +221,7 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     failed, checked, launcher_calls, pinned = 0, 0, 0, 0
     of_git = dict.fromkeys(GIT_KINDS, 0)
+    of_service = dict.fromkeys(SERVICE_KINDS, 0)
     with sync_playwright() as p:
         # Only Playwright's own headless shell, never an installed Chrome.
         browser = p.chromium.launch()
@@ -204,6 +247,10 @@ def main():
                             if unshown is not None:
                                 of_git[unshown["kind"]] += 1
                                 unseen += unshown["wrong"]
+                            service = page.evaluate(SERVICE)
+                            if service is not None:
+                                of_service[service["kind"]] += 1
+                                unseen += service["wrong"]
                             # Only a launcher's call: see above why agents' pages are not held to this yet.
                             cut = page.evaluate(CUT) if unsaid is not None else None
                             pinned += cut is not None
@@ -221,11 +268,16 @@ def main():
     for kind, found in of_git.items():
         if not found:
             print(f"FAILED: found no page of a launcher's git {kind} to check")
+    for kind, found in of_service.items():
+        if not found:
+            print(f"FAILED: found no page of a launcher's {kind} of a service to check")
     if not pinned:
         print("FAILED: found no page of a launcher's call with a pinned panel to check")
     print(f"{checked} checked, {failed} failed, {launcher_calls} of them of a launcher's call ({pinned} of those "
-          f"with a pinned panel), of git: " + ", ".join(f"{found} {kind}" for kind, found in of_git.items()))
-    return 1 if failed or not checked or not launcher_calls or not all(of_git.values()) or not pinned else 0
+          f"with a pinned panel), of git: " + ", ".join(f"{found} {kind}" for kind, found in of_git.items())
+          + ", of a service: " + ", ".join(f"{found} {kind}" for kind, found in of_service.items()))
+    all_found = checked and launcher_calls and pinned and all(of_git.values()) and all(of_service.values())
+    return 1 if failed or not all_found else 0
 
 
 if __name__ == "__main__":

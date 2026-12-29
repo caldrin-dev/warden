@@ -55,6 +55,15 @@ impl From<PolicyError> for NoDestination {
     }
 }
 
+/// Where a call would go, as the owner is asked about it.
+pub(crate) struct Destination {
+    /// What [`destination`] gives, to which the approval is bound.
+    pub(crate) digest: Digest,
+    /// The scheme and the host of a service, by the policy that `digest` is of. The page of a call
+    /// of GitHub names no address: it is the same for every one.
+    pub(crate) address: Option<String>,
+}
+
 /// Where `call` on `repository` would go, by what the backend has now. A service must take the call:
 /// what it refuses would be refused after the owner approved it.
 ///
@@ -64,7 +73,7 @@ pub(crate) async fn destination_to_ask(
     state: &AppState,
     repository: &RepoName,
     call: &Call,
-) -> Result<Digest, NoDestination> {
+) -> Result<Destination, NoDestination> {
     let api = state.github.base();
     match call {
         Call::Github { .. } | Call::Fetch {} | Call::PushRefs {} | Call::Push { .. } => {
@@ -74,7 +83,10 @@ pub(crate) async fn destination_to_ask(
                 e => e.into(),
             })?;
             let policy = app.policy().destination_digest();
-            Ok(destination(api, &call.action(), &policy))
+            Ok(Destination {
+                digest: destination(api, &call.action(), &policy),
+                address: None,
+            })
         }
         Call::Api {
             service,
@@ -89,11 +101,10 @@ pub(crate) async fn destination_to_ask(
             let most = state.config.proxy.max_request_bytes;
             service::check_taken(&policy, (method, path, query, headers), body, most)
                 .map_err(NoDestination::Refused)?;
-            Ok(destination(
-                api,
-                &call.action(),
-                &policy.destination_digest(),
-            ))
+            Ok(Destination {
+                digest: destination(api, &call.action(), &policy.destination_digest()),
+                address: Some(policy.origin.ascii_serialization()),
+            })
         }
     }
 }

@@ -11,8 +11,8 @@ use warden_broker_proto::launch::call::CreateCall;
 use warden_broker_proto::operation::Digest;
 
 use super::endings::APP;
-use super::github::held::until_called;
-use super::github::{REPOSITORY, approved_as, hand_over, told, wait_for_owner};
+use super::github::held::{owner_revokes, until_called};
+use super::github::{REPOSITORY, approve, approved_as, hand_over, told, wait_for_owner};
 use super::launches::{PROJECT, refused};
 use super::{StatusCode, overtaken};
 
@@ -283,6 +283,27 @@ async fn a_day_has_its_uses_of_services() {
     refused(&answer, StatusCode::TOO_MANY_REQUESTS, "busy");
     assert_eq!(told(&broker, &launch, &second).await["status"], "approved");
     assert_eq!(upstream.received().len(), 1);
+}
+
+/// The address is that of Warden's configuration when the app asked, which nobody else says.
+#[tokio::test]
+async fn the_owner_is_told_the_address_of_a_service_and_what_revoking_leaves() {
+    let upstream = HttpsUpstream::start().await;
+    let broker = TestBroker::new().await;
+    serves(&broker, &upstream);
+    let (_launcher, launch) = reader(&broker).await;
+    let (operation, link) = wait_for_owner(&broker, &launch, &reading(&launch).0).await;
+    let page = broker.get(&format!("/approve/{link}")).await.body;
+    let address = format!(
+        "<strong>Address</strong><code><bdi>{}</bdi></code>",
+        upstream.origin()
+    );
+    assert!(page.contains(&address), "{address}: {page}");
+    approve(&broker, &link).await;
+    assert_eq!(
+        owner_revokes(&broker, &launch, &operation).await,
+        "Revoked. If the call was already sent, the service may have carried it out."
+    );
 }
 
 /// The owner is not asked about a call that nothing could send. One that stands for the API of a

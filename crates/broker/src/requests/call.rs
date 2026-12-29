@@ -287,7 +287,7 @@ impl Requests {
         let waits_until = self.pending_until(now).min(launch.end_before());
         // Even one approved at the last moment has its whole time.
         let ends = waits_until.saturating_add(LIVE_SECS);
-        let bound = Bound::at(destination, row, &access.action);
+        let bound = Bound::at(destination.digest, row, &access.action);
         let no_call = |_| RequestError::Internal("a call that no operation can be made of");
         let scope = CallScope {
             audience: state.audience.clone(),
@@ -322,7 +322,7 @@ impl Requests {
                 session: None,
                 link: None,
             },
-            held: AppCall::new(op, asked.call, waits_until, capacity),
+            held: AppCall::new(op, asked.call, destination.address, waits_until, capacity),
             app,
             named,
             admitted,

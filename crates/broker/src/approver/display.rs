@@ -332,7 +332,8 @@ pub(crate) fn display(view: &PendingView) -> Result<Display, NoDisplay> {
             if launcher::words::hides_body(held.call()) {
                 return Err(NeedsPasskey::NotShown.into());
             }
-            launcher::words::told(held.call(), access, &request.goal).write(&mut lines);
+            launcher::words::told(held.call(), held.address(), access, &request.goal)
+                .write(&mut lines);
         }
         (Access::Release { .. }, _) => return Err(NeedsPasskey::Release.into()),
         (Access::TrustedApp(_), _) => return Err(NeedsPasskey::TrustedApp.into()),

@@ -65,7 +65,7 @@ async fn destination_of(
     access: &CallAccess,
 ) -> Result<Digest, RequestError> {
     match destination_to_ask(state, &access.repository, held.call()).await {
-        Ok(destination) => Ok(destination),
+        Ok(destination) => Ok(destination.digest),
         Err(NoDestination::Failed(e)) => Err(e.into()),
         Err(NoDestination::NoApp | NoDestination::NoService | NoDestination::Refused(_)) => {
             Err(refused(other_destination(&access.action)))

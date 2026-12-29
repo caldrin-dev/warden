@@ -15,8 +15,12 @@ pub(super) const CREDENTIAL: &str = "credential";
 /// What one header of the call is called.
 const HEADER: &str = "header";
 
-const SENT: &str = "Warden sends the call once, to this service alone, with the credential that it \
-                    has for the service. The launcher never gets the credential.";
+/// Where the call goes. No launcher says it.
+const ADDRESS: &str = "address";
+
+const SENT: &str = "Warden sends the call once, only to this address, which its own configuration \
+                    has for the service, with its credential for the service. The launcher never \
+                    gets the credential.";
 
 /// Of a call that is a read by its method. A service can do anything with it.
 const READS: &str = "The method says that the call only reads. Warden does not know what the \
@@ -27,9 +31,11 @@ const BODY_CLAIMED: &str = "The launcher did not give the body, only its size an
                             the body does is the launcher’s claim. Before the call is sent, Warden \
                             checks that the body has this size and hash, and nothing else of it.";
 
-/// What is told of the `held` call, whose query, headers and body are given apart.
+/// What is told of the `held` call, whose query, headers and body are given apart. It goes to
+/// `address`.
 pub(super) fn told(
     held: &Call,
+    address: Option<&str>,
     access: &CallAccess,
     goal: &Goal,
     (query, headers, body): (&str, &[(String, String)], &Shown),
@@ -51,6 +57,7 @@ pub(super) fn told(
         warning: hides_body(held).then_some(Warning::Body(BODY_CLAIMED)),
         unseen: None,
         permissions: permissions(access, Some(held)),
+        address: address.map(|address| Line::said(ADDRESS, address)),
         details,
         project: project(access),
         session: Line::from_launcher(SESSION, goal.as_str()),
